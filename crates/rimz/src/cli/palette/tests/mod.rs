@@ -3028,16 +3028,6 @@ fn recents_fold_alias_spellings_skip_shared_aliases_and_ctrl_x_forgets_all_membe
 
     let view = launch_history::view(now, |name| name == "brainstormer").unwrap();
     assert_eq!(view.recents.len(), 2, "raw history keeps both spellings");
-    let folded = FoldedHistory::from_view(view, &catalog);
-    assert_eq!(folded.recents.len(), 1, "aliases fold into one row");
-    let merged = &folded.recents[0];
-    assert_eq!(merged.key, neon);
-    assert_eq!(merged.member_keys.len(), 2);
-    let stats = merged.stats.as_ref().expect("merged stats");
-    assert_eq!(stats.count, 9);
-    assert_eq!((stats.by_origin.palette, stats.by_origin.shell), (6, 3));
-    assert_eq!(stats.last_used, later);
-
     let mut s = setup();
     s.profiles = vec![Profile {
         name: "brainstormer".to_owned(),
@@ -3049,6 +3039,16 @@ fn recents_fold_alias_spellings_skip_shared_aliases_and_ctrl_x_forgets_all_membe
         fast: false,
         description: "Brainstormer".to_owned(),
     }];
+    let folded = FoldedHistory::from_view(view, &s.profiles, &catalog);
+    assert_eq!(folded.recents.len(), 1, "aliases fold into one row");
+    let merged = &folded.recents[0];
+    assert_eq!(merged.key, neon);
+    assert_eq!(merged.member_keys.len(), 2);
+    let stats = merged.stats.as_ref().expect("merged stats");
+    assert_eq!(stats.count, 9);
+    assert_eq!((stats.by_origin.palette, stats.by_origin.shell), (6, 3));
+    assert_eq!(stats.last_used, later);
+
     s.history = folded;
     let mut state = launch_state(s, None);
     assert_eq!(
@@ -3174,7 +3174,7 @@ fn ctrl_s_pins_folded_key_dropping_default_equal_fields_and_toggles_unpin() {
     let view = launch_history::view(now, |name| name == "brainstormer" || name == "neon").unwrap();
     let mut s = setup();
     s.profiles = vec![brain_profile, neon_profile];
-    s.history = FoldedHistory::from_view(view, &catalog);
+    s.history = FoldedHistory::from_view(view, &s.profiles, &catalog);
     let mut state = launch_state(s, None);
 
     state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
@@ -3332,7 +3332,7 @@ fn unreadable_history_keeps_pins_only_and_load_notice_clears_on_move() {
     assert!(rimz::launch_history::view(fixtures::fixture_now(), |_| true).is_err());
 
     let mut s = setup();
-    s.history = FoldedHistory::from_unreadable_history(&palette, |n| n == "coder", &catalog);
+    s.history = FoldedHistory::from_unreadable_history(&palette, &s.profiles, &catalog);
     let mut state = launch_state(s, None);
     assert_eq!(state.launch_setup().unwrap().history.pins.len(), 1);
     assert!(state.launch_setup().unwrap().history.recents.is_empty());
@@ -4013,7 +4013,7 @@ fn ctrl_s_pins_typed_combination_on_profile_row_and_ignores_blocked_draft() {
 
     let mut s = setup();
     s.profiles = vec![brain_profile];
-    s.history = FoldedHistory::from_view(view, &catalog);
+    s.history = FoldedHistory::from_view(view, &s.profiles, &catalog);
     let mut state = launch_state(s, None);
 
     type_text(&mut state, "brain --model neon");
@@ -6974,22 +6974,28 @@ fn blocked_and_pending_footers_on_recent_row_do_not_prepend_recorded_flags() {
         "{}",
         footer_row(&mut err_state, 100, 30)
     );
-    assert_eq!(
-        form_value(&err_state, FormField::Model),
-        "neon  → antigravity"
-    );
+    assert_eq!(form_value(&err_state, FormField::Model), "opus");
     assert_eq!(
         form_value(&err_state, FormField::Where),
         "main  current checkout"
     );
 
-    for (typed, expected_cmd) in [
-        ("brain --mod", "$ rimz agents launch brainstormer --mod"),
+    for (typed, expected_cmd, expected_model) in [
+        (
+            "brain --mod",
+            "$ rimz agents launch brainstormer --mod",
+            "neon  → antigravity",
+        ),
         (
             "brain --model opus --mod",
             "$ rimz agents launch brainstormer --model opus --mod",
+            "opus",
         ),
-        ("brain --model", "$ rimz agents launch brainstormer --model"),
+        (
+            "brain --model",
+            "$ rimz agents launch brainstormer --model",
+            "neon  → antigravity",
+        ),
     ] {
         let mut pend_state = picker_test_state(None, history.clone());
         press_text(&mut pend_state, typed);
@@ -6999,7 +7005,7 @@ fn blocked_and_pending_footers_on_recent_row_do_not_prepend_recorded_flags() {
         assert_eq!(pend_state.active_notice(), None, "{typed}");
         assert_eq!(
             form_value(&pend_state, FormField::Model),
-            "neon  → antigravity",
+            expected_model,
             "{typed}"
         );
     }
@@ -7012,10 +7018,7 @@ fn blocked_and_pending_footers_on_recent_row_do_not_prepend_recorded_flags() {
         refused_cmd,
         "$ rimz agents launch brainstormer --model opus -p 'hi'"
     );
-    assert_eq!(
-        form_value(&refused_state, FormField::Model),
-        "neon  → antigravity"
-    );
+    assert_eq!(form_value(&refused_state, FormField::Model), "opus");
 
     let mut wt_opener = picker_test_state(Some(pane(9)), history.clone());
     press_text(&mut wt_opener, "brain -w account-facts --bogus");
@@ -7767,7 +7770,8 @@ fn pin_key_preserves_harness_variant_name_and_relaunches_it() {
 
     let view = rimz::launch_history::view(fixtures::fixture_now(), |name| name == "brainstormer")
         .expect("reload history view");
-    let history = FoldedHistory::from_view(view, &fixtures::fixture_catalog());
+    let profiles = &state.launch_setup().expect("setup").profiles;
+    let history = FoldedHistory::from_view(view, profiles, &fixtures::fixture_catalog());
     assert_eq!(history.pins.len(), 1);
     assert_eq!(history.pins[0].key.harness(), Some("opencode-mini"));
 
@@ -9359,7 +9363,7 @@ fn unpinning_statsless_pin_clears_launch_result_when_selection_changes() {
     let now = fixtures::fixture_now();
     rimz::launch_history::pin(&pin_key).expect("pin");
     let view = rimz::launch_history::view(now, |name| name == "brainstormer").expect("view");
-    let history = FoldedHistory::from_view(view, &catalog);
+    let history = FoldedHistory::from_view(view, &[], &catalog);
     assert_eq!(history.pins.len(), 1);
     assert!(history.pins[0].stats.is_none());
 
@@ -9393,7 +9397,7 @@ fn unpinning_statsless_pin_clears_launch_result_when_selection_changes() {
 
     rimz::launch_history::pin(&pin_key).expect("re-pin");
     let view2 = rimz::launch_history::view(now, |name| name == "brainstormer").expect("view2");
-    let mut failed_state = picker_test_state(None, FoldedHistory::from_view(view2, &catalog));
+    let mut failed_state = picker_test_state(None, FoldedHistory::from_view(view2, &[], &catalog));
     let summary2 = failed_state.current_launch_summary().expect("summary2");
     failed_state.begin_launch(summary2);
     failed_state.finish_launch(LaunchChildOutcome::from_exit(
@@ -10438,5 +10442,265 @@ fn no_match_profile_suggests_nearest_name_case_insensitively() {
             tone: ListMessageTone::Muted,
             text: "no matching profile".to_owned(),
         })
+    );
+}
+
+#[test]
+fn relative_cwd_dot_reads_as_root_in_where_row_picker_and_summary() {
+    let mut from_root = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut from_root, "brain --cwd .");
+    let entries = from_root.entries();
+    let draft = from_root.resolve_new_draft(&entries).expect("ready draft");
+    assert_eq!(
+        form_field_text(&from_root, FormField::Where),
+        "main  current checkout"
+    );
+    let where_row = draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.field == Some(FormField::Where))
+        .expect("where row");
+    assert_eq!(where_row.mark, None);
+    assert_eq!(draft.launch_summary.place, "main");
+    let args = from_root.selected_action().expect("action").args;
+    assert!(args.windows(2).any(|w| w == ["--cwd", "."]), "{args:?}");
+    for _ in 0..3 {
+        from_root.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    let entries = from_root.entries();
+    let (_, picker) = from_root.resolve_new_draft_and_picker(&entries);
+    assert_eq!(picker.expect("where picker").checked_index, Some(0));
+
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%5"));
+    let mut from_tree = picker_test_state(opener, FoldedHistory::default());
+    press_text(&mut from_tree, "brain --cwd .");
+    let entries = from_tree.entries();
+    let draft = from_tree.resolve_new_draft(&entries).expect("ready draft");
+    assert_eq!(
+        form_field_text(&from_tree, FormField::Where),
+        "main  root checkout"
+    );
+    let where_row = draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.field == Some(FormField::Where))
+        .expect("where row");
+    assert_eq!(where_row.mark.as_deref(), Some("← account-facts"));
+    assert_eq!(draft.launch_summary.place, "main");
+}
+
+#[test]
+fn blocked_draft_preserves_typed_fields_in_form_and_seeds_name_prompt_past_multi_token_errors() {
+    let mut tail_err = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut tail_err, "brain --model neon -n lead --bogus val");
+    assert!(tail_err.selected_action().is_none());
+    assert_eq!(
+        form_field_text(&tail_err, FormField::Model),
+        "neon  → antigravity"
+    );
+    assert_eq!(form_field_text(&tail_err, FormField::Name), "lead");
+    for _ in 0..6 {
+        tail_err.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    let field = tail_err.field.as_ref().expect("name field");
+    assert_eq!(field.kind, FormField::Name);
+    assert_eq!(field.text, "lead");
+
+    let mut head_err = picker_test_state(None, FoldedHistory::default());
+    press_text(
+        &mut head_err,
+        "brain --modle neon -n lead --prompt 'fix it'",
+    );
+    assert!(head_err.selected_action().is_none());
+    assert_eq!(form_field_text(&head_err, FormField::Name), "lead");
+    assert_eq!(form_field_text(&head_err, FormField::Prompt), "fix it");
+    head_err.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    let prompt_field = head_err.field.as_ref().expect("prompt field");
+    assert_eq!(prompt_field.kind, FormField::Prompt);
+    assert_eq!(prompt_field.text, "fix it");
+    head_err.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    let name_field = head_err.field.as_ref().expect("name field");
+    assert_eq!(name_field.kind, FormField::Name);
+    assert_eq!(name_field.text, "lead");
+
+    let mut conflict = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut conflict, "brain --model neon --tier senior");
+    assert!(conflict.selected_action().is_none());
+    assert_eq!(
+        form_field_text(&conflict, FormField::Model),
+        "neon  → antigravity"
+    );
+}
+
+#[test]
+fn promoted_pin_reconciles_with_history_record_after_profile_default_change() {
+    const CASE_ENV: &str = "RIMZ_TEST_PALETTE_PROMOTED_PIN_RECONCILE";
+    let test_name = concat!(
+        module_path!(),
+        "::promoted_pin_reconciles_with_history_record_after_profile_default_change"
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    use rimz::config::{CombinationFields, CombinationKey};
+    use rimz::launch_history::{self, LaunchOrigin};
+
+    let now = fixtures::fixture_now();
+    let canonical_pin = CombinationKey::for_profile("brainstormer").unwrap();
+    let old_explicit = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("opus".to_owned()),
+        effort: Some("high".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    launch_history::pin(&canonical_pin).unwrap();
+    for _ in 0..3 {
+        launch_history::record(&old_explicit, LaunchOrigin::Palette, now).unwrap();
+    }
+    let view = launch_history::view(now, |name| name == "brainstormer").unwrap();
+    let catalog = fixtures::fixture_catalog();
+    let profiles = vec![Profile {
+        name: "brainstormer".to_owned(),
+        kind: "claude".to_owned(),
+        brand_kind: Some("claude".to_owned()),
+        model: "opus".to_owned(),
+        tier: None,
+        effort: "high".to_owned(),
+        fast: false,
+        description: "Brainstormer".to_owned(),
+    }];
+    let folded = FoldedHistory::from_view(view, &profiles, &catalog);
+    assert_eq!(folded.pins.len(), 1);
+    assert!(
+        folded.recents.is_empty(),
+        "explicit history matching new profile defaults must fold into promoted pin: {:?}",
+        folded.recents
+    );
+    assert_eq!(folded.pins[0].key, canonical_pin);
+    assert_eq!(folded.pins[0].stats.as_ref().map(|s| s.count), Some(3));
+    assert_eq!(folded.pins[0].member_keys.len(), 2);
+}
+
+#[test]
+fn history_load_notice_stays_in_new_mode_and_is_not_masked_by_repeat_none() {
+    let make_setup = || {
+        let mut s = setup();
+        s.history.load_notice =
+            Some("launch history could not be read; recents are hidden".to_owned());
+        s
+    };
+
+    let mut cards_state = PaletteState::new(Mode::Cards, None, "room");
+    let snap = snapshot(
+        vec![agent(1, Some("a"), None), agent(2, Some("b"), None)],
+        vec![row(1, Some("@a")), row(2, Some("@b"))],
+    );
+    cards_state.refresh(candidates(&snap), true);
+    cards_state.set_launch_state(LaunchDataState::Ready(Box::new(make_setup())));
+    assert_eq!(
+        cards_state.active_notice(),
+        None,
+        "history load notice must not leak into Agents mode"
+    );
+    cards_state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(cards_state.active_notice(), None);
+    cards_state.handle_key(KeyCode::Char('+'), KeyModifiers::NONE, 10);
+    assert_eq!(
+        cards_state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "launch history could not be read; recents are hidden".to_owned(),
+        })
+    );
+    cards_state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(cards_state.active_notice(), None);
+
+    let mut repeat_state = PaletteState::new(Mode::New, None, "room");
+    repeat_state.set_repeat_none_notice();
+    repeat_state.set_launch_state(LaunchDataState::Ready(Box::new(make_setup())));
+    assert_eq!(
+        repeat_state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "no palette launch to repeat in this room; pick one here".to_owned(),
+        })
+    );
+    repeat_state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        repeat_state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "launch history could not be read; recents are hidden".to_owned(),
+        })
+    );
+    repeat_state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    assert_eq!(repeat_state.active_notice(), None);
+}
+
+#[test]
+fn interior_nul_blocks_enter_in_palette_new_draft() {
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain --prompt $'a\\x00b'");
+    assert!(
+        state.selected_action().is_none(),
+        "interior NUL must block selected_action"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    let (_, enabled) = state.footer_command();
+    assert!(!enabled, "footer must be disabled on interior NUL");
+    let notice = state.active_notice().expect("alarm notice for NUL");
+    assert_eq!(notice.tone, NoticeTone::Alarm);
+    assert!(
+        notice.text.contains("null byte"),
+        "unexpected NUL notice: {:?}",
+        notice.text
+    );
+}
+
+#[test]
+fn escaped_trailing_space_survives_resolve_new_draft() {
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain --prompt hello\\ ");
+    let action = state
+        .selected_action()
+        .expect("escaped trailing space must parse ready");
+    assert!(
+        action.args.windows(2).any(|w| w == ["--prompt", "hello "]),
+        "escaped trailing space must stay in prompt value: {:?}",
+        action.args
+    );
+
+    let mut padded = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut padded, "brain --prompt hello\\   ");
+    let action = padded
+        .selected_action()
+        .expect("escaped space followed by unescaped spaces must parse ready");
+    assert!(
+        action.args.windows(2).any(|w| w == ["--prompt", "hello "]),
+        "{:?}",
+        action.args
+    );
+
+    let mut literal_bs = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut literal_bs, "brain --prompt hello\\\\ ");
+    let action = literal_bs
+        .selected_action()
+        .expect("escaped backslash followed by trailing space must parse ready");
+    assert!(
+        action.args.windows(2).any(|w| w == ["--prompt", "hello\\"]),
+        "{:?}",
+        action.args
     );
 }

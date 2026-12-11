@@ -10,8 +10,8 @@ use crate::cli::agents_cmd::draft::{Slot, set_flag};
 
 use super::launch::{
     LaunchSetup, Place, PlaceOption, Profile, fast_flag, fold_model_name, mode_display,
-    open_tab_label, place_flag_text, provider_brand_key, resolve_provider_and_fast,
-    root_checkout_name, same_path, switched_provider,
+    open_tab_label, place_flag_text, provider_brand_key, resolve_cwd_path,
+    resolve_provider_and_fast, root_checkout_name, same_path, switched_provider,
 };
 use super::model::{Candidate, InputMode, Notice, NoticeTone, SelectedNewRow};
 use super::new_draft::{
@@ -731,19 +731,22 @@ fn is_checked_where(ctx: &PickerContext<'_>, choice: &PickerChoice) -> bool {
                 matches!(choice, PickerChoice::WhereTree(t) if t == matched)
             }
         }
-        Some(OwnedPlace::Cwd(path)) => match choice {
-            PickerChoice::WhereRoot => same_path(path, &ctx.setup.root),
-            PickerChoice::WhereCwd(other) => same_path(path, other),
-            PickerChoice::WhereTree(name) => ctx
-                .setup
-                .trees
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .find(|tree| tree.name == *name)
-                .is_some_and(|tree| same_path(path, &tree.path)),
-            _ => false,
-        },
+        Some(OwnedPlace::Cwd(path)) => {
+            let resolved = resolve_cwd_path(path, &ctx.setup.root);
+            match choice {
+                PickerChoice::WhereRoot => same_path(&resolved, &ctx.setup.root),
+                PickerChoice::WhereCwd(other) => same_path(&resolved, other),
+                PickerChoice::WhereTree(name) => ctx
+                    .setup
+                    .trees
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .find(|tree| tree.name == *name)
+                    .is_some_and(|tree| same_path(&resolved, &tree.path)),
+                _ => false,
+            }
+        }
     }
 }
 

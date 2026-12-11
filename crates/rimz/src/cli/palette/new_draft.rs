@@ -22,7 +22,8 @@ use crate::cli::render::render_harness_refusal;
 use super::launch::{
     LaunchSetup, Place, PlaceOption, Profile, canonicalize_pin_key, fast_flag, fold_model_name,
     launch_args_for_combination, mode_display, model_label_and_differs, open_tab_label, place_args,
-    place_flag_text, resolve_provider_and_fast, root_checkout_name, same_path, split_new_query,
+    place_flag_text, resolve_cwd_path, resolve_provider_and_fast, root_checkout_name, same_path,
+    split_new_query,
 };
 use super::model::{Action, Effect, FooterCommand, PaletteState, SelectedNewRow, command_line};
 use super::picker::FormField;
@@ -379,7 +380,9 @@ impl LaunchingSummary {
             Some(DraftPlace::Worktree { name, from_trunk }) => {
                 worktree_launch_place_labels(name, from_trunk)
             }
-            Some(DraftPlace::Cwd(path)) if same_path(path, project_root) => {
+            Some(DraftPlace::Cwd(path))
+                if same_path(&resolve_cwd_path(path, project_root), project_root) =>
+            {
                 (root_name.clone(), root_name)
             }
             Some(DraftPlace::Cwd(path)) => cwd_launch_place_labels(path),
@@ -589,7 +592,7 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
     let profile = input.selected.profile();
     let row_key = input.selected.row_key();
 
-    let rest_trimmed = input.rest.trim_end();
+    let rest_trimmed = trim_unescaped_trailing_whitespace(input.rest);
 
     if rest_trimmed.is_empty() {
         let base_place = if input.omit_opener_place {
@@ -633,6 +636,7 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
             row_key,
             rest_trimmed,
             pending_block(pending),
+            None,
         ),
         DraftParse::Error(message) => build_blocked_parse_view(
             input,
@@ -643,6 +647,7 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
                 notice: message,
                 hint: "fix the flag to launch",
             },
+            None,
         ),
         DraftParse::Ready(typed_draft) => {
             let typed_slots = typed_draft.slots();
@@ -661,24 +666,15 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
                 input.omit_opener_place,
                 input.parser,
             ) {
-                DraftParse::Pending(pending) => build_blocked_parse_view(
+                MergeOutcome::Blocked { block, fallback } => build_blocked_parse_view(
                     input,
                     profile,
                     row_key,
                     rest_trimmed,
-                    pending_block(pending),
+                    block,
+                    Some((*fallback, query_slots)),
                 ),
-                DraftParse::Error(message) => build_blocked_parse_view(
-                    input,
-                    profile,
-                    row_key,
-                    rest_trimmed,
-                    DraftBlock::Error {
-                        notice: message,
-                        hint: "fix the flag to launch",
-                    },
-                ),
-                DraftParse::Ready(merged) => {
+                MergeOutcome::Ready(merged) => {
                     let argv = merged.argv();
                     let cmd_line = merged.command_line();
                     let fields = ResolvedFields::from_draft(&merged, &argv);
@@ -704,6 +700,28 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
             }
         }
     }
+}
+
+fn trim_unescaped_trailing_whitespace(input: &str) -> &str {
+    let mut end = input.len();
+    while end > 0 {
+        let Some((idx, ch)) = input[..end].char_indices().next_back() else {
+            break;
+        };
+        if !ch.is_whitespace() {
+            break;
+        }
+        let backslashes = input[..idx]
+            .bytes()
+            .rev()
+            .take_while(|&b| b == b'\\')
+            .count();
+        if backslashes % 2 == 1 {
+            break;
+        }
+        end = idx;
+    }
+    &input[..end]
 }
 
 fn pending_block(pending: Pending) -> DraftBlock {
@@ -935,9 +953,7 @@ pub(super) fn strip_long_flag_value(raw: &str, flag: &str) -> (String, bool) {
             }
             break;
         }
-        if matches!(tok.text.as_str(), "-p" | "--prompt" | "-n" | "--name")
-            && idx + 1 < tokens.len()
-        {
+        if matches!(tok.text.as_str(), "--prompt" | "-n" | "--name") && idx + 1 < tokens.len() {
             kept.push(&rest[tok.start..tok.end]);
             let val = &tokens[idx + 1];
             kept.push(&rest[val.start..val.end]);
@@ -1002,16 +1018,125 @@ fn launch_args_for_row(
     args
 }
 
+fn recover_blocked_fields(
+    input: &ResolveInput<'_>,
+    profile: &Profile,
+    row_key: Option<&CombinationKey>,
+    rest_trimmed: &str,
+    typed_fallback: Option<(ResolvedFields, QuerySlots)>,
+) -> (ResolvedFields, QuerySlots) {
+    let tokens = split_shell_tokens(rest_trimmed);
+    let (mut fields, query_slots, recovered_end) = if let Some((fields, slots)) = typed_fallback {
+        (fields, slots, rest_trimmed.len())
+    } else {
+        let mut recovered = None;
+        let mut attempts = 0usize;
+        for cut in (1..tokens.len()).rev() {
+            let boundary = &tokens[cut];
+            if cut + 1 != tokens.len() && !boundary.unclosed && !boundary.text.starts_with('-') {
+                continue;
+            }
+            if attempts >= 4 {
+                break;
+            }
+            attempts += 1;
+            let prefix_end = tokens[cut - 1].end;
+            let prefix = &rest_trimmed[..prefix_end];
+            let parse_input = format!("{} {prefix}", profile.name);
+            let parsed = match input.parser {
+                Some(parser) => parser(&parse_input),
+                None => LaunchDraft::parse(&parse_input),
+            };
+            if let DraftParse::Ready(draft) = parsed {
+                let slots = draft.slots();
+                let query_slots = QuerySlots {
+                    tier: slots.tier,
+                    effort: slots.effort.map(str::to_owned),
+                    fast: slots.fast,
+                    place_is_cwd: matches!(slots.place, Some(DraftPlace::Cwd(_))),
+                    overrides_model: slots.model.is_some() || slots.tier.is_some(),
+                };
+                let merged_fields = match merge_with_row_and_opener(
+                    draft,
+                    &parse_input,
+                    row_key,
+                    &input.opener_place.place,
+                    input.omit_opener_place,
+                    input.parser,
+                ) {
+                    MergeOutcome::Ready(merged) => {
+                        let argv = merged.argv();
+                        ResolvedFields::from_draft(&merged, &argv)
+                    }
+                    MergeOutcome::Blocked { fallback, .. } => *fallback,
+                };
+                recovered = Some((merged_fields, query_slots, prefix_end));
+                break;
+            }
+        }
+        recovered.unwrap_or_else(|| (ResolvedFields::from_row(row_key), QuerySlots::default(), 0))
+    };
+
+    extract_text_flag_values(&tokens, recovered_end, &mut fields);
+    (fields, query_slots)
+}
+
+fn extract_text_flag_values(tokens: &[ShellToken], min_start: usize, fields: &mut ResolvedFields) {
+    let mut idx = 0;
+    while idx < tokens.len() {
+        let tok = &tokens[idx];
+        if tok.text == "--" {
+            break;
+        }
+        if tok.start < min_start {
+            idx += 1;
+            continue;
+        }
+        if tok.unclosed {
+            break;
+        }
+        if matches!(tok.text.as_str(), "-n" | "--name") {
+            if let Some(val) = tokens.get(idx + 1)
+                && !val.unclosed
+                && val.text != "--"
+            {
+                fields.name = Some(val.text.clone());
+                idx += 2;
+                continue;
+            }
+        } else if let Some(val) = tok
+            .text
+            .strip_prefix("--name=")
+            .or_else(|| tok.text.strip_prefix("-n="))
+        {
+            fields.name = Some(val.to_owned());
+        } else if tok.text == "--prompt" {
+            if let Some(val) = tokens.get(idx + 1)
+                && !val.unclosed
+                && val.text != "--"
+            {
+                fields.prompt = Some(val.text.clone());
+                idx += 2;
+                continue;
+            }
+        } else if let Some(val) = tok.text.strip_prefix("--prompt=") {
+            fields.prompt = Some(val.to_owned());
+        }
+        idx += 1;
+    }
+}
+
 fn build_blocked_parse_view(
     input: &ResolveInput<'_>,
     profile: &Profile,
     row_key: Option<&CombinationKey>,
     rest_trimmed: &str,
     block: DraftBlock,
+    typed_fallback: Option<(ResolvedFields, QuerySlots)>,
 ) -> NewDraftView {
-    let base_fields = ResolvedFields::from_row(row_key);
-    let projected =
-        project_form_and_strip(input, profile, &base_fields, None, QuerySlots::default());
+    let (base_fields, query_slots) =
+        recover_blocked_fields(input, profile, row_key, rest_trimmed, typed_fallback);
+    let projected = project_form_and_strip(input, profile, &base_fields, None, query_slots);
     NewDraftView {
         form: projected.form,
         strip: projected.strip,
@@ -1042,7 +1167,7 @@ fn build_ready_view(
     mut footer: FooterCommand,
     cmd_line: String,
 ) -> NewDraftView {
-    let block = validate_blocking(input, fields);
+    let block = validate_blocking(input, fields, &action.args);
     let preview_query = if fields.effort.is_some() {
         set_flag(&cmd_line, Slot::Effort, None)
     } else {
@@ -1097,6 +1222,14 @@ fn build_ready_view(
     }
 }
 
+enum MergeOutcome {
+    Ready(LaunchDraft),
+    Blocked {
+        block: DraftBlock,
+        fallback: Box<ResolvedFields>,
+    },
+}
+
 fn merge_with_row_and_opener(
     typed: LaunchDraft,
     parse_input: &str,
@@ -1104,7 +1237,7 @@ fn merge_with_row_and_opener(
     opener_place: &Place,
     omit_opener_place: bool,
     parser: Option<&DraftParser>,
-) -> DraftParse {
+) -> MergeOutcome {
     let slots = typed.slots();
     let mut query = parse_input.to_owned();
     let mut dirty = false;
@@ -1155,15 +1288,39 @@ fn merge_with_row_and_opener(
     }
 
     if !dirty {
-        return DraftParse::Ready(typed);
+        return MergeOutcome::Ready(typed);
     }
-    match parser {
+    let reparsed = match parser {
         Some(parser) => parser(&query),
         None => LaunchDraft::parse(&query),
+    };
+    match reparsed {
+        DraftParse::Ready(merged) => MergeOutcome::Ready(merged),
+        DraftParse::Pending(pending) => {
+            let argv = typed.argv();
+            MergeOutcome::Blocked {
+                block: pending_block(pending),
+                fallback: Box::new(ResolvedFields::from_draft(&typed, &argv)),
+            }
+        }
+        DraftParse::Error(message) => {
+            let argv = typed.argv();
+            MergeOutcome::Blocked {
+                block: DraftBlock::Error {
+                    notice: message,
+                    hint: "fix the flag to launch",
+                },
+                fallback: Box::new(ResolvedFields::from_draft(&typed, &argv)),
+            }
+        }
     }
 }
 
-fn validate_blocking(input: &ResolveInput<'_>, fields: &ResolvedFields) -> Option<DraftBlock> {
+fn validate_blocking(
+    input: &ResolveInput<'_>,
+    fields: &ResolvedFields,
+    args: &[String],
+) -> Option<DraftBlock> {
     if let Some(name) = fields.name.as_deref()
         && let Err(err) = rimz::harness::plan::validate_agent_name(name)
     {
@@ -1238,6 +1395,13 @@ fn validate_blocking(input: &ResolveInput<'_>, fields: &ResolvedFields) -> Optio
                 hint: "fix the flag to launch",
             });
         }
+    }
+
+    if args.iter().any(|arg| arg.contains('\0')) {
+        return Some(DraftBlock::Error {
+            notice: "null byte cannot be passed to a launch".to_owned(),
+            hint: "fix the flag to launch",
+        });
     }
 
     None
@@ -1976,18 +2140,19 @@ fn project_where(
             }
         }
         Some(OwnedPlace::Cwd(path)) => {
+            let resolved = resolve_cwd_path(path, &setup.root);
             let same_as_opener = match &opener_place.place {
-                Place::Root => same_path(path, &setup.root),
-                Place::Cwd(open) => same_path(path, open),
+                Place::Root => same_path(&resolved, &setup.root),
+                Place::Cwd(open) => same_path(&resolved, open),
                 Place::Tree(tree_name) => setup
                     .trees
                     .as_deref()
                     .unwrap_or_default()
                     .iter()
                     .find(|tree| tree.name == *tree_name)
-                    .is_some_and(|tree| same_path(path, &tree.path)),
+                    .is_some_and(|tree| same_path(&resolved, &tree.path)),
             };
-            let is_root = same_path(path, &setup.root);
+            let is_root = same_path(&resolved, &setup.root);
             let (display, short) = if is_root {
                 let root_name = root_checkout_name(&setup.root);
                 (root_name.clone(), root_name)

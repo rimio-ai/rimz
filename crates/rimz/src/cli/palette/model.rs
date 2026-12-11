@@ -16,7 +16,7 @@ use rimz::store::snapshot::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::cli::agents_cmd::draft::{DraftParse, LaunchDraft, quote_word};
+use crate::cli::agents_cmd::draft::quote_word;
 
 use super::Mode;
 use super::launch::{
@@ -839,6 +839,7 @@ pub(super) struct PaletteState {
     pub(super) input_scroll: usize,
     pub(super) input_mode: InputMode,
     pub(super) notice: Option<Notice>,
+    history_load_notice: Option<String>,
     pub(super) closed: bool,
     pub(super) field: Option<ActiveField>,
     cards: Vec<Candidate>,
@@ -866,6 +867,7 @@ impl PaletteState {
             input_scroll: 0,
             input_mode: InputMode::Typing,
             notice: None,
+            history_load_notice: None,
             closed: false,
             field: None,
             cards: Vec::new(),
@@ -931,7 +933,14 @@ impl PaletteState {
             frame: 0,
         });
         self.notice = None;
+        self.history_load_notice = None;
         self.closed = false;
+    }
+
+    fn clear_transient_notice(&mut self, in_new: bool) {
+        if self.notice.take().is_none() && in_new {
+            self.history_load_notice = None;
+        }
     }
 
     pub(super) fn tick_launch(&mut self, elapsed: Duration, frame: usize) -> bool {
@@ -970,6 +979,7 @@ impl PaletteState {
                 self.launch_exec =
                     LaunchExecState::NeedsAnswer(LaunchNeedsAnswer { notice, detail });
                 self.notice = None;
+                self.history_load_notice = None;
                 self.closed = false;
             }
             LaunchChildOutcome::Failed { exit_code, stderr } => {
@@ -986,6 +996,7 @@ impl PaletteState {
                     detail,
                 });
                 self.notice = None;
+                self.history_load_notice = None;
                 self.closed = false;
             }
             LaunchChildOutcome::SpawnError(err) => {
@@ -1001,6 +1012,7 @@ impl PaletteState {
                     detail: msg.to_owned(),
                 });
                 self.notice = None;
+                self.history_load_notice = None;
                 self.closed = false;
             }
         }
@@ -1079,15 +1091,7 @@ impl PaletteState {
             .ready()
             .and_then(|setup| setup.history.load_notice.clone());
         self.launch = launch;
-        if let Some(text) = load_notice
-            && self.notice.is_none()
-            && matches!(self.launch_exec, LaunchExecState::Idle)
-        {
-            self.notice = Some(Notice {
-                tone: NoticeTone::Warn,
-                text,
-            });
-        }
+        self.history_load_notice = load_notice;
         if self.mode() == Mode::New {
             self.selected = if matches!(self.launch, LaunchDataState::Ready(_))
                 && let Some(replayed_args) = self.repeat_args.as_deref()
@@ -1532,19 +1536,12 @@ impl PaletteState {
         let Some(base) = self.resolve_committed_new_draft(&entries) else {
             return;
         };
-        let from_summary = match kind {
+        let initial_text = match kind {
             FormField::Name => base.summary.name.clone(),
             FormField::Prompt => base.summary.prompt.clone(),
             _ => None,
-        };
-        let initial_text = from_summary
-            .or_else(|| {
-                base.block
-                    .is_some()
-                    .then(|| self.seed_text_field_from_blocked_query(&entries, kind))
-                    .flatten()
-            })
-            .unwrap_or_default();
+        }
+        .unwrap_or_default();
         let mut active = ActiveField {
             kind,
             text: initial_text,
@@ -1605,35 +1602,6 @@ impl PaletteState {
         true
     }
 
-    fn seed_text_field_from_blocked_query(
-        &self,
-        entries: &[Entry],
-        kind: FormField,
-    ) -> Option<String> {
-        let profile = self.selected_new_row(entries)?.profile();
-        let raw = self.query.strip_prefix('+')?;
-        let (_, rest) = split_new_query(raw);
-        let (prefix, _) = rest.trim_end().rsplit_once(char::is_whitespace)?;
-        let prefix = prefix.trim_end();
-        if prefix.is_empty() {
-            return None;
-        }
-        let parse_input = format!("{} {prefix}", quote_word(&profile.name));
-        let parsed = match self.draft_parser.as_ref() {
-            Some(parser) => parser(&parse_input),
-            None => LaunchDraft::parse(&parse_input),
-        };
-        let DraftParse::Ready(draft) = parsed else {
-            return None;
-        };
-        let slots = draft.slots();
-        match kind {
-            FormField::Name => slots.name.map(str::to_owned),
-            FormField::Prompt => slots.prompt.map(str::to_owned),
-            _ => None,
-        }
-    }
-
     fn commit_active_text_field(&mut self) {
         let Some(active) = self.field.as_ref() else {
             return;
@@ -1658,7 +1626,7 @@ impl PaletteState {
             if next != active.selected {
                 active.selected = next;
                 active.touched = true;
-                self.notice = None;
+                self.clear_transient_notice(true);
             }
         }
     }
@@ -1753,7 +1721,7 @@ impl PaletteState {
                     {
                         active.touched = true;
                     }
-                    self.notice = None;
+                    self.clear_transient_notice(true);
                     KeyOutcome::Continue
                 }
                 (KeyCode::Char('u'), mods) if mods.contains(KeyModifiers::CONTROL) => {
@@ -1763,7 +1731,7 @@ impl PaletteState {
                         active.text.clear();
                         active.touched = true;
                     }
-                    self.notice = None;
+                    self.clear_transient_notice(true);
                     KeyOutcome::Continue
                 }
                 (KeyCode::Char(ch), mods)
@@ -1773,7 +1741,7 @@ impl PaletteState {
                         active.text.push(ch);
                         active.touched = true;
                     }
-                    self.notice = None;
+                    self.clear_transient_notice(true);
                     KeyOutcome::Continue
                 }
                 _ => KeyOutcome::Continue,
@@ -1811,7 +1779,7 @@ impl PaletteState {
                     InputMode::Navigating => {
                         self.field = None;
                         self.input_mode = InputMode::Navigating;
-                        self.notice = None;
+                        self.clear_transient_notice(true);
                     }
                 }
                 KeyOutcome::Continue
@@ -1824,7 +1792,7 @@ impl PaletteState {
                         .take()
                         .map_or(InputMode::Typing, |f| f.return_input_mode);
                     self.input_mode = return_mode;
-                    self.notice = None;
+                    self.clear_transient_notice(true);
                 } else {
                     self.input_mode = InputMode::Typing;
                     if let Some(active) = self.field.as_mut() {
@@ -1832,7 +1800,7 @@ impl PaletteState {
                         active.selected = 0;
                         active.scroll = 0;
                     }
-                    self.notice = None;
+                    self.clear_transient_notice(true);
                 }
                 KeyOutcome::Continue
             }
@@ -1843,7 +1811,7 @@ impl PaletteState {
                     active.selected = 0;
                     active.scroll = 0;
                 }
-                self.notice = None;
+                self.clear_transient_notice(true);
                 KeyOutcome::Continue
             }
             (KeyCode::Enter, _) => {
@@ -1886,7 +1854,7 @@ impl PaletteState {
                     active.scroll = 0;
                     active.touched = true;
                 }
-                self.notice = None;
+                self.clear_transient_notice(true);
                 KeyOutcome::Continue
             }
             _ => KeyOutcome::Continue,
@@ -2207,6 +2175,15 @@ impl PaletteState {
             });
         }
         if self.mode() == Mode::New
+            && matches!(self.launch_exec, LaunchExecState::Idle)
+            && let Some(text) = &self.history_load_notice
+        {
+            return Some(Notice {
+                tone: NoticeTone::Warn,
+                text: text.clone(),
+            });
+        }
+        if self.mode() == Mode::New
             && let Some(warning) = draft.and_then(|view| view.warning.as_ref())
         {
             return Some(Notice {
@@ -2456,7 +2433,7 @@ impl PaletteState {
             self.scroll = 0;
         }
         self.input_scroll = 0;
-        self.notice = None;
+        self.clear_transient_notice(old_mode == Mode::New);
         self.repeat_args = None;
         self.clear_launch_result_if_row_changed(prev_result_row);
     }
@@ -2645,6 +2622,7 @@ impl PaletteState {
     }
 
     pub(super) fn set_query(&mut self, query: String) {
+        let old_mode = self.mode();
         let prev_result_row = self.has_launch_result().then(|| self.selected_entry_id());
         self.field = None;
         self.cursor = query.len();
@@ -2652,7 +2630,7 @@ impl PaletteState {
         self.selected = 0;
         self.scroll = 0;
         self.input_scroll = 0;
-        self.notice = None;
+        self.clear_transient_notice(old_mode == Mode::New);
         self.repeat_args = None;
         self.clear_launch_result_if_row_changed(prev_result_row);
     }
@@ -2791,7 +2769,7 @@ impl PaletteState {
             .min(entries.len() - 1);
         if next != self.selected {
             self.selected = next;
-            self.notice = None;
+            self.clear_transient_notice(self.mode() == Mode::New);
             self.repeat_args = None;
             if self.has_launch_result() {
                 self.launch_exec = LaunchExecState::Idle;

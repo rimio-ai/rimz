@@ -798,10 +798,8 @@ fn launch_setup(
     let catalog = ModelCatalog::build(machine, runtime_paths, |kind| logins.default_key(kind));
     let profile_exists = |name: &str| profiles.iter().any(|profile| profile.name == name);
     let history = match rimz::launch_history::view(now, profile_exists) {
-        Ok(view) => FoldedHistory::from_view(view, &catalog),
-        Err(_) => {
-            FoldedHistory::from_unreadable_history(&machine.palette, profile_exists, &catalog)
-        }
+        Ok(view) => FoldedHistory::from_view(view, &profiles, &catalog),
+        Err(_) => FoldedHistory::from_unreadable_history(&machine.palette, &profiles, &catalog),
     };
     let resolved_efforts = launch::resolve_recent_efforts(
         &history,
