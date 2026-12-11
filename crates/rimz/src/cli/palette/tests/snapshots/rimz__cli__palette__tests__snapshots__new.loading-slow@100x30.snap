@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents launch                                                                     esc close
+ nothing to run                                                                           esc close

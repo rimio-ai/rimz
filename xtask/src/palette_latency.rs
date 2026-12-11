@@ -109,6 +109,7 @@ struct RunSample {
     alt_screen_ms: Option<f64>,
     cpr_ms: Option<f64>,
     frame_ms: f64,
+    ready_ms: Option<f64>,
     exit_ms: f64,
     cpr_count: usize,
 }
@@ -120,6 +121,7 @@ struct ModeSummary {
     runs: usize,
     alt_screen: Option<Stats>,
     frame: Stats,
+    ready: Option<Stats>,
     cpr_total: usize,
     samples: Vec<RunSample>,
 }
@@ -300,6 +302,10 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<()> {
                 samples.push(sample);
             }
             let frame_values: Vec<f64> = samples.iter().map(|sample| sample.frame_ms).collect();
+            let ready_values: Vec<f64> = samples
+                .iter()
+                .filter_map(|sample| sample.ready_ms)
+                .collect();
             let alt_values: Vec<f64> = samples
                 .iter()
                 .filter_map(|sample| sample.alt_screen_ms)
@@ -313,6 +319,9 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<()> {
                     .then(|| summarize_ms(&alt_values))
                     .transpose()?,
                 frame: summarize_ms(&frame_values)?,
+                ready: (!ready_values.is_empty())
+                    .then(|| summarize_ms(&ready_values))
+                    .transpose()?,
                 cpr_total,
                 samples,
             });
@@ -605,6 +614,7 @@ fn copy_seeded_home(source: &Path, rimz_home: &Path) -> Result<()> {
         "packs",
         "workflows",
         "skills",
+        "launch-history",
     ] {
         let src = source.join(dir);
         if src.is_dir() {
@@ -946,6 +956,7 @@ fn time_one_run(
     let mut cpr_ms = None;
     let mut cpr_count = 0usize;
     let mut frame_ms = None;
+    let mut ready_ms = None;
     let deadline = t0 + FRAME_TIMEOUT;
 
     while Instant::now() < deadline {
@@ -974,22 +985,32 @@ fn time_one_run(
                 }
                 parser.process(&chunk);
                 let footer = bottom_row(&parser, config.rows, config.cols);
-                if footer_matches_mode(&footer, mode, config.cards) {
-                    frame_ms = Some(elapsed);
-                    break;
-                }
                 let screen = parser.screen().contents();
-                if let Some(error) = screen_error_message(&screen, &footer) {
-                    let _ = writer.write_all(b"\x03");
-                    let _ = writer.flush();
-                    let _ = wait_child_bounded(&mut child);
-                    drop(writer);
-                    let _ = reader_thread.join();
-                    bail!(
-                        "{} mode={} run {run_number} rendered an error frame ({error}):\n{screen}",
-                        bin.display(),
-                        mode.as_str()
-                    );
+                match classify_frame(&screen, &footer, mode, config.cards) {
+                    FrameCheck::Error(error) => {
+                        let _ = writer.write_all(b"\x03");
+                        let _ = writer.flush();
+                        let _ = wait_child_bounded(&mut child);
+                        drop(writer);
+                        let _ = reader_thread.join();
+                        bail!(
+                            "{} mode={} run {run_number} rendered an error frame ({error}):\n{screen}",
+                            bin.display(),
+                            mode.as_str()
+                        );
+                    }
+                    FrameCheck::Ready { loader_ready } => {
+                        if frame_ms.is_none() {
+                            frame_ms = Some(elapsed);
+                        }
+                        if mode == ProbeMode::New && loader_ready && ready_ms.is_none() {
+                            ready_ms = Some(elapsed);
+                        }
+                        if frame_ms.is_some() && (mode != ProbeMode::New || ready_ms.is_some()) {
+                            break;
+                        }
+                    }
+                    FrameCheck::Pending => {}
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -1016,12 +1037,26 @@ fn time_one_run(
         drop(writer);
         let _ = reader_thread.join();
         bail!(
-            "{} mode={} run {run_number} did not draw expected footer within {}s:\n{screen}",
+            "{} mode={} run {run_number} did not draw expected first frame within {}s:\n{screen}",
             bin.display(),
             mode.as_str(),
             FRAME_TIMEOUT.as_secs()
         );
     };
+    if mode == ProbeMode::New && ready_ms.is_none() {
+        let screen = parser.screen().contents();
+        let _ = writer.write_all(b"\x03");
+        let _ = writer.flush();
+        let _ = wait_child_bounded(&mut child);
+        drop(writer);
+        let _ = reader_thread.join();
+        bail!(
+            "{} mode={} run {run_number} did not reach loader-ready frame within {}s:\n{screen}",
+            bin.display(),
+            mode.as_str(),
+            FRAME_TIMEOUT.as_secs()
+        );
+    }
 
     writer.write_all(b"\x03")?;
     writer.flush()?;
@@ -1044,6 +1079,7 @@ fn time_one_run(
         alt_screen_ms,
         cpr_ms,
         frame_ms,
+        ready_ms,
         exit_ms,
         cpr_count,
     })
@@ -1100,16 +1136,48 @@ fn scan_sequence(tail: &mut Vec<u8>, chunk: &[u8], needle: &[u8]) -> usize {
     count
 }
 
-fn footer_matches_mode(footer: &str, mode: ProbeMode, cards: usize) -> bool {
+#[derive(Debug, PartialEq, Eq)]
+enum FrameCheck {
+    Pending,
+    Ready { loader_ready: bool },
+    Error(String),
+}
+
+fn classify_frame(screen: &str, footer: &str, mode: ProbeMode, cards: usize) -> FrameCheck {
+    if let Some(error) = screen_error_message(screen, footer, mode, cards) {
+        return FrameCheck::Error(error);
+    }
+    if !frame_matches_mode(screen, footer, mode, cards) {
+        return FrameCheck::Pending;
+    }
+    let loader_ready = mode != ProbeMode::New || new_loader_ready(screen, footer);
+    FrameCheck::Ready { loader_ready }
+}
+
+fn frame_matches_mode(screen: &str, footer: &str, mode: ProbeMode, cards: usize) -> bool {
     match mode {
         ProbeMode::Cards if cards > 0 => footer.contains("$ rimz pane focus"),
         ProbeMode::Cards => footer.contains("esc close") || footer.contains("nothing to run"),
         ProbeMode::Commands => footer.contains("$ rimz agents list"),
-        ProbeMode::New => footer.contains("$ rimz agents launch"),
+        ProbeMode::New => {
+            screen.contains("[+ New]")
+                || footer.contains("esc close")
+                || footer.contains("$ rimz agents launch")
+        }
     }
 }
 
-fn screen_error_message(screen: &str, footer: &str) -> Option<String> {
+fn new_loader_ready(screen: &str, footer: &str) -> bool {
+    (screen.contains('▶') && footer.contains("$ rimz agents"))
+        || screen.contains("no matching profile")
+}
+
+fn screen_error_message(
+    screen: &str,
+    footer: &str,
+    mode: ProbeMode,
+    cards: usize,
+) -> Option<String> {
     for needle in [
         "no sidebar has published",
         "reading the room:",
@@ -1122,7 +1190,10 @@ fn screen_error_message(screen: &str, footer: &str) -> Option<String> {
             return Some(needle.to_owned());
         }
     }
-    if footer.starts_with("nothing to run") {
+    if mode != ProbeMode::New
+        && !(mode == ProbeMode::Cards && cards == 0)
+        && footer.starts_with("nothing to run")
+    {
         return Some("footer rendered `nothing to run`".to_owned());
     }
     None
@@ -1202,22 +1273,27 @@ fn print_report(report: &ProbeReport, json: bool) -> Result<()> {
     }
     println!();
     println!(
-        "| Binary | Mode | N | Alt-screen med (ms) | Frame med (ms) | Frame p90 (ms) | Min / Max (ms) | ESC[6n |"
+        "| Binary | Mode | N | Alt-screen med (ms) | Frame med (ms) | Frame p90 (ms) | Ready med (ms) | Min / Max (ms) | ESC[6n |"
     );
-    println!("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+    println!("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
     for row in &report.results {
         let alt = row.alt_screen.map_or_else(
             || "n/a".to_owned(),
             |stats| format!("{:.1}", stats.median_ms),
         );
+        let ready = row.ready.map_or_else(
+            || "n/a".to_owned(),
+            |stats| format!("{:.1}", stats.median_ms),
+        );
         println!(
-            "| {} | {} | {} | {} | {:.1} | {:.1} | {:.1} / {:.1} | {} |",
+            "| {} | {} | {} | {} | {:.1} | {:.1} | {} | {:.1} / {:.1} | {} |",
             row.binary,
             row.mode.as_str(),
             row.runs,
             alt,
             row.frame.median_ms,
             row.frame.p90_ms,
+            ready,
             row.frame.min_ms,
             row.frame.max_ms,
             row.cpr_total
@@ -1346,41 +1422,94 @@ mod tests {
 
     #[test]
     fn footer_and_error_screen_classification_match_baseline_and_branch() {
-        assert!(footer_matches_mode(
-            "$ rimz pane focus %0          ⏎ go to pane  esc for j/k",
-            ProbeMode::Cards,
-            31
-        ));
-        assert!(footer_matches_mode(
-            "$ rimz agents list                     ⏎ run  esc for j/k",
-            ProbeMode::Commands,
-            31
-        ));
-        assert!(footer_matches_mode(
-            "$ rimz agents launch                           esc close",
-            ProbeMode::New,
-            31
-        ));
-        assert!(footer_matches_mode(
-            "$ rimz agents launch profile-01",
-            ProbeMode::New,
-            31
-        ));
-        assert!(!footer_matches_mode("nothing to run", ProbeMode::Cards, 31));
-        assert!(screen_error_message("reading the room: boom", "nothing to run").is_some());
-        assert!(
-            screen_error_message(
-                "no live RimZ room `foo`; run `rimz start` first",
-                "nothing to run"
-            )
-            .is_some()
+        assert_eq!(
+            classify_frame(
+                "[Agents] + New > Commands\n$ rimz pane focus %0",
+                "$ rimz pane focus %0          ⏎ go to pane  esc for j/k",
+                ProbeMode::Cards,
+                31
+            ),
+            FrameCheck::Ready { loader_ready: true }
         );
+        assert_eq!(
+            classify_frame(
+                "Agents + New [> Commands]\n$ rimz agents list",
+                "$ rimz agents list                     ⏎ run  esc for j/k",
+                ProbeMode::Commands,
+                31
+            ),
+            FrameCheck::Ready { loader_ready: true }
+        );
+        assert_eq!(
+            classify_frame(
+                "  Agents  [+ New]  > Commands\n+\nnothing to run    esc close",
+                "nothing to run                                     esc close",
+                ProbeMode::New,
+                31
+            ),
+            FrameCheck::Ready {
+                loader_ready: false
+            }
+        );
+        assert_eq!(
+            classify_frame(
+                "  Agents  [+ New]  > Commands\n▶ brainstormer\n$ rimz agents launch brainstormer",
+                "$ rimz agents launch brainstormer                   ⏎ launch",
+                ProbeMode::New,
+                31
+            ),
+            FrameCheck::Ready { loader_ready: true }
+        );
+        assert_eq!(
+            classify_frame(
+                "  Agents  [+ New]  > Commands\n  no matching profile",
+                "nothing to run                             ⌫ erase  esc for j/k",
+                ProbeMode::New,
+                31
+            ),
+            FrameCheck::Ready { loader_ready: true }
+        );
+        assert!(matches!(
+            classify_frame(
+                "  Agents  [+ New]  > Commands\nno live RimZ room `foo`; run `rimz start` first",
+                "nothing to run                                     esc close",
+                ProbeMode::New,
+                31
+            ),
+            FrameCheck::Error(_)
+        ));
+        assert!(matches!(
+            classify_frame(
+                "[Agents] + New > Commands\nreading the room: boom",
+                "nothing to run",
+                ProbeMode::Cards,
+                31
+            ),
+            FrameCheck::Error(_)
+        ));
+        assert!(matches!(
+            classify_frame(
+                "[Agents] + New > Commands",
+                "nothing to run",
+                ProbeMode::Cards,
+                31
+            ),
+            FrameCheck::Error(_)
+        ));
+    }
+
+    #[test]
+    fn copy_seeded_home_copies_launch_history() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let hist = src.path().join("launch-history");
+        std::fs::create_dir_all(&hist).unwrap();
+        std::fs::write(hist.join("combinations.json"), "{}").unwrap();
+        copy_seeded_home(src.path(), dst.path()).unwrap();
         assert!(
-            screen_error_message(
-                "[Agents] + New > Commands\n$ rimz agents list",
-                "$ rimz agents list"
-            )
-            .is_none()
+            dst.path()
+                .join("launch-history/combinations.json")
+                .is_file()
         );
     }
 

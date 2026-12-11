@@ -2370,14 +2370,9 @@ impl PaletteState {
     ) -> FooterCommand {
         if self.mode() == Mode::New {
             match &self.launch {
-                LaunchDataState::Loading { .. } => {
-                    return FooterCommand {
-                        text: "$ rimz agents launch".to_owned(),
-                        prompt: None,
-                        enabled: false,
-                    };
-                }
-                LaunchDataState::NoLiveRoom(_) | LaunchDataState::ConfigError(_) => {
+                LaunchDataState::Loading { .. }
+                | LaunchDataState::NoLiveRoom(_)
+                | LaunchDataState::ConfigError(_) => {
                     return FooterCommand {
                         text: "nothing to run".to_owned(),
                         prompt: None,

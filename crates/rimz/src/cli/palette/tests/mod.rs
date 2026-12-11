@@ -1890,10 +1890,7 @@ fn loading_state_keeps_typed_filter_blocks_enter_and_selects_first_match_on_arri
         &LaunchDataState::Loading { slow: false }
     );
     assert!(state.list_message().is_none());
-    assert_eq!(
-        state.footer_command(),
-        ("$ rimz agents launch".to_owned(), false)
-    );
+    assert_eq!(state.footer_command(), ("nothing to run".to_owned(), false));
 
     // Typing while loading is kept; Enter and movement do nothing.
     for ch in "rev".chars() {
