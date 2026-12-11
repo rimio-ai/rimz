@@ -297,7 +297,7 @@ fn resolve_forge(origin: Option<&str>) -> ForgeResolution {
     };
     let kind = match cli {
         ForgeCli::Gh => ForgeKind::Github,
-        ForgeCli::Tea => ForgeKind::Gitea,
+        ForgeCli::Gt => ForgeKind::Gitea,
     };
     ForgeResolution {
         forge: Some(ForgeInfo {

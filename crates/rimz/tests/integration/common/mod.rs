@@ -26,8 +26,8 @@ mod shim;
 mod skip;
 #[cfg(unix)]
 pub(crate) use shim::{
-    gh_fork_head, gh_same_repo_head, tea_fork_head, tea_same_repo_head, write_gh_pr_head_shim,
-    write_tea_pr_head_shim,
+    gh_fork_head, gh_same_repo_head, gt_fork_head, gt_same_repo_head, write_gh_pr_head_shim,
+    write_gt_pr_head_shim,
 };
 #[cfg(unix)]
 pub(crate) mod ssh_trace;

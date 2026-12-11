@@ -8,7 +8,7 @@ use crate::store::snapshot::PrStack;
 
 const PATH: &str = "/repo-worktrees/feat";
 const GH_REPO: &str = "gh:github.com:org/repo";
-const TEA_REPO: &str = "tea:codeberg.org:org/repo";
+const GT_REPO: &str = "gt:codeberg.org:org/repo";
 
 fn checkout(branch: Option<&str>, head: Option<&str>) -> CheckoutInfo {
     CheckoutInfo {
@@ -24,7 +24,7 @@ fn gh_forge() -> ForgeResolution {
     resolve_forge(Some("https://github.com/org/repo.git"))
 }
 
-fn tea_forge() -> ForgeResolution {
+fn gt_forge() -> ForgeResolution {
     resolve_forge(Some("https://codeberg.org/org/repo.git"))
 }
 
@@ -187,9 +187,9 @@ fn projects_gitea_base_only_open_pr_with_unknown_github_fields() {
     };
     let cache = PrStateCache {
         states: BTreeMap::from([(PATH.to_owned(), link)]),
-        path_repos: BTreeMap::from([(PATH.to_owned(), TEA_REPO.to_owned())]),
+        path_repos: BTreeMap::from([(PATH.to_owned(), GT_REPO.to_owned())]),
         repos: BTreeMap::from([(
-            TEA_REPO.to_owned(),
+            GT_REPO.to_owned(),
             RepoProbe {
                 refreshed_at_ms: 1_700_000_000_000,
                 ok: true,
@@ -204,12 +204,12 @@ fn projects_gitea_base_only_open_pr_with_unknown_github_fields() {
     let value = serde_json::to_value(project_status(
         checkout(Some("feat"), Some("gitea-sha")),
         None,
-        tea_forge(),
+        gt_forge(),
         Some(&cache),
     ))
     .unwrap();
     assert_eq!(value["forge"]["kind"], "gitea");
-    assert_eq!(value["forge"]["cli"], "tea");
+    assert_eq!(value["forge"]["cli"], "gt");
     assert_eq!(value["pr"]["base"], "main");
     assert_eq!(value["pr"]["head"], Value::Null);
     assert_eq!(value["pr"]["review"], Value::Null);

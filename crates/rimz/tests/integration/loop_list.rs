@@ -3041,7 +3041,7 @@ fn closed_pull_requests_and_fired_gone_checkouts_read_alike_in_list_and_reader()
 #[test]
 fn forge_conditions_refuse_and_need_you_without_a_supported_forge() {
     const NO_FORGE: &str = "no supported forge for this checkout";
-    const NO_FORGE_FIX: &str = "RimZ reads a git checkout whose `origin` remote is on github.com (through `gh`) or on a host whose name contains gitea, forgejo or codeberg (through `tea`), so wait on something else here";
+    const NO_FORGE_FIX: &str = "RimZ reads a git checkout whose `origin` remote is on github.com (through `gh`) or on a host whose name contains gitea, forgejo or codeberg (through `gt`), so wait on something else here";
     let env = Env::new();
     env.record(&env.project_root);
     let state = env.state_path_for(&env.project_root);

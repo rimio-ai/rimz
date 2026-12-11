@@ -392,7 +392,7 @@ mod tests {
                     "ok": true,
                     "consecutive_failures": 0
                 },
-                "tea:codeberg.org:org/repo": {
+                "gt:codeberg.org:org/repo": {
                     "refreshed_at_ms": 2_000,
                     "ok": false,
                     "consecutive_failures": 2
@@ -423,11 +423,11 @@ mod tests {
         assert_eq!(old.repos["gh:github.com:org/repo"].last_ok_at_ms, None);
         assert_eq!(old.repos["gh:github.com:org/repo"].failure_reason, None);
         assert_eq!(
-            old.repos["tea:codeberg.org:org/repo"].last_ok_at_ms(),
+            old.repos["gt:codeberg.org:org/repo"].last_ok_at_ms(),
             None,
             "old ok=false RepoProbe has no known last success"
         );
-        assert_eq!(old.repos["tea:codeberg.org:org/repo"].failure_reason, None);
+        assert_eq!(old.repos["gt:codeberg.org:org/repo"].failure_reason, None);
     }
 
     #[test]
@@ -447,7 +447,7 @@ mod tests {
                     },
                 ),
                 (
-                    "tea:codeberg.org:org/repo".to_owned(),
+                    "gt:codeberg.org:org/repo".to_owned(),
                     RepoProbe {
                         refreshed_at_ms: 4_000,
                         ok: true,
@@ -465,7 +465,7 @@ mod tests {
             "auth"
         );
         assert!(
-            encoded["repos"]["tea:codeberg.org:org/repo"]
+            encoded["repos"]["gt:codeberg.org:org/repo"]
                 .get("failure_reason")
                 .is_none(),
             "failure_reason is omitted when None"

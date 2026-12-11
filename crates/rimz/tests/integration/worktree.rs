@@ -35,8 +35,8 @@ use crate::common::git::{
 use crate::common::git::{configure_gitea_origin_rewrite, configure_github_origin_rewrite};
 #[cfg(unix)]
 use crate::common::{
-    gh_fork_head, gh_same_repo_head, path_with_front, tea_fork_head, tea_same_repo_head,
-    write_gh_pr_head_shim, write_tea_pr_head_shim,
+    gh_fork_head, gh_same_repo_head, gt_fork_head, gt_same_repo_head, path_with_front,
+    write_gh_pr_head_shim, write_gt_pr_head_shim,
 };
 
 #[cfg(unix)]
@@ -2801,7 +2801,7 @@ fn worktree_new_from_pr_adopts_matching_local_branch() {
 
 #[cfg(unix)]
 #[test]
-fn worktree_new_from_pr_adopts_matching_local_branch_from_tea() {
+fn worktree_new_from_pr_adopts_matching_local_branch_from_gt() {
     if git_missing() {
         return;
     }
@@ -2810,7 +2810,7 @@ fn worktree_new_from_pr_adopts_matching_local_branch_from_tea() {
     let (pr_head, _) = publish_pr_ref(&env, "refs/pull/1/head");
     git(&env.project_root, &["branch", "feature", pr_head.as_str()]);
     configure_gitea_origin_rewrite(&env);
-    let shim_dir = write_tea_pr_head_shim(&env, tea_same_repo_head());
+    let shim_dir = write_gt_pr_head_shim(&env, gt_same_repo_head());
 
     env.rimz()
         .args(["worktree", "new", "--from-pr", "1"])
@@ -3564,7 +3564,7 @@ fn worktree_new_from_fork_pr_tracks_fork_from_gh() {
 
 #[cfg(unix)]
 #[test]
-fn worktree_new_from_fork_pr_tracks_fork_from_tea() {
+fn worktree_new_from_fork_pr_tracks_fork_from_gt() {
     if git_missing() {
         return;
     }
@@ -3572,7 +3572,7 @@ fn worktree_new_from_fork_pr_tracks_fork_from_tea() {
     env.record(&env.project_root);
     let (pr_head, _) = publish_pr_ref(&env, "refs/pull/1/head");
     configure_gitea_origin_rewrite(&env);
-    let shim_dir = write_tea_pr_head_shim(&env, tea_fork_head());
+    let shim_dir = write_gt_pr_head_shim(&env, gt_fork_head());
 
     env.rimz()
         .args(["worktree", "new", "--from-pr", "1"])

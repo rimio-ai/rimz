@@ -93,14 +93,13 @@ fn github_stack_open_alias_is_required_and_excludes_forks() {
 }
 
 #[test]
-fn tea_stack_open_set_tolerates_base_objects_and_excludes_forks() {
-    let raw = r#"[{"index":"1","state":"open","head":"a","base":"main"},{"index":"2","state":"open","head":"b","base":{"ref":"a"}},{"index":"3","state":"open","head":"me:feature","base":"b"}]"#;
+fn gt_2_1_0_stack_open_set_excludes_forks_and_deleted_forks() {
+    let raw = r#"[{"base":"main","created_at":"2026-09-25T07:58:38Z","head":"a","head_repo":"org/repo","number":1,"state":"open"},{"base":"a","created_at":"2026-09-25T08:00:00Z","head":"b","head_repo":"ORG/Repo","number":2,"state":"open"},{"base":"b","created_at":"2026-09-25T08:05:00Z","head":"feature","head_repo":"alice/repo","number":3,"state":"open"},{"base":"b","created_at":"2026-09-25T08:10:00Z","head":"deleted-fork","head_repo":"","number":4,"state":"open"},{"base":"b","created_at":"2026-09-25T08:15:00Z","head":"missing-repo","number":5,"state":"open"}]"#;
     assert_eq!(
-        parse_tea_open_prs(raw).unwrap(),
+        parse_gt_open_prs(raw, "org/repo").unwrap(),
         [open_pr(1, "a", "main"), open_pr(2, "b", "a")]
     );
-    assert_eq!(parse_tea_pr_list_links(raw).unwrap()["feature"].number, 3);
-    assert!(tea_pr_list_args("open", None).contains(&"index,state,head,base,created"));
+    assert_eq!(parse_gt_pr_list_links(raw).unwrap()["feature"].number, 3);
 }
 
 #[test]
@@ -214,7 +213,7 @@ fn maps_remote_hosts_to_forge_cli() {
     ] {
         assert_eq!(
             RemoteRepo::parse(remote).and_then(|repo| repo.forge_cli()),
-            Some(ForgeCli::Tea),
+            Some(ForgeCli::Gt),
             "{remote}"
         );
     }
@@ -308,12 +307,63 @@ fn parses_gh_pr_heads() {
 }
 
 #[test]
-fn parses_tea_pr_heads() {
+fn remote_repo_origin_url_strips_http_userinfo_only() {
+    let cases = [
+        (
+            "https://gitea.example.test/org/repo.git",
+            "https://gitea.example.test/org/repo.git",
+        ),
+        (
+            "https://user:secret@gitea.example.test/org/repo.git",
+            "https://gitea.example.test/org/repo.git",
+        ),
+        (
+            "https://user@gitea.example.test/org/repo.git",
+            "https://gitea.example.test/org/repo.git",
+        ),
+        (
+            "https://:secret@gitea.example.test/org/repo.git",
+            "https://gitea.example.test/org/repo.git",
+        ),
+        (
+            "https://@gitea.example.test/org/repo.git",
+            "https://gitea.example.test/org/repo.git",
+        ),
+        (
+            "http://user:pass@gitea.example.test:3000/base/org/repo.git",
+            "http://gitea.example.test:3000/base/org/repo.git",
+        ),
+        (
+            "git@gitea.example.test:org/repo.git",
+            "git@gitea.example.test:org/repo.git",
+        ),
+        (
+            "ssh://git@gitea.example.test:22/org/repo.git",
+            "ssh://git@gitea.example.test:22/org/repo.git",
+        ),
+        (
+            "ssh://git@gitea.example.test:2222/org/repo.git",
+            "ssh://git@gitea.example.test:2222/org/repo.git",
+        ),
+    ];
+    let actual: Vec<(&str, String)> = cases
+        .iter()
+        .map(|(raw, _)| (*raw, RemoteRepo::parse(raw).unwrap().origin_url()))
+        .collect();
+    let expected: Vec<(&str, String)> = cases
+        .iter()
+        .map(|(raw, expected)| (*raw, (*expected).to_owned()))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn parses_gt_pr_heads() {
     assert_eq!(
-        parse_tea_pr_head_json(
+        parse_gt_pr_head_json(
             r#"{
-                "head":{"label":"feature","ref":"refs/pull/1/head","sha":"abc123","repo":{"full_name":"org/repo","owner":{"login":"org"}}},
-                "base":{"label":"main","ref":"main","repo":{"full_name":"ORG/Repo"}}
+                "head":{"label":"feature","ref":"refs/pull/1/head","sha":"abc123","repo_id":1,"repo":{"full_name":"org/repo","owner":{"login":"org"}}},
+                "base":{"label":"main","ref":"main","sha":"def456","repo_id":1,"repo":{"full_name":"ORG/Repo"}}
             }"#
         )
         .unwrap(),
@@ -325,10 +375,10 @@ fn parses_tea_pr_heads() {
         }
     );
     assert_eq!(
-        parse_tea_pr_head_json(
+        parse_gt_pr_head_json(
             r#"{
-                "head":{"label":"feature","ref":"refs/pull/1/head","sha":"abc123","repo":{"full_name":"alice/fork","owner":{"login":"alice"}}},
-                "base":{"label":"main","ref":"main","repo":{"full_name":"org/repo"}}
+                "head":{"label":"feature","ref":"refs/pull/1/head","sha":"abc123","repo_id":2,"repo":{"full_name":"alice/fork","owner":{"login":"alice"}}},
+                "base":{"label":"main","ref":"main","sha":"def456","repo_id":1,"repo":{"full_name":"org/repo"}}
             }"#
         )
         .unwrap(),
@@ -340,7 +390,7 @@ fn parses_tea_pr_heads() {
         }
     );
     assert_eq!(
-        parse_tea_pr_head_json(
+        parse_gt_pr_head_json(
             r#"{
                 "head":{"label":"feature","ref":"refs/pull/1/head","repo":null},
                 "base":{"label":"main","ref":"main","repo":{"full_name":"org/repo"}}
@@ -355,7 +405,7 @@ fn parses_tea_pr_heads() {
         }
     );
     assert_eq!(
-        parse_tea_pr_head_json(r#"{"head":{"label":"feature","repo":{"full_name":"org/repo"}}}"#)
+        parse_gt_pr_head_json(r#"{"head":{"label":"feature","repo":{"full_name":"org/repo"}}}"#)
             .unwrap(),
         PrHead {
             branch: "feature".to_owned(),
@@ -365,15 +415,15 @@ fn parses_tea_pr_heads() {
         }
     );
     assert!(
-        parse_tea_pr_head_json(
-            r#"{"head":"feat/native-boros-adapter","headSha":"9c94455afb3cd7a58a6403e8e5cb423e6cdaa52d"}"#
+        parse_gt_pr_head_json(
+            r#"{"head":"feat/native-boros-adapter","head_sha":"9c94455afb3cd7a58a6403e8e5cb423e6cdaa52d"}"#
         )
         .unwrap_err()
-        .contains("tea PR payload")
+        .contains("gt PR payload")
     );
     assert_eq!(
-        parse_tea_pr_head_json(r#"{"head":{"label":"","ref":"refs/pull/1/head"}}"#).unwrap_err(),
-        "tea PR head branch is empty"
+        parse_gt_pr_head_json(r#"{"head":{"label":"","ref":"refs/pull/1/head"}}"#).unwrap_err(),
+        "gt PR head branch is empty"
     );
 }
 
@@ -1252,77 +1302,76 @@ fn rejects_incomplete_or_error_github_bulk_responses() {
 }
 
 #[test]
-fn parses_tea_pr_list_and_detail_json() {
-    let list =
-        r#"[{"index":"916","state":"merged","head":"mill-cli","created":"2026-07-18T01:25:14Z"}]"#;
+fn parses_gt_2_1_0_pr_list_and_detail_json() {
+    let list = r#"[{"base":"main","created_at":"2026-09-25T07:58:38Z","head":"mill-cli","head_repo":"org/repo","number":916,"state":"merged"}]"#;
     assert_eq!(
-        parse_tea_pr_list_json(list, "mill-cli").unwrap(),
+        parse_gt_pr_list_json(list, "mill-cli").unwrap(),
         Some(PrCandidate {
             number: 916,
             state: WorktreePrState::Merged,
-            created_at: Some("2026-07-18T01:25:14Z".parse().unwrap()),
+            created_at: Some("2026-09-25T07:58:38Z".parse().unwrap()),
         })
     );
     assert_eq!(
-        parse_tea_pr_detail_json(
+        parse_gt_pr_detail_json(
             r#"{
                 "state":"closed",
                 "merged":true,
-                "created_at":"2026-07-18T01:20:14Z",
-                "merged_at":"2026-07-18T03:25:14+02:00",
+                "created_at":"2026-09-25T09:58:38+02:00",
+                "merged_at":"2026-09-25T10:28:54+02:00",
                 "merge_commit_sha":"ed3c062267135fa5195374b7b561c458ac399a98",
-                "head":{"sha":"4c915ee98590bad6897a7a864cd635b7cdfe937d"}
+                "head":{"label":"mill-cli","ref":"refs/pull/916/head","sha":"4c915ee98590bad6897a7a864cd635b7cdfe937d","repo_id":1,"repo":{"full_name":"org/repo"}}
             }"#
         )
         .unwrap(),
-        TeaPrDetail {
+        GtPrDetail {
             state: Some(WorktreePrState::Merged),
-            created_at: Some("2026-07-18T01:20:14Z".parse().unwrap()),
+            created_at: Some("2026-09-25T09:58:38+02:00".parse().unwrap()),
             merged_sha: Some("ed3c062267135fa5195374b7b561c458ac399a98".to_owned()),
             head_sha: Some("4c915ee98590bad6897a7a864cd635b7cdfe937d".to_owned()),
         }
     );
     assert_eq!(
-        parse_tea_pr_detail_json(
+        parse_gt_pr_detail_json(
             r#"{
                 "state":"closed",
                 "merged":false,
                 "merged_at":null,
-                "head":{"sha":"closed-head-sha"}
+                "head":{"label":"mill-cli","ref":"mill-cli","sha":"closed-head-sha"}
             }"#
         )
         .unwrap(),
-        TeaPrDetail {
+        GtPrDetail {
             state: Some(WorktreePrState::Closed),
             created_at: None,
             merged_sha: None,
             head_sha: Some("closed-head-sha".to_owned()),
         }
     );
-    assert_eq!(parse_tea_pr_list_json("[]", "mill-cli").unwrap(), None);
-    assert!(parse_tea_pr_list_json("{}", "mill-cli").is_err());
+    assert_eq!(parse_gt_pr_list_json("[]", "mill-cli").unwrap(), None);
+    assert!(parse_gt_pr_list_json("{}", "mill-cli").is_err());
 }
 
 #[test]
-fn parses_tea_pr_list_links_by_head_branch() {
+fn parses_gt_2_1_0_pr_list_links_by_head_branch() {
     let payload = r#"[
-        {"number": "7", "head": "me:feature", "state": "closed"},
-        {"index": 8, "head": {"branch": "feature"}, "state": "open"},
-        {"id": "9", "head": {"label": "owner:feature"}, "state": "closed", "merged": true},
-        {"index": 10, "source_branch": "other", "state": "open"}
+        {"base":"main","created_at":"2026-09-20T09:33:19Z","head":"feature","head_repo":"org/repo","number":7,"state":"closed"},
+        {"base":"main","created_at":"2026-09-20T12:33:08Z","head":"feature","head_repo":"org/repo","number":8,"state":"open"},
+        {"base":"main","created_at":"2026-09-25T07:58:38Z","head":"feature","head_repo":"org/repo","number":9,"state":"merged"},
+        {"base":"main","created_at":null,"head":"other","head_repo":"org/repo","number":10,"state":"open"}
     ]"#;
-    let links = parse_tea_pr_list_links(payload).unwrap();
+    let links = parse_gt_pr_list_links(payload).unwrap();
 
     assert_eq!(
         links.get("feature"),
         Some(&PrCandidate {
             number: 9,
             state: WorktreePrState::Merged,
-            created_at: None,
+            created_at: Some("2026-09-25T07:58:38Z".parse().unwrap()),
         })
     );
     assert_eq!(
-        parse_tea_pr_list_json(payload, "feature").unwrap(),
+        parse_gt_pr_list_json(payload, "feature").unwrap(),
         links.get("feature").cloned()
     );
     assert_eq!(
@@ -1333,41 +1382,100 @@ fn parses_tea_pr_list_links_by_head_branch() {
             created_at: None,
         })
     );
-    assert!(parse_tea_pr_list_links("{}").is_err());
-    assert!(parse_tea_pr_list_json("{}", "feature").is_err());
+    assert!(parse_gt_pr_list_links("{}").is_err());
+    assert!(parse_gt_pr_list_json("{}", "feature").is_err());
 }
 
 #[test]
-fn tea_pr_list_args_thread_limit_state_and_repo() {
-    let args = tea_pr_list_args("all", Some("org/repo"));
-    assert!(args.windows(2).any(|window| window == ["--state", "all"]));
-    assert!(args.windows(2).any(|window| window == ["--limit", "500"]));
-    assert!(
-        args.windows(2)
-            .any(|window| window == ["--repo", "org/repo"])
+fn gt_pr_list_and_api_args_pin_origin_url_and_no_input() {
+    assert_eq!(
+        gt_pr_list_args("open", "git@gitea.example.test:org/repo.git"),
+        vec![
+            "pr",
+            "list",
+            "--state",
+            "open",
+            "--limit",
+            "500",
+            "--json",
+            "number,state,head,head_repo,base,created_at",
+            "-R",
+            "git@gitea.example.test:org/repo.git",
+            "--no-input",
+        ]
     );
-
-    let bare = tea_pr_list_args("open", None);
-    assert!(bare.windows(2).any(|window| window == ["--limit", "500"]));
-    assert!(!bare.contains(&"--repo"));
+    assert_eq!(
+        gt_pr_list_args("all", "https://gitea.example.test/org/repo.git"),
+        vec![
+            "pr",
+            "list",
+            "--state",
+            "all",
+            "--limit",
+            "500",
+            "--json",
+            "number,state,head,head_repo,base,created_at",
+            "-R",
+            "https://gitea.example.test/org/repo.git",
+            "--no-input",
+        ]
+    );
+    assert_eq!(
+        gt_api_args(
+            "repos/org/repo/commits/main/status",
+            "git@gitea.example.test:org/repo.git",
+        ),
+        vec![
+            "api",
+            "repos/org/repo/commits/main/status",
+            "-R",
+            "git@gitea.example.test:org/repo.git",
+            "--no-input",
+        ]
+    );
 }
 
 #[test]
 fn forge_cli_builds_and_decodes_head_commands() {
+    let gh_remote = RemoteRepo::parse("https://github.com/org/repo.git").unwrap();
+    let gt_ssh = RemoteRepo::parse("git@gitea.example.test:org/repo.git").unwrap();
+    let gt_https_cred =
+        RemoteRepo::parse("https://user:secret@gitea.example.test/org/repo.git").unwrap();
+    let gt_no_slug = RemoteRepo::parse("https://gitea.example.test/repo.git").unwrap();
+
     assert_eq!(
-        ForgeCli::Gh.pr_head_args(42, None).unwrap().join(" "),
-        "pr view 42 --json headRefName,headRepository,headRepositoryOwner,isCrossRepository"
+        ForgeCli::Gh.pr_head_args(42, &gh_remote).unwrap(),
+        vec![
+            "pr",
+            "view",
+            "42",
+            "--json",
+            "headRefName,headRepository,headRepositoryOwner,isCrossRepository",
+        ]
     );
     assert_eq!(
-        ForgeCli::Tea
-            .pr_head_args(42, Some("org/repo"))
-            .unwrap()
-            .join(" "),
-        "api repos/org/repo/pulls/42 --repo org/repo"
+        ForgeCli::Gt.pr_head_args(42, &gt_ssh).unwrap(),
+        vec![
+            "api",
+            "repos/org/repo/pulls/42",
+            "-R",
+            "git@gitea.example.test:org/repo.git",
+            "--no-input",
+        ]
     );
     assert_eq!(
-        ForgeCli::Tea.pr_head_args(42, None).unwrap_err(),
-        "could not derive the origin repository for tea"
+        ForgeCli::Gt.pr_head_args(42, &gt_https_cred).unwrap(),
+        vec![
+            "api",
+            "repos/org/repo/pulls/42",
+            "-R",
+            "https://gitea.example.test/org/repo.git",
+            "--no-input",
+        ]
+    );
+    assert_eq!(
+        ForgeCli::Gt.pr_head_args(42, &gt_no_slug).unwrap_err(),
+        "could not derive the origin repository for gt"
     );
     assert_eq!(
         ForgeCli::Gh
@@ -1379,7 +1487,7 @@ fn forge_cli_builds_and_decodes_head_commands() {
         "feature"
     );
     assert_eq!(
-        ForgeCli::Tea
+        ForgeCli::Gt
             .decode_pr_head(r#"{"head":{"label":"feature"}}"#)
             .unwrap()
             .branch,
@@ -1388,7 +1496,7 @@ fn forge_cli_builds_and_decodes_head_commands() {
 }
 
 #[test]
-fn parses_tea_combined_commit_status() {
+fn parses_gt_combined_commit_status() {
     for (state, expected) in [
         ("success", WorktreeCi::Passing),
         ("pending", WorktreeCi::Pending),
@@ -1396,15 +1504,17 @@ fn parses_tea_combined_commit_status() {
         ("error", WorktreeCi::Failing),
         ("warning", WorktreeCi::Failing),
     ] {
-        let raw = format!(r#"{{"state":"{state}","sha":" pushed "}}"#);
+        let raw = format!(
+            r#"{{"state":"{state}","sha":" pushed ","total_count":1,"statuses":[{{"state":"{state}"}}],"repository":{{}},"commit_url":"https://gitea.example.test/api/v1/repos/org/repo/git/commits/pushed","url":"https://gitea.example.test/api/v1/repos/org/repo/statuses/pushed"}}"#
+        );
         assert_eq!(
-            parse_tea_combined_status(&raw).unwrap(),
+            parse_gt_combined_status(&raw).unwrap(),
             (Some(expected), Some("pushed".to_owned()))
         );
         for sha in [None, Some(""), Some("  ")] {
-            let raw = serde_json::json!({"state": state, "sha": sha});
+            let raw = serde_json::json!({"state": state, "sha": sha, "total_count": 1});
             assert_eq!(
-                parse_tea_combined_status(&raw.to_string()).unwrap(),
+                parse_gt_combined_status(&raw.to_string()).unwrap(),
                 (Some(expected), None)
             );
         }
@@ -1417,13 +1527,13 @@ fn parses_tea_combined_commit_status() {
         r#"{"message":"not found"}"#,
         r#"{"state":"unknown","sha":"pushed"}"#,
     ] {
-        assert_eq!(parse_tea_combined_status(raw).unwrap(), (None, None));
+        assert_eq!(parse_gt_combined_status(raw).unwrap(), (None, None));
     }
-    assert!(parse_tea_combined_status("[]").is_err());
+    assert!(parse_gt_combined_status("[]").is_err());
 }
 
 #[test]
-fn tea_combined_status_without_statuses_has_no_verdict() {
+fn gt_combined_status_without_statuses_has_no_verdict() {
     // Gitea's answer for a commit no check reported on: the aggregate reads pending.
     for state in ["pending", "success"] {
         for statuses in [serde_json::Value::Null, serde_json::json!([])] {
@@ -1434,14 +1544,14 @@ fn tea_combined_status_without_statuses_has_no_verdict() {
                 "statuses": statuses,
             });
             assert_eq!(
-                parse_tea_combined_status(&raw.to_string()).unwrap(),
+                parse_gt_combined_status(&raw.to_string()).unwrap(),
                 (None, None),
                 "{raw}"
             );
         }
         let raw = serde_json::json!({"state": state, "sha": "head", "total_count": 0});
         assert_eq!(
-            parse_tea_combined_status(&raw.to_string()).unwrap(),
+            parse_gt_combined_status(&raw.to_string()).unwrap(),
             (None, None)
         );
     }
@@ -1460,7 +1570,7 @@ fn tea_combined_status_without_statuses_has_no_verdict() {
             "statuses": statuses,
         });
         assert_eq!(
-            parse_tea_combined_status(&raw.to_string()).unwrap(),
+            parse_gt_combined_status(&raw.to_string()).unwrap(),
             (Some(WorktreeCi::Pending), Some("head".to_owned())),
             "{raw}"
         );
@@ -1468,13 +1578,13 @@ fn tea_combined_status_without_statuses_has_no_verdict() {
 }
 
 #[test]
-fn tea_commit_status_endpoint_carries_repo_and_branch() {
+fn gt_commit_status_endpoint_carries_repo_and_branch() {
     assert_eq!(
-        tea_commit_status_endpoint("org/repo", "feat/x"),
+        gt_commit_status_endpoint("org/repo", "feat/x"),
         "repos/org/repo/commits/feat%2Fx/status"
     );
     assert_eq!(
-        tea_commit_status_endpoint("org/repo", "feat%2Fx"),
+        gt_commit_status_endpoint("org/repo", "feat%2Fx"),
         "repos/org/repo/commits/feat%252Fx/status"
     );
 }

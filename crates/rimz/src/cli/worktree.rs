@@ -559,7 +559,7 @@ fn report_created(created: &rimz::worktree::CreatedWorktree, created_hook_ran: b
     if let Some(reason) = created.review_only_reason.as_deref() {
         writeln!(
             out,
-            "  review : review-only checkout ({reason}); pushes are not configured — install gh/tea for a pushable checkout"
+            "  review : review-only checkout ({reason}); pushes are not configured — install gh/gt for a pushable checkout"
         )?;
     }
     if let Some(source) = source {

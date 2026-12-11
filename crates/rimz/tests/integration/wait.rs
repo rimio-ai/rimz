@@ -3972,7 +3972,7 @@ fn forge_wait_fires_with_its_label_and_pr_reading() {
 fn forge_waits_refuse_without_a_supported_forge_and_say_why_once_armed() {
     const NO_FORGE: &str = "no supported forge for this checkout";
     const STALE: &str = "probed before the last fire or first sight";
-    const NO_FORGE_FIX: &str = "RimZ reads a git checkout whose `origin` remote is on github.com (through `gh`) or on a host whose name contains gitea, forgejo or codeberg (through `tea`), so wait on something else here";
+    const NO_FORGE_FIX: &str = "RimZ reads a git checkout whose `origin` remote is on github.com (through `gh`) or on a host whose name contains gitea, forgejo or codeberg (through `gt`), so wait on something else here";
     let env = Env::new();
     env.record(&env.project_root);
     register_calling_agent(&env);
