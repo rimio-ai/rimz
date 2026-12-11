@@ -269,11 +269,20 @@ impl std::fmt::Display for TuningSource {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TuningSources {
     pub model: Option<TuningSource>,
+    pub(super) model_switched: bool,
     pub mode: Option<TuningSource>,
     pub effort: Option<TuningSource>,
     pub fast: Option<TuningSource>,
     pub code_mode: Option<TuningSource>,
     pub auto_compact: Option<TuningSource>,
+}
+
+impl TuningSources {
+    pub(super) fn should_clamp_effort(&self) -> bool {
+        self.model_switched
+            && matches!(self.model, Some(TuningSource::Flag("--model" | "--tier")))
+            && !matches!(self.effort, Some(TuningSource::Flag("--effort")))
+    }
 }
 
 /// A profile chain flattened to the concrete adapter kind that can be executed.
@@ -2044,6 +2053,7 @@ struct LaunchChain<'a> {
         Option<String>,
         Option<crate::agents::TierStamp>,
         Option<TuningSource>,
+        bool,
     )>,
 }
 
@@ -2356,10 +2366,14 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
             } else {
                 Some(TuningSource::Recorded)
             };
+            let model_switched = (req.selection.tier_flag().is_some()
+                || req.selection.model_flag().is_some())
+                && (engine.kind != session || engine.model.named() != resume.recorded.flatten());
             chain.engine = Some((
                 engine.model.named().map(str::to_owned),
                 engine.tier,
                 model_source,
+                model_switched,
             ));
         }
         (engine.kind, engine.variant, built)
@@ -2458,7 +2472,44 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
             } else {
                 None
             };
-            chain.engine = Some((Some(model.to_owned()), engine.tier.clone(), model_source));
+            let model_switched =
+                if selection.tier_flag().is_some() || selection.model_flag().is_some() {
+                    let own_selection = selection.clone().harness(None).model(None).tier(None);
+                    let own_req = ChainRequest {
+                        selection: &own_selection,
+                        ..req
+                    };
+                    let own_tiers = def.map_or_else(|| own_selection.tiers(), |def| def.tiers());
+                    let own_launch = crate::config::engine::Launch {
+                        harness: None,
+                        model: None,
+                        tier: None,
+                        ..launch
+                    };
+                    let mut own_build = |kind: &str, variant, model: Option<&str>| {
+                        build_launched(&l, &own_req, kind, variant, model).map(|_| ())
+                    };
+                    let own_engine = crate::config::engine::launch(
+                        &own_launch,
+                        own_tiers,
+                        &mut crate::config::engine::Probe {
+                            build: &mut own_build,
+                            unavailable: &mut |kind, model| own_selection.unavailable(kind, model),
+                        },
+                    )
+                    .ok();
+                    own_engine.as_ref().is_none_or(|(own, ())| {
+                        own.kind != engine.kind || own.model.named().or(base_model) != Some(model)
+                    })
+                } else {
+                    false
+                };
+            chain.engine = Some((
+                Some(model.to_owned()),
+                engine.tier.clone(),
+                model_source,
+                model_switched,
+            ));
         }
         (engine.kind, engine.variant, built)
     };
@@ -2534,11 +2585,12 @@ fn resolve_chain(
             chain.engine.is_some(),
         );
     }
-    if let Some((model, stamp, model_source)) = chain.engine {
+    if let Some((model, stamp, model_source, model_switched)) = chain.engine {
         resolved.launch.model = model;
         resolved.launch.tier = stamp.map(Box::new);
         if resolved.launch.model.is_some() {
             resolved.sources.model = model_source;
+            resolved.sources.model_switched = model_switched;
         }
     }
     resolved.layers = chain.names;
@@ -3017,10 +3069,7 @@ fn profile_preset(resolved: &ResolvedProfile) -> crate::agents::LaunchPreset {
         ..Default::default()
     };
     let (mut preset, _) = launch.normalize_preset(preset);
-    if matches!(
-        resolved.sources.model,
-        Some(TuningSource::Flag("--model" | "--tier"))
-    ) {
+    if resolved.sources.should_clamp_effort() {
         let model = preset.model.clone();
         launch.clamp_effort_to_range(&mut preset, model.as_deref());
     }

@@ -2694,6 +2694,13 @@ pub(super) fn finalize_agent_cell(
             .as_ref()
             .filter(|value| !value.is_empty())
         {
+            if !matches!(
+                cell.tuning.model,
+                Some(TuningSource::Flag("--model" | "--tier"))
+            ) && cell.launch.model.as_deref() != Some(model.as_str())
+            {
+                cell.tuning.model_switched = true;
+            }
             cell.launch.model = Some(model.clone());
             cell.launch.tier = None;
             cell.tuning.model = Some(TuningSource::Flag("--model"));
@@ -2847,10 +2854,7 @@ pub(super) fn normalize_cell_preset(
     let refused = launch.drop_refused_effort(&mut preset, model);
     let (mut preset, normalized) = launch.normalize_preset(preset);
     let mut skipped: Vec<_> = refused.into_iter().chain(normalized).collect();
-    if matches!(
-        cell.tuning.model,
-        Some(TuningSource::Flag("--model" | "--tier"))
-    ) && !matches!(cell.tuning.effort, Some(TuningSource::Flag("--effort")))
+    if cell.tuning.should_clamp_effort()
         && let Some(clamped) = launch.clamp_effort_to_range(&mut preset, model)
     {
         skipped.push(clamped);
