@@ -67,9 +67,7 @@ impl EditorCommand {
     }
 
     fn from_env_or_vi() -> Result<Self, EditorErr> {
-        let visual = crate::utils::env::var("VISUAL").ok();
-        let editor = crate::utils::env::var("EDITOR").ok();
-        Self::parse_or_vi(visual.as_deref(), editor.as_deref())
+        Ok(Self::from_env()?.unwrap_or_else(Self::default_vi))
     }
 
     fn parse(visual: Option<&str>, editor: Option<&str>) -> Result<Option<Self>, EditorErr> {
@@ -88,10 +86,6 @@ impl EditorCommand {
             program: OsString::from(program),
             args: iter.map(OsString::from).collect(),
         }))
-    }
-
-    fn parse_or_vi(visual: Option<&str>, editor: Option<&str>) -> Result<Self, EditorErr> {
-        Ok(Self::parse(visual, editor)?.unwrap_or_else(Self::default_vi))
     }
 
     fn display_name(&self) -> String {
