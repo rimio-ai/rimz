@@ -1344,6 +1344,7 @@ impl PaletteState {
             explain_argv,
             explain_cwd,
             prompt_bytes,
+            preview_error_detail: draft.preview_error_detail,
         };
         self.new_warning_ack = None;
         self.takeover = Some(BodyTakeover::Plan(Box::new(PlanViewState::loading(
@@ -1363,7 +1364,7 @@ impl PaletteState {
         };
         match outcome {
             ExplainChildOutcome::Loaded(report) => plan.set_loaded(*report, now),
-            ExplainChildOutcome::Failed(message) => plan.set_error(message),
+            ExplainChildOutcome::Failed { message, detail } => plan.set_error(message, detail),
         }
         true
     }
@@ -1380,9 +1381,9 @@ impl PaletteState {
     }
 
     #[cfg(test)]
-    pub(super) fn set_plan_error_for_test(&mut self, message: String) {
+    pub(super) fn set_plan_error_for_test(&mut self, message: String, detail: Option<String>) {
         if let Some(view) = self.plan_view_mut() {
-            view.set_error(message);
+            view.set_error(message, detail);
         }
     }
 
@@ -1437,7 +1438,7 @@ impl PaletteState {
                 .filter(|res| res.key == target.key)
                 .and_then(|res| match &res.outcome {
                     PreviewOutcome::Resolved(preview) => Some(preview.warnings.clone()),
-                    PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_) => None,
+                    PreviewOutcome::Refused(_) | PreviewOutcome::Failed { .. } => None,
                 })
                 .unwrap_or_default();
             self.new_warning_ack = None;
@@ -1486,7 +1487,7 @@ impl PaletteState {
             .filter(|res| res.key == key)
             .and_then(|res| match &res.outcome {
                 PreviewOutcome::Resolved(preview) => Some(preview.warnings.clone()),
-                PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_) => None,
+                PreviewOutcome::Refused(_) | PreviewOutcome::Failed { .. } => None,
             })
             .unwrap_or_default();
         let model_label = if draft.summary.effective_model_label.is_empty() {
@@ -1606,7 +1607,7 @@ impl PaletteState {
                 self.new_warning_ack = None;
                 PreviewApplyOutcome::Updated
             }
-            PreviewOutcome::Failed(_) => {
+            PreviewOutcome::Failed { .. } => {
                 self.apply_preview_result(result);
                 self.takeover = None;
                 self.field = None;
@@ -1838,7 +1839,7 @@ impl PaletteState {
             .collect();
         let resolved_effort = match &result.outcome {
             PreviewOutcome::Resolved(preview) => Some(preview.effort.clone().unwrap_or_default()),
-            PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_) => None,
+            PreviewOutcome::Refused(_) | PreviewOutcome::Failed { .. } => None,
         };
         let mut changed = self.preview.apply_result(result, current_key.as_ref());
         for pin_key in matched_pins {

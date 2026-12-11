@@ -4186,7 +4186,10 @@ fn ctrl_s_settles_pinned_effort_when_pending_preview_arrives() {
     state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
     assert!(state.apply_preview_result(super::new_draft::PreviewResult {
         key: req_opus.key,
-        outcome: PreviewOutcome::Failed("preview failed".to_owned()),
+        outcome: PreviewOutcome::Failed {
+            reason: "preview failed".to_owned(),
+            detail: None,
+        },
         resolved_at: std::time::Instant::now(),
     }));
     assert!(
@@ -6417,7 +6420,10 @@ fn effort_pick_writes_flag_until_preview_baseline_is_known() {
         .expect("switched model requests preview");
     failed.apply_preview_result(super::new_draft::PreviewResult {
         key: req.key,
-        outcome: PreviewOutcome::Failed("cache unreadable".to_owned()),
+        outcome: PreviewOutcome::Failed {
+            reason: "cache unreadable".to_owned(),
+            detail: None,
+        },
         resolved_at: std::time::Instant::now(),
     });
     assert_eq!(
@@ -11288,7 +11294,10 @@ fn preview_refused_blocks_enter_while_preview_error_allows_launch() {
     let req_e = errored.preview_request_needed().expect("req_e");
     errored.apply_preview_result(super::new_draft::PreviewResult {
         key: req_e.key,
-        outcome: PreviewOutcome::Failed("accounts cache unreadable".to_owned()),
+        outcome: PreviewOutcome::Failed {
+            reason: "accounts cache unreadable".to_owned(),
+            detail: None,
+        },
         resolved_at: Instant::now(),
     });
     assert!(
@@ -11299,7 +11308,7 @@ fn preview_refused_blocks_enter_while_preview_error_allows_launch() {
     assert_eq!(err_notice.tone, NoticeTone::Warn);
     assert_eq!(
         err_notice.text,
-        "preview failed: accounts cache unreadable; ⏎ still launches"
+        "preview failed: accounts cache unreadable · ⏎ still launches"
     );
     let entries = errored.entries();
     let draft = errored.resolve_new_draft(&entries).expect("draft");
@@ -11713,7 +11722,10 @@ fn enter_revalidation_timeout_and_failure_launch() {
     };
     let outcome = state.apply_preview_result_checked(super::new_draft::PreviewResult {
         key: check_req.key,
-        outcome: PreviewOutcome::Failed("cache unreadable".to_owned()),
+        outcome: PreviewOutcome::Failed {
+            reason: "cache unreadable".to_owned(),
+            detail: None,
+        },
         resolved_at: t0 + Duration::from_secs(5),
     });
     assert!(
@@ -12004,7 +12016,7 @@ fn plan_view_enter_counts_loaded_plan_as_fresh_and_revalidates_after_30s() {
         "Enter while loading is inert"
     );
 
-    state.set_plan_error_for_test("boom".to_owned());
+    state.set_plan_error_for_test("boom".to_owned(), None);
     assert_eq!(
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
         KeyOutcome::Continue,
@@ -12050,7 +12062,7 @@ fn plan_view_renders_loading_error_and_loaded_sections() {
     let t0 = Instant::now();
     let _ = state.open_plan_view(t0).expect("open plan");
 
-    state.set_plan_error_for_test("unknown profile `nope`".to_owned());
+    state.set_plan_error_for_test("unknown profile `nope`".to_owned(), None);
     let err_buf = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
     assert!(
         err_buf.contains("✗ explain failed: unknown profile `nope`"),
@@ -12206,11 +12218,12 @@ fn plan_view_running_explain_child_round_trip() {
     bad_json_cmd.args(["-c", "printf 'not-json'"]);
     let mut bad_json_child = RunningExplain::spawn_command(bad_json_cmd).expect("spawn bad json");
     match poll_until_done(&mut bad_json_child) {
-        ExplainChildOutcome::Failed(msg) => {
+        ExplainChildOutcome::Failed { message, detail } => {
             assert!(
-                msg.starts_with("invalid explain JSON:"),
-                "unexpected error: {msg}"
+                message.starts_with("invalid explain JSON:"),
+                "unexpected error: {message}"
             );
+            assert_eq!(detail, None);
         }
         other => panic!("expected Failed on invalid JSON, got {other:?}"),
     }
@@ -12222,8 +12235,9 @@ fn plan_view_running_explain_child_round_trip() {
     ]);
     let mut fail_child = RunningExplain::spawn_command(fail_cmd).expect("spawn failing explain");
     match poll_until_done(&mut fail_child) {
-        ExplainChildOutcome::Failed(msg) => {
-            assert_eq!(msg, "unknown profile `nope`");
+        ExplainChildOutcome::Failed { message, detail } => {
+            assert_eq!(message, "unknown profile `nope`");
+            assert_eq!(detail, None);
         }
         other => panic!("expected Failed on non-zero exit, got {other:?}"),
     }
@@ -13408,4 +13422,125 @@ fn preview_unset_mode_and_fast_show_faint_default_source() {
         .chars()
         .count() as u16;
     assert_eq!(colour_cfg[(prof_x, mode_y)].fg, muted);
+}
+
+#[test]
+fn preview_error_keeps_still_launches_tail_at_60_cols_and_shows_detail() {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    use super::plan::{ExplainChildOutcome, RunningExplain};
+
+    let mut long_err = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut long_err, "brain");
+    let req = long_err.preview_request_needed().expect("req");
+    long_err.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key,
+        outcome: PreviewOutcome::Failed {
+            reason: "account cache unreadable because the shared cache path failed decoding with an unexpected token"
+                .to_owned(),
+            detail: None,
+        },
+        resolved_at: Instant::now(),
+    });
+    let narrow = fixtures::buffer_text(&fixtures::render_state_buffer(&mut long_err, 60, 16, true));
+    let narrow_notice = narrow.lines().nth(14).expect("row 14 notice").trim_end();
+    assert!(
+        narrow_notice.contains("⚠ preview failed:")
+            && narrow_notice.contains('…')
+            && narrow_notice.ends_with(" · ⏎ still launches"),
+        "60-col preview error notice must truncate reason and keep tail:\n{narrow}"
+    );
+    let wide_no_detail =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut long_err, 100, 30, true));
+    assert!(
+        !wide_no_detail.contains("PREVIEW FAILED"),
+        "preview error without detail must not draw empty PREVIEW FAILED block:\n{wide_no_detail}"
+    );
+    assert!(
+        !wide_no_detail.contains("^o plan"),
+        "preview error footer must keep omitting ^o plan:\n{wide_no_detail}"
+    );
+
+    let mut err_state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut err_state, "brain");
+    let req_err = err_state.preview_request_needed().expect("req_err");
+    err_state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req_err.key,
+        outcome: PreviewOutcome::Failed {
+            reason: "account cache unreadable".to_owned(),
+            detail: Some(
+                "parsing account cache `run/rimz/shared/accounts.json`: key must be a string at line 1 column 2"
+                    .to_owned(),
+            ),
+        },
+        resolved_at: Instant::now(),
+    });
+    let wide = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut err_state,
+        100,
+        30,
+        true,
+    ));
+    let wide_notice = wide.lines().nth(28).expect("row 28 notice");
+    assert!(
+        wide_notice.contains("⚠ preview failed: account cache unreadable · ⏎ still launches"),
+        "100-col preview_error notice must use middle dot and short reason:\n{wide}"
+    );
+    assert!(
+        wide.contains("PREVIEW FAILED")
+            && wide.contains("run/rimz/shared/accounts.json")
+            && wide.contains("must be a string"),
+        "100-col preview_error details pane must show PREVIEW FAILED and cache path detail:\n{wide}"
+    );
+
+    let t0 = Instant::now();
+    assert!(
+        err_state.open_plan_view(t0).is_some(),
+        "plan view must open from preview-error state"
+    );
+    err_state.set_plan_error_for_test("account cache unreadable".to_owned(), None);
+    let plan_err_buf = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut err_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        plan_err_buf.contains("✗ explain failed: account cache unreadable")
+            && plan_err_buf.contains("run/rimz/shared/accounts.json"),
+        "plan view error state opened from preview error must show failure detail:\n{plan_err_buf}"
+    );
+
+    let mut multi_cmd = Command::new("/bin/sh");
+    multi_cmd.args([
+        "-c",
+        "printf 'Error: account cache unreadable\\n\\nCaused by:\\n    0: parsing account cache /tmp/accounts.json\\n    1: key must be a string\\n' >&2; exit 1",
+    ]);
+    let mut child = RunningExplain::spawn_command(multi_cmd).expect("spawn multi-line explain");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let outcome = loop {
+        if let Some(outcome) = child.poll() {
+            break outcome;
+        }
+        assert!(Instant::now() < deadline, "explain child timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(matches!(outcome, ExplainChildOutcome::Failed { .. }));
+    let mut plan_state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut plan_state, "brain");
+    let _ = plan_state.open_plan_view(t0).expect("open plan");
+    assert!(plan_state.apply_explain_outcome(outcome, t0));
+    let multi_buf = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut plan_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        multi_buf.contains("✗ explain failed: account cache unreadable")
+            && multi_buf.contains("/tmp/accounts.json")
+            && multi_buf.contains("key must be a string"),
+        "plan view error state must render multi-line explain stderr detail:\n{multi_buf}"
+    );
 }
