@@ -22,7 +22,8 @@ fn dashboard_clicks_select_only_the_last_painted_tab_spans() {
     use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     for (cols, rows) in [(119, None), (60, None), (160, Some(100))] {
         let (stats, assists) = fixture();
-        let mut state = HeldStats::new(false, panel_glyphs(), false, Window::Today);
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = HeldStats::new(false, panel_glyphs(), false, Window::Today, dir.path());
         let mut out = Vec::new();
         let mouse = |kind, column, row| MouseEvent {
             kind,
@@ -727,10 +728,7 @@ pub(super) fn fixture() -> (Stats, TabAssists) {
         ..Default::default()
     };
     let assists = TabAssists {
-        tabs: [today.clone(), today, month.clone(), month].map(|rollup| AssistStats {
-            rollup,
-            ..Default::default()
-        }),
+        tabs: [today.clone(), today, month.clone(), month],
         earliest: None,
         ..Default::default()
     };
@@ -1392,12 +1390,12 @@ fn dashboard_assist_suffixes_and_retention_header_use_the_window_start() {
             forced: false,
         },
     });
-    let mut assists = TabAssists::from_records(records.into(), now, "UTC");
+    let mut assists = TabAssists::from_records(&records, TabAssists::window_starts(now, "UTC"));
     assert_eq!(
         assists
             .tabs
             .iter()
-            .map(|tab| tab.rollup.keepalives)
+            .map(|tab| tab.keepalives)
             .collect::<Vec<_>>(),
         [1, 1, 2, 2]
     );
@@ -2054,5 +2052,281 @@ fn dashboard_two_cell_bar_glyph_keeps_columns_within_width() {
                 "{cols} {needle} shifted tail {tail}:\nwide:   {wide_row}\nnarrow: {narrow_row}"
             );
         }
+    }
+}
+
+fn keepalive_record(at: Timestamp) -> AssistRecord {
+    AssistRecord {
+        at,
+        assist: Assist::CacheKeepalive {
+            kind: rimz::ids::AgentKind::new_unchecked("claude"),
+            agent_id: rimz::ids::AgentSessionId::from("session-1"),
+            label: Some("@fox".into()),
+            idle_secs: 60,
+            waits: 1,
+            horizon_secs: None,
+            message_id: "msg_1".into(),
+            delivered: true,
+            error: None,
+            capped: false,
+            forced: false,
+        },
+    }
+}
+
+fn append_assist_line(path: &Path, record: &AssistRecord) {
+    use std::io::Write as _;
+
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    writeln!(file, "{}", serde_json::to_string(record).unwrap()).unwrap();
+}
+
+fn strip_csi(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.next() == Some('[') {
+                for e in chars.by_ref() {
+                    if ('@'..='~').contains(&e) {
+                        break;
+                    }
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[test]
+fn held_repaint_reads_no_assist_log_and_refreshes_incrementally_on_ok_and_err() {
+    let dir = tempfile::tempdir().unwrap();
+    let active = rimz::harness::assist_log::log_path(dir.path());
+    let rotated = dir.path().join("assists.log.1.jsonl");
+    let now = Timestamp::now();
+    append_assist_line(&rotated, &keepalive_record(now));
+    append_assist_line(&active, &keepalive_record(now));
+
+    let mut state = HeldStats::new(false, panel_glyphs(), false, Window::Today, dir.path());
+    let mut out = Vec::new();
+    let before_init = rimz::testkit::rotating_log_opens();
+    state.accept_refresh(Ok(fixture().0), &mut out).unwrap();
+    let init_opens = rimz::testkit::rotating_log_opens() - before_init;
+    assert_eq!(init_opens, 2, "initial refresh opens rotated and active");
+    let initial = strip_csi(std::str::from_utf8(&out).unwrap());
+    assert!(initial.contains("Keepalive: 2"), "{initial}");
+
+    append_assist_line(
+        &active,
+        &AssistRecord {
+            at: now,
+            assist: Assist::ModelAlias {
+                kind: rimz::ids::AgentKind::new_unchecked("codex"),
+                login: "codex@default".parse().unwrap(),
+                alias: "sol".into(),
+                from: "gpt-6-sol".into(),
+                to: "gpt-6.1-sol".into(),
+            },
+        },
+    );
+
+    out.clear();
+    let before_tab = rimz::testkit::rotating_log_opens();
+    state
+        .apply_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &mut out)
+        .unwrap();
+    let tab_opens = rimz::testkit::rotating_log_opens() - before_tab;
+    let tab_frame = strip_csi(std::str::from_utf8(&out).unwrap());
+
+    out.clear();
+    let before_resize = rimz::testkit::rotating_log_opens();
+    state.repaint(&mut out).unwrap();
+    let resize_opens = rimz::testkit::rotating_log_opens() - before_resize;
+    let resize_frame = strip_csi(std::str::from_utf8(&out).unwrap());
+
+    assert_eq!(
+        (tab_opens, resize_opens),
+        (0, 0),
+        "repaints must open no assist log (tab={tab_opens}, resize={resize_opens})"
+    );
+    assert!(
+        !tab_frame.contains("Model aliases:") && !resize_frame.contains("Model aliases:"),
+        "repaints must not surface records appended since the last refresh:\n{tab_frame}\n---\n{resize_frame}"
+    );
+
+    out.clear();
+    let before_err_refresh = rimz::testkit::rotating_log_opens();
+    state
+        .accept_refresh(Err(anyhow!("spending service unavailable")), &mut out)
+        .unwrap();
+    let err_refresh_opens = rimz::testkit::rotating_log_opens() - before_err_refresh;
+    let err_frame = strip_csi(std::str::from_utf8(&out).unwrap());
+    assert_eq!(
+        err_refresh_opens, 1,
+        "steady-state Err refresh after active append opens only active"
+    );
+    assert!(
+        err_frame.contains("Model aliases: 1"),
+        "Err refresh while holding a frame must surface appended assists:\n{err_frame}"
+    );
+
+    out.clear();
+    let before_unchanged = rimz::testkit::rotating_log_opens();
+    state.accept_refresh(Ok(fixture().0), &mut out).unwrap();
+    let unchanged_opens = rimz::testkit::rotating_log_opens() - before_unchanged;
+    assert_eq!(
+        unchanged_opens, 0,
+        "steady-state refresh on an unchanged log opens no files"
+    );
+
+    append_assist_line(
+        &active,
+        &AssistRecord {
+            at: now,
+            assist: Assist::PortForward {
+                host: "dev-box".into(),
+                remote: 3000,
+                local: Some(3001),
+                error: None,
+            },
+        },
+    );
+    out.clear();
+    let before_ok_refresh = rimz::testkit::rotating_log_opens();
+    state.accept_refresh(Ok(fixture().0), &mut out).unwrap();
+    let ok_refresh_opens = rimz::testkit::rotating_log_opens() - before_ok_refresh;
+    let ok_frame = strip_csi(std::str::from_utf8(&out).unwrap());
+    assert_eq!(
+        ok_refresh_opens, 1,
+        "steady-state Ok refresh after active append opens only active"
+    );
+    assert!(
+        ok_frame.contains("Port forwards: 1"),
+        "Ok refresh must surface appended assists:\n{ok_frame}"
+    );
+}
+
+#[test]
+fn held_assists_rebuild_without_log_reads_when_window_starts_change() {
+    let now = Timestamp::now();
+    let mut zones: Vec<(&str, Timestamp)> = ["Etc/GMT+8", "UTC", "Etc/GMT-8"]
+        .into_iter()
+        .filter_map(|zone| {
+            let start = Window::Today.assist_since(now, zone)?;
+            let age = now.as_second() - start.as_second();
+            ((4 * 3_600)..=(20 * 3_600))
+                .contains(&age)
+                .then_some((zone, start))
+        })
+        .collect();
+    zones.sort_by_key(|(_, start)| *start);
+    assert!(
+        zones.len() >= 2,
+        "at least two 8h-spaced fixed zones must be >=4h away from midnight: {zones:?}"
+    );
+    let (early_zone, early_start) = zones[0];
+    let (late_zone, late_start) = zones[1];
+    let record_at =
+        Timestamp::from_second((early_start.as_second() + late_start.as_second()) / 2).unwrap();
+    assert!(record_at >= early_start && record_at < late_start);
+
+    let dir = tempfile::tempdir().unwrap();
+    let active = rimz::harness::assist_log::log_path(dir.path());
+    append_assist_line(&active, &keepalive_record(record_at));
+
+    let stats_in = |zone: &str| {
+        let mut stats = fixture().0;
+        stats.timezone = zone.to_owned();
+        stats
+    };
+
+    let mut state = HeldStats::new(false, panel_glyphs(), false, Window::Today, dir.path());
+    let mut out = Vec::new();
+    state
+        .accept_refresh(Ok(stats_in(early_zone)), &mut out)
+        .unwrap();
+    let early_frame = strip_csi(std::str::from_utf8(&out).unwrap());
+    assert!(
+        early_frame.contains("Keepalive: 1"),
+        "record must appear in Today under {early_zone}:\n{early_frame}"
+    );
+
+    out.clear();
+    let before = rimz::testkit::rotating_log_opens();
+    state
+        .accept_refresh(Ok(stats_in(late_zone)), &mut out)
+        .unwrap();
+    let opens = rimz::testkit::rotating_log_opens() - before;
+    let late_frame = strip_csi(std::str::from_utf8(&out).unwrap());
+    assert_eq!(
+        opens, 0,
+        "window-start change on an unchanged log must rebuild rollups without reading the log"
+    );
+    assert!(
+        !late_frame.contains("Keepalive:"),
+        "record must leave Today under {late_zone}:\n{late_frame}"
+    );
+
+    out.clear();
+    let before_tab = rimz::testkit::rotating_log_opens();
+    state
+        .apply_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &mut out)
+        .unwrap();
+    assert_eq!(rimz::testkit::rotating_log_opens() - before_tab, 0);
+    let week_frame = strip_csi(std::str::from_utf8(&out).unwrap());
+    assert!(
+        week_frame.contains("Keepalive: 1"),
+        "record must remain in 7 days under {late_zone}:\n{week_frame}"
+    );
+}
+
+#[test]
+fn tab_assists_rollup_matches_assist_stats_including_hibernate_hold_ties() {
+    let now = Timestamp::from_second(TODAY * DAY_SECS + 15 * 3_600).unwrap();
+    let hibernate = |at: Timestamp, hold: &str| AssistRecord {
+        at,
+        assist: Assist::Hibernate {
+            kind: rimz::ids::AgentKind::new_unchecked("claude"),
+            agent_id: rimz::ids::AgentSessionId::from("session-1"),
+            label: "@coder".into(),
+            idle_secs: 600,
+            frozen: false,
+            unloaded: false,
+            reclaimed_bytes: None,
+            hold: Some(hold.to_owned()),
+            error: None,
+        },
+    };
+    let records = [
+        hibernate(now - Duration::from_secs(10 * 86_400), "TenDaysAgo"),
+        hibernate(now - Duration::from_secs(60), "EarlierToday"),
+        hibernate(now, "TieFirst"),
+        hibernate(now, "TieSecond"),
+    ];
+    let starts = TabAssists::window_starts(now, "UTC");
+    let tab_assists = TabAssists::from_records(&records, starts);
+    for (index, window) in Window::TABS.into_iter().enumerate() {
+        let start = starts[index];
+        let suffix: Vec<_> = records
+            .iter()
+            .filter(|record| start.is_none_or(|start| record.at >= start))
+            .cloned()
+            .collect();
+        let expected = AssistStats::from_records(window.label(), suffix).rollup;
+        assert_eq!(tab_assists.tabs[index], expected, "{window:?}");
+        assert_eq!(
+            tab_assists.tabs[index]
+                .hibernate_holds
+                .get("claude/session-1")
+                .map(String::as_str),
+            Some("TieSecond"),
+            "{window:?}"
+        );
     }
 }

@@ -37,7 +37,7 @@ pub(super) fn run_refresh(dollars: bool, hold: bool, active: Window) -> Result<(
     // mux scrollback. Raw mode turns keypresses and mouse reports into
     // typed events that the loop drains instead of echoing them.
     let _input = TerminalModeGuard::enable(MouseCapture::Stdout, Screen::Alternate)?;
-    let mut state = HeldStats::new(dollars, glyphs, hold, active);
+    let mut state = HeldStats::new(dollars, glyphs, hold, active, &logs_dir());
     let worker = RefreshWorker::new(move || load_or_refresh_stats_via_service(&paths))?;
     loop {
         worker
@@ -124,6 +124,8 @@ pub(super) struct HeldStats {
     hold: bool,
     // At most one span for each of the four tabs in the last painted rail.
     tab_hits: Vec<TabHit>,
+    assist_log: rimz::harness::assist_log::HeldAssistLog,
+    assists: Option<TabAssists>,
 }
 
 impl HeldStats {
@@ -166,7 +168,13 @@ impl HeldStats {
         self.apply_outcome(outcome, w)
     }
 
-    pub(super) fn new(dollars: bool, glyphs: PanelGlyphs, hold: bool, active: Window) -> Self {
+    pub(super) fn new(
+        dollars: bool,
+        glyphs: PanelGlyphs,
+        hold: bool,
+        active: Window,
+        assist_root: &Path,
+    ) -> Self {
         Self {
             current: None,
             refresh_failure: None,
@@ -175,6 +183,8 @@ impl HeldStats {
             glyphs,
             hold,
             tab_hits: Vec::new(),
+            assist_log: rimz::harness::assist_log::HeldAssistLog::new(assist_root),
+            assists: None,
         }
     }
 
@@ -183,6 +193,9 @@ impl HeldStats {
         result: Result<Stats>,
         w: &mut impl Write,
     ) -> Result<()> {
+        if self.assist_log.refresh() {
+            self.assists = None;
+        }
         match result {
             Ok(stats) => {
                 self.refresh_failure = None;
@@ -257,17 +270,26 @@ impl HeldStats {
         self.active
     }
 
-    fn repaint(&mut self, w: &mut impl Write) -> Result<()> {
+    pub(super) fn repaint(&mut self, w: &mut impl Write) -> Result<()> {
         let stdout = std::io::stdout();
         let choice = anstream::AutoStream::choice(&stdout);
         match (self.current.as_ref(), self.refresh_failure.as_deref()) {
             (Some(stats), _) => {
-                let records = rimz::harness::assist_log::recent(&logs_dir(), None);
                 let now = Timestamp::now();
-                let assists = TabAssists::from_records(records, now, &stats.timezone);
+                let starts = TabAssists::window_starts(now, &stats.timezone);
+                if self
+                    .assists
+                    .as_ref()
+                    .is_some_and(|cached| cached.starts != starts)
+                {
+                    self.assists = None;
+                }
+                let assists = self.assists.get_or_insert_with(|| {
+                    TabAssists::from_records(self.assist_log.records(), starts)
+                });
                 let dashboard = Dashboard {
                     stats,
-                    assists: &assists,
+                    assists,
                     today: stats.today_day(now.as_second().max(0) as u64),
                     dollars: self.dollars,
                     glyphs: &self.glyphs,

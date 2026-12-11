@@ -525,7 +525,7 @@ fn held_frame(stats: &Stats, assists: &AssistStats, active: Window, today: i64) 
     dashboard::Dashboard {
         stats,
         assists: &dashboard::TabAssists {
-            tabs: std::array::from_fn(|_| assists.clone()),
+            tabs: std::array::from_fn(|_| assists.rollup.clone()),
             earliest: None,
             ..Default::default()
         },
@@ -2231,7 +2231,8 @@ fn refresh_key_outcome_ignores_other_keys() {
 
 #[test]
 fn held_stats_applies_window_keys_without_a_current_frame() {
-    let mut state = HeldStats::new(false, panel_glyphs(), false, Window::Today);
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = HeldStats::new(false, panel_glyphs(), false, Window::Today, dir.path());
     let mut out = Vec::new();
 
     assert_eq!(state.active(), Window::Today);
@@ -2263,7 +2264,7 @@ fn held_stats_applies_window_keys_without_a_current_frame() {
     assert_eq!(state.active().label(), "7 days");
     assert!(out.is_empty());
     assert_eq!(
-        HeldStats::new(false, panel_glyphs(), false, Window::Month).active(),
+        HeldStats::new(false, panel_glyphs(), false, Window::Month, dir.path()).active(),
         Window::Month
     );
 }
@@ -2289,7 +2290,8 @@ fn held_stats_range_keys_stop_at_the_ends_and_jump_case_insensitively() {
         KeyCode::Char('y'),
     ];
     for hold in [false, true] {
-        let mut state = HeldStats::new(false, panel_glyphs(), hold, Window::Today);
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = HeldStats::new(false, panel_glyphs(), hold, Window::Today, dir.path());
         let mut out = Vec::new();
         let selected = keys.map(|key| {
             state
@@ -2310,8 +2312,9 @@ fn held_stats_range_keys_stop_at_the_ends_and_jump_case_insensitively() {
 
 #[test]
 fn held_stats_preserves_reload_quit_and_hold_outcomes() {
+    let dir = tempfile::tempdir().unwrap();
     let mut out = Vec::new();
-    let mut state = HeldStats::new(false, panel_glyphs(), false, Window::Today);
+    let mut state = HeldStats::new(false, panel_glyphs(), false, Window::Today, dir.path());
 
     assert_eq!(
         state
@@ -2332,7 +2335,7 @@ fn held_stats_preserves_reload_quit_and_hold_outcomes() {
         KeyOutcome::Quit
     );
 
-    let mut held = HeldStats::new(false, panel_glyphs(), true, Window::Today);
+    let mut held = HeldStats::new(false, panel_glyphs(), true, Window::Today, dir.path());
     assert_eq!(
         held.apply_key(
             KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
@@ -2346,7 +2349,8 @@ fn held_stats_preserves_reload_quit_and_hold_outcomes() {
 
 #[test]
 fn held_stats_keeps_the_last_frame_after_a_refresh_failure() {
-    let mut state = HeldStats::new(false, panel_glyphs(), false, Window::Today);
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = HeldStats::new(false, panel_glyphs(), false, Window::Today, dir.path());
     let mut out = Vec::new();
     let today = unix_secs_now() as i64 / DAY_SECS;
     let mut stats = Stats {
@@ -2392,7 +2396,8 @@ fn held_stats_keeps_the_last_frame_after_a_refresh_failure() {
 
 #[test]
 fn held_stats_refresh_failure_streak_resets_after_success() {
-    let mut state = HeldStats::new(false, panel_glyphs(), false, Window::Today);
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = HeldStats::new(false, panel_glyphs(), false, Window::Today, dir.path());
     let mut out = Vec::new();
 
     state
@@ -2428,7 +2433,8 @@ fn held_stats_refresh_failure_streak_resets_after_success() {
 
 #[test]
 fn hold_cycle_ends_when_the_refresh_worker_exits() {
-    let mut state = HeldStats::new(false, panel_glyphs(), true, Window::Today);
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = HeldStats::new(false, panel_glyphs(), true, Window::Today, dir.path());
     let (tx, rx) = mpsc::sync_channel::<Result<Stats>>(1);
     drop(tx);
 
@@ -2453,7 +2459,8 @@ fn empty_dashboard_refreshes_early_until_a_frame_exists() {
 
 #[test]
 fn held_stats_paints_an_unavailable_first_refresh_then_replaces_it() {
-    let mut state = HeldStats::new(false, panel_glyphs(), false, Window::Today);
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = HeldStats::new(false, panel_glyphs(), false, Window::Today, dir.path());
     let mut out = Vec::new();
 
     state
@@ -3641,7 +3648,7 @@ fn assists_panel_omits_empty_chrome_and_formats_the_rollup() {
     let title_style = render::palette::body().bold();
     panel_lines(
         &mut lines,
-        &AssistStats::default(),
+        &AssistRollup::default(),
         80,
         "Assists",
         title_style,
@@ -3675,7 +3682,7 @@ fn assists_panel_omits_empty_chrome_and_formats_the_rollup() {
             "Auto-resume: 2 (7 agents)",
         ]
     );
-    panel_lines(&mut lines, &stats, 80, "Assists", title_style);
+    panel_lines(&mut lines, &stats.rollup, 80, "Assists", title_style);
     assert_eq!(lines[0], render::paint(title_style, "Assists"));
     assert_eq!(lines.len(), 3, "header plus two paired count rows");
     let panel = strip_ansi(&lines.join("\n"));
@@ -3714,7 +3721,7 @@ fn assists_panel_omits_empty_chrome_and_formats_the_rollup() {
         }],
     };
     lines.clear();
-    panel_lines(&mut lines, &failed_only, 80, "Assists", title_style);
+    panel_lines(&mut lines, &failed_only.rollup, 80, "Assists", title_style);
     assert!(lines.is_empty());
 }
 
