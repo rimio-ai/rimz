@@ -57,8 +57,8 @@ pub struct ModelEffort {
     pub max_runs_as: Option<String>,
     /// Whether RimZ forwards effort strings outside [`Self::levels`] straight to the provider
     /// without clamping or dropping them (true when [`Self::levels`] comes from a cached provider
-    /// catalog rather than a launch-enforced `ValueFlag` list), so an unlisted level may be
-    /// refused at runtime.
+    /// catalog, or is narrowed by a per-model ceiling under a wider launch-enforced `ValueFlag`
+    /// list), so an unlisted level may be refused at runtime.
     pub unlisted_levels_pass_through: bool,
 }
 
@@ -229,6 +229,31 @@ impl ModelCatalog {
         (!runtime.runs_model(model))
             .then(|| super::definition_model_kind(model))
             .flatten()
+    }
+
+    /// Effort metadata for `model` running on `kind`, reading only `kind`'s cached provider
+    /// catalog (when `runtime` and `login` are supplied) and `config.models` pins.
+    pub fn effort_for(
+        config: &MachineConfig,
+        runtime: Option<&RuntimePaths>,
+        login: Option<&LoginKey>,
+        kind: &str,
+        model: &str,
+    ) -> ModelEffort {
+        let mut cached_catalogs = BTreeMap::new();
+        if let (Some(runtime), Some(login)) = (runtime, login)
+            && let Some(definition) = super::registry::find_definition(kind)
+            && let Some(cached) = definition.cached_model_catalog(runtime, login)
+        {
+            cached_catalogs.insert(kind.to_owned(), cached);
+        }
+        effort_for_model(
+            Some(kind),
+            strip_variants(model),
+            None,
+            &cached_catalogs,
+            &config.models,
+        )
     }
 }
 
@@ -843,7 +868,7 @@ fn effort_for_model(
                 levels: slice.iter().map(|level| (*level).to_owned()).collect(),
                 default,
                 max_runs_as,
-                unlisted_levels_pass_through: false,
+                unlisted_levels_pass_through: slice.len() < values.len(),
             }
         }
         Some(StaticPresetMatcher::Flag(_) | StaticPresetMatcher::ConfigKey { .. }) => {
@@ -865,7 +890,7 @@ fn effort_for_model(
                         levels: found.efforts.clone(),
                         default,
                         max_runs_as: None,
-                        unlisted_levels_pass_through: false,
+                        unlisted_levels_pass_through: true,
                     };
                 }
             }
