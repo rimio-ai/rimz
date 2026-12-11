@@ -466,6 +466,67 @@ fn hosted_agent_is_a_cli_whose_stdio_is_not_proven_off_the_terminal() {
     }
 }
 
+#[test]
+fn cwd_scan_drops_processes_proven_off_the_terminal() {
+    const PARENT: &str = "claude --resume 98a5f2b1-0000-4000-8000-000000000001";
+    const CHILD: &str = "/home/u/.local/share/claude/versions/2.1.341 --resume 98a5f2b1-0000-4000-8000-000000000001";
+
+    let parent_start = timestamp("2026-12-10T10:00:00Z");
+    let child_start = timestamp("2026-12-10T10:00:08Z");
+    let other_start = timestamp("2026-12-10T10:00:12Z");
+    let cwd = PathBuf::from("/repo");
+    let other_cwd = PathBuf::from("/other");
+
+    let cases = [
+        (
+            "off-terminal parent plus on-terminal child yields only child",
+            StdioTerminal::NotTerminal,
+            StdioTerminal::Terminal,
+            vec![child_start],
+        ),
+        (
+            "unreadable parent stdio keeps both starts",
+            StdioTerminal::Unreadable,
+            StdioTerminal::Terminal,
+            vec![parent_start, child_start],
+        ),
+        (
+            "both on terminal keeps both starts",
+            StdioTerminal::Terminal,
+            StdioTerminal::Terminal,
+            vec![parent_start, child_start],
+        ),
+        (
+            "both off terminal yields nothing",
+            StdioTerminal::NotTerminal,
+            StdioTerminal::NotTerminal,
+            vec![],
+        ),
+    ];
+
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|&(label, parent_stdio, child_stdio, _)| {
+            let fixture = chain([(10, "zsh"), (20, PARENT), (30, CHILD), (40, PARENT)])
+                .live(10, parent_start, Some(&cwd))
+                .live(20, parent_start, Some(&cwd))
+                .live(30, child_start, Some(&cwd))
+                .live(40, other_start, Some(&other_cwd))
+                .stdio(20, parent_stdio)
+                .stdio(30, child_stdio)
+                .stdio(40, StdioTerminal::Terminal);
+            let starts = fixture.in_pane_starts("claude", "/repo");
+            let asked = fixture.stdio_asked.borrow().clone();
+            (label, starts, asked)
+        })
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(label, _, _, starts)| (*label, starts.clone(), vec![20, 30]))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
 fn timestamp(value: &str) -> jiff::Timestamp {
     value.parse().unwrap()
 }
@@ -616,6 +677,29 @@ impl ProcFixture {
             &|pid| self.cmdline(pid),
             &|pid| self.nodes.get(&pid)?.comm.map(str::to_owned),
             &|pid| self.nodes.get(&pid).map(|node| node.uid),
+        )
+    }
+
+    fn in_pane_starts(&self, kind: &str, pane_cwd: &str) -> Vec<jiff::Timestamp> {
+        in_pane_agent_starts_with(
+            kind,
+            pane_cwd,
+            &|| {
+                self.nodes
+                    .iter()
+                    .filter_map(|(&pid, node)| {
+                        Some(crate::proc::ProcInfo {
+                            pid,
+                            ppid: 0,
+                            real_uid: node.uid,
+                            cmdline: node.cmdline?.to_owned(),
+                        })
+                    })
+                    .collect()
+            },
+            &|pid| self.nodes.get(&pid)?.cwd.clone(),
+            &|pid| self.nodes.get(&pid)?.started_at,
+            &|pid| self.stdio_terminal(pid),
         )
     }
 }

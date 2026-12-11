@@ -1284,3 +1284,98 @@ fn annotate_elevated_agents_marks_only_wrapper_panes_with_a_pid() {
     assert_eq!(by_id(&pane_ids[1]).current.elevated_agent, None);
     assert_eq!(by_id(&pane_ids[2]).current.elevated_agent, None);
 }
+
+#[test]
+fn stamp_pane_process_starts_ignores_off_terminal_parent_in_cwd_scan() {
+    let parent_start: jiff::Timestamp = "2026-12-10T10:00:00Z".parse().unwrap();
+    let child_start: jiff::Timestamp = "2026-12-10T10:00:08Z".parse().unwrap();
+    let second_start: jiff::Timestamp = "2026-12-10T10:01:00Z".parse().unwrap();
+    let repo = PathBuf::from("/repo");
+
+    let cases = [
+        (
+            "unresolved pane without its own process stays unstamped",
+            false,
+            vec![Some(child_start), None],
+        ),
+        (
+            "unresolved pane with its own on-terminal process receives its start",
+            true,
+            vec![Some(child_start), Some(second_start)],
+        ),
+    ];
+
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|&(label, include_second, _)| {
+            let mut processes = vec![
+                crate::proc::ProcInfo {
+                    pid: 10,
+                    ppid: 1,
+                    real_uid: 1_000,
+                    cmdline: "zsh".to_owned(),
+                },
+                crate::proc::ProcInfo {
+                    pid: 20,
+                    ppid: 10,
+                    real_uid: 1_000,
+                    cmdline: "claude --resume sess-1".to_owned(),
+                },
+                crate::proc::ProcInfo {
+                    pid: 30,
+                    ppid: 20,
+                    real_uid: 1_000,
+                    cmdline: "/home/u/.local/share/claude/versions/2.1.341 --resume sess-1"
+                        .to_owned(),
+                },
+            ];
+            if include_second {
+                processes.push(crate::proc::ProcInfo {
+                    pid: 40,
+                    ppid: 1,
+                    real_uid: 1_000,
+                    cmdline: "/home/u/.local/share/claude/versions/2.1.341".to_owned(),
+                });
+            }
+
+            let mut frame = frame(vec![
+                pane("terminal_4", Some("claude"), Some("/repo")),
+                pane("terminal_58", Some("claude"), Some("/repo")),
+            ]);
+            let unstamped = natively_unstamped(&frame);
+            first_mut(&mut frame).current.pid = Some(10);
+
+            stamp_pane_process_starts(
+                &mut frame,
+                &unstamped,
+                &|kind, pid| (kind == "claude" && pid == 10).then_some(child_start),
+                &|kind, cwd| {
+                    crate::proc::in_pane_agent_starts_with_stdio(
+                        kind,
+                        cwd,
+                        &|| processes.clone(),
+                        &|_| Some(repo.clone()),
+                        &|pid| match pid {
+                            20 => Some(parent_start),
+                            30 => Some(child_start),
+                            40 => Some(second_start),
+                            _ => None,
+                        },
+                        &|pid| Some(pid != 20),
+                    )
+                },
+            );
+
+            let starts = frame
+                .pane_states()
+                .map(|pane| pane.current.started_at)
+                .collect::<Vec<_>>();
+            (label, starts)
+        })
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(label, _, expected)| (*label, expected.clone()))
+        .collect();
+    assert_eq!(actual, expected);
+}
