@@ -648,13 +648,20 @@ pub(super) struct NewFormView {
     pub(super) rows: Vec<FormRow>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LaunchingVerb {
+    Launch,
+    Resume,
+    Continue,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct LaunchingSummary {
     pub(super) profile: String,
     pub(super) model: Option<String>,
     pub(super) place: String,
     pub(super) short_place: String,
-    pub(super) resuming: bool,
+    pub(super) verb: LaunchingVerb,
 }
 
 impl LaunchingSummary {
@@ -682,7 +689,7 @@ impl LaunchingSummary {
             model,
             place,
             short_place,
-            resuming: false,
+            verb: LaunchingVerb::Launch,
         }
     }
 
@@ -692,7 +699,18 @@ impl LaunchingSummary {
             model: None,
             short_place: place.clone(),
             place,
-            resuming: true,
+            verb: LaunchingVerb::Resume,
+        }
+    }
+
+    pub(super) fn for_continue(team: String, lane: String) -> Self {
+        let target = format!("{team}#{lane}");
+        Self {
+            profile: target,
+            model: None,
+            short_place: lane.clone(),
+            place: lane,
+            verb: LaunchingVerb::Continue,
         }
     }
 
@@ -702,16 +720,19 @@ impl LaunchingSummary {
         } else {
             self.place.as_str()
         };
-        if self.resuming {
-            return if place.is_empty() {
-                format!("resuming {}…", self.profile)
-            } else {
-                format!("resuming {} in {place}…", self.profile)
-            };
-        }
-        match &self.model {
-            Some(model) => format!("launching {} on {model} in {place}…", self.profile),
-            None => format!("launching {} in {place}…", self.profile),
+        match self.verb {
+            LaunchingVerb::Resume => {
+                if place.is_empty() {
+                    format!("resuming {}…", self.profile)
+                } else {
+                    format!("resuming {} in {place}…", self.profile)
+                }
+            }
+            LaunchingVerb::Continue => format!("continuing {}…", self.profile),
+            LaunchingVerb::Launch => match &self.model {
+                Some(model) => format!("launching {} on {model} in {place}…", self.profile),
+                None => format!("launching {} in {place}…", self.profile),
+            },
         }
     }
 }
@@ -3029,7 +3050,7 @@ fn project_form_and_strip(
         model: (model_differs && !model_label.is_empty()).then(|| model_label.clone()),
         place: launch_place,
         short_place: launch_short_place,
-        resuming: false,
+        verb: LaunchingVerb::Launch,
     };
 
     let _ = effort.needs_preview;

@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                                                             rimz-7552
+ @coder › actions█                                                                                2
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ ACTIONS for @coder                                       │ Continue forge#palette-seams
+   New agent here               palette-seams · worktree  │ Every seat of forge#palette-seams is
+▶  Continue forge#palette-seams          every seat live  │ already live. Nothing needs to be
+                                                          │ reopened.
+                                                          │ ───────────────────────────────────────
+                                                          │   where   palette-seams  worktree
+                                                          │   team    forge#palette-seams
+                                                          │   seats   coder     live
+                                                          │           scout     live
+                                                          │           reviewer  live
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+ ✗ every forge#palette-seams seat is live; nothing to reopen
+ nothing to run                                                                            esc back

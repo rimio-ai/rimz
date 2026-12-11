@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                                                             rimz-7552
+ @coder › actions█                                                                                2
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ ACTIONS for @coder                                       │ Continue forge#forge
+   New agent here                   main · room checkout  │ forge#forge runs in the room checkout,
+▶  Continue forge#forge              lane not a worktree  │ not a RimZ worktree. Run
+                                                          │ `rimz teams resume 'forge#forge'` in a
+                                                          │ shell to reopen it.
+                                                          │ ───────────────────────────────────────
+                                                          │   where   main  room checkout
+                                                          │   team    forge#forge
+                                                          │   seats   coder     live
+                                                          │           scout     live
+                                                          │           reviewer  closed
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+ ✗ forge#forge runs in the room checkout; rimz teams resume 'forge#forge' reopens it
+ nothing to run                                                                            esc back

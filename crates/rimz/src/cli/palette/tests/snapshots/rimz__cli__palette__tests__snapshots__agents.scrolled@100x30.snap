@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
   @wide-gale      codex   seeded card 27            idle  │
 ▶ @fair-pine      claude  seeded card 28         running ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz pane focus @fair-pine#root                                        ⏎ go to pane  esc for j/k
+ $ rimz pane focus @fair-pine#root                             ⏎ go to pane  ⇥ actions  esc for j/k

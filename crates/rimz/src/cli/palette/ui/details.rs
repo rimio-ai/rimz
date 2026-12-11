@@ -8,6 +8,9 @@ use super::{
     split_wrap_tokens, wrap_lines, wrap_lines_capped,
 };
 use crate::cli::palette::Mode;
+use crate::cli::palette::actions::{
+    CardActionsState, CardPlace, ContinueStatus, TeamSeatLoadState,
+};
 use crate::cli::palette::model::{CommandGroup, Effect, Entry, PaletteState, SelectedNewRow};
 use crate::cli::palette::new_draft::{FormRow, FormTone, NewDraftView, PreviewWarningsView};
 use crate::cli::palette::picker::PickerView;
@@ -304,6 +307,10 @@ pub(super) fn render_details_pane(
     let Some(mut cur) = PaneCursor::new(area) else {
         return;
     };
+    if let Some(actions) = state.card_actions() {
+        render_card_actions_details(buf, &mut cur, actions, theme);
+        return;
+    }
     if state.prompt_history().is_some() {
         render_prompt_history_details(buf, &mut cur, state, theme);
         return;
@@ -327,6 +334,120 @@ pub(super) fn render_details_pane(
             view.picker_view,
             theme,
         ),
+    }
+}
+
+fn render_card_actions_details(
+    buf: &mut Buffer,
+    cur: &mut PaneCursor,
+    actions: &CardActionsState,
+    theme: &PaletteTheme,
+) {
+    let (title, body) = actions.details_title_and_body();
+    cur.title(buf, &title, None, theme);
+    cur.wrapped(buf, &body, theme.body(), None);
+    cur.rule(buf, theme);
+
+    let continue_ready = actions.selected == 1
+        && matches!(actions.continue_status(), ContinueStatus::Available { .. });
+    if continue_ready {
+        render_action_seats(buf, cur, actions, true, theme);
+        return;
+    }
+
+    match &actions.card.place {
+        CardPlace::Worktree { name, .. } => {
+            let segs = [
+                StyledSeg::plain(name, theme.body()),
+                StyledSeg::plain("  worktree", theme.muted()),
+            ];
+            cur.kv_segments(buf, false, Some("where"), &segs, theme);
+        }
+        CardPlace::RoomCheckout { name, .. } => {
+            let segs = [
+                StyledSeg::plain(name, theme.body()),
+                StyledSeg::plain("  room checkout", theme.muted()),
+            ];
+            cur.kv_segments(buf, false, Some("where"), &segs, theme);
+        }
+        CardPlace::OtherCheckout { path } => {
+            let display = rimz::theme::fmt::home_relative(&path.display().to_string());
+            cur.kv_single(buf, false, "where", &display, theme.body(), theme);
+        }
+        CardPlace::Unknown => {
+            cur.kv_single(buf, false, "where", "not published", theme.muted(), theme);
+        }
+    }
+
+    if let Some(cohort) = actions.card.cohort.as_ref() {
+        cur.kv_single(
+            buf,
+            false,
+            "team",
+            &cohort.instance_label(),
+            theme.body(),
+            theme,
+        );
+        render_action_seats(buf, cur, actions, false, theme);
+    } else {
+        cur.kv_single(buf, false, "team", "none", theme.muted(), theme);
+    }
+}
+
+fn render_action_seats(
+    buf: &mut Buffer,
+    cur: &mut PaneCursor,
+    actions: &CardActionsState,
+    mark_reopens: bool,
+    theme: &PaletteTheme,
+) {
+    match &actions.team_load {
+        TeamSeatLoadState::NotNeeded => {}
+        TeamSeatLoadState::Loading { .. } => {
+            cur.kv_single(buf, false, "seats", "checking seats…", theme.muted(), theme);
+        }
+        TeamSeatLoadState::NotDefined => {
+            cur.kv_single(
+                buf,
+                false,
+                "seats",
+                "team not defined",
+                theme.muted(),
+                theme,
+            );
+        }
+        TeamSeatLoadState::Failed(_) => {
+            cur.kv_single(buf, false, "seats", "unavailable", theme.muted(), theme);
+        }
+        TeamSeatLoadState::Loaded(_) => {
+            let Some(seats) = actions.seat_statuses() else {
+                return;
+            };
+            let pad_w = seats
+                .iter()
+                .map(|seat| UnicodeWidthStr::width(seat.name.as_str()))
+                .max()
+                .unwrap_or(0)
+                .min(18);
+            for (idx, seat) in seats.iter().enumerate() {
+                let label = (idx == 0).then_some("seats");
+                let name_w = UnicodeWidthStr::width(seat.name.as_str());
+                let gap = " ".repeat(pad_w.saturating_sub(name_w) + 2);
+                let status = if seat.live {
+                    "live"
+                } else if mark_reopens {
+                    "closed · reopens"
+                } else {
+                    "closed"
+                };
+                let segs = [
+                    StyledSeg::plain(&seat.name, theme.body()),
+                    StyledSeg::plain(&gap, theme.body()),
+                    StyledSeg::plain(status, theme.muted()),
+                ];
+                cur.kv_segments(buf, false, label, &segs, theme);
+            }
+        }
     }
 }
 
@@ -861,6 +982,17 @@ pub(super) fn render_strip(
     view: &FrameView<'_>,
     theme: &PaletteTheme,
 ) {
+    if let Some(actions) = state.card_actions() {
+        put_truncated(
+            buf,
+            area.x + 1,
+            area.y,
+            usize::from(area.width.saturating_sub(1)),
+            &actions.strip_text(),
+            theme.muted(),
+        );
+        return;
+    }
     if state.prompt_history().is_some() {
         if let Some(entry) = state.selected_prompt_history_entry()
             && let Some(setup) = state.launch_setup()

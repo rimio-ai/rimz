@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz pane focus @tidy-valley#engine-dedup                              ⏎ go to pane  esc for j/k
+ $ rimz pane focus @tidy-valley#engine-dedup                   ⏎ go to pane  ⇥ actions  esc for j/k

@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                                                             rimz-7552
+ @coder › actions█                                                                                2
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ ACTIONS for @coder                                       │ Continue forge#palette-seams
+   New agent here               palette-seams · worktree  │ Reopens forge's closed seats in
+▶  Continue forge#palette-seams        2 of 3 seats live  │ palette-seams and leaves its live seats
+                                                          │ as they are. Sends no prompt.
+                                                          │ ───────────────────────────────────────
+                                                          │   seats   coder     live
+                                                          │           scout     live
+                                                          │           reviewer  closed · reopens
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz teams launch forge -w palette-seams                                    ⏎ continue  esc back
