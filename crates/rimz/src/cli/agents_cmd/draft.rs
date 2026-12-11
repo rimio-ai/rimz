@@ -1796,11 +1796,11 @@ fn per_agent_flag_refusal(
         let team = extract_team_name_for_error(tail, team_cmd, agent_cmd);
         if Slot::from_arg_id(arg.get_id().as_str()) == Some(Slot::Prompt) {
             return Some(match team {
-                Some(team) => format!(
-                    "{flag} is not a team flag; pass a positional prompt after `{team}` (for example `teams launch {team} 'hi'`) to prompt the leader"
-                ),
+                Some(team) => {
+                    format!("{flag} is not a team flag; put the leader's prompt after `{team}`")
+                }
                 None => format!(
-                    "{flag} is not a team flag; pass a positional prompt after the team name to prompt the leader"
+                    "{flag} is not a team flag; put the leader's prompt after the team name"
                 ),
             });
         }
