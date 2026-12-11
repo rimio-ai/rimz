@@ -2433,24 +2433,18 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
         let (engine, built) =
             picked.map_err(|error| engine_refusal(error, label, &tried, selection.model_flag()))?;
         if let Some(model) = engine.model.named() {
+            let inherits_model = l.def.is_some_and(|def| def.inherits_model())
+                || l.root.is_some_and(|root| root.inherit_model);
             let model_source = if selection.tier_flag().is_some() {
                 Some(TuningSource::Flag("--tier"))
             } else if selection.model_flag().is_some() {
                 Some(TuningSource::Flag("--model"))
-            } else if l.def.is_some_and(|def| def.inherits_model())
-                || l.root.is_some_and(|root| root.inherit_model)
+            } else if !inherits_model
+                && let Some(binding) = req.role.filter(|binding| binding.model.is_some())
             {
-                let writer = built
-                    .layers
-                    .first()
-                    .and_then(|entry| entry.profile.definition.as_ref())
-                    .and_then(|def| def.writers().model.clone());
-                writer
-                    .or_else(|| req.name.map(str::to_owned))
-                    .map(TuningSource::Profile)
-            } else if let Some(binding) = req.role.filter(|binding| binding.model.is_some()) {
                 Some(TuningSource::Role(binding.role.clone()))
-            } else if l.def.is_some_and(|def| def.written_tier().is_some())
+            } else if inherits_model
+                || l.def.is_some_and(|def| def.written_tier().is_some())
                 || l.side().model.is_some()
             {
                 let writer = built
