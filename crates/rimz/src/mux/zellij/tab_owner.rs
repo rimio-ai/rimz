@@ -81,11 +81,8 @@ pub(super) fn clear(runtime: &RuntimePaths) -> Result<()> {
         crate::mux::TAB_RENAME_TIMEOUT,
     )
     .map_err(super::output_error)?;
-    match fs::remove_file(runtime.lane_path("tab-owners.json")) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err.into()),
-    }
+    super::pane_topology::remove_if_present(&runtime.lane_path("tab-owners.json"))?;
+    Ok(())
 }
 
 #[cfg(test)]
