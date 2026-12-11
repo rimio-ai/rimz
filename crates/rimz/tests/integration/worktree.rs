@@ -4384,6 +4384,179 @@ fn gc_sweeps_rewritten_worktree_whose_tip_tree_landed() {
 }
 
 #[test]
+fn worktree_sweep_removes_squash_landed_worktree_after_same_line_trunk_edit() {
+    if git_missing() {
+        return;
+    }
+    let env = Env::new();
+    init_repo(&env.project_root);
+    env.record(&env.project_root);
+    if !git_succeeds(
+        &env.project_root,
+        &["merge-tree", "--write-tree", "HEAD", "HEAD"],
+    ) {
+        crate::common::skip("git lacks merge-tree --write-tree");
+        return;
+    }
+    commit_file(
+        &env.project_root,
+        "feature.txt",
+        "line 1: base\nline 2: base\n",
+        "seed shared lines",
+    );
+
+    env.rimz()
+        .args(["worktree", "new", "squash-demo"])
+        .assert()
+        .success();
+    let path = env.home_root.join("project-worktrees/squash-demo");
+    let marker = rimz::worktree::read_marker_for_worktree(&path)
+        .expect("read marker")
+        .expect("marker");
+    assert_eq!(marker.base_branch.as_deref(), Some("main"));
+
+    commit_file(
+        &path,
+        "feature.txt",
+        "line 1: branch first\nline 2: base\n",
+        "branch commit one",
+    );
+    commit_file(
+        &path,
+        "feature.txt",
+        "line 1: branch first\nline 2: branch second\n",
+        "branch commit two",
+    );
+
+    commit_file(&env.project_root, "trunk.txt", "trunk\n", "advance trunk");
+
+    git(&path, &["rebase", "main"]);
+    let branch_tree = git_stdout(&path, &["rev-parse", "HEAD^{tree}"]);
+
+    git(&env.project_root, &["merge", "--squash", "squash-demo"]);
+    git(&env.project_root, &["commit", "-m", "squash squash-demo"]);
+
+    commit_file(
+        &env.project_root,
+        "feature.txt",
+        "line 1: later trunk edit\nline 2: later trunk edit\n",
+        "edit same lines on trunk",
+    );
+
+    assert_eq!(
+        git_stdout(&path, &["rev-list", "--count", "main..HEAD"]),
+        "2",
+        "rebased two-commit branch remains ahead of main by ancestry"
+    );
+    assert_ne!(
+        git_stdout(&env.project_root, &["rev-parse", "main^{tree}"]),
+        branch_tree,
+        "later trunk edit moves main's tree past the squashed tip tree"
+    );
+    assert!(
+        !git_succeeds(&path, &["merge-tree", "--write-tree", "main", "HEAD"]),
+        "later same-line trunk edit defeats merge-tree absorption"
+    );
+    let residue = git_stdout(
+        &path,
+        &[
+            "log",
+            "--right-only",
+            "--cherry-pick",
+            "--no-merges",
+            "--format=%H",
+            "main...HEAD",
+        ],
+    );
+    assert_eq!(
+        residue.lines().count(),
+        2,
+        "squashed two-commit branch leaves both commits as cherry-pick residue: {residue}"
+    );
+
+    let list_output = env
+        .rimz()
+        .args(["worktree", "list", "--json"])
+        .output()
+        .expect("spawn worktree list");
+    assert!(
+        list_output.status.success(),
+        "worktree list failed: {list_output:?}"
+    );
+    let list_stdout = String::from_utf8_lossy(&list_output.stdout);
+    let listed: Value = serde_json::from_slice(&list_output.stdout)
+        .unwrap_or_else(|err| panic!("parse worktree list json ({err}): {list_stdout}"));
+    let rows = listed
+        .as_array()
+        .unwrap_or_else(|| panic!("expected json array: {list_stdout}"));
+    assert_eq!(rows.len(), 1, "worktree list json: {list_stdout}");
+    assert_eq!(
+        rows[0]["name"], "squash-demo",
+        "worktree list json: {list_stdout}"
+    );
+    assert_eq!(rows[0]["landed"], true, "worktree list json: {list_stdout}");
+    assert_eq!(
+        rows[0]["reasons"],
+        serde_json::json!([]),
+        "worktree list json: {list_stdout}"
+    );
+
+    env.rimz()
+        .args(["worktree", "sweep", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(contains("sweep — would remove 1"))
+        .stdout(contains("0 kept"))
+        .stdout(contains("  squash-demo"))
+        .stdout(contains("kept, unlanded work").not())
+        .stdout(contains(
+            "nothing was removed; run `rimz worktree sweep` to remove the 1",
+        ));
+    assert!(path.exists(), "dry run keeps squash-landed worktree");
+
+    assert!(
+        git_stdout(&path, &["log", "--format=%T", "HEAD..main"])
+            .lines()
+            .any(|tree| tree == branch_tree),
+        "exact rebased branch-tip tree occurs in main's exclusive history"
+    );
+
+    env.rimz()
+        .args(["worktree", "sweep"])
+        .assert()
+        .success()
+        .stdout(contains("sweep — removed 1"))
+        .stdout(contains("0 kept"))
+        .stdout(contains("  squash-demo"))
+        .stdout(contains("kept, unlanded work").not());
+
+    assert!(
+        !path.exists(),
+        "worktree sweep removes squash-landed worktree"
+    );
+    assert!(
+        !branch_exists(&env.project_root, "squash-demo"),
+        "worktree sweep deletes squash-landed branch"
+    );
+    let removed: Vec<Value> = env
+        .read_events()
+        .into_iter()
+        .filter(|event| event.method == "signal.emit")
+        .map(|event| serde_json::from_str::<Value>(event.params.get()).unwrap())
+        .filter(|event| event["name"] == "worktree.removed")
+        .collect();
+    assert_eq!(removed.len(), 1, "worktree.removed events: {removed:?}");
+    assert_eq!(
+        removed[0]["payload"]["name"], "squash-demo",
+        "worktree.removed events: {removed:?}"
+    );
+    assert_eq!(
+        removed[0]["payload"]["branch_deleted"], true,
+        "worktree.removed events: {removed:?}"
+    );
+}
+
+#[test]
 fn gc_keeps_unlanded_worktree_whose_tip_tree_is_only_shared_history() {
     if git_missing() {
         return;
