@@ -296,7 +296,18 @@ fn tier_group_header(group_idx: usize) -> &'static str {
 
 fn build_model_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) -> PickerView {
     let catalog = &ctx.setup.catalog;
-    let profile = ctx.selected_row.profile();
+    let Some(profile) = ctx.selected_row.profile() else {
+        return PickerView {
+            rows: Vec::new(),
+            choices: Vec::new(),
+            selected: None,
+            checked_index: None,
+            notice: None,
+            invalid_where_name: false,
+            empty_message: None,
+            details_extra: Vec::new(),
+        };
+    };
     let row_key = ctx.selected_row.row_key();
     let profile_folded =
         (!profile.model.is_empty()).then(|| fold_model_name(catalog, &profile.model));
@@ -1342,7 +1353,9 @@ pub(super) fn apply_choice_to_query(
     choice: &PickerChoice,
 ) -> (String, Option<Notice>) {
     let catalog = &ctx.setup.catalog;
-    let profile = ctx.selected_row.profile();
+    let Some(profile) = ctx.selected_row.profile() else {
+        return (raw_query.to_owned(), None);
+    };
     let row_key = ctx.selected_row.row_key();
     let mut raw = raw_query.to_owned();
     let mut notices: Vec<String> = Vec::new();

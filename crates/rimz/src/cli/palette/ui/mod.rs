@@ -295,7 +295,7 @@ pub(super) fn render(
     } else if state.prompt_editor().is_some() {
         let profile_name = state
             .selected_new_row(view.entries)
-            .map(|row| row.profile().name.clone())
+            .map(|row| row.name().to_owned())
             .unwrap_or_default();
         let (history_enabled, history_count, editor_name, use_zellij_chord) = state
             .launch_setup()
@@ -1179,6 +1179,9 @@ fn footer_hints(
         } else {
             "pin"
         };
+        let is_team = entries
+            .get(state.selected)
+            .is_some_and(|entry| matches!(entry.new_row, Some(NewRowRef::Team(_))));
         let is_recent = entries.get(state.selected).is_some_and(|entry| {
             matches!(
                 entry.new_row,
@@ -1193,7 +1196,9 @@ fn footer_hints(
         if has_plan {
             hints.push(hint("^o", "plan"));
         }
-        hints.push(hint("^s", pin_word));
+        if !is_team {
+            hints.push(hint("^s", pin_word));
+        }
         hints.push(hint("esc", "for j/k"));
         if is_recent {
             hints.push(hint("^x", "forget"));

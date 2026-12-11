@@ -643,20 +643,33 @@ fn render_new_details(
     let Some(selected) = state.selected_new_row(entries) else {
         return;
     };
-    let profile = selected.profile();
-    let kind_sec = new_draft
-        .and_then(|draft| draft.summary.title_provider())
-        .or_else(|| {
-            (!profile.kind.is_empty()).then_some((profile.kind.as_str(), profile.brand_key()))
-        })
-        .map(|(text, brand_key)| {
-            let style = brand_key.map_or_else(|| theme.muted(), |key| theme.brand(key, false));
-            (text, style)
-        });
     let failure = state.launch_failure();
-    cur.title(buf, &profile.name, kind_sec, theme);
-    if failure.is_none() && !profile.description.is_empty() {
-        cur.wrapped(buf, &profile.description, theme.body(), Some(5));
+    match &selected {
+        SelectedNewRow::Team(team) => {
+            cur.title(buf, &team.name, Some(("team", theme.muted())), theme);
+            if failure.is_none()
+                && let Some(source) = team.source.as_deref()
+            {
+                cur.text_line(buf, source, theme.muted());
+            }
+        }
+        SelectedNewRow::Recent { profile, .. } | SelectedNewRow::Profile(profile) => {
+            let kind_sec = new_draft
+                .and_then(|draft| draft.summary.title_provider())
+                .or_else(|| {
+                    (!profile.kind.is_empty())
+                        .then_some((profile.kind.as_str(), profile.brand_key()))
+                })
+                .map(|(text, brand_key)| {
+                    let style =
+                        brand_key.map_or_else(|| theme.muted(), |key| theme.brand(key, false));
+                    (text, style)
+                });
+            cur.title(buf, &profile.name, kind_sec, theme);
+            if failure.is_none() && !profile.description.is_empty() {
+                cur.wrapped(buf, &profile.description, theme.body(), Some(5));
+            }
+        }
     }
     cur.rule(buf, theme);
 
