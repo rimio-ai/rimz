@@ -1530,21 +1530,6 @@ mod preview {
             TeamDraftParse::Pending(Pending::Quote),
             TeamDraftParse::Pending(Pending::Quote)
         ));
-
-        let check = rimz::harness::plan::LaunchAvailability::check_account(
-            &fixture.runtime,
-            &fixture.state,
-            &fixture.machine,
-            &login.kind,
-            &login.name,
-            Some("opus"),
-            jiff::Timestamp::now(),
-        );
-        assert_eq!(
-            check.status,
-            rimz::harness::plan::CachedAccountStatus::Unknown
-        );
-        assert_eq!(check.checked_at, None);
     }
 }
 

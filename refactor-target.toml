@@ -728,9 +728,11 @@ allowed-dependencies = [
     # Smart/native window comparisons reuse the existing threshold parser.
     "store::message",
     "store::writer",
+    # Short warning summaries format reset clocks in the shared vocabulary.
+    "theme::fmt",
     "workspace",
 ]
-surface-budget = 70
+surface-budget = 72
 
 [[module]]
 path = "crates/rimz/src/harness/resume.rs"
