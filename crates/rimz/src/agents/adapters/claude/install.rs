@@ -26,7 +26,8 @@ static SPEC: ManagedJsonHookSpec = ManagedJsonHookSpec {
     legacy_command_marker: RIMZ_HOOK_MARKER,
     timeout: CLAUDE_HOOK_TIMEOUT_SECS,
     sync: SyncEncoding::EntryMarker,
-    status_lines: &[&STATUS_LINE, &SUBAGENT_STATUS_LINE],
+    status_lines: &[&STATUS_LINE],
+    retired_status_lines: &[&SUBAGENT_STATUS_LINE],
 };
 
 pub(super) static MANAGED_SOURCE: ManagedSource = ManagedSource::json(&SPEC, claude_settings_path);

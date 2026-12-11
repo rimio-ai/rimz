@@ -123,7 +123,6 @@ impl ManagedIntegration for DeepSeekManagedIntegration {
             ],
             planned_events: planned_event_names(),
             status_line_change: None,
-            subagent_status_line_change: None,
             plugin_dir: None,
         })
     }

@@ -780,10 +780,6 @@ pub struct HookInstallPreview {
     /// is also in the matching file artifact's diff. `None` for agents that manage no
     /// statusline (Codex).
     pub status_line_change: Option<StatusLineChange>,
-    /// How the install changes the agent's `subagentStatusLine` (the per-child
-    /// render command), same consent-surface discipline as `status_line_change`.
-    /// `None` for agents that manage no subagent statusline (Codex).
-    pub subagent_status_line_change: Option<StatusLineChange>,
     /// The RimZ mod folder the install lists in the provider's plugin-folder
     /// setting (Claude's `env.CLAUDE_CODE_PLUGIN_DIRS`), named in the consent
     /// summary because the provider loads its code into every session of the

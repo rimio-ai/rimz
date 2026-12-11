@@ -703,25 +703,13 @@ fn agent_file_cell(
 }
 
 fn status_line_summary(preview: &HookInstallPreview) -> Option<&'static str> {
-    if status_line_is_wrapping(&preview.status_line_change)
-        || status_line_is_wrapping(&preview.subagent_status_line_change)
-    {
-        Some("wraps your statusline for live context — yours restored on uninstall")
-    } else if status_line_is_added(&preview.status_line_change)
-        || status_line_is_added(&preview.subagent_status_line_change)
-    {
-        Some("sets your statusline to show live context")
-    } else {
-        None
+    match preview.status_line_change {
+        Some(StatusLineChange::Wrapping { .. }) => {
+            Some("wraps your statusline for live context — yours restored on uninstall")
+        }
+        Some(StatusLineChange::Added) => Some("sets your statusline to show live context"),
+        Some(StatusLineChange::Unchanged) | None => None,
     }
-}
-
-fn status_line_is_wrapping(change: &Option<StatusLineChange>) -> bool {
-    matches!(change, Some(StatusLineChange::Wrapping { .. }))
-}
-
-fn status_line_is_added(change: &Option<StatusLineChange>) -> bool {
-    matches!(change, Some(StatusLineChange::Added))
 }
 
 fn home_relative_path(path: &std::path::Path) -> String {

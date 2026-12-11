@@ -15,7 +15,6 @@ fn preview(agent: &'static str, original: Option<&str>, candidate: &str) -> Hook
         }],
         planned_events: vec!["SessionStart".to_owned(), "PreToolUse".to_owned()],
         status_line_change: None,
-        subagent_status_line_change: None,
         plugin_dir: None,
     }
 }

@@ -52,14 +52,9 @@ fn install_into_empty_dir_creates_managed_entries() {
 fn assert_managed_settings_json(path: &std::path::Path) {
     let parsed: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     let top_keys = parsed.as_object().unwrap().keys().collect::<Vec<_>>();
-    assert_eq!(top_keys, vec!["hooks", "statusLine", "subagentStatusLine"]);
+    assert_eq!(top_keys, vec!["hooks", "statusLine"]);
     assert_managed_hook_entries(parsed["hooks"].as_object().unwrap());
     assert_status_command(&parsed, STATUS_LINE.key_path[0], STATUS_LINE.command);
-    assert_status_command(
-        &parsed,
-        SUBAGENT_STATUS_LINE.key_path[0],
-        SUBAGENT_STATUS_LINE.command,
-    );
 }
 
 fn assert_managed_hook_entries(hooks: &serde_json::Map<String, Value>) {

@@ -286,7 +286,6 @@ impl ManagedSource {
             }],
             planned_events: self.installed_event_names(),
             status_line_change: None,
-            subagent_status_line_change: None,
             plugin_dir: None,
         })
     }

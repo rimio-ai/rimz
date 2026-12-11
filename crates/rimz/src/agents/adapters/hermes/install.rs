@@ -173,7 +173,6 @@ fn preview_at(path: &Path, version: Option<CliVersion>) -> Result<HookInstallPre
             .map(|hook| hook.event.to_owned())
             .collect(),
         status_line_change: None,
-        subagent_status_line_change: None,
         plugin_dir: None,
     })
 }

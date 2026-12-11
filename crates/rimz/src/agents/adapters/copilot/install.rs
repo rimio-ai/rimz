@@ -165,7 +165,6 @@ pub(super) fn preview(hooks_path: &Path, settings_path: &Path) -> Result<HookIns
         files,
         planned_events: event_names(),
         status_line_change: Some(status_line_change),
-        subagent_status_line_change: None,
         plugin_dir: None,
     })
 }

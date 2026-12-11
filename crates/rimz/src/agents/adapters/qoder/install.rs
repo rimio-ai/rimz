@@ -21,6 +21,7 @@ static SPEC: ManagedJsonHookSpec = ManagedJsonHookSpec {
     timeout: 2,
     sync: SyncEncoding::HandlerAsync,
     status_lines: &[],
+    retired_status_lines: &[],
 };
 pub(super) static SOURCE: ManagedSource = ManagedSource::json(&SPEC, settings_path);
 

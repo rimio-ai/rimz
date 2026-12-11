@@ -196,7 +196,6 @@ impl ManagedIntegration for MiniMaxIntegration {
             files: previews,
             planned_events: event_names(),
             status_line_change: None,
-            subagent_status_line_change: None,
             plugin_dir: None,
         })
     }

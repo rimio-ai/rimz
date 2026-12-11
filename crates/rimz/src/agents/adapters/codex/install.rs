@@ -210,7 +210,6 @@ pub(super) fn preview_install_at(path: &Path) -> Result<HookInstallPreview> {
         planned_events: installed,
         // Codex has no statusline; it inherits the no-op `wrapped_status_line_command`.
         status_line_change: None,
-        subagent_status_line_change: None,
         plugin_dir: None,
     })
 }
