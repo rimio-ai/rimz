@@ -22,7 +22,7 @@ use crate::mux::command::CommandSpec;
 /// lowercase hex), matching `zellij_utils::consts::SESSION_ID_LENGTH`.
 pub(super) const SESSION_ID_LENGTH: usize = 12;
 
-const CONTRACT_DIR: &str = "contract_version_1";
+pub(super) const CONTRACT_DIR: &str = "contract_version_1";
 const SESSION_INDEX_FILE_NAME: &str = "session_index.sqlite";
 const BUSY_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -39,7 +39,7 @@ fn index_file_name(sock_dir_override: Option<&Path>) -> String {
 
 /// Zellij's cache directory matching
 /// `directories::ProjectDirs::from("org", "Zellij Contributors", "Zellij").cache_dir()`.
-pub(super) fn zellij_cache_dir_for(
+fn zellij_cache_dir_for(
     xdg_cache_home: Option<&Path>,
     home: Option<&Path>,
     is_macos: bool,
@@ -72,6 +72,7 @@ fn zellij_cache_dir_for_spec_with(
 }
 
 /// Path of the SQLite session index that the Zellij child `spec` spawns opens.
+#[cfg(test)]
 pub(super) fn index_path_for_spec(spec: &CommandSpec) -> Option<PathBuf> {
     index_path_for_spec_with(spec, &env_path)
 }
@@ -112,7 +113,7 @@ fn is_single_normal_component(id: &str) -> bool {
     )
 }
 
-pub(super) fn session_id_in(index_path: &Path, name: &str) -> Option<String> {
+fn session_id_in(index_path: &Path, name: &str) -> Option<String> {
     let conn = open_readonly(index_path)?;
     conn.query_row(
         "SELECT COALESCE(id, name) FROM sessions WHERE name = ?1",
@@ -125,7 +126,7 @@ pub(super) fn session_id_in(index_path: &Path, name: &str) -> Option<String> {
     .filter(|id| is_single_normal_component(id))
 }
 
-pub(super) fn names_by_id_in(index_path: &Path) -> HashMap<String, String> {
+fn names_by_id_in(index_path: &Path) -> HashMap<String, String> {
     let Some(conn) = open_readonly(index_path) else {
         return HashMap::new();
     };
@@ -156,7 +157,7 @@ pub(super) fn session_id_for_spec_with(
 }
 
 pub(super) fn names_by_id_for_spec(spec: &CommandSpec) -> HashMap<String, String> {
-    index_path_for_spec(spec)
+    index_path_for_spec_with(spec, &env_path)
         .map(|path| names_by_id_in(&path))
         .unwrap_or_default()
 }

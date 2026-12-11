@@ -96,7 +96,7 @@ impl super::ZellijBackend {
             };
             // Skip Zellij internal entries (`<id>` lock files, `.desk/`,
             // `.zj-panel`, and the web server bus socket).
-            if entry_name.starts_with('.') || entry_name == "web_server_bus" {
+            if !is_session_socket_entry(&entry_name) {
                 continue;
             }
             let session_name = names_by_id
@@ -159,6 +159,10 @@ pub(super) fn stderr_reports_socket_overflow(stderr: &str) -> bool {
         || lower.contains("zellij_socket_dir")
 }
 
+fn is_session_socket_entry(name: &str) -> bool {
+    !name.starts_with('.') && name != "web_server_bus"
+}
+
 /// Whether `output` is Zellij's client refusing a session whose socket is
 /// still on disk. The client probes every socket before it dispatches
 /// anything and counts a server too busy to answer as absent (`assert_socket`
@@ -188,9 +192,7 @@ pub(super) fn refused_live_session(spec: &CommandSpec, output: &Output) -> bool 
             let Some(name) = name.to_str() else {
                 return false;
             };
-            !name.starts_with('.')
-                && name != "web_server_bus"
-                && entry.file_type().is_ok_and(|kind| kind.is_socket())
+            is_session_socket_entry(name) && entry.file_type().is_ok_and(|kind| kind.is_socket())
         })
     })
 }
@@ -221,7 +223,7 @@ fn spec_socket_dir_with(
         &child_env("TMPDIR").unwrap_or_else(|| PathBuf::from("/tmp")),
         uid,
     )
-    .join("contract_version_1")
+    .join(super::session_index::CONTRACT_DIR)
 }
 
 /// Effective path value for `key` in the child environment `spec` spawns:
@@ -237,39 +239,6 @@ pub(super) fn child_env_path(
         None if spec.env_remove.contains(key) => None,
         None => process_env(key),
     }
-}
-
-fn socket_headroom_from(
-    session_name: &str,
-    zellij_socket_dir: Option<&Path>,
-    xdg_runtime_dir: Option<&Path>,
-    temp_dir: &Path,
-    uid: &str,
-) -> ZellijSocketHeadroom {
-    let path = expected_socket_path_from(
-        session_name,
-        zellij_socket_dir,
-        xdg_runtime_dir,
-        temp_dir,
-        uid,
-    );
-    ZellijSocketHeadroom {
-        len: crate::sock::path_len(&path),
-        path,
-        limit: ZELLIJ_SOCKET_PATH_LIMIT,
-    }
-}
-
-fn expected_socket_path_from(
-    session_name: &str,
-    zellij_socket_dir: Option<&Path>,
-    xdg_runtime_dir: Option<&Path>,
-    temp_dir: &Path,
-    uid: &str,
-) -> PathBuf {
-    socket_base_from(zellij_socket_dir, xdg_runtime_dir, temp_dir, uid)
-        .join("contract_version_1")
-        .join(session_name)
 }
 
 pub(in crate::mux) fn socket_base_from(
@@ -357,14 +326,12 @@ fn socket_headroom_for_spec_with(
     } else {
         session_name.to_owned()
     };
-    let child_env = |key: &str| child_env_path(spec, key, &process_env);
-    socket_headroom_from(
-        &segment,
-        child_env("ZELLIJ_SOCKET_DIR").as_deref(),
-        child_env("XDG_RUNTIME_DIR").as_deref(),
-        &child_env("TMPDIR").unwrap_or_else(|| PathBuf::from("/tmp")),
-        uid,
-    )
+    let path = spec_socket_dir_with(spec, uid, &process_env).join(&segment);
+    ZellijSocketHeadroom {
+        len: crate::sock::path_len(&path),
+        path,
+        limit: ZELLIJ_SOCKET_PATH_LIMIT,
+    }
 }
 
 fn preflight_for_spec_with(
@@ -394,14 +361,8 @@ fn preflight_for_spec_with(
     validate_headroom(headroom)
 }
 
-#[cfg(unix)]
 fn current_uid() -> String {
-    nix::unistd::Uid::current().as_raw().to_string()
-}
-
-#[cfg(not(unix))]
-fn current_uid() -> String {
-    "0".to_owned()
+    crate::proc::own_uid().unwrap_or_default().to_string()
 }
 
 #[cfg(test)]
@@ -437,15 +398,23 @@ mod tests {
         assert!(start.elapsed() < std::time::Duration::from_secs(1));
     }
 
+    fn map_env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<PathBuf> {
+        let map: std::collections::HashMap<String, PathBuf> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), PathBuf::from(v)))
+            .collect();
+        move |key: &str| map.get(key).cloned()
+    }
+
     #[test]
     fn explicit_socket_dir_wins_verbatim() {
-        let path = expected_socket_path_from(
-            "rimz-room",
-            Some(Path::new("/short/socket")),
-            Some(Path::new("/runtime")),
-            Path::new("/tmp"),
-            "1000",
-        );
+        let spec = CommandSpec::new("zellij");
+        let env = map_env(&[
+            ("ZELLIJ_SOCKET_DIR", "/short/socket"),
+            ("XDG_RUNTIME_DIR", "/runtime"),
+            ("TMPDIR", "/tmp"),
+        ]);
+        let path = spec_socket_dir_with(&spec, "1000", &env).join("rimz-room");
 
         assert_eq!(
             path,
@@ -455,13 +424,9 @@ mod tests {
 
     #[test]
     fn xdg_runtime_dir_is_used_on_linux_only() {
-        let path = expected_socket_path_from(
-            "rimz-room",
-            None,
-            Some(Path::new("/run/user/1000")),
-            Path::new("/tmp"),
-            "1000",
-        );
+        let spec = CommandSpec::new("zellij");
+        let env = map_env(&[("XDG_RUNTIME_DIR", "/run/user/1000"), ("TMPDIR", "/tmp")]);
+        let path = spec_socket_dir_with(&spec, "1000", &env).join("rimz-room");
 
         if cfg!(target_os = "linux") {
             assert_eq!(
@@ -478,8 +443,9 @@ mod tests {
 
     #[test]
     fn temp_dir_fallback_includes_uid() {
-        let path =
-            expected_socket_path_from("rimz-room", None, None, Path::new("/tmp/base"), "501");
+        let spec = CommandSpec::new("zellij");
+        let env = map_env(&[("TMPDIR", "/tmp/base")]);
+        let path = spec_socket_dir_with(&spec, "501", &env).join("rimz-room");
 
         assert_eq!(
             path,
@@ -492,13 +458,10 @@ mod tests {
         let base = Path::new("/tmp/z");
         let fixed = crate::sock::path_len(&base.join("contract_version_1"));
         let session_len = ZELLIJ_SOCKET_PATH_LIMIT - fixed - 1;
-        let headroom = socket_headroom_from(
-            &"s".repeat(session_len),
-            Some(base),
-            None,
-            Path::new("/tmp"),
-            "1000",
-        );
+        let spec = CommandSpec::new("zellij");
+        let env = map_env(&[("ZELLIJ_SOCKET_DIR", "/tmp/z"), ("TMPDIR", "/tmp")]);
+        let headroom =
+            socket_headroom_for_spec_with(&spec, &"s".repeat(session_len), false, "1000", env);
 
         assert_eq!(headroom.len, ZELLIJ_SOCKET_PATH_LIMIT);
         assert!(matches!(
