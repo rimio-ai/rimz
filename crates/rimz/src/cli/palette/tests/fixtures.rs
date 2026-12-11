@@ -2734,7 +2734,7 @@ fn build_preview_account_logged_out() -> PaletteState {
 fn build_preview_refused() -> PaletteState {
     let mut state = ready_new_with(FoldedHistory::default())
         .with_warning_short_formatter(Arc::new(fixture_warning_short));
-    type_chars(&mut state, "debug --harness opencode");
+    type_chars(&mut state, "debug --harness claude --model astra");
     let config = load_fixture_preview_config("auto", "\"sol\", \"sonnet\"");
     run_fixture_preview(&mut state, &config, |_| {});
     state

@@ -11617,17 +11617,17 @@ fn preview_refused_blocks_enter_while_preview_error_allows_launch() {
     use std::time::Instant;
 
     let mut refused = picker_test_state(None, FoldedHistory::default());
-    press_text(&mut refused, "brain --harness opencode");
+    press_text(&mut refused, "brain --harness claude --model astra");
     let req = refused.preview_request_needed().expect("req");
     refused.apply_preview_result(super::new_draft::PreviewResult {
         key: req.key,
-        outcome: PreviewOutcome::Refused("--harness opencode needs --model or --tier".to_owned()),
+        outcome: PreviewOutcome::Refused("claude cannot run codex model astra".to_owned()),
         resolved_at: Instant::now(),
     });
     assert!(refused.selected_action().is_none());
     let notice = refused.active_notice().expect("refusal notice");
     assert_eq!(notice.tone, NoticeTone::Alarm);
-    assert_eq!(notice.text, "--harness opencode needs --model or --tier");
+    assert_eq!(notice.text, "claude cannot run codex model astra");
     let rendered =
         fixtures::buffer_text(&fixtures::render_state_buffer(&mut refused, 60, 16, true));
     assert!(
