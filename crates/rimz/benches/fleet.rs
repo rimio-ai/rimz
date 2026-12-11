@@ -357,39 +357,59 @@ fn idle_cycle_worker(bencher: Bencher, orphans: usize) {
     bench_idle_cycle(bencher, orphans, false);
 }
 
+fn in_pinned_env<T>(root: &std::path::Path, run: impl FnOnce() -> T) -> T {
+    let env = [
+        ("HOME", "home"),
+        ("RIMZ_HOME", "rimz"),
+        ("TMPDIR", "tmp"),
+        ("XDG_CONFIG_HOME", "xdg/config"),
+        ("XDG_STATE_HOME", "xdg/state"),
+        ("XDG_DATA_HOME", "xdg/data"),
+        ("XDG_CACHE_HOME", "xdg/cache"),
+        ("RIMZ_TEST_PRESSURE_ROOT", "pressure"),
+    ]
+    .into_iter()
+    .map(|(key, dir)| {
+        (
+            key.to_owned(),
+            root.join(dir).to_string_lossy().into_owned(),
+        )
+    })
+    .collect();
+    rimz::utils::env::with_frame(env, root.to_path_buf(), run)
+}
+
 #[divan::bench(sample_count = 10, sample_size = 1, skip_ext_time)]
 fn idle_cycle_hidden_fanout(bencher: Bencher) {
-    // Below the 91,565 requests of hidden panes folding past the data tick.
-    // origin/main at e5e8fdd46d already requests 41,013 here, past the 38,000
-    // that was about 1.5x the 25,315 of hidden panes skipping.
-    const MAX_ALLOCATIONS: usize = 44_000;
+    const MAX_ALLOCATIONS: usize = 41_000;
     let mut counts = (0, 0);
     bencher
         .with_inputs(|| {
             let (tempdir, paths, runtime) = workspace();
-            let frame = rimz::testkit::fleet::seed_scale_room(
-                &paths,
-                &runtime,
-                rimz::testkit::fleet::ScaleRoom {
-                    agents: 50,
-                    panes: 57,
-                    ended_sessions: 0,
-                    orphan_contexts: 0,
-                },
-            )
-            .expect("scale room");
-            let frame = idle_client_frame(frame);
-            let mut cycle =
-                rimz::sidebar_pane::app::IdleCycleFixture::new(paths, runtime, frame, 57);
-            cycle.enable_renderer_apply();
-            cycle.run_cycle();
-            cycle.paint_fanout();
-            // Measure past the renderers' 1 s data tick, where hidden panes settled.
-            std::thread::sleep(std::time::Duration::from_secs(2));
+            let cycle = in_pinned_env(tempdir.path(), || {
+                let frame = rimz::testkit::fleet::seed_scale_room(
+                    &paths,
+                    &runtime,
+                    rimz::testkit::fleet::ScaleRoom {
+                        agents: 50,
+                        panes: 57,
+                        ended_sessions: 0,
+                        orphan_contexts: 0,
+                    },
+                )
+                .expect("scale room");
+                let frame = idle_client_frame(frame);
+                let mut cycle =
+                    rimz::sidebar_pane::app::IdleCycleFixture::new(paths, runtime, frame, 57);
+                cycle.enable_renderer_apply();
+                cycle.run_cycle();
+                cycle.paint_fanout();
+                cycle
+            });
             (tempdir, cycle)
         })
-        .bench_local_refs(|(_, cycle)| {
-            counts = counted(|| cycle.run_content_cycle());
+        .bench_local_refs(|(tempdir, cycle)| {
+            counts = in_pinned_env(tempdir.path(), || counted(|| cycle.run_content_cycle()));
             assert!(
                 counts.0 <= MAX_ALLOCATIONS,
                 "50-agent/57-subscriber hidden fanout requested {} allocations; ceiling {MAX_ALLOCATIONS}",
