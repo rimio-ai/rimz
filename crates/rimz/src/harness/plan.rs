@@ -308,19 +308,51 @@ fn login_checked_at(record: &crate::agents::account::ProviderRecord) -> Option<j
         .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("account cache unreadable")]
+struct AccountCacheUnreadable {
+    #[source]
+    source: AccountCacheUnreadableDetail,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum AccountCacheUnreadableDetail {
+    #[error("reading account cache `{}`", path.display())]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("parsing account cache `{}`", path.display())]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+}
+
 fn read_accounts_cache_strict(path: &Path) -> Result<crate::agents::account::AccountsCache> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Ok(crate::agents::account::AccountsCache::default());
         }
-        Err(err) => {
-            return Err(anyhow::Error::new(err)
-                .context(format!("reading account cache `{}`", path.display())));
+        Err(source) => {
+            return Err(anyhow::Error::new(AccountCacheUnreadable {
+                source: AccountCacheUnreadableDetail::Read {
+                    path: path.to_path_buf(),
+                    source,
+                },
+            }));
         }
     };
-    serde_json::from_slice(&bytes).map_err(|err| {
-        anyhow::Error::new(err).context(format!("parsing account cache `{}`", path.display()))
+    serde_json::from_slice(&bytes).map_err(|source| {
+        anyhow::Error::new(AccountCacheUnreadable {
+            source: AccountCacheUnreadableDetail::Parse {
+                path: path.to_path_buf(),
+                source,
+            },
+        })
     })
 }
 

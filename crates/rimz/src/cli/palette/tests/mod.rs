@@ -9782,6 +9782,7 @@ fn recent_display_effort_matches_launcher_for_switched_model() {
         lane: None,
         cwd: project_root,
         repo_root: None,
+        now,
     };
 
     let mut state = PaletteState::new(Mode::New, None, "room").with_launch(setup);
@@ -9911,6 +9912,7 @@ fn resolve_recent_efforts_uses_room_availability_for_tier_fallback() {
         lane: None,
         cwd: project_root,
         repo_root: None,
+        now: jiff::Timestamp::now(),
     };
     let room_ctx = PreviewContext {
         room: Some((&runtime, &state)),

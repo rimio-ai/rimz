@@ -10295,12 +10295,36 @@ fn launch_availability_check_account_reports_cached_status_and_strict_cache_erro
         }
     );
 
-    std::fs::write(runtime.shared_accounts_path(), "{corrupt json").unwrap();
-    assert!(
+    let accounts_path = runtime.shared_accounts_path();
+    std::fs::write(&accounts_path, "{corrupt json").unwrap();
+    let corrupt_err =
         LaunchAvailability::read_account(&runtime, &state, &config, claude_default.clone(), now)
-            .is_err(),
-        "corrupt accounts.json must fail read_account"
+            .err()
+            .expect("corrupt accounts.json must fail read_account");
+    assert_eq!(corrupt_err.to_string(), "account cache unreadable");
+    let corrupt_sources: Vec<String> = corrupt_err
+        .chain()
+        .skip(1)
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        corrupt_sources.len() >= 2
+            && corrupt_sources[0].contains(&accounts_path.display().to_string()),
+        "corrupt accounts.json source chain must retain path and parse cause: {corrupt_sources:?}"
     );
+    std::fs::remove_file(&accounts_path).unwrap();
+    std::fs::create_dir(&accounts_path).unwrap();
+    let read_err =
+        LaunchAvailability::read_account(&runtime, &state, &config, claude_default.clone(), now)
+            .err()
+            .expect("unreadable accounts.json must fail read_account");
+    assert_eq!(read_err.to_string(), "account cache unreadable");
+    let read_sources: Vec<String> = read_err.chain().skip(1).map(ToString::to_string).collect();
+    assert!(
+        read_sources.len() >= 2 && read_sources[0].contains(&accounts_path.display().to_string()),
+        "unreadable accounts.json source chain must retain path and io cause: {read_sources:?}"
+    );
+    std::fs::remove_dir(&accounts_path).unwrap();
 
     let record = |ok: bool, login: RecordedLogin, at_ms: u64| ProviderRecord {
         probed_at_ms: now_ms,
