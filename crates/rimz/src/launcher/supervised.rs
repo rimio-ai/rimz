@@ -108,12 +108,7 @@ pub fn launch_background(
         Preparation::Handled(LaunchOutcome::Declined) => {
             return Ok(BackgroundLaunchOutcome::Declined);
         }
-        Preparation::Handled(LaunchOutcome::BudgetExceeded { reason }) => {
-            return Ok(BackgroundLaunchOutcome::BudgetExceeded { reason });
-        }
-        Preparation::Handled(LaunchOutcome::Existing { .. } | LaunchOutcome::Opened(_)) => {
-            return Ok(BackgroundLaunchOutcome::Aborted);
-        }
+        Preparation::Handled(_) => return Ok(BackgroundLaunchOutcome::Aborted),
     };
     let opened = match execute(prepared, interaction)? {
         LaunchOutcome::Opened(opened) => opened,

@@ -424,11 +424,6 @@ pub(in crate::cli) fn run_supervised(
         rimz::launcher::Preparation::Handled(rimz::launcher::LaunchOutcome::Declined) => {
             return Err(crate::cli::launch_interaction::declined_exit_error());
         }
-        rimz::launcher::Preparation::Handled(rimz::launcher::LaunchOutcome::BudgetExceeded {
-            reason,
-        }) => {
-            return Ok(Some(SupervisedRunOutcome::BudgetExceeded { reason }));
-        }
         rimz::launcher::Preparation::Handled(_) => return Ok(None),
     };
     let retries = request.retries;
