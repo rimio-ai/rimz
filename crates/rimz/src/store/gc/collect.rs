@@ -61,7 +61,7 @@ pub(super) fn collect_runtime_classes(
         let mut removed = GcReport::default();
         let dir = class.path_under(workspace_root);
         match class {
-            Class::Live => collect_live(workspace_root, Some(older_than), sweep, &mut removed)?,
+            Class::Live => collect_live(workspace_root, older_than, sweep, &mut removed)?,
             Class::Lanes | Class::Snapshots => {}
             Class::Sock => collect_sock(&dir, sweep, &mut removed)?,
             _ => unreachable!("only runtime classes are selected above"),
@@ -92,12 +92,9 @@ pub(super) fn collect_runtime_classes(
     Ok(())
 }
 
-/// The live class expires by mtime, except birth-published hibernation admission and live-room
-/// agent telemetry. The exporter holds its inode open and has no verified reopen contract. With no
-/// class TTL, only dead renderer claims expire at the heartbeat protocol TTL.
 fn collect_live(
     workspace_root: &Path,
-    class_ttl: Option<Duration>,
+    class_ttl: Duration,
     sweep: &mut Sweep,
     report: &mut GcReport,
 ) -> Result<()> {
@@ -105,36 +102,23 @@ fn collect_live(
     let heartbeat = dir.join("heartbeat");
     let telemetry = dir.join("agent-telemetry");
     let admission = dir.join("hibernate/admission.json");
-    let protocol_ttl = crate::wakeup::heartbeat::SIDEBAR_HEARTBEAT_TTL;
-    let live = fresh_sidebar_instance_ids(&heartbeat, class_ttl.unwrap_or(protocol_ttl))?;
-    let keep_telemetry = !live.is_empty();
+    let keep_telemetry = !fresh_sidebar_instance_ids(&heartbeat, class_ttl)?.is_empty();
     for (path, _, _) in sweep.files_under(&dir)? {
         if path == admission || (keep_telemetry && path.starts_with(&telemetry)) {
             continue;
         }
-        let threshold = match class_ttl {
-            Some(ttl) => ttl,
-            None if path.parent() == Some(heartbeat.as_path())
-                && SidebarHeartbeat::is_heartbeat_file(&path) =>
-            {
-                protocol_ttl
-            }
-            None => continue,
-        };
-        let expired = if path.parent() == Some(heartbeat.as_path())
-            && SidebarHeartbeat::is_heartbeat_file(&path)
-        {
-            heartbeat_expired(&path, threshold, SystemTime::now)?
+        let is_heartbeat = path.parent() == Some(heartbeat.as_path())
+            && SidebarHeartbeat::is_heartbeat_file(&path);
+        let expired = if is_heartbeat {
+            heartbeat_expired(&path, class_ttl, SystemTime::now)?
         } else {
-            is_older_than(&path, threshold)?
+            is_older_than(&path, class_ttl)?
         };
         if expired {
             sweep.remove_file_if_exists(
                 &path,
                 |report| {
-                    if path.parent() == Some(heartbeat.as_path())
-                        && SidebarHeartbeat::is_heartbeat_file(&path)
-                    {
+                    if is_heartbeat {
                         report.heartbeat_files_removed += 1;
                     } else {
                         report.sidecar_files_removed += 1;
@@ -215,10 +199,43 @@ fn collect_sock(dir: &Path, sweep: &mut Sweep, report: &mut GcReport) -> Result<
     sweep.remove_empty_dirs(dir, None, report)
 }
 
+fn collect_heartbeats(dir: &Path, sweep: &mut Sweep, report: &mut GcReport) -> Result<()> {
+    for entry in read_dir_if_exists(dir)?.into_iter().flatten() {
+        let entry = entry.map_err(|source| GcErr::ReadDir {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        let path = entry.path();
+        if !SidebarHeartbeat::is_heartbeat_file(&path) {
+            continue;
+        }
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(source) => return Err(GcErr::Io { path, source }),
+        };
+        if file_type.is_dir() {
+            continue;
+        }
+        if heartbeat_expired(
+            &path,
+            crate::wakeup::heartbeat::SIDEBAR_HEARTBEAT_TTL,
+            SystemTime::now,
+        )? {
+            sweep.remove_file_if_exists(
+                &path,
+                |report| report.heartbeat_files_removed += 1,
+                report,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn collect_claims(runtime: &crate::RuntimePaths) -> Result<()> {
     let mut sweep = Sweep::new(false);
     let mut report = GcReport::default();
-    collect_live(&runtime.root, None, &mut sweep, &mut report)?;
+    collect_heartbeats(&runtime.heartbeat_dir, &mut sweep, &mut report)?;
     collect_sock(&runtime.sock_dir, &mut sweep, &mut report)
 }
 
