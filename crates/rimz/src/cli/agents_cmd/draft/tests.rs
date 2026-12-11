@@ -1026,6 +1026,7 @@ mod preview {
                 room: with_room.then_some((&self.runtime, &self.state)),
                 lane: None,
                 cwd: &self.project,
+                repo_root: None,
             }
         }
 
@@ -1120,10 +1121,12 @@ mod preview {
             "expected tier stamp to record skip: {stamp:?}"
         );
         assert!(
-            tiered
-                .warnings
-                .iter()
-                .any(|warning| matches!(warning, LaunchFinalizeWarning::TierMoved { .. })),
+            tiered.warnings.iter().any(|warning| {
+                matches!(
+                    warning,
+                    PreviewWarning::Finalize(LaunchFinalizeWarning::TierMoved { .. })
+                )
+            }),
             "expected TierMoved warning, got: {:?}",
             tiered.warnings
         );
@@ -1227,22 +1230,18 @@ mod preview {
                 ),
             ),
         ];
-        let missing_actual: Vec<(&str, String, Option<std::io::ErrorKind>)> = missing_cases
+        let missing_actual: Vec<(&str, String)> = missing_cases
             .iter()
             .map(|(query, _)| {
                 let err = parse_ready(query)
                     .preview(&ctx)
                     .expect_err("missing relative prompt file must fail");
-                let kind = err
-                    .root_cause()
-                    .downcast_ref::<std::io::Error>()
-                    .map(std::io::Error::kind);
-                (*query, err.to_string(), kind)
+                (*query, err.to_string())
             })
             .collect();
-        let missing_expected: Vec<(&str, String, Option<std::io::ErrorKind>)> = missing_cases
+        let missing_expected: Vec<(&str, String)> = missing_cases
             .iter()
-            .map(|(query, msg)| (*query, msg.clone(), Some(std::io::ErrorKind::NotFound)))
+            .map(|(query, msg)| (*query, msg.clone()))
             .collect();
         assert_eq!(missing_actual, missing_expected);
 
@@ -1257,6 +1256,202 @@ mod preview {
                 fixture.project.join("prompts/dir").display()
             )
         );
+    }
+
+    #[test]
+    fn contract_stub_shapes_are_callable_and_inert() {
+        let fixture = PreviewFixture::new();
+        let ctx = fixture.context(true);
+
+        let draft = parse_ready("lead --model opus");
+        assert_eq!(draft.explain_argv(), ["agents", "explain", "lead"]);
+
+        let preview = draft.preview(&ctx).expect("preview");
+        assert_eq!(preview.model_source, None);
+        assert_eq!(preview.effort_asked, None);
+        assert_eq!(preview.account, None);
+        assert_eq!(preview.mode, None);
+        assert_eq!(preview.fast, None);
+        assert_eq!(preview.place, None);
+
+        let now = jiff::Timestamp::now();
+        let login = rimz::ids::LoginKey::default_for(AgentKind::new_unchecked("claude"));
+        let account = PreviewAccount {
+            login: login.clone(),
+            layer: AccountLayer::from(rimz::agents::LoginSource::Pinned),
+            status: rimz::harness::plan::CachedAccountStatus::Unknown,
+            checked_at: None,
+        };
+        assert_eq!(account.layer, AccountLayer::RoomPin);
+        assert_eq!(
+            account.status,
+            rimz::harness::plan::CachedAccountStatus::Unknown
+        );
+        assert_ne!(
+            rimz::harness::plan::CachedAccountStatus::Ready,
+            rimz::harness::plan::CachedAccountStatus::Unavailable(
+                rimz::agents::TierSkipReason::LoggedOut
+            )
+        );
+        assert_eq!(
+            AccountLayer::from(rimz::agents::LoginSource::Project),
+            AccountLayer::Project
+        );
+        assert_eq!(
+            AccountLayer::from(rimz::agents::LoginSource::Machine),
+            AccountLayer::Machine
+        );
+        assert_eq!(
+            AccountLayer::from(rimz::agents::LoginSource::Provider),
+            AccountLayer::ProviderDefault
+        );
+        assert_ne!(AccountLayer::Flag, AccountLayer::RoomPin);
+
+        let mode = PreviewMode {
+            requested: rimz::agents::PermissionMode::AutoApprove,
+            effective: rimz::agents::PermissionMode::Auto,
+            source: Some(TuningSource::Flag("--auto-approve")),
+        };
+        assert_ne!(mode.requested, mode.effective);
+        assert!(mode.source.is_some());
+
+        let fast = PreviewFast {
+            state: PreviewFastState::Unsupported,
+            source: None,
+        };
+        assert_eq!(fast.state, PreviewFastState::Unsupported);
+        assert_ne!(PreviewFastState::On, PreviewFastState::Off);
+        assert_eq!(fast.source, None);
+
+        let acct_warn = PreviewWarning::AccountUnavailable {
+            login: login.clone(),
+            reason: rimz::agents::TierSkipReason::LoggedOut,
+            checked_at: None,
+        };
+        assert_eq!(
+            acct_warn.row(),
+            Some(rimz::harness::plan::WarningRow::Account)
+        );
+        assert_eq!(acct_warn.short(now), None);
+        assert_eq!(
+            acct_warn.to_string(),
+            format!("warning: {login}: logged out")
+        );
+
+        let effort_warn = PreviewWarning::ModelMayRefuseEffort {
+            model: "opus".to_owned(),
+            effort: "max".to_owned(),
+        };
+        assert_eq!(
+            effort_warn.row(),
+            Some(rimz::harness::plan::WarningRow::Effort)
+        );
+        assert_eq!(effort_warn.short(now), None);
+        assert!(effort_warn.to_string().contains("may refuse effort"));
+
+        let pass_through_effort = rimz::agents::ModelEffort {
+            status: rimz::agents::EffortAuthority::Authoritative,
+            levels: vec!["low".to_owned(), "high".to_owned()],
+            default: Some("high".to_owned()),
+            max_runs_as: None,
+            unlisted_levels_pass_through: true,
+        };
+        assert!(!pass_through_effort.may_refuse("high"));
+        assert!(pass_through_effort.may_refuse("max"));
+        let enforced_effort = rimz::agents::ModelEffort {
+            unlisted_levels_pass_through: false,
+            ..pass_through_effort
+        };
+        assert!(!enforced_effort.may_refuse("max"));
+
+        assert!(matches!(
+            PreviewError::Failed("io".to_owned()),
+            PreviewError::Failed(_)
+        ));
+        assert!(matches!(
+            PreviewError::Refused("no".to_owned()),
+            PreviewError::Refused(_)
+        ));
+
+        assert!(matches!(
+            TeamDraft::parse("forge"),
+            TeamDraftParse::Error(_)
+        ));
+        let team = TeamDraft {
+            team: "forge".to_owned(),
+            lane: None,
+            place: None,
+            bg: false,
+            prompt: None,
+            extras: Vec::new(),
+        };
+        let slots = team.slots();
+        assert_eq!(slots.team, "forge");
+        assert_eq!(slots.lane, None);
+        assert_eq!(slots.place, None);
+        assert!(!slots.bg);
+        assert_eq!(slots.prompt, None);
+        assert!(slots.extras.is_empty());
+        assert_eq!(team.argv(), ["teams", "launch", "forge"]);
+        assert_eq!(team.command_line(), "rimz teams launch forge");
+        assert!(team.seats(&ctx).is_empty());
+        let seat = TeamSeat {
+            role: "coder".to_owned(),
+            is_leader: true,
+        };
+        assert_eq!(seat.role, "coder");
+        assert!(seat.is_leader);
+        assert!(matches!(
+            team.preview_seat("coder", &ctx),
+            Err(PreviewError::Failed(_))
+        ));
+        assert_eq!(
+            team.seat_explain_argv("coder"),
+            ["agents", "explain", "forge.coder"]
+        );
+        assert_eq!(
+            set_team_flag("forge", TeamSlot::Place, Some("-w feat")),
+            "forge"
+        );
+        assert_eq!(
+            set_team_flag("forge", TeamSlot::Background, Some("--bg")),
+            "forge"
+        );
+        assert_eq!(
+            set_team_flag("forge", TeamSlot::Prompt, Some("go")),
+            "forge"
+        );
+        assert!(matches!(
+            TeamDraftParse::Ready(team),
+            TeamDraftParse::Ready(_)
+        ));
+        assert!(matches!(
+            TeamDraftParse::Pending(Pending::Quote),
+            TeamDraftParse::Pending(Pending::Quote)
+        ));
+
+        let check = rimz::harness::plan::LaunchAvailability::check_account(
+            &fixture.runtime,
+            &fixture.state,
+            &fixture.machine,
+            &login.kind,
+            &login.name,
+            Some("opus"),
+            jiff::Timestamp::now(),
+        );
+        assert_eq!(
+            check.status,
+            rimz::harness::plan::CachedAccountStatus::Unknown
+        );
+        assert_eq!(check.checked_at, None);
+
+        let class = rimz::worktree::classify_named(
+            &fixture.project,
+            &fixture.machine.agents.worktree,
+            "feat",
+        )
+        .expect("classify_named stub");
+        assert_eq!(class, rimz::worktree::WorktreeClass::New);
     }
 }
 

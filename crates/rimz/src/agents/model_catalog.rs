@@ -55,6 +55,11 @@ pub struct ModelEffort {
     pub default: Option<String>,
     /// What `max` launches as when the provider's checked list lacks `max` and lowers it.
     pub max_runs_as: Option<String>,
+    /// Whether RimZ forwards effort strings outside [`Self::levels`] straight to the provider
+    /// without clamping or dropping them (true when [`Self::levels`] comes from a cached provider
+    /// catalog rather than a launch-enforced `ValueFlag` list), so an unlisted level may be
+    /// refused at runtime.
+    pub unlisted_levels_pass_through: bool,
 }
 
 /// Where a catalog entry originated.
@@ -718,12 +723,19 @@ fn provider_rank(provider: Option<&str>) -> (u8, &str) {
 }
 
 impl ModelEffort {
+    /// Whether RimZ forwards `level` to the provider even though it is outside [`Self::levels`],
+    /// so the model or provider may refuse it at runtime.
+    pub fn may_refuse(&self, level: &str) -> bool {
+        self.unlisted_levels_pass_through && !self.levels.iter().any(|entry| entry == level)
+    }
+
     fn none() -> Self {
         Self {
             status: EffortAuthority::None,
             levels: Vec::new(),
             default: None,
             max_runs_as: None,
+            unlisted_levels_pass_through: false,
         }
     }
 
@@ -736,6 +748,7 @@ impl ModelEffort {
                 .collect(),
             default,
             max_runs_as: None,
+            unlisted_levels_pass_through: false,
         }
     }
 }
@@ -796,6 +809,7 @@ fn effort_for_model(
                 levels: slice.iter().map(|level| (*level).to_owned()).collect(),
                 default,
                 max_runs_as,
+                unlisted_levels_pass_through: false,
             }
         }
         Some(StaticPresetMatcher::Flag(_) | StaticPresetMatcher::ConfigKey { .. }) => {
@@ -822,6 +836,7 @@ fn effort_for_model(
                         levels: found.efforts.clone(),
                         default,
                         max_runs_as: None,
+                        unlisted_levels_pass_through: false,
                     };
                 }
             }

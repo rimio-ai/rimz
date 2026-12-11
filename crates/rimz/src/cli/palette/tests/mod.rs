@@ -9273,6 +9273,7 @@ fn recent_display_effort_matches_launcher_for_switched_model() {
         room: None,
         lane: None,
         cwd: project_root,
+        repo_root: None,
     };
 
     let mut state = PaletteState::new(Mode::New, None, "room").with_launch(setup);

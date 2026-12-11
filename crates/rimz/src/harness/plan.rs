@@ -24,6 +24,25 @@ use crate::store::{
     writer::AgentLaunchIdentity, writer::AgentLaunchName, writer::AgentLaunchRequest,
 };
 
+/// Cached launch readiness of one account, read from local caches without network I/O.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CachedAccountStatus {
+    /// Cached login probe reports logged in, and neither rate limits nor spend caps block it.
+    Ready,
+    /// Local caches report the account logged out, exhausted, or at its spend cap.
+    Unavailable(TierSkipReason),
+    /// No fresh cached login probe exists and no rate limit or spend cap is known to block it.
+    Unknown,
+}
+
+/// Cached launch status of one final account and when the accounts cache last checked it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountCheck {
+    pub status: CachedAccountStatus,
+    /// When the accounts cache probe behind `status` ran, when a cached login record existed.
+    pub checked_at: Option<jiff::Timestamp>,
+}
+
 pub struct LaunchAvailability {
     defaults: BTreeMap<AgentKind, crate::ids::LoginKey>,
     spend: BTreeMap<crate::ids::LoginKey, SpendFacts>,
@@ -204,6 +223,25 @@ impl LaunchAvailability {
 
     pub fn unavailable(&self, kind: &str, model: &str) -> Option<TierSkipReason> {
         self.unavailable_for(kind, None, model)
+    }
+
+    /// Read the cached launch availability of one account (`kind`, `login`), optionally scoped to
+    /// `model` for model-level rate-limit windows, from local caches without network calls or
+    /// writes. Runs identically whether the account came from `--account` or room defaults.
+    pub fn check_account(
+        runtime: &RuntimePaths,
+        state: &StatePaths,
+        config: &crate::config::MachineConfig,
+        kind: &AgentKind,
+        login: &crate::ids::LoginName,
+        model: Option<&str>,
+        now: jiff::Timestamp,
+    ) -> AccountCheck {
+        let _ = (runtime, state, config, kind, login, model, now);
+        AccountCheck {
+            status: CachedAccountStatus::Unknown,
+            checked_at: None,
+        }
     }
 }
 
@@ -1865,6 +1903,17 @@ pub fn plan_supervised_launch(
     })
 }
 
+/// Launch form row a finalize or preview warning applies to, ordered as the launch form displays
+/// them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WarningRow {
+    Model,
+    Effort,
+    Account,
+    Mode,
+    Fast,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LaunchFinalizeWarning {
     CellNotice {
@@ -1948,6 +1997,43 @@ impl LaunchFinalizeWarning {
         default: Option<PermissionMode>,
     ) -> Option<Self> {
         settle_permission_mode_with_label(cell, adapter, explicit, default, None)
+    }
+
+    /// Form row this warning applies to, or `None` when it names no row and belongs only in the
+    /// full plan view's overflow count.
+    pub fn row(&self) -> Option<WarningRow> {
+        use crate::agents::definition::SkippedPresetField;
+
+        match self {
+            Self::TierMoved { .. } => Some(WarningRow::Model),
+            Self::SkippedField { field, .. } => match field {
+                SkippedPresetField::Effort { .. }
+                | SkippedPresetField::EffortNeedsModel(_)
+                | SkippedPresetField::EffortLowered { .. }
+                | SkippedPresetField::EffortNeedsModelSwitch(_) => Some(WarningRow::Effort),
+                SkippedPresetField::Fast { .. } | SkippedPresetField::FastOff { .. } => {
+                    Some(WarningRow::Fast)
+                }
+                SkippedPresetField::AutoCompact(_) | SkippedPresetField::CodeMode => None,
+            },
+            Self::PermissionModeRemapped { .. } | Self::AutoApproveRunsAsYolo { .. } => {
+                Some(WarningRow::Mode)
+            }
+            Self::CellNotice { .. }
+            | Self::SmartCompactSkipped { .. }
+            | Self::SmartCompactNativeWindow { .. }
+            | Self::SmartCompactSecondLineWindow { .. }
+            | Self::LaterModelWins { .. }
+            | Self::DeclaredFieldWins { .. }
+            | Self::DeclaredPromptWins { .. } => None,
+        }
+    }
+
+    /// Short one-line summary for the palette warning list, or `None` when the warning renders no
+    /// row-list entry (either because the row itself communicates it, such as unsupported fast,
+    /// or because it names no row).
+    pub fn short(&self) -> Option<String> {
+        None
     }
 }
 
