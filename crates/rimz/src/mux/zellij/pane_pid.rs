@@ -339,4 +339,31 @@ mod tests {
             "pre-0.46 name-named server still matches"
         );
     }
+
+    #[test]
+    fn server_of_another_user_is_ignored() {
+        let mut foreign = server(100, SESSION);
+        foreign.real_uid = 1001;
+        let own = server(101, SESSION);
+
+        assert_eq!(
+            zellij_server_pid(std::slice::from_ref(&foreign), SESSION, None, Some(1000)),
+            None
+        );
+        assert_eq!(
+            zellij_server_pid(&[foreign.clone(), own], SESSION, None, Some(1000)),
+            Some(101)
+        );
+        assert_eq!(
+            zellij_server_pid(std::slice::from_ref(&foreign), SESSION, None, None),
+            None
+        );
+    }
+
+    #[test]
+    fn chain_that_leaves_the_table_has_no_root() {
+        let parent_of = HashMap::from([(300, 250), (200, 100)]);
+        assert_eq!(walk_to_server_child(&parent_of, 100, 300), None);
+        assert_eq!(walk_to_server_child(&parent_of, 100, 200), Some(200));
+    }
 }

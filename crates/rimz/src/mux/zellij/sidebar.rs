@@ -173,12 +173,9 @@ impl ZellijBackend {
             }
 
             let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-            let lower = stderr.to_ascii_lowercase();
             // A racing `rimz` may have created the session first; treat that as
             // success rather than re-injecting.
-            if lower.contains("already exists")
-                || (lower.contains("session") && lower.contains("exists"))
-            {
+            if stderr_reports_session_exists(&stderr) {
                 return Ok(false);
             }
             if stderr_reports_socket_overflow(&stderr) {
@@ -1295,11 +1292,17 @@ fn birth_term(current: Option<&str>) -> Option<&'static str> {
     }
 }
 
+fn stderr_reports_session_exists(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("already exists") || (lower.contains("session") && lower.contains("exists"))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{birth_term, stable_client_present};
+    use super::super::pane_topology::PaneTopologyPane;
+    use super::{birth_term, sidebar_pane, stable_client_present, stderr_reports_session_exists};
 
     #[test]
     fn stable_client_present_requires_one_id_across_every_probe() {
@@ -1340,5 +1343,55 @@ mod tests {
         assert_eq!(birth_term(Some("")), Some("xterm-256color"));
         assert_eq!(birth_term(Some("xterm-ghostty")), None);
         assert_eq!(birth_term(Some("alacritty")), None);
+    }
+
+    #[test]
+    fn sidebar_lookup_skips_a_plugin_with_the_same_id() {
+        let pane = |is_plugin, title: &str| PaneTopologyPane {
+            id: 7,
+            is_plugin,
+            is_fullscreen: false,
+            is_held: false,
+            exited: false,
+            is_suppressed: false,
+            is_floating: false,
+            tab_position: 0,
+            tab_viewed: true,
+            stable_tab_id: Some(3),
+            tab_name: Some("work".to_owned()),
+            pane_columns: Some(30),
+            pane_x: Some(0),
+            title: Some(title.to_owned()),
+            pane_command: None,
+            pane_cwd: None,
+            pane_pid: None,
+            terminal_command: None,
+        };
+        let plugin = pane(true, "plugin-7");
+        let terminal = pane(false, "rimz-sidebar");
+        let panes = [plugin.clone(), terminal];
+        let found = sidebar_pane(&panes, 3, 7).expect("terminal pane");
+        assert!(!found.is_plugin);
+        assert_eq!(found.title.as_deref(), Some("rimz-sidebar"));
+        assert!(sidebar_pane(&[plugin], 3, 7).is_none());
+    }
+
+    #[test]
+    fn racing_creator_stderr_reads_as_existing_session() {
+        for message in [
+            "Error: Session 'rimz-room' already exists",
+            "SESSION 'rimz-room' EXISTS",
+            "already exists",
+        ] {
+            assert!(stderr_reports_session_exists(message), "{message}");
+        }
+        for message in [
+            "path must be shorter than SUN_LEN",
+            "Permission denied",
+            "Session 'rimz-room' not found",
+            "",
+        ] {
+            assert!(!stderr_reports_session_exists(message), "{message}");
+        }
     }
 }

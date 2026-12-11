@@ -1111,3 +1111,25 @@ fn focus_pane_from_broadcasts_focus_pipe_with_raw_ids_and_rejects_build_skew() {
     ));
     assert!(shim_log(&temp).is_empty());
 }
+
+#[test]
+fn presence_stamp_freshness_allows_two_missed_keepalives() {
+    let policy = include_str!("../../../../../rimz-presence-zellij/src/policy.rs");
+    let keepalive_ms: u64 = policy
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("pub const KEEPALIVE_MS: u64 = ")
+                .and_then(|rest| rest.strip_suffix(';'))
+        })
+        .expect("KEEPALIVE_MS constant in plugin policy")
+        .replace('_', "")
+        .parse()
+        .expect("numeric KEEPALIVE_MS");
+    assert!(keepalive_ms > 0);
+    assert!(
+        crate::mux::PRESENCE_STAMP_FRESH.as_millis() as u64 >= 2 * keepalive_ms,
+        "PRESENCE_STAMP_FRESH ({:?}) must allow at least two missed {keepalive_ms}ms keepalives",
+        crate::mux::PRESENCE_STAMP_FRESH
+    );
+}
