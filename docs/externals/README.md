@@ -1,6 +1,6 @@
 # RimZ externals
 
-These pages record upstream surfaces for adapter development: each coding agent's hooks, transcripts, and launch modes, and each multiplexer's control API. They record what upstream ships, pinned to source URLs and a refresh baseline, so a contributor can implement against it and check it for drift when upstream moves. They make no claim about what RimZ supports.
+These pages record upstream surfaces for adapter and integration development: each coding agent's hooks, transcripts, and launch modes, each multiplexer's control API, and each forge CLI's command and wire surface. They record what upstream ships, pinned to source URLs and a refresh baseline, so a contributor can implement against it and check it for drift when upstream moves. They make no claim about what RimZ supports.
 
 Available RimZ mappings are in the [internals](../internals/README.md): an external page says what upstream does, and its internals page says how RimZ maps it onto its own types. Per-agent support status is in [agent-support.md](../reference/agent-support.md). To use RimZ rather than change it, start at the [user documentation](../README.md).
 
@@ -43,3 +43,11 @@ The provider-neutral contracts every adapter page feeds are [model.md](../intern
 | --- | --- | --- | --- |
 | [zellij-reference.md](./mux-adapter/zellij-reference.md) | Zellij: the wasm plugin API, CLI control surface, configuration, layout KDL, terminal graphics, and session serialization | 0.45.1 (tag `v0.45.1`, 2026-08-28) | [multiplexers.md](../internals/multiplexers.md), and [web.md](../internals/web.md) for browser access |
 | [tmux-reference.md](./mux-adapter/tmux-reference.md) | tmux: the client/server and socket model, command verbs, format language, hooks, options, session environment, and control mode | 3.8 (tag `3.8`, 2026-09-09) | [multiplexers.md](../internals/multiplexers.md) |
+
+## Forge CLIs
+
+`forge/` holds upstream CLI references for forge integrations: repository and instance selection, structured output schemas, raw API passthrough, and exit codes.
+
+| Page | Upstream | Refreshed against | RimZ mapping |
+| --- | --- | --- | --- |
+| [gt-reference.md](./forge/gt-reference.md) | Gitea CLI (`gt`): instance/repo selection, `pr list` JSON schema, `api` passthrough, exit codes, and non-interactive flags | 2.1.0 (tag `v2.1.0`, 2026-11-30) | [state.md](../internals/sidebar/state.md#pr-state) and [worktrees.md](../internals/harness/worktrees.md#from-a-pull-request) |
