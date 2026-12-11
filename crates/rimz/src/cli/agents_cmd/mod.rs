@@ -1760,17 +1760,23 @@ pub(super) fn cohort_place_flag(cohort: &CohortLaunchArgs) -> Option<&'static st
     .find_map(|(set, flag)| set.then_some(flag))
 }
 
-pub(in crate::cli) use rimz::launcher::{BackgroundLaunch, BackgroundLaunchOutcome};
+pub(in crate::cli) use rimz::launcher::BackgroundLaunch;
+
+pub(in crate::cli) enum SupervisedBackgroundOutcome {
+    Launched(BackgroundLaunch),
+    BudgetExceeded { reason: String },
+    Aborted,
+}
 
 pub(in crate::cli) fn launch_supervised_background(
     launch: AgentLaunchArgs,
     globals: &GlobalFlags,
-) -> Result<BackgroundLaunchOutcome> {
+) -> Result<SupervisedBackgroundOutcome> {
     let args = AgentsArgs::from_launch(launch);
     let (mut request, presentation) = into_supervised_request(args)?;
     stamp_fire(&mut request, rimz::harness::loop_task::read_fire_env());
     let Some(outcome) = run_supervised(request, presentation, None, globals, &mut None)? else {
-        return Ok(BackgroundLaunchOutcome::Aborted);
+        return Ok(SupervisedBackgroundOutcome::Aborted);
     };
     match outcome {
         SupervisedRunOutcome::Background {
@@ -1778,14 +1784,14 @@ pub(in crate::cli) fn launch_supervised_background(
             run_id,
             response_path,
             report_without_recipient,
-        } => Ok(BackgroundLaunchOutcome::Launched(BackgroundLaunch {
+        } => Ok(SupervisedBackgroundOutcome::Launched(BackgroundLaunch {
             name: agent_name,
             run_id,
             response_path,
             report_without_recipient,
         })),
         SupervisedRunOutcome::BudgetExceeded { reason } => {
-            Ok(BackgroundLaunchOutcome::BudgetExceeded { reason })
+            Ok(SupervisedBackgroundOutcome::BudgetExceeded { reason })
         }
         SupervisedRunOutcome::Record(_) | SupervisedRunOutcome::DeadlinePassed(_) => {
             bail!("background supervised launch returned a blocking run record")
