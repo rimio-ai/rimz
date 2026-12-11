@@ -319,6 +319,21 @@ pub(super) fn render(
         if let Some(editor) = state.prompt_editor_mut() {
             super::prompt_editor::render_prompt_editor(buf, layout.list_area, editor, &meta, theme);
         }
+    } else if state.prompt_history().is_some() {
+        let (entries_hist, now) = state
+            .launch_setup()
+            .map(|setup| (setup.prompt_history.clone(), setup.now))
+            .unwrap_or_else(|| (Vec::new(), jiff::Timestamp::UNIX_EPOCH));
+        if let Some(history) = state.prompt_history_mut() {
+            super::prompt_editor::render_prompt_history(
+                buf,
+                layout.list_area,
+                history,
+                &entries_hist,
+                now,
+                theme,
+            );
+        }
     } else {
         list::render_list(buf, layout.list_area, state, &view, theme);
     }
@@ -464,6 +479,39 @@ fn render_input(
             0,
             theme,
         );
+        return;
+    }
+    if let Some(history) = state.prompt_history() {
+        let filter = history.filter.clone();
+        let match_count = state.launch_setup().map_or(0, |setup| {
+            super::prompt_editor::matching_history_indices(&setup.prompt_history, &filter).len()
+        });
+        let count_text = match_count.to_string();
+        let count_w = UnicodeWidthStr::width(count_text.as_str());
+        let right_x = area.right().saturating_sub((count_w + 1) as u16);
+        put_str(buf, right_x, y, area.right(), &count_text, theme.muted());
+        let left_limit = right_x.saturating_sub(1);
+        let query_body = state.query.strip_prefix('+').unwrap_or("").trim();
+        let avail = usize::from(left_limit.saturating_sub(area.x + 1));
+        let min_input = if avail >= 32 { 10 } else { 6 }.min(avail);
+        let x = render_query_breadcrumb(
+            buf,
+            area.x + 1,
+            y,
+            left_limit,
+            "+",
+            query_body,
+            "prompt › history: ",
+            min_input,
+            theme,
+        );
+        let field_avail = usize::from(left_limit.saturating_sub(x));
+        let text_budget = field_avail.saturating_sub(1);
+        let scroll = PaletteState::clamp_scroll_for_text(&filter, text_budget);
+        let x = put_scrolled_text(buf, x, y, text_budget, &filter, scroll, theme.body());
+        if x < left_limit {
+            put_char(buf, x, y, '█', theme.body());
+        }
         return;
     }
     let active_kind = state.field.as_ref().map(|f| f.kind);
@@ -970,6 +1018,15 @@ fn footer_hints(
             hints.push(hint("^r", "history"));
         }
         return hints;
+    }
+    if let Some(history) = state.prompt_history() {
+        if state.selected_prompt_history_entry().is_some() {
+            return vec![hint("⏎", "use"), hint("^x", "forget"), hint("esc", "back")];
+        }
+        if !history.filter.is_empty() {
+            return vec![hint("⌫", "erase"), hint("esc", "back")];
+        }
+        return vec![hint("esc", "back")];
     }
     if state.is_direct_esc_close() {
         return vec![hint("esc", "close")];

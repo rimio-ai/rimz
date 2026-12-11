@@ -14301,3 +14301,399 @@ fn paste_burst_guard_handles_both_sides_of_8ms_window() {
         "Enter 9 ms after typing in list must launch normally"
     );
 }
+
+#[test]
+fn prompt_history_walk_preserves_unsent_draft_and_cycles_entries() {
+    use rimz::prompt_history::PromptEntry;
+
+    let now = fixtures::fixture_now();
+    let mut s = setup();
+    s.prompt_history_enabled = true;
+    s.prompt_history = vec![
+        PromptEntry {
+            at: now
+                .checked_sub(jiff::SignedDuration::from_hours(2))
+                .unwrap(),
+            text: "newest task".to_owned(),
+            to: "coder".to_owned(),
+        },
+        PromptEntry {
+            at: now
+                .checked_sub(jiff::SignedDuration::from_hours(24))
+                .unwrap(),
+            text: "older line one\nolder line two".to_owned(),
+            to: "ux".to_owned(),
+        },
+    ];
+    let mut state = launch_state(s, None);
+    type_text(&mut state, "cod");
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut state, "draft in progress");
+
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.text(),
+        "newest task"
+    );
+
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.text(),
+        "older line one\nolder line two"
+    );
+
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.text(),
+        "older line one\nolder line two",
+        "Up past oldest entry must stay on oldest"
+    );
+
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.text(),
+        "newest task"
+    );
+
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.text(),
+        "draft in progress",
+        "Down past newest entry must restore unsent draft"
+    );
+
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.text(),
+        "newest task"
+    );
+    state.handle_key(KeyCode::Char('!'), KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.text(),
+        "newest task!"
+    );
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.text(),
+        "newest task!",
+        "editing a recalled entry must exit history walk"
+    );
+
+    let mut disabled = setup();
+    disabled.prompt_history_enabled = false;
+    disabled.prompt_history = vec![PromptEntry {
+        at: now,
+        text: "should not recall".to_owned(),
+        to: "coder".to_owned(),
+    }];
+    let mut disabled_state = launch_state(disabled, None);
+    type_text(&mut disabled_state, "cod");
+    disabled_state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut disabled_state, "local");
+    disabled_state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    assert_eq!(
+        disabled_state.prompt_editor().expect("editor").area.text(),
+        "local"
+    );
+    disabled_state.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+    assert!(
+        disabled_state.prompt_editor().is_some(),
+        "Ctrl-r with prompt_history disabled must not leave editor"
+    );
+}
+
+#[test]
+fn prompt_history_list_filters_whole_text_uses_forgets_and_esc_restores() {
+    const CASE_ENV: &str = "RIMZ_TEST_PROMPT_HISTORY_LIST";
+    let test_name = concat!(
+        module_path!(),
+        "::prompt_history_list_filters_whole_text_uses_forgets_and_esc_restores"
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    let now = fixtures::fixture_now();
+    let oldest = "Pick up the handoff for the stage-file worktree.\nCheck the second line for special-needle.";
+    let middle = "Read the handoff report at /home/eddie/notes/ux.md";
+    let newest = "Read the handoff at ~/.rimz/notes/handoff/20261209/engine-dedup.md and take the plan from section 3.\nGate before you hand off.\n\nReport the PR number.";
+    rimz::prompt_history::record(
+        oldest,
+        "forge",
+        now.checked_sub(jiff::SignedDuration::from_hours(144))
+            .unwrap(),
+    )
+    .unwrap();
+    rimz::prompt_history::record(
+        middle,
+        "ux",
+        now.checked_sub(jiff::SignedDuration::from_hours(24))
+            .unwrap(),
+    )
+    .unwrap();
+    rimz::prompt_history::record(
+        newest,
+        "coder",
+        now.checked_sub(jiff::SignedDuration::from_hours(2))
+            .unwrap(),
+    )
+    .unwrap();
+
+    let mut s = setup();
+    s.now = now;
+    s.prompt_history_enabled = true;
+    s.prompt_history = rimz::prompt_history::load().unwrap();
+    let mut state = launch_state(s, None);
+    type_text(&mut state, "cod");
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut state, "unsent draft");
+
+    assert_eq!(
+        state.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::Continue
+    );
+    assert!(
+        state.prompt_editor().is_none(),
+        "Ctrl-r must switch takeover to history list"
+    );
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        frame.contains("+ cod › prompt › history: █")
+            && frame.contains("PROMPT HISTORY")
+            && frame.contains("→ coder · 2h ago · 4 lines")
+            && frame.contains("Report the PR number.")
+            && frame.contains("⏎ use")
+            && frame.contains("^x forget")
+            && frame.contains("esc back"),
+        "history list frame must match layout:\n{frame}"
+    );
+
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        state
+            .prompt_editor()
+            .expect("Esc returns to editor")
+            .area
+            .text(),
+        "unsent draft"
+    );
+
+    state.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+    press_text(&mut state, "special-needle");
+    let filtered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        filtered.contains("→ forge · 6d ago · 2 lines")
+            && filtered.contains("Check the second line for")
+            && filtered.contains("special-needle."),
+        "filter must match substring anywhere in multi-line text:\n{filtered}"
+    );
+
+    state.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 10);
+    let mut driver = LoopDriver::new(false, Instant::now());
+    assert_eq!(
+        driver.apply_event(Some(Event::Paste("handoff\nreport".to_owned())), &mut state),
+        None
+    );
+    let pasted = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        pasted.contains("→ ux · 1d ago · 1 line"),
+        "paste in history filter must flatten newlines to spaces:\n{pasted}"
+    );
+
+    state.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Char('x'), KeyModifiers::CONTROL, 10);
+    let on_disk = rimz::prompt_history::load().unwrap();
+    assert_eq!(on_disk.len(), 2, "Ctrl-x must forget entry on disk");
+    assert!(on_disk.iter().all(|entry| entry.text != middle));
+
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue,
+        "Enter in history list must use entry without launching"
+    );
+    assert_eq!(
+        state
+            .prompt_editor()
+            .expect("Enter returns to editor")
+            .area
+            .text(),
+        oldest
+    );
+}
+
+#[test]
+fn prompt_history_records_only_on_exit_zero_and_respects_off_switch() {
+    const CASE_ENV: &str = "RIMZ_TEST_PROMPT_HISTORY_RECORD";
+    let test_name = concat!(
+        module_path!(),
+        "::prompt_history_records_only_on_exit_zero_and_respects_off_switch"
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    let now = fixtures::fixture_now();
+    let args: Vec<String> = [
+        "agents",
+        "launch",
+        "brainstormer",
+        "--model",
+        "neon",
+        "--prompt",
+        "Investigate the flaky test",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+
+    record_prompt_history_if_succeeded(&args, &LaunchChildOutcome::Declined, true, now);
+    record_prompt_history_if_succeeded(
+        &args,
+        &LaunchChildOutcome::Failed {
+            exit_code: Some(1),
+            stderr: "boom".to_owned(),
+        },
+        true,
+        now,
+    );
+    record_prompt_history_if_succeeded(
+        &args,
+        &LaunchChildOutcome::SpawnError("enoent".to_owned()),
+        true,
+        now,
+    );
+    record_prompt_history_if_succeeded(&args, &LaunchChildOutcome::Success, false, now);
+    assert!(
+        rimz::prompt_history::load().unwrap().is_empty(),
+        "declined, failed, spawn-error, and disabled launches must record nothing"
+    );
+
+    let no_prompt: Vec<String> = ["agents", "launch", "brainstormer"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    record_prompt_history_if_succeeded(&no_prompt, &LaunchChildOutcome::Success, true, now);
+    assert!(rimz::prompt_history::load().unwrap().is_empty());
+
+    let huge = "x".repeat(rimz::prompt_history::MAX_PROMPT_BYTES + 1);
+    let huge_args = vec![
+        "agents".to_owned(),
+        "launch".to_owned(),
+        "brainstormer".to_owned(),
+        "--prompt".to_owned(),
+        huge,
+    ];
+    record_prompt_history_if_succeeded(&huge_args, &LaunchChildOutcome::Success, true, now);
+    assert!(
+        rimz::prompt_history::load().unwrap().is_empty(),
+        "prompts over 64 KiB must not be recorded"
+    );
+
+    record_prompt_history_if_succeeded(&args, &LaunchChildOutcome::Success, true, now);
+    let later = now.checked_add(jiff::SignedDuration::from_mins(5)).unwrap();
+    record_prompt_history_if_succeeded(&args, &LaunchChildOutcome::Success, true, later);
+    let entries = rimz::prompt_history::load().unwrap();
+    assert_eq!(entries.len(), 1, "repeat must dedupe to one entry");
+    assert_eq!(entries[0].to, "brainstormer");
+    assert_eq!(entries[0].text, "Investigate the flaky test");
+    assert_eq!(entries[0].at, later);
+}
+
+#[test]
+fn prompt_history_off_switch_deletes_file_once_and_reads_nothing() {
+    const CASE_ENV: &str = "RIMZ_TEST_PROMPT_HISTORY_OFF";
+    let test_name = concat!(
+        module_path!(),
+        "::prompt_history_off_switch_deletes_file_once_and_reads_nothing"
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    let now = fixtures::fixture_now();
+    rimz::prompt_history::record("sensitive task", "coder", now).unwrap();
+    let path = rimz::disk::paths::prompt_history_path_under(&rimz::disk::paths::rimz_home());
+    assert!(path.exists());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace_id = rimz::ids::WorkspaceId::from_project_root(tmp.path());
+    let runtime = rimz::RuntimePaths::under(workspace_id.clone(), tmp.path()).unwrap();
+    let state_paths = rimz::StatePaths::under(workspace_id, tmp.path()).unwrap();
+    let sources = rimz::config::AgentSpecSources::default();
+
+    let enabled_cfg = MachineConfig::default();
+    let loaded = launch_setup(
+        &enabled_cfg,
+        &sources,
+        tmp.path(),
+        &runtime,
+        &state_paths,
+        MuxName::Tmux,
+        now,
+    );
+    assert!(loaded.prompt_history_enabled);
+    assert!(!loaded.prompt_history_deleted_notice);
+    assert_eq!(loaded.prompt_history.len(), 1);
+    assert_eq!(loaded.prompt_history[0].text, "sensitive task");
+
+    let mut disabled_cfg = MachineConfig::default();
+    disabled_cfg.palette.prompt_history = false;
+    let first_off = launch_setup(
+        &disabled_cfg,
+        &sources,
+        tmp.path(),
+        &runtime,
+        &state_paths,
+        MuxName::Tmux,
+        now,
+    );
+    assert!(!path.exists(), "off switch must delete prompts.jsonl");
+    assert!(!first_off.prompt_history_enabled);
+    assert!(first_off.prompt_history.is_empty());
+    assert!(first_off.prompt_history_deleted_notice);
+    let state = launch_state(first_off, None);
+    let notice = state.active_notice().expect("deleted notice on first open");
+    assert_eq!(notice.tone, NoticeTone::Muted);
+    assert_eq!(notice.text, "prompt history is off; deleted prompts.jsonl");
+
+    let second_off = launch_setup(
+        &disabled_cfg,
+        &sources,
+        tmp.path(),
+        &runtime,
+        &state_paths,
+        MuxName::Tmux,
+        now,
+    );
+    assert!(!second_off.prompt_history_deleted_notice);
+    assert!(second_off.prompt_history.is_empty());
+    let second_state = launch_state(second_off, None);
+    assert!(
+        second_state.active_notice().is_none(),
+        "second open with file already gone must show no notice"
+    );
+}
