@@ -1,0 +1,216 @@
+{
+  "adapter": "antigravity",
+  "version": "1.5.29",
+  "scenario": "pre_tool_progress",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/antigravity-reference.md (#common-input, #events, #payload, #transcripts); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (truncated before PostToolUse while foreground run_command is executing: records PreInvocation, pre-completion transcript PLANNER_RESPONSE carrying tool_calls=[run_command], and mid-tool working statusline; PreToolUse is intentionally uninstalled by RimZ because its contract requires a policy decision, and PLANNER_RESPONSE.created_at shares PreInvocation's creation second so last_activity does not advance before PostToolUse; email and transcript_path stripped).",
+  "clock_epoch": "2026-12-11T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000012/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:00Z",
+            "content": "<USER_REQUEST>\n<PROMPT_PRETOOL_1>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-11T00:00:00Z.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 4 Hydrogen (Low). No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 693,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "working",
+          "context_window": {
+            "context_window_size": 1048576,
+            "current_usage": null,
+            "remaining_percentage": 100,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "used_percentage": 0
+          },
+          "conversation_id": "00000000-0000-4000-8000-000000000012",
+          "cwd": "/workspace/sample",
+          "cycle_mode": "auto",
+          "exceeds_200k_tokens": null,
+          "model": {
+            "display_name": "Gemini 4 Hydrogen (Low)",
+            "effort": "low",
+            "id": "Gemini 4 Hydrogen (Low)"
+          },
+          "plan_tier": "Google AI Ultra",
+          "product": "antigravity",
+          "quota": {
+            "3p-5h": {
+              "remaining_fraction": 1
+            },
+            "3p-weekly": {
+              "remaining_fraction": 1
+            },
+            "gemini-5h": {
+              "remaining_fraction": 0.89803755,
+              "reset_in_seconds": 862,
+              "reset_time": "2026-12-11T00:14:23Z"
+            },
+            "gemini-weekly": {
+              "remaining_fraction": 0.23515593,
+              "reset_in_seconds": 108851,
+              "reset_time": "2026-12-12T06:14:12Z"
+            }
+          },
+          "sandbox": {
+            "enabled": false
+          },
+          "session_id": "00000000-0000-4000-8000-000000000012",
+          "terminal_width": 120,
+          "vcs": {
+            "type": "git"
+          },
+          "version": "1.5.29",
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 709,
+      "channel": {
+        "type": "hook",
+        "event": "PreInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000012",
+          "conversationId": "00000000-0000-4000-8000-000000000012",
+          "cwd": "/workspace/sample",
+          "hookEventName": "PreInvocation",
+          "initialNumSteps": 1,
+          "invocationNum": 0,
+          "lastUserInput": "<PROMPT_PRETOOL_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000012",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000012/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "/workspace/sample"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2882,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000012/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:00Z",
+            "model": "gemini-4-hydrogen-low",
+            "input_tokens": 10709,
+            "cache_read_tokens": 0,
+            "output_tokens": 96,
+            "tool_calls": [
+              {
+                "name": "run_command",
+                "args": {
+                  "CommandLine": "sleep 6 && echo READY",
+                  "WaitMsBeforeAsync": 10000,
+                  "toolSummary": "Sleep and echo READY"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2882,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "working",
+          "context_window": {
+            "context_window_size": 1048576,
+            "current_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 0,
+              "input_tokens": 10709,
+              "output_tokens": 96
+            },
+            "remaining_percentage": 98.53229522705078,
+            "total_input_tokens": 15390,
+            "total_output_tokens": 96,
+            "used_percentage": 1.4677047729492188
+          },
+          "conversation_id": "00000000-0000-4000-8000-000000000012",
+          "conversation_title": "Run Command Sleep And Echo",
+          "cwd": "/workspace/sample",
+          "cycle_mode": "auto",
+          "exceeds_200k_tokens": false,
+          "model": {
+            "display_name": "Gemini 4 Hydrogen (Low)",
+            "effort": "low",
+            "id": "Gemini 4 Hydrogen (Low)"
+          },
+          "plan_tier": "Google AI Ultra",
+          "product": "antigravity",
+          "quota": {
+            "3p-5h": {
+              "remaining_fraction": 1
+            },
+            "3p-weekly": {
+              "remaining_fraction": 1
+            },
+            "gemini-5h": {
+              "remaining_fraction": 0.89803755,
+              "reset_in_seconds": 860,
+              "reset_time": "2026-12-11T00:14:23Z"
+            },
+            "gemini-weekly": {
+              "remaining_fraction": 0.23515593,
+              "reset_in_seconds": 108849,
+              "reset_time": "2026-12-12T06:14:12Z"
+            }
+          },
+          "sandbox": {
+            "enabled": false
+          },
+          "session_id": "00000000-0000-4000-8000-000000000012",
+          "terminal_width": 120,
+          "vcs": {
+            "type": "git"
+          },
+          "version": "1.5.29",
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "phase": "reasoning",
+      "prompt": "<PROMPT_PRETOOL_1>",
+      "context_fill_pct": 1
+    }
+  ]
+}

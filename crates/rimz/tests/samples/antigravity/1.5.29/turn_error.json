@@ -1,0 +1,476 @@
+{
+  "adapter": "antigravity",
+  "version": "1.5.29",
+  "scenario": "turn_error",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/antigravity-reference.md (#common-input, #events, #payload, #transcripts); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (read_file on a malformed PDF triggers upstream HTTP 400 INVALID_ARGUMENT, ending the turn with Stop terminationReason=ERROR and error text followed by idle statusline; SessionStart omitted as uninstalled by RimZ; statusline minimized with email and transcript_path stripped).",
+  "clock_epoch": "2026-12-11T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000010/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:00Z",
+            "content": "<USER_REQUEST>\n<PROMPT_ERROR_1>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-11T00:00:00Z.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 4 Hydrogen (Low). No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 929,
+      "channel": {
+        "type": "hook",
+        "event": "PreInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000010",
+          "conversationId": "00000000-0000-4000-8000-000000000010",
+          "cwd": "/workspace/sample",
+          "hookEventName": "PreInvocation",
+          "initialNumSteps": 1,
+          "invocationNum": 0,
+          "lastUserInput": "<PROMPT_ERROR_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000010",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000010/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "/workspace/sample"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 963,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "working",
+          "context_window": {
+            "context_window_size": 1048576,
+            "current_usage": null,
+            "remaining_percentage": 100,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "used_percentage": 0
+          },
+          "conversation_id": "00000000-0000-4000-8000-000000000010",
+          "cwd": "/workspace/sample",
+          "cycle_mode": "auto",
+          "exceeds_200k_tokens": null,
+          "model": {
+            "display_name": "Gemini 4 Hydrogen (Low)",
+            "effort": "low",
+            "id": "Gemini 4 Hydrogen (Low)"
+          },
+          "plan_tier": "Google AI Ultra",
+          "product": "antigravity",
+          "quota": {
+            "3p-5h": {
+              "remaining_fraction": 1
+            },
+            "3p-weekly": {
+              "remaining_fraction": 1
+            },
+            "gemini-5h": {
+              "remaining_fraction": 0.8923177,
+              "reset_in_seconds": 506,
+              "reset_time": "2026-12-11T00:08:27Z"
+            },
+            "gemini-weekly": {
+              "remaining_fraction": 0.23372598,
+              "reset_in_seconds": 108495,
+              "reset_time": "2026-12-12T06:08:16Z"
+            }
+          },
+          "sandbox": {
+            "enabled": false
+          },
+          "session_id": "00000000-0000-4000-8000-000000000010",
+          "terminal_width": 120,
+          "vcs": {
+            "type": "git"
+          },
+          "version": "1.5.29",
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4839,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000010/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:00Z",
+            "model": "gemini-4-hydrogen-low",
+            "input_tokens": 10695,
+            "cache_read_tokens": 0,
+            "output_tokens": 106,
+            "tool_calls": [
+              {
+                "name": "read_file",
+                "args": {
+                  "Path": "/workspace/sample/corrupt.pdf"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4839,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000010/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 2,
+            "source": "MODEL",
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:04Z",
+            "content": "Created At: 2026-12-11T00:00:04Z\nCompleted At: 2026-12-11T00:00:04Z\nShowing binary file of type application/pdf",
+            "media": [
+              {
+                "mime_type": "application/pdf",
+                "uri": "file://{{provider_home}}/brain/00000000-0000-4000-8000-000000000010/.system_generated/logs/media/step_2_media_0.pdf"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4839,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse:observed",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000010",
+          "conversationId": "00000000-0000-4000-8000-000000000010",
+          "cwd": "/workspace/sample",
+          "error": "",
+          "hookEventName": "PostToolUse",
+          "lastUserInput": "<PROMPT_ERROR_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "result": "Showing binary file of type application/pdf",
+          "rootConversationId": "00000000-0000-4000-8000-000000000010",
+          "stepIdx": 2,
+          "toolCall": {
+            "args": {
+              "Path": "/workspace/sample/corrupt.pdf"
+            },
+            "id": "call_0000000000000000001",
+            "name": "read_file"
+          },
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000010/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "/workspace/sample"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4870,
+      "channel": {
+        "type": "hook",
+        "event": "PostInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000010",
+          "conversationId": "00000000-0000-4000-8000-000000000010",
+          "cwd": "/workspace/sample",
+          "hookEventName": "PostInvocation",
+          "initialNumSteps": 1,
+          "invocationNum": 0,
+          "lastUserInput": "<PROMPT_ERROR_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000010",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000010/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "/workspace/sample"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4903,
+      "channel": {
+        "type": "hook",
+        "event": "PreInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000010",
+          "conversationId": "00000000-0000-4000-8000-000000000010",
+          "cwd": "/workspace/sample",
+          "hookEventName": "PreInvocation",
+          "initialNumSteps": 3,
+          "invocationNum": 1,
+          "lastUserInput": "<PROMPT_ERROR_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000010",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000010/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "/workspace/sample"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4974,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "working",
+          "context_window": {
+            "context_window_size": 1048576,
+            "current_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 0,
+              "input_tokens": 10695,
+              "output_tokens": 106
+            },
+            "remaining_percentage": 98.53391647338867,
+            "total_input_tokens": 15373,
+            "total_output_tokens": 106,
+            "used_percentage": 1.4660835266113281
+          },
+          "conversation_id": "00000000-0000-4000-8000-000000000010",
+          "conversation_title": "Read and Summarize Corrupt.pdf",
+          "cwd": "/workspace/sample",
+          "cycle_mode": "auto",
+          "exceeds_200k_tokens": false,
+          "model": {
+            "display_name": "Gemini 4 Hydrogen (Low)",
+            "effort": "low",
+            "id": "Gemini 4 Hydrogen (Low)"
+          },
+          "plan_tier": "Google AI Ultra",
+          "product": "antigravity",
+          "quota": {
+            "3p-5h": {
+              "remaining_fraction": 1
+            },
+            "3p-weekly": {
+              "remaining_fraction": 1
+            },
+            "gemini-5h": {
+              "remaining_fraction": 0.8923177,
+              "reset_in_seconds": 502,
+              "reset_time": "2026-12-11T00:08:27Z"
+            },
+            "gemini-weekly": {
+              "remaining_fraction": 0.23372598,
+              "reset_in_seconds": 108491,
+              "reset_time": "2026-12-12T06:08:16Z"
+            }
+          },
+          "sandbox": {
+            "enabled": false
+          },
+          "session_id": "00000000-0000-4000-8000-000000000010",
+          "terminal_width": 120,
+          "vcs": {
+            "type": "git"
+          },
+          "version": "1.5.29",
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5249,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000010",
+          "continuationActive": false,
+          "conversationId": "00000000-0000-4000-8000-000000000010",
+          "cwd": "/workspace/sample",
+          "error": "generating and executing: transport error (InvalidArgument, HTTP 400): Unable to process input: the file or media data is empty, corrupted, or malformed.: INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.",
+          "executionNum": 0,
+          "fullyIdle": true,
+          "hookEventName": "Stop",
+          "lastUserInput": "<PROMPT_ERROR_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000010",
+          "terminationReason": "ERROR",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000010/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "/workspace/sample"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "failed",
+      "turn_error_label": "generating and executing: transport error (InvalidArgument, HTTP 400): Unable to process input: the file or media data is empty, corrupted, or malformed.: INVALID_ARGUMENT (code 400): Unable to proces"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5274,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "working",
+          "context_window": {
+            "context_window_size": 1048576,
+            "current_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 0,
+              "input_tokens": 0,
+              "output_tokens": 0
+            },
+            "remaining_percentage": 98.37884902954102,
+            "total_input_tokens": 16999,
+            "total_output_tokens": 106,
+            "used_percentage": 1.6211509704589844
+          },
+          "conversation_id": "00000000-0000-4000-8000-000000000010",
+          "conversation_title": "Read and Summarize Corrupt.pdf",
+          "cwd": "/workspace/sample",
+          "cycle_mode": "auto",
+          "exceeds_200k_tokens": false,
+          "model": {
+            "display_name": "Gemini 4 Hydrogen (Low)",
+            "effort": "low",
+            "id": "Gemini 4 Hydrogen (Low)"
+          },
+          "plan_tier": "Google AI Ultra",
+          "product": "antigravity",
+          "quota": {
+            "3p-5h": {
+              "remaining_fraction": 1
+            },
+            "3p-weekly": {
+              "remaining_fraction": 1
+            },
+            "gemini-5h": {
+              "remaining_fraction": 0.8923177,
+              "reset_in_seconds": 501,
+              "reset_time": "2026-12-11T00:08:27Z"
+            },
+            "gemini-weekly": {
+              "remaining_fraction": 0.23372598,
+              "reset_in_seconds": 108490,
+              "reset_time": "2026-12-12T06:08:16Z"
+            }
+          },
+          "sandbox": {
+            "enabled": false
+          },
+          "session_id": "00000000-0000-4000-8000-000000000010",
+          "terminal_width": 120,
+          "vcs": {
+            "type": "git"
+          },
+          "version": "1.5.29",
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5579,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "idle",
+          "context_window": {
+            "context_window_size": 1048576,
+            "current_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 0,
+              "input_tokens": 0,
+              "output_tokens": 0
+            },
+            "remaining_percentage": 98.37884902954102,
+            "total_input_tokens": 16999,
+            "total_output_tokens": 106,
+            "used_percentage": 1.6211509704589844
+          },
+          "conversation_id": "00000000-0000-4000-8000-000000000010",
+          "conversation_title": "Read and Summarize Corrupt.pdf",
+          "cwd": "/workspace/sample",
+          "cycle_mode": "auto",
+          "exceeds_200k_tokens": false,
+          "model": {
+            "display_name": "Gemini 4 Hydrogen (Low)",
+            "effort": "low",
+            "id": "Gemini 4 Hydrogen (Low)"
+          },
+          "plan_tier": "Google AI Ultra",
+          "product": "antigravity",
+          "quota": {
+            "3p-5h": {
+              "remaining_fraction": 1
+            },
+            "3p-weekly": {
+              "remaining_fraction": 1
+            },
+            "gemini-5h": {
+              "remaining_fraction": 0.8923177,
+              "reset_in_seconds": 501,
+              "reset_time": "2026-12-11T00:08:27Z"
+            },
+            "gemini-weekly": {
+              "remaining_fraction": 0.23372598,
+              "reset_in_seconds": 108490,
+              "reset_time": "2026-12-12T06:08:16Z"
+            }
+          },
+          "sandbox": {
+            "enabled": false
+          },
+          "session_id": "00000000-0000-4000-8000-000000000010",
+          "terminal_width": 120,
+          "vcs": {
+            "type": "git"
+          },
+          "version": "1.5.29",
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "failed",
+      "turn_error_label": "generating and executing: transport error (InvalidArgument, HTTP 400): Unable to process input: the file or media data is empty, corrupted, or malformed.: INVALID_ARGUMENT (code 400): Unable to proces"
+    }
+  ]
+}
