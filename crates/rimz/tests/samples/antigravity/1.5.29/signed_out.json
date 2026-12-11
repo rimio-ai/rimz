@@ -1,0 +1,40 @@
+{
+  "adapter": "antigravity",
+  "version": "1.5.29",
+  "scenario": "signed_out",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/antigravity-reference.md (#authentication, #exit-timeout-and-read-only-commands); Antigravity CLI 1.5.29 probe capture dated 2026-12-11 (tokenless scratch home running agy -p /usage --output-format json with SSH_CONNECTION set and newline stdin; exits 1 with authentication failed or timed out classified by usage.rs::SIGNED_OUT_ERRORS as LoggedOut; proving account.signed_out_status requires a preceding logged-in checkpoint from a real-login read that was not approved).",
+  "clock_epoch": "2026-12-11T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "subprocess",
+          "program": "agy",
+          "args": [
+            "-p",
+            "/usage",
+            "--output-format",
+            "json"
+          ],
+          "exit_code": 1,
+          "stdout": "{\"conversation_id\":\"\",\"status\":\"ERROR\",\"response\":\"\",\"error\":\"authentication failed or timed out\",\"duration_seconds\":0,\"num_turns\":0,\"usage\":{\"input_tokens\":0,\"output_tokens\":0,\"thinking_tokens\":0,\"cache_read_tokens\":0,\"total_tokens\":0},\"finished_reason\":\"error\"}\n",
+          "stderr": "Error: authentication required. Run 'agy' to log in, then retry.\nerror: authentication failed or timed out\n"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 1000,
+      "account_login": {
+        "status": "logged_out",
+        "panel_present": false,
+        "panel_logged_in": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,210 @@
+{
+  "adapter": "antigravity",
+  "version": "1.5.29",
+  "scenario": "resume_session",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/antigravity-reference.md (#resume, #events, #payload, #transcripts, #other-files); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (agy --conversation <id> launched with no prompt fires zero hooks even with SessionStart installed, while statusline immediately emits authenticating then idle carrying the resumed conversation_id, conversation_title, and used_percentage alongside staged transcript_full.jsonl and cache/last_conversations.json; replay projects no card before a prompt because statusline idle does not register a card and synthetic_live_pane carries no resumed_session_id; email and transcript_path stripped).",
+  "clock_epoch": "2026-12-11T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000020/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:00Z",
+            "content": "<USER_REQUEST>\n<PROMPT_RESUME_SESSION_1>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-11T00:00:00Z.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 4 Hydrogen (Low). No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
+          },
+          {
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:00Z",
+            "model": "gemini-4-hydrogen-low",
+            "input_tokens": 10694,
+            "cache_read_tokens": 0,
+            "output_tokens": 30,
+            "content": "RESUME_ONE"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "file",
+        "root": "provider_home",
+        "path": "cache/last_conversations.json",
+        "content": "{\n  \"/workspace/sample\": \"00000000-0000-4000-8000-000000000020\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4759,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "authenticating",
+          "context_window": {
+            "context_window_size": 0,
+            "current_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 0,
+              "input_tokens": 10694,
+              "output_tokens": 30
+            },
+            "remaining_percentage": 0,
+            "total_input_tokens": 15368,
+            "total_output_tokens": 30,
+            "used_percentage": 0
+          },
+          "conversation_id": "00000000-0000-4000-8000-000000000020",
+          "conversation_title": "Resume One Generation",
+          "cwd": "/workspace/sample",
+          "exceeds_200k_tokens": false,
+          "model": null,
+          "product": "antigravity",
+          "sandbox": {
+            "enabled": false
+          },
+          "session_id": "00000000-0000-4000-8000-000000000020",
+          "terminal_width": 120,
+          "vcs": {
+            "type": "git"
+          },
+          "version": "1.5.29",
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5169,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "idle",
+          "context_window": {
+            "context_window_size": 1048576,
+            "current_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 0,
+              "input_tokens": 10694,
+              "output_tokens": 30
+            },
+            "remaining_percentage": 98.53439331054688,
+            "total_input_tokens": 15368,
+            "total_output_tokens": 30,
+            "used_percentage": 1.465606689453125
+          },
+          "conversation_id": "00000000-0000-4000-8000-000000000020",
+          "conversation_title": "Resume One Generation",
+          "cwd": "/workspace/sample",
+          "exceeds_200k_tokens": false,
+          "model": {
+            "display_name": "Gemini 4 Hydrogen (Low)",
+            "effort": "low",
+            "id": "Gemini 4 Hydrogen (Low)"
+          },
+          "product": "antigravity",
+          "sandbox": {
+            "enabled": false
+          },
+          "session_id": "00000000-0000-4000-8000-000000000020",
+          "terminal_width": 120,
+          "vcs": {
+            "type": "git"
+          },
+          "version": "1.5.29",
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5771,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "idle",
+          "context_window": {
+            "context_window_size": 1048576,
+            "current_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 0,
+              "input_tokens": 10694,
+              "output_tokens": 30
+            },
+            "remaining_percentage": 98.53439331054688,
+            "total_input_tokens": 15368,
+            "total_output_tokens": 30,
+            "used_percentage": 1.465606689453125
+          },
+          "conversation_id": "00000000-0000-4000-8000-000000000020",
+          "conversation_title": "Resume One Generation",
+          "cwd": "/workspace/sample",
+          "cycle_mode": "auto",
+          "exceeds_200k_tokens": false,
+          "model": {
+            "display_name": "Gemini 4 Hydrogen (Low)",
+            "effort": "low",
+            "id": "Gemini 4 Hydrogen (Low)"
+          },
+          "plan_tier": "Google AI Ultra",
+          "product": "antigravity",
+          "quota": {
+            "3p-5h": {
+              "remaining_fraction": 1
+            },
+            "3p-weekly": {
+              "remaining_fraction": 1
+            },
+            "gemini-5h": {
+              "remaining_fraction": 0.9567627,
+              "reset_in_seconds": 9897,
+              "reset_time": "2026-12-11T02:45:03Z"
+            },
+            "gemini-weekly": {
+              "remaining_fraction": 0.44622263,
+              "reset_in_seconds": 105732,
+              "reset_time": "2026-12-12T05:22:18Z"
+            }
+          },
+          "sandbox": {
+            "enabled": false
+          },
+          "session_id": "00000000-0000-4000-8000-000000000020",
+          "terminal_width": 120,
+          "vcs": {
+            "type": "git"
+          },
+          "version": "1.5.29",
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "card_present": false,
+      "agent_row_count": 0
+    }
+  ]
+}

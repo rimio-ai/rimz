@@ -5119,7 +5119,7 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 14,
+          "supplied": 17,
           "applicable": 38
         },
         "live_figures": {
@@ -5127,7 +5127,7 @@
           "applicable": 15
         },
         "history": {
-          "supplied": 6,
+          "supplied": 7,
           "applicable": 14
         },
         "account": {
@@ -5135,7 +5135,7 @@
           "applicable": 14
         },
         "asks": {
-          "supplied": 5,
+          "supplied": 6,
           "applicable": 25
         },
         "subagents": {
@@ -5786,7 +5786,17 @@
               "unmet": []
             },
             {
+              "scenario": "conversation_rewind",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "denial_vs_interrupt",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "fresh_clear",
               "provenance": "captured",
               "unmet": []
             },
@@ -5806,6 +5816,11 @@
               "unmet": []
             },
             {
+              "scenario": "outside_rimz_spend",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "permission_waiting",
               "provenance": "captured",
               "unmet": []
@@ -5817,6 +5832,31 @@
             },
             {
               "scenario": "question_waiting",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "resume_session",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "same_pane_fork",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "session_title",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "side_question",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "signed_out",
               "provenance": "captured",
               "unmet": []
             },
@@ -5837,6 +5877,11 @@
             },
             {
               "scenario": "turn_starts",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "untrusted_folder",
               "provenance": "captured",
               "unmet": []
             }
@@ -5929,16 +5974,22 @@
               "reason": "request_starts_unrecorded"
             },
             "state.follows_fresh_clear": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "fresh_clear",
+              "provenance": "captured"
             },
             "state.follows_same_pane_fork": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "same_pane_fork",
+              "provenance": "captured"
             },
             "state.follows_compact_rotation": {
               "state": "not_applicable"
             },
             "state.rewind_updates_card": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "conversation_rewind",
+              "provenance": "captured"
             },
             "state.model_live_switches": {
               "state": "observed",
@@ -6062,7 +6113,9 @@
               "provenance": "captured"
             },
             "history.stats_outside_rimz": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "outside_rimz_spend",
+              "provenance": "captured"
             },
             "history.spend_project_origin": {
               "state": "untested"
@@ -6211,7 +6264,9 @@
               "state": "untested"
             },
             "asks.untrusted_folder_guidance": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "untrusted_folder",
+              "provenance": "captured"
             },
             "asks.hook_trust_consent": {
               "state": "not_applicable"

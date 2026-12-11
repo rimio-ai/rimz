@@ -1,0 +1,28 @@
+{
+  "adapter": "antigravity",
+  "version": "1.5.29",
+  "scenario": "untrusted_folder",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/antigravity-reference.md (#workspace-trust, #other-files); Antigravity CLI 1.5.29 file-only capture dated 2026-12-11 (staged provider-home settings.json carrying trustedWorkspaces omitting /workspace/sample, verified live on 1.5.29 to open the interactive trust prompt and append the accepted path to trustedWorkspaces; rig statusLine key omitted).",
+  "clock_epoch": "2026-12-11T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "file",
+        "root": "provider_home",
+        "path": "settings.json",
+        "content": "{\n  \"trustedWorkspaces\": [\n    \"/workspace/other\"\n  ]\n}\n"
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "folder_trust": {
+        "state": "undecided",
+        "answer_location": "/workspace/sample"
+      }
+    }
+  ]
+}
