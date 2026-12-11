@@ -215,6 +215,8 @@ fn format_start_token(ticks: u64, ns: Option<&str>) -> String {
 /// can retire an orphaned predecessor before entering the multiplexer.
 pub const REMOTE_LINEAGE_ENV: &str = "RIMZ_REMOTE_LINEAGE";
 
+#[cfg(test)]
+pub(crate) use pane_probe::in_pane_agent_starts_with_stdio;
 pub use pane_probe::{
     HostedAgentProcess, InPaneAgentProcess, hosted_agent_process_for_root,
     in_pane_agent_process_for_root,

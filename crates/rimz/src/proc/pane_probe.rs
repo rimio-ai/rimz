@@ -101,15 +101,52 @@ fn is_elevation_wrapper(program: &str) -> bool {
 /// `pane_cwd`. Callers that know other panes' exact starts subtract those before
 /// deciding whether one unaccounted process remains.
 pub(crate) fn in_pane_agent_starts(kind: &str, pane_cwd: &str) -> Vec<jiff::Timestamp> {
+    in_pane_agent_starts_with(
+        kind,
+        pane_cwd,
+        &crate::proc::list_processes,
+        &crate::proc::cwd,
+        &crate::proc::process_start,
+        &crate::proc::stdio_terminal,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn in_pane_agent_starts_with_stdio(
+    kind: &str,
+    pane_cwd: &str,
+    list_processes: &dyn Fn() -> Vec<crate::proc::ProcInfo>,
+    cwd: &dyn Fn(u32) -> Option<PathBuf>,
+    process_start: &dyn Fn(u32) -> Option<jiff::Timestamp>,
+    stdio_is_terminal: &dyn Fn(u32) -> Option<bool>,
+) -> Vec<jiff::Timestamp> {
+    in_pane_agent_starts_with(kind, pane_cwd, list_processes, cwd, process_start, &|pid| {
+        match stdio_is_terminal(pid) {
+            Some(true) => StdioTerminal::Terminal,
+            Some(false) => StdioTerminal::NotTerminal,
+            None => StdioTerminal::Unreadable,
+        }
+    })
+}
+
+fn in_pane_agent_starts_with(
+    kind: &str,
+    pane_cwd: &str,
+    list_processes: &dyn Fn() -> Vec<crate::proc::ProcInfo>,
+    cwd: &dyn Fn(u32) -> Option<PathBuf>,
+    process_start: &dyn Fn(u32) -> Option<jiff::Timestamp>,
+    stdio: &dyn Fn(u32) -> StdioTerminal,
+) -> Vec<jiff::Timestamp> {
     if !in_pane_agent_probe_supported(kind) {
         return Vec::new();
     }
     let pane_cwd = Path::new(pane_cwd);
-    let mut starts = crate::proc::list_processes()
+    let mut starts = list_processes()
         .into_iter()
         .filter(|process| in_pane_agent_cmdline_matches(kind, &process.cmdline))
-        .filter(|process| crate::proc::cwd(process.pid).as_deref() == Some(pane_cwd))
-        .filter_map(|process| crate::proc::process_start(process.pid))
+        .filter(|process| cwd(process.pid).as_deref() == Some(pane_cwd))
+        .filter(|process| stdio(process.pid) != StdioTerminal::NotTerminal)
+        .filter_map(|process| process_start(process.pid))
         .collect::<Vec<_>>();
     starts.sort();
     starts.dedup();
