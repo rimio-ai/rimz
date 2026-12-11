@@ -404,16 +404,13 @@ fn launch_child(args: SubagentLaunchArgs, json: bool, globals: &GlobalFlags) -> 
     }
     let launch = args.into_agent_launch()?;
     let child = match agents_cmd::launch_supervised_background(launch, globals)? {
-        agents_cmd::BackgroundLaunchOutcome::Launched(child) => child,
-        agents_cmd::BackgroundLaunchOutcome::BudgetExceeded { reason } => {
+        agents_cmd::SupervisedBackgroundOutcome::Launched(child) => child,
+        agents_cmd::SupervisedBackgroundOutcome::BudgetExceeded { reason } => {
             let err = anyhow::Error::msg(reason).context("launching subagent");
             render::report(&err);
             std::process::exit(rimz::store::run::RunStatus::BudgetExceeded.exit_code());
         }
-        agents_cmd::BackgroundLaunchOutcome::Declined => {
-            return Err(crate::cli::launch_interaction::declined_exit_error());
-        }
-        agents_cmd::BackgroundLaunchOutcome::Aborted => return Ok(()),
+        agents_cmd::SupervisedBackgroundOutcome::Aborted => return Ok(()),
     };
     if !json {
         writeln!(render::out(), "{}", child.name)?;
@@ -471,22 +468,19 @@ fn fanout_children(args: FanoutArgs, globals: &GlobalFlags) -> Result<()> {
     let mut launched = Vec::with_capacity(launches.len());
     for (index, launch) in launches.into_iter().enumerate() {
         match agents_cmd::launch_supervised_background(launch, globals) {
-            Ok(agents_cmd::BackgroundLaunchOutcome::Launched(child)) => {
+            Ok(agents_cmd::SupervisedBackgroundOutcome::Launched(child)) => {
                 if !args.json {
                     writeln!(render::out(), "{}", child.name)?;
                 }
                 launched.push(child);
             }
-            Ok(agents_cmd::BackgroundLaunchOutcome::BudgetExceeded { reason }) => {
+            Ok(agents_cmd::SupervisedBackgroundOutcome::BudgetExceeded { reason }) => {
                 let err = anyhow::Error::msg(reason)
                     .context(fanout_launch_error_context(index, &launched));
                 render::report(&err);
                 std::process::exit(rimz::store::run::RunStatus::BudgetExceeded.exit_code());
             }
-            Ok(agents_cmd::BackgroundLaunchOutcome::Declined) => {
-                return Err(crate::cli::launch_interaction::declined_exit_error());
-            }
-            Ok(agents_cmd::BackgroundLaunchOutcome::Aborted) => return Ok(()),
+            Ok(agents_cmd::SupervisedBackgroundOutcome::Aborted) => return Ok(()),
             Err(err) => {
                 return Err(render::rewrite_harness_refusal_for_fanout(err))
                     .context(fanout_launch_error_context(index, &launched));
