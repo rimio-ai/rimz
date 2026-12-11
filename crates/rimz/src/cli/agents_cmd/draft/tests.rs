@@ -1331,148 +1331,977 @@ mod preview {
                 ),
             ),
         ];
-        let missing_actual: Vec<(&str, String)> = missing_cases
+        let missing_actual: Vec<(&str, PreviewError)> = missing_cases
             .iter()
             .map(|(query, _)| {
                 let err = parse_ready(query)
                     .preview(&ctx)
                     .expect_err("missing relative prompt file must fail");
-                (*query, err.to_string())
+                (*query, err)
             })
             .collect();
-        let missing_expected: Vec<(&str, String)> = missing_cases
+        let missing_expected: Vec<(&str, PreviewError)> = missing_cases
             .iter()
-            .map(|(query, msg)| (*query, msg.clone()))
+            .map(|(query, msg)| (*query, PreviewError::Failed(msg.clone())))
             .collect();
         assert_eq!(missing_actual, missing_expected);
 
         let dir_err = parse_ready("lead --system-prompt-file prompts/dir")
             .preview(&ctx)
-            .expect_err("directory at relative prompt path must fail")
-            .to_string();
+            .expect_err("directory at relative prompt path must fail");
         assert_eq!(
             dir_err,
-            format!(
+            PreviewError::Refused(format!(
                 "--system-prompt-file `{}` is not a regular file",
                 fixture.project.join("prompts/dir").display()
-            )
+            ))
         );
+    }
+
+    #[test]
+    fn preview_populates_model_source_effort_asked_baseline_mode_and_fast() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        std::fs::create_dir_all(project.join(".rimz")).unwrap();
+        std::fs::create_dir(root.path().join("agents")).unwrap();
+        std::fs::create_dir(root.path().join("teams")).unwrap();
+        for (rel, content) in [
+            (
+                "agents/claude.md",
+                "---\ndescription: Claude base\ntools: [Read]\nmodel: sonnet\neffort: medium\n---\nClaude house.",
+            ),
+            (
+                "agents/lead.md",
+                "---\ndescription: Lead\nharness: claude\nmodel: opus\neffort: high\nmode: ask\nfast: true\ntools: [Read]\n---\nLead craft.",
+            ),
+            (
+                "agents/agy_max.md",
+                "---\ndescription: Agy max\nharness: antigravity\nmodel: neon\neffort: max\ntools: [Read]\n---\nAgy max.",
+            ),
+            (
+                "agents/agy_xhigh.md",
+                "---\ndescription: Agy xhigh\nharness: antigravity\nmodel: neon\neffort: xhigh\ntools: [Read]\n---\nAgy xhigh.",
+            ),
+            (
+                "agents/carbon_xhigh.md",
+                "---\ndescription: Carbon xhigh\nharness: antigravity\nmodel: carbon\neffort: xhigh\ntools: [Read]\n---\nCarbon xhigh.",
+            ),
+            (
+                "teams/duo.md",
+                "---\ndescription: Two-seat team\nleader: alpha\nstages: [Work]\nroles:\n  - profile: lead\n    role: alpha\n    model: sonnet\n    owns: [Work]\n---\nTeam.\n",
+            ),
+        ] {
+            std::fs::write(root.path().join(rel), content).unwrap();
+        }
+        let config_toml = "[tiers]\nsenior = ['opus', 'astra']\n";
+        std::fs::write(root.path().join("config.toml"), config_toml).unwrap();
+        let machine =
+            MachineConfig::parse_text(&root.path().join("config.toml"), config_toml, root.path())
+                .unwrap();
+        let effective =
+            rimz::config::effective::load_with_roots(&machine, &project, root.path()).unwrap();
+        let ctx = PreviewContext {
+            snapshot: None,
+            machine: &machine,
+            effective: &effective,
+            room: None,
+            lane: None,
+            cwd: &project,
+            repo_root: None,
+        };
+
+        let plain = parse_ready("lead").preview(&ctx).expect("lead preview");
+        assert_eq!(
+            plain.model_source,
+            Some(TuningSource::Profile("lead".to_owned()))
+        );
+        assert_eq!(plain.effort.as_deref(), Some("high"));
+        assert_eq!(plain.effort_baseline.as_deref(), Some("high"));
+        assert_eq!(plain.effort_asked, None);
+        assert_eq!(
+            plain.mode,
+            Some(PreviewMode {
+                requested: rimz::agents::PermissionMode::Ask,
+                effective: rimz::agents::PermissionMode::Ask,
+                source: Some(TuningSource::Profile("lead".to_owned())),
+            })
+        );
+        assert_eq!(
+            plain.fast,
+            Some(PreviewFast {
+                state: PreviewFastState::On,
+                source: Some(TuningSource::Profile("lead".to_owned())),
+            })
+        );
+
+        let kind_base = parse_ready("claude").preview(&ctx).expect("claude preview");
+        assert_eq!(
+            kind_base.model_source,
+            Some(TuningSource::KindBase(AgentKind::new_unchecked("claude")))
+        );
+        assert_eq!(kind_base.effort.as_deref(), Some("medium"));
+        assert_eq!(kind_base.effort_baseline.as_deref(), Some("medium"));
+        assert_eq!(
+            kind_base.mode,
+            Some(PreviewMode {
+                requested: rimz::agents::PermissionMode::Auto,
+                effective: rimz::agents::PermissionMode::Auto,
+                source: None,
+            })
+        );
+        assert_eq!(
+            kind_base.fast,
+            Some(PreviewFast {
+                state: PreviewFastState::Off,
+                source: None,
+            })
+        );
+
+        let bare_amp = parse_ready("amp").preview(&ctx).expect("amp preview");
+        assert_eq!(bare_amp.model, None);
+        assert_eq!(bare_amp.model_source, None);
+        assert_eq!(bare_amp.effort, None);
+        assert_eq!(bare_amp.effort_baseline, None);
+
+        let role = parse_ready("duo.alpha")
+            .preview(&ctx)
+            .expect("role preview");
+        assert_eq!(
+            role.model_source,
+            Some(TuningSource::Profile("duo.alpha".to_owned()))
+        );
+
+        let flagged = parse_ready("lead --model astra --effort low --yolo --no-fast")
+            .preview(&ctx)
+            .expect("flagged preview");
+        assert_eq!(flagged.model_source, Some(TuningSource::Flag("--model")));
+        assert_eq!(flagged.effort.as_deref(), Some("low"));
+        assert_eq!(flagged.effort_source, Some(TuningSource::Flag("--effort")));
+        assert_eq!(flagged.effort_baseline.as_deref(), Some("high"));
+        assert_eq!(flagged.effort_asked, None);
+        assert_eq!(
+            flagged.mode,
+            Some(PreviewMode {
+                requested: rimz::agents::PermissionMode::Yolo,
+                effective: rimz::agents::PermissionMode::Yolo,
+                source: Some(TuningSource::Flag("--yolo")),
+            })
+        );
+        assert_eq!(
+            flagged.fast,
+            Some(PreviewFast {
+                state: PreviewFastState::Off,
+                source: Some(TuningSource::Flag("--no-fast")),
+            })
+        );
+
+        let tiered = parse_ready("lead --tier senior")
+            .preview(&ctx)
+            .expect("tier preview");
+        assert_eq!(tiered.model_source, Some(TuningSource::Flag("--tier")));
+
+        let lowered = parse_ready("agy_max")
+            .preview(&ctx)
+            .expect("agy_max preview");
+        assert_eq!(lowered.effort.as_deref(), Some("xhigh"));
+        assert_eq!(
+            lowered.effort_source,
+            Some(TuningSource::Profile("agy_max".to_owned()))
+        );
+        assert_eq!(lowered.effort_asked.as_deref(), Some("max"));
+        assert_eq!(lowered.effort_baseline.as_deref(), Some("xhigh"));
+        assert_eq!(
+            lowered.fast,
+            Some(PreviewFast {
+                state: PreviewFastState::Unsupported,
+                source: None,
+            })
+        );
+
+        let clamped = parse_ready("agy_xhigh --model carbon")
+            .preview(&ctx)
+            .expect("clamped preview");
+        assert_eq!(clamped.effort.as_deref(), Some("high"));
+        assert_eq!(
+            clamped.effort_source,
+            Some(TuningSource::Profile("agy_xhigh".to_owned()))
+        );
+        assert_eq!(clamped.effort_asked.as_deref(), Some("xhigh"));
+        assert_eq!(clamped.effort_baseline.as_deref(), Some("high"));
+        assert!(
+            !clamped
+                .warnings
+                .iter()
+                .any(|w| matches!(w, PreviewWarning::ModelMayRefuseEffort { .. })),
+            "clamped effort is in range and must not emit may-refuse: {:?}",
+            clamped.warnings
+        );
+
+        let explicit_may_refuse = parse_ready("agy_xhigh --model carbon --effort xhigh")
+            .preview(&ctx)
+            .expect("explicit may-refuse preview");
+        assert_eq!(explicit_may_refuse.effort.as_deref(), Some("xhigh"));
+        assert_eq!(
+            explicit_may_refuse.effort_source,
+            Some(TuningSource::Flag("--effort"))
+        );
+        assert_eq!(explicit_may_refuse.effort_asked, None);
+        assert_eq!(explicit_may_refuse.effort_baseline.as_deref(), Some("high"));
+        assert!(
+            explicit_may_refuse
+                .warnings
+                .contains(&PreviewWarning::ModelMayRefuseEffort {
+                    model: "carbon".to_owned(),
+                    effort: "xhigh".to_owned(),
+                }),
+            "expected ModelMayRefuseEffort warning, got: {:?}",
+            explicit_may_refuse.warnings
+        );
+
+        let profile_may_refuse = parse_ready("carbon_xhigh")
+            .preview(&ctx)
+            .expect("profile may-refuse preview");
+        assert_eq!(profile_may_refuse.effort.as_deref(), Some("xhigh"));
+        assert!(
+            profile_may_refuse
+                .warnings
+                .contains(&PreviewWarning::ModelMayRefuseEffort {
+                    model: "carbon".to_owned(),
+                    effort: "xhigh".to_owned(),
+                }),
+            "expected ModelMayRefuseEffort warning from profile, got: {:?}",
+            profile_may_refuse.warnings
+        );
+
+        let dropped = parse_ready("agy_xhigh --model gemini-pro-orchestrator-neon")
+            .preview(&ctx)
+            .expect("orchestrator preview");
+        assert_eq!(dropped.effort, None);
+        assert_eq!(dropped.effort_source, None);
+        assert_eq!(dropped.effort_asked.as_deref(), Some("xhigh"));
+        assert_eq!(dropped.effort_baseline, None);
+
+        let remapped = parse_ready("opencode --ask --fast")
+            .preview(&ctx)
+            .expect("opencode remap preview");
+        assert_eq!(
+            remapped.mode,
+            Some(PreviewMode {
+                requested: rimz::agents::PermissionMode::Ask,
+                effective: rimz::agents::PermissionMode::Auto,
+                source: Some(TuningSource::Flag("--ask")),
+            })
+        );
+        assert_eq!(
+            remapped.fast,
+            Some(PreviewFast {
+                state: PreviewFastState::Unsupported,
+                source: None,
+            })
+        );
+
+        let codex_remap = parse_ready("codex --auto-approve --fast")
+            .preview(&ctx)
+            .expect("codex auto-approve preview");
+        assert_eq!(
+            codex_remap.mode,
+            Some(PreviewMode {
+                requested: rimz::agents::PermissionMode::AutoApprove,
+                effective: rimz::agents::PermissionMode::Auto,
+                source: Some(TuningSource::Flag("--auto-approve")),
+            })
+        );
+        assert_eq!(
+            codex_remap.fast,
+            Some(PreviewFast {
+                state: PreviewFastState::On,
+                source: Some(TuningSource::Flag("--fast")),
+            })
+        );
+
+        let yolo_remap = parse_ready("pi --auto-approve --fast")
+            .preview(&ctx)
+            .expect("pi auto-approve preview");
+        assert_eq!(
+            yolo_remap.mode,
+            Some(PreviewMode {
+                requested: rimz::agents::PermissionMode::AutoApprove,
+                effective: rimz::agents::PermissionMode::Yolo,
+                source: Some(TuningSource::Flag("--auto-approve")),
+            })
+        );
+        assert_eq!(
+            yolo_remap.fast,
+            Some(PreviewFast {
+                state: PreviewFastState::On,
+                source: Some(TuningSource::Flag("--fast")),
+            })
+        );
+    }
+
+    #[test]
+    fn preview_populates_account_layers_cached_status_and_account_warnings() {
+        use rimz::agents::account::{AccountsCache, ProviderRecord, RecordedLogin};
+
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        let work_home = root.path().join("claude-work");
+        let team_home = root.path().join("claude-team");
+        std::fs::create_dir_all(project.join(".rimz")).unwrap();
+        std::fs::create_dir_all(&work_home).unwrap();
+        std::fs::create_dir_all(&team_home).unwrap();
+        std::fs::create_dir(root.path().join("agents")).unwrap();
+        std::fs::write(
+            root.path().join("agents/lead.md"),
+            "---\ndescription: Lead\nharness: claude\nmodel: opus\neffort: high\ntools: [Read]\n---\nLead craft.",
+        )
+        .unwrap();
+        let config_toml = format!(
+            "[accounts.claude.work]\nhome = '{}'\n[accounts.claude.team]\nhome = '{}'\n",
+            work_home.display(),
+            team_home.display(),
+        );
+        std::fs::write(root.path().join("config.toml"), &config_toml).unwrap();
+        let mut machine =
+            MachineConfig::parse_text(&root.path().join("config.toml"), &config_toml, root.path())
+                .unwrap();
+        let effective =
+            rimz::config::effective::load_with_roots(&machine, &project, root.path()).unwrap();
+        let id = WorkspaceId::from_project_root(&project);
+        let runtime = RuntimePaths::under(id.clone(), root.path()).unwrap();
+        let state = StatePaths::under(id.clone(), root.path()).unwrap();
+        runtime.ensure_dirs().unwrap();
+        state.ensure_dirs().unwrap();
+
+        let no_room_ctx = PreviewContext {
+            snapshot: None,
+            machine: &machine,
+            effective: &effective,
+            room: None,
+            lane: None,
+            cwd: &project,
+            repo_root: None,
+        };
+        let without_room = parse_ready("lead")
+            .preview(&no_room_ctx)
+            .expect("no-room preview");
+        assert_eq!(without_room.account, None);
+
+        let room_ctx = PreviewContext {
+            room: Some((&runtime, &state)),
+            ..no_room_ctx
+        };
+        let default_key = rimz::ids::LoginKey::default_for(AgentKind::new_unchecked("claude"));
+        let work_key = rimz::ids::LoginKey {
+            kind: AgentKind::new_unchecked("claude"),
+            name: "work".parse().unwrap(),
+        };
+        let team_key = rimz::ids::LoginKey {
+            kind: AgentKind::new_unchecked("claude"),
+            name: "team".parse().unwrap(),
+        };
+
+        let cold = parse_ready("lead")
+            .preview(&room_ctx)
+            .expect("cold preview");
+        assert_eq!(
+            cold.account,
+            Some(PreviewAccount {
+                login: default_key.clone(),
+                layer: AccountLayer::ProviderDefault,
+                status: rimz::harness::plan::CachedAccountStatus::Unknown,
+                checked_at: None,
+            })
+        );
+        assert!(
+            !cold
+                .warnings
+                .iter()
+                .any(|w| matches!(w, PreviewWarning::AccountUnavailable { .. }))
+        );
+
+        let now = jiff::Timestamp::now();
+        let checked_ms = (now.as_millisecond() - 60_000) as u64;
+        let checked_at = jiff::Timestamp::from_millisecond(checked_ms as i64).unwrap();
+        rimz::disk::atomic::write_temp_then_rename_cache(
+            &runtime.shared_accounts_path(),
+            &AccountsCache {
+                logins: [
+                    (
+                        default_key.clone(),
+                        ProviderRecord {
+                            probed_at_ms: checked_ms,
+                            ok: true,
+                            login: Some(RecordedLogin::LoggedIn),
+                            login_at_ms: Some(checked_ms),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        work_key.clone(),
+                        ProviderRecord {
+                            probed_at_ms: checked_ms,
+                            ok: true,
+                            login: Some(RecordedLogin::LoggedOut),
+                            login_at_ms: Some(checked_ms),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        team_key.clone(),
+                        ProviderRecord {
+                            probed_at_ms: checked_ms,
+                            ok: true,
+                            login: Some(RecordedLogin::LoggedIn),
+                            login_at_ms: Some(checked_ms),
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into(),
+            },
+        )
+        .unwrap();
+
+        let ready = parse_ready("lead")
+            .preview(&room_ctx)
+            .expect("ready preview");
+        assert_eq!(
+            ready.account,
+            Some(PreviewAccount {
+                login: default_key.clone(),
+                layer: AccountLayer::ProviderDefault,
+                status: rimz::harness::plan::CachedAccountStatus::Ready,
+                checked_at: Some(checked_at),
+            })
+        );
+
+        let flagged = parse_ready("lead --account work")
+            .preview(&room_ctx)
+            .expect("flagged account preview");
+        assert_eq!(
+            flagged.account,
+            Some(PreviewAccount {
+                login: work_key.clone(),
+                layer: AccountLayer::Flag,
+                status: rimz::harness::plan::CachedAccountStatus::Unavailable(
+                    rimz::agents::TierSkipReason::LoggedOut,
+                ),
+                checked_at: Some(checked_at),
+            })
+        );
+        assert!(
+            flagged
+                .warnings
+                .contains(&PreviewWarning::AccountUnavailable {
+                    login: work_key.clone(),
+                    reason: rimz::agents::TierSkipReason::LoggedOut,
+                    checked_at: Some(checked_at),
+                }),
+            "expected AccountUnavailable under --account, got: {:?}",
+            flagged.warnings
+        );
+
+        let reset = now + jiff::SignedDuration::from_hours(1);
+        rimz::disk::atomic::write_temp_then_rename_cache(
+            &rimz::agents::account::RateLimitsCache::shared_path(&runtime),
+            &rimz::agents::account::RateLimitsCache {
+                entries: [(
+                    team_key.clone().into(),
+                    rimz::agents::account::RateLimitCacheEntry {
+                        limits: rimz::agents::AgentRateLimits {
+                            windows: vec![rimz::agents::RateLimitWindow {
+                                scope: Some(rimz::agents::RateLimitWindowScope {
+                                    id: "model:opus".to_owned(),
+                                    label: "opus".to_owned(),
+                                }),
+                                used_percentage: Some(100),
+                                duration_mins: Some(300),
+                                resets_at: Some(reset),
+                                ..Default::default()
+                            }],
+                        },
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let record_json = serde_json::json!({
+            "layout": 2,
+            "workspace_id": id.as_str(),
+            "project_root": project,
+            "session_name": "test-room",
+            "pins": { "claude": "team" },
+            "updated_at": now.to_string(),
+        });
+        std::fs::write(
+            &state.workspace_record,
+            serde_json::to_vec(&record_json).unwrap(),
+        )
+        .unwrap();
+
+        let pinned = parse_ready("lead")
+            .preview(&room_ctx)
+            .expect("room pin preview");
+        assert_eq!(
+            pinned.account,
+            Some(PreviewAccount {
+                login: team_key.clone(),
+                layer: AccountLayer::RoomPin,
+                status: rimz::harness::plan::CachedAccountStatus::Unavailable(
+                    rimz::agents::TierSkipReason::Exhausted { until: Some(reset) },
+                ),
+                checked_at: Some(checked_at),
+            })
+        );
+        assert!(
+            pinned
+                .warnings
+                .contains(&PreviewWarning::AccountUnavailable {
+                    login: team_key.clone(),
+                    reason: rimz::agents::TierSkipReason::Exhausted { until: Some(reset) },
+                    checked_at: Some(checked_at),
+                }),
+            "expected exhausted AccountUnavailable on pinned account, got: {:?}",
+            pinned.warnings
+        );
+
+        std::fs::remove_file(&state.workspace_record).unwrap();
+        machine
+            .accounts
+            .use_accounts
+            .insert(AgentKind::new_unchecked("claude"), "work".parse().unwrap());
+        let machine_ctx = PreviewContext {
+            snapshot: None,
+            machine: &machine,
+            effective: &effective,
+            room: Some((&runtime, &state)),
+            lane: None,
+            cwd: &project,
+            repo_root: None,
+        };
+        let machine_default = parse_ready("lead")
+            .preview(&machine_ctx)
+            .expect("machine default preview");
+        assert_eq!(
+            machine_default.account,
+            Some(PreviewAccount {
+                login: work_key,
+                layer: AccountLayer::Machine,
+                status: rimz::harness::plan::CachedAccountStatus::Unavailable(
+                    rimz::agents::TierSkipReason::LoggedOut,
+                ),
+                checked_at: Some(checked_at),
+            })
+        );
+        assert_eq!(
+            AccountLayer::from(rimz::agents::LoginSource::Project),
+            AccountLayer::Project
+        );
+    }
+
+    #[test]
+    fn preview_classifies_explicit_named_worktree_and_swallows_probe_failures() {
+        let git_ok = std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !git_ok {
+            return;
+        }
+        let fixture = PreviewFixture::new();
+        let non_repo = fixture.root.path().join("not-a-repo");
+        std::fs::create_dir_all(&non_repo).unwrap();
+
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(cwd)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .expect("git");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&fixture.project, &["init", "-q", "-b", "main"]);
+        std::fs::write(fixture.project.join("README.md"), "hello\n").unwrap();
+        run_git(&fixture.project, &["add", "README.md"]);
+        run_git(&fixture.project, &["commit", "-q", "-m", "init"]);
+
+        let wt_config = &fixture.machine.agents.worktree;
+        rimz::worktree::create(
+            &fixture.project,
+            wt_config,
+            Some("managed-tree"),
+            None,
+            None,
+            false,
+            rimz::worktree::LaunchBase::Configured,
+        )
+        .expect("create managed worktree");
+        let unmanaged_path =
+            rimz::worktree::worktree_path(&fixture.project, wt_config, "unmanaged-tree").unwrap();
+        std::fs::create_dir_all(unmanaged_path.parent().unwrap()).unwrap();
+        run_git(
+            &fixture.project,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "unmanaged-tree",
+                unmanaged_path.to_str().unwrap(),
+            ],
+        );
+
+        let with_repo = PreviewContext {
+            repo_root: Some(&fixture.project),
+            ..fixture.context(false)
+        };
+        assert_eq!(
+            parse_ready("lead -w fresh-tree")
+                .preview(&with_repo)
+                .expect("new worktree")
+                .place,
+            Some(rimz::worktree::WorktreeClass::New)
+        );
+        assert_eq!(
+            parse_ready("lead -w managed-tree")
+                .preview(&with_repo)
+                .expect("managed worktree")
+                .place,
+            Some(rimz::worktree::WorktreeClass::Managed)
+        );
+        assert_eq!(
+            parse_ready("lead -w unmanaged-tree")
+                .preview(&with_repo)
+                .expect("unmanaged worktree")
+                .place,
+            Some(rimz::worktree::WorktreeClass::Unmanaged)
+        );
+        assert_eq!(
+            parse_ready("lead -w")
+                .preview(&with_repo)
+                .expect("generated worktree")
+                .place,
+            None
+        );
+        assert_eq!(
+            parse_ready(&format!(
+                "lead --cwd {}",
+                quote_word(&fixture.project.to_string_lossy())
+            ))
+            .preview(&with_repo)
+            .expect("cwd place")
+            .place,
+            None
+        );
+        assert_eq!(
+            parse_ready("lead -w fresh-tree")
+                .preview(&fixture.context(false))
+                .expect("no repo_root")
+                .place,
+            None
+        );
+
+        let broken_repo = PreviewContext {
+            repo_root: Some(&non_repo),
+            ..fixture.context(false)
+        };
+        assert_eq!(
+            parse_ready("lead -w fresh-tree")
+                .preview(&broken_repo)
+                .expect("probe failure must never error preview")
+                .place,
+            None
+        );
+    }
+
+    #[test]
+    fn preview_warning_short_and_display_cover_all_variants() {
+        let now = jiff::Timestamp::from_second(2_000_000_000).unwrap();
+        let checked = now - jiff::SignedDuration::from_mins(5);
+        let until = now + jiff::SignedDuration::from_hours(2);
+        let clock = rimz::theme::fmt::local_clock(until, now, &jiff::tz::TimeZone::system());
+        let login = rimz::ids::LoginKey {
+            kind: AgentKind::new_unchecked("claude"),
+            name: "work".parse().unwrap(),
+        };
+
+        let logged_out_checked = PreviewWarning::AccountUnavailable {
+            login: login.clone(),
+            reason: rimz::agents::TierSkipReason::LoggedOut,
+            checked_at: Some(checked),
+        };
+        assert_eq!(
+            logged_out_checked.row(),
+            Some(rimz::harness::plan::WarningRow::Account)
+        );
+        assert_eq!(
+            logged_out_checked.short(now).as_deref(),
+            Some("claude@work is logged out (checked 5m ago)")
+        );
+        assert_eq!(
+            logged_out_checked.to_string(),
+            "warning: claude@work: logged out"
+        );
+
+        let logged_out_unchecked = PreviewWarning::AccountUnavailable {
+            login: login.clone(),
+            reason: rimz::agents::TierSkipReason::LoggedOut,
+            checked_at: None,
+        };
+        assert_eq!(
+            logged_out_unchecked.short(now).as_deref(),
+            Some("claude@work is logged out")
+        );
+
+        let exhausted = PreviewWarning::AccountUnavailable {
+            login: login.clone(),
+            reason: rimz::agents::TierSkipReason::Exhausted { until: Some(until) },
+            checked_at: Some(checked),
+        };
+        assert_eq!(
+            exhausted.short(now),
+            Some(format!("claude@work is out until {clock}"))
+        );
+
+        let exhausted_no_until = PreviewWarning::AccountUnavailable {
+            login: login.clone(),
+            reason: rimz::agents::TierSkipReason::Exhausted { until: None },
+            checked_at: None,
+        };
+        assert_eq!(
+            exhausted_no_until.short(now).as_deref(),
+            Some("claude@work is exhausted")
+        );
+
+        let daily_cap = PreviewWarning::AccountUnavailable {
+            login: login.clone(),
+            reason: rimz::agents::TierSkipReason::DailyCap {
+                spend_usd: serde_json::Number::from(12),
+                cap_usd: serde_json::Number::from(10),
+                window: None,
+            },
+            checked_at: None,
+        };
+        assert_eq!(
+            daily_cap.short(now).as_deref(),
+            Some("claude@work is at its daily cap")
+        );
+
+        let monthly_cap = PreviewWarning::AccountUnavailable {
+            login: login.clone(),
+            reason: rimz::agents::TierSkipReason::DailyCap {
+                spend_usd: serde_json::Number::from(55),
+                cap_usd: serde_json::Number::from(50),
+                window: Some(rimz::agents::BudgetWindow::Month),
+            },
+            checked_at: None,
+        };
+        assert_eq!(
+            monthly_cap.short(now).as_deref(),
+            Some("claude@work is at its monthly cap")
+        );
+
+        let may_refuse = PreviewWarning::ModelMayRefuseEffort {
+            model: "carbon".to_owned(),
+            effort: "xhigh".to_owned(),
+        };
+        assert_eq!(
+            may_refuse.row(),
+            Some(rimz::harness::plan::WarningRow::Effort)
+        );
+        assert_eq!(
+            may_refuse.short(now).as_deref(),
+            Some("carbon may refuse effort xhigh")
+        );
+        assert_eq!(
+            may_refuse.to_string(),
+            "warning: carbon may refuse effort xhigh"
+        );
+
+        let finalize = PreviewWarning::Finalize(LaunchFinalizeWarning::AutoApproveRunsAsYolo {
+            profile: "coder".to_owned(),
+            agent: "codex",
+        });
+        assert_eq!(finalize.row(), Some(rimz::harness::plan::WarningRow::Mode));
+        assert_eq!(
+            finalize.short(now).as_deref(),
+            Some("auto-approve runs as yolo on codex")
+        );
+        assert_eq!(
+            finalize.to_string(),
+            "warning: `coder`: auto-approve runs as yolo on codex"
+        );
+    }
+
+    #[test]
+    fn preview_error_splits_launch_refusals_from_preview_failures() {
+        let fixture = PreviewFixture::new();
+        let no_room = fixture.context(false);
+        let with_room = fixture.context(true);
+
+        for refused_query in [
+            "no-such-profile",
+            "lead --harness codex",
+            "antigravity --effort bogus",
+            "lead worker",
+            "lead --account ghost",
+        ] {
+            let err = parse_ready(refused_query)
+                .preview(&no_room)
+                .expect_err(&format!("expected refusal for `{refused_query}`"));
+            assert!(
+                matches!(err, PreviewError::Refused(_)),
+                "expected PreviewError::Refused for `{refused_query}`, got {err:?}"
+            );
+        }
+
+        for non_single in ["duo", "claude,codex", "term"] {
+            let err = parse_ready(non_single)
+                .preview(&no_room)
+                .expect_err(&format!("expected preview failure for `{non_single}`"));
+            assert!(
+                matches!(err, PreviewError::Failed(_)),
+                "launchable non-single spec `{non_single}` must be PreviewError::Failed, got {err:?}"
+            );
+        }
+
+        std::fs::write(fixture.runtime.shared_accounts_path(), "{corrupt").unwrap();
+        let corrupt_accounts = parse_ready("lead")
+            .preview(&with_room)
+            .expect_err("corrupt accounts.json must fail preview");
+        assert!(
+            matches!(corrupt_accounts, PreviewError::Failed(_)),
+            "corrupt accounts.json must be PreviewError::Failed, got {corrupt_accounts:?}"
+        );
+        std::fs::remove_file(fixture.runtime.shared_accounts_path()).unwrap();
+
+        fixture.state.ensure_dirs().unwrap();
+        std::fs::write(&fixture.state.workspace_record, "{corrupt").unwrap();
+        let corrupt_record = parse_ready("lead")
+            .preview(&with_room)
+            .expect_err("corrupt workspace.json must fail preview");
+        assert!(
+            matches!(corrupt_record, PreviewError::Failed(_)),
+            "corrupt workspace.json must be PreviewError::Failed, got {corrupt_record:?}"
+        );
+    }
+
+    #[test]
+    fn explain_argv_keeps_plan_flags_drops_launch_only_flags_and_parses_through_cli() {
+        let draft = parse_ready(
+            "lead --model neon --harness agy --effort high --fast --auto-approve \
+             --account work --isolation sandbox \
+             --system-prompt-file sys.md --append-system-prompt-file a.md --append-system-prompt-file b.md \
+             --budget 12.5/day --subagent-profile \
+             -w feat --from-trunk -n alpha --new-tab --bg --prompt 'do work' \
+             --existing --description desc --report=true --timeout 5m \
+             -- --verbose --flag=1",
+        );
+        let argv = draft.explain_argv();
+        assert_eq!(
+            argv,
+            [
+                "agents",
+                "explain",
+                "lead",
+                "--model",
+                "neon",
+                "--harness",
+                "antigravity",
+                "--effort",
+                "high",
+                "--fast",
+                "--auto-approve",
+                "--account",
+                "work",
+                "--isolation",
+                "sandbox",
+                "--system-prompt-file",
+                "sys.md",
+                "--append-system-prompt-file",
+                "a.md",
+                "--append-system-prompt-file",
+                "b.md",
+                "--budget",
+                "12.5/day",
+                "--subagent-profile",
+                "--",
+                "--verbose",
+                "--flag=1",
+            ]
+        );
+        let cli_args: Vec<&str> = std::iter::once("rimz")
+            .chain(argv.iter().map(String::as_str))
+            .collect();
+        <crate::cli::Cli as clap::Parser>::try_parse_from(&cli_args)
+            .expect("explain_argv must parse cleanly through rimz CLI");
+
+        let alt = parse_ready(
+            "lead --tier senior --no-fast --ask --budget 5.123 --cwd /tmp --new-pane --channel ch 'positional prompt'",
+        );
+        let alt_argv = alt.explain_argv();
+        assert_eq!(
+            alt_argv,
+            [
+                "agents",
+                "explain",
+                "lead",
+                "--tier",
+                "senior",
+                "--no-fast",
+                "--ask",
+                "--budget",
+                "5.123",
+            ]
+        );
+        let alt_cli: Vec<&str> = std::iter::once("rimz")
+            .chain(alt_argv.iter().map(String::as_str))
+            .collect();
+        <crate::cli::Cli as clap::Parser>::try_parse_from(&alt_cli)
+            .expect("alt explain_argv must parse cleanly through rimz CLI");
+
+        let hyphen = parse_ready(
+            "lead --model=-custom --effort=-low --yolo --system-prompt-file=-sys.md --append-system-prompt-file=-app.md",
+        );
+        let hyphen_argv = hyphen.explain_argv();
+        assert_eq!(
+            hyphen_argv,
+            [
+                "agents",
+                "explain",
+                "lead",
+                "--model=-custom",
+                "--effort=-low",
+                "--yolo",
+                "--system-prompt-file=-sys.md",
+                "--append-system-prompt-file=-app.md",
+            ]
+        );
+        let hyphen_cli: Vec<&str> = std::iter::once("rimz")
+            .chain(hyphen_argv.iter().map(String::as_str))
+            .collect();
+        <crate::cli::Cli as clap::Parser>::try_parse_from(&hyphen_cli)
+            .expect("hyphen explain_argv must parse cleanly through rimz CLI");
     }
 
     #[test]
     fn contract_stub_shapes_are_callable_and_inert() {
         let fixture = PreviewFixture::new();
         let ctx = fixture.context(true);
-
-        let draft = parse_ready("lead --model opus");
-        assert_eq!(draft.explain_argv(), ["agents", "explain", "lead"]);
-
-        let preview = draft.preview(&ctx).expect("preview");
-        assert_eq!(preview.model_source, None);
-        assert_eq!(preview.effort_asked, None);
-        assert_eq!(preview.account, None);
-        assert_eq!(preview.mode, None);
-        assert_eq!(preview.fast, None);
-        assert_eq!(preview.place, None);
-
-        let now = jiff::Timestamp::now();
-        let login = rimz::ids::LoginKey::default_for(AgentKind::new_unchecked("claude"));
-        let account = PreviewAccount {
-            login: login.clone(),
-            layer: AccountLayer::from(rimz::agents::LoginSource::Pinned),
-            status: rimz::harness::plan::CachedAccountStatus::Unknown,
-            checked_at: None,
-        };
-        assert_eq!(account.layer, AccountLayer::RoomPin);
-        assert_eq!(
-            account.status,
-            rimz::harness::plan::CachedAccountStatus::Unknown
-        );
-        assert_ne!(
-            rimz::harness::plan::CachedAccountStatus::Ready,
-            rimz::harness::plan::CachedAccountStatus::Unavailable(
-                rimz::agents::TierSkipReason::LoggedOut
-            )
-        );
-        assert_eq!(
-            AccountLayer::from(rimz::agents::LoginSource::Project),
-            AccountLayer::Project
-        );
-        assert_eq!(
-            AccountLayer::from(rimz::agents::LoginSource::Machine),
-            AccountLayer::Machine
-        );
-        assert_eq!(
-            AccountLayer::from(rimz::agents::LoginSource::Provider),
-            AccountLayer::ProviderDefault
-        );
-        assert_ne!(AccountLayer::Flag, AccountLayer::RoomPin);
-
-        let mode = PreviewMode {
-            requested: rimz::agents::PermissionMode::AutoApprove,
-            effective: rimz::agents::PermissionMode::Auto,
-            source: Some(TuningSource::Flag("--auto-approve")),
-        };
-        assert_ne!(mode.requested, mode.effective);
-        assert!(mode.source.is_some());
-
-        let fast = PreviewFast {
-            state: PreviewFastState::Unsupported,
-            source: None,
-        };
-        assert_eq!(fast.state, PreviewFastState::Unsupported);
-        assert_ne!(PreviewFastState::On, PreviewFastState::Off);
-        assert_eq!(fast.source, None);
-
-        let acct_warn = PreviewWarning::AccountUnavailable {
-            login: login.clone(),
-            reason: rimz::agents::TierSkipReason::LoggedOut,
-            checked_at: None,
-        };
-        assert_eq!(
-            acct_warn.row(),
-            Some(rimz::harness::plan::WarningRow::Account)
-        );
-        assert_eq!(acct_warn.short(now), None);
-        assert_eq!(
-            acct_warn.to_string(),
-            format!("warning: {login}: logged out")
-        );
-
-        let effort_warn = PreviewWarning::ModelMayRefuseEffort {
-            model: "opus".to_owned(),
-            effort: "max".to_owned(),
-        };
-        assert_eq!(
-            effort_warn.row(),
-            Some(rimz::harness::plan::WarningRow::Effort)
-        );
-        assert_eq!(effort_warn.short(now), None);
-        assert!(effort_warn.to_string().contains("may refuse effort"));
-
-        let pass_through_effort = rimz::agents::ModelEffort {
-            status: rimz::agents::EffortAuthority::Authoritative,
-            levels: vec!["low".to_owned(), "high".to_owned()],
-            default: Some("high".to_owned()),
-            max_runs_as: None,
-            unlisted_levels_pass_through: true,
-        };
-        assert!(!pass_through_effort.may_refuse("high"));
-        assert!(pass_through_effort.may_refuse("max"));
-        let enforced_effort = rimz::agents::ModelEffort {
-            unlisted_levels_pass_through: false,
-            ..pass_through_effort
-        };
-        assert!(!enforced_effort.may_refuse("max"));
-
-        assert!(matches!(
-            PreviewError::Failed("io".to_owned()),
-            PreviewError::Failed(_)
-        ));
-        assert!(matches!(
-            PreviewError::Refused("no".to_owned()),
-            PreviewError::Refused(_)
-        ));
 
         assert!(matches!(
             TeamDraft::parse("forge"),
