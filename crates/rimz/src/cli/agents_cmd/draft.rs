@@ -178,6 +178,8 @@ pub(in crate::cli) struct PreviewContext<'a> {
     /// (paired with `machine.agents.worktree`); `None` outside a repo or when worktree
     /// classification is skipped.
     pub(in crate::cli) repo_root: Option<&'a Path>,
+    /// Timestamp that preview reads account availability against instead of the wall clock.
+    pub(in crate::cli) now: jiff::Timestamp,
 }
 
 /// Configuration layer that selected [`PreviewAccount::login`].
@@ -355,8 +357,13 @@ pub(in crate::cli) enum PreviewError {
     Refused(String),
     /// Resolution failed without proving the launch would refuse (for example an I/O error or
     /// unreadable preview-only cache); the caller may warn and still allow launching.
-    #[error("{0}")]
-    Failed(String),
+    #[error("{reason}")]
+    Failed {
+        /// Short outermost error message suitable for narrow UI surfaces.
+        reason: String,
+        /// Remaining error chain (paths and underlying causes) when present.
+        detail: Option<String>,
+    },
 }
 
 /// Single-seat resolution preview produced without sandbox preflight, plan compilation, or I/O
@@ -771,7 +778,7 @@ fn preview_single_agent(
     enforce_name_cardinality: bool,
     worktree_name: Option<&str>,
 ) -> std::result::Result<ResolutionPreview, PreviewError> {
-    let finalized = launch_resolve::resolve_finalized_layout(
+    let finalized = launch_resolve::resolve_finalized_layout_at(
         ctx.snapshot,
         ctx.machine,
         ctx.effective,
@@ -785,10 +792,11 @@ fn preview_single_agent(
         enforce_name_cardinality,
         ctx.room,
         rimz::harness::plan::EmbeddedAdmission::None,
+        ctx.now,
     )
     .map_err(classify_resolver_error)?;
     let cell = explain::single_agent_cell(&finalized.resolved.layout, spec, "preview describes")
-        .map_err(|err| PreviewError::Failed(err.to_string()))?;
+        .map_err(failed_preview_error)?;
 
     let explicit_login = cell
         .launch
@@ -809,7 +817,7 @@ fn preview_single_agent(
         if rimz::harness::plan::normalized_preset_value(overrides.effort.as_deref()).is_some() {
             let mut baseline_overrides = overrides.clone();
             baseline_overrides.effort = None;
-            launch_resolve::resolve_finalized_layout(
+            launch_resolve::resolve_finalized_layout_at(
                 ctx.snapshot,
                 ctx.machine,
                 ctx.effective,
@@ -823,6 +831,7 @@ fn preview_single_agent(
                 enforce_name_cardinality,
                 ctx.room,
                 rimz::harness::plan::EmbeddedAdmission::None,
+                ctx.now,
             )
             .ok()
             .and_then(|baseline| {
@@ -851,10 +860,8 @@ fn preview_single_agent(
                     ctx.repo_root.or(Some(ctx.cwd)),
                     ctx.machine,
                 )
-                .map_err(|err| PreviewError::Failed(err.to_string()))?;
-                let account = room
-                    .account(&cell.kind)
-                    .map_err(|err| PreviewError::Failed(err.to_string()))?;
+                .map_err(failed_preview_error)?;
+                let account = room.account(&cell.kind).map_err(failed_preview_error)?;
                 (
                     rimz::ids::LoginKey {
                         kind: cell.kind.clone(),
@@ -869,9 +876,9 @@ fn preview_single_agent(
             state,
             ctx.machine,
             login.clone(),
-            jiff::Timestamp::now(),
+            ctx.now,
         )
-        .map_err(|err| PreviewError::Failed(err.to_string()))?;
+        .map_err(failed_preview_error)?;
         let check = availability.check_account(&login.kind, &login.name, model.as_deref());
         if let rimz::harness::plan::CachedAccountStatus::Unavailable(reason) = &check.status {
             warnings.push(PreviewWarning::AccountUnavailable {
@@ -933,10 +940,22 @@ fn preview_single_agent(
 
 fn classify_resolver_error(err: anyhow::Error) -> PreviewError {
     if err.chain().any(|cause| cause.is::<std::io::Error>()) {
-        PreviewError::Failed(err.to_string())
+        failed_preview_error(err)
     } else {
         PreviewError::Refused(err.to_string())
     }
+}
+
+fn failed_preview_error(err: impl Into<anyhow::Error>) -> PreviewError {
+    let err = err.into();
+    let mut chain = err.chain();
+    let reason = chain
+        .next()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| err.to_string());
+    let rest: Vec<String> = chain.map(ToString::to_string).collect();
+    let detail = (!rest.is_empty()).then(|| rest.join(": "));
+    PreviewError::Failed { reason, detail }
 }
 
 fn effort_asked_from_warnings(

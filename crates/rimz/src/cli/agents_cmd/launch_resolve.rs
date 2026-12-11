@@ -71,6 +71,41 @@ pub(super) fn resolve_finalized_layout(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_finalized_layout_at(
+    snapshot: Option<&SidebarSnapshot>,
+    machine_config: &MachineConfig,
+    effective: &LaunchAgents,
+    scope: ProfileScope,
+    spec: Option<&str>,
+    prompt: Option<&str>,
+    overrides: &LaunchOverrideArgs,
+    budget: Option<BudgetSpec>,
+    max_turns: Option<u32>,
+    lane: Option<&rimz::ids::LaneName>,
+    enforce_name_cardinality: bool,
+    room: Option<(&rimz::RuntimePaths, &rimz::StatePaths)>,
+    embedded: rimz::harness::plan::EmbeddedAdmission<'_>,
+    now: jiff::Timestamp,
+) -> Result<FinalizedLaunch> {
+    rimz::launcher::resolve::resolve_finalized_layout_at(
+        snapshot,
+        machine_config,
+        effective,
+        scope,
+        spec,
+        prompt,
+        &typed_overrides(overrides)?,
+        budget,
+        max_turns,
+        lane,
+        enforce_name_cardinality,
+        room,
+        embedded,
+        now,
+    )
+}
+
 pub(super) fn interactive_permission_mode_from_flags(
     ask: bool,
     auto_approve: bool,

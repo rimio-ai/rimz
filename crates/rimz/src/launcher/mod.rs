@@ -753,6 +753,7 @@ pub fn prepare_layout(
         Some((store.runtime_paths(), store.paths())),
         embedded,
         args.launch.teams_scene,
+        jiff::Timestamp::now(),
     )
     .inspect_err(|err| {
         if let Some(err) = err.downcast_ref::<crate::harness::plan::LaunchFinalizeError>() {

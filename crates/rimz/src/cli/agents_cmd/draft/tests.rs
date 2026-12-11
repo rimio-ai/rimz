@@ -1128,11 +1128,12 @@ mod preview {
                 lane: None,
                 cwd: &self.project,
                 repo_root: None,
+                now: preview_now(),
             }
         }
 
         pub(super) fn exhaust_claude_opus(&self) {
-            let reset = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
+            let reset = preview_now() + jiff::SignedDuration::from_hours(1);
             rimz::disk::atomic::write_temp_then_rename_cache(
                 &rimz::agents::account::RateLimitsCache::shared_path(&self.runtime),
                 &rimz::agents::account::RateLimitsCache {
@@ -1331,20 +1332,22 @@ mod preview {
                 ),
             ),
         ];
-        let missing_actual: Vec<(&str, PreviewError)> = missing_cases
-            .iter()
-            .map(|(query, _)| {
-                let err = parse_ready(query)
-                    .preview(&ctx)
-                    .expect_err("missing relative prompt file must fail");
-                (*query, err)
-            })
-            .collect();
-        let missing_expected: Vec<(&str, PreviewError)> = missing_cases
-            .iter()
-            .map(|(query, msg)| (*query, PreviewError::Failed(msg.clone())))
-            .collect();
-        assert_eq!(missing_actual, missing_expected);
+        for (query, expected_reason) in &missing_cases {
+            let err = parse_ready(query)
+                .preview(&ctx)
+                .expect_err("missing relative prompt file must fail");
+            assert_eq!(err.to_string(), *expected_reason, "query={query}");
+            match err {
+                PreviewError::Failed { reason, detail } => {
+                    assert_eq!(reason, *expected_reason, "query={query}");
+                    assert!(
+                        detail.is_some(),
+                        "missing prompt file must carry underlying io cause detail for {query}"
+                    );
+                }
+                other => panic!("expected PreviewError::Failed for {query}, got {other:?}"),
+            }
+        }
 
         let dir_err = parse_ready("lead --system-prompt-file prompts/dir")
             .preview(&ctx)
@@ -1408,6 +1411,7 @@ mod preview {
             lane: None,
             cwd: &project,
             repo_root: None,
+            now: preview_now(),
         };
 
         let plain = parse_ready("lead").preview(&ctx).expect("lead preview");
@@ -1673,6 +1677,7 @@ mod preview {
         runtime.ensure_dirs().unwrap();
         state.ensure_dirs().unwrap();
 
+        let now = preview_now();
         let no_room_ctx = PreviewContext {
             snapshot: None,
             machine: &machine,
@@ -1681,6 +1686,7 @@ mod preview {
             lane: None,
             cwd: &project,
             repo_root: None,
+            now,
         };
         let without_room = parse_ready("lead")
             .preview(&no_room_ctx)
@@ -1720,7 +1726,6 @@ mod preview {
                 .any(|w| matches!(w, PreviewWarning::AccountUnavailable { .. }))
         );
 
-        let now = jiff::Timestamp::now();
         let checked_ms = (now.as_millisecond() - 60_000) as u64;
         let checked_at = jiff::Timestamp::from_millisecond(checked_ms as i64).unwrap();
         rimz::disk::atomic::write_temp_then_rename_cache(
@@ -1883,6 +1888,7 @@ mod preview {
             lane: None,
             cwd: &project,
             repo_root: None,
+            now,
         };
         let machine_default = parse_ready("lead")
             .preview(&machine_ctx)
@@ -2174,20 +2180,29 @@ mod preview {
                 .preview(&no_room)
                 .expect_err(&format!("expected preview failure for `{non_single}`"));
             assert!(
-                matches!(err, PreviewError::Failed(_)),
-                "launchable non-single spec `{non_single}` must be PreviewError::Failed, got {err:?}"
+                matches!(err, PreviewError::Failed { detail: None, .. }),
+                "launchable non-single spec `{non_single}` must be PreviewError::Failed with no source detail, got {err:?}"
             );
         }
 
-        std::fs::write(fixture.runtime.shared_accounts_path(), "{corrupt").unwrap();
+        let accounts_path = fixture.runtime.shared_accounts_path();
+        std::fs::write(&accounts_path, "{corrupt").unwrap();
         let corrupt_accounts = parse_ready("lead")
             .preview(&with_room)
             .expect_err("corrupt accounts.json must fail preview");
-        assert!(
-            matches!(corrupt_accounts, PreviewError::Failed(_)),
-            "corrupt accounts.json must be PreviewError::Failed, got {corrupt_accounts:?}"
-        );
-        std::fs::remove_file(fixture.runtime.shared_accounts_path()).unwrap();
+        assert_eq!(corrupt_accounts.to_string(), "account cache unreadable");
+        match corrupt_accounts {
+            PreviewError::Failed { reason, detail } => {
+                assert_eq!(reason, "account cache unreadable");
+                let detail = detail.expect("corrupt accounts.json must keep path and parse cause");
+                assert!(
+                    detail.contains(&accounts_path.display().to_string()),
+                    "detail must include accounts cache path: {detail}"
+                );
+            }
+            other => panic!("corrupt accounts.json must be PreviewError::Failed, got {other:?}"),
+        }
+        std::fs::remove_file(&accounts_path).unwrap();
 
         fixture.state.ensure_dirs().unwrap();
         std::fs::write(&fixture.state.workspace_record, "{corrupt").unwrap();
@@ -2195,9 +2210,142 @@ mod preview {
             .preview(&with_room)
             .expect_err("corrupt workspace.json must fail preview");
         assert!(
-            matches!(corrupt_record, PreviewError::Failed(_)),
-            "corrupt workspace.json must be PreviewError::Failed, got {corrupt_record:?}"
+            matches!(
+                &corrupt_record,
+                PreviewError::Failed {
+                    detail: Some(_),
+                    ..
+                }
+            ),
+            "corrupt workspace.json must be PreviewError::Failed with detail, got {corrupt_record:?}"
         );
+    }
+
+    fn preview_now() -> jiff::Timestamp {
+        jiff::Timestamp::from_second(2_000_000_000).unwrap()
+    }
+
+    #[test]
+    fn preview_uses_injected_ctx_now_for_account_freshness_and_tier_availability() {
+        use rimz::agents::account::{
+            AccountProbeError, AccountsCache, ProviderRecord, RecordedLogin,
+        };
+
+        let fixture = PreviewFixture::new();
+        let base_now = preview_now();
+        let checked_ms = base_now.as_millisecond() as u64;
+        let ttl_secs = 10 * 60;
+        let default_key = rimz::ids::LoginKey::default_for(AgentKind::new_unchecked("claude"));
+
+        rimz::disk::atomic::write_temp_then_rename_cache(
+            &fixture.runtime.shared_accounts_path(),
+            &AccountsCache {
+                logins: [(
+                    default_key.clone(),
+                    ProviderRecord {
+                        probed_at_ms: checked_ms,
+                        ok: false,
+                        consecutive_failures: 1,
+                        probe_error: Some(AccountProbeError::SpawnFailed),
+                        login: Some(RecordedLogin::LoggedIn),
+                        login_at_ms: Some(checked_ms),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+            },
+        )
+        .unwrap();
+
+        let inside_ctx = PreviewContext {
+            now: base_now + jiff::SignedDuration::from_secs(ttl_secs - 60),
+            ..fixture.context(true)
+        };
+        let outside_ctx = PreviewContext {
+            now: base_now + jiff::SignedDuration::from_secs(ttl_secs + 60),
+            ..fixture.context(true)
+        };
+
+        let fresh_agent = parse_ready("lead")
+            .preview(&inside_ctx)
+            .expect("inside freshness window");
+        assert_eq!(
+            fresh_agent.account.as_ref().map(|a| &a.status),
+            Some(&rimz::harness::plan::CachedAccountStatus::Ready)
+        );
+        let stale_agent = parse_ready("lead")
+            .preview(&outside_ctx)
+            .expect("outside freshness window");
+        assert_eq!(
+            stale_agent.account.as_ref().map(|a| &a.status),
+            Some(&rimz::harness::plan::CachedAccountStatus::Unknown)
+        );
+
+        let TeamDraftParse::Ready(team_draft) = TeamDraft::parse("duo") else {
+            panic!("duo team draft should parse");
+        };
+        assert_eq!(
+            team_draft
+                .preview_seat("alpha", &inside_ctx)
+                .expect("team seat inside window")
+                .account
+                .as_ref()
+                .map(|a| &a.status),
+            Some(&rimz::harness::plan::CachedAccountStatus::Ready)
+        );
+        assert_eq!(
+            team_draft
+                .preview_seat("alpha", &outside_ctx)
+                .expect("team seat outside window")
+                .account
+                .as_ref()
+                .map(|a| &a.status),
+            Some(&rimz::harness::plan::CachedAccountStatus::Unknown)
+        );
+
+        let reset = base_now + jiff::SignedDuration::from_hours(1);
+        rimz::disk::atomic::write_temp_then_rename_cache(
+            &rimz::agents::account::RateLimitsCache::shared_path(&fixture.runtime),
+            &rimz::agents::account::RateLimitsCache {
+                entries: [(
+                    default_key.into(),
+                    rimz::agents::account::RateLimitCacheEntry {
+                        limits: rimz::agents::AgentRateLimits {
+                            windows: vec![rimz::agents::RateLimitWindow {
+                                scope: Some(rimz::agents::RateLimitWindowScope {
+                                    id: "model:opus".to_owned(),
+                                    label: "opus".to_owned(),
+                                }),
+                                used_percentage: Some(100),
+                                duration_mins: Some(300),
+                                resets_at: Some(reset),
+                                ..Default::default()
+                            }],
+                        },
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let before_reset = PreviewContext {
+            now: reset - jiff::SignedDuration::from_mins(10),
+            ..fixture.context(true)
+        };
+        let after_reset = PreviewContext {
+            now: reset + jiff::SignedDuration::from_mins(10),
+            ..fixture.context(true)
+        };
+        let tier_draft = parse_ready("claude --tier senior --effort high");
+        let moved = tier_draft.preview(&before_reset).expect("before reset");
+        let stayed = tier_draft.preview(&after_reset).expect("after reset");
+        assert_eq!(moved.model.as_deref(), Some("astra"));
+        assert_eq!(stayed.model.as_deref(), Some("opus"));
+        assert_eq!(moved.effort_baseline.as_deref(), Some("low"));
+        assert_eq!(stayed.effort_baseline.as_deref(), Some("medium"));
     }
 
     #[test]

@@ -48,6 +48,44 @@ pub fn resolve_finalized_layout(
     room: Option<(&crate::RuntimePaths, &crate::StatePaths)>,
     embedded: EmbeddedAdmission<'_>,
 ) -> Result<FinalizedLaunch> {
+    resolve_finalized_layout_at(
+        snapshot,
+        machine_config,
+        effective,
+        scope,
+        spec,
+        prompt,
+        overrides,
+        budget,
+        max_turns,
+        lane,
+        enforce_name_cardinality,
+        room,
+        embedded,
+        jiff::Timestamp::now(),
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared launch inputs keep typed overrides, optional room context, and clock explicit"
+)]
+pub fn resolve_finalized_layout_at(
+    snapshot: Option<&SidebarSnapshot>,
+    machine_config: &MachineConfig,
+    effective: &LaunchAgents,
+    scope: ProfileScope,
+    spec: Option<&str>,
+    prompt: Option<&str>,
+    overrides: &LaunchOverrides,
+    budget: Option<BudgetSpec>,
+    max_turns: Option<u32>,
+    lane: Option<&LaneName>,
+    enforce_name_cardinality: bool,
+    room: Option<(&crate::RuntimePaths, &crate::StatePaths)>,
+    embedded: EmbeddedAdmission<'_>,
+    now: jiff::Timestamp,
+) -> Result<FinalizedLaunch> {
     resolve_finalized_launch(
         snapshot,
         machine_config,
@@ -63,12 +101,13 @@ pub fn resolve_finalized_layout(
         room,
         embedded,
         false,
+        now,
     )
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "shared launch inputs keep typed overrides, room context, and team-scene mode explicit"
+    reason = "shared launch inputs keep typed overrides, room context, team-scene mode, and clock explicit"
 )]
 pub(super) fn resolve_finalized_launch(
     snapshot: Option<&SidebarSnapshot>,
@@ -85,15 +124,12 @@ pub(super) fn resolve_finalized_launch(
     room: Option<(&crate::RuntimePaths, &crate::StatePaths)>,
     embedded: EmbeddedAdmission<'_>,
     team_only: bool,
+    now: jiff::Timestamp,
 ) -> Result<FinalizedLaunch> {
     let mut selection = selection_of(machine_config, overrides);
     if let Some((runtime, state)) = room.filter(|_| overrides.login.is_none()) {
-        let availability = crate::harness::plan::LaunchAvailability::read(
-            runtime,
-            state,
-            machine_config,
-            jiff::Timestamp::now(),
-        );
+        let availability =
+            crate::harness::plan::LaunchAvailability::read(runtime, state, machine_config, now);
         selection =
             selection.availability(move |kind, model| availability.unavailable(kind, model));
     }

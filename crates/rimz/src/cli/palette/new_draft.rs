@@ -103,6 +103,7 @@ impl PreviewWorker {
                 lane: lane.as_ref(),
                 cwd: &env.project_root,
                 repo_root: None,
+                now: jiff::Timestamp::now(),
             };
             match draft.preview(&ctx) {
                 Ok(preview) => PreviewOutcome::Resolved(preview.effort),
