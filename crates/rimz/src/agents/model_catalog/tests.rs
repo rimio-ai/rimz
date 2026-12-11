@@ -1155,4 +1155,14 @@ fn pass_through_effort_marks_cached_and_capped_models() {
     );
     assert_eq!(orch_variant.status, EffortAuthority::None);
     assert!(!orch_variant.unlisted_levels_pass_through);
+
+    let mut pinned_config = MachineConfig::default();
+    pinned_config
+        .models
+        .entry(AgentKind::new_unchecked("antigravity"))
+        .or_default()
+        .insert("my-carbon".to_owned(), "gemini-4-carbon".to_owned());
+    let pinned = ModelCatalog::effort_for(&pinned_config, None, None, "antigravity", "my-carbon");
+    assert_eq!(pinned.levels, ["low", "medium", "high"]);
+    assert!(pinned.may_refuse("xhigh"));
 }
