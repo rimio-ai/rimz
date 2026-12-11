@@ -14,13 +14,20 @@ fn stack_attachment_is_shared_and_carries_on_failure() {
         let terminal = target("/repo/closed", "closed");
         let group = repo_group(vec![own.clone(), terminal.clone()]);
         let raw = r#"[{"base":"develop","created_at":"2026-09-25T07:58:38Z","head":"lower","head_repo":"org/repo","number":522,"state":"open"},{"base":"lower","created_at":"2026-09-25T08:00:00Z","head":"own","head_repo":"org/repo","number":530,"state":"open"},{"base":"main","created_at":"2026-09-25T07:50:00Z","head":"develop","head_repo":"org/repo","number":500,"state":"open"}]"#;
-        let closed = terminal.pr_link(WorktreePrState::Closed, 500, None, None, None);
+        let closed = terminal.pr_link(
+            WorktreePrState::Closed,
+            500,
+            PrIdentity::default(),
+            None,
+            None,
+            None,
+        );
         let (open, states) = match cli {
             ForgeCli::Gt => {
                 let open = forge::parse_gt_open_prs(raw, "org/repo").unwrap();
                 let states = assign_states(
                     &group.targets,
-                    &forge::parse_gt_pr_list_links(raw).unwrap(),
+                    &forge::parse_gt_pr_list_links(raw, Some("org/repo")).unwrap(),
                     &open,
                     &BTreeMap::from([(terminal.path.clone(), closed)]),
                 )
@@ -192,6 +199,8 @@ fn gt_assign_states_handles_open_terminal_transition_closed_and_absent() {
             number: 91,
             state: WorktreePrState::Open,
             created_at: None,
+            head_branch: None,
+            cross_repo: None,
         },
     );
     let mut prior = BTreeMap::new();
@@ -201,6 +210,8 @@ fn gt_assign_states_handles_open_terminal_transition_closed_and_absent() {
             open: None,
             stack: Default::default(),
             branch: Some("merged-terminal".to_owned()),
+            head_branch: None,
+            cross_repo: None,
             incarnation: None,
             state: WorktreePrState::Merged,
             number: Some(80),
@@ -216,6 +227,8 @@ fn gt_assign_states_handles_open_terminal_transition_closed_and_absent() {
             open: None,
             stack: Default::default(),
             branch: Some("merged-no-ci".to_owned()),
+            head_branch: None,
+            cross_repo: None,
             incarnation: None,
             state: WorktreePrState::Merged,
             number: Some(77),
@@ -231,6 +244,8 @@ fn gt_assign_states_handles_open_terminal_transition_closed_and_absent() {
             open: None,
             stack: Default::default(),
             branch: Some("merged-pending".to_owned()),
+            head_branch: None,
+            cross_repo: None,
             incarnation: None,
             state: WorktreePrState::Merged,
             number: Some(79),
@@ -246,6 +261,8 @@ fn gt_assign_states_handles_open_terminal_transition_closed_and_absent() {
             open: None,
             stack: Default::default(),
             branch: Some("merged-legacy".to_owned()),
+            head_branch: None,
+            cross_repo: None,
             incarnation: None,
             state: WorktreePrState::Merged,
             number: Some(78),
@@ -261,6 +278,8 @@ fn gt_assign_states_handles_open_terminal_transition_closed_and_absent() {
             open: None,
             stack: Default::default(),
             branch: Some("transition".to_owned()),
+            head_branch: None,
+            cross_repo: None,
             incarnation: None,
             state: WorktreePrState::Open,
             number: Some(81),
@@ -276,6 +295,8 @@ fn gt_assign_states_handles_open_terminal_transition_closed_and_absent() {
             open: None,
             stack: Default::default(),
             branch: Some("closed".to_owned()),
+            head_branch: None,
+            cross_repo: None,
             incarnation: None,
             state: WorktreePrState::Closed,
             number: Some(82),
@@ -294,6 +315,8 @@ fn gt_assign_states_handles_open_terminal_transition_closed_and_absent() {
             open: None,
             stack: Default::default(),
             branch: Some("open".to_owned()),
+            head_branch: None,
+            cross_repo: None,
             incarnation: None,
             state: WorktreePrState::Open,
             number: Some(91),
@@ -309,6 +332,8 @@ fn gt_assign_states_handles_open_terminal_transition_closed_and_absent() {
             open: None,
             stack: Default::default(),
             branch: Some("merged-terminal".to_owned()),
+            head_branch: None,
+            cross_repo: None,
             incarnation: None,
             state: WorktreePrState::Merged,
             number: Some(80),
@@ -324,6 +349,8 @@ fn gt_assign_states_handles_open_terminal_transition_closed_and_absent() {
             open: None,
             stack: Default::default(),
             branch: Some("merged-no-ci".to_owned()),
+            head_branch: None,
+            cross_repo: None,
             incarnation: None,
             state: WorktreePrState::Merged,
             number: Some(77),
@@ -339,6 +366,8 @@ fn gt_assign_states_handles_open_terminal_transition_closed_and_absent() {
             open: None,
             stack: Default::default(),
             branch: Some("closed".to_owned()),
+            head_branch: None,
+            cross_repo: None,
             incarnation: None,
             state: WorktreePrState::Closed,
             number: Some(82),
@@ -377,6 +406,8 @@ fn gt_assign_states_re_resolves_mismatched_and_legacy_branch_links() {
                 open: None,
                 stack: Default::default(),
                 branch: Some("feature".to_owned()),
+                head_branch: None,
+                cross_repo: None,
                 incarnation: None,
                 state: WorktreePrState::Closed,
                 number: Some(40),
@@ -392,6 +423,8 @@ fn gt_assign_states_re_resolves_mismatched_and_legacy_branch_links() {
                 open: None,
                 stack: Default::default(),
                 branch: Some("old-feature".to_owned()),
+                head_branch: None,
+                cross_repo: None,
                 incarnation: None,
                 state: WorktreePrState::Closed,
                 number: Some(41),
@@ -407,6 +440,8 @@ fn gt_assign_states_re_resolves_mismatched_and_legacy_branch_links() {
                 open: None,
                 stack: Default::default(),
                 branch: None,
+                head_branch: None,
+                cross_repo: None,
                 incarnation: None,
                 state: WorktreePrState::Closed,
                 number: Some(42),
@@ -459,6 +494,8 @@ fn prior_links_do_not_cross_managed_worktree_incarnations() {
                 open: None,
                 stack: Default::default(),
                 branch: Some("feature".to_owned()),
+                head_branch: None,
+                cross_repo: None,
                 incarnation: Some(prior_incarnation),
                 state: WorktreePrState::Merged,
                 number: Some(40),
@@ -474,6 +511,8 @@ fn prior_links_do_not_cross_managed_worktree_incarnations() {
                 open: None,
                 stack: Default::default(),
                 branch: Some("feature".to_owned()),
+                head_branch: None,
+                cross_repo: None,
                 incarnation: None,
                 state: WorktreePrState::Closed,
                 number: Some(41),
@@ -528,6 +567,8 @@ fn trunk_targets_never_attach_pr_links() {
             open: None,
             stack: Default::default(),
             branch: Some("main".to_owned()),
+            head_branch: None,
+            cross_repo: None,
             incarnation: None,
             state: WorktreePrState::Open,
             number: Some(91),
@@ -543,6 +584,8 @@ fn trunk_targets_never_attach_pr_links() {
             number: 92,
             state: WorktreePrState::Open,
             created_at: None,
+            head_branch: None,
+            cross_repo: None,
         },
     )]);
 
@@ -623,7 +666,14 @@ fn github_projection_carries_only_owned_same_pr_settled_mergeability() {
 
     let target = target("/repo/open", "feature");
     let group = repo_group(vec![target.clone()]);
-    let mut prior_link = target.pr_link(WorktreePrState::Open, 42, None, None, None);
+    let mut prior_link = target.pr_link(
+        WorktreePrState::Open,
+        42,
+        PrIdentity::default(),
+        None,
+        None,
+        None,
+    );
     prior_link.open = Some(OpenPrFacts {
         head: "head-a".into(),
         base: Some("main".into()),
@@ -652,6 +702,8 @@ fn github_projection_carries_only_owned_same_pr_settled_mergeability() {
                 number: 42,
                 state,
                 created_at: None,
+                head_branch: None,
+                cross_repo: None,
                 head_ci: None,
                 head_ci_sha: None,
                 merge_sha: None,
@@ -749,6 +801,8 @@ fn github_projection_refreshes_pr_and_branch_verdicts_from_one_response() {
                 number: 10,
                 state: WorktreePrState::Open,
                 created_at: None,
+                head_branch: None,
+                cross_repo: None,
                 head_ci: Some(WorktreeCi::Pending),
                 head_ci_sha: None,
                 merge_sha: None,
@@ -759,6 +813,8 @@ fn github_projection_refreshes_pr_and_branch_verdicts_from_one_response() {
                 number: 11,
                 state: WorktreePrState::Merged,
                 created_at: None,
+                head_branch: None,
+                cross_repo: None,
                 head_ci: Some(WorktreeCi::Failing),
                 head_ci_sha: None,
                 merge_sha: Some("merge-11".to_owned()),
@@ -769,6 +825,8 @@ fn github_projection_refreshes_pr_and_branch_verdicts_from_one_response() {
                 number: 12,
                 state: WorktreePrState::Merged,
                 created_at: None,
+                head_branch: None,
+                cross_repo: None,
                 head_ci: Some(WorktreeCi::Passing),
                 head_ci_sha: None,
                 merge_sha: Some("merge-12".to_owned()),
@@ -779,6 +837,8 @@ fn github_projection_refreshes_pr_and_branch_verdicts_from_one_response() {
                 number: 13,
                 state: WorktreePrState::Closed,
                 created_at: None,
+                head_branch: None,
+                cross_repo: None,
                 head_ci: Some(WorktreeCi::Failing),
                 head_ci_sha: None,
                 merge_sha: None,
@@ -790,6 +850,8 @@ fn github_projection_refreshes_pr_and_branch_verdicts_from_one_response() {
                 number: 14,
                 state: WorktreePrState::Merged,
                 created_at: None,
+                head_branch: None,
+                cross_repo: None,
                 head_ci: Some(WorktreeCi::Passing),
                 head_ci_sha: None,
                 merge_sha: Some("merge-14".to_owned()),
@@ -866,6 +928,8 @@ fn github_projection_rejects_terminal_prs_from_an_old_incarnation() {
                 number: 10,
                 state: WorktreePrState::Merged,
                 created_at: Some(old_pr_created_at),
+                head_branch: None,
+                cross_repo: None,
                 head_ci: None,
                 head_ci_sha: None,
                 merge_sha: Some("merge-10".to_owned()),
@@ -876,6 +940,8 @@ fn github_projection_rejects_terminal_prs_from_an_old_incarnation() {
                 number: 11,
                 state: WorktreePrState::Merged,
                 created_at: Some(old_pr_created_at),
+                head_branch: None,
+                cross_repo: None,
                 head_ci: None,
                 head_ci_sha: None,
                 merge_sha: Some("merge-11".to_owned()),
@@ -886,6 +952,8 @@ fn github_projection_rejects_terminal_prs_from_an_old_incarnation() {
                 number: 12,
                 state: WorktreePrState::Open,
                 created_at: Some(old_pr_created_at),
+                head_branch: None,
+                cross_repo: None,
                 head_ci: Some(WorktreeCi::Pending),
                 head_ci_sha: None,
                 merge_sha: None,
@@ -896,6 +964,8 @@ fn github_projection_rejects_terminal_prs_from_an_old_incarnation() {
                 number: 13,
                 state: WorktreePrState::Closed,
                 created_at: Some(old_pr_created_at),
+                head_branch: None,
+                cross_repo: None,
                 head_ci: None,
                 head_ci_sha: None,
                 merge_sha: None,
@@ -936,6 +1006,8 @@ fn github_group_failure_carries_complete_prior_truth() {
         }),
         stack: Default::default(),
         branch: Some("queued".to_owned()),
+        head_branch: None,
+        cross_repo: None,
         incarnation: None,
         state: WorktreePrState::Open,
         number: Some(42),
@@ -952,6 +1024,8 @@ fn github_group_failure_carries_complete_prior_truth() {
                 open: None,
                 stack: Default::default(),
                 branch: Some("merged".to_owned()),
+                head_branch: None,
+                cross_repo: None,
                 incarnation: None,
                 state: WorktreePrState::Merged,
                 number: Some(91),
@@ -1181,7 +1255,14 @@ fn retryable_discovery_keeps_prior_truth_and_backs_off_on_the_fast_path() {
             },
         )]),
     };
-    let link = target(&path, "feature").pr_link(WorktreePrState::Open, 7, None, None, None);
+    let link = target(&path, "feature").pr_link(
+        WorktreePrState::Open,
+        7,
+        PrIdentity::default(),
+        None,
+        None,
+        None,
+    );
     let bound = PrStateCache {
         states: BTreeMap::from([(path.clone(), link.clone())]),
         head_seen: BTreeMap::from([(path.clone(), "old".to_owned())]),
@@ -1379,6 +1460,7 @@ fn mid_rebase_checkout_discovers_rebasing_branch_and_keeps_pr_continuity() {
     let prior_link = before.targets[0].pr_link(
         WorktreePrState::Open,
         42,
+        PrIdentity::default(),
         Some(WorktreeCi::Passing),
         Some("remote-head".into()),
         None,
@@ -1434,6 +1516,8 @@ fn mid_rebase_checkout_discovers_rebasing_branch_and_keeps_pr_continuity() {
             number: 42,
             state: WorktreePrState::Open,
             created_at: None,
+            head_branch: None,
+            cross_repo: None,
         },
     )]);
     let assigned = assign_states(
@@ -1604,7 +1688,14 @@ fn an_unborn_branch_is_a_target_that_drops_the_old_branchs_link() {
     let prior = PrStateCache {
         states: BTreeMap::from([(
             orphan_path.clone(),
-            target(&orphan_path, "feature").pr_link(WorktreePrState::Open, 7, None, None, None),
+            target(&orphan_path, "feature").pr_link(
+                WorktreePrState::Open,
+                7,
+                PrIdentity::default(),
+                None,
+                None,
+                None,
+            ),
         )]),
         ..PrStateCache::default()
     };
@@ -2064,6 +2155,7 @@ fn ci_commit_round_trips_with_the_cache_and_omits_unknown_commits() {
     let mut link = target("/repo/a", "a").pr_link(
         WorktreePrState::Open,
         42,
+        PrIdentity::default(),
         Some(WorktreeCi::Failing),
         None,
         None,
@@ -2220,6 +2312,7 @@ fn queued_pr_keeps_repo_on_hot_ttl_and_a_dequeued_one_does_not() {
         let mut link = target("/repo/a", "a").pr_link(
             WorktreePrState::Open,
             91,
+            PrIdentity::default(),
             Some(WorktreeCi::Passing),
             None,
             None,
@@ -2290,6 +2383,8 @@ fn pending_ci_keeps_repo_on_hot_ttl() {
                 open: None,
                 stack: Default::default(),
                 branch: Some("a".to_owned()),
+                head_branch: None,
+                cross_repo: None,
                 incarnation: None,
                 state,
                 number: Some(91),
@@ -2450,6 +2545,8 @@ fn unsupported_reconcile_drops_state_and_marks_head_seen() {
             open: None,
             stack: Default::default(),
             branch: Some("a".to_owned()),
+            head_branch: None,
+            cross_repo: None,
             incarnation: None,
             state: WorktreePrState::Open,
             number: Some(91),
@@ -2605,6 +2702,8 @@ fn listed_worktrees_without_a_group_join_pr_demand_but_not_git_demand() {
         open: None,
         stack: Default::default(),
         branch: Some("lifecycle-vocab".to_owned()),
+        head_branch: None,
+        cross_repo: None,
         incarnation: None,
         state: WorktreePrState::Open,
         number: Some(1614),
@@ -2776,7 +2875,14 @@ fn gt_target(path: &str, branch: &str) -> Target {
 fn gt_targets_stamp_gitea_pull_urls() {
     let target = gt_target("/repo/gt", "feature");
 
-    let link = target.pr_link(WorktreePrState::Open, 91, None, None, None);
+    let link = target.pr_link(
+        WorktreePrState::Open,
+        91,
+        PrIdentity::default(),
+        None,
+        None,
+        None,
+    );
 
     assert_eq!(
         link.url.as_deref(),
@@ -3177,6 +3283,7 @@ fn gt_branch_targets_resolve_all_states_from_first_sight() {
                 state: Some(target.pr_link(
                     WorktreePrState::Merged,
                     number,
+                    PrIdentity::default(),
                     Some(WorktreeCi::Passing),
                     Some("merge".into()),
                     Some("merge".into()),
@@ -3839,7 +3946,14 @@ fn repo_probe_preserves_last_ok_and_classifies_gh_and_gt_failures() {
         .unwrap();
     let prior_open = BTreeMap::from([(
         gt.path.clone(),
-        gt.pr_link(WorktreePrState::Open, 7, None, None, None),
+        gt.pr_link(
+            WorktreePrState::Open,
+            7,
+            PrIdentity::default(),
+            None,
+            None,
+            None,
+        ),
     )]);
     let gt_target_fail =
         probe_gt_repo_group_with(&gt.repo_key, &gt_group, &prior_open, |_, _, args| {
@@ -3943,7 +4057,14 @@ fn ok_group_probe(
                 .unwrap_or_else(|| "branch-head".to_owned());
             states.insert(
                 target.path.clone(),
-                target.pr_link(WorktreePrState::Open, number, Some(ci), Some(sha), None),
+                target.pr_link(
+                    WorktreePrState::Open,
+                    number,
+                    PrIdentity::default(),
+                    Some(ci),
+                    Some(sha),
+                    None,
+                ),
             );
         } else {
             branch_ci.insert(target.path.clone(), ci);
@@ -4134,6 +4255,7 @@ fn forced_repo_key_probes_inside_ttl_and_backoff_without_forcing_siblings() {
             &snapshot,
             &runtime,
             checkout_a.path(),
+            None,
             started_ms,
             Duration::from_millis(200),
             Duration::from_millis(10),
@@ -4345,6 +4467,7 @@ fn forced_refresh_demands_extra_path_and_preserves_siblings_on_thin_snapshot() {
     let prior_other_link = target(&sib_other_key, "sib-other").pr_link(
         WorktreePrState::Open,
         99,
+        PrIdentity::default(),
         Some(WorktreeCi::Passing),
         Some(sib_other_head.clone()),
         None,
@@ -4414,6 +4537,7 @@ fn forced_refresh_demands_extra_path_and_preserves_siblings_on_thin_snapshot() {
         &snapshot,
         &runtime,
         extra.path(),
+        None,
         now_ms,
         Duration::from_millis(200),
         Duration::from_millis(10),
@@ -4504,6 +4628,7 @@ fn forced_refresh_fires_one_transition_for_checkout_and_its_branch_row() {
     let prior_link = checkout_target.pr_link(
         WorktreePrState::Open,
         42,
+        PrIdentity::default(),
         Some(WorktreeCi::Pending),
         Some(head.clone()),
         None,
@@ -4639,6 +4764,7 @@ fn forced_refresh_lock_reuses_fresh_peer_or_runs_own_pass_after_stale_peer() {
             &snapshot,
             &runtime,
             checkout.path(),
+            None,
             started_ms,
             Duration::from_millis(500),
             Duration::from_millis(10),
@@ -4707,6 +4833,7 @@ fn forced_refresh_lock_reuses_fresh_peer_or_runs_own_pass_after_stale_peer() {
             &snapshot,
             &runtime,
             checkout.path(),
+            None,
             started_ms,
             Duration::from_millis(500),
             Duration::from_millis(10),
@@ -4773,6 +4900,7 @@ fn forced_refresh_lock_reuses_fresh_peer_or_runs_own_pass_after_stale_peer() {
             &snapshot,
             &runtime,
             checkout.path(),
+            None,
             started_ms,
             Duration::from_millis(500),
             Duration::from_millis(10),
@@ -4828,6 +4956,7 @@ fn forced_refresh_lock_reuses_fresh_peer_or_runs_own_pass_after_stale_peer() {
             &snapshot,
             &runtime,
             checkout.path(),
+            None,
             started_ms,
             Duration::from_millis(200),
             Duration::from_millis(10),
@@ -4888,6 +5017,7 @@ fn forced_refresh_lock_reuses_fresh_peer_or_runs_own_pass_after_stale_peer() {
             &snapshot,
             &runtime,
             checkout.path(),
+            None,
             started_ms,
             Duration::from_millis(200),
             Duration::from_millis(10),
@@ -4951,6 +5081,7 @@ fn forced_refresh_lock_reuses_fresh_peer_or_runs_own_pass_after_stale_peer() {
             &snapshot,
             &runtime,
             checkout.path(),
+            None,
             started_ms,
             Duration::from_millis(200),
             Duration::from_millis(10),
@@ -5021,6 +5152,7 @@ fn live_head_overrides_stale_diff_stats_in_forced_and_host_passes() {
         &base_snapshot,
         &runtime,
         checkout.path(),
+        None,
         unix_now_ms(),
         Duration::from_millis(200),
         Duration::from_millis(10),
@@ -5214,6 +5346,7 @@ fn forced_refresh_lock_timeout_and_unopenable_lock_fail_without_probing_or_writi
             &snapshot,
             &runtime,
             checkout.path(),
+            None,
             unix_now_ms(),
             wait,
             Duration::from_millis(10),
@@ -5253,6 +5386,7 @@ fn forced_refresh_lock_timeout_and_unopenable_lock_fail_without_probing_or_writi
             &snapshot,
             &runtime,
             checkout.path(),
+            None,
             unix_now_ms(),
             Duration::from_millis(80),
             Duration::from_millis(10),
@@ -5273,5 +5407,278 @@ fn forced_refresh_lock_timeout_and_unopenable_lock_fail_without_probing_or_writi
         );
         assert_eq!(probes.load(Ordering::SeqCst), 0);
         assert!(!runtime.pr_state_path().exists());
+    }
+}
+
+#[test]
+fn pr_link_head_branch_and_cross_repo_round_trip_and_project_from_forges() {
+    let legacy: PrLink = serde_json::from_str(r#"{"state":"open","number":91}"#).unwrap();
+    assert_eq!(legacy.head_branch, None);
+    assert_eq!(legacy.cross_repo, None);
+    let legacy_json = serde_json::to_value(&legacy).unwrap();
+    assert!(legacy_json.get("head_branch").is_none());
+    assert!(legacy_json.get("cross_repo").is_none());
+
+    let populated: PrLink = serde_json::from_str(
+        r#"{"state":"open","number":91,"head_branch":"fork-feat","cross_repo":true}"#,
+    )
+    .unwrap();
+    assert_eq!(populated.head_branch.as_deref(), Some("fork-feat"));
+    assert_eq!(populated.cross_repo, Some(true));
+    let round_trip: PrLink =
+        serde_json::from_value(serde_json::to_value(&populated).unwrap()).unwrap();
+    assert_eq!(round_trip, populated);
+
+    let gh_targets = vec![
+        target("/repo/open", "feat"),
+        target("/repo/merged", "fork-branch"),
+        target("/repo/closed", "abandoned"),
+    ];
+    let gh_group = repo_group(gh_targets);
+    let plan = plan_github_queries(&gh_group).remove(0);
+    let response = forge::GhBulkResponse {
+        refs: BTreeMap::new(),
+        ref_heads: BTreeMap::new(),
+        open: None,
+        prs: vec![
+            Some(forge::GhBulkPr {
+                open: None,
+                number: 10,
+                state: WorktreePrState::Open,
+                created_at: None,
+                head_branch: Some("feat".to_owned()),
+                cross_repo: Some(false),
+                head_ci: None,
+                head_ci_sha: None,
+                merge_sha: None,
+                merge_ci: None,
+            }),
+            Some(forge::GhBulkPr {
+                open: None,
+                number: 11,
+                state: WorktreePrState::Merged,
+                created_at: None,
+                head_branch: Some("fork-branch".to_owned()),
+                cross_repo: Some(true),
+                head_ci: None,
+                head_ci_sha: None,
+                merge_sha: Some("merge-11".to_owned()),
+                merge_ci: None,
+            }),
+            Some(forge::GhBulkPr {
+                open: None,
+                number: 12,
+                state: WorktreePrState::Closed,
+                created_at: None,
+                head_branch: Some("abandoned".to_owned()),
+                cross_repo: Some(true),
+                head_ci: None,
+                head_ci_sha: None,
+                merge_sha: None,
+                merge_ci: None,
+            }),
+        ],
+        commits: vec![],
+    };
+    let (gh_states, _, _) = project_github_group(&gh_group, &[(plan, response)], &BTreeMap::new());
+    assert_eq!(gh_states["/repo/open"].head_branch.as_deref(), Some("feat"));
+    assert_eq!(gh_states["/repo/open"].cross_repo, Some(false));
+    assert_eq!(
+        gh_states["/repo/merged"].head_branch.as_deref(),
+        Some("fork-branch")
+    );
+    assert_eq!(gh_states["/repo/merged"].cross_repo, Some(true));
+    assert_eq!(
+        gh_states["/repo/closed"].head_branch.as_deref(),
+        Some("abandoned")
+    );
+    assert_eq!(gh_states["/repo/closed"].cross_repo, Some(true));
+
+    let gt_open_target = gt_target("/repo/gt-open", "gt-feat");
+    let gt_merged_target = gt_target("/repo/gt-merged", "gt-fork");
+    let gt_group = RepoGroup {
+        forge_cli: ForgeCli::Gt,
+        repo_slug: Some("org/repo".to_owned()),
+        origin_url: gt_open_target.remote.origin_url(),
+        worktree: PathBuf::from("/repo/gt-open"),
+        targets: vec![
+            gt_open_target.clone(),
+            Target {
+                branch_only: true,
+                path: "\0gt-fork".to_owned(),
+                ..gt_merged_target
+            },
+        ],
+    };
+    let gt_probe = probe_gt_repo_group_with(
+        "gt:gitea.example.test:org/repo",
+        &gt_group,
+        &BTreeMap::new(),
+        |_cwd, _program, args| {
+            if args.contains(&"open") {
+                Ok(r#"[{"base":"main","created_at":"2026-09-25T07:58:38Z","head":"gt-feat","head_repo":"org/repo","number":1,"state":"open"}]"#.to_owned())
+            } else if args.contains(&"all") {
+                Ok(r#"[{"base":"main","created_at":"2026-09-25T07:58:38Z","head":"gt-fork","head_repo":"alice/repo","number":2,"state":"merged"}]"#.to_owned())
+            } else if args.iter().any(|arg| arg.contains("pulls/2")) {
+                Ok(r#"{"state":"closed","merged":true,"merge_commit_sha":"m-2","head":{"label":"gt-fork","ref":"refs/pull/2/head","sha":"h-2","repo":{"full_name":"alice/repo"}},"base":{"label":"main","repo":{"full_name":"org/repo"}}}"#.to_owned())
+            } else {
+                Ok(r#"{"state":"pending","total_count":0,"statuses":[]}"#.to_owned())
+            }
+        },
+    );
+    assert_eq!(
+        gt_probe.states["/repo/gt-open"].head_branch.as_deref(),
+        Some("gt-feat")
+    );
+    assert_eq!(gt_probe.states["/repo/gt-open"].cross_repo, Some(false));
+    assert_eq!(
+        gt_probe.states["\0gt-fork"].head_branch.as_deref(),
+        Some("gt-fork")
+    );
+    assert_eq!(gt_probe.states["\0gt-fork"].cross_repo, Some(true));
+}
+
+#[test]
+fn forced_refresh_with_branch_probes_branch_row_and_rejects_uncovering_peer() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    {
+        let (_dir, runtime, snapshot) = empty_test_runtime();
+        let checkout = git_checkout("https://github.com/org/repo.git");
+        let repo_key = "gh:github.com:org/repo".to_owned();
+        let probed_branches = std::sync::Mutex::new(Vec::<String>::new());
+        let cache = refresh_pr_state_for_snapshot(
+            &snapshot,
+            &runtime,
+            checkout.path(),
+            Some("stack-top"),
+            unix_now_ms(),
+            Duration::from_millis(200),
+            Duration::from_millis(10),
+            |repo, group, _| {
+                for target in &group.targets {
+                    if target.branch_only {
+                        probed_branches.lock().unwrap().push(target.branch.clone());
+                    }
+                }
+                ok_group_probe(repo, group, WorktreeCi::Passing, Some(55))
+            },
+        )
+        .expect("forced branch pass must succeed");
+        assert_eq!(probed_branches.into_inner().unwrap(), vec!["stack-top"]);
+        let row = cache
+            .branches
+            .get(&repo_key)
+            .and_then(|rows| rows.get("stack-top"))
+            .expect("forced pass must populate branch row");
+        assert!(!row.unread);
+        assert_eq!(row.pr.as_ref().and_then(|pr| pr.number), Some(55));
+    }
+
+    for (label, peer_row, expected_probes) in [
+        ("missing branch row forces probe", None, 1),
+        (
+            "unread branch placeholder forces probe",
+            Some(BranchRow {
+                unread: true,
+                ..BranchRow::default()
+            }),
+            1,
+        ),
+        (
+            "read branch row reuses peer pass",
+            Some(BranchRow {
+                pr: None,
+                ci: Some(WorktreeCi::Passing),
+                ci_sha: Some("branch-head".to_owned()),
+                unread: false,
+            }),
+            0,
+        ),
+    ] {
+        let (_dir, runtime, snapshot) = empty_test_runtime();
+        let checkout = git_checkout("https://github.com/org/repo.git");
+        let checkout_key = checkout
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let head = super::super::git_line(checkout.path(), &["rev-parse", "HEAD"]).unwrap();
+        let repo_key = "gh:github.com:org/repo".to_owned();
+        let started_ms = unix_now_ms();
+        let lock_path = runtime.lock_path("pr-state.lock");
+        let guard = match crate::disk::single_flight::coordinate::<()>(
+            &lock_path,
+            Duration::from_millis(5),
+            0,
+            || None,
+        ) {
+            Coordination::Produce(guard) => guard,
+            _ => panic!("peer must win initial lock"),
+        };
+        let cache_path = runtime.pr_state_path();
+        let peer_checkout = checkout_key.clone();
+        let peer_repo = repo_key.clone();
+        let peer_head = head.clone();
+        let peer = std::thread::spawn(move || {
+            let _guard = guard;
+            std::thread::sleep(Duration::from_millis(40));
+            let branches = match peer_row {
+                Some(row) => BTreeMap::from([(
+                    peer_repo.clone(),
+                    BTreeMap::from([("stack-top".to_owned(), row)]),
+                )]),
+                None => BTreeMap::new(),
+            };
+            let peer_cache = PrStateCache {
+                path_repos: BTreeMap::from([(peer_checkout.clone(), peer_repo.clone())]),
+                target_seen: BTreeMap::from([(
+                    peer_checkout.clone(),
+                    TargetStamp {
+                        branch: "feature".to_owned(),
+                        incarnation: None,
+                    },
+                )]),
+                head_seen: BTreeMap::from([(peer_checkout, peer_head)]),
+                repos: BTreeMap::from([(
+                    peer_repo,
+                    RepoProbe {
+                        refreshed_at_ms: started_ms + 5,
+                        ok: true,
+                        consecutive_failures: 0,
+                        last_ok_at_ms: Some(started_ms + 5),
+                        failure_reason: None,
+                    },
+                )]),
+                branches,
+                ..PrStateCache::default()
+            };
+            write_pr_state_cache(&cache_path, &peer_cache).unwrap();
+        });
+
+        let probes = AtomicUsize::new(0);
+        let result = refresh_pr_state_for_snapshot(
+            &snapshot,
+            &runtime,
+            checkout.path(),
+            Some("stack-top"),
+            started_ms,
+            Duration::from_millis(500),
+            Duration::from_millis(10),
+            |repo, group, _| {
+                probes.fetch_add(1, Ordering::SeqCst);
+                ok_group_probe(repo, group, WorktreeCi::Passing, Some(77))
+            },
+        )
+        .expect("forced refresh must succeed");
+        peer.join().unwrap();
+        assert_eq!(probes.load(Ordering::SeqCst), expected_probes, "{label}");
+        let row = result
+            .branches
+            .get(&repo_key)
+            .and_then(|rows| rows.get("stack-top"))
+            .unwrap_or_else(|| panic!("{label}: branch row must exist"));
+        assert!(!row.unread, "{label}");
     }
 }

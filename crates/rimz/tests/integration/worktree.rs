@@ -6452,6 +6452,10 @@ fn worktree_status_json_stdout_snapshots() {
         "path": "<checkout>",
         "branch": "feat",
         "head": "<head>",
+        "default_branch": "main",
+        "base": "main",
+        "ahead": 0,
+        "behind": 0,
         "owned": true,
         "dirty": false
       },
@@ -6467,6 +6471,8 @@ fn worktree_status_json_stdout_snapshots() {
         "state": "open",
         "base": "main",
         "head": "<head>",
+        "head_branch": null,
+        "cross_repo": null,
         "review": "approved",
         "mergeable": "mergeable",
         "behind_by": 1,
@@ -6526,6 +6532,10 @@ fn worktree_status_json_stdout_snapshots() {
         "path": "<checkout>",
         "branch": "other",
         "head": "<head>",
+        "default_branch": "main",
+        "base": "main",
+        "ahead": 0,
+        "behind": 0,
         "owned": true,
         "dirty": false
       },
@@ -6549,4 +6559,538 @@ fn worktree_status_json_stdout_snapshots() {
       }
     }
     "#);
+}
+
+#[test]
+fn worktree_status_reports_base_facts_for_marked_unmarked_develop_and_no_trunk() {
+    if git_missing() {
+        return;
+    }
+    let env = Env::new();
+    let repo = &env.project_root;
+    init_repo(repo);
+    env.record(repo);
+
+    git(repo, &["checkout", "-b", "parent"]);
+    commit_file(repo, "parent.txt", "parent-1\n", "parent commit 1");
+    git(repo, &["checkout", "main"]);
+
+    env.rimz()
+        .args(["worktree", "new", "feat", "--base", "parent"])
+        .assert()
+        .success();
+    let feat = env
+        .home_root
+        .join("project-worktrees/feat")
+        .canonicalize()
+        .unwrap();
+    commit_file(&feat, "feat-1.txt", "one\n", "feat 1");
+    commit_file(&feat, "feat-2.txt", "two\n", "feat 2");
+    git(repo, &["checkout", "parent"]);
+    commit_file(repo, "parent-2.txt", "parent-2\n", "parent commit 2");
+    git(repo, &["checkout", "main"]);
+
+    let common_dir = std::path::PathBuf::from(git_stdout(
+        repo,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    ));
+    let memo_path = common_dir.join("rimz-landed-memo.json");
+    assert!(!memo_path.exists());
+
+    let marked = env
+        .rimz()
+        .args(["worktree", "status", feat.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        marked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&marked.stderr)
+    );
+    let marked_json: Value = serde_json::from_slice(&marked.stdout).unwrap();
+    assert_eq!(marked_json["checkout"]["default_branch"], "main");
+    assert_eq!(marked_json["checkout"]["base"], "parent");
+    assert_eq!(marked_json["checkout"]["ahead"], 2);
+    assert_eq!(marked_json["checkout"]["behind"], 1);
+    assert!(!memo_path.exists());
+
+    let human = env
+        .rimz()
+        .args(["worktree", "status", feat.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(human.status.success());
+    let human_line = String::from_utf8_lossy(&human.stdout);
+    let human_parts: Vec<&str> = human_line.trim().split(" · ").collect();
+    assert_eq!(
+        human_parts.len(),
+        3,
+        "human checkout line must keep its exact segments: {human_line}"
+    );
+    assert_eq!(human_parts[1], "feat");
+    assert_eq!(human_parts[2], "unread (no origin)");
+
+    git(repo, &["merge", "--squash", "parent"]);
+    git(repo, &["commit", "-qm", "squash parent"]);
+    let superseded = env
+        .rimz()
+        .args(["worktree", "status", feat.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(superseded.status.success());
+    let superseded_json: Value = serde_json::from_slice(&superseded.stdout).unwrap();
+    assert_eq!(superseded_json["checkout"]["default_branch"], "main");
+    assert_eq!(superseded_json["checkout"]["base"], "main");
+    assert_eq!(superseded_json["checkout"]["ahead"], 3);
+    assert_eq!(superseded_json["checkout"]["behind"], 1);
+    assert!(!memo_path.exists());
+
+    git(repo, &["checkout", "-b", "unmarked"]);
+    commit_file(repo, "unmarked.txt", "u\n", "unmarked commit");
+    let unmarked = env
+        .rimz()
+        .args(["worktree", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(unmarked.status.success());
+    let unmarked_json: Value = serde_json::from_slice(&unmarked.stdout).unwrap();
+    assert_eq!(unmarked_json["checkout"]["owned"], false);
+    assert_eq!(unmarked_json["checkout"]["default_branch"], "main");
+    assert_eq!(unmarked_json["checkout"]["base"], "main");
+    assert_eq!(unmarked_json["checkout"]["ahead"], 1);
+    assert_eq!(unmarked_json["checkout"]["behind"], 0);
+
+    let origin_bare = env.home_root.join("origin-develop.git");
+    git(
+        &env.home_root,
+        &[
+            "init",
+            "--bare",
+            "-q",
+            "-b",
+            "develop",
+            origin_bare.to_str().unwrap(),
+        ],
+    );
+    let seed = env.home_root.join("seed-develop");
+    std::fs::create_dir_all(&seed).unwrap();
+    git(&seed, &["init", "-q", "-b", "develop"]);
+    git(&seed, &["config", "user.name", "Test"]);
+    git(&seed, &["config", "user.email", "test@example.com"]);
+    commit_file(&seed, "README.md", "hello\n", "init develop");
+    git(
+        &seed,
+        &["remote", "add", "origin", origin_bare.to_str().unwrap()],
+    );
+    git(&seed, &["push", "-q", "-u", "origin", "develop"]);
+
+    let clone_dir = env.home_root.join("develop-clone");
+    git(
+        &env.home_root,
+        &[
+            "clone",
+            "-q",
+            origin_bare.to_str().unwrap(),
+            clone_dir.to_str().unwrap(),
+        ],
+    );
+    git(&clone_dir, &["config", "user.name", "Test"]);
+    git(&clone_dir, &["config", "user.email", "test@example.com"]);
+    git(&clone_dir, &["branch", "main"]);
+    git(&clone_dir, &["checkout", "-b", "topic"]);
+    commit_file(&clone_dir, "topic.txt", "topic\n", "topic commit");
+
+    let develop_out = env
+        .rimz()
+        .args(["worktree", "status", clone_dir.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        develop_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&develop_out.stderr)
+    );
+    let develop_json: Value = serde_json::from_slice(&develop_out.stdout).unwrap();
+    assert_eq!(develop_json["checkout"]["default_branch"], "develop");
+    assert_eq!(develop_json["checkout"]["base"], "develop");
+    assert_eq!(develop_json["checkout"]["ahead"], 1);
+    assert_eq!(develop_json["checkout"]["behind"], 0);
+
+    git(&clone_dir, &["tag", "develop"]);
+    let tagged_out = env
+        .rimz()
+        .args(["worktree", "status", clone_dir.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        tagged_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tagged_out.stderr)
+    );
+    let tagged_json: Value = serde_json::from_slice(&tagged_out.stdout).unwrap();
+    assert_eq!(tagged_json["checkout"]["default_branch"], "develop");
+    assert_eq!(tagged_json["checkout"]["base"], "develop");
+    assert_eq!(tagged_json["checkout"]["ahead"], 1);
+    assert_eq!(tagged_json["checkout"]["behind"], 0);
+
+    let no_trunk = env.home_root.join("no-trunk");
+    std::fs::create_dir_all(&no_trunk).unwrap();
+    git(&no_trunk, &["init", "-q", "-b", "custom"]);
+    git(&no_trunk, &["config", "user.name", "Test"]);
+    git(&no_trunk, &["config", "user.email", "test@example.com"]);
+    commit_file(&no_trunk, "file.txt", "hi\n", "init custom");
+
+    let no_trunk_out = env
+        .rimz()
+        .args(["worktree", "status", no_trunk.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        no_trunk_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&no_trunk_out.stderr)
+    );
+    let no_trunk_json: Value = serde_json::from_slice(&no_trunk_out.stdout).unwrap();
+    assert_eq!(no_trunk_json["checkout"]["default_branch"], Value::Null);
+    assert_eq!(no_trunk_json["checkout"]["base"], Value::Null);
+    assert_eq!(no_trunk_json["checkout"]["ahead"], Value::Null);
+    assert_eq!(no_trunk_json["checkout"]["behind"], Value::Null);
+}
+
+#[cfg(unix)]
+#[test]
+fn worktree_status_branch_reads_cache_probes_with_fresh_and_reports_unread() {
+    if git_missing() {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = Env::new();
+    let repo = &env.project_root;
+    init_repo(repo);
+    git(
+        repo,
+        &["remote", "add", "origin", "https://github.com/org/repo.git"],
+    );
+    env.record(repo);
+
+    git(repo, &["checkout", "-b", "stacked"]);
+    commit_file(repo, "stacked.txt", "stacked\n", "stacked commit");
+    let stacked_head = git_stdout(repo, &["rev-parse", "HEAD"]);
+    git(repo, &["checkout", "-b", "probed", "main"]);
+    commit_file(repo, "probed.txt", "probed\n", "probed commit");
+    let probed_head = git_stdout(repo, &["rev-parse", "HEAD"]);
+    git(repo, &["checkout", "main"]);
+    let main_head = git_stdout(repo, &["rev-parse", "HEAD"]);
+
+    let pr_state_path = env.runtime_paths().lane_path("pr-state.json");
+    std::fs::create_dir_all(pr_state_path.parent().unwrap()).unwrap();
+    let seeded_cache = serde_json::json!({
+        "states": {},
+        "branch_ci": {},
+        "path_repos": {},
+        "repos": {
+            "gh:github.com:org/repo": {
+                "refreshed_at_ms": 1_700_000_000_000_u64,
+                "ok": true,
+                "consecutive_failures": 0,
+                "last_ok_at_ms": 1_700_000_000_000_u64,
+            }
+        },
+        "branches": {
+            "gh:github.com:org/repo": {
+                "stacked": {
+                    "pr": {
+                        "branch": "stacked",
+                        "head_branch": "stacked",
+                        "cross_repo": false,
+                        "state": "open",
+                        "number": 42,
+                        "url": "https://github.com/org/repo/pull/42",
+                        "ci": "passing",
+                        "ci_sha": stacked_head,
+                        "open": {
+                            "head": stacked_head,
+                            "base": "main",
+                            "behind_by": 0,
+                            "mergeability": {"state": "mergeable", "head": stacked_head},
+                            "auto_merge": false,
+                            "review": "approved",
+                        },
+                        "stack": {
+                            "below": [{"number": 41, "url": "https://github.com/org/repo/pull/41"}],
+                            "above": [[{"number": 43, "url": "https://github.com/org/repo/pull/43"}]],
+                        },
+                    },
+                    "ci": "passing",
+                    "ci_sha": stacked_head,
+                },
+                "failed-first": {
+                    "unread": true,
+                },
+            }
+        },
+    })
+    .to_string();
+    std::fs::write(&pr_state_path, &seeded_cache).unwrap();
+
+    let shim_dir = env.home_root.join("branch-gh-bin");
+    std::fs::create_dir_all(&shim_dir).unwrap();
+    let log_path = env.home_root.join("branch-gh-calls.log");
+    let query_path = env.home_root.join("branch-gh-query.txt");
+    let body_path = env.home_root.join("branch-gh-body.json");
+    let exit_path = env.home_root.join("branch-gh-exit.txt");
+    let gh_shim = shim_dir.join("gh");
+    std::fs::write(
+        &gh_shim,
+        format!(
+            "#!/bin/sh\nprintf 'call\\n' >> '{}'\nprintf '%s\\n' \"$*\" > '{}'\ncode=$(cat '{}')\ncat '{}'\nexit \"$code\"\n",
+            log_path.display(),
+            query_path.display(),
+            exit_path.display(),
+            body_path.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh_shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&exit_path, "0").unwrap();
+    std::fs::write(&body_path, "{}").unwrap();
+    let call_count = || -> usize {
+        std::fs::read_to_string(&log_path)
+            .map(|text| text.lines().count())
+            .unwrap_or(0)
+    };
+
+    let cached_out = env
+        .rimz()
+        .env("PATH", path_with_front(&shim_dir))
+        .args(["worktree", "status", "--branch", "stacked", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        cached_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cached_out.stderr)
+    );
+    let cached_json: Value = serde_json::from_slice(&cached_out.stdout).unwrap();
+    assert!(cached_json.get("checkout").is_none());
+    assert_eq!(cached_json["branch"], "stacked");
+    assert_eq!(cached_json["pr"]["number"], 42);
+    assert_eq!(cached_json["pr"]["head_branch"], "stacked");
+    assert_eq!(cached_json["pr"]["cross_repo"], false);
+    assert_eq!(cached_json["pr"]["stack"]["below"][0]["number"], 41);
+    assert_eq!(cached_json["pr"]["stack"]["above"][0][0]["number"], 43);
+    assert_eq!(cached_json["ci"]["state"], "passing");
+    assert_eq!(cached_json["ci"]["sha"], stacked_head);
+    assert_eq!(cached_json["ci"]["current"], true);
+    assert_eq!(cached_json["freshness"]["state"], "read");
+    assert_eq!(call_count(), 0);
+    assert_eq!(
+        std::fs::read_to_string(&pr_state_path).unwrap(),
+        seeded_cache
+    );
+
+    let cached_human = env
+        .rimz()
+        .env("PATH", path_with_front(&shim_dir))
+        .args(["worktree", "status", "--branch", "stacked"])
+        .output()
+        .unwrap();
+    assert!(cached_human.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&cached_human.stdout).trim(),
+        "stacked · PR #42 open · CI passing"
+    );
+
+    git(repo, &["branch", "-D", "stacked"]);
+    git(
+        repo,
+        &["update-ref", "refs/remotes/origin/stacked", &stacked_head],
+    );
+    let origin_current = env
+        .rimz()
+        .args(["worktree", "status", "--branch", "stacked", "--json"])
+        .output()
+        .unwrap();
+    assert!(origin_current.status.success());
+    let origin_current_json: Value = serde_json::from_slice(&origin_current.stdout).unwrap();
+    assert_eq!(origin_current_json["ci"]["current"], true);
+
+    git(
+        repo,
+        &["update-ref", "refs/remotes/origin/stacked", &main_head],
+    );
+    let origin_stale_human = env
+        .rimz()
+        .args(["worktree", "status", "--branch", "stacked"])
+        .output()
+        .unwrap();
+    assert!(origin_stale_human.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&origin_stale_human.stdout).trim(),
+        "stacked · PR #42 open · CI passing (stale)"
+    );
+
+    git(repo, &["update-ref", "-d", "refs/remotes/origin/stacked"]);
+    let no_ref = env
+        .rimz()
+        .args(["worktree", "status", "--branch", "stacked", "--json"])
+        .output()
+        .unwrap();
+    assert!(no_ref.status.success());
+    let no_ref_json: Value = serde_json::from_slice(&no_ref.stdout).unwrap();
+    assert_eq!(no_ref_json["ci"]["current"], false);
+    let no_ref_human = env
+        .rimz()
+        .args(["worktree", "status", "--branch", "stacked"])
+        .output()
+        .unwrap();
+    assert!(no_ref_human.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&no_ref_human.stdout).trim(),
+        "stacked · PR #42 open · CI passing"
+    );
+
+    for missing_branch in ["missing", "failed-first"] {
+        let out = env
+            .rimz()
+            .env("PATH", path_with_front(&shim_dir))
+            .args(["worktree", "status", "--branch", missing_branch, "--json"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let val: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(val["branch"], missing_branch);
+        assert_eq!(val["pr"], Value::Null);
+        assert_eq!(val["ci"], Value::Null);
+        assert_eq!(val["freshness"]["state"], "unread");
+        assert_eq!(val["freshness"]["reason"], "not-probed");
+
+        let human = env
+            .rimz()
+            .env("PATH", path_with_front(&shim_dir))
+            .args(["worktree", "status", "--branch", missing_branch])
+            .output()
+            .unwrap();
+        assert!(human.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&human.stdout).trim(),
+            format!("{missing_branch} · unread (not probed)")
+        );
+    }
+    assert_eq!(call_count(), 0);
+
+    let fresh_body = serde_json::json!({
+        "data": {
+            "repository": {
+                "open": {
+                    "nodes": [
+                        {"number": 42, "headRefName": "base-pr", "baseRefName": "main", "isCrossRepository": false},
+                        {"number": 88, "headRefName": "probed", "baseRefName": "base-pr", "isCrossRepository": false}
+                    ]
+                },
+                "ref0": {
+                    "target": {
+                        "oid": probed_head,
+                        "statusCheckRollup": {"state": "SUCCESS"}
+                    }
+                },
+                "pr0": {
+                    "nodes": [{
+                        "number": 88,
+                        "state": "OPEN",
+                        "headRefName": "probed",
+                        "isCrossRepository": false,
+                        "statusCheckRollup": {"state": "SUCCESS", "commit": {"oid": probed_head}}
+                    }]
+                },
+                "facts0": {
+                    "nodes": [{
+                        "number": 88,
+                        "headRefOid": probed_head,
+                        "mergeable": "MERGEABLE",
+                        "isCrossRepository": false,
+                        "isDraft": false,
+                        "reviewDecision": "APPROVED",
+                        "baseRef": {"name": "base-pr", "compare": {"behindBy": 1}},
+                        "mergeQueueEntry": null,
+                        "autoMergeRequest": null,
+                        "timelineItems": {"nodes": []}
+                    }]
+                },
+                "sha0": {"oid": main_head, "statusCheckRollup": {"state": "SUCCESS"}}
+            }
+        }
+    });
+    std::fs::write(&body_path, fresh_body.to_string()).unwrap();
+
+    let fresh_out = env
+        .rimz()
+        .env("PATH", path_with_front(&shim_dir))
+        .args([
+            "worktree", "status", "--branch", "probed", "--fresh", "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        fresh_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fresh_out.stderr)
+    );
+    assert_eq!(call_count(), 1);
+    let query = std::fs::read_to_string(&query_path).unwrap();
+    assert!(query.contains("refs/heads/probed"), "{query}");
+    let fresh_json: Value = serde_json::from_slice(&fresh_out.stdout).unwrap();
+    assert!(fresh_json.get("checkout").is_none());
+    assert_eq!(fresh_json["branch"], "probed");
+    assert_eq!(fresh_json["freshness"]["state"], "read");
+    assert_eq!(fresh_json["pr"]["number"], 88);
+    assert_eq!(fresh_json["pr"]["head_branch"], "probed");
+    assert_eq!(fresh_json["pr"]["cross_repo"], false);
+    assert_eq!(fresh_json["pr"]["stack"]["below"][0]["number"], 42);
+    assert_eq!(fresh_json["ci"]["state"], "passing");
+    assert_eq!(fresh_json["ci"]["sha"], probed_head);
+    assert_eq!(fresh_json["ci"]["current"], true);
+
+    let after_fresh = env
+        .rimz()
+        .env("PATH", path_with_front(&shim_dir))
+        .args(["worktree", "status", "--branch", "probed", "--json"])
+        .output()
+        .unwrap();
+    assert!(after_fresh.status.success());
+    assert_eq!(call_count(), 1);
+    let after_fresh_json: Value = serde_json::from_slice(&after_fresh.stdout).unwrap();
+    assert_eq!(after_fresh_json["freshness"]["state"], "read");
+    assert_eq!(after_fresh_json["pr"]["number"], 88);
+
+    std::fs::write(&exit_path, "4").unwrap();
+    std::fs::write(&body_path, "").unwrap();
+    let failed_fresh = env
+        .rimz()
+        .env("PATH", path_with_front(&shim_dir))
+        .args([
+            "worktree", "status", "--branch", "probed", "--fresh", "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        failed_fresh.status.success(),
+        "{}",
+        String::from_utf8_lossy(&failed_fresh.stderr)
+    );
+    let failed_json: Value = serde_json::from_slice(&failed_fresh.stdout).unwrap();
+    assert_eq!(failed_json["freshness"]["state"], "read");
+    assert_eq!(failed_json["pr"]["number"], 88);
+    assert_eq!(failed_json["freshness"]["last_failure"]["reason"], "auth");
+
+    for empty in ["", "   "] {
+        let rejected = env
+            .rimz()
+            .env("PATH", path_with_front(&shim_dir))
+            .args(["worktree", "status", "--branch", empty])
+            .output()
+            .unwrap();
+        assert_eq!(rejected.status.code(), Some(2));
+    }
 }

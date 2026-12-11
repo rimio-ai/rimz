@@ -455,6 +455,8 @@ fn read_published_snapshot_folds_caches_without_forking() {
             open: None,
             stack: Default::default(),
             branch: Some("feature".to_owned()),
+            head_branch: None,
+            cross_repo: None,
             incarnation: None,
             state: crate::store::snapshot::WorktreePrState::Open,
             number: Some(91),

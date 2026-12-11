@@ -2532,18 +2532,30 @@ impl ComparisonRef {
 
 fn comparison_ref(cwd: &Path, marker: &WorktreeMarker, memo: &LandedMemo) -> Option<ComparisonRef> {
     let trunk = resolve_trunk(cwd);
+    checkout_comparison_ref(cwd, Some(marker), trunk.as_ref(), memo)
+}
+
+fn checkout_comparison_ref(
+    cwd: &Path,
+    marker: Option<&WorktreeMarker>,
+    trunk: Option<&ResolvedTrunk>,
+    memo: &LandedMemo,
+) -> Option<ComparisonRef> {
+    let Some(marker) = marker else {
+        return trunk.map(ComparisonRef::from_trunk);
+    };
     if let Some(base_branch) = marker.base_branch.as_deref()
         && !trunk
             .is_some_and(|trunk| base_branch == trunk.short_ref() || base_branch == trunk.full_ref)
         && ref_resolves(cwd, base_branch)
-        && !base_branch_superseded(cwd, base_branch, trunk.as_ref(), memo)
+        && !base_branch_superseded(cwd, base_branch, trunk, memo)
     {
         return Some(ComparisonRef {
             display: base_branch.to_owned(),
             git_ref: base_branch.to_owned(),
         });
     }
-    trunk.as_ref().map(ComparisonRef::from_trunk).or_else(|| {
+    trunk.map(ComparisonRef::from_trunk).or_else(|| {
         base_ref_is_snapshot_commit(cwd, &marker.base_ref).then(|| ComparisonRef {
             display: marker.base_ref.clone(),
             git_ref: marker.base_ref.clone(),

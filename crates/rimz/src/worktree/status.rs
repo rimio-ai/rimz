@@ -16,11 +16,21 @@ use crate::store::snapshot::{StackPr, WorktreeCi, WorktreePrState};
 
 use super::{Result, WorktreeErr, read_marker_from_checkout_metadata};
 
-/// Read-only status of a git checkout, serializable to the `rimz worktree status --json`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum StatusSubject {
+    Checkout(CheckoutInfo),
+    Branch(String),
+}
+
+/// Read-only status of a git checkout or branch, serializable to the `rimz worktree status --json`
 /// contract and summarizable for human CLI output.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CheckoutLaneStatus {
-    checkout: CheckoutInfo,
+    #[serde(flatten)]
+    subject: StatusSubject,
+    #[serde(skip)]
+    has_local_head: bool,
     forge: Option<ForgeInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     forge_missing: Option<ForgeMissing>,
@@ -32,7 +42,7 @@ pub struct CheckoutLaneStatus {
 /// Summary fields the CLI human renderer formats without exposing internal JSON sub-types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CheckoutLaneSummary<'a> {
-    pub path: &'a Path,
+    pub path: Option<&'a Path>,
     pub branch: Option<&'a str>,
     pub dirty: bool,
     pub pr: Option<(Option<u64>, WorktreePrState)>,
@@ -50,15 +60,25 @@ impl CheckoutLaneStatus {
                 .map_or(reason.as_str(), ForgeMissing::as_str),
             _ => reason.as_str(),
         });
+        let (path, branch, dirty) = match &self.subject {
+            StatusSubject::Checkout(checkout) => (
+                Some(checkout.path.as_path()),
+                checkout.branch.as_deref(),
+                checkout.dirty,
+            ),
+            StatusSubject::Branch(branch) => (None, Some(branch.as_str()), false),
+        };
         CheckoutLaneSummary {
-            path: &self.checkout.path,
-            branch: self.checkout.branch.as_deref(),
-            dirty: self.checkout.dirty,
+            path,
+            branch,
+            dirty,
             pr: self.pr.as_ref().map(|pr| (pr.number, pr.state)),
-            ci: self
-                .ci
-                .as_ref()
-                .map(|ci| (ci.state, ci.sha.is_some() && !ci.current)),
+            ci: self.ci.as_ref().map(|ci| {
+                (
+                    ci.state,
+                    self.has_local_head && ci.sha.is_some() && !ci.current,
+                )
+            }),
             unread,
             last_failure: self
                 .freshness
@@ -74,6 +94,10 @@ struct CheckoutInfo {
     path: PathBuf,
     branch: Option<String>,
     head: Option<String>,
+    default_branch: Option<String>,
+    base: Option<String>,
+    ahead: Option<u32>,
+    behind: Option<u32>,
     owned: bool,
     dirty: bool,
 }
@@ -130,6 +154,8 @@ struct PrStatus {
     state: WorktreePrState,
     base: Option<String>,
     head: Option<String>,
+    head_branch: Option<String>,
+    cross_repo: Option<bool>,
     review: Option<PrReview>,
     mergeable: MergeableStatus,
     behind_by: Option<u64>,
@@ -204,16 +230,29 @@ const fn failure_reason_str(reason: ProbeFailureReason) -> &'static str {
     }
 }
 
-/// Inspect a git checkout at `toplevel` (live git reads only, never forking a forge CLI and
-/// writing nothing) joined with `cached` when supplied, else `runtime`'s `pr-state.json`.
+/// Inspect a git checkout at `toplevel` (or cached branch row when `branch` is `Some`) using
+/// live local git reads only (never forking a forge CLI and writing nothing), joined with
+/// `cached` when supplied, else `runtime`'s `pr-state.json`.
 pub fn checkout_status(
     toplevel: &Path,
+    branch: Option<&str>,
     runtime: Option<&RuntimePaths>,
     cached: Option<&PrStateSnapshot>,
 ) -> Result<CheckoutLaneStatus> {
     let path = toplevel
         .canonicalize()
         .unwrap_or_else(|_| toplevel.to_path_buf());
+    let origin = git_optional_line(&path, &["remote", "get-url", "origin"], 2)?;
+    let forge = resolve_forge(origin.as_deref());
+    let disk_cache = cached
+        .is_none()
+        .then(|| runtime.map(|rt| read_pr_state_cache(&rt.pr_state_path())))
+        .flatten();
+    let cache = cached.map(|snapshot| &snapshot.0).or(disk_cache.as_ref());
+    if let Some(branch) = branch {
+        let head = resolve_branch_head(&path, branch)?;
+        return Ok(project_branch_status(branch, head.as_deref(), forge, cache));
+    }
     let branch = match git_optional_line(&path, &["symbolic-ref", "-q", "HEAD"], 1)?
         .and_then(|reference| reference.strip_prefix("refs/heads/").map(str::to_owned))
     {
@@ -228,19 +267,28 @@ pub fn checkout_status(
         !super::git_stdout(&path, ["--no-optional-locks", "status", "--porcelain"])?.is_empty();
     let marker = read_marker_from_checkout_metadata(&path)?;
     let owned = marker.is_some();
+    let trunk = super::resolve_trunk(&path);
+    let default_branch = trunk.as_ref().map(|trunk| trunk.default_branch.clone());
+    let memo = super::LandedMemo::load(&path);
+    let comparison = super::checkout_comparison_ref(&path, marker.as_ref(), trunk.as_ref(), &memo);
+    let (ahead, behind) = match comparison.as_ref() {
+        Some(comparison) => (
+            super::rev_list_count(&path, &format!("{}..HEAD", comparison.git_ref)),
+            super::rev_list_count(&path, &format!("HEAD..{}", comparison.git_ref)),
+        ),
+        None => (None, None),
+    };
+    let base = comparison.map(|comparison| comparison.display);
     let marker_created_at = marker.map(|marker| marker.created_at);
-    let origin = git_optional_line(&path, &["remote", "get-url", "origin"], 2)?;
-    let forge = resolve_forge(origin.as_deref());
-    let disk_cache = cached
-        .is_none()
-        .then(|| runtime.map(|rt| read_pr_state_cache(&rt.pr_state_path())))
-        .flatten();
-    let cache = cached.map(|snapshot| &snapshot.0).or(disk_cache.as_ref());
     Ok(project_status(
         CheckoutInfo {
             path,
             branch,
             head,
+            default_branch,
+            base,
+            ahead,
+            behind,
             owned,
             dirty,
         },
@@ -248,6 +296,15 @@ pub fn checkout_status(
         forge,
         cache,
     ))
+}
+
+fn resolve_branch_head(cwd: &Path, branch: &str) -> Result<Option<String>> {
+    let local = format!("refs/heads/{branch}^{{commit}}");
+    if let Some(oid) = git_optional_line(cwd, &["rev-parse", "--verify", "--quiet", &local], 1)? {
+        return Ok(Some(oid));
+    }
+    let remote = format!("refs/remotes/origin/{branch}^{{commit}}");
+    git_optional_line(cwd, &["rev-parse", "--verify", "--quiet", &remote], 1)
 }
 
 fn git_optional_line(cwd: &Path, args: &[&str], missing_code: i32) -> Result<Option<String>> {
@@ -326,14 +383,16 @@ fn probe_failure(probe: &RepoProbe) -> Option<ProbeFailure> {
 }
 
 fn unread(
-    checkout: CheckoutInfo,
+    subject: StatusSubject,
+    has_local_head: bool,
     forge: ForgeResolution,
     reason: UnreadReason,
     last_ok_at: Option<Timestamp>,
     last_failure: Option<ProbeFailure>,
 ) -> CheckoutLaneStatus {
     CheckoutLaneStatus {
-        checkout,
+        subject,
+        has_local_head,
         forge: forge.forge,
         forge_missing: forge.missing,
         pr: None,
@@ -385,6 +444,8 @@ fn project_pr(link: &PrLink) -> PrStatus {
         state: link.state,
         base: open.and_then(|facts| facts.base.clone()),
         head,
+        head_branch: link.head_branch.clone(),
+        cross_repo: link.cross_repo,
         review: open.and_then(|facts| facts.review),
         mergeable,
         behind_by: open.and_then(|facts| facts.behind_by),
@@ -403,9 +464,8 @@ fn project_pr(link: &PrLink) -> PrStatus {
 
 fn select_ci(
     link: Option<&PrLink>,
-    cache: &PrStateCache,
-    path_key: &str,
-    checkout_head: Option<&str>,
+    fallback_ci: Option<(WorktreeCi, Option<&str>)>,
+    expected_head: Option<&str>,
 ) -> Option<CiStatus> {
     let link_ci = link
         .filter(|link| matches!(link.state, WorktreePrState::Open | WorktreePrState::Merged))
@@ -417,14 +477,9 @@ fn select_ci(
                 });
             (!is_merge_commit_ci).then(|| (state, link.ci_sha.clone()))
         });
-    let (state, sha) = link_ci.or_else(|| {
-        cache
-            .branch_ci
-            .get(path_key)
-            .copied()
-            .map(|state| (state, cache.branch_ci_sha.get(path_key).cloned()))
-    })?;
-    let current = sha.as_deref().is_some_and(|sha| Some(sha) == checkout_head);
+    let (state, sha) =
+        link_ci.or_else(|| fallback_ci.map(|(state, sha)| (state, sha.map(str::to_owned))))?;
+    let current = sha.as_deref().is_some_and(|sha| Some(sha) == expected_head);
     Some(CiStatus {
         state,
         sha,
@@ -432,23 +487,21 @@ fn select_ci(
     })
 }
 
-fn project_status(
-    checkout: CheckoutInfo,
-    marker_created_at: Option<Timestamp>,
-    forge: ForgeResolution,
-    cache: Option<&PrStateCache>,
-) -> CheckoutLaneStatus {
-    if forge.forge.is_none() {
-        return unread(checkout, forge, UnreadReason::NoForge, None, None);
-    }
-    let Some(cache) = cache else {
-        return unread(checkout, forge, UnreadReason::NoRoom, None, None);
-    };
-    let path_key = checkout.path.to_string_lossy();
-    let live_repo_key = forge.repo_key.as_deref();
+struct RepoFreshness<'a> {
+    probe: Option<&'a RepoProbe>,
+    read_at: Option<Timestamp>,
+    last_ok_at: Option<Timestamp>,
+    last_failure: Option<ProbeFailure>,
+}
+
+fn resolve_repo_freshness<'a>(
+    cache: &'a PrStateCache,
+    path_key: &str,
+    live_repo_key: Option<&str>,
+) -> RepoFreshness<'a> {
     let bound_repo = cache
         .path_repos
-        .get(path_key.as_ref())
+        .get(path_key)
         .map(String::as_str)
         .filter(|repo| {
             !repo.is_empty() && *repo != UNSUPPORTED_REPO_KEY && live_repo_key == Some(*repo)
@@ -460,70 +513,87 @@ fn project_status(
         .and_then(RepoProbe::last_ok_at_ms)
         .and_then(timestamp_from_ms);
     let last_failure = repo_probe.and_then(probe_failure);
-    let Some(live_branch) = checkout.branch.as_deref() else {
+    let probe = bound_repo.and_then(|repo| cache.repos.get(repo));
+    let read_at = probe
+        .and_then(RepoProbe::last_ok_at_ms)
+        .and_then(timestamp_from_ms);
+    RepoFreshness {
+        probe,
+        read_at,
+        last_ok_at,
+        last_failure,
+    }
+}
+
+fn project_branch_status(
+    branch: &str,
+    head: Option<&str>,
+    forge: ForgeResolution,
+    cache: Option<&PrStateCache>,
+) -> CheckoutLaneStatus {
+    let subject = StatusSubject::Branch(branch.to_owned());
+    let has_local_head = head.is_some();
+    if forge.forge.is_none() {
         return unread(
-            checkout,
+            subject,
+            has_local_head,
             forge,
-            UnreadReason::Detached,
+            UnreadReason::NoForge,
+            None,
+            None,
+        );
+    }
+    let Some(cache) = cache else {
+        return unread(
+            subject,
+            has_local_head,
+            forge,
+            UnreadReason::NoRoom,
+            None,
+            None,
+        );
+    };
+    let live_repo_key = forge.repo_key.as_deref();
+    let repo_probe = live_repo_key.and_then(|repo| cache.repos.get(repo));
+    let last_ok_at = repo_probe
+        .and_then(RepoProbe::last_ok_at_ms)
+        .and_then(timestamp_from_ms);
+    let last_failure = repo_probe.and_then(probe_failure);
+    let (Some(repo_key), Some(read_at)) = (live_repo_key, last_ok_at) else {
+        return unread(
+            subject,
+            has_local_head,
+            forge,
+            UnreadReason::NotProbed,
             last_ok_at,
             last_failure,
         );
     };
-    let Some(probe) = bound_repo.and_then(|repo| cache.repos.get(repo)) else {
+    let Some(row) = cache
+        .branches
+        .get(repo_key)
+        .and_then(|rows| rows.get(branch))
+        .filter(|row| !row.unread)
+    else {
         return unread(
-            checkout,
+            subject,
+            has_local_head,
             forge,
             UnreadReason::NotProbed,
             last_ok_at,
             last_failure,
         );
     };
-    let Some(read_at) = probe.last_ok_at_ms().and_then(timestamp_from_ms) else {
-        return unread(
-            checkout,
-            forge,
-            UnreadReason::NotProbed,
-            last_ok_at,
-            last_failure,
-        );
-    };
-    let link = cache.states.get(path_key.as_ref());
-    let seen = cache.target_seen.get(path_key.as_ref());
-    // When the latest probe failed, `bound_repo` may come from that failed pass and `branch_ci`
-    // carries by path without a branch stamp; require `target_seen` to prove a prior successful
-    // probe still covers this checkout.
-    let covered_by_success = probe.ok || seen.is_some();
-    if !covered_by_success {
-        return unread(
-            checkout,
-            forge,
-            UnreadReason::NotProbed,
-            last_ok_at,
-            last_failure,
-        );
-    }
-    if branch_mismatch(live_branch, link, seen) {
-        return unread(
-            checkout,
-            forge,
-            UnreadReason::BranchChanged,
-            last_ok_at,
-            last_failure,
-        );
-    }
-    if incarnation_mismatch(marker_created_at, link, seen) {
-        return unread(
-            checkout,
-            forge,
-            UnreadReason::NotProbed,
-            last_ok_at,
-            last_failure,
-        );
-    }
+    let link = row.pr.as_ref();
     let pr = link.map(project_pr);
-    let ci = select_ci(link, cache, path_key.as_ref(), checkout.head.as_deref());
+    let ci = select_ci(
+        link,
+        row.ci.map(|state| (state, row.ci_sha.as_deref())),
+        head,
+    );
     CheckoutLaneStatus {
-        checkout,
+        subject,
+        has_local_head,
         forge: forge.forge,
         forge_missing: forge.missing,
         pr,
@@ -534,6 +604,123 @@ fn project_status(
             read_at: Some(read_at),
             last_ok_at,
             last_failure,
+        },
+    }
+}
+
+fn project_status(
+    checkout: CheckoutInfo,
+    marker_created_at: Option<Timestamp>,
+    forge: ForgeResolution,
+    cache: Option<&PrStateCache>,
+) -> CheckoutLaneStatus {
+    let has_local_head = checkout.head.is_some();
+    if forge.forge.is_none() {
+        return unread(
+            StatusSubject::Checkout(checkout),
+            has_local_head,
+            forge,
+            UnreadReason::NoForge,
+            None,
+            None,
+        );
+    }
+    let Some(cache) = cache else {
+        return unread(
+            StatusSubject::Checkout(checkout),
+            has_local_head,
+            forge,
+            UnreadReason::NoRoom,
+            None,
+            None,
+        );
+    };
+    let path_key = checkout.path.to_string_lossy();
+    let repo = resolve_repo_freshness(cache, path_key.as_ref(), forge.repo_key.as_deref());
+    let Some(live_branch) = checkout.branch.as_deref() else {
+        return unread(
+            StatusSubject::Checkout(checkout),
+            has_local_head,
+            forge,
+            UnreadReason::Detached,
+            repo.last_ok_at,
+            repo.last_failure,
+        );
+    };
+    let (Some(probe), Some(read_at)) = (repo.probe, repo.read_at) else {
+        return unread(
+            StatusSubject::Checkout(checkout),
+            has_local_head,
+            forge,
+            UnreadReason::NotProbed,
+            repo.last_ok_at,
+            repo.last_failure,
+        );
+    };
+    let link = cache.states.get(path_key.as_ref());
+    let seen = cache.target_seen.get(path_key.as_ref());
+    // When the latest probe failed, `bound_repo` may come from that failed pass and `branch_ci`
+    // carries by path without a branch stamp; require `target_seen` to prove a prior successful
+    // probe still covers this checkout.
+    let covered_by_success = probe.ok || seen.is_some();
+    if !covered_by_success {
+        return unread(
+            StatusSubject::Checkout(checkout),
+            has_local_head,
+            forge,
+            UnreadReason::NotProbed,
+            repo.last_ok_at,
+            repo.last_failure,
+        );
+    }
+    if branch_mismatch(live_branch, link, seen) {
+        return unread(
+            StatusSubject::Checkout(checkout),
+            has_local_head,
+            forge,
+            UnreadReason::BranchChanged,
+            repo.last_ok_at,
+            repo.last_failure,
+        );
+    }
+    if incarnation_mismatch(marker_created_at, link, seen) {
+        return unread(
+            StatusSubject::Checkout(checkout),
+            has_local_head,
+            forge,
+            UnreadReason::NotProbed,
+            repo.last_ok_at,
+            repo.last_failure,
+        );
+    }
+    let pr = link.map(project_pr);
+    let fallback_ci = cache
+        .branch_ci
+        .get(path_key.as_ref())
+        .copied()
+        .map(|state| {
+            (
+                state,
+                cache
+                    .branch_ci_sha
+                    .get(path_key.as_ref())
+                    .map(String::as_str),
+            )
+        });
+    let ci = select_ci(link, fallback_ci, checkout.head.as_deref());
+    CheckoutLaneStatus {
+        subject: StatusSubject::Checkout(checkout),
+        has_local_head,
+        forge: forge.forge,
+        forge_missing: forge.missing,
+        pr,
+        ci,
+        freshness: FreshnessStatus {
+            state: FreshnessState::Read,
+            reason: None,
+            read_at: Some(read_at),
+            last_ok_at: repo.last_ok_at,
+            last_failure: repo.last_failure,
         },
     }
 }

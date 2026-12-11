@@ -73,6 +73,7 @@ pub fn refresh_pr_state(
     store: &crate::Store,
     session: &str,
     checkout: &Path,
+    branch: Option<&str>,
 ) -> std::result::Result<PrStateSnapshot, PrRefreshErr> {
     let started_ms = unix_now_ms();
     let config = crate::config::MachineConfig::load_lenient();
@@ -85,6 +86,7 @@ pub fn refresh_pr_state(
         &snapshot,
         runtime,
         checkout,
+        branch,
         started_ms,
         FORCED_PR_STATE_WAIT,
         PR_STATE_WAIT_STEP,
@@ -98,9 +100,21 @@ enum ForcedLock {
     Produce(ProducerGuard),
 }
 
-fn peer_pass_reusable(cache: &PrStateCache, target: &Target, started_ms: u64) -> bool {
+fn peer_pass_reusable(
+    cache: &PrStateCache,
+    target: &Target,
+    branch: Option<&str>,
+    started_ms: u64,
+) -> bool {
     let checkout_key = target.path.as_str();
     let expected_head = target.head_sha.as_deref().unwrap_or_default();
+    let branch_covered = branch.is_none_or(|branch| {
+        cache
+            .branches
+            .get(&target.repo_key)
+            .and_then(|rows| rows.get(branch))
+            .is_some_and(|row| !row.unread)
+    });
     cache.path_repos.get(checkout_key).map(String::as_str) == Some(target.repo_key.as_str())
         && !cache.discovery_failures.contains_key(checkout_key)
         && cache.target_seen.get(checkout_key) == Some(&target.stamp())
@@ -109,12 +123,14 @@ fn peer_pass_reusable(cache: &PrStateCache, target: &Target, started_ms: u64) ->
             .repos
             .get(&target.repo_key)
             .is_some_and(|probe| probe.refreshed_at_ms >= started_ms)
+        && branch_covered
 }
 
 fn acquire_forced_pr_lock(
     lock_path: &Path,
     cache_path: &Path,
     target: &Target,
+    branch: Option<&str>,
     started_ms: u64,
     wait: Duration,
     wait_step: Duration,
@@ -123,7 +139,7 @@ fn acquire_forced_pr_lock(
     let deadline = started.checked_add(wait);
     let fresh = || {
         let cache = read_pr_state_cache(cache_path);
-        peer_pass_reusable(&cache, target, started_ms).then_some(cache)
+        peer_pass_reusable(&cache, target, branch, started_ms).then_some(cache)
     };
     loop {
         let remaining = deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()));
@@ -159,6 +175,7 @@ fn refresh_pr_state_for_snapshot(
     snapshot: &SidebarSnapshot,
     runtime: &RuntimePaths,
     checkout: &Path,
+    branch: Option<&str>,
     started_ms: u64,
     wait: Duration,
     wait_step: Duration,
@@ -189,6 +206,7 @@ fn refresh_pr_state_for_snapshot(
         &lock_path,
         &path,
         &forced_target,
+        branch,
         started_ms,
         wait,
         wait_step,
@@ -203,7 +221,7 @@ fn refresh_pr_state_for_snapshot(
         crate::disk::atomic::read_json_cache(&runtime.diff_stats_path());
     let now_ms = unix_now_ms();
     let (condition_scopes, needed) =
-        collect_pr_demand(snapshot, runtime, Some(&checkout_key), Some(&prior));
+        collect_pr_demand(snapshot, runtime, Some(&checkout_key), branch, Some(&prior));
     let hot = hot_worktree_paths(snapshot).into_keys().collect();
     let focused = focused_worktree_paths(snapshot);
     let discovered = build_targets(&condition_scopes, &needed, &diff_cache, &mut state);
@@ -248,6 +266,7 @@ fn collect_pr_demand(
     snapshot: &SidebarSnapshot,
     runtime: &RuntimePaths,
     extra_path: Option<&str>,
+    extra_branch: Option<&str>,
     preserve_from: Option<&PrStateCache>,
 ) -> (BTreeMap<String, BTreeSet<String>>, Vec<String>) {
     let mut condition_scopes =
@@ -264,6 +283,14 @@ fn collect_pr_demand(
         )),
         snapshot.project_root.as_deref(),
     );
+    if let (Some(extra), Some(branch)) = (extra_path, extra_branch)
+        && Path::new(extra).is_dir()
+    {
+        condition_scopes
+            .entry(extra.to_owned())
+            .or_default()
+            .insert(branch.to_owned());
+    }
     let mut needed = pr_demand_paths(snapshot, condition_scopes.keys().cloned().collect());
     if let Some(extra) = extra_path
         && Path::new(extra).is_dir()
@@ -343,7 +370,7 @@ fn produce_pr_states_with(
     let path = runtime.pr_state_path();
     let cache = read_pr_state_cache(&path);
     let now_ms = unix_now_ms();
-    let (condition_scopes, needed) = collect_pr_demand(snapshot, runtime, None, None);
+    let (condition_scopes, needed) = collect_pr_demand(snapshot, runtime, None, None, None);
     let diff_cache: DiffStatsCache =
         crate::disk::atomic::read_json_cache(&runtime.diff_stats_path());
     let hot = hot_worktree_paths(snapshot).into_keys().collect();
@@ -745,6 +772,12 @@ struct RepoGroup {
     targets: Vec<Target>,
 }
 
+#[derive(Default)]
+struct PrIdentity {
+    head_branch: Option<String>,
+    cross_repo: Option<bool>,
+}
+
 impl Target {
     fn stamp(&self) -> TargetStamp {
         TargetStamp {
@@ -757,6 +790,7 @@ impl Target {
         &self,
         state: WorktreePrState,
         number: u64,
+        identity: PrIdentity,
         ci: Option<WorktreeCi>,
         ci_sha: Option<String>,
         merge_sha: Option<String>,
@@ -765,6 +799,8 @@ impl Target {
             open: None,
             stack: Default::default(),
             branch: Some(self.branch.clone()),
+            head_branch: identity.head_branch,
+            cross_repo: identity.cross_repo,
             incarnation: self.marker_created_at,
             state,
             number: Some(number),
@@ -1274,8 +1310,17 @@ fn assign_states(
             continue;
         }
         if let Some(candidate) = open_map.get(&target.branch) {
-            let mut link =
-                target.pr_link(WorktreePrState::Open, candidate.number, None, None, None);
+            let mut link = target.pr_link(
+                WorktreePrState::Open,
+                candidate.number,
+                PrIdentity {
+                    head_branch: candidate.head_branch.clone(),
+                    cross_repo: candidate.cross_repo,
+                },
+                None,
+                None,
+                None,
+            );
             if let Some(base) = open_prs
                 .iter()
                 .find(|pr| pr.number == candidate.number)
@@ -1793,11 +1838,16 @@ fn project_github_group(
             && (pr.state == WorktreePrState::Open
                 || target.accepts_terminal_pr(pr.number, pr.created_at))
         {
+            let identity = PrIdentity {
+                head_branch: pr.head_branch.clone(),
+                cross_repo: pr.cross_repo,
+            };
             let link = match pr.state {
                 WorktreePrState::Open => {
                     let mut link = target.pr_link(
                         pr.state,
                         pr.number,
+                        identity,
                         pr.head_ci,
                         pr.head_ci_sha.clone(),
                         None,
@@ -1819,6 +1869,7 @@ fn project_github_group(
                 WorktreePrState::Merged => target.pr_link(
                     pr.state,
                     pr.number,
+                    identity,
                     pr.merge_ci.or(pr.head_ci),
                     if pr.merge_ci.is_some() {
                         pr.merge_sha.clone()
@@ -1827,7 +1878,9 @@ fn project_github_group(
                     },
                     pr.merge_sha.clone(),
                 ),
-                WorktreePrState::Closed => target.pr_link(pr.state, pr.number, None, None, None),
+                WorktreePrState::Closed => {
+                    target.pr_link(pr.state, pr.number, identity, None, None, None)
+                }
             };
             states.insert(target.path.clone(), link);
             continue;
@@ -2091,7 +2144,7 @@ fn query_open_gt_prs(
 ) -> Result<(BTreeMap<String, forge::PrCandidate>, Vec<forge::OpenPr>), ProbeFailureReason> {
     let args = forge::gt_pr_list_args("open", &group.origin_url);
     let output = command(&group.worktree, "gt", &args)?;
-    let links = forge::parse_gt_pr_list_links(&output)
+    let links = forge::parse_gt_pr_list_links(&output, group.repo_slug.as_deref())
         .inspect_err(|err| tracing::debug!(error = %err, "forge PR open-set parse failed"))
         .map_err(|_| ProbeFailureReason::Error)?;
     let open = match group.repo_slug.as_deref() {
@@ -2146,16 +2199,17 @@ fn probe_gt_list_with(
     output: &str,
     detail: impl FnOnce(&Target, &str, u64) -> Option<ProbeState>,
 ) -> ProbeState {
-    let candidate = match forge::parse_gt_pr_list_json(output, &target.branch) {
-        Ok(candidate) => candidate,
-        Err(err) => {
-            tracing::debug!(error = %err, "gitea PR state parse failed");
-            return ProbeState {
-                state: None,
-                ok: false,
-            };
-        }
-    };
+    let candidate =
+        match forge::parse_gt_pr_list_json(output, &target.branch, target.repo_slug.as_deref()) {
+            Ok(candidate) => candidate,
+            Err(err) => {
+                tracing::debug!(error = %err, "gitea PR state parse failed");
+                return ProbeState {
+                    state: None,
+                    ok: false,
+                };
+            }
+        };
     let Some(candidate) = candidate else {
         return ProbeState {
             state: None,
@@ -2187,7 +2241,17 @@ fn probe_gt_list_with(
         };
     }
     ProbeState {
-        state: Some(target.pr_link(candidate.state, candidate.number, None, None, None)),
+        state: Some(target.pr_link(
+            candidate.state,
+            candidate.number,
+            PrIdentity {
+                head_branch: candidate.head_branch,
+                cross_repo: candidate.cross_repo,
+            },
+            None,
+            None,
+            None,
+        )),
         ok: true,
     }
 }
@@ -2203,7 +2267,7 @@ fn probe_gt_detail_with(
     let endpoint = format!("repos/{repo}/pulls/{number}");
     let args = forge::gt_api_args(&endpoint, &origin_url);
     let output = command(worktree, "gt", &args).ok()?;
-    let detail = forge::parse_gt_pr_detail_json(&output).ok()?;
+    let detail = forge::parse_gt_pr_detail_json(&output, Some(repo)).ok()?;
     let state = detail.state?;
     if state != WorktreePrState::Open && !target.accepts_terminal_pr(number, detail.created_at) {
         return Some(ProbeState {
@@ -2243,7 +2307,17 @@ fn probe_gt_detail_with(
         .flatten()
         .unwrap_or_default();
     Some(ProbeState {
-        state: Some(target.pr_link(state, number, ci, ci_sha, merge_sha)),
+        state: Some(target.pr_link(
+            state,
+            number,
+            PrIdentity {
+                head_branch: detail.head_branch,
+                cross_repo: detail.cross_repo,
+            },
+            ci,
+            ci_sha,
+            merge_sha,
+        )),
         ok: true,
     })
 }

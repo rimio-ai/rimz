@@ -128,6 +128,10 @@ enum WorktreeSubcmd {
         /// Checkout directory to inspect (defaults to the current directory).
         #[arg(value_name = "PATH")]
         path: Option<PathBuf>,
+        /// Read PR and CI status for this branch from the room cache instead of the checkout's own
+        /// branch.
+        #[arg(long, value_name = "BRANCH", value_parser = parse_status_branch)]
+        branch: Option<String>,
         /// Print checkout, forge, PR, CI, and freshness status as JSON.
         #[arg(long)]
         json: bool,
@@ -151,8 +155,13 @@ struct CleanupArgs {
 
 pub fn run(args: WorktreeArgs, globals: &GlobalFlags) -> Result<()> {
     let command = match args.command.unwrap_or(WorktreeSubcmd::List { json: false }) {
-        WorktreeSubcmd::Status { path, json, fresh } => {
-            return status_worktree(path, globals, json, fresh);
+        WorktreeSubcmd::Status {
+            path,
+            branch,
+            json,
+            fresh,
+        } => {
+            return status_worktree(path, branch, globals, json, fresh);
         }
         WorktreeSubcmd::Cleanup(cleanup) => {
             return cleanup_worktree(&cleanup.path, globals, !cleanup.non_interactive);
@@ -218,6 +227,7 @@ pub fn run(args: WorktreeArgs, globals: &GlobalFlags) -> Result<()> {
 
 fn status_worktree(
     path: Option<PathBuf>,
+    branch: Option<String>,
     globals: &GlobalFlags,
     json: bool,
     fresh: bool,
@@ -257,12 +267,14 @@ fn status_worktree(
             store,
             &room_ws.session_name,
             &toplevel,
+            branch.as_deref(),
         )?)
     } else {
         None
     };
     let runtime = store.as_ref().map(rimz::Store::runtime_paths);
-    let status = rimz::worktree::checkout_status(&toplevel, runtime, refreshed.as_ref())?;
+    let status =
+        rimz::worktree::checkout_status(&toplevel, branch.as_deref(), runtime, refreshed.as_ref())?;
     if json {
         render::json_pretty(&status)?;
     } else {
@@ -273,16 +285,21 @@ fn status_worktree(
 
 fn render_status_line(status: &rimz::worktree::CheckoutLaneStatus) -> String {
     let summary = status.summary();
-    let mut parts = vec![render::paint(
-        render::palette::accent(),
-        &render::home_relative_path(summary.path),
-    )];
-    match summary.branch {
-        Some(branch) => parts.push(render::paint(render::palette::body(), branch)),
-        None => parts.push(render::paint(render::palette::warn(), "detached")),
-    }
-    if summary.dirty {
-        parts.push(render::paint(render::palette::warn(), "dirty"));
+    let mut parts = Vec::new();
+    if let Some(path) = summary.path {
+        parts.push(render::paint(
+            render::palette::accent(),
+            &render::home_relative_path(path),
+        ));
+        match summary.branch {
+            Some(branch) => parts.push(render::paint(render::palette::body(), branch)),
+            None => parts.push(render::paint(render::palette::warn(), "detached")),
+        }
+        if summary.dirty {
+            parts.push(render::paint(render::palette::warn(), "dirty"));
+        }
+    } else if let Some(branch) = summary.branch {
+        parts.push(render::paint(render::palette::accent(), branch));
     }
     if let Some(reason) = summary.unread {
         let detail = reason.replace('-', " ");
@@ -1196,6 +1213,14 @@ fn merge_worktree(
 fn parse_base(raw: &str) -> std::result::Result<WorktreeBase, String> {
     raw.parse()
         .map_err(|_| "base ref cannot be empty".to_owned())
+}
+
+fn parse_status_branch(raw: &str) -> std::result::Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("branch name cannot be empty".to_owned());
+    }
+    Ok(trimmed.to_owned())
 }
 
 pub(super) fn cleanup_worktree(
