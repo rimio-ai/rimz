@@ -2193,7 +2193,13 @@ impl MuxBackend for ZellijBackend {
     }
 
     fn close_pane(&self, session: &str, pane: &PaneId) -> Result<()> {
-        ZellijBackend::close_pane(self, session, pane)
+        let target = ZellijPaneId::try_from(pane)
+            .map_err(output_error)?
+            .action_target();
+        self.zellij_action(session)
+            .args(["close-pane".to_owned(), "--pane-id".to_owned(), target])
+            .run()
+            .map(|_| ())
     }
 
     fn close_tab_of_pane(&self, session: &str, pane: &PaneId) -> Result<()> {

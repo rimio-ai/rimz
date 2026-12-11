@@ -23,7 +23,7 @@ use super::{
 };
 use crate::disk::{atomic, paths};
 use crate::ids::PaneId;
-use crate::mux::{MuxErr, Result};
+use crate::mux::{MuxBackend, MuxErr, Result};
 use crate::utils::env;
 use crate::utils::time::unix_now_ms;
 

@@ -60,7 +60,6 @@ use serde::{Deserialize, Serialize};
 use super::command::RefusalRetry;
 use super::{CommandSpec, MuxBackend, MuxErr, Result};
 use crate::config::ZellijConfig;
-use crate::ids::PaneId;
 
 fn output_error(reason: impl std::fmt::Display) -> MuxErr {
     MuxErr::Output {
@@ -81,7 +80,7 @@ const MIN_NO_FOCUS_ZELLIJ_VERSION: (u32, u32, u32) = (0, 45, 0);
 
 /// Zellij 0.46 names session sockets and `session_info` cache folders by a
 /// 12-character random session ID rather than the display name.
-pub(super) const MIN_SESSION_ID_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
+const MIN_SESSION_ID_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
 
 /// Zellij 0.46 replaced the built-in `zellij:link` background plugin default
 /// with `"zellij:bars" { role "link"; }`.
@@ -107,7 +106,7 @@ const MIN_CLIENT_SCOPED_PLUGINS_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
 /// attached rooms keep cached panes and pass the live client view through, and
 /// a failed probe drops stale non-empty pushed clients instead of stalling for
 /// `PRESENCE_STAMP_FRESH`.
-pub(super) const CLIENT_SCOPED_CACHED_CLIENTS_FRESH: Duration = Duration::from_secs(3);
+const CLIENT_SCOPED_CACHED_CLIENTS_FRESH: Duration = Duration::from_secs(3);
 
 /// Total budget for the pre-attach responsiveness verdict.
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
@@ -565,7 +564,7 @@ impl ZellijBackend {
 
     /// Base `CommandSpec` for every Zellij invocation — the single chokepoint,
     /// with the user's `TMPDIR` restored and the pre-dispatch refusal rerun.
-    pub(super) fn cmd(&self) -> CommandSpec {
+    fn cmd(&self) -> CommandSpec {
         #[cfg(test)]
         let program = self
             .program
@@ -603,18 +602,18 @@ impl ZellijBackend {
     }
 
     /// `zellij --session <name> action <verb> …`.
-    pub(super) fn zellij_action(&self, session: &str) -> CommandSpec {
+    fn zellij_action(&self, session: &str) -> CommandSpec {
         self.cmd().args(["--session", session, "action"])
     }
 
-    pub(super) fn go_to_tab(&self, session: &str, index: u32) -> Result<()> {
+    fn go_to_tab(&self, session: &str, index: u32) -> Result<()> {
         self.zellij_action(session)
             .args(["go-to-tab".to_owned(), index.to_string()])
             .run()
             .map(|_| ())
     }
 
-    pub(super) fn go_to_tab_position(&self, session: &str, tab_position: u64) -> Result<()> {
+    fn go_to_tab_position(&self, session: &str, tab_position: u64) -> Result<()> {
         let index = u32::try_from(tab_position.saturating_add(1)).unwrap_or(u32::MAX);
         self.go_to_tab(session, index)
     }
@@ -631,21 +630,11 @@ impl ZellijBackend {
     /// The probe considers clients focused on a terminal pane. A client parked
     /// on a zellij plugin UI therefore reads detached and keeps the focus it
     /// chose, which costs a courtesy the user is not watching for.
-    pub(super) fn go_to_lead_tab(&self, session: &str) -> Result<()> {
+    fn go_to_lead_tab(&self, session: &str) -> Result<()> {
         if self.focused_terminal_client_ids(session).is_empty() {
             return Ok(());
         }
         self.go_to_tab(session, 1)
-    }
-
-    pub(super) fn close_pane(&self, session: &str, pane: &PaneId) -> Result<()> {
-        let target = pane_topology::ZellijPaneId::try_from(pane)
-            .map_err(output_error)?
-            .action_target();
-        self.zellij_action(session)
-            .args(["close-pane".to_owned(), "--pane-id".to_owned(), target])
-            .run()
-            .map(|_| ())
     }
 }
 
