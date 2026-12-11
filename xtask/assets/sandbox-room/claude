@@ -37,11 +37,16 @@ fi
 seat="$TMPDIR/agent-seats/$$"
 mkdir -p "$seat"
 mkfifo "$seat/requests"
-# Keep a reader across requests, including while another runner is starting.
+# Hold the FIFO open read-write in the stub so it never EOFs between writers,
+# and read one line in a child so the stub keeps fd 0 on the terminal.
 exec 3<>"$seat/requests"
 while :; do
-  if IFS= read -r request <&3; then
-    # Exec a new shell: a forked copy retains comm=claude and misattributes hooks.
-    sh "$request/run" 3<&- &
+  if request=$(exec sh -c 'IFS= read -r line && printf "%s\n" "$line"' 3<&- <"$seat/requests"); then
+    if [ -n "$request" ]; then
+      # Exec a new shell: a forked copy retains comm=claude and misattributes hooks.
+      sh "$request/run" 3<&- &
+    fi
+  else
+    sleep 1
   fi
 done

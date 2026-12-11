@@ -746,7 +746,7 @@ fn claude_stub_feeds_resume_session_start_through_room_binary() {
     )))
     .unwrap();
 
-    let run_stub = |args: &[&str]| {
+    let spawn_stub = |args: &[&str]| {
         let mut child = KillOnDrop(
             Command::new(&stub)
                 .args(args)
@@ -774,17 +774,18 @@ fn claude_stub_feeds_resume_session_start_through_room_binary() {
             child.0.try_wait().unwrap().is_none(),
             "stub exited instead of holding the seat for {args:?}"
         );
-        pid
+        (child, pid, fifo)
     };
 
     // Fresh launch and picker (`--resume --model ...`) must not feed a hook.
-    run_stub(&[]);
-    run_stub(&["--resume", "--model", "chosen"]);
+    drop(spawn_stub(&[]));
+    drop(spawn_stub(&["--resume", "--model", "chosen"]));
     assert!(!recorded.join("argv").exists());
     assert!(!recorded.join("decoy-called").exists());
 
     // Exact-ID resume feeds SessionStart(source=resume) through the room's binary.
-    let pid = run_stub(&["--resume", "sess-resume-1", "--effort", "xhigh"]);
+    let (mut stub_child, pid, fifo) =
+        spawn_stub(&["--resume", "sess-resume-1", "--effort", "xhigh"]);
     assert!(!recorded.join("decoy-called").exists());
     assert!(!recorded.join("jq-called").exists());
     assert_eq!(
@@ -807,5 +808,47 @@ fn claude_stub_feeds_resume_session_start_through_room_binary() {
             "cwd": worktree.to_string_lossy(),
             "source": "resume",
         })
+    );
+
+    let req_a = root.path().join("req-a");
+    let req_b = root.path().join("req-b");
+    for req in [&req_a, &req_b] {
+        std::fs::create_dir_all(req).unwrap();
+        std::fs::write(
+            req.join("run"),
+            format!(
+                "printf '%s' \"$PPID\" > '{d}/ppid.tmp' && mv '{d}/ppid.tmp' '{d}/ppid'\n",
+                d = req.display()
+            ),
+        )
+        .unwrap();
+    }
+    std::fs::write(&fifo, format!("{}\n{}\n", req_a.display(), req_b.display())).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    for req in [&req_a, &req_b] {
+        let out = req.join("ppid");
+        while !out.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "stub did not serve seat request {}",
+                req.display()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), pid.to_string());
+    }
+    let fd0_path = format!("/proc/{pid}/fd/0");
+    let settle_until = Instant::now() + Duration::from_millis(200);
+    while Instant::now() < settle_until {
+        assert_eq!(
+            std::fs::read_link(&fd0_path).unwrap(),
+            Path::new("/dev/null"),
+            "idle stub rebound fd 0 off its inherited stdin"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        stub_child.0.try_wait().unwrap().is_none(),
+        "stub exited after serving seat requests"
     );
 }
