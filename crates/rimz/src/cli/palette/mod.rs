@@ -738,7 +738,10 @@ fn run_terminal(
                         Ok(child) => running_explain = Some(child),
                         Err(error) => {
                             state.apply_explain_outcome(
-                                ExplainChildOutcome::Failed(error),
+                                ExplainChildOutcome::Failed {
+                                    message: error,
+                                    detail: None,
+                                },
                                 open_now,
                             );
                         }

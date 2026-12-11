@@ -77,11 +77,16 @@ impl PreviewTrigger {
     }
 }
 
+pub(super) const PREVIEW_FAILED_TAIL: &str = " · ⏎ still launches";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum PreviewOutcome {
     Resolved(Box<ResolutionPreview>),
     Refused(String),
-    Failed(String),
+    Failed {
+        reason: String,
+        detail: Option<String>,
+    },
 }
 
 impl PreviewOutcome {
@@ -228,6 +233,18 @@ struct PreviewShared {
 type PreviewRunner =
     Box<dyn FnMut(&PreviewRequest, Option<&SidebarSnapshot>) -> PreviewOutcome + Send>;
 
+fn split_anyhow_error(err: impl Into<anyhow::Error>) -> (String, Option<String>) {
+    let err = err.into();
+    let mut chain = err.chain();
+    let reason = chain
+        .next()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| err.to_string());
+    let rest: Vec<String> = chain.map(ToString::to_string).collect();
+    let detail = (!rest.is_empty()).then(|| rest.join(": "));
+    (reason, detail)
+}
+
 pub(super) struct PreviewWorker {
     shared: Arc<(Mutex<PreviewShared>, Condvar)>,
     runner: Option<PreviewRunner>,
@@ -245,19 +262,28 @@ impl PreviewWorker {
         if self.handle.is_some() || self.runner.is_some() {
             return;
         }
-        let mut effective_cache: Option<Result<rimz::config::effective::LaunchAgents, String>> =
-            None;
+        let mut effective_cache: Option<
+            Result<rimz::config::effective::LaunchAgents, (String, Option<String>)>,
+        > = None;
         self.runner = Some(Box::new(move |req, snapshot| {
             let effective = effective_cache.get_or_insert_with(|| {
                 rimz::config::effective::load(&env.machine, &env.project_root)
-                    .map_err(|err| format!("{err:#}"))
+                    .map_err(split_anyhow_error)
             });
             let effective = match effective {
                 Ok(effective) => effective,
-                Err(reason) => return PreviewOutcome::Failed(reason.clone()),
+                Err((reason, detail)) => {
+                    return PreviewOutcome::Failed {
+                        reason: reason.clone(),
+                        detail: detail.clone(),
+                    };
+                }
             };
             let DraftParse::Ready(draft) = LaunchDraft::parse(&req.query) else {
-                return PreviewOutcome::Failed("draft did not parse".to_owned());
+                return PreviewOutcome::Failed {
+                    reason: "draft did not parse".to_owned(),
+                    detail: None,
+                };
             };
             let lane = match draft.slots().place {
                 Some(DraftPlace::Worktree { name, .. }) if !name.is_empty() => {
@@ -278,7 +304,9 @@ impl PreviewWorker {
             match draft.preview(&ctx) {
                 Ok(preview) => PreviewOutcome::Resolved(Box::new(preview)),
                 Err(PreviewError::Refused(msg)) => PreviewOutcome::Refused(msg),
-                Err(PreviewError::Failed { reason, .. }) => PreviewOutcome::Failed(reason),
+                Err(PreviewError::Failed { reason, detail }) => {
+                    PreviewOutcome::Failed { reason, detail }
+                }
             }
         }));
     }
@@ -762,6 +790,7 @@ pub(super) struct NewDraftView {
     pub(super) pin_key: Option<CombinationKey>,
     pub(super) block: Option<DraftBlock>,
     pub(super) warning: Option<String>,
+    pub(super) preview_error_detail: Option<String>,
     pub(super) preview_needed: Option<PreviewRequest>,
     pub(super) preview_request: Option<PreviewRequest>,
     pub(super) launch_summary: LaunchingSummary,
@@ -1275,6 +1304,7 @@ fn build_blocked_parse_view(
         pin_key: None,
         block: Some(block),
         warning: None,
+        preview_error_detail: None,
         preview_needed: None,
         preview_request: None,
         launch_summary: projected.launch_summary,
@@ -1305,13 +1335,13 @@ fn build_ready_view(
         .filter(|prev| prev.key.row_id == key.row_id);
     let previous_resolved = previous_entry.and_then(|prev| match &prev.outcome {
         PreviewOutcome::Resolved(preview) => Some(preview.as_ref()),
-        PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_) => None,
+        PreviewOutcome::Refused(_) | PreviewOutcome::Failed { .. } => None,
     });
     let previous_effort_baseline = previous_entry
         .filter(|prev| argv_without_effort(&prev.key.argv) == argv_without_effort(&key.argv))
         .and_then(|prev| match &prev.outcome {
             PreviewOutcome::Resolved(preview) => preview.effort_baseline.as_deref(),
-            PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_) => None,
+            PreviewOutcome::Refused(_) | PreviewOutcome::Failed { .. } => None,
         });
     let resolving_slow =
         input.preview.active_key.as_ref() == Some(&key) && input.preview.resolving_slow;
@@ -1345,6 +1375,7 @@ fn build_ready_view(
             pin_key: None,
             block: Some(block),
             warning: None,
+            preview_error_detail: None,
             preview_needed: None,
             preview_request: None,
             launch_summary: projected.launch_summary,
@@ -1376,6 +1407,7 @@ fn build_ready_view(
                 pin_key,
                 block: None,
                 warning,
+                preview_error_detail: None,
                 preview_needed: None,
                 preview_request: Some(request),
                 launch_summary: projected.launch_summary,
@@ -1405,19 +1437,25 @@ fn build_ready_view(
                     hint: "fix the flag",
                 }),
                 warning: None,
+                preview_error_detail: None,
                 preview_needed: None,
                 preview_request: None,
                 launch_summary: projected.launch_summary,
                 summary: projected.summary,
             }
         }
-        Some(PreviewOutcome::Failed(reason)) => {
+        Some(PreviewOutcome::Failed { reason, detail }) => {
             set_account_row(
                 &mut projected.form,
                 vec![FormSegment::muted("could not resolve")],
                 None,
                 false,
             );
+            let preview_error_detail = detail
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned);
             NewDraftView {
                 form: projected.form,
                 strip: projected.strip,
@@ -1429,7 +1467,8 @@ fn build_ready_view(
                 action: Some(action),
                 pin_key,
                 block: None,
-                warning: Some(format!("preview failed: {reason}; ⏎ still launches")),
+                warning: Some(format!("preview failed: {reason}{PREVIEW_FAILED_TAIL}")),
+                preview_error_detail,
                 preview_needed: None,
                 preview_request: Some(request),
                 launch_summary: projected.launch_summary,
@@ -1493,6 +1532,7 @@ fn build_ready_view(
                 pin_key,
                 block: None,
                 warning,
+                preview_error_detail: None,
                 preview_needed: Some(request.clone()),
                 preview_request: Some(request),
                 launch_summary: projected.launch_summary,
@@ -1816,7 +1856,7 @@ fn project_effort(
         needs_preview = true;
         match preview_outcome {
             Some(PreviewOutcome::Resolved(preview)) => preview.effort_baseline.clone(),
-            Some(PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_)) | None => None,
+            Some(PreviewOutcome::Refused(_) | PreviewOutcome::Failed { .. }) | None => None,
         }
     };
 
@@ -1864,7 +1904,7 @@ fn project_effort(
                     String::new(),
                 ),
             },
-            Some(PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_)) | None => {
+            Some(PreviewOutcome::Refused(_) | PreviewOutcome::Failed { .. }) | None => {
                 let fallback = described_model.and_then(|d| d.effort.default.as_deref());
                 match fallback {
                     Some(default_effort) => (

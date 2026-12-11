@@ -21,14 +21,14 @@ expression: buffer_text(&buffer)
                                                           │   fast    profile default
                                                           │   name    generated
                                                           │   prompt  none
+                                                          │ ───────────────────────────────────────
+                                                          │ PREVIEW FAILED
+                                                          │ parsing account cache
+                                                          │ `run/rimz/shared/accounts.json`: key
+                                                          │ must be a string at line 1 column 2
                                                           │
                                                           │
                                                           │
                                                           │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
- ⚠ preview failed: account cache unreadable; ⏎ still launches
+ ⚠ preview failed: account cache unreadable · ⏎ still launches
  $ rimz agents launch brainstormer              ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s pin  esc for j/k

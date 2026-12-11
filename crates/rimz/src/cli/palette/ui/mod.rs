@@ -21,7 +21,7 @@ use super::model::{
     Effect, Entry, InputMode, LaunchAskState, LaunchingStatus, ListMessage, NewRowRef, NoticeTone,
     PaletteState, RefusalOption,
 };
-use super::new_draft::{NewDraftView, PreviewRequest, PreviewViewState};
+use super::new_draft::{NewDraftView, PREVIEW_FAILED_TAIL, PreviewRequest, PreviewViewState};
 use super::picker::{FormField, PickerView};
 use crate::cli::agents_cmd::draft::quote_word;
 use crate::cli::render::tui_color;
@@ -305,14 +305,20 @@ pub(super) fn render(
     if let Some(notice) =
         state.active_notice_with_draft_and_picker(view.new_draft, view.picker_view)
     {
-        let fallback = state.launch_ask().map(|_| LaunchAskState::SHORT_NOTICE);
+        let fit = if state.launch_ask().is_some() {
+            NoticeFit::ShortFallback(LaunchAskState::SHORT_NOTICE)
+        } else if notice.tone == NoticeTone::Warn && notice.text.ends_with(PREVIEW_FAILED_TAIL) {
+            NoticeFit::KeepTail(PREVIEW_FAILED_TAIL)
+        } else {
+            NoticeFit::TruncateEnd
+        };
         render_notice(
             buf,
             area.x,
             layout.bottom_y,
             area.width,
             &notice,
-            fallback,
+            fit,
             theme,
         );
     } else if layout.large {
@@ -667,13 +673,19 @@ fn render_horizontal_rule(
     }
 }
 
+enum NoticeFit<'a> {
+    TruncateEnd,
+    ShortFallback(&'a str),
+    KeepTail(&'a str),
+}
+
 fn render_notice(
     buf: &mut Buffer,
     x: u16,
     y: u16,
     width: u16,
     notice: &super::model::Notice,
-    short_fallback: Option<&str>,
+    fit: NoticeFit<'_>,
     theme: &PaletteTheme,
 ) {
     let (prefix, style) = match notice.tone {
@@ -683,10 +695,23 @@ fn render_notice(
     };
     let max_w = usize::from(width.saturating_sub(1));
     let full = format!("{prefix}{}", notice.text);
-    let text = if UnicodeWidthStr::width(full.as_str()) > max_w
-        && let Some(short) = short_fallback
-    {
-        format!("{prefix}{short}")
+    let text = if UnicodeWidthStr::width(full.as_str()) > max_w {
+        match fit {
+            NoticeFit::TruncateEnd => full,
+            NoticeFit::ShortFallback(short) => format!("{prefix}{short}"),
+            NoticeFit::KeepTail(tail) => {
+                let tail_w = UnicodeWidthStr::width(tail);
+                if let Some(head) = full.strip_suffix(tail)
+                    && max_w > tail_w + 1
+                {
+                    let head_budget = max_w - tail_w - 1;
+                    let kept = cut_to_width(head.chars(), head_budget);
+                    format!("{}…{tail}", kept.trim_end())
+                } else {
+                    full
+                }
+            }
+        }
     } else {
         full
     };

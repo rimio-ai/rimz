@@ -136,6 +136,7 @@ pub(super) struct PlanTarget {
     pub(super) explain_argv: Vec<String>,
     pub(super) explain_cwd: PathBuf,
     pub(super) prompt_bytes: Option<usize>,
+    pub(super) preview_error_detail: Option<String>,
 }
 
 impl PlanTarget {
@@ -164,7 +165,10 @@ pub(super) enum PlanLoadState {
         plan: Box<ExplainPlan>,
         resolved_at: Instant,
     },
-    Error(String),
+    Error {
+        message: String,
+        detail: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -198,8 +202,8 @@ impl PlanViewState {
         self.scroll = ScrollState::default();
     }
 
-    pub(super) fn set_error(&mut self, message: String) {
-        self.load = PlanLoadState::Error(message);
+    pub(super) fn set_error(&mut self, message: String, detail: Option<String>) {
+        self.load = PlanLoadState::Error { message, detail };
         self.scroll = ScrollState::default();
     }
 
@@ -208,7 +212,7 @@ impl PlanViewState {
     }
 
     pub(super) fn is_error(&self) -> bool {
-        matches!(self.load, PlanLoadState::Error(_))
+        matches!(self.load, PlanLoadState::Error { .. })
     }
 
     pub(super) fn can_launch(&self) -> bool {
@@ -239,7 +243,10 @@ impl PlanViewState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ExplainChildOutcome {
     Loaded(Box<ExplainPlan>),
-    Failed(String),
+    Failed {
+        message: String,
+        detail: Option<String>,
+    },
 }
 
 pub(super) struct RunningExplain {
@@ -291,20 +298,22 @@ impl RunningExplain {
                     let stdout = read_captured_text(&mut self.stdout);
                     match serde_json::from_str::<ExplainPlan>(&stdout) {
                         Ok(plan) => Some(ExplainChildOutcome::Loaded(Box::new(plan))),
-                        Err(err) => Some(ExplainChildOutcome::Failed(format!(
-                            "invalid explain JSON: {err}"
-                        ))),
+                        Err(err) => Some(ExplainChildOutcome::Failed {
+                            message: format!("invalid explain JSON: {err}"),
+                            detail: None,
+                        }),
                     }
                 } else {
                     let stderr = read_captured_text(&mut self.stderr);
-                    Some(ExplainChildOutcome::Failed(first_explain_error_line(
-                        &stderr,
-                        status.code(),
-                    )))
+                    let (message, detail) = split_explain_error(&stderr, status.code());
+                    Some(ExplainChildOutcome::Failed { message, detail })
                 }
             }
             Ok(None) => None,
-            Err(err) => Some(ExplainChildOutcome::Failed(err.to_string())),
+            Err(err) => Some(ExplainChildOutcome::Failed {
+                message: err.to_string(),
+                detail: None,
+            }),
         }
     }
 }
@@ -318,27 +327,28 @@ impl Drop for RunningExplain {
     }
 }
 
-pub(super) fn first_explain_error_line(stderr: &str, code: Option<i32>) -> String {
-    for line in stderr.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(rest) = trimmed
-            .strip_prefix("Error:")
-            .or_else(|| trimmed.strip_prefix("error:"))
-        {
-            let rest = rest.trim();
-            if !rest.is_empty() {
-                return rest.to_owned();
-            }
-        }
-        return trimmed.to_owned();
-    }
-    match code {
-        Some(code) => format!("exit {code}"),
-        None => "terminated by signal".to_owned(),
-    }
+fn split_explain_error(stderr: &str, code: Option<i32>) -> (String, Option<String>) {
+    let mut non_empty = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let Some(first) = non_empty.next() else {
+        let message = match code {
+            Some(code) => format!("exit {code}"),
+            None => "terminated by signal".to_owned(),
+        };
+        return (message, None);
+    };
+    let message = first
+        .strip_prefix("Error:")
+        .or_else(|| first.strip_prefix("error:"))
+        .map(str::trim)
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(first)
+        .to_owned();
+    let rest: Vec<&str> = non_empty.collect();
+    let detail = (!rest.is_empty()).then(|| rest.join("\n"));
+    (message, detail)
 }
 
 const CLOSING_LINE: &str = "where, name, open and prompt do not change a plan";
@@ -953,31 +963,51 @@ pub(super) fn render_plan_view(
                 theme.body(),
             );
         }
-        PlanLoadState::Error(message) => {
+        PlanLoadState::Error { message, detail } => {
             let content_w = usize::from(area.width.saturating_sub(2)).max(1);
-            let wrapped = wrap_lines(&format!("✗ explain failed: {message}"), content_w);
-            plan_state.last_total_lines = wrapped.len();
-            plan_state.scroll.clamp(wrapped.len(), viewport);
-            for (row_idx, line) in wrapped
+            let mut lines: Vec<(String, Style)> =
+                wrap_lines(&format!("✗ explain failed: {message}"), content_w)
+                    .into_iter()
+                    .map(|line| (line, theme.alarm()))
+                    .collect();
+            let extra = detail
+                .as_deref()
+                .or(plan_state.target.preview_error_detail.as_deref())
+                .map(str::trim)
+                .filter(|text| !text.is_empty());
+            if let Some(extra) = extra {
+                lines.push((String::new(), theme.body()));
+                lines.extend(
+                    wrap_lines(extra, content_w)
+                        .into_iter()
+                        .map(|line| (line, theme.body())),
+                );
+            }
+            plan_state.last_total_lines = lines.len();
+            plan_state.scroll.clamp(lines.len(), viewport);
+            for (row_idx, (line, style)) in lines
                 .iter()
                 .skip(plan_state.scroll.offset)
                 .take(viewport)
                 .enumerate()
             {
+                if line.is_empty() {
+                    continue;
+                }
                 put_truncated(
                     buf,
                     area.x + 1,
                     area.y + row_idx as u16,
                     content_w,
                     line,
-                    theme.alarm(),
+                    *style,
                 );
             }
             render_scroll_gutter(
                 buf,
                 area,
                 plan_state.scroll.can_up(),
-                plan_state.scroll.can_down(wrapped.len(), viewport),
+                plan_state.scroll.can_down(lines.len(), viewport),
                 theme,
             );
         }

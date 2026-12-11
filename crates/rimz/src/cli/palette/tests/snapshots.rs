@@ -600,6 +600,7 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         );
         let refused_s = render_fixture_buffer(fixture("preview_refused"), FixtureSize::S, no_color);
         let error_l = render_fixture_buffer(fixture("preview_error"), FixtureSize::L, no_color);
+        let error_s = render_fixture_buffer(fixture("preview_error"), FixtureSize::S, no_color);
         let not_ready =
             render_fixture_buffer(fixture("preview_draft_not_ready"), FixtureSize::L, no_color);
         if no_color {
@@ -611,6 +612,7 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_all_reset(&acct_s);
             assert_all_reset(&refused_s);
             assert_all_reset(&error_l);
+            assert_all_reset(&error_s);
             assert_all_reset(&not_ready);
         } else {
             let fresh_title_x = find_substring_x(&fresh_l, 3, "codex");
@@ -691,8 +693,22 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
 
             let err_notice_x = find_substring_x(&error_l, 28, "⚠");
             assert_eq!(error_l[(err_notice_x, 28)].fg, warn);
+            let err_tail_l = find_substring_x(&error_l, 28, "· ⏎ still launches");
+            assert_eq!(error_l[(err_tail_l, 28)].fg, warn);
+            let err_hdr_y = (3..error_l.area.height)
+                .find(|&row| row_text(&error_l, row).contains("PREVIEW FAILED"))
+                .expect("preview_error@100x30 must render PREVIEW FAILED header");
+            let err_hdr_x = find_substring_x(&error_l, err_hdr_y, "PREVIEW FAILED");
+            assert_eq!(error_l[(err_hdr_x, err_hdr_y)].fg, warn);
+            assert!(
+                error_l[(err_hdr_x, err_hdr_y)]
+                    .modifier
+                    .contains(Modifier::BOLD)
+            );
             let err_footer_x = find_substring_x(&error_l, 29, "$ rimz");
             assert_eq!(error_l[(err_footer_x, 29)].fg, accent);
+            let err_tail_s = find_substring_x(&error_s, 14, "· ⏎ still launches");
+            assert_eq!(error_s[(err_tail_s, 14)].fg, warn);
 
             let nr_acct_y = (3..not_ready.area.height)
                 .find(|&row| row_text(&not_ready, row).contains("account —"))

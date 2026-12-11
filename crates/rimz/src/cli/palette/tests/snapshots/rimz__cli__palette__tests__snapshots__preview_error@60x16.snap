@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
 
 
 
- ⚠ preview failed: account cache unreadable; ⏎ still launch…
+ ⚠ preview failed: account cache unreada… · ⏎ still launches
  $ rimz agents launch brainstormer      ⏎ launch  ⇥ options

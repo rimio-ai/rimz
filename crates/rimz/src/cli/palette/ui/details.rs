@@ -508,12 +508,14 @@ fn render_new_details(
             }
         } else if let Some(draft) = new_draft {
             render_preview_warnings(buf, cur, &draft.warnings, theme);
+            render_preview_error_detail(buf, cur, draft.preview_error_detail.as_deref(), theme);
         }
         return;
     }
 
     if let Some(draft) = new_draft {
         render_preview_warnings(buf, cur, &draft.warnings, theme);
+        render_preview_error_detail(buf, cur, draft.preview_error_detail.as_deref(), theme);
     }
 
     if let SelectedNewRow::Recent { row, .. } = &selected {
@@ -546,6 +548,20 @@ fn render_new_details(
             cur.text_line(buf, "no launches yet", theme.muted());
         }
     }
+}
+
+fn render_preview_error_detail(
+    buf: &mut Buffer,
+    cur: &mut PaneCursor,
+    detail: Option<&str>,
+    theme: &PaletteTheme,
+) {
+    let Some(detail) = detail else {
+        return;
+    };
+    cur.rule(buf, theme);
+    cur.text_line(buf, "PREVIEW FAILED", theme.warn_header());
+    cur.wrapped_head(buf, detail, theme.body(), theme.muted());
 }
 
 fn render_preview_warnings(

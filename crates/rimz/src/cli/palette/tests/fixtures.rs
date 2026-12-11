@@ -2693,7 +2693,9 @@ impl FixturePreviewEnv {
         match draft.preview(&ctx) {
             Ok(preview) => PreviewOutcome::resolved(preview),
             Err(PreviewError::Refused(msg)) => PreviewOutcome::Refused(msg),
-            Err(PreviewError::Failed { reason, .. }) => PreviewOutcome::Failed(reason),
+            Err(PreviewError::Failed { reason, detail }) => {
+                PreviewOutcome::Failed { reason, detail }
+            }
         }
     }
 }
@@ -2866,7 +2868,10 @@ fn build_plan_view() -> PaletteState {
 
 fn build_plan_view_error() -> PaletteState {
     let mut state = build_plan_view_loading();
-    state.set_plan_error_for_test("cannot read accounts cache: permission denied".to_owned());
+    state.set_plan_error_for_test(
+        "cannot read accounts cache: permission denied".to_owned(),
+        None,
+    );
     state
 }
 
