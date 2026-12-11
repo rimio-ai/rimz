@@ -111,6 +111,7 @@ claude 2.1.345 element asks.plain_reply_not_ask
 claude 2.1.345 element asks.question_options_shown
 claude 2.1.345 element asks.question_waiting
 claude 2.1.345 element asks.shell_permission_listed
+claude 2.1.345 element control.interrupt_confirmed
 claude 2.1.345 element history.details_effort_tokens
 claude 2.1.345 element history.historical_cache_reads
 claude 2.1.345 element history.historical_cache_writes
@@ -138,6 +139,7 @@ claude 2.1.345 element live_figures.session_token_totals
 claude 2.1.345 element state.card_before_first_prompt
 claude 2.1.345 element state.clean_session_exit
 claude 2.1.345 element state.editing_phase
+claude 2.1.345 element state.fast_mode_live
 claude 2.1.345 element state.follows_fresh_clear
 claude 2.1.345 element state.follows_same_pane_fork
 claude 2.1.345 element state.manual_compact_starts
@@ -162,6 +164,8 @@ claude 2.1.345 element state.turn_starts
 claude 2.1.345 scenario clean_exit
 claude 2.1.345 scenario context_fill
 claude 2.1.345 scenario conversation_rewind
+claude 2.1.345 scenario denial_vs_interrupt
+claude 2.1.345 scenario fast_mode_toggle
 claude 2.1.345 scenario fresh_clear
 claude 2.1.345 scenario manual_compact
 claude 2.1.345 scenario mid_turn_steer

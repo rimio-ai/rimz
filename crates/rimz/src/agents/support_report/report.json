@@ -2541,7 +2541,7 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 24,
+          "supplied": 25,
           "applicable": 39
         },
         "live_figures": {
@@ -2565,7 +2565,7 @@
           "applicable": 22
         },
         "control": {
-          "supplied": 9,
+          "supplied": 10,
           "applicable": 10
         },
         "launch": {
@@ -2749,6 +2749,16 @@
             },
             {
               "scenario": "conversation_rewind",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "denial_vs_interrupt",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "fast_mode_toggle",
               "provenance": "captured",
               "unmet": []
             },
@@ -2987,7 +2997,9 @@
               "provenance": "captured"
             },
             "state.fast_mode_live": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "fast_mode_toggle",
+              "provenance": "captured"
             },
             "state.session_title_description": {
               "state": "observed",
@@ -3348,7 +3360,9 @@
               "state": "untested"
             },
             "control.interrupt_confirmed": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "denial_vs_interrupt",
+              "provenance": "captured"
             }
           }
         }
