@@ -28,8 +28,10 @@ use crate::cli::agents_cmd::draft::{
 use crate::cli::palette::launch::{FoldedHistory, LaunchDataState, LaunchSetup, Profile, Tree};
 use crate::cli::palette::model::{
     Candidate, ChildOutcome, InputMode, KeyOutcome, LaunchChildOutcome, PaletteState,
+    PreviewApplyOutcome, RevalidationDecision,
 };
 use crate::cli::palette::new_draft::{PreviewOutcome, PreviewResult};
+use crate::cli::palette::plan::ExplainPlan;
 use crate::cli::palette::ui::{PaletteTheme, render};
 use crate::cli::palette::{Mode, prepare_repeat};
 
@@ -722,6 +724,36 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: true,
         build: build_new_where_not_managed,
+    },
+    PaletteFixture {
+        name: "enter_checking",
+        sizes: &[FixtureSize::S],
+        isolated_home: true,
+        build: build_enter_checking,
+    },
+    PaletteFixture {
+        name: "enter_new_warning",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: true,
+        build: build_enter_new_warning,
+    },
+    PaletteFixture {
+        name: "plan_view",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: true,
+        build: build_plan_view,
+    },
+    PaletteFixture {
+        name: "plan_view_loading",
+        sizes: &[FixtureSize::L],
+        isolated_home: true,
+        build: build_plan_view_loading,
+    },
+    PaletteFixture {
+        name: "plan_view_error",
+        sizes: &[FixtureSize::L],
+        isolated_home: true,
+        build: build_plan_view_error,
     },
     PaletteFixture {
         name: "too-small",
@@ -2785,5 +2817,115 @@ fn build_new_where_not_managed() -> PaletteState {
         });
         preview.place = Some(WorktreeClass::Unmanaged);
     });
+    state
+}
+
+fn build_enter_checking() -> PaletteState {
+    let mut state = build_preview_fresh_mode_warning();
+    let stale_now = Instant::now() + Duration::from_secs(31);
+    let decision = state.request_launch(stale_now);
+    assert!(
+        matches!(decision, RevalidationDecision::Check(_)),
+        "enter_checking fixture must enter checking state"
+    );
+    state
+}
+
+fn build_enter_new_warning() -> PaletteState {
+    let mut state = ready_new_with(FoldedHistory::default())
+        .with_warning_short_formatter(Arc::new(fixture_warning_short));
+    type_chars(&mut state, "brain");
+    let config = load_fixture_preview_config("auto", "\"sol\", \"sonnet\"");
+    let login = "claude@hooloovoo".parse::<LoginKey>().unwrap();
+    run_fixture_preview(&mut state, &config, |preview| {
+        preview.model_source = Some(TuningSource::Profile("brainstormer".to_owned()));
+        preview.account = Some(PreviewAccount {
+            login: login.clone(),
+            layer: AccountLayer::RoomPin,
+            status: CachedAccountStatus::Ready,
+            checked_at: None,
+        });
+        preview.mode = Some(PreviewMode {
+            requested: PermissionMode::Auto,
+            effective: PermissionMode::Auto,
+            source: Some(TuningSource::Profile("brainstormer".to_owned())),
+        });
+        preview.fast = Some(PreviewFast {
+            state: PreviewFastState::Off,
+            source: Some(TuningSource::Profile("brainstormer".to_owned())),
+        });
+    });
+    let stale_now = Instant::now() + Duration::from_secs(31);
+    let RevalidationDecision::Check(req) = state.request_launch(stale_now) else {
+        panic!("enter_new_warning fixture must trigger revalidation check");
+    };
+    let dir = tempfile::tempdir().expect("tempdir for revalidation preview");
+    let ws = WorkspaceId::from_project_root(dir.path());
+    let runtime = RuntimePaths::under(ws.clone(), dir.path()).expect("fixture runtime paths");
+    let state_paths = StatePaths::under(ws, dir.path()).expect("fixture state paths");
+    let effective = rimz::config::effective::load(&config, dir.path()).expect("fixture effective");
+    let DraftParse::Ready(draft) = LaunchDraft::parse(&req.query) else {
+        panic!("revalidation query must parse");
+    };
+    let ctx = PreviewContext {
+        snapshot: None,
+        machine: &config,
+        effective: &effective,
+        room: Some((&runtime, &state_paths)),
+        lane: None,
+        cwd: dir.path(),
+        repo_root: Some(dir.path()),
+    };
+    let mut preview = draft.preview(&ctx).expect("revalidation preview");
+    preview.model_source = Some(TuningSource::Profile("brainstormer".to_owned()));
+    preview.account = Some(PreviewAccount {
+        login: login.clone(),
+        layer: AccountLayer::RoomPin,
+        status: CachedAccountStatus::Unavailable(TierSkipReason::LoggedOut),
+        checked_at: None,
+    });
+    preview.mode = Some(PreviewMode {
+        requested: PermissionMode::Auto,
+        effective: PermissionMode::Auto,
+        source: Some(TuningSource::Profile("brainstormer".to_owned())),
+    });
+    preview.fast = Some(PreviewFast {
+        state: PreviewFastState::Off,
+        source: Some(TuningSource::Profile("brainstormer".to_owned())),
+    });
+    preview.warnings.push(PreviewWarning::AccountUnavailable {
+        login,
+        reason: TierSkipReason::LoggedOut,
+        checked_at: None,
+    });
+    let outcome = state.apply_preview_result_checked(PreviewResult {
+        key: req.key,
+        outcome: PreviewOutcome::resolved(preview),
+        resolved_at: stale_now + Duration::from_millis(40),
+    });
+    assert_eq!(outcome, PreviewApplyOutcome::Updated);
+    state
+}
+
+fn build_plan_view_loading() -> PaletteState {
+    let mut state = build_preview_fresh_mode_warning();
+    let t0 = Instant::now();
+    let _ = state
+        .open_plan_view(t0)
+        .expect("plan_view_loading must open plan view");
+    state
+}
+
+fn build_plan_view() -> PaletteState {
+    let mut state = build_plan_view_loading();
+    let plan: ExplainPlan = serde_json::from_str(include_str!("fixtures/plan_view_explain.json"))
+        .expect("plan_view fixture explain JSON must deserialize");
+    state.set_plan_loaded_for_test(plan, Instant::now());
+    state
+}
+
+fn build_plan_view_error() -> PaletteState {
+    let mut state = build_plan_view_loading();
+    state.set_plan_error_for_test("cannot read accounts cache: permission denied".to_owned());
     state
 }

@@ -45,11 +45,11 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 91);
+    assert_eq!(FIXTURES.len(), 96);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 91);
+    assert_eq!(unique.len(), 96);
     let total_renders: usize = FIXTURES.iter().map(|f| f.sizes.len()).sum();
-    assert_eq!(total_renders, 131);
+    assert_eq!(total_renders, 138);
 }
 
 #[test]
@@ -637,6 +637,75 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
                 .expect("draft-not-ready fixture must show faint model row");
             let nr_model_x = find_substring_x(&not_ready, nr_model_y, "neon");
             assert_eq!(not_ready[(nr_model_x, nr_model_y)].fg, faint);
+        }
+    }
+
+    let claude_brand =
+        tui_color(resolve_provider_brand("claude", &config.providers).tone(&palette));
+    for no_color in [false, true] {
+        let checking_s = render_fixture_buffer(fixture("enter_checking"), FixtureSize::S, no_color);
+        let new_warn_l =
+            render_fixture_buffer(fixture("enter_new_warning"), FixtureSize::L, no_color);
+        let new_warn_s =
+            render_fixture_buffer(fixture("enter_new_warning"), FixtureSize::S, no_color);
+        let plan_l = render_fixture_buffer(fixture("plan_view"), FixtureSize::L, no_color);
+        let plan_s = render_fixture_buffer(fixture("plan_view"), FixtureSize::S, no_color);
+        let plan_loading =
+            render_fixture_buffer(fixture("plan_view_loading"), FixtureSize::L, no_color);
+        let plan_error =
+            render_fixture_buffer(fixture("plan_view_error"), FixtureSize::L, no_color);
+        if no_color {
+            assert_all_reset(&checking_s);
+            assert_all_reset(&new_warn_l);
+            assert_all_reset(&new_warn_s);
+            assert_all_reset(&plan_l);
+            assert_all_reset(&plan_s);
+            assert_all_reset(&plan_loading);
+            assert_all_reset(&plan_error);
+        } else {
+            assert!(!row_text(&checking_s, 1).contains('█'));
+            assert_eq!(checking_s[(1, 15)].fg, accent);
+            let chk_warn_x = find_substring_x(&checking_s, 14, "⚠");
+            assert_eq!(checking_s[(chk_warn_x, 14)].fg, warn);
+
+            let nw_notice_l = find_substring_x(&new_warn_l, 28, "⚠ new since you looked:");
+            assert_eq!(new_warn_l[(nw_notice_l, 28)].fg, warn);
+            let nw_footer_l = find_substring_x(&new_warn_l, 29, "$ rimz");
+            assert_eq!(new_warn_l[(nw_footer_l, 29)].fg, accent);
+            let nw_brand_x = find_substring_x(&new_warn_l, 3, "claude");
+            assert_eq!(new_warn_l[(nw_brand_x, 3)].fg, claude_brand);
+            let nw_notice_s = find_substring_x(&new_warn_s, 14, "⚠ new since you looked:");
+            assert_eq!(new_warn_s[(nw_notice_s, 14)].fg, warn);
+            let nw_footer_s = find_substring_x(&new_warn_s, 15, "$ rimz");
+            assert_eq!(new_warn_s[(nw_footer_s, 15)].fg, accent);
+
+            let plan_hdr_x = find_substring_x(&plan_l, 3, "PLAN");
+            assert!(plan_l[(plan_hdr_x, 3)].modifier.contains(Modifier::BOLD));
+            assert_eq!(plan_l[(plan_hdr_x, 3)].fg, muted);
+            let harness_y = (3..plan_l.area.height)
+                .find(|&row| row_text(&plan_l, row).contains("harness"))
+                .expect("plan_view must render harness row");
+            let harness_x = find_substring_x(&plan_l, harness_y, "codex");
+            assert_eq!(plan_l[(harness_x, harness_y)].fg, codex_brand);
+            let plan_warn_y = (3..plan_l.area.height)
+                .find(|&row| row_text(&plan_l, row).contains("⚠ "))
+                .expect("plan_view must render warning line");
+            let plan_warn_x = find_substring_x(&plan_l, plan_warn_y, "⚠");
+            assert_eq!(plan_l[(plan_warn_x, plan_warn_y)].fg, warn);
+            let plan_footer_x = find_substring_x(&plan_l, 29, "$ rimz agents explain");
+            assert_eq!(plan_l[(plan_footer_x, 29)].fg, accent);
+            let plan_scroll_y = (2..plan_s.area.height)
+                .find(|&row| row_text(&plan_s, row).contains('↓'))
+                .expect("plan_view@60x16 must render ↓ scroll gutter");
+            let plan_scroll_x = find_substring_x(&plan_s, plan_scroll_y, "↓");
+            assert_eq!(plan_s[(plan_scroll_x, plan_scroll_y)].fg, muted);
+
+            assert_eq!(plan_loading[(1, 3)].fg, accent);
+
+            let plan_err_x = find_substring_x(&plan_error, 3, "✗ explain failed:");
+            assert_eq!(plan_error[(plan_err_x, 3)].fg, alarm);
+            let plan_err_footer_x = find_substring_x(&plan_error, 29, "$ rimz agents explain");
+            assert_eq!(plan_error[(plan_err_footer_x, 29)].fg, muted);
         }
     }
 }

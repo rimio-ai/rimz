@@ -1,0 +1,35 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+assertion_line: 62
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                                                             rimz-7552
+ + brain --model astra › plan
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ ✗ explain failed: cannot read accounts cache: permission denied
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ rimz agents explain brainstormer                                                        esc back

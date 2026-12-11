@@ -1,0 +1,21 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+assertion_line: 62
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                     rimz-7552
+ + brain█                                                 1
+ PROFILES
+▶  brainstormer    claude · opus · high
+
+
+
+
+
+
+
+
+
+
+ ⚠ new since you looked: claude@hooloovoo is logged out
+ $ rimz agents launch brainstormer          ⏎ launch anyway
