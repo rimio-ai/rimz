@@ -376,10 +376,12 @@ fn print_project_report(
         "project root",
         render::cell(report.project_root.display().to_string()),
     );
-    kv.push(
-        "config path",
-        render::cell(report.config_path.display().to_string()),
-    );
+    if report.config_path.exists() {
+        kv.push(
+            "config path",
+            render::cell(report.config_path.display().to_string()),
+        );
+    }
     kv.push(
         "record path",
         render::cell(report.record_path.display().to_string()),
@@ -517,11 +519,13 @@ pub(crate) fn offer_inline_grant(project_root: &Path, question: &str) -> Result<
             trust_banner(report.state)
         ),
     )?;
-    writeln!(
-        out,
-        "  config: {}",
-        render::home_relative(&report.config_path.display().to_string())
-    )?;
+    if report.config_path.exists() {
+        writeln!(
+            out,
+            "  config: {}",
+            render::home_relative(&report.config_path.display().to_string())
+        )?;
+    }
     if !report.definitions.is_empty() {
         writeln!(
             out,

@@ -136,7 +136,9 @@ pub fn blocked_fix(state: TrustState) -> &'static str {
         TrustState::Stale => {
             "the executable surface changed since your last grant\nreview the change with `rimz trust`, then approve with `rimz trust grant`"
         }
-        _ => "review the project config with `rimz trust`, then approve with `rimz trust grant`",
+        _ => {
+            "review the project's command paths with `rimz trust`, then approve with `rimz trust grant`"
+        }
     }
 }
 
