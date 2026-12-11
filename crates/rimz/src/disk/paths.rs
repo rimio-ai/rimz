@@ -639,7 +639,19 @@ fn workspace_dir_name_for_root(
     Ok(WorkspaceDirName::mint(&slug, workspace_id, hex_len))
 }
 
+#[cfg(test)]
+thread_local! {
+    static WORKSPACE_DIR_SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn workspace_dir_scan_count() -> u64 {
+    WORKSPACE_DIR_SCANS.with(std::cell::Cell::get)
+}
+
 fn workspace_dir_names(ws_dir: &Path) -> Result<impl Iterator<Item = WorkspaceDirName>> {
+    #[cfg(test)]
+    WORKSPACE_DIR_SCANS.with(|count| count.set(count.get() + 1));
     let entries = match fs::read_dir(ws_dir) {
         Ok(entries) => Some(entries),
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,

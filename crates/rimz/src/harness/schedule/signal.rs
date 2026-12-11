@@ -480,8 +480,15 @@ fn fire_signal_with_wait(
     Ok(fired)
 }
 
+fn source_wakes_workflows(source: SignalSource) -> bool {
+    source != SignalSource::Lifecycle
+}
+
 /// Wake the pass of each script run that watches: a signal may have made its condition true.
 fn wake_workflows(project_root: &Path, source: SignalSource) {
+    if !source_wakes_workflows(source) {
+        return;
+    }
     let paths = match StatePaths::for_project_root(project_root) {
         Ok(paths) => paths,
         Err(error) => {
@@ -507,7 +514,7 @@ fn woken_runs(
     source: SignalSource,
 ) -> crate::store::workflow_run::Result<Vec<crate::ids::WorkflowRunId>> {
     use crate::store::workflow_run::Work;
-    if source == SignalSource::Lifecycle {
+    if !source_wakes_workflows(source) {
         return Ok(Vec::new());
     }
     Ok(crate::store::workflow_run::list(paths)?
@@ -643,6 +650,21 @@ mod tests {
         assert_eq!(
             [woken(SignalSource::Lifecycle), woken(SignalSource::Cli)],
             [Vec::new(), vec![ids[0].clone()]]
+        );
+
+        let before = crate::disk::paths::workspace_dir_scan_count();
+        wake_workflows(root.path(), SignalSource::Lifecycle);
+        assert_eq!(
+            crate::disk::paths::workspace_dir_scan_count() - before,
+            0,
+            "lifecycle signals must skip state-path resolution before scanning workspaces"
+        );
+        let before = crate::disk::paths::workspace_dir_scan_count();
+        wake_workflows(root.path(), SignalSource::Cli);
+        assert_eq!(
+            crate::disk::paths::workspace_dir_scan_count() - before,
+            1,
+            "matching signal sources still resolve state paths to wake runs"
         );
     }
 
