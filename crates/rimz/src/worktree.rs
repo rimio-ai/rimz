@@ -1203,6 +1203,38 @@ pub fn resolve_launch_checkout(
     })
 }
 
+fn verify_linked_worktree(repo_root: &Path, path: &Path) -> Result<()> {
+    let canonical_path = path.canonicalize()?;
+    let common_dir = git_stdout(
+        repo_root,
+        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let classify_checkout_error = |err| match err {
+        WorktreeErr::Git { .. } => WorktreeErr::NotLinkedWorktree {
+            path: path.to_path_buf(),
+            repo_root: repo_root.to_path_buf(),
+        },
+        other => other,
+    };
+    let checkout_common_dir = git_stdout(
+        path,
+        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .map_err(classify_checkout_error)?;
+    let checkout_root =
+        git_stdout(path, ["rev-parse", "--show-toplevel"]).map_err(classify_checkout_error)?;
+    if Path::new(&common_dir).canonicalize()? != Path::new(&checkout_common_dir).canonicalize()?
+        || Path::new(&checkout_root).canonicalize()? != canonical_path
+        || repo_root.canonicalize()? == canonical_path
+    {
+        return Err(WorktreeErr::NotLinkedWorktree {
+            path: path.to_path_buf(),
+            repo_root: repo_root.to_path_buf(),
+        });
+    }
+    Ok(())
+}
+
 /// Resolve a user-owned linked checkout without adopting or seeding it.
 /// Callers must obtain confirmation before launching into the returned checkout.
 pub fn resolve_unmanaged_launch_checkout(
@@ -1213,34 +1245,7 @@ pub fn resolve_unmanaged_launch_checkout(
     let repo_root = workspace.launch_repo_root();
     let name = parse_requested_name(name)?.name;
     let path = worktree_path(repo_root, config, &name)?;
-    let canonical_path = path.canonicalize()?;
-    let common_dir = git_stdout(
-        repo_root,
-        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
-    let classify_checkout_error = |err| match err {
-        WorktreeErr::Git { .. } => WorktreeErr::NotLinkedWorktree {
-            path: path.clone(),
-            repo_root: repo_root.to_path_buf(),
-        },
-        other => other,
-    };
-    let checkout_common_dir = git_stdout(
-        &path,
-        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )
-    .map_err(classify_checkout_error)?;
-    let checkout_root =
-        git_stdout(&path, ["rev-parse", "--show-toplevel"]).map_err(classify_checkout_error)?;
-    if Path::new(&common_dir).canonicalize()? != Path::new(&checkout_common_dir).canonicalize()?
-        || Path::new(&checkout_root).canonicalize()? != canonical_path
-        || repo_root.canonicalize()? == canonical_path
-    {
-        return Err(WorktreeErr::NotLinkedWorktree {
-            path,
-            repo_root: repo_root.to_path_buf(),
-        });
-    }
+    verify_linked_worktree(repo_root, &path)?;
     Ok(LaunchCheckout {
         stale_base: None,
         trunk_fetch: None,
@@ -1339,7 +1344,10 @@ pub fn classify_named(
             admit_fresh_name(name)?;
             Ok(WorktreeClass::New)
         }
-        Err(WorktreeErr::Unmarked { .. }) => Ok(WorktreeClass::Unmanaged),
+        Err(WorktreeErr::Unmarked { path, .. }) => {
+            verify_linked_worktree(repo_root, &path)?;
+            Ok(WorktreeClass::Unmanaged)
+        }
         Err(err) => Err(err),
     }
 }

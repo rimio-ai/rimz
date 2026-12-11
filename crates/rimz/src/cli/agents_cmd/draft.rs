@@ -913,8 +913,19 @@ fn preview_single_agent(
 
     let place = match (worktree_name, ctx.repo_root) {
         (Some(name), Some(repo_root)) if !name.trim().is_empty() => {
-            rimz::worktree::classify_named(repo_root, &ctx.machine.agents.worktree, name.trim())
-                .ok()
+            match rimz::worktree::classify_named(
+                repo_root,
+                &ctx.machine.agents.worktree,
+                name.trim(),
+            ) {
+                Ok(class) => Some(class),
+                Err(
+                    err @ (rimz::worktree::WorktreeErr::TrunkName
+                    | rimz::worktree::WorktreeErr::InvalidName(_)
+                    | rimz::worktree::WorktreeErr::NotLinkedWorktree { .. }),
+                ) => return Err(PreviewError::Refused(err.to_string())),
+                Err(_) => None,
+            }
         }
         _ => None,
     };

@@ -2042,6 +2042,120 @@ mod preview {
     }
 
     #[test]
+    fn preview_refuses_worktree_name_and_non_linked_directory_errors() {
+        let git_ok = std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !git_ok {
+            return;
+        }
+        let fixture = PreviewFixture::new();
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(cwd)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .expect("git");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&fixture.project, &["init", "-q", "-b", "main"]);
+        std::fs::write(fixture.project.join("README.md"), "hello\n").unwrap();
+        run_git(&fixture.project, &["add", "README.md"]);
+        run_git(&fixture.project, &["commit", "-q", "-m", "init"]);
+
+        let wt_config = &fixture.machine.agents.worktree;
+        let plain_dir =
+            rimz::worktree::worktree_path(&fixture.project, wt_config, "plain-dir").unwrap();
+        std::fs::create_dir_all(&plain_dir).unwrap();
+
+        let with_repo = PreviewContext {
+            repo_root: Some(&fixture.project),
+            ..fixture.context(false)
+        };
+
+        let expected_trunk = rimz::worktree::WorktreeErr::TrunkName.to_string();
+        let expected_invalid =
+            rimz::worktree::WorktreeErr::InvalidName("#bad".to_owned()).to_string();
+        let expected_not_linked = rimz::worktree::WorktreeErr::NotLinkedWorktree {
+            path: plain_dir,
+            repo_root: fixture.project.clone(),
+        }
+        .to_string();
+
+        let team_draft_root = match TeamDraft::parse("duo#root") {
+            TeamDraftParse::Ready(draft) => draft,
+            other => panic!("expected Ready for duo#root, got {other:?}"),
+        };
+        let team_draft_plain = match TeamDraft::parse("duo#plain-dir") {
+            TeamDraftParse::Ready(draft) => draft,
+            other => panic!("expected Ready for duo#plain-dir, got {other:?}"),
+        };
+
+        let actual = vec![
+            (
+                "agent -w root",
+                parse_ready("lead -w root")
+                    .preview(&with_repo)
+                    .map(|p| p.place),
+            ),
+            (
+                "agent -w #bad",
+                parse_ready("lead -w '#bad'")
+                    .preview(&with_repo)
+                    .map(|p| p.place),
+            ),
+            (
+                "agent -w plain-dir",
+                parse_ready("lead -w plain-dir")
+                    .preview(&with_repo)
+                    .map(|p| p.place),
+            ),
+            (
+                "team duo#root",
+                team_draft_root
+                    .preview_seat("alpha", &with_repo)
+                    .map(|p| p.place),
+            ),
+            (
+                "team duo#plain-dir",
+                team_draft_plain
+                    .preview_seat("alpha", &with_repo)
+                    .map(|p| p.place),
+            ),
+        ];
+        let expected = vec![
+            (
+                "agent -w root",
+                Err(PreviewError::Refused(expected_trunk.clone())),
+            ),
+            (
+                "agent -w #bad",
+                Err(PreviewError::Refused(expected_invalid)),
+            ),
+            (
+                "agent -w plain-dir",
+                Err(PreviewError::Refused(expected_not_linked.clone())),
+            ),
+            ("team duo#root", Err(PreviewError::Refused(expected_trunk))),
+            (
+                "team duo#plain-dir",
+                Err(PreviewError::Refused(expected_not_linked)),
+            ),
+        ];
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
     fn preview_warning_short_and_display_cover_all_variants() {
         let now = jiff::Timestamp::from_second(2_000_000_000).unwrap();
         let checked = now - jiff::SignedDuration::from_mins(5);
