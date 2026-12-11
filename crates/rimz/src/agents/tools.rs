@@ -182,9 +182,7 @@ pub(super) fn find_definition_model<'a>(
         if let Some(entry) = models.iter().find(|entry| entry.id == candidate) {
             return Some(entry);
         }
-        let Some((base, _)) = split_variant(candidate) else {
-            return None;
-        };
+        let (base, _) = split_variant(candidate)?;
         candidate = base;
     }
 }
