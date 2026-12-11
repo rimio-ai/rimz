@@ -75,7 +75,7 @@ Seed only paths Git already ignores. A seed Git neither tracks nor ignores lands
 | `--base` | Branch starts from |
 | --- | --- |
 | `head` | Your local `HEAD` in the main checkout. |
-| `fresh` | `origin/HEAD`, the remote's default branch as last fetched. [`Team launches`](./teams.md#launch-a-team) fetch it first; `new` does not. |
+| `fresh` | The remote-tracking ref of the repository's default branch (`origin/HEAD`, then `main`, then `master`), as last fetched. [`Team launches`](./teams.md#launch-a-team) fetch it first; `new` does not. |
 | any other value | That Git ref, such as `main` or `v2.1.0`. |
 
 When the local base branch tracks an upstream and is behind it, creation succeeds with a stderr warning: `warning: base branch main is 4 commits behind origin/main as last fetched; fast-forward main first, or pass --base origin/main` (with the actual branch, upstream, and count; `1 commit` for one). The count uses local upstream refs as last fetched; creation does not fetch. PR checkouts, detached HEADs, bases without an upstream, and failed checks produce no warning.
@@ -116,7 +116,7 @@ A review-only or fork checkout also checks where the PR head comes from. After f
 
 An external tree is an ordinary tree once created. Its marker records how the checkout was confirmed and, when an agent ran the command, that agent's name, else its kind. The report adds `  source : external, confirmed at the prompt` or `  source : external, allowed by --allow-external`, followed by ` from @NAME` when an agent ran it, and `list` marks the tree ` · external`.
 
-Every pull request tree records the trunk (`main`, `master`, or the `origin/HEAD` branch, the first that resolves) as its base branch, so `merge` and the landed check compare against the trunk.
+Every pull request tree records the repository trunk (resolved from `origin/HEAD`, then `main`, then `master`, preferring a local branch over `origin/<branch>`) as its base branch, so `merge` and the landed check compare against the trunk.
 
 A tree that already serves the pull request is named instead of a new one: first a marked tree whose marker records the PR number, found before the forge CLI is asked; then, for a same-repository head, the worktree holding the PR's head branch, including a tree created with `-w` and no recorded PR number, found before any fetch. Either match prints `reused NAME` with only the `path` and `branch` lines, the `source` line when the tree is external, and the `next` line (`reused: true` under `--json`) and stops: RimZ fetches nothing, moves no branch, writes no marker, does not seed the tree or rerun its created hook, and archives no channel messages. NAME and `--branch` do not get past the marker match. While no tree of that name exists, NAME is admitted first, so `root`, or a NAME whose lane live agents hold, is refused before either match. `--branch`, or a name containing `/`, takes the review-only checkout before the forge is asked for the head branch, so a tree holding that branch without a recorded PR number is not found and a new tree is created beside it. To bring that tree to the PR's newest commits, pull in it yourself.
 

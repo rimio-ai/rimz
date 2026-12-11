@@ -94,12 +94,12 @@ Each base value resolves to a commit for `base_ref` and records a `base_branch`:
 | Base | Cuts from | `base_branch` records |
 | --- | --- | --- |
 | `head` | Local `HEAD` | The current branch (none on a detached `HEAD`) |
-| `fresh` | The remote default branch, `origin/HEAD` | The `origin/HEAD` target, such as `origin/main` |
+| `fresh` | The remote-tracking ref of the [repository trunk](#resolving-the-repository-trunk)'s default branch (`refs/remotes/origin/<default>`) | `origin/<default>`, such as `origin/main` |
 | Any other value | That literal ref | The local branch the ref names, otherwise the value as written |
 
-Only a `Team` tree with a `fresh` base, set or defaulted, fetches before cutting (`fetch_team_trunk`). A `Configured` tree with `fresh` cuts from the local `origin/HEAD` as last fetched. The fetch runs these steps:
+Only a `Team` tree with a `fresh` base, set or defaulted, fetches before cutting (`fetch_team_trunk`). A `Configured` tree with `fresh` cuts from the local `refs/remotes/origin/<default>` as last fetched. The fetch runs these steps:
 
-1. Read the cached `refs/remotes/origin/HEAD` target. When it is absent, discover the default branch with `git ls-remote --symref origin HEAD`.
+1. Read the cached `refs/remotes/origin/HEAD` target. When it is absent, discover the default branch with `git ls-remote --symref origin HEAD` (falling back to the [repository trunk](#resolving-the-repository-trunk)'s default branch on failure).
 2. Fetch `+refs/heads/<default>:refs/remotes/origin/<default>` with `--no-tags --no-recurse-submodules`. The fully qualified refspec avoids collisions with local branch names, while markers and warnings keep the short `origin/<default>`.
 3. When step 1 discovered the branch, point `refs/remotes/origin/HEAD` at it. Unlike `git remote set-head --auto`, this works before the remote-tracking ref exists.
 
@@ -156,7 +156,7 @@ With no holder, the fresh destination is validated (`Exists` for an occupied dir
 
 #### The PR tree's base
 
-A freshly created PR tree records the repository trunk as `base_branch` (`pr_marker_provenance`, through `trunk_ref`), so the ordinary landed proof reclaims it once the pull request's content reaches the trunk, whether the PR merged, squashed, or rebased.
+A freshly created PR tree records the [repository trunk](#resolving-the-repository-trunk) as `base_branch` (`crates/rimz/src/worktree/pr.rs::pr_marker_provenance`, through `resolve_trunk`), so the ordinary landed proof reclaims it once the pull request's content reaches the trunk, whether the PR merged, squashed, or rebased.
 
 ### Seeding: `.worktreeinclude` and `.worktreelink`
 
@@ -221,12 +221,18 @@ A tree is dirty when `git status --porcelain` prints anything, untracked files i
 
 A tree is landed when the branch's content already exists on the ref it should return to. Landing is proven, never assumed: `content_landed` answers `Landed`, `Unlanded`, or `Unknown`, and anything short of `Landed` keeps the tree. `worktree list` shows the verdict in its `STATE` column (`landed`, `unlanded`, `unknown`) and as `landed: true | false | null` in JSON.
 
+### Resolving the repository trunk
+
+Every RimZ surface that names a repository trunk resolves it through one rule (`crates/rimz/src/worktree.rs::resolve_trunk_with`): candidate branch names are the branch `refs/remotes/origin/HEAD` points at (under `refs/remotes/origin/`), then `main`, then `master`, without repeats. For each name, `refs/heads/<name>` wins (short form `<name>`), else `refs/remotes/origin/<name>` (short form `origin/<name>`), else the next candidate; an `origin/HEAD` target falls through only when neither `refs/heads/<name>` nor `refs/remotes/origin/<name>` resolves. Lookups require exact refs and never use Git revision DWIM, so a same-named tag cannot resolve as trunk. The result (`crates/rimz/src/worktree.rs::ResolvedTrunk`) carries the default branch name (`default_branch`) and the exact full refname (`full_ref`), deriving the short display form (`short_ref`) from `full_ref`, and returns none when no candidate resolves. Git operations that take the trunk as a revision use `full_ref` (or the already-resolved trunk OID in sidebar diff stats), while printed and persisted surfaces keep the short form. Reads are local only with no network calls.
+
+Worktree operations read through `crates/rimz/src/worktree.rs::resolve_trunk`. The sidebar's ref readers (`crates/rimz/src/sidebar/refresh/git_refs.rs`) apply the same `resolve_trunk_with` over loose refs and `packed-refs` in process with no `git` fork on the files backend, and over `git for-each-ref` plus `git symbolic-ref` (when `refs/remotes/origin/HEAD` is absent from `git for-each-ref`) on a reftable backend (`crates/rimz/src/sidebar/refresh/git_refs.rs::resolve_reftable_trunk`), falling back to `resolve_trunk` only when `git_refs::resolve` declines in diff-stats refresh.
+
 ### Choosing the comparison ref
 
 `comparison_ref` picks what to prove against, taking the first that applies:
 
 1. The marker's `base_branch`, while it resolves and has not been superseded.
-2. The repository trunk (`trunk_ref`): the first of `main`, `master`, or the `origin/HEAD` target that resolves.
+2. The [repository trunk](#resolving-the-repository-trunk) (`resolve_trunk`).
 3. The marker's `base_ref`, when it still resolves to that exact commit.
 
 A base branch is superseded once it is not an ancestor of the trunk and is itself content-landed on the trunk. This serves stacked work: a feature cut from another feature branch is measured against that branch while it is a live destination, and against the trunk once that branch has merged. A base branch that is an ancestor of the trunk stays the comparison.
@@ -246,7 +252,7 @@ No usable comparison ref means `Unknown`.
 | 5 | Rung 4 lists nothing and the head side has no merge commits | Landed. |
 | 6 | Rung 4 lists nothing and every head-side merge commit's tree appears in the comparison's last `LANDED_BASE_SCAN_CAP` (500) commits | Landed: a merge-back landing. Otherwise Unlanded. |
 
-Rung 4 carries the squash case. Patch residue alone does not mean unlanded: a squash landing followed by more trunk commits leaves residue while the work is in. Finding the branch tip's exact tree in the comparison's exclusive history proves the destination once held the branch's complete final state. That scan is uncapped, because a landing can be arbitrarily far back.
+Rung 4 carries the squash case. Patch residue alone does not mean unlanded: a squash landing followed by more trunk commits leaves residue while the work is in. Finding the branch tip's exact tree in the comparison's exclusive history proves the destination once held the branch's complete final state. That scan is uncapped, because a landing can be arbitrarily far back. This rung is pinned by `crates/rimz/tests/integration/worktree.rs::gc_sweeps_rewritten_worktree_whose_tip_tree_landed` and `crates/rimz/tests/integration/worktree.rs::worktree_sweep_removes_squash_landed_worktree_after_same_line_trunk_edit`.
 
 Together the rungs cover rebased, cherry-picked, squash-landed, and merge-back shapes without trusting ancestry alone or any sidebar state.
 
@@ -266,7 +272,7 @@ The loop scheduler enumerates trees for each-worktree tasks through `discover_ow
 
 The sidebar's git-stats refresh (`sidebar/refresh/git_stats.rs`) uses the same proof with different inputs, so its worktree header can disagree with `worktree list`.
 
-- Its landed marker is measured against the sidebar's own trunk, never the marker's `base_branch`. Zero commits ahead is landed, and a clean tree with commits ahead goes through `content_landed`. That trunk tries the per-machine `[sidebar] trunk` setting before `main`, `master`, and the `origin/HEAD` target ([sidebar.md → Worktree groups](../sidebar/sidebar.md#worktree-groups)).
+- Its landed marker is measured against the [repository trunk](#resolving-the-repository-trunk), never the marker's `base_branch`. Zero commits ahead is landed, and a clean tree with commits ahead goes through `content_landed`. A branch counts as trunk only when it matches the resolved default branch (`crates/rimz/src/sidebar/refresh/git_stats.rs::is_trunk_branch`; [sidebar.md → Worktree groups](../sidebar/sidebar.md#worktree-groups)).
 - Its `did_work` marker answers whether the tree has done any work of its own. HEAD equal to the marker's `base_ref` is no work. Otherwise `on_trunk_first_parent` checks whether HEAD sits on the trunk's first-parent chain (scan capped at `LANDED_BASE_SCAN_CAP`). A tree that only tracked the trunk sits there, and a tree carrying its own commits does not.
 
 The sidebar reads markers through `read_marker_from_checkout_metadata`, which follows the checkout's `.git` file directly on every call and forks no Git process. A process-wide memo shares successful parses across threads, revalidated by the marker's full file stamp (device, inode, size and mtime) on every call. It retains at most 1,024 entries, evicting the oldest first. A changed or evicted marker is read again, while missing files and errors are never cached. This relies on every marker writer using `write_marker`'s temp-then-rename, never an in-place rewrite. The read-modify-write source, `read_marker_for_worktree`, stays uncached.

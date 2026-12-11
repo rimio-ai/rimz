@@ -405,7 +405,6 @@ timezone = "America/New_York"
 focus_key = "Alt+p"
 zoom_key = "Alt+g"
 afk_after_secs = 900
-trunk = "develop"
 spend_window = "session"
 ```
 
@@ -413,7 +412,7 @@ spend_window = "session"
 
 With `[room] style = "native"`, `focus_key` is the multiplexer chord that focuses the sidebar from any pane and toggles back to the work pane you were last in in that tab. Both backends bind it at session birth, the default is `Alt+p`, and `""` or `off` registers nothing. `zoom_key` toggles fullscreen for the focused work pane; with the sidebar focused it picks that same last work pane first, so the sidebar is never zoomed. Its default is `Alt+g`, and `""` or `off` disables it. Under `style = "rimz"`, use the [room keymap](#room-keymap) instead.
 
-`afk_after_secs` defaults to 900 seconds. On both backends it bounds how long a departed client's sidebar view is retained for reattach and sets the input-idle window before the footer shows `zᶻ idle`, adding `· Nm` after the first minute. Zellij uses the presence plugin's human-input timestamps, so an attached Zellij room can become idle too. CLI actions and buttonless mouse motion do not reset input idle; with no known input timestamp, an attached room stays active until input supplies one. Both backends show `zᶻ away` on a full detach. The [sidebar guide](./sidebar.md#how-the-column-is-ordered) explains how views follow clients. `trunk` names the branch the worktree header compares against, falling back to `main`, then `master`, then the remote's default when it does not resolve.
+`afk_after_secs` defaults to 900 seconds. On both backends it bounds how long a departed client's sidebar view is retained for reattach and sets the input-idle window before the footer shows `zᶻ idle`, adding `· Nm` after the first minute. Zellij uses the presence plugin's human-input timestamps, so an attached Zellij room can become idle too. CLI actions and buttonless mouse motion do not reset input idle; with no known input timestamp, an attached room stays active until input supplies one. Both backends show `zᶻ away` on a full detach. The [sidebar guide](./sidebar.md#how-the-column-is-ordered) explains how views follow clients.
 
 `spend_window` decides how far back the token and dollar figures in the sidebar count. `"session"`, the default, counts the current stretch of work: it opens when you prompt any agent after five idle hours and stays open while the work continues. `"24h"` counts a trailing twenty-four hours, and `"today"` counts from calendar midnight in `timezone`. [Per room: the cockpit](./insight.md#per-room-the-cockpit) works each choice through.
 
@@ -1127,7 +1126,7 @@ dir = "../{repo}-worktrees"
 
 `rimz worktree` and `rimz agents --worktree` create their Git worktrees under `dir`. A relative path resolves from the main checkout's root, and `{repo}` expands to that root's basename.
 
-`base` is the ref a new branch starts from. Unset, [team launches](../reference/cli/teams.md#launch-a-team) branch from the remote default branch fetched at launch, while `rimz worktree new` and non-team agent launches use the main checkout's `HEAD`, unless the launch passes `--from-trunk`, which takes the team default. Explicit `head` selects that local `HEAD` for every launch without fetching. `fresh` selects `origin/HEAD`: team launches and `--from-trunk` launches fetch it first, other commands use the last-fetched tip. Any other string is handed to Git as a ref without fetching. These settings read the main repository, even when you launch from one of its linked worktrees, so `head` means the main checkout's branch, not the branch under your cursor.
+`base` is the ref a new branch starts from. Unset, [team launches](../reference/cli/teams.md#launch-a-team) branch from the remote default branch fetched at launch, while `rimz worktree new` and non-team agent launches use the main checkout's `HEAD`, unless the launch passes `--from-trunk`, which takes the team default. Explicit `head` selects that local `HEAD` for every launch without fetching. `fresh` selects the remote-tracking ref of the repository's default branch (`origin/HEAD`, then `main`, then `master`): team launches and `--from-trunk` launches fetch it first, other commands use the last-fetched tip. Any other string is handed to Git as a ref without fetching. These settings read the main repository, even when you launch from one of its linked worktrees, so `head` means the main checkout's branch, not the branch under your cursor.
 
 For machine-specific setup that needs a command rather than a file copy, two optional keys live under `[agents.worktree.hooks]`:
 
