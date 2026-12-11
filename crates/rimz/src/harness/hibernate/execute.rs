@@ -1078,15 +1078,32 @@ fn execute_batch_agent(
             && pane.pane_id == request.pane_id
             && pane.pane_pid == Some(request.root_pid)
     }) {
-        return (
+        let suppressed = snapshot
+            .agent_panes
+            .iter()
+            .find(|pane| {
+                pane.kind == request.kind && pane.agent_id.as_ref() == Some(&request.agent_id)
+            })
+            .and_then(|pane| pane.pane_pid.map(|pid| (&pane.pane_id, pid)))
+            .is_some_and(|(pane_id, pid)| {
+                let identity = StructuralIdentity::from_agent(agent, pane_id, pid, build_id);
+                verdicts
+                    .get(&request.kind, &request.agent_id)
+                    .is_some_and(|existing| {
+                        existing.suppresses(request.stage.slot(), &identity, agent_rested_at, now)
+                    })
+            });
+        let outcome = if suppressed {
+            BatchAgentOutcome::AlreadySuppressed
+        } else {
             BatchAgentOutcome::PrePlanRefused {
                 slot: request.stage.slot(),
                 reason: "pane or root pid changed".into(),
                 agent_rested_at: Some(agent_rested_at),
                 evaluated: false,
-            },
-            live_agents,
-        );
+            }
+        };
+        return (outcome, live_agents);
     }
     let entries = crate::store::hibernate::read(store.paths());
     let entry = entries
@@ -1469,7 +1486,9 @@ fn settle_batch_agent(
             let latched = verdicts
                 .get(&request.kind, &request.agent_id)
                 .and_then(|record| record.slot(slot))
-                .is_some_and(|standing| !matches!(standing.class, VerdictClass::Transient { .. }));
+                .is_some_and(|standing| {
+                    standing.is_latch() && request.planned_past != Some(standing.recorded_at)
+                });
             if !evaluated && latched {
                 return;
             }
