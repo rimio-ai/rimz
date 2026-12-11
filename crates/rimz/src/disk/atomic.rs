@@ -447,12 +447,13 @@ pub(crate) fn sweep_stale_temp_siblings(path: &Path, min_age: Duration) -> usize
         if !name.starts_with(&prefix) {
             continue;
         }
-        let old_enough = entry
-            .metadata()
-            .ok()
-            .and_then(|metadata| metadata.modified().ok())
-            .and_then(|modified| now.duration_since(modified).ok())
-            .is_some_and(|age| age >= min_age);
+        let old_enough = min_age.is_zero()
+            || entry
+                .metadata()
+                .ok()
+                .and_then(|metadata| metadata.modified().ok())
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|age| age >= min_age);
         if old_enough && std::fs::remove_file(&path).is_ok() {
             removed += 1;
         }

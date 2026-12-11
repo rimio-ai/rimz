@@ -121,32 +121,53 @@ pub fn delete() -> Result<bool, PromptHistoryErr> {
 
 pub fn delete_under(home: &Path) -> Result<bool, PromptHistoryErr> {
     let path = paths::prompt_history_path_under(home);
-    match std::fs::symlink_metadata(&path) {
-        Ok(_) => {}
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
+    let file_exists = match std::fs::symlink_metadata(&path) {
+        Ok(_) => true,
+        Err(err) if err.kind() == ErrorKind::NotFound => false,
         Err(source) => return Err(PromptHistoryErr::Delete { path, source }),
+    };
+    if !file_exists && !has_temp_siblings(&path) {
+        return Ok(false);
     }
     let lock_path = paths::prompt_history_lock_under(home);
     let _guard = WorkspaceLock::acquire(&lock_path).map_err(|source| PromptHistoryErr::Lock {
         path: lock_path,
         source,
     })?;
-    match std::fs::remove_file(&path) {
-        Ok(()) => {
-            if let Some(dir) = path.parent() {
-                atomic::sync_dir(dir).map_err(|err| match err {
-                    AtomicErr::Io { path, source } => PromptHistoryErr::Delete { path, source },
-                    other => PromptHistoryErr::Delete {
-                        path: dir.to_path_buf(),
-                        source: std::io::Error::other(other),
-                    },
-                })?;
-            }
-            Ok(true)
-        }
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(PromptHistoryErr::Delete { path, source }),
+    let removed_file = match std::fs::remove_file(&path) {
+        Ok(()) => true,
+        Err(err) if err.kind() == ErrorKind::NotFound => false,
+        Err(source) => return Err(PromptHistoryErr::Delete { path, source }),
+    };
+    let removed_siblings = atomic::sweep_stale_temp_siblings(&path, std::time::Duration::ZERO);
+    let removed_any = removed_file || removed_siblings > 0;
+    if removed_any && let Some(dir) = path.parent() {
+        atomic::sync_dir(dir).map_err(|err| match err {
+            AtomicErr::Io { path, source } => PromptHistoryErr::Delete { path, source },
+            other => PromptHistoryErr::Delete {
+                path: dir.to_path_buf(),
+                source: std::io::Error::other(other),
+            },
+        })?;
     }
+    Ok(removed_any)
+}
+
+fn has_temp_siblings(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let prefix = format!("{file_name}.tmp.");
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return false;
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .any(|name| name.starts_with(&prefix))
 }
 
 fn mutate_under<T>(
