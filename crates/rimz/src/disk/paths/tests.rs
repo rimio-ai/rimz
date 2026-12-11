@@ -1636,6 +1636,14 @@ fn launch_history_paths() {
         launch_history_lock_under(home.path()),
         home.path().join("launch-history/combinations.lock")
     );
+    assert_eq!(
+        prompt_history_path_under(home.path()),
+        home.path().join("launch-history/prompts.jsonl")
+    );
+    assert_eq!(
+        prompt_history_lock_under(home.path()),
+        home.path().join("launch-history/prompts.lock")
+    );
 }
 
 #[test]
