@@ -238,6 +238,8 @@ A base and head comparison on one target directory rebuilds RimZ at each switch 
 2. Copy the binary that its `Executable` line names.
 3. Run the copies (`<copy> --bench <bench>`) in the order base, head, head, base.
 
+Both builds must embed the same price book. A fresh worktree has no generated pricing snapshot and embeds an empty book ([Pricing](./model-upgrades.md#pricing-for-either-provider)), which drops the pricing load from `enrich_cached` and any bench that prices. Build both trees with `RIMZ_PRICING_JSON_PATH` set to one snapshot (the primary checkout's copy), and treat an allocation count that differs between base and head as a build mismatch until the diff explains it.
+
 This holds for a bench that stays in process. A bench that spawns `rimz` (`hook_stop_budget`) finds the CLI two directories above its own path. A copy outside `target/release/deps/` panics starting the sandbox reaper, and a copy inside it runs whichever tree built last. Run that bench through `cargo xtask perf` on each tree.
 
 ### Live probes
