@@ -251,12 +251,8 @@ impl ManagedJsonHookSpec {
         settings_json::render_json(self.agent, root)
     }
 
-    pub(super) fn wrapped_status_line_command_at(
-        &self,
-        path: &Path,
-        index: usize,
-    ) -> Option<String> {
-        let spec = *self.status_lines.get(index)?;
+    pub(super) fn wrapped_status_line_command(&self, path: &Path) -> Option<String> {
+        let spec = *self.status_lines.first()?;
         let root = self.read_json(path).ok()?;
         managed_statusline::wrapped_command(&root, spec)
     }

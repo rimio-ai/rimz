@@ -3683,7 +3683,6 @@ rimz statusline feed [hidden]
     --mux <MUX>  [action=set takes=1..=1 global]
     --root <ROOT>  [action=set takes=1..=1 global]
     --source <SOURCE>  [action=set takes=1..=1 required]
-    --subagent  [action=set-true takes=0..=0]
     --tmux  [action=set-true takes=0..=0 global]
     --zellij  [action=set-true takes=0..=0 global]
 

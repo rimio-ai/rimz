@@ -670,19 +670,6 @@ pub trait InstallationCapability: CoreCapability {
             .and_then(|integration| integration.wrapped_status_line_command(login_env))
     }
 
-    /// The user's original `subagentStatusLine` command this agent currently
-    /// wraps, if any — the pass-through target for `rimz statusline feed
-    /// --subagent`. `None` when the agent manages no subagent statusline (Codex)
-    /// or no wrap is configured. Best-effort: a read/parse failure reads as
-    /// `None`.
-    fn wrapped_subagent_status_line_command(
-        &self,
-        login_env: &BTreeMap<String, String>,
-    ) -> Option<String> {
-        self.managed_integration()
-            .and_then(|integration| integration.wrapped_subagent_status_line_command(login_env))
-    }
-
     /// Whether the config under the home `login_env` resolves currently carries RimZ-managed hooks
     /// — i.e. the user ran `rimz hooks install`. Best-effort: a missing file or any read/parse
     /// failure reads as "not installed". An agent only ever fires `rimz hooks feed` when this

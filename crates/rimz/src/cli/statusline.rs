@@ -54,17 +54,11 @@ pub struct StatuslineArgs {
 enum StatuslineSubcmd {
     /// Capture the statusline JSON on stdin, persist the agent-context sidecar,
     /// then pass the JSON through to the wrapped command and forward its output.
-    /// With `--subagent` the same datasource serves Claude's `subagentStatusLine`:
-    /// the payload's `tasks` array is harvested into one per-child sidecar.
     #[command(hide = true)]
     Feed {
         /// Agent the statusline belongs to (`claude`, `copilot`, `qwen`, `antigravity`, `grok`).
         #[arg(long)]
         source: String,
-        /// Treat the payload as a `subagentStatusLine` render (a `tasks` array)
-        /// rather than the session `statusLine` blob.
-        #[arg(long)]
-        subagent: bool,
     },
 }
 
@@ -136,11 +130,11 @@ fn persist_mod_report(source: &str, stdin: &[u8], globals: &GlobalFlags) -> Resu
 
 pub fn run(args: StatuslineArgs, globals: &GlobalFlags) -> Result<()> {
     match args.command {
-        StatuslineSubcmd::Feed { source, subagent } => run_feed(source, subagent, globals),
+        StatuslineSubcmd::Feed { source } => run_feed(source, globals),
     }
 }
 
-fn run_feed(source: String, subagent: bool, globals: &GlobalFlags) -> Result<()> {
+fn run_feed(source: String, globals: &GlobalFlags) -> Result<()> {
     let login_env = rimz::agents::ambient_env();
     // Read all of stdin once — the rich statusline JSON. Keep the bytes for a
     // verbatim pass-through; a parse failure must never blank the statusline.
@@ -150,29 +144,19 @@ fn run_feed(source: String, subagent: bool, globals: &GlobalFlags) -> Result<()>
         .context("reading statusline stdin")?;
 
     // Resolve the pass-through target before any fallible payload work, so a
-    // parse error can't strand the user's statusline. The two render commands
-    // wrap independently, so each mode reads its own wrapped target.
-    let wrapped = definition_by_kind(&source).ok().and_then(|agent| {
-        if subagent {
-            agent.wrapped_subagent_status_line_command(&login_env)
-        } else {
-            agent.wrapped_status_line_command(&login_env)
-        }
-    });
+    // parse error can't strand the user's statusline.
+    let wrapped = definition_by_kind(&source)
+        .ok()
+        .and_then(|agent| agent.wrapped_status_line_command(&login_env));
 
     // Best-effort context capture. Never fatal, never takes the workspace lock.
-    let persisted = if subagent {
-        persist_subagent_context(&source, &buf, globals)
-    } else {
-        persist_context(&source, &buf, globals)
-    };
-    if let Err(err) = persisted {
-        warn!(source = %source, subagent, error = %err, "statusline: context capture failed");
+    if let Err(err) = persist_context(&source, &buf, globals) {
+        warn!(source = %source, error = %err, "statusline: context capture failed");
     }
 
     // Pass-through. Always emit something so the statusline never blanks. With
     // no wrapped command we print nothing, so an agent configured to stack its
-    // built-in line keeps that line (or, for `--subagent`, its own child rows).
+    // built-in line keeps that line.
     match wrapped {
         Some(command) => forward_to_wrapped(&command, &buf),
         None => Ok(()),
@@ -340,36 +324,6 @@ fn store_for_root(project_root: &std::path::Path) -> Result<rimz::Store> {
         .ensure_dirs()
         .context("preparing runtime dirs")?;
     Ok(store)
-}
-
-/// Parse a `subagentStatusLine` payload, harvest its `tasks`, and write one
-/// per-child sidecar keyed by `(kind, task id)` — the same id the child's
-/// `SubagentStart` lifecycle row is keyed under, so the snapshot fold attaches
-/// it. This opens an existing Store handle for runtime paths without reading the
-/// event log or taking the workspace lock. Nothing to persist (a non-Claude
-/// source, or a payload with no attributable task) is success, not an error.
-fn persist_subagent_context(source: &str, stdin: &[u8], globals: &GlobalFlags) -> Result<()> {
-    let payload: Value =
-        serde_json::from_slice(stdin).context("parsing subagent statusline payload")?;
-    let agent = definition_by_kind(source)?;
-    let observations = agent.observe_subagent_context(&payload);
-    if observations.is_empty() {
-        return Ok(());
-    }
-    let workspace = WorkspaceResolver::resolve_participant(".", globals.root.clone())?;
-    let runtime = runtime_paths_for_root(&workspace.project_root)?;
-    rimz::store::subagent_context::write_observations(
-        &runtime,
-        agent,
-        &payload,
-        &observations,
-        SubagentReporter::StatusLine,
-    )
-    .context("writing subagent-context sidecar")?;
-    // Repaint the parent's expanded card within a wakeup rather than on the next
-    // poll tick. Best-effort, like every other wakeup.
-    let _ = rimz::wakeup::wake_store_delta(&runtime, None, None);
-    Ok(())
 }
 
 /// Spawn the wrapped command via `sh -c`, feed it the captured JSON on stdin,
@@ -597,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn subagent_statusline_model_stands_until_the_transcript_names_one() {
+    fn subagent_model_stands_until_the_transcript_names_one() {
         use rimz::agents::{SubagentContext, SubagentUsageCursor};
 
         let observed_at = jiff::Timestamp::from_second(1_700_000_000).unwrap();
@@ -632,31 +586,5 @@ mod tests {
         assert_eq!(unnamed.cost_usd, Some(0.25));
         let named = observed.with_cursor(Some(&cursor(Some("transcript-model"))));
         assert_eq!(named.model.as_deref(), Some("transcript-model"));
-    }
-
-    #[test]
-    fn subagent_statusline_feed_appends_no_permission_ask_frame() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = rimz::StatePaths::for_project_root(dir.path()).unwrap();
-        let runtime = rimz::RuntimePaths::for_project_root(dir.path()).unwrap();
-        let store = rimz::Store::open(state, runtime).unwrap();
-        let payload = serde_json::json!({
-            "conversation_id": "sub-child-1",
-            "agent_state": "tool_use",
-            "cycle_mode": "auto",
-            "tool_confirmation_pending": true,
-        });
-        let globals = GlobalFlags {
-            mux: None,
-            zellij: false,
-            tmux: false,
-            root: Some(dir.path().to_path_buf()),
-            color: crate::cli::ColorWhen::Auto,
-        };
-        persist_subagent_context("antigravity", payload.to_string().as_bytes(), &globals).unwrap();
-        assert!(
-            !store.paths().hook_ingress_log.exists(),
-            "subagent statusline feed must append no hook ingress frame"
-        );
     }
 }
