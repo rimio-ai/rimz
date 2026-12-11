@@ -1111,7 +1111,7 @@ impl ZellijBackend {
         const TRANSIENT_MAX_RETRIES: u8 = 2;
         let mut last_cols: Option<u64> = None;
         let mut last_step_grow = None;
-        let mut no_progress_retry = false;
+        let mut settled_once_on_unchanged_width = false;
         let mut transient_retries = 0;
         let mut reverse_spent = false;
         let mut resized = false;
@@ -1162,14 +1162,14 @@ impl ZellijBackend {
             if no_progress {
                 // Allow one settle and a second native read before treating
                 // an unchanged width as pinned at a backend minimum.
-                if !no_progress_retry {
-                    no_progress_retry = true;
+                if !settled_once_on_unchanged_width {
+                    settled_once_on_unchanged_width = true;
                     std::thread::sleep(MOUNT_POLL_STEP);
                     continue;
                 }
                 break;
             }
-            no_progress_retry = false;
+            settled_once_on_unchanged_width = false;
             last_cols = Some(cols);
             last_step_grow = Some(grow);
 

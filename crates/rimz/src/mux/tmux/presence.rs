@@ -430,7 +430,7 @@ mod tests {
     }
 
     #[test]
-    fn control_line_drops_floating_panes_from_layout_change() {
+    fn control_line_drops_tmux_3_7c_floating_panes_from_layout_change() {
         let tiled = vec![
             TmuxLayoutPane {
                 id: "%0".to_owned(),

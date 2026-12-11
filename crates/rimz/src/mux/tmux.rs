@@ -303,7 +303,8 @@ const MANAGED_SERVER_CWD: &str = "/";
 const BIRTH_CWD_POLL_TIMEOUT: Duration = Duration::from_secs(3);
 const BIRTH_CWD_POLL_STEP: Duration = Duration::from_millis(25);
 
-const PANE_KIND_TIMEOUT: Duration = Duration::from_secs(2);
+const COSMETIC_PANE_KIND_TIMEOUT: Duration = Duration::from_secs(2);
+const TRAILING_FREEFORM_OPTION: &str = "pane-border-format";
 
 #[derive(Debug)]
 pub struct TmuxBackend {
@@ -469,7 +470,7 @@ impl TmuxBackend {
                 "@rimz_kind",
                 kind.as_str(),
             ])
-            .run_with_timeout(PANE_KIND_TIMEOUT)?;
+            .run_with_timeout(COSMETIC_PANE_KIND_TIMEOUT)?;
         Ok(())
     }
 
@@ -650,7 +651,7 @@ impl TmuxBackend {
     fn apply_window_options(&self, session: &str, config: &MultiplexerConfig) -> Result<()> {
         let mut options = tmux_window_options(&config.tmux, &config.theme);
         // Keep the free-form format last in the script's option values.
-        options.sort_by_key(|(key, _)| *key == "pane-border-format");
+        options.sort_by_key(|(key, _)| *key == TRAILING_FREEFORM_OPTION);
         // Formats resolve pane-capable options through the active pane first.
         let (pane_keys, window_keys): (Vec<_>, Vec<_>) =
             options.iter().map(|(key, _)| *key).partition(|key| {
