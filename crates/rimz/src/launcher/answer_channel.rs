@@ -240,7 +240,7 @@ impl AnswerChannel {
     pub fn adopt_from_env() -> Option<Self> {
         let is_agent = crate::harness::ancestry::CallerIdentity::from_env().is_some()
             || crate::sandbox::is_forwarded();
-        if is_agent {
+        if is_agent || crate::utils::env::current_frame().is_some() {
             return None;
         }
         let raw = crate::utils::env::var(LAUNCH_ANSWERS_ENV).ok();
@@ -782,7 +782,7 @@ mod tests {
     }
 
     #[test]
-    fn adopt_enforces_agent_and_fd_validation_and_arms_cloexec() {
+    fn adopt_enforces_agent_frame_and_fd_validation_and_arms_cloexec() {
         let (peer, child) = UnixStream::pair().unwrap();
         let raw = child.as_raw_fd().to_string();
         let agent_env = std::collections::BTreeMap::from([
@@ -794,6 +794,16 @@ mod tests {
         ]);
         assert!(
             crate::utils::env::with_frame(agent_env, PathBuf::from("/"), || {
+                AnswerChannel::adopt_from_env()
+            })
+            .is_none()
+        );
+        let frame_env = std::collections::BTreeMap::from([(
+            LAUNCH_ANSWERS_ENV.to_owned(),
+            child.as_raw_fd().to_string(),
+        )]);
+        assert!(
+            crate::utils::env::with_frame(frame_env, PathBuf::from("/"), || {
                 AnswerChannel::adopt_from_env()
             })
             .is_none()
