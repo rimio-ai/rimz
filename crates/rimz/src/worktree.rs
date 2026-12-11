@@ -3257,7 +3257,7 @@ where
     I: IntoIterator<Item = &'a str>,
 {
     let args: Vec<&str> = args.into_iter().collect();
-    let mut command = crate::proc::git_command(cwd);
+    let mut command = crate::proc::git_command_uncounted(cwd);
     command
         .args(&args)
         .env("GIT_TERMINAL_PROMPT", "0")
