@@ -1,0 +1,1159 @@
+{
+  "adapter": "claude",
+  "version": "2.1.345",
+  "scenario": "resume_session",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #schema, #field-reference, #transcript-jsonl, #launch-flags); captured 2026-12-11 from Claude Code 2.1.345, an interactive session on model claude-haiku-5-5 (--model haiku), --permission-mode default; one turn, /exit, then the same session id relaunched in the same pane with --resume: SessionStart source resume names that id, and the session rests ten seconds before its next prompt. The sample ends before a SubagentStop hook with an empty agent_type that followed the Stop of the turn after the resume: that hook names an agent transcript file that never reached the disk, so the sample loader cannot stage it, and the hooks after it are left out with it. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Transcript rows keep the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
+  "clock_epoch": "2026-12-11T16:20:22Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 24,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000015001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "effort": {
+            "level": "medium"
+          },
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0,
+            "total_duration_ms": 383,
+            "total_api_duration_ms": 0,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "context_window_size": 1000000,
+            "current_usage": null,
+            "used_percentage": null,
+            "remaining_percentage": null
+          },
+          "exceeds_200k_tokens": false,
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 27,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000015001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "hook_event_name": "SessionStart",
+          "source": "startup",
+          "model": "claude-haiku-5-5"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 673,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000015001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "effort": {
+            "level": "medium"
+          },
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0,
+            "total_duration_ms": 1096,
+            "total_api_duration_ms": 0,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "context_window_size": 1000000,
+            "current_usage": null,
+            "used_percentage": null,
+            "remaining_percentage": null
+          },
+          "exceeds_200k_tokens": false,
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3411,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000015001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000015002",
+          "permission_mode": "default",
+          "hook_event_name": "UserPromptSubmit",
+          "prompt": "Reply with the single word one."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3618,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+        "rows": [
+          {
+            "parentUuid": null,
+            "isSidechain": false,
+            "promptId": "00000000-0000-4000-8000-000000015002",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": "Reply with the single word one."
+            },
+            "uuid": "00000000-0000-4000-8000-000000015003",
+            "timestamp": "2026-12-11T16:20:25.382Z",
+            "permissionMode": "default",
+            "origin": {
+              "kind": "human"
+            },
+            "promptSource": "typed",
+            "turnOrigin": "human",
+            "turnPromptId": "00000000-0000-4000-8000-000000015002",
+            "turnPosition": {
+              "promptIndex": 1,
+              "turnIndex": 1
+            },
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000015001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3624,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+        "rows": [
+          {
+            "type": "api-request",
+            "sessionId": "00000000-0000-4000-8000-000000015001",
+            "id": "00000000-0000-4000-8000-000000015004",
+            "timestamp": "2026-12-11T16:20:25.585Z",
+            "version": "2.1.345",
+            "querySource": "repl_main_thread",
+            "shapeHash": "0000000000000000000000000000000000000000000000000000000000000005",
+            "params": {
+              "model": "claude-haiku-5-5",
+              "betas": [
+                "oauth-2025-04-20",
+                "interleaved-thinking-2025-05-14",
+                "context-management-2025-06-27",
+                "prompt-caching-scope-2026-01-05",
+                "claude-code-20250219",
+                "per-turn-control-2026-07-01",
+                "mid-conversation-tool-changes-2026-07-01",
+                "inline-tools-2026-09-15",
+                "advisor-tool-2026-03-01",
+                "thinking-token-count-2026-05-13",
+                "advanced-tool-use-2025-11-20",
+                "mid-conversation-system-clear-at-2026-08-21",
+                "effort-2025-11-24",
+                "thinking-binding-controls-2026-08-01",
+                "thinking-display-updates-2026-08-18",
+                "extended-cache-ttl-2025-04-11",
+                "cache-diagnosis-2026-04-07",
+                "message-threads-2026-12-01"
+              ],
+              "max_tokens": 128000,
+              "thinking": {
+                "type": "adaptive",
+                "display": "updates"
+              },
+              "context_management": {
+                "edits": [
+                  {
+                    "type": "clear_thinking_20251015",
+                    "keep": "all"
+                  }
+                ]
+              },
+              "output_config": {
+                "effort": "medium"
+              }
+            },
+            "thread": {
+              "type": "create"
+            },
+            "echoWireToolInputs": true,
+            "keep": 0,
+            "tail": [
+              "0000000000000000000000000000000000000000000000000000000000000006",
+              "0000000000000000000000000000000000000000000000000000000000000007"
+            ],
+            "account": "<redacted>",
+            "cacheControl": [
+              {
+                "path": [
+                  "system",
+                  1
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h",
+                  "scope": "global"
+                }
+              },
+              {
+                "path": [
+                  "system",
+                  2
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              },
+              {
+                "path": [
+                  "messages",
+                  1,
+                  "content",
+                  3
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              }
+            ],
+            "requestDigest": "0000000000000000000000000000000000000000000000000000000000000008"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4577,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000015001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000015002",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "Single word reply",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.0001273,
+            "total_duration_ms": 4998,
+            "total_api_duration_ms": 760,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "context_window_size": 1000000,
+            "current_usage": null,
+            "used_percentage": null,
+            "remaining_percentage": null
+          },
+          "exceeds_200k_tokens": false,
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4978,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000015001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000015002",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "Stop",
+          "stop_hook_active": false,
+          "last_assistant_message": "one",
+          "background_tasks": [],
+          "session_crons": []
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5068,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+        "rows": [
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000015009",
+            "isSidechain": false,
+            "message": {
+              "model": "claude-haiku-5-5",
+              "id": "msg_sample_0010",
+              "type": "message",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "one"
+                }
+              ],
+              "container": null,
+              "stop_reason": "end_turn",
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 2,
+                "cache_creation_input_tokens": 12511,
+                "cache_read_input_tokens": 19136,
+                "output_tokens": 3,
+                "output_tokens_details": {
+                  "thinking_tokens": 0
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 12511,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "global",
+                "iterations": [
+                  {
+                    "input_tokens": 2,
+                    "output_tokens": 3,
+                    "cache_read_input_tokens": 19136,
+                    "cache_creation_input_tokens": 12511,
+                    "cache_creation": {
+                      "ephemeral_5m_input_tokens": 0,
+                      "ephemeral_1h_input_tokens": 12511
+                    },
+                    "type": "message"
+                  }
+                ],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "input_transformations": [],
+              "diagnostics": null,
+              "context_management": null
+            },
+            "apiBlockIndex": 0,
+            "requestId": "req_sample_0011",
+            "requestRef": "00000000-0000-4000-8000-000000015004",
+            "requestedModel": "claude-haiku-5-5",
+            "promptCacheRequested": "1h",
+            "type": "assistant",
+            "uuid": "00000000-0000-4000-8000-000000015012",
+            "timestamp": "2026-12-11T16:20:26.930Z",
+            "advisorModel": "claude-opus-5-5",
+            "effort": "medium",
+            "perTurnEffort": "medium",
+            "madeBy": "model",
+            "session_id": "00000000-0000-4000-8000-000000015001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000015001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000015013",
+            "isSidechain": false,
+            "type": "system",
+            "subtype": "turn_duration",
+            "durationMs": 1696,
+            "messageCount": 16,
+            "timestamp": "2026-12-11T16:20:27.043Z",
+            "uuid": "00000000-0000-4000-8000-000000015014",
+            "isMeta": false,
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000015001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5251,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000015001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000015002",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "Single word reply",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.00282256,
+            "total_duration_ms": 5673,
+            "total_api_duration_ms": 2150,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 31649,
+            "total_output_tokens": 3,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 3,
+              "cache_creation_input_tokens": 12511,
+              "cache_read_input_tokens": 19136
+            },
+            "used_percentage": 8,
+            "remaining_percentage": 92
+          },
+          "exceeds_200k_tokens": false,
+          "prompt_cache": {
+            "warm": true,
+            "caching_observed": true,
+            "ttl": "1h",
+            "expires_at": 1797009626,
+            "requests": 1,
+            "misses": 0,
+            "expected_rebuilds": 0,
+            "hit_ratio": 0.6046320578849252,
+            "cache_write_tokens": 12511,
+            "miss_recache_tokens": 0,
+            "last_miss_at": null,
+            "last_miss_cause": null,
+            "miss_causes": {},
+            "recache_tokens_if_cold": 31649
+          },
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 8283,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000015001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000015015",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "Single word reply",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.00282256,
+            "total_duration_ms": 8701,
+            "total_api_duration_ms": 2150,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 31649,
+            "total_output_tokens": 3,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 3,
+              "cache_creation_input_tokens": 12511,
+              "cache_read_input_tokens": 19136
+            },
+            "used_percentage": 8,
+            "remaining_percentage": 92
+          },
+          "exceeds_200k_tokens": false,
+          "prompt_cache": {
+            "warm": true,
+            "caching_observed": true,
+            "ttl": "1h",
+            "expires_at": 1797009626,
+            "requests": 1,
+            "misses": 0,
+            "expected_rebuilds": 0,
+            "hit_ratio": 0.6046320578849252,
+            "cache_write_tokens": 12511,
+            "miss_recache_tokens": 0,
+            "last_miss_at": null,
+            "last_miss_cause": null,
+            "miss_causes": {},
+            "recache_tokens_if_cold": 31649
+          },
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 8360,
+      "channel": {
+        "type": "hook",
+        "event": "SessionEnd",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000015001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000015015",
+          "hook_event_name": "SessionEnd",
+          "reason": "prompt_input_exit"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "card_present": false
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10327,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000015001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "Single word reply",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.00282256,
+            "total_duration_ms": 8774,
+            "total_api_duration_ms": 2150,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 31649,
+            "total_output_tokens": 3,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 3,
+              "cache_creation_input_tokens": 12511,
+              "cache_read_input_tokens": 19136
+            },
+            "used_percentage": 3,
+            "remaining_percentage": 97
+          },
+          "exceeds_200k_tokens": false,
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10340,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000015001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "hook_event_name": "SessionStart",
+          "source": "resume",
+          "seconds_since_last_response": 5,
+          "context_tokens": 31652,
+          "prompt_cache_likely_expired": false,
+          "estimated_cache_write_usd": 0.0063
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "idle",
+      "row_id": "00000000-0000-4000-8000-000000015001",
+      "pane_id": "tmux:%1"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10952,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000015001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "Single word reply",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.00282256,
+            "total_duration_ms": 9440,
+            "total_api_duration_ms": 2150,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 31649,
+            "total_output_tokens": 3,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 3,
+              "cache_creation_input_tokens": 12511,
+              "cache_read_input_tokens": 19136
+            },
+            "used_percentage": 3,
+            "remaining_percentage": 97
+          },
+          "exceeds_200k_tokens": false,
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "idle",
+      "row_id": "00000000-0000-4000-8000-000000015001",
+      "pane_id": "tmux:%1"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 20295,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000015001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000015016",
+          "permission_mode": "default",
+          "hook_event_name": "UserPromptSubmit",
+          "prompt": "Reply with the single word two."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "prompt": "Reply with the single word two."
+    },
+    {
+      "kind": "input",
+      "offset_ms": 20733,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+        "rows": [
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000015014",
+            "isSidechain": false,
+            "promptId": "00000000-0000-4000-8000-000000015016",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": "Reply with the single word two."
+            },
+            "uuid": "00000000-0000-4000-8000-000000015017",
+            "timestamp": "2026-12-11T16:20:42.217Z",
+            "permissionMode": "default",
+            "origin": {
+              "kind": "human"
+            },
+            "promptSource": "typed",
+            "turnOrigin": "human",
+            "turnPromptId": "00000000-0000-4000-8000-000000015016",
+            "turnPosition": {
+              "promptIndex": 2,
+              "turnIndex": 2
+            },
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000015001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 21453,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+        "rows": [
+          {
+            "type": "api-request",
+            "sessionId": "00000000-0000-4000-8000-000000015001",
+            "id": "00000000-0000-4000-8000-000000015018",
+            "timestamp": "2026-12-11T16:20:43.304Z",
+            "version": "2.1.345",
+            "querySource": "repl_main_thread",
+            "shapeHash": "0000000000000000000000000000000000000000000000000000000000000005",
+            "params": {
+              "model": "claude-haiku-5-5",
+              "betas": [
+                "oauth-2025-04-20",
+                "interleaved-thinking-2025-05-14",
+                "context-management-2025-06-27",
+                "prompt-caching-scope-2026-01-05",
+                "claude-code-20250219",
+                "per-turn-control-2026-07-01",
+                "mid-conversation-tool-changes-2026-07-01",
+                "inline-tools-2026-09-15",
+                "advisor-tool-2026-03-01",
+                "thinking-token-count-2026-05-13",
+                "advanced-tool-use-2025-11-20",
+                "mid-conversation-system-clear-at-2026-08-21",
+                "effort-2025-11-24",
+                "thinking-binding-controls-2026-08-01",
+                "thinking-display-updates-2026-08-18",
+                "extended-cache-ttl-2025-04-11",
+                "cache-diagnosis-2026-04-07",
+                "message-threads-2026-12-01"
+              ],
+              "max_tokens": 128000,
+              "thinking": {
+                "type": "adaptive",
+                "display": "updates"
+              },
+              "context_management": {
+                "edits": [
+                  {
+                    "type": "clear_thinking_20251015",
+                    "keep": "all"
+                  }
+                ]
+              },
+              "output_config": {
+                "effort": "medium"
+              }
+            },
+            "thread": {
+              "type": "create"
+            },
+            "echoWireToolInputs": true,
+            "keep": 0,
+            "tail": [
+              "0000000000000000000000000000000000000000000000000000000000000006",
+              "0000000000000000000000000000000000000000000000000000000000000007",
+              "0000000000000000000000000000000000000000000000000000000000000019",
+              "0000000000000000000000000000000000000000000000000000000000000020",
+              "0000000000000000000000000000000000000000000000000000000000000021"
+            ],
+            "account": "<redacted>",
+            "cacheControl": [
+              {
+                "path": [
+                  "system",
+                  1
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h",
+                  "scope": "global"
+                }
+              },
+              {
+                "path": [
+                  "system",
+                  2
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              },
+              {
+                "path": [
+                  "messages",
+                  4,
+                  "content",
+                  0
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              }
+            ],
+            "requestDigest": "0000000000000000000000000000000000000000000000000000000000000022"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 22855,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000015001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000015016",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "Stop",
+          "stop_hook_active": false,
+          "last_assistant_message": "two",
+          "background_tasks": [],
+          "session_crons": []
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 23033,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+        "rows": [
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000015023",
+            "isSidechain": false,
+            "message": {
+              "model": "claude-haiku-5-5",
+              "id": "msg_sample_0024",
+              "type": "message",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "two"
+                }
+              ],
+              "container": null,
+              "stop_reason": "end_turn",
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 2,
+                "cache_creation_input_tokens": 9172,
+                "cache_read_input_tokens": 22513,
+                "output_tokens": 3,
+                "output_tokens_details": {
+                  "thinking_tokens": 0
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 9172,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "global",
+                "iterations": [
+                  {
+                    "input_tokens": 2,
+                    "output_tokens": 3,
+                    "cache_read_input_tokens": 22513,
+                    "cache_creation_input_tokens": 9172,
+                    "cache_creation": {
+                      "ephemeral_5m_input_tokens": 0,
+                      "ephemeral_1h_input_tokens": 9172
+                    },
+                    "type": "message"
+                  }
+                ],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "input_transformations": [],
+              "diagnostics": {
+                "cache_miss_reason": {
+                  "type": "messages_changed",
+                  "cache_missed_input_tokens": 8560
+                }
+              },
+              "context_management": null
+            },
+            "apiBlockIndex": 0,
+            "requestId": "req_sample_0025",
+            "requestRef": "00000000-0000-4000-8000-000000015018",
+            "requestedModel": "claude-haiku-5-5",
+            "promptCacheRequested": "1h",
+            "type": "assistant",
+            "uuid": "00000000-0000-4000-8000-000000015026",
+            "timestamp": "2026-12-11T16:20:44.756Z",
+            "advisorModel": "claude-opus-5-5",
+            "effort": "medium",
+            "perTurnEffort": "medium",
+            "madeBy": "model",
+            "session_id": "00000000-0000-4000-8000-000000015001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000015001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000015027",
+            "isSidechain": false,
+            "type": "system",
+            "subtype": "turn_duration",
+            "durationMs": 2722,
+            "messageCount": 21,
+            "timestamp": "2026-12-11T16:20:44.934Z",
+            "uuid": "00000000-0000-4000-8000-000000015028",
+            "isMeta": false,
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000015001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 23275,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000015001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000015001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000015016",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "Single word reply",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.00488379,
+            "total_duration_ms": 21694,
+            "total_api_duration_ms": 3893,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 31687,
+            "total_output_tokens": 3,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 3,
+              "cache_creation_input_tokens": 9172,
+              "cache_read_input_tokens": 22513
+            },
+            "used_percentage": 8,
+            "remaining_percentage": 92
+          },
+          "exceeds_200k_tokens": false,
+          "prompt_cache": {
+            "warm": true,
+            "caching_observed": true,
+            "ttl": "1h",
+            "expires_at": 1797009644,
+            "requests": 1,
+            "misses": 0,
+            "expected_rebuilds": 0,
+            "hit_ratio": 0.7104806387477515,
+            "cache_write_tokens": 9172,
+            "miss_recache_tokens": 0,
+            "last_miss_at": null,
+            "last_miss_cause": null,
+            "miss_causes": {},
+            "recache_tokens_if_cold": 31687
+          },
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    }
+  ]
+}
