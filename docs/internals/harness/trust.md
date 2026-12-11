@@ -86,7 +86,7 @@ The hash covers `.rimz/config.toml`, `.rimz/{agents,subagents,teams,traits}/*.md
 Three gates apply trust at launch.
 
 - The env gate is in the process compiler. `compile_agent_process_with_extra_env` in `crates/rimz/src/harness/launch.rs` resolves `[[agents]]` env through `trusted_agent_env`, and every compile path enters it. Interactive agents, supervised `-p` runs, and [resume-on-rebirth seeds](../sidebar/sidebar.md#resume-on-rebirth) compile there through `launch_plan::prepare_exec` in the hidden `rimz agents exec` wrapper ([`exec.rs`](../../../crates/rimz/src/cli/agents_cmd/exec.rs)). `preflight_agent_process` (restart, fork, molt, subagent resume, and the launcher's cell check) and `compile_managed_agent_process` (supervised preparation and the loop runner's managed spawn) compile the same way.
-- The profile and team gate is `LaunchAgents::block_untrusted_reference` in `config::effective` (with `LaunchAgents::cohort_team` applying the cohort-tier rule over `LaunchAgents::teams_for_cohort`), which `harness::plan`, `harness::team_stage`, `harness::resume`, and `launcher::molt` call when resolving a spec or cohort.
+- The profile and team gate is `LaunchAgents::block_untrusted_reference` in `config::effective` (with `LaunchAgents::cohort_team` applying the cohort-tier rule over `LaunchAgents::teams_for_cohort`, and `LaunchAgents::block_unavailable_team` serving `cli::teams` and `mcp_tools::layout`), which `harness::plan`, `harness::team_stage`, `harness::resume`, and `launcher::molt` call when resolving a spec or cohort.
 - Loop tasks pass the task gate before firing.
 
 | Surface | `trusted` | `untrusted` or `stale` |
