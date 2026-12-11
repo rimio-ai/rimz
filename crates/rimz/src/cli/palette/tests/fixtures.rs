@@ -1599,6 +1599,11 @@ fn places8(history: FoldedHistory) -> LaunchSetup {
         catalog: fixture_catalog(),
         history,
         resolved_efforts: std::collections::HashMap::new(),
+        prompt_history_enabled: true,
+        prompt_history: Vec::new(),
+        prompt_history_deleted_notice: false,
+        editor_name: "nvim".to_owned(),
+        use_zellij_editor_chord: false,
         now: fixture_now(),
     }
 }
@@ -1672,6 +1677,11 @@ fn places104(history: FoldedHistory) -> LaunchSetup {
         catalog: fixture_catalog(),
         history,
         resolved_efforts: std::collections::HashMap::new(),
+        prompt_history_enabled: true,
+        prompt_history: Vec::new(),
+        prompt_history_deleted_notice: false,
+        editor_name: "nvim".to_owned(),
+        use_zellij_editor_chord: false,
         now: fixture_now(),
     }
 }

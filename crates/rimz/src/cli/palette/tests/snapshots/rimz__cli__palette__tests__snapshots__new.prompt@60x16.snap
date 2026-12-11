@@ -3,10 +3,10 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents  [+ New]  > Commands                     rimz-7552
- + brain -w engine-dedup › prompt: …eck it against the CLI█
- PROMPT
-   make the palette footer show the exact launch command,
-   then check it against the CLI
+ + brain -w engine-dedup › prompt
+ PROMPT                                             1 line
+ make the palette footer show the exact launch command,
+ then check it against the CLI█
 
 
 

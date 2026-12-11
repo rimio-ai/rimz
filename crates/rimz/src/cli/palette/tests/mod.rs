@@ -177,6 +177,11 @@ fn setup() -> LaunchSetup {
         catalog: fixtures::fixture_catalog(),
         history: FoldedHistory::default(),
         resolved_efforts: std::collections::HashMap::new(),
+        prompt_history_enabled: true,
+        prompt_history: Vec::new(),
+        prompt_history_deleted_notice: false,
+        editor_name: "nvim".to_owned(),
+        use_zellij_editor_chord: false,
         now: fixtures::fixture_now(),
     }
 }
@@ -1198,6 +1203,7 @@ fn printed_profiles_and_trees_resolve_to_the_entries_shown() {
         &repo,
         &runtime,
         &state,
+        MuxName::Tmux,
         fixtures::fixture_now(),
     );
     assert_eq!(
@@ -5043,6 +5049,11 @@ fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteS
         catalog: fixtures::fixture_catalog(),
         history,
         resolved_efforts: std::collections::HashMap::new(),
+        prompt_history_enabled: true,
+        prompt_history: Vec::new(),
+        prompt_history_deleted_notice: false,
+        editor_name: "nvim".to_owned(),
+        use_zellij_editor_chord: false,
         now: fixtures::fixture_now(),
     };
     setup.profiles.sort_by(|a, b| a.name.cmp(&b.name));
@@ -5124,7 +5135,7 @@ fn tab_and_shift_tab_cycle_all_fields_wrap_and_skip_unavailable() {
         "› mode:",
         "› fast:",
         "› name:",
-        "› prompt:",
+        "› prompt",
         "› model:",
     ];
     for crumb in expected {
@@ -5139,7 +5150,7 @@ fn tab_and_shift_tab_cycle_all_fields_wrap_and_skip_unavailable() {
         );
     }
 
-    for crumb in ["› prompt:", "› name:", "› fast:", "› mode:", "› open:"] {
+    for crumb in ["› prompt", "› name:", "› fast:", "› mode:", "› open:"] {
         assert_eq!(
             state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10),
             KeyOutcome::Continue
@@ -5155,7 +5166,7 @@ fn tab_and_shift_tab_cycle_all_fields_wrap_and_skip_unavailable() {
     type_text(&mut from_list, "brain");
     from_list.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
     assert!(
-        input_row(&mut from_list, 100, 30).contains("› prompt:"),
+        input_row(&mut from_list, 100, 30).contains("› prompt"),
         "Shift-Tab from list must open prompt"
     );
 
@@ -5175,7 +5186,7 @@ fn tab_and_shift_tab_cycle_all_fields_wrap_and_skip_unavailable() {
         seen[5].contains("› name:"),
         "fast must be skipped: {seen:?}"
     );
-    assert!(seen[6].contains("› prompt:"), "{seen:?}");
+    assert!(seen[6].contains("› prompt"), "{seen:?}");
 
     let mut no_effort = picker_test_state(opener, FoldedHistory::default());
     type_text(&mut no_effort, "brain --model gemini-pro-orchestrator");
@@ -7165,6 +7176,11 @@ fn exact_profile_filter_ranks_above_fuzzy_recent_and_renders_in_order() {
         catalog: fixtures::fixture_catalog(),
         history,
         resolved_efforts: std::collections::HashMap::new(),
+        prompt_history_enabled: true,
+        prompt_history: Vec::new(),
+        prompt_history_deleted_notice: false,
+        editor_name: "nvim".to_owned(),
+        use_zellij_editor_chord: false,
         now,
     };
 
@@ -7534,6 +7550,11 @@ fn foreign_model_on_keeping_runtime_uses_profile_fast_support() {
         catalog: fixtures::fixture_catalog(),
         history: FoldedHistory::default(),
         resolved_efforts: std::collections::HashMap::new(),
+        prompt_history_enabled: true,
+        prompt_history: Vec::new(),
+        prompt_history_deleted_notice: false,
+        editor_name: "nvim".to_owned(),
+        use_zellij_editor_chord: false,
         now,
     };
 
@@ -9554,6 +9575,7 @@ fn recent_display_effort_matches_launcher_for_switched_model() {
         project_root,
         &runtime,
         &state,
+        MuxName::Tmux,
         now,
     );
     let effective = rimz::config::effective::load(&machine, project_root).expect("effective");
@@ -9721,6 +9743,7 @@ fn resolve_recent_efforts_uses_room_availability_for_tier_fallback() {
         project_root,
         &runtime,
         &state,
+        MuxName::Tmux,
         now,
     );
     assert_eq!(
@@ -10132,9 +10155,8 @@ fn blocked_draft_preserves_typed_fields_in_form_and_seeds_name_prompt_past_multi
     assert_eq!(form_field_text(&head_err, FormField::Name), "lead");
     assert_eq!(form_field_text(&head_err, FormField::Prompt), "fix it");
     head_err.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
-    let prompt_field = head_err.field.as_ref().expect("prompt field");
-    assert_eq!(prompt_field.kind, FormField::Prompt);
-    assert_eq!(prompt_field.text, "fix it");
+    let prompt_editor = head_err.prompt_editor().expect("prompt editor");
+    assert_eq!(prompt_editor.area.text(), "fix it");
     head_err.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
     let name_field = head_err.field.as_ref().expect("name field");
     assert_eq!(name_field.kind, FormField::Name);
@@ -10433,6 +10455,11 @@ fn picker_choices_across_row_kinds_and_draft_states_parse_ready_and_preview_ok()
             catalog: catalog.clone(),
             history,
             resolved_efforts: std::collections::HashMap::new(),
+            prompt_history_enabled: true,
+            prompt_history: Vec::new(),
+            prompt_history_deleted_notice: false,
+            editor_name: "nvim".to_owned(),
+            use_zellij_editor_chord: false,
             now: fixtures::fixture_now(),
         };
         let mut st = PaletteState::new(Mode::New, opener, "room").with_launch(setup);
@@ -13799,4 +13826,245 @@ fn preview_account_logged_out_fixture_is_time_dependent_and_stable_under_fixed_c
             && !expired_text.contains("codex@default is logged out"),
         "fixture evaluated past 10m TTL must drop failed-probe logged-out warning:\n{expired_text}"
     );
+}
+
+#[test]
+fn prompt_editor_multiline_keys_empty_hints_and_footer_cut() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+    let mut state = picker_test_state(opener, FoldedHistory::default());
+    type_text(&mut state, "brain");
+    assert_eq!(
+        state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10),
+        KeyOutcome::Continue
+    );
+
+    let empty_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let lines: Vec<&str> = empty_frame.lines().collect();
+    assert!(
+        lines[1].contains("+ brain › prompt") && !lines[1].contains("› prompt:"),
+        "prompt editor input line must read `+ brain › prompt`: {:?}",
+        lines[1]
+    );
+    assert!(
+        empty_frame.contains("Type the task for brainstormer.")
+            && empty_frame.contains("⏎ launches · ^j or alt-⏎ adds a line")
+            && empty_frame.contains(": edit in "),
+        "empty prompt editor must render the three muted lines:\n{empty_frame}"
+    );
+    assert!(
+        lines[29].contains("^j newline") && lines[29].contains("^g editor"),
+        "prompt editor footer must advertise ^j newline and ^g editor: {:?}",
+        lines[29]
+    );
+
+    press_text(&mut state, "first line");
+    assert_eq!(
+        state.handle_key(KeyCode::Char('j'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::Continue
+    );
+    press_text(&mut state, "second line");
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::ALT, 10),
+        KeyOutcome::Continue
+    );
+    press_text(&mut state, "third line");
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::SHIFT, 10),
+        KeyOutcome::Continue
+    );
+    press_text(&mut state, "fourth dropme");
+    assert_eq!(
+        state.handle_key(KeyCode::Char('w'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Char('a'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::Continue
+    );
+    press_text(&mut state, "0 ");
+    assert_eq!(
+        state.handle_key(KeyCode::Char('e'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::Continue
+    );
+    press_text(&mut state, "end");
+
+    let large = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        large.contains("4 lines · "),
+        "large prompt editor must show line and char counts:\n{large}"
+    );
+    let large_footer = large.lines().last().expect("footer");
+    assert!(
+        state.footer_command().0.contains("--prompt 'first line…'")
+            && large_footer.contains("--prompt 'first ")
+            && large_footer.contains("…'")
+            && !large_footer.contains("$'"),
+        "multi-line prompt footer must cut at first line without $'...': {large_footer:?}"
+    );
+
+    let narrow = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        narrow.contains("4 lines") && !narrow.contains("4 lines · "),
+        "narrow prompt editor header must show line count only:\n{narrow}"
+    );
+
+    assert_eq!(
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(
+        input_row(&mut state, 100, 30).contains("› model:"),
+        "Tab from prompt editor must move to model"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10),
+        KeyOutcome::Continue
+    );
+    assert!(
+        input_row(&mut state, 100, 30).contains("› prompt"),
+        "Shift-Tab from model must return to prompt editor"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.input_mode, InputMode::Navigating);
+    let action = state
+        .selected_action()
+        .expect("launchable action after Esc");
+    let prompt_val = action
+        .args
+        .windows(2)
+        .find_map(|pair| (pair[0] == "--prompt").then_some(pair[1].as_str()));
+    assert_eq!(
+        prompt_val,
+        Some("first line\nsecond line\nthird line\n0 fourth end")
+    );
+
+    assert_eq!(
+        state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate,
+        "bare Enter in prompt editor must launch"
+    );
+    let decision = state.request_launch(Instant::now());
+    let args = match decision {
+        RevalidationDecision::Launch(pending) => pending.args,
+        RevalidationDecision::Check(req) => req.key.argv,
+        RevalidationDecision::Blocked => panic!("valid multi-line prompt must not block launch"),
+    };
+    assert!(
+        args.iter()
+            .any(|a| a == "first line\nsecond line\nthird line\n0 fourth end"),
+        "request_launch must carry the full multi-line prompt: {args:?}"
+    );
+}
+
+#[test]
+fn prompt_editor_caps_at_120_kib_and_blocks_enter() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+
+    let exact_text = "a".repeat(120 * 1024);
+    let mut exact = picker_test_state(opener.clone(), FoldedHistory::default());
+    exact.set_query(format!("+brain --prompt {exact_text}"));
+    assert!(
+        exact.selected_action().is_some(),
+        "prompt at exact 120 KiB must be allowed"
+    );
+    assert_eq!(
+        exact.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        exact.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate,
+        "Enter at exact 120 KiB must launch"
+    );
+
+    let over_text = "a".repeat(120 * 1024 + 1);
+    let mut over = picker_test_state(opener, FoldedHistory::default());
+    over.set_query(format!("+brain --prompt {over_text}"));
+    assert_eq!(
+        over.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10),
+        KeyOutcome::Continue
+    );
+    let notice = over.active_notice().expect("over-cap alarm notice");
+    assert_eq!(notice.tone, NoticeTone::Alarm);
+    assert_eq!(notice.text, "the prompt is 121 KB; the limit is 120 KB");
+    assert_eq!(
+        over.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue,
+        "Enter over 120 KiB must stay blocked in the editor"
+    );
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut over, 100, 30, true));
+    assert!(
+        frame.contains("✗ the prompt is 121 KB; the limit is 120 KB")
+            && frame.contains("121 KB ✗")
+            && frame.contains("shorten the prompt"),
+        "over-cap frame must show alarm notice, row mark, and hint:\n{frame}"
+    );
+}
+
+#[test]
+fn prompt_editor_uses_zellij_chord_hint_on_zellij_native_keymap() {
+    let mut zellij_setup = setup();
+    zellij_setup.use_zellij_editor_chord = true;
+    let mut state = launch_state(zellij_setup, None);
+    assert_eq!(
+        state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10),
+        KeyOutcome::Continue
+    );
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        frame.contains("^x ^e: edit in nvim") && frame.contains("^x ^e editor"),
+        "Zellij native-style keymap must advertise ^x ^e in hint and footer:\n{frame}"
+    );
+    assert!(
+        !frame.contains("^g editor") && !frame.contains("^g: edit in"),
+        "Zellij native-style keymap must not advertise ^g:\n{frame}"
+    );
+
+    let mut native_cfg = MachineConfig::default();
+    native_cfg.room.style = rimz::config::RoomStyle::Native;
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace_id = rimz::ids::WorkspaceId::from_project_root(tmp.path());
+    let runtime = rimz::RuntimePaths::under(workspace_id.clone(), tmp.path()).unwrap();
+    let state_paths = rimz::StatePaths::under(workspace_id, tmp.path()).unwrap();
+    let zellij_native = launch_setup(
+        &native_cfg,
+        &rimz::config::AgentSpecSources::default(),
+        tmp.path(),
+        &runtime,
+        &state_paths,
+        MuxName::Zellij,
+        fixtures::fixture_now(),
+    );
+    assert!(zellij_native.use_zellij_editor_chord);
+    let tmux_native = launch_setup(
+        &native_cfg,
+        &rimz::config::AgentSpecSources::default(),
+        tmp.path(),
+        &runtime,
+        &state_paths,
+        MuxName::Tmux,
+        fixtures::fixture_now(),
+    );
+    assert!(!tmux_native.use_zellij_editor_chord);
+
+    let mut rimz_cfg = MachineConfig::default();
+    rimz_cfg.room.style = rimz::config::RoomStyle::Rimz;
+    let zellij_rimz = launch_setup(
+        &rimz_cfg,
+        &rimz::config::AgentSpecSources::default(),
+        tmp.path(),
+        &runtime,
+        &state_paths,
+        MuxName::Zellij,
+        fixtures::fixture_now(),
+    );
+    assert!(!zellij_rimz.use_zellij_editor_chord);
 }

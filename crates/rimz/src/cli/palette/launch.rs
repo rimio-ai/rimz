@@ -8,6 +8,7 @@ use rimz::agents::{EffortAuthority, ModelCatalog, ModelEntry, find_definition, f
 use rimz::config::tiers::ModelTier;
 use rimz::config::{CombinationFields, CombinationKey, MachineConfig, PaletteConfig};
 use rimz::launch_history::{CombinationStats, LaunchHistoryView};
+use rimz::prompt_history::PromptEntry;
 use rimz::utils::path::normalize_path_lexical;
 
 use crate::cli::agents_cmd::draft::quote_word;
@@ -744,6 +745,11 @@ pub(super) struct LaunchSetup {
     pub(super) catalog: ModelCatalog,
     pub(super) history: FoldedHistory,
     pub(super) resolved_efforts: HashMap<CombinationKey, String>,
+    pub(super) prompt_history_enabled: bool,
+    pub(super) prompt_history: Vec<PromptEntry>,
+    pub(super) prompt_history_deleted_notice: bool,
+    pub(super) editor_name: String,
+    pub(super) use_zellij_editor_chord: bool,
     pub(super) now: Timestamp,
 }
 

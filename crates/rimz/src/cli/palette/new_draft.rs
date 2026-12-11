@@ -33,7 +33,9 @@ use super::launch::{
 };
 use super::model::{Action, Effect, FooterCommand, PaletteState, SelectedNewRow, command_line};
 use super::picker::FormField;
+use super::prompt_editor::{char_count_label, line_count_label};
 
+pub(super) const PROMPT_LIMIT_BYTES: usize = 120 * 1024;
 pub(super) const PREVIEW_FRESH_MAX_AGE: Duration = Duration::from_secs(30);
 pub(super) const REVALIDATION_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -562,6 +564,7 @@ pub(super) enum FormTone {
     Muted,
     Faint,
     Warn,
+    Alarm,
     Brand(String),
 }
 
@@ -597,6 +600,13 @@ impl FormSegment {
         Self {
             text: text.into(),
             tone: FormTone::Warn,
+        }
+    }
+
+    fn alarm(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: FormTone::Alarm,
         }
     }
 
@@ -915,11 +925,7 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
             args: base_args,
             effect: Effect::Launch,
         };
-        let footer = FooterCommand {
-            text: format!("$ {base_cmd}"),
-            prompt: action.split_trailing_prompt(),
-            enabled: true,
-        };
+        let footer = FooterCommand::from_action(&action, true);
         return build_ready_view(
             input,
             profile,
@@ -990,11 +996,7 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
                         args: argv,
                         effect: Effect::Launch,
                     };
-                    let footer = FooterCommand {
-                        text: format!("$ {cmd_line}"),
-                        prompt: action.split_trailing_prompt(),
-                        enabled: true,
-                    };
+                    let footer = FooterCommand::from_action(&action, true);
                     build_ready_view(
                         input,
                         profile,
@@ -1675,6 +1677,19 @@ fn validate_blocking(input: &ResolveInput<'_>, fields: &ResolvedFields) -> Optio
         return Some(DraftBlock::Error {
             notice: new_pane_unavailable_notice(),
             hint: "fix the flag to launch",
+        });
+    }
+
+    if let Some(prompt) = fields.prompt.as_deref()
+        && prompt.len() > PROMPT_LIMIT_BYTES
+    {
+        return Some(DraftBlock::Error {
+            notice: format!(
+                "the prompt is {} KB; the limit is {} KB",
+                prompt.len().div_ceil(1024),
+                PROMPT_LIMIT_BYTES / 1024
+            ),
+            hint: "shorten the prompt",
         });
     }
 
@@ -2845,9 +2860,39 @@ fn project_form_and_strip(
         None => (vec![FormSegment::muted("generated")], None),
     };
 
-    let prompt_segs = match fields.prompt.as_deref() {
-        Some(prompt) => vec![FormSegment::body(prompt)],
-        None => vec![FormSegment::muted("none")],
+    let (prompt_segs, prompt_mark) = match fields.prompt.as_deref().filter(|p| !p.is_empty()) {
+        None => (vec![FormSegment::muted("none")], None),
+        Some(prompt) => {
+            let line_count = prompt.split('\n').count();
+            if prompt.len() > PROMPT_LIMIT_BYTES {
+                let kb = prompt.len().div_ceil(1024);
+                (
+                    vec![
+                        FormSegment::body(format!("{} · {kb} KB", line_count_label(line_count))),
+                        FormSegment::alarm(" ✗"),
+                    ],
+                    None,
+                )
+            } else if input.active_field == Some(FormField::Prompt) {
+                let char_count = prompt.chars().count();
+                (
+                    vec![FormSegment::body(format!(
+                        "{} · {}",
+                        line_count_label(line_count),
+                        char_count_label(char_count)
+                    ))],
+                    None,
+                )
+            } else if line_count > 1 {
+                let first_line = prompt.split('\n').next().unwrap_or("");
+                (
+                    vec![FormSegment::body(first_line), FormSegment::muted("…")],
+                    Some(line_count_label(line_count)),
+                )
+            } else {
+                (vec![FormSegment::body(prompt)], None)
+            }
+        }
     };
 
     let account_in_form = matches!(
@@ -2931,7 +2976,7 @@ fn project_form_and_strip(
             field: Some(FormField::Prompt),
             display: None,
             segments: prompt_segs,
-            mark: None,
+            mark: prompt_mark,
             mark_faint: false,
         },
     ];
