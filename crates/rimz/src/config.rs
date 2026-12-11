@@ -94,8 +94,8 @@ pub use agents::{
     split_embedded_profile, workflow_claims_profile,
 };
 pub(crate) use agents::{
-    ProfileKey, ProfileReferrer, qualify_profile_spec, repo_profile_key, resolve_profile_name,
-    retired_project_agents_key, split_profile_key,
+    ProfileKey, ProfileReferrer, profile_key_claimed, qualify_profile_spec, repo_profile_key,
+    resolve_profile_name, retired_project_agents_key, split_profile_key,
 };
 use animation::validate_glyph_cells;
 pub(crate) use animation::{
