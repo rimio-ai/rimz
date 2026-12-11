@@ -358,8 +358,9 @@ pub(in crate::cli) struct ResolutionPreview {
     pub(in crate::cli) warnings: Vec<PreviewWarning>,
 }
 
+/// Lexing failure reported alongside partial token spans from [`lex_spanned`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum LexError {
+pub(in crate::cli) enum LexError {
     UnclosedQuote,
     TrailingBackslash,
 }
@@ -1388,11 +1389,15 @@ fn flatten_clap_error(err: &clap::Error) -> String {
     }
 }
 
+/// One shell-lexed word from [`lex_spanned`] together with its byte span in the source query.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct SpannedWord {
-    word: String,
-    start: usize,
-    end: usize,
+pub(in crate::cli) struct SpannedWord {
+    /// Decoded word text after stripping quotes and escapes.
+    pub(in crate::cli) word: String,
+    /// Inclusive byte offset where this word starts in the input.
+    pub(in crate::cli) start: usize,
+    /// Exclusive byte offset where this word ends in the input.
+    pub(in crate::cli) end: usize,
     /// True only when a standalone trailing `\` (not attached to a word) ended the input.
     standalone_backslash: bool,
 }
@@ -1403,16 +1408,19 @@ impl AsRef<str> for SpannedWord {
     }
 }
 
+/// Tokenized words and any lexing error returned by [`lex_spanned`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct SpannedLex {
-    words: Vec<SpannedWord>,
-    error: Option<LexError>,
+pub(in crate::cli) struct SpannedLex {
+    /// Lexed words in input order, including any trailing unterminated piece on error.
+    pub(in crate::cli) words: Vec<SpannedWord>,
+    /// Lexing error encountered at the end of the input, if any.
+    pub(in crate::cli) error: Option<LexError>,
 }
 
 /// POSIX shell word lexer with `$'…'` ANSI-C quoting and literal word-leading `#`, returning each
 /// word with its byte span in `input`. On an open quote or trailing backslash, the unterminated
 /// trailing piece is recorded as the final entry with `end == input.len()` alongside `error`.
-fn lex_spanned(input: &str) -> SpannedLex {
+pub(in crate::cli) fn lex_spanned(input: &str) -> SpannedLex {
     enum State {
         Unquoted,
         SingleQuote,
