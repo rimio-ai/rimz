@@ -2553,11 +2553,11 @@
           "applicable": 14
         },
         "account": {
-          "supplied": 1,
+          "supplied": 2,
           "applicable": 14
         },
         "asks": {
-          "supplied": 16,
+          "supplied": 18,
           "applicable": 25
         },
         "subagents": {
@@ -2833,6 +2833,11 @@
               "unmet": []
             },
             {
+              "scenario": "resume_clears_ask",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "resume_session",
               "provenance": "captured",
               "unmet": []
@@ -2849,6 +2854,11 @@
             },
             {
               "scenario": "session_title",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "signed_out",
               "provenance": "captured",
               "unmet": []
             },
@@ -2894,6 +2904,11 @@
             },
             {
               "scenario": "unrelated_tool_wait",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "untrusted_folder",
               "provenance": "captured",
               "unmet": []
             }
@@ -3216,7 +3231,9 @@
               "state": "untested"
             },
             "account.signed_out_status": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "signed_out",
+              "provenance": "captured"
             },
             "account.five_hour_window": {
               "state": "untested"
@@ -3326,7 +3343,9 @@
               "state": "untested"
             },
             "asks.resume_clears_stale_ask": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "resume_clears_ask",
+              "provenance": "captured"
             },
             "asks.child_permission_attributed": {
               "state": "untested"
@@ -3335,7 +3354,9 @@
               "state": "untested"
             },
             "asks.untrusted_folder_guidance": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "untrusted_folder",
+              "provenance": "captured"
             },
             "asks.hook_trust_consent": {
               "state": "not_applicable"
