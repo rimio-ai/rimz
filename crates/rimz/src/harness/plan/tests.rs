@@ -10023,7 +10023,7 @@ fn finalize_warning_short_matches_palette_wording_and_keeps_display() {
         },
     };
     assert_eq!(
-        lowered.short_at(now).as_deref(),
+        lowered.short(now).as_deref(),
         Some("effort max is not on antigravity; runs at xhigh")
     );
     assert_eq!(
@@ -10040,7 +10040,7 @@ fn finalize_warning_short_matches_palette_wording_and_keeps_display() {
         },
     };
     assert_eq!(
-        dropped.short_at(now).as_deref(),
+        dropped.short(now).as_deref(),
         Some("effort high is not on droid; runs at its default")
     );
     assert_eq!(
@@ -10054,7 +10054,7 @@ fn finalize_warning_short_matches_palette_wording_and_keeps_display() {
         field: SkippedPresetField::EffortNeedsModel("high".to_owned()),
     };
     assert_eq!(
-        needs_model.short_at(now).as_deref(),
+        needs_model.short(now).as_deref(),
         Some("effort high needs a model on opencode; runs at its default")
     );
 
@@ -10064,7 +10064,7 @@ fn finalize_warning_short_matches_palette_wording_and_keeps_display() {
         field: SkippedPresetField::EffortNeedsModelSwitch("high".to_owned()),
     };
     assert_eq!(
-        needs_switch.short_at(now).as_deref(),
+        needs_switch.short(now).as_deref(),
         Some("effort high needs --model on opencode; keeps saved level")
     );
 
@@ -10073,14 +10073,14 @@ fn finalize_warning_short_matches_palette_wording_and_keeps_display() {
         agent: "antigravity",
         field: SkippedPresetField::Fast { alternative: None },
     };
-    assert_eq!(fast_unsupported.short_at(now), None);
+    assert_eq!(fast_unsupported.short(now), None);
 
     let fast_off = LaunchFinalizeWarning::SkippedField {
         profile: "coder".to_owned(),
         agent: "amp",
         field: SkippedPresetField::FastOff { fix: "run /fast" },
     };
-    assert_eq!(fast_off.short_at(now), None);
+    assert_eq!(fast_off.short(now), None);
 
     let tier_unmoved = LaunchFinalizeWarning::TierMoved {
         profile: "coder".to_owned(),
@@ -10092,7 +10092,7 @@ fn finalize_warning_short_matches_palette_wording_and_keeps_display() {
             unbuildable: Vec::new(),
         },
     };
-    assert_eq!(tier_unmoved.short_at(now), None);
+    assert_eq!(tier_unmoved.short(now), None);
 
     let tier_logged_out = LaunchFinalizeWarning::TierMoved {
         profile: "coder".to_owned(),
@@ -10108,7 +10108,7 @@ fn finalize_warning_short_matches_palette_wording_and_keeps_display() {
         },
     };
     assert_eq!(
-        tier_logged_out.short_at(now).as_deref(),
+        tier_logged_out.short(now).as_deref(),
         Some("tier senior skipped opus: logged out")
     );
 
@@ -10126,7 +10126,7 @@ fn finalize_warning_short_matches_palette_wording_and_keeps_display() {
         },
     };
     assert_eq!(
-        tier_exhausted.short_at(now),
+        tier_exhausted.short(now),
         Some(format!("tier senior skipped opus: out until {clock}"))
     );
 
@@ -10144,7 +10144,7 @@ fn finalize_warning_short_matches_palette_wording_and_keeps_display() {
         },
     };
     assert_eq!(
-        tier_exhausted_no_until.short_at(now).as_deref(),
+        tier_exhausted_no_until.short(now).as_deref(),
         Some("tier senior skipped opus: exhausted")
     );
 
@@ -10166,7 +10166,7 @@ fn finalize_warning_short_matches_palette_wording_and_keeps_display() {
         },
     };
     assert_eq!(
-        tier_daily_cap.short_at(now).as_deref(),
+        tier_daily_cap.short(now).as_deref(),
         Some("tier senior skipped opus: daily cap $12 of $10")
     );
 
@@ -10191,7 +10191,7 @@ fn finalize_warning_short_matches_palette_wording_and_keeps_display() {
         },
     };
     assert_eq!(
-        tier_monthly_and_unbuildable.short_at(now).as_deref(),
+        tier_monthly_and_unbuildable.short(now).as_deref(),
         Some("tier principal skipped opus: not buildable; astra: monthly cap $55 of $50")
     );
 
@@ -10202,7 +10202,7 @@ fn finalize_warning_short_matches_palette_wording_and_keeps_display() {
         effective: PermissionMode::Auto,
     };
     assert_eq!(
-        remapped.short_at(now).as_deref(),
+        remapped.short(now).as_deref(),
         Some("auto-approve is not on antigravity; runs in auto mode")
     );
     assert!(
@@ -10216,7 +10216,7 @@ fn finalize_warning_short_matches_palette_wording_and_keeps_display() {
         agent: "codex",
     };
     assert_eq!(
-        as_yolo.short_at(now).as_deref(),
+        as_yolo.short(now).as_deref(),
         Some("auto-approve runs as yolo on codex")
     );
 
@@ -10253,7 +10253,7 @@ fn finalize_warning_short_matches_palette_wording_and_keeps_display() {
         },
     ];
     for warning in non_row {
-        assert_eq!(warning.short_at(now), None, "{warning:?}");
+        assert_eq!(warning.short(now), None, "{warning:?}");
     }
 }
 

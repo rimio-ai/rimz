@@ -297,7 +297,7 @@ impl PreviewWarning {
     /// entry.
     pub(in crate::cli) fn short(&self, now: jiff::Timestamp) -> Option<String> {
         match self {
-            Self::Finalize(warning) => warning.short_at(now),
+            Self::Finalize(warning) => warning.short(now),
             Self::AccountUnavailable {
                 login,
                 reason,
@@ -318,11 +318,7 @@ impl PreviewWarning {
                     format!("{login} is exhausted")
                 }
                 rimz::agents::TierSkipReason::DailyCap { window, .. } => {
-                    let label = if *window == Some(rimz::agents::BudgetWindow::Month) {
-                        "monthly"
-                    } else {
-                        "daily"
-                    };
+                    let label = rimz::agents::TierSkipReason::cap_window_label(*window);
                     format!("{login} is at its {label} cap")
                 }
             }),
