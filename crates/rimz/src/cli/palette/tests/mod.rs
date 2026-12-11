@@ -11459,6 +11459,7 @@ fn preview_worker_resolves_effort_baseline_under_explicit_effort() {
         repo_root: Some(dir.path().to_path_buf()),
         runtime_paths,
         state_paths,
+        now: fixtures::fixture_now(),
     }));
 
     let mut state = picker_test_state(None, FoldedHistory::default());
@@ -13542,5 +13543,260 @@ fn preview_error_keeps_still_launches_tail_at_60_cols_and_shows_detail() {
             && multi_buf.contains("/tmp/accounts.json")
             && multi_buf.contains("key must be a string"),
         "plan view error state must render multi-line explain stderr detail:\n{multi_buf}"
+    );
+}
+
+#[test]
+fn preview_worker_uses_injected_clock_for_account_ttl_and_rate_limit_reset() {
+    const CASE_ENV: &str = "RIMZ_PALETTE_WORKER_INJECTED_CLOCK";
+    let test_name = "cli::palette::tests::preview_worker_uses_injected_clock_for_account_ttl_and_rate_limit_reset";
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use jiff::SignedDuration;
+    use rimz::agents::account::{
+        AccountProbeError, AccountsCache, ProviderRecord, RateLimitCacheEntry, RateLimitsCache,
+        RecordedLogin,
+    };
+    use rimz::agents::{AgentRateLimits, RateLimitWindow, RateLimitWindowScope, TierSkipReason};
+    use rimz::config::MachineConfig;
+    use rimz::harness::plan::CachedAccountStatus;
+    use rimz::ids::{AgentKind, LoginKey, WorkspaceId};
+    use rimz::{RuntimePaths, StatePaths};
+
+    let rimz_home = PathBuf::from(std::env::var_os("RIMZ_HOME").expect("isolated RIMZ_HOME"));
+    let agents_dir = rimz_home.join("agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    std::fs::write(
+        agents_dir.join("brainstormer.md"),
+        "---\ndescription: Brainstormer.\nharness: claude\nmodel: opus\neffort: high\n---\nBody.\n",
+    )
+    .unwrap();
+    let mut machine: MachineConfig =
+        toml::from_str("[tiers]\nsenior = ['opus', 'astra']\n").expect("machine config");
+    machine.agents.profiles.0.insert(
+        "brainstormer".to_owned(),
+        toml::from_str(
+            "agent = 'claude'\nmodel = 'opus'\neffort = 'high'\ndescription = 'Brainstormer.'",
+        )
+        .unwrap(),
+    );
+    let machine = Arc::new(machine);
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws = WorkspaceId::from_project_root(dir.path());
+    let runtime_paths = RuntimePaths::under(ws.clone(), dir.path()).unwrap();
+    let state_paths = StatePaths::under(ws, dir.path()).unwrap();
+    runtime_paths.ensure_dirs().unwrap();
+
+    let base_now = fixtures::fixture_now();
+    let probed_at = base_now
+        .checked_sub(SignedDuration::from_mins(3))
+        .expect("probed timestamp");
+    let probed_ms = u64::try_from(probed_at.as_millisecond()).expect("non-negative ms");
+    let codex_default = LoginKey::default_for(AgentKind::new_unchecked("codex"));
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &runtime_paths.shared_accounts_path(),
+        &AccountsCache {
+            logins: [(
+                codex_default,
+                ProviderRecord {
+                    probed_at_ms: probed_ms,
+                    ok: false,
+                    consecutive_failures: 1,
+                    probe_error: Some(AccountProbeError::SpawnFailed),
+                    login: Some(RecordedLogin::LoggedOut),
+                    login_at_ms: Some(probed_ms),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        },
+    )
+    .unwrap();
+
+    let reset_at = base_now
+        .checked_add(SignedDuration::from_hours(1))
+        .expect("reset timestamp");
+    let claude_default = LoginKey::default_for(AgentKind::new_unchecked("claude"));
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &RateLimitsCache::shared_path(&runtime_paths),
+        &RateLimitsCache {
+            entries: [(
+                claude_default.into(),
+                RateLimitCacheEntry {
+                    limits: AgentRateLimits {
+                        windows: vec![RateLimitWindow {
+                            scope: Some(RateLimitWindowScope {
+                                id: "model:opus".to_owned(),
+                                label: "opus".to_owned(),
+                            }),
+                            used_percentage: Some(100),
+                            duration_mins: Some(300),
+                            resets_at: Some(reset_at),
+                            ..Default::default()
+                        }],
+                    },
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let run_worker = |query: &str, now: jiff::Timestamp| -> super::new_draft::PreviewOutcome {
+        let mut worker = super::new_draft::PreviewWorker::new();
+        worker.set_env(Arc::new(super::new_draft::PreviewEnv {
+            machine: Arc::clone(&machine),
+            project_root: dir.path().to_path_buf(),
+            repo_root: Some(dir.path().to_path_buf()),
+            runtime_paths: runtime_paths.clone(),
+            state_paths: state_paths.clone(),
+            now,
+        }));
+        let mut state = picker_test_state(None, FoldedHistory::default());
+        press_text(&mut state, query);
+        let req = state.preview_request_needed().expect("req");
+        let t0 = Instant::now();
+        state.sync_preview_key(Some(req.key.clone()), t0);
+        worker.request_immediate(req);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while worker.is_busy() || state.current_preview().is_none() {
+            worker.poll(&mut state, t0 + Duration::from_millis(5));
+            assert!(Instant::now() < deadline, "preview worker timed out");
+            std::thread::yield_now();
+        }
+        state
+            .current_preview()
+            .expect("resolved preview")
+            .outcome
+            .clone()
+    };
+
+    let within_ttl = run_worker("brain --model astra --account default", base_now);
+    match within_ttl {
+        PreviewOutcome::Resolved(preview) => {
+            assert_eq!(
+                preview.account.as_ref().map(|a| &a.status),
+                Some(&CachedAccountStatus::Unavailable(TierSkipReason::LoggedOut)),
+                "worker inside 10m TTL must read failed-probe LoggedOut via PreviewEnv.now"
+            );
+        }
+        other => panic!("expected resolved preview inside TTL, got {other:?}"),
+    }
+
+    let past_ttl = run_worker(
+        "brain --model astra --account default",
+        base_now
+            .checked_add(SignedDuration::from_mins(15))
+            .expect("past TTL"),
+    );
+    match past_ttl {
+        PreviewOutcome::Resolved(preview) => {
+            assert_eq!(
+                preview.account.as_ref().map(|a| &a.status),
+                Some(&CachedAccountStatus::Unknown),
+                "worker past 10m TTL must expire failed-probe LoggedOut via PreviewEnv.now"
+            );
+        }
+        other => panic!("expected resolved preview past TTL, got {other:?}"),
+    }
+
+    let before_reset = run_worker(
+        "brain --tier senior",
+        reset_at
+            .checked_sub(SignedDuration::from_mins(10))
+            .expect("before reset"),
+    );
+    match before_reset {
+        PreviewOutcome::Resolved(preview) => {
+            assert_eq!(
+                preview.model.as_deref(),
+                Some("astra"),
+                "worker before resets_at must route past exhausted opus"
+            );
+        }
+        other => panic!("expected resolved preview before reset, got {other:?}"),
+    }
+
+    let after_reset = run_worker(
+        "brain --tier senior",
+        reset_at
+            .checked_add(SignedDuration::from_mins(10))
+            .expect("after reset"),
+    );
+    match after_reset {
+        PreviewOutcome::Resolved(preview) => {
+            assert_eq!(
+                preview.model.as_deref(),
+                Some("opus"),
+                "worker after resets_at must keep opus"
+            );
+        }
+        other => panic!("expected resolved preview after reset, got {other:?}"),
+    }
+}
+
+#[test]
+fn preview_account_logged_out_fixture_is_time_dependent_and_stable_under_fixed_clock() {
+    const CASE_ENV: &str = "RIMZ_PALETTE_FIXTURE_LOGGED_OUT_CLOCK";
+    let test_name = "cli::palette::tests::preview_account_logged_out_fixture_is_time_dependent_and_stable_under_fixed_clock";
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    use jiff::SignedDuration;
+
+    let rimz_home = PathBuf::from(std::env::var_os("RIMZ_HOME").expect("isolated RIMZ_HOME"));
+    let render_at = |now: jiff::Timestamp| -> String {
+        let history_dir = rimz_home.join("launch-history");
+        if history_dir.exists() {
+            std::fs::remove_dir_all(&history_dir).expect("clear isolated launch history");
+        }
+        let mut state = fixtures::build_preview_account_logged_out_at(now);
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true))
+    };
+
+    let base_now = fixtures::fixture_now();
+    let first_text = render_at(base_now);
+    let second_text = render_at(base_now);
+    assert_eq!(
+        first_text, second_text,
+        "preview_account_logged_out must be deterministic under the fixed clock"
+    );
+    assert!(
+        first_text.contains("codex@default ⚠")
+            && first_text.contains("codex@default is logged out")
+            && first_text.contains("3m ago"),
+        "fixture at base clock must render checked-3m-ago logged-out warning:\n{first_text}"
+    );
+
+    let later_within_ttl = base_now
+        .checked_add(SignedDuration::from_mins(4))
+        .expect("later within TTL");
+    let shifted_text = render_at(later_within_ttl);
+    assert!(
+        shifted_text.contains("7m ago") && !shifted_text.contains("3m ago"),
+        "fixture checked-age text must advance with the injected clock:\n{shifted_text}"
+    );
+
+    let past_ttl = base_now
+        .checked_add(SignedDuration::from_mins(15))
+        .expect("past TTL");
+    let expired_text = render_at(past_ttl);
+    assert!(
+        !expired_text.contains("codex@default ⚠")
+            && !expired_text.contains("codex@default is logged out"),
+        "fixture evaluated past 10m TTL must drop failed-probe logged-out warning:\n{expired_text}"
     );
 }

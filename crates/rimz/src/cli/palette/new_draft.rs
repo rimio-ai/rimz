@@ -220,6 +220,7 @@ pub(super) struct PreviewEnv {
     pub(super) repo_root: Option<PathBuf>,
     pub(super) runtime_paths: RuntimePaths,
     pub(super) state_paths: StatePaths,
+    pub(super) now: Timestamp,
 }
 
 struct PreviewShared {
@@ -299,7 +300,7 @@ impl PreviewWorker {
                 lane: lane.as_ref(),
                 cwd: &env.project_root,
                 repo_root: env.repo_root.as_deref(),
-                now: jiff::Timestamp::now(),
+                now: env.now,
             };
             match draft.preview(&ctx) {
                 Ok(preview) => PreviewOutcome::Resolved(Box::new(preview)),

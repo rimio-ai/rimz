@@ -12,7 +12,7 @@ use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
 use rimz::agents::ModelCatalog;
-use rimz::agents::account::{AccountsCache, ProviderRecord, RecordedLogin};
+use rimz::agents::account::{AccountProbeError, AccountsCache, ProviderRecord, RecordedLogin};
 use rimz::config::{CombinationFields, CombinationKey, MachineConfig, ThemeConfig};
 use rimz::ids::{AgentKind, LoginKey, PaneId, WorkspaceId};
 use rimz::launch_history::{self, LaunchOrigin};
@@ -2613,6 +2613,31 @@ impl FixturePreviewEnv {
         .expect("write fixture accounts cache");
     }
 
+    fn write_failed_probe_accounts_cache(&self, entries: &[(&str, RecordedLogin, Timestamp)]) {
+        let mut logins = BTreeMap::new();
+        for &(key, login, checked_at) in entries {
+            let parsed = key.parse::<LoginKey>().expect("fixture login key");
+            let ms = u64::try_from(checked_at.as_millisecond()).unwrap_or(0);
+            logins.insert(
+                parsed,
+                ProviderRecord {
+                    probed_at_ms: ms,
+                    ok: false,
+                    consecutive_failures: 1,
+                    probe_error: Some(AccountProbeError::SpawnFailed),
+                    login: Some(login),
+                    login_at_ms: Some(ms),
+                    ..Default::default()
+                },
+            );
+        }
+        rimz::disk::atomic::write_temp_then_rename_cache(
+            &self.runtime.shared_accounts_path(),
+            &AccountsCache { logins },
+        )
+        .expect("write failed-probe fixture accounts cache");
+    }
+
     fn write_corrupt_accounts_cache(&self) {
         std::fs::write(self.runtime.shared_accounts_path(), "{corrupt")
             .expect("write corrupt fixture accounts cache");
@@ -2676,7 +2701,7 @@ impl FixturePreviewEnv {
         .expect("create managed fixture worktree");
     }
 
-    fn preview_outcome(&self, query: &str) -> PreviewOutcome {
+    fn preview_outcome(&self, query: &str, now: Timestamp) -> PreviewOutcome {
         let DraftParse::Ready(draft) = LaunchDraft::parse(query) else {
             panic!("fixture preview query must parse: {query:?}");
         };
@@ -2688,7 +2713,7 @@ impl FixturePreviewEnv {
             lane: None,
             cwd: &self.project,
             repo_root: Some(&self.project),
-            now: fixture_now(),
+            now,
         };
         match draft.preview(&ctx) {
             Ok(preview) => PreviewOutcome::resolved(preview),
@@ -2704,7 +2729,11 @@ fn run_fixture_preview(state: &mut PaletteState, env: &FixturePreviewEnv) {
     let req = state
         .preview_request_needed()
         .expect("fixture state must produce a preview request");
-    let outcome = env.preview_outcome(&req.query);
+    let now = state
+        .launch_setup()
+        .expect("fixture state must have launch setup")
+        .now;
+    let outcome = env.preview_outcome(&req.query, now);
     state.apply_preview_result(PreviewResult {
         key: req.key,
         outcome,
@@ -2754,8 +2783,11 @@ fn build_preview_tier_moves_provider() -> PaletteState {
     state
 }
 
-fn build_preview_account_logged_out() -> PaletteState {
-    let mut state = build_new_recents();
+pub(crate) fn build_preview_account_logged_out_at(now: Timestamp) -> PaletteState {
+    let mut setup = places8(seed_history6());
+    setup.now = now;
+    let mut state = PaletteState::new(Mode::New, Some(pane(1)), SESSION).with_launch(setup);
+    state.refresh(room16(), true);
     type_chars(&mut state, "brain --model astra --account default");
     let env = FixturePreviewEnv::new(
         "auto-approve",
@@ -2764,13 +2796,17 @@ fn build_preview_account_logged_out() -> PaletteState {
         &[],
         None,
     );
-    env.write_accounts_cache(&[(
+    env.write_failed_probe_accounts_cache(&[(
         "codex@default",
         RecordedLogin::LoggedOut,
-        Some(minutes_ago(3)),
+        minutes_ago(3),
     )]);
     run_fixture_preview(&mut state, &env);
     state
+}
+
+fn build_preview_account_logged_out() -> PaletteState {
+    build_preview_account_logged_out_at(fixture_now())
 }
 
 fn build_preview_refused() -> PaletteState {
@@ -2840,9 +2876,13 @@ fn build_enter_new_warning() -> PaletteState {
         panic!("enter_new_warning fixture must trigger revalidation check");
     };
     env.write_accounts_cache(&[("claude@hooloovoo", RecordedLogin::LoggedOut, None)]);
+    let now = state
+        .launch_setup()
+        .expect("enter_new_warning must have launch setup")
+        .now;
     let outcome = state.apply_preview_result_checked(PreviewResult {
         key: req.key,
-        outcome: env.preview_outcome(&req.query),
+        outcome: env.preview_outcome(&req.query, now),
         resolved_at: stale_now + Duration::from_millis(40),
     });
     assert_eq!(outcome, PreviewApplyOutcome::Updated);
