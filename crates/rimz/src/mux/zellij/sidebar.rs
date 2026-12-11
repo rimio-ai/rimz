@@ -363,7 +363,7 @@ impl ZellijBackend {
             }
             let replaced: HashSet<u64> = replacing
                 .iter()
-                .filter_map(|pane| ZellijPaneId::try_from(pane).ok()?.terminal_id())
+                .filter_map(ZellijPaneId::terminal_id_of)
                 .collect();
             let anchor = if lone_anchor_missed || !self.supports_no_focus() {
                 None
@@ -376,7 +376,7 @@ impl ZellijBackend {
                 work.next().filter(|_| work.next().is_none())
             } else {
                 replacing.iter().find_map(|pane| {
-                    let id = ZellijPaneId::try_from(pane).ok()?.terminal_id()?;
+                    let id = ZellijPaneId::terminal_id_of(pane)?;
                     let candidate = sidebar_pane(&before_panes, tab_id, id)?;
                     let excluded = replaced
                         .iter()
@@ -730,10 +730,7 @@ impl ZellijBackend {
         let [viewed] = view.viewed_panes.as_slice() else {
             return;
         };
-        let Some(viewed) = ZellijPaneId::try_from(viewed)
-            .ok()
-            .and_then(ZellijPaneId::terminal_id)
-        else {
+        let Some(viewed) = ZellijPaneId::terminal_id_of(viewed) else {
             return;
         };
         let Ok(panes) = self.raw_listed_panes(session, RECONCILE_LIST_TIMEOUT) else {

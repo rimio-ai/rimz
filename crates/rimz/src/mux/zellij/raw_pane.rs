@@ -135,12 +135,9 @@ impl WidthMemo {
         floor: Option<u64>,
     ) -> crate::mux::Result<WidthStep> {
         ensure_pane_backend(pane, crate::ids::MuxName::Zellij)?;
-        let pane_id = ZellijPaneId::try_from(pane)
-            .ok()
-            .and_then(ZellijPaneId::terminal_id)
-            .ok_or_else(|| {
-                super::output_error(format!("target pane `{pane}` has no numeric topology id"))
-            })?;
+        let pane_id = ZellijPaneId::terminal_id_of(pane).ok_or_else(|| {
+            super::output_error(format!("target pane `{pane}` has no numeric topology id"))
+        })?;
         let stamp = StampedPath::of(&pane_topology_cache_path(runtime));
         if self
             .slot
@@ -208,10 +205,7 @@ pub(super) fn floating_panes_in_anchor_view(
     panes: &[PaneTopologyPane],
     anchor: &PaneId,
 ) -> Vec<PaneId> {
-    let Some(anchor_raw) = ZellijPaneId::try_from(anchor)
-        .ok()
-        .and_then(ZellijPaneId::terminal_id)
-    else {
+    let Some(anchor_raw) = ZellijPaneId::terminal_id_of(anchor) else {
         return Vec::new();
     };
     let Some(anchor_tab) = panes
@@ -313,14 +307,10 @@ pub(super) fn sidebar_dock_verdict(
     })
 }
 
-/// Every live work pane in a nested sidebar shape, ordered from right to left
-/// for `stack-panes`. A newly added sidebar can stack this full set to recover
-/// from Zellij mounting it into one row; repair of an existing user layout uses
-/// [`repairable_nested_work_pane_ids`] and keeps multi-column layouts intact.
-pub(super) fn nested_work_pane_ids(
+fn nested_work_panes<'a>(
     sidebar: &PaneTopologyPane,
-    panes: &[PaneTopologyPane],
-) -> Option<Vec<u64>> {
+    panes: &'a [PaneTopologyPane],
+) -> Option<Vec<&'a PaneTopologyPane>> {
     if sidebar_dock_verdict(sidebar, panes, &HashSet::new()) != Some(SidebarDock::NestedRow) {
         return None;
     }
@@ -336,7 +326,23 @@ pub(super) fn nested_work_pane_ids(
         return None;
     }
     work.sort_by_key(|pane| (std::cmp::Reverse(pane.pane_x.unwrap_or(0)), pane.id));
-    Some(work.into_iter().map(|pane| pane.id).collect())
+    Some(work)
+}
+
+/// Every live work pane in a nested sidebar shape, ordered from right to left
+/// for `stack-panes`. A newly added sidebar can stack this full set to recover
+/// from Zellij mounting it into one row; repair of an existing user layout uses
+/// [`repairable_nested_work_pane_ids`] and keeps multi-column layouts intact.
+pub(super) fn nested_work_pane_ids(
+    sidebar: &PaneTopologyPane,
+    panes: &[PaneTopologyPane],
+) -> Option<Vec<u64>> {
+    Some(
+        nested_work_panes(sidebar, panes)?
+            .into_iter()
+            .map(|pane| pane.id)
+            .collect(),
+    )
 }
 
 /// Pane ids in the narrow nested-sidebar shape that RimZ can safely repair:
@@ -348,21 +354,7 @@ pub(super) fn repairable_nested_work_pane_ids(
     panes: &[PaneTopologyPane],
 ) -> Option<Vec<u64>> {
     let sidebar_cols = sidebar.pane_columns?;
-    if sidebar_dock_verdict(sidebar, panes, &HashSet::new()) != Some(SidebarDock::NestedRow) {
-        return None;
-    }
-
-    let mut work: Vec<&PaneTopologyPane> = panes
-        .iter()
-        .filter(|pane| {
-            pane.tab_position == sidebar.tab_position
-                && pane.is_live_terminal()
-                && !is_sidebar_pane(pane)
-        })
-        .collect();
-    if work.len() < 2 {
-        return None;
-    }
+    let work = nested_work_panes(sidebar, panes)?;
 
     let mut has_live_intruder = false;
     let mut right_column_x = None;
@@ -385,7 +377,6 @@ pub(super) fn repairable_nested_work_pane_ids(
         return None;
     }
 
-    work.sort_by_key(|pane| (std::cmp::Reverse(pane.pane_x.unwrap_or(0)), pane.id));
     Some(work.into_iter().map(|pane| pane.id).collect())
 }
 
