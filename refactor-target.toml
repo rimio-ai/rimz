@@ -258,7 +258,7 @@ surface-budget = 58
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1475
+surface-budget = 1481
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -455,7 +455,7 @@ surface-budget = 30
 
 [[module]]
 path = "crates/rimz/src/worktree"
-surface-budget = 105
+surface-budget = 107
 
 # Ratchet CLI-to-CLI surfaces for future workflow rehomes out of the CLI.
 [[module]]
@@ -730,7 +730,7 @@ allowed-dependencies = [
     "store::writer",
     "workspace",
 ]
-surface-budget = 64
+surface-budget = 70
 
 [[module]]
 path = "crates/rimz/src/harness/resume.rs"

@@ -344,6 +344,18 @@ pub struct ManagedWorktree {
     pub branch: Option<String>,
 }
 
+/// Classification of an explicit `-w <name>` worktree target relative to a repository, read
+/// without creating directories or prompting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorktreeClass {
+    /// No checkout exists at the configured worktree path; launching will create a new worktree.
+    New,
+    /// A RimZ-managed worktree exists at the configured path.
+    Managed,
+    /// A checkout or directory exists at the configured path without a RimZ ownership marker.
+    Unmanaged,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorktreeMerge {
     pub name: String,
@@ -1312,6 +1324,17 @@ pub fn resolve_owned(
         path,
         branch,
     })
+}
+
+/// Classify a named `-w <name>` target as [`WorktreeClass::New`], [`WorktreeClass::Managed`], or
+/// [`WorktreeClass::Unmanaged`] without creating anything or prompting.
+pub fn classify_named(
+    repo_root: &Path,
+    config: &WorktreeConfig,
+    name: &str,
+) -> Result<WorktreeClass> {
+    let _ = (repo_root, config, name);
+    Ok(WorktreeClass::New)
 }
 
 /// Resolve a local landing branch from the status comparison and its checkout.

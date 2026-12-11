@@ -371,6 +371,7 @@ junior = ["unowned-model", "sol", "sonnet"]
                 .to_vec(),
             default: Some("high".to_owned()),
             max_runs_as: Some("xhigh".to_owned()),
+            unlisted_levels_pass_through: false,
         }
     );
     let carbon = catalog.entry_for("carbon").unwrap();
@@ -381,6 +382,7 @@ junior = ["unowned-model", "sol", "sonnet"]
             levels: ["low", "medium", "high"].map(str::to_owned).to_vec(),
             default: Some("high".to_owned()),
             max_runs_as: Some("high".to_owned()),
+            unlisted_levels_pass_through: false,
         }
     );
 
@@ -393,6 +395,7 @@ junior = ["unowned-model", "sol", "sonnet"]
             levels: Vec::new(),
             default: None,
             max_runs_as: None,
+            unlisted_levels_pass_through: false,
         }
     );
 
@@ -409,6 +412,7 @@ junior = ["unowned-model", "sol", "sonnet"]
             .to_vec(),
             default: None,
             max_runs_as: None,
+            unlisted_levels_pass_through: false,
         }
     );
 
@@ -421,6 +425,7 @@ junior = ["unowned-model", "sol", "sonnet"]
             levels: usual(),
             default: Some("xhigh".to_owned()),
             max_runs_as: None,
+            unlisted_levels_pass_through: false,
         }
     );
     let fable = catalog.entry_for("fable").unwrap();
@@ -435,6 +440,7 @@ junior = ["unowned-model", "sol", "sonnet"]
             levels: usual(),
             default: Some("xhigh".to_owned()),
             max_runs_as: None,
+            unlisted_levels_pass_through: false,
         }
     );
 
@@ -447,6 +453,7 @@ junior = ["unowned-model", "sol", "sonnet"]
             levels: usual(),
             default: Some("xhigh".to_owned()),
             max_runs_as: None,
+            unlisted_levels_pass_through: false,
         }
     );
 
@@ -459,6 +466,7 @@ junior = ["unowned-model", "sol", "sonnet"]
             levels: usual(),
             default: None,
             max_runs_as: None,
+            unlisted_levels_pass_through: false,
         }
     );
 
@@ -471,6 +479,7 @@ junior = ["unowned-model", "sol", "sonnet"]
             levels: Vec::new(),
             default: None,
             max_runs_as: None,
+            unlisted_levels_pass_through: false,
         }
     );
 
@@ -484,6 +493,7 @@ junior = ["unowned-model", "sol", "sonnet"]
             levels: usual(),
             default: None,
             max_runs_as: None,
+            unlisted_levels_pass_through: false,
         }
     );
 }
@@ -849,6 +859,7 @@ fn aliases_sources_and_tier_profiles_behave_as_specified() {
             levels: ["low", "medium", "high"].map(str::to_owned).to_vec(),
             default: Some("high".to_owned()),
             max_runs_as: Some("high".to_owned()),
+            unlisted_levels_pass_through: false,
         }
     );
 

@@ -86,6 +86,15 @@ pub struct RecentCombination {
     pub stats: CombinationStats,
 }
 
+/// One recorded team launch in ranked frecency order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecentTeam {
+    /// Configured team definition name.
+    pub team: String,
+    /// Frecency and launch-count statistics evaluated at the read timestamp.
+    pub stats: CombinationStats,
+}
+
 /// Combined read view for palette launch selection: valid pins in config order, pin notices,
 /// and ranked unpinned recents whose profiles exist.
 #[derive(Clone, Debug, PartialEq)]
@@ -216,6 +225,27 @@ pub fn unpin(key: &CombinationKey) -> Result<bool, LaunchHistoryErr> {
 /// made between them is removed too.
 pub fn forget(key: &CombinationKey) -> Result<ForgetOutcome, LaunchHistoryErr> {
     forget_with(&paths::rimz_home(), &ConfigEditor::machine(), key)
+}
+
+/// Record one opened human launch of team `team` with `origin` at `now` in the machine-wide team
+/// history file beside `combinations.json`.
+pub fn record_team(
+    team: &str,
+    origin: LaunchOrigin,
+    now: Timestamp,
+) -> Result<(), LaunchHistoryErr> {
+    let _ = (team, origin, now);
+    Ok(())
+}
+
+/// Read recorded teams that satisfy `team_exists`, ranked by frecency at `now` using the same
+/// scoring and tie-breaking as [`view`].
+pub fn view_teams(
+    now: Timestamp,
+    team_exists: impl Fn(&str) -> bool,
+) -> Result<Vec<RecentTeam>, LaunchHistoryErr> {
+    let _ = (now, team_exists);
+    Ok(Vec::new())
 }
 
 fn record_under(

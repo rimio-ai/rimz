@@ -98,6 +98,7 @@ impl PreviewWorker {
                 room: Some((&env.runtime_paths, &env.state_paths)),
                 lane: lane.as_ref(),
                 cwd: &env.project_root,
+                repo_root: None,
             };
             match draft.preview(&ctx) {
                 Ok(preview) => PreviewOutcome::Resolved(preview.effort),

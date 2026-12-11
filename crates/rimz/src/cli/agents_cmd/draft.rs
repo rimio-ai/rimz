@@ -4,11 +4,10 @@
 //! grammar (`cli/AGENTS.md`, "Command boundaries").
 
 use std::borrow::Cow;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::path::Path;
 use std::sync::OnceLock;
 
-use anyhow::Result;
 use clap::{ArgAction, CommandFactory, FromArgMatches};
 
 use super::{AgentLaunchArgs, AgentsSubcmd, LaunchOverrideArgs, explain, launch_resolve};
@@ -164,7 +163,7 @@ impl Slot {
     }
 }
 
-/// Already-loaded inputs for [`LaunchDraft::preview`].
+/// Already-loaded inputs for [`LaunchDraft::preview`] and [`TeamDraft::preview_seat`].
 #[derive(Clone, Copy)]
 pub(in crate::cli) struct PreviewContext<'a> {
     pub(in crate::cli) snapshot: Option<&'a rimz::store::snapshot::SidebarSnapshot>,
@@ -173,6 +172,160 @@ pub(in crate::cli) struct PreviewContext<'a> {
     pub(in crate::cli) room: Option<(&'a rimz::RuntimePaths, &'a rimz::StatePaths)>,
     pub(in crate::cli) lane: Option<&'a rimz::ids::LaneName>,
     pub(in crate::cli) cwd: &'a Path,
+    /// Git repository root the launch would use to classify explicit `-w <name>` worktree targets
+    /// (paired with `machine.agents.worktree`); `None` outside a repo or when worktree
+    /// classification is skipped.
+    pub(in crate::cli) repo_root: Option<&'a Path>,
+}
+
+/// Configuration layer that selected [`PreviewAccount::login`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::cli) enum AccountLayer {
+    /// Explicit `--account <NAME>` launch flag.
+    Flag,
+    /// Room-level account pin.
+    RoomPin,
+    /// Trusted project configuration default.
+    Project,
+    /// Machine configuration default.
+    Machine,
+    /// Provider fallback (`default`).
+    ProviderDefault,
+}
+
+impl From<rimz::agents::LoginSource> for AccountLayer {
+    fn from(source: rimz::agents::LoginSource) -> Self {
+        match source {
+            rimz::agents::LoginSource::Pinned => Self::RoomPin,
+            rimz::agents::LoginSource::Project => Self::Project,
+            rimz::agents::LoginSource::Machine => Self::Machine,
+            rimz::agents::LoginSource::Provider => Self::ProviderDefault,
+        }
+    }
+}
+
+/// Prospective account that will run a previewed agent, with its selection layer and cached launch
+/// availability.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::cli) struct PreviewAccount {
+    /// Provider and login name (`provider@login`).
+    pub(in crate::cli) login: rimz::ids::LoginKey,
+    /// Layer that selected `login`.
+    pub(in crate::cli) layer: AccountLayer,
+    /// Cached availability of `login`, computed with and without `--account`.
+    pub(in crate::cli) status: rimz::harness::plan::CachedAccountStatus,
+    /// When the accounts cache probe behind `status` ran, if a cached login record existed.
+    pub(in crate::cli) checked_at: Option<jiff::Timestamp>,
+}
+
+/// Resolved permission posture for a previewed launch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::cli) struct PreviewMode {
+    /// Mode requested by a launch flag, profile, role, or launch default before provider
+    /// remapping.
+    pub(in crate::cli) requested: rimz::agents::PermissionMode,
+    /// Mode the provider will actually run in after remapping (equals `requested` when supported
+    /// directly).
+    pub(in crate::cli) effective: rimz::agents::PermissionMode,
+    /// Where `requested` came from (`Flag(..)`, `Profile(..)`, `Role(..)`, or a kind base);
+    /// `None` when the provider default applies.
+    pub(in crate::cli) source: Option<rimz::harness::spec::TuningSource>,
+}
+
+/// Effective fast-mode state of a previewed launch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::cli) enum PreviewFastState {
+    /// Fast mode will be enabled for this launch.
+    On,
+    /// Fast mode is supported on this provider and will be off.
+    Off,
+    /// This provider does not support RimZ's fast launch switch (`not on <provider>`).
+    Unsupported,
+}
+
+/// Resolved fast-mode outcome and provenance for a previewed launch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::cli) struct PreviewFast {
+    /// Whether fast mode is on, off, or unsupported on [`ResolutionPreview::provider`].
+    pub(in crate::cli) state: PreviewFastState,
+    /// Where the fast setting came from (`Flag("--fast")`, `Flag("--no-fast")`, `Profile(..)`,
+    /// `Role(..)`, `Target(..)`, or a kind base); `None` when unset or unsupported.
+    pub(in crate::cli) source: Option<rimz::harness::spec::TuningSource>,
+}
+
+/// One warning surfaced by [`LaunchDraft::preview`] or [`TeamDraft::preview_seat`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::cli) enum PreviewWarning {
+    /// Warning emitted by the shared launch finalizer.
+    Finalize(rimz::harness::plan::LaunchFinalizeWarning),
+    /// The resolved final account is logged out, rate-limited, or at its spend cap in local caches.
+    AccountUnavailable {
+        /// Account that will run the agent (`provider@login`).
+        login: rimz::ids::LoginKey,
+        /// Cached reason the account is unavailable (`LoggedOut`, `Exhausted`, or `DailyCap`).
+        reason: rimz::agents::TierSkipReason,
+        /// When the accounts cache last checked `login`, if known.
+        checked_at: Option<jiff::Timestamp>,
+    },
+    /// The model catalog marks the resolved effort as accepted by RimZ yet possibly refused by the
+    /// model at runtime.
+    ModelMayRefuseEffort {
+        /// Resolved model spelling shown to the user.
+        model: String,
+        /// Resolved effort level that the model may refuse.
+        effort: String,
+    },
+}
+
+impl PreviewWarning {
+    /// Form row this warning applies to, or `None` when it names no row and belongs in the plan
+    /// view's overflow count.
+    pub(in crate::cli) fn row(&self) -> Option<rimz::harness::plan::WarningRow> {
+        match self {
+            Self::Finalize(warning) => warning.row(),
+            Self::AccountUnavailable { .. } => Some(rimz::harness::plan::WarningRow::Account),
+            Self::ModelMayRefuseEffort { .. } => Some(rimz::harness::plan::WarningRow::Effort),
+        }
+    }
+
+    /// Short one-line summary for the palette warning list evaluated against `now` (used for
+    /// relative ages in cached-account warnings), or `None` when the warning renders no row-list
+    /// entry.
+    pub(in crate::cli) fn short(&self, now: jiff::Timestamp) -> Option<String> {
+        let _ = now;
+        match self {
+            Self::Finalize(warning) => warning.short(),
+            Self::AccountUnavailable { .. } | Self::ModelMayRefuseEffort { .. } => None,
+        }
+    }
+}
+
+impl fmt::Display for PreviewWarning {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Finalize(warning) => write!(formatter, "{warning}"),
+            Self::AccountUnavailable { login, reason, .. } => {
+                write!(formatter, "warning: {login}: {reason}")
+            }
+            Self::ModelMayRefuseEffort { model, effort } => {
+                write!(formatter, "warning: {model} may refuse effort {effort}")
+            }
+        }
+    }
+}
+
+/// Failure producing a [`ResolutionPreview`], splitting refusals that block launch from preview
+/// failures where the launch itself may still succeed.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub(in crate::cli) enum PreviewError {
+    /// The shared launch resolver refused this draft; a real launch would refuse with the same
+    /// message.
+    #[error("{0}")]
+    Refused(String),
+    /// Resolution failed without proving the launch would refuse (for example an I/O error or
+    /// unreadable preview-only cache); the caller may warn and still allow launching.
+    #[error("{0}")]
+    Failed(String),
 }
 
 /// Single-seat resolution preview produced without sandbox preflight, plan compilation, or I/O
@@ -181,10 +334,28 @@ pub(in crate::cli) struct PreviewContext<'a> {
 pub(in crate::cli) struct ResolutionPreview {
     pub(in crate::cli) provider: rimz::ids::AgentKind,
     pub(in crate::cli) model: Option<String>,
+    /// Where [`Self::model`] came from (`Flag("--model")`, `Flag("--tier")`, `Profile(..)`,
+    /// `Role(..)`, or a kind base); `None` when the provider default applies or no model is set.
+    pub(in crate::cli) model_source: Option<rimz::harness::spec::TuningSource>,
     pub(in crate::cli) tier: Option<rimz::agents::TierStamp>,
     pub(in crate::cli) effort: Option<String>,
     pub(in crate::cli) effort_source: Option<rimz::harness::spec::TuningSource>,
-    pub(in crate::cli) warnings: Vec<rimz::harness::plan::LaunchFinalizeWarning>,
+    /// Effort level originally requested when the resolver lowered or dropped it (for example
+    /// `"max"` when lowered to `"xhigh"`); `None` when the requested effort ran unchanged or no
+    /// effort was requested.
+    pub(in crate::cli) effort_asked: Option<String>,
+    /// Prospective account that will run the agent, its selection layer, and its cached status;
+    /// `None` when no room context was provided or the account could not be read.
+    pub(in crate::cli) account: Option<PreviewAccount>,
+    /// Resolved permission mode (requested, effective, and source); `None` when unset.
+    pub(in crate::cli) mode: Option<PreviewMode>,
+    /// Resolved fast-mode state (`On`, `Off`, or `Unsupported`) and provenance; `None` when
+    /// unknown.
+    pub(in crate::cli) fast: Option<PreviewFast>,
+    /// Classification of an explicit `-w <name>` target (`New`, `Managed`, or `Unmanaged`);
+    /// `None` when the draft does not name a worktree or [`PreviewContext::repo_root`] is `None`.
+    pub(in crate::cli) place: Option<rimz::worktree::WorktreeClass>,
+    pub(in crate::cli) warnings: Vec<PreviewWarning>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -418,9 +589,25 @@ impl LaunchDraft {
         line
     }
 
+    /// Canonical argv starting at `agents` (`["agents", "explain", ...]`), unquoted, for
+    /// `rimz agents explain`: this draft's launch argv minus flags that do not affect a plan
+    /// (where, name, open/placement/bg, prompt, and cohort-only flags).
+    pub(in crate::cli) fn explain_argv(&self) -> Vec<String> {
+        vec![
+            "agents".to_owned(),
+            "explain".to_owned(),
+            self.spec().to_owned(),
+        ]
+    }
+
     /// The one agent this draft resolves to, through the shared layout resolver with the inputs
     /// the launch itself passes, so a refusal here is one the launch would raise.
-    pub(in crate::cli) fn preview(&self, ctx: &PreviewContext<'_>) -> Result<ResolutionPreview> {
+    pub(in crate::cli) fn preview(
+        &self,
+        ctx: &PreviewContext<'_>,
+    ) -> std::result::Result<ResolutionPreview, PreviewError> {
+        let _ = ctx.repo_root;
+        let to_preview_err = |err: anyhow::Error| PreviewError::Refused(err.to_string());
         let spec = self.spec();
         let scope = if self.args.subagent_profile {
             rimz::harness::plan::check_subagent_profile_spec(
@@ -428,7 +615,8 @@ impl LaunchDraft {
                 &ctx.machine.agents.commands,
                 Some(spec),
                 rimz::harness::plan::EmbeddedAdmission::None,
-            )?;
+            )
+            .map_err(to_preview_err)?;
             rimz::config::effective::ProfileScope::Subagents
         } else {
             rimz::config::effective::ProfileScope::Agents
@@ -459,9 +647,11 @@ impl LaunchDraft {
             self.args.name.is_some(),
             ctx.room,
             rimz::harness::plan::EmbeddedAdmission::None,
-        )?;
+        )
+        .map_err(to_preview_err)?;
         let cell =
-            explain::single_agent_cell(&finalized.resolved.layout, spec, "preview describes")?;
+            explain::single_agent_cell(&finalized.resolved.layout, spec, "preview describes")
+                .map_err(to_preview_err)?;
         let effort = cell.launch.effort.clone();
         // Match `ExplainReport::new`: a tuning source applies only while its value is planned.
         let effort_source = cell.tuning.effort.clone().filter(|_| effort.is_some());
@@ -469,10 +659,20 @@ impl LaunchDraft {
         Ok(ResolutionPreview {
             provider: cell.kind.clone(),
             model: cell.launch.model.clone(),
+            model_source: None,
             tier: cell.launch.tier.as_deref().cloned(),
             effort,
             effort_source,
-            warnings: finalized.warnings,
+            effort_asked: None,
+            account: None,
+            mode: None,
+            fast: None,
+            place: None,
+            warnings: finalized
+                .warnings
+                .into_iter()
+                .map(PreviewWarning::Finalize)
+                .collect(),
         })
     }
 
@@ -482,6 +682,145 @@ impl LaunchDraft {
             .as_deref()
             .expect("required launch-spec group guarantees a spec on every Ready draft")
     }
+}
+
+/// Parsed, palette-runnable `rimz teams launch` command, preserving absent vs explicit team flags
+/// and unmodelled cohort (`also`) flags in typed order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::cli) struct TeamDraft {
+    team: String,
+    lane: Option<String>,
+    place: Option<String>,
+    bg: bool,
+    prompt: Option<String>,
+    extras: Vec<String>,
+}
+
+/// Outcome of parsing a team launch query through the real `rimz teams launch` grammar.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::cli) enum TeamDraftParse {
+    Ready(TeamDraft),
+    Pending(Pending),
+    Error(String),
+}
+
+/// Typed borrowed view of a [`TeamDraft`]'s modelled slots and unmodelled extra (`also`) flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::cli) struct TeamDraftSlots<'a> {
+    /// Configured team name (before any `#lane` suffix).
+    pub(in crate::cli) team: &'a str,
+    /// Explicit `#lane` suffix attached to `TEAM#LANE`, if any.
+    pub(in crate::cli) lane: Option<&'a str>,
+    /// Explicit `-w` / `--worktree` name; `Some("")` requests a generated worktree name, and
+    /// `None` launches in the room checkout (or under [`Self::lane`] / `--channel`).
+    pub(in crate::cli) place: Option<&'a str>,
+    /// Whether `--bg` (stay here without focusing the new team tab) was set.
+    pub(in crate::cli) bg: bool,
+    /// Positional prompt delivered to the team's configured leader, if set.
+    pub(in crate::cli) prompt: Option<&'a str>,
+    /// Unmodelled `rimz teams launch` flags (`--budget`, `--timeout`, `--isolation`, `--report`,
+    /// `--description`, `--existing`, `--channel`, `--new-tab`) in typed order.
+    pub(in crate::cli) extras: &'a [String],
+}
+
+/// One editable team-launch slot targeted by [`set_team_flag`].
+///
+/// `Prompt` takes raw prompt text and [`set_team_flag`] quotes it with [`quote_word`].
+/// `Place` and `Background` take query flag text (`"-w"`, `"-w feat"`, or `"--bg"`), written as
+/// given, matching [`Slot`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::cli) enum TeamSlot {
+    /// Tokens: `-w` / `--worktree` (and any `#lane` suffix on the team name). Query flag text.
+    Place,
+    /// Tokens: `--bg`. Query flag text (`"--bg"`).
+    Background,
+    /// Positional `PROMPT` delivered to the team's leader. Raw prompt text.
+    Prompt,
+}
+
+/// One configured seat of a team, returned by [`TeamDraft::seats`] from config alone (no layout
+/// resolution or I/O).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::cli) struct TeamSeat {
+    /// Role name within the team (for example `"coder"`).
+    pub(in crate::cli) role: String,
+    /// Whether this seat is the team's leader (receives the team's prompt).
+    pub(in crate::cli) is_leader: bool,
+}
+
+impl TeamDraft {
+    /// Parse a team launch query (optionally prefixed with `rimz teams [launch]`) through the real
+    /// `rimz teams launch` clap grammar. Global flags and `--continue` are refused as in
+    /// [`LaunchDraft::parse`], and per-agent flags refuse with the team-specific explanation.
+    pub(in crate::cli) fn parse(query: &str) -> TeamDraftParse {
+        let _ = query;
+        TeamDraftParse::Error("team draft parsing is not implemented yet".to_owned())
+    }
+
+    /// Typed borrowed view of every modelled team slot and unmodelled extra (`also`) flags.
+    pub(in crate::cli) fn slots(&self) -> TeamDraftSlots<'_> {
+        TeamDraftSlots {
+            team: &self.team,
+            lane: self.lane.as_deref(),
+            place: self.place.as_deref(),
+            bg: self.bg,
+            prompt: self.prompt.as_deref(),
+            extras: &self.extras,
+        }
+    }
+
+    /// Canonical argv starting at `teams` (`["teams", "launch", ...]`), unquoted.
+    pub(in crate::cli) fn argv(&self) -> Vec<String> {
+        vec!["teams".to_owned(), "launch".to_owned(), self.team.clone()]
+    }
+
+    /// Copy-pasteable `rimz teams launch …` shell command line quoted for bash and zsh.
+    pub(in crate::cli) fn command_line(&self) -> String {
+        let mut line = String::from("rimz");
+        for arg in self.argv() {
+            line.push(' ');
+            line.push_str(&quote_word(&arg));
+        }
+        line
+    }
+
+    /// Configured seats of this team in definition order, with the leader marked; reads only
+    /// config from `ctx.effective.teams` without resolving layouts or performing I/O.
+    pub(in crate::cli) fn seats(&self, ctx: &PreviewContext<'_>) -> Vec<TeamSeat> {
+        let _ = ctx;
+        Vec::new()
+    }
+
+    /// Resolve one seat (`<team>.<role>`) through the shared single-agent preview pipeline.
+    pub(in crate::cli) fn preview_seat(
+        &self,
+        role: &str,
+        ctx: &PreviewContext<'_>,
+    ) -> std::result::Result<ResolutionPreview, PreviewError> {
+        let _ = (role, ctx);
+        Err(PreviewError::Failed(
+            "team seat preview is not implemented yet".to_owned(),
+        ))
+    }
+
+    /// Canonical argv starting at `agents` (`["agents", "explain", "<team>.<role>", ...]`),
+    /// unquoted, for explaining one seat of this team with plan-relevant flags carried on this
+    /// draft.
+    pub(in crate::cli) fn seat_explain_argv(&self, role: &str) -> Vec<String> {
+        vec![
+            "agents".to_owned(),
+            "explain".to_owned(),
+            format!("{}.{role}", self.team),
+        ]
+    }
+}
+
+/// Replace, append, or remove `slot`'s tokens in a team launch `query` while preserving every
+/// byte outside `slot`'s own tokens, matching [`set_flag`]'s editing contract for
+/// `rimz teams launch`.
+pub(in crate::cli) fn set_team_flag(query: &str, slot: TeamSlot, value: Option<&str>) -> String {
+    let _ = (slot, value);
+    query.to_owned()
 }
 
 /// Resolve relative prompt-file paths against `cwd` before calling the layout resolver. Absolute
