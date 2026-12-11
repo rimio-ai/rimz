@@ -1249,3 +1249,34 @@ fn attach_model_context_window_seeds_once_and_respects_prior_and_unreadable_stat
     assert_eq!(prior_calls.load(Ordering::Relaxed), 0);
     assert_eq!(price_calls.load(Ordering::Relaxed), 0);
 }
+
+#[test]
+fn every_checked_effort_list_ascends_along_the_canonical_scale() {
+    use super::{PresetField, StaticPresetMatcher};
+
+    let mut checked = 0;
+    for definition in crate::agents::all_definitions() {
+        let Some(StaticPresetMatcher::ValueFlag { values, .. }) = definition
+            .spec()
+            .launch
+            .static_preset_matcher(PresetField::Effort)
+        else {
+            continue;
+        };
+        let ranks: Vec<Option<usize>> = values
+            .iter()
+            .map(|level| {
+                super::CANONICAL_EFFORT_SCALE
+                    .iter()
+                    .position(|known| known == level)
+            })
+            .collect();
+        assert!(
+            ranks.iter().all(Option::is_some) && ranks.is_sorted_by(|left, right| left < right),
+            "{} effort levels {values:?} must ascend along the canonical scale",
+            definition.spec().kind
+        );
+        checked += 1;
+    }
+    assert!(checked >= 2, "expected Hermes and Antigravity effort lists");
+}

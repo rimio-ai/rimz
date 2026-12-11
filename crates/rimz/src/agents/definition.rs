@@ -377,6 +377,10 @@ pub struct LaunchSpec {
     pub no_session_flags: &'static [&'static str],
 }
 
+const CANONICAL_EFFORT_SCALE: &[&str] = &[
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
+
 impl LaunchSpec {
     pub const EMPTY: Self = Self {
         definitions: DefinitionSpec::EMPTY,
@@ -664,10 +668,6 @@ impl LaunchSpec {
         preset: &mut LaunchPreset,
         model: Option<&str>,
     ) -> Option<SkippedPresetField> {
-        const CANONICAL_EFFORT_SCALE: &[&str] = &[
-            "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
-        ];
-
         let range = self.effort_range(model)?;
         let current = preset.effort.as_deref()?;
         if range.contains(&current) {
