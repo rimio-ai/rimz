@@ -111,7 +111,6 @@ pub fn launch_layout(
         automation: None,
         leader_run: None,
         embedded_workflow: None,
-        account_amendments: Vec::new(),
     };
     match prepare_layout(request, interaction)? {
         Preparation::Prepared(prepared) => execute(*prepared, interaction),

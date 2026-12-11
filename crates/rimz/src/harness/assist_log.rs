@@ -181,17 +181,6 @@ pub enum Assist {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unbuildable: Vec<crate::agents::TierUnbuildable>,
     },
-    AccountAmendment {
-        kind: AgentKind,
-        agent_id: AgentSessionId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        label: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        profile: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        from: Option<crate::ids::LoginName>,
-        to: crate::ids::LoginName,
-    },
     AutoRedeem {
         kind: String,
         /// The account the credit was redeemed on; records older than the
@@ -466,25 +455,6 @@ pub fn record_tier_fallbacks(identities: &[crate::store::writer::AgentLaunchIden
             Some(&identity.name),
             &identity.launch,
         );
-    }
-}
-
-pub(crate) fn record_account_amendments(identities: &[crate::store::writer::AgentLaunchIdentity]) {
-    for identity in identities {
-        let Some(stamp) = identity.launch.account_amendment.as_ref() else {
-            continue;
-        };
-        append(&AssistRecord {
-            at: Timestamp::now(),
-            assist: Assist::AccountAmendment {
-                kind: identity.kind.clone(),
-                agent_id: identity.agent_id.clone(),
-                label: Some(identity.name.clone()),
-                profile: identity.launch.profile.clone(),
-                from: stamp.from.clone(),
-                to: identity.launch.login.clone().unwrap_or_default(),
-            },
-        });
     }
 }
 

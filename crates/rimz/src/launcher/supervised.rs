@@ -318,12 +318,6 @@ fn prepare(
         .transpose()?
         .flatten();
     let mut throttle_turn = request.throttle_turn.clone();
-    let mut account_amendments = run_layout
-        .as_ref()
-        .map(|(args, _)| args.account_amendments.clone())
-        .unwrap_or_default();
-    let mut supervised_first_pick: Option<(crate::ids::AgentKind, Option<crate::ids::LoginName>)> =
-        None;
     let mut gated = false;
     if !is_resume {
         let start_class = start_gate::classify_start(
@@ -332,7 +326,7 @@ fn prepare(
             has_loop_fire,
             crate::harness::ancestry::workflow_run_env().is_some(),
         );
-        if start_gate::should_forecast(start_class, &machine_config) {
+        if start_gate::should_forecast(start_class) {
             let groups = if let Some((args, _)) = &run_layout {
                 start_gate::forecast_layout_groups(
                     snapshot.as_ref(),
@@ -367,7 +361,6 @@ fn prepare(
                     &room_logins,
                     &machine_config.accounts,
                 )?;
-                supervised_first_pick = Some((cell.kind.clone(), asked.clone()));
                 vec![(cell.kind, asked, 1)]
             };
             let (gate_task, gate_fire) = start_gate::gate_task_and_fire(
@@ -382,10 +375,10 @@ fn prepare(
                 &machine_config.agents.worktree,
                 worktree_name.as_deref(),
             )?;
-            let decision = start_gate::run_gate(
+            if let Some(turn) = start_gate::run_gate(
                 start_class,
                 &start_gate::GateContext {
-                    machine: &machine_config,
+                    throttle: &machine_config.throttle,
                     root: &workspace.project_root,
                     checkout: &checkout,
                     task: &gate_task,
@@ -394,11 +387,9 @@ fn prepare(
                 },
                 &groups,
                 interaction,
-            )?;
-            if decision.turn.is_some() {
-                throttle_turn = decision.turn;
+            )? {
+                throttle_turn = Some(turn);
             }
-            account_amendments = decision.amendments;
             gated = true;
         }
     }
@@ -424,22 +415,6 @@ fn prepare(
     }
     let team_lane = super::resolve::lane_team_context(snapshot.as_ref(), lane.as_ref());
     let plan_caller = hydrated_caller.as_ref().or(caller.as_ref());
-    let matched_amendment = if run_layout.is_none() {
-        supervised_first_pick.as_ref().and_then(|(kind, asked)| {
-            account_amendments
-                .iter()
-                .find(|amendment| &amendment.kind == kind && &amendment.asked == asked)
-                .cloned()
-        })
-    } else {
-        None
-    };
-    let amended_request = matched_amendment.as_ref().map(|amendment| {
-        let mut next = request.clone();
-        next.login = crate::store::writer::LaunchLogin::Pinned(amendment.answered.clone());
-        next
-    });
-    let request = amended_request.as_ref().unwrap_or(request);
     let mut loaded_effective = None;
     let mut history_effective = None;
     let (layout, team_name, inferred_lane, leader_index) = if let Some((args, _)) = &run_layout {
@@ -447,7 +422,7 @@ fn prepare(
             crate::harness::plan::EmbeddedAdmission::None,
             crate::harness::plan::EmbeddedAdmission::Workflow,
         );
-        let finalized = super::resolve::resolve_finalized_layout_with_amendments(
+        let finalized = super::resolve::resolve_finalized_layout(
             snapshot.as_ref(),
             &machine_config,
             &effective,
@@ -460,10 +435,7 @@ fn prepare(
             lane.as_ref(),
             args.launch.name.is_some(),
             Some((store.runtime_paths(), store.paths())),
-            Some(workspace.project_root.as_path()),
             embedded,
-            false,
-            &account_amendments,
         )?;
         for warning in &finalized.warnings {
             interaction.notice(Notice::LaunchWarning(warning))?;
@@ -589,12 +561,8 @@ fn prepare(
         if let Cell::Agent(cell) = row {
             cell.launch.automation.clone_from(&automation);
             cell.launch.add_dirs.clone_from(&add_dirs);
-            if let Some(amendment) = &matched_amendment {
-                start_gate::apply_amendment(cell, amendment);
-            }
         }
     }
-    start_gate::notify_applied_amendments(&layout, interaction)?;
     let agent_cell = layout
         .agent_cells()
         .nth(leader_index)

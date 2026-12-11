@@ -13,7 +13,7 @@ use super::start_gate;
 use super::stop::{self, StopRoom};
 use super::{LaunchOutcome, Preparation, Unattended};
 use crate::harness::block::{self, BlockName, Caller};
-use crate::harness::throttle::{AccountAmendment, StepGate, Turn};
+use crate::harness::throttle::{StepGate, Turn};
 use crate::harness::workflow_run::{
     Admit, LaunchEnding, Launched, Look, Pin, Room, Seen, StepFacts,
 };
@@ -177,7 +177,7 @@ fn window_condition(clause: &str) -> String {
 pub(crate) struct WorkflowRoom {
     state: StatePaths,
     run: WorkflowRunId,
-    admitted: RefCell<Option<(Turn, Vec<AccountAmendment>)>>,
+    admitted: RefCell<Option<Turn>>,
 }
 
 /// The room a call acts in, opened for that call.
@@ -267,13 +267,7 @@ impl WorkflowRoom {
             .mux;
         let cwd = launch.cwd.clone();
         let automation = self.step_stamp(block, object)?;
-        let (throttle_turn, account_amendments) = self
-            .admitted
-            .borrow_mut()
-            .take()
-            .map_or((None, Vec::new()), |(turn, amendments)| {
-                (Some(turn), amendments)
-            });
+        let throttle_turn = self.admitted.borrow_mut().take();
         Ok(super::LayoutRequest {
             context: super::LaunchContext {
                 workspace: ctx.workspace,
@@ -321,7 +315,6 @@ impl WorkflowRoom {
                 completion: super::RunCompletion::Detached,
             }),
             embedded_workflow: owner.map(str::to_owned),
-            account_amendments,
         })
     }
 
@@ -600,7 +593,7 @@ impl Room for WorkflowRoom {
         skip: bool,
         owner: Option<&str>,
     ) -> Admit {
-        let mut seats = match self.demand(block, object, owner) {
+        let seats = match self.demand(block, object, owner) {
             Ok(seats) => seats,
             Err(error) => return Admit::Refuse(format!("{error:#}")),
         };
@@ -621,37 +614,8 @@ impl Room for WorkflowRoom {
         };
         self.admitted.borrow_mut().take();
         match crate::harness::throttle::admit_step(&root, base, groups, skip) {
-            StepGate::Go(turn, amendments) => {
-                if !skip && !amendments.is_empty() {
-                    let mut amended = false;
-                    for seat in &mut seats {
-                        if let Some(amendment) = amendments.iter().find(|amendment| {
-                            amendment.kind == seat.kind && amendment.asked == seat.account
-                        }) && seat.account.as_ref() != Some(&amendment.answered)
-                        {
-                            seat.account = Some(amendment.answered.clone());
-                            amended = true;
-                        }
-                    }
-                    if amended {
-                        let windows = crate::harness::when::WindowReadings::new(
-                            runtime.as_ref(),
-                            Timestamp::now(),
-                        );
-                        match short_headroom(&seats, base, &windows) {
-                            Ok(Some(hold)) => {
-                                drop(turn);
-                                return Admit::Hold(hold, None);
-                            }
-                            Err(refusal) => {
-                                drop(turn);
-                                return Admit::Refuse(refusal);
-                            }
-                            Ok(None) => {}
-                        }
-                    }
-                }
-                *self.admitted.borrow_mut() = Some((turn, amendments));
+            StepGate::Go(turn) => {
+                *self.admitted.borrow_mut() = Some(turn);
                 Admit::Go
             }
             // A step that skips capacity launches whatever the gate answers.

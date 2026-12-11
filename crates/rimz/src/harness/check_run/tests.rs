@@ -66,24 +66,6 @@ fn run_check_captures_output_status_and_timeout() {
 }
 
 #[test]
-fn capture_apart_keeps_stdout_separate_from_stderr() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let outcome = run_check(
-        dir.path(),
-        "printf 'account=work\\n'; printf 'debug noise\\nsecond\\n' >&2",
-        Duration::from_secs(1),
-        CheckEcho::CaptureApart,
-        &BTreeMap::new(),
-    )
-    .expect("check ran");
-    assert!(outcome.passed);
-    assert_eq!(outcome.stdout(), Some("account=work\n"));
-    assert_eq!(outcome.stderr_line(), "debug noise");
-    assert!(outcome.output.contains("account=work"));
-    assert!(outcome.output.contains("debug noise"));
-}
-
-#[test]
 fn hosted_check_publishes_its_process_group_and_tees_both_streams() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("check.log");

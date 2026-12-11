@@ -74,7 +74,6 @@ pub struct LayoutRequest {
     /// The installed workflow whose embedded definitions this launch may resolve, set for an
     /// `agent` step owned by an installed workflow.
     pub(crate) embedded_workflow: Option<String>,
-    pub(crate) account_amendments: Vec<crate::harness::throttle::AccountAmendment>,
 }
 
 #[derive(Default)]
@@ -626,7 +625,6 @@ pub fn prepare_layout(
         .leader_run
         .as_ref()
         .and_then(|leader| leader.throttle_turn.clone());
-    let mut account_amendments = std::mem::take(&mut args.account_amendments);
     if args.launch.selection == Selection::Fresh {
         let start_class = start_gate::classify_start(
             args.starter,
@@ -634,7 +632,7 @@ pub fn prepare_layout(
             has_loop_fire,
             ancestry::workflow_run_env().is_some(),
         );
-        if start_gate::should_forecast(start_class, &machine_config) {
+        if start_gate::should_forecast(start_class) {
             let forecast = start_gate::forecast_layout_groups(
                 snapshot.as_ref(),
                 &machine_config,
@@ -683,10 +681,10 @@ pub fn prepare_layout(
                     &machine_config.agents.worktree,
                     explicit_worktree_name.as_deref(),
                 )?;
-                let decision = start_gate::run_gate(
+                if let Some(turn) = start_gate::run_gate(
                     start_class,
                     &start_gate::GateContext {
-                        machine: &machine_config,
+                        throttle: &machine_config.throttle,
                         root: &workspace.project_root,
                         checkout: &checkout,
                         task: &gate_task,
@@ -695,11 +693,9 @@ pub fn prepare_layout(
                     },
                     &forecast.groups,
                     interaction,
-                )?;
-                if decision.turn.is_some() {
-                    throttle_turn = decision.turn;
+                )? {
+                    throttle_turn = Some(turn);
                 }
-                account_amendments = decision.amendments;
                 projection = store.runtime_projection(crate::RuntimeScope::Audit)?;
                 if args.launch.spec.is_some() && lane.is_some() {
                     snapshot = Some(ctx.store.snapshot_cached()?);
@@ -727,7 +723,7 @@ pub fn prepare_layout(
         warnings,
         inferred_lane,
         qualified_spec,
-    } = resolve::resolve_finalized_layout_with_amendments(
+    } = resolve::resolve_finalized_launch(
         snapshot.as_ref(),
         &machine_config,
         &effective,
@@ -747,10 +743,8 @@ pub fn prepare_layout(
         args.launch.qualifying_lane(lane.as_ref()),
         args.launch.name.is_some(),
         Some((store.runtime_paths(), store.paths())),
-        Some(workspace.project_root.as_path()),
         embedded,
         args.launch.teams_scene,
-        &account_amendments,
     )
     .inspect_err(|err| {
         if let Some(err) = err.downcast_ref::<crate::harness::plan::LaunchFinalizeError>() {
@@ -787,7 +781,6 @@ pub fn prepare_layout(
         mut layout,
         team_name,
     } = resolved;
-    start_gate::notify_applied_amendments(&layout, interaction)?;
     let pick_session = args.launch.selection == Selection::Picker;
     if pick_session {
         validate_picker(&layout, team_name.as_deref())?;

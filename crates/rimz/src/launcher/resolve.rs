@@ -14,13 +14,11 @@ use crate::harness::plan::{
     ResolvedLaunch,
 };
 use crate::harness::spec::Cell;
-use crate::harness::throttle::AccountAmendment;
 use crate::ids::LaneName;
 use crate::store::snapshot::SidebarSnapshot;
 use anyhow::{Context, Result, bail};
 
 use super::LaunchOverrides;
-use super::start_gate;
 
 #[derive(Debug)]
 pub struct FinalizedLaunch {
@@ -50,7 +48,7 @@ pub fn resolve_finalized_layout(
     room: Option<(&crate::RuntimePaths, &crate::StatePaths)>,
     embedded: EmbeddedAdmission<'_>,
 ) -> Result<FinalizedLaunch> {
-    resolve_finalized_layout_with_amendments(
+    resolve_finalized_launch(
         snapshot,
         machine_config,
         effective,
@@ -63,10 +61,57 @@ pub fn resolve_finalized_layout(
         lane,
         enforce_name_cardinality,
         room,
-        None,
         embedded,
         false,
-        &[],
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared launch inputs keep typed overrides, room context, and team-scene mode explicit"
+)]
+pub(super) fn resolve_finalized_launch(
+    snapshot: Option<&SidebarSnapshot>,
+    machine_config: &MachineConfig,
+    effective: &LaunchAgents,
+    scope: ProfileScope,
+    spec: Option<&str>,
+    prompt: Option<&str>,
+    overrides: &LaunchOverrides,
+    budget: Option<BudgetSpec>,
+    max_turns: Option<u32>,
+    lane: Option<&LaneName>,
+    enforce_name_cardinality: bool,
+    room: Option<(&crate::RuntimePaths, &crate::StatePaths)>,
+    embedded: EmbeddedAdmission<'_>,
+    team_only: bool,
+) -> Result<FinalizedLaunch> {
+    let mut selection = selection_of(machine_config, overrides);
+    if let Some((runtime, state)) = room.filter(|_| overrides.login.is_none()) {
+        let availability = crate::harness::plan::LaunchAvailability::read(
+            runtime,
+            state,
+            machine_config,
+            jiff::Timestamp::now(),
+        );
+        selection =
+            selection.availability(move |kind, model| availability.unavailable(kind, model));
+    }
+    resolve_routed(
+        snapshot,
+        machine_config,
+        effective,
+        scope,
+        spec,
+        prompt,
+        overrides,
+        budget,
+        max_turns,
+        lane,
+        enforce_name_cardinality,
+        &selection,
+        embedded,
+        team_only,
     )
 }
 
@@ -111,180 +156,6 @@ pub(super) fn forecast_layout(
         enforce_name_cardinality,
     )?;
     Ok((resolved, qualified_spec))
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shared launch inputs keep typed overrides, room context, and start-gate amendments explicit"
-)]
-pub(super) fn resolve_finalized_layout_with_amendments(
-    snapshot: Option<&SidebarSnapshot>,
-    machine_config: &MachineConfig,
-    effective: &LaunchAgents,
-    scope: ProfileScope,
-    spec: Option<&str>,
-    prompt: Option<&str>,
-    overrides: &LaunchOverrides,
-    budget: Option<BudgetSpec>,
-    max_turns: Option<u32>,
-    lane: Option<&LaneName>,
-    enforce_name_cardinality: bool,
-    room: Option<(&crate::RuntimePaths, &crate::StatePaths)>,
-    project_root: Option<&Path>,
-    embedded: EmbeddedAdmission<'_>,
-    team_only: bool,
-    amendments: &[AccountAmendment],
-) -> Result<FinalizedLaunch> {
-    if amendments.is_empty() {
-        let selection = routed_selection(machine_config, overrides, room);
-        return resolve_routed(
-            snapshot,
-            machine_config,
-            effective,
-            scope,
-            spec,
-            prompt,
-            overrides,
-            budget,
-            max_turns,
-            lane,
-            enforce_name_cardinality,
-            &selection,
-            embedded,
-            team_only,
-            &[],
-        );
-    }
-    let unrouted_selection = selection_of(machine_config, overrides);
-    let (mut first_pick, inferred_lane, qualified_spec) = qualify_and_resolve(
-        snapshot,
-        machine_config,
-        effective,
-        scope,
-        spec,
-        lane,
-        &unrouted_selection,
-        embedded,
-        team_only,
-    )?;
-    let effective_spec = qualified_spec.as_deref().or(spec);
-    let preset = validate_resolved_launch_inputs(
-        effective_spec,
-        prompt,
-        overrides,
-        effective,
-        scope,
-        &machine_config.agents.commands,
-        &first_pick,
-        enforce_name_cardinality,
-    )?;
-    let matched: Vec<Option<&AccountAmendment>> =
-        if let (Some((_, state)), Some(project_root)) = (room, project_root) {
-            let seats = start_gate::forecast_layout_seats(
-                &first_pick.layout,
-                state,
-                project_root,
-                machine_config,
-                overrides.login.as_ref(),
-            )?;
-            seats
-                .iter()
-                .map(|seat| {
-                    amendments.iter().find(|amendment| {
-                        amendment.kind == seat.kind && amendment.asked == seat.account
-                    })
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-    if matched.iter().all(Option::is_none) {
-        let selection = routed_selection(machine_config, overrides, room);
-        return resolve_routed(
-            snapshot,
-            machine_config,
-            effective,
-            scope,
-            spec,
-            prompt,
-            overrides,
-            budget,
-            max_turns,
-            lane,
-            enforce_name_cardinality,
-            &selection,
-            embedded,
-            team_only,
-            &[],
-        );
-    }
-    if matched.iter().any(Option::is_none) && overrides.login.is_none() && room.is_some() {
-        let selection = routed_selection(machine_config, overrides, room);
-        let (routed, _, _) = qualify_and_resolve(
-            snapshot,
-            machine_config,
-            effective,
-            scope,
-            spec,
-            lane,
-            &selection,
-            embedded,
-            team_only,
-        )?;
-        let mut agent_index = 0usize;
-        for (first_row, routed_row) in first_pick
-            .layout
-            .columns
-            .iter_mut()
-            .flat_map(|column| &mut column.rows)
-            .zip(
-                routed
-                    .layout
-                    .columns
-                    .into_iter()
-                    .flat_map(|column| column.rows),
-            )
-        {
-            if matches!(first_row, Cell::Agent(_)) {
-                if matched.get(agent_index).copied().flatten().is_none() {
-                    *first_row = routed_row;
-                }
-                agent_index += 1;
-            }
-        }
-    }
-    finalize_resolved_layout(
-        first_pick,
-        preset,
-        inferred_lane,
-        qualified_spec,
-        machine_config,
-        effective,
-        scope,
-        overrides,
-        budget,
-        max_turns,
-        &matched,
-    )
-}
-
-fn routed_selection(
-    machine_config: &MachineConfig,
-    overrides: &LaunchOverrides,
-    room: Option<(&crate::RuntimePaths, &crate::StatePaths)>,
-) -> crate::config::Selection {
-    let mut selection = selection_of(machine_config, overrides);
-    if let Some((runtime, state)) = room.filter(|_| overrides.login.is_none()) {
-        let availability = crate::harness::plan::LaunchAvailability::read(
-            runtime,
-            state,
-            machine_config,
-            jiff::Timestamp::now(),
-        );
-        selection =
-            selection.availability(move |kind, model| availability.unavailable(kind, model));
-    }
-    selection
 }
 
 /// The launch's `--harness`, `--model` and `--tier` over the machine's tier table.
@@ -342,7 +213,6 @@ pub fn routable_kinds(
             &selection,
             EmbeddedAdmission::None,
             false,
-            &[],
         )?;
         let found = kinds.len();
         for kind in finalized.resolved.layout.agent_kinds() {
@@ -440,9 +310,8 @@ fn resolve_routed(
     selection: &crate::config::Selection,
     embedded: EmbeddedAdmission<'_>,
     team_only: bool,
-    matched_amendments: &[Option<&AccountAmendment>],
 ) -> Result<FinalizedLaunch> {
-    let (resolved, inferred_lane, qualified_spec) = qualify_and_resolve(
+    let (mut resolved, inferred_lane, qualified_spec) = qualify_and_resolve(
         snapshot,
         machine_config,
         effective,
@@ -464,38 +333,6 @@ fn resolve_routed(
         &resolved,
         enforce_name_cardinality,
     )?;
-    finalize_resolved_layout(
-        resolved,
-        preset,
-        inferred_lane,
-        qualified_spec,
-        machine_config,
-        effective,
-        scope,
-        overrides,
-        budget,
-        max_turns,
-        matched_amendments,
-    )
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "finalization applies overrides and matched start-gate amendments once per layout"
-)]
-fn finalize_resolved_layout(
-    mut resolved: ResolvedLaunch,
-    preset: LaunchPreset,
-    inferred_lane: Option<LaneName>,
-    qualified_spec: Option<String>,
-    machine_config: &MachineConfig,
-    effective: &LaunchAgents,
-    scope: ProfileScope,
-    overrides: &LaunchOverrides,
-    budget: Option<BudgetSpec>,
-    max_turns: Option<u32>,
-    matched_amendments: &[Option<&AccountAmendment>],
-) -> Result<FinalizedLaunch> {
     let warnings = crate::harness::plan::finalize_launch_layout(
         &mut resolved.layout,
         LaunchFinalizeOptions {
@@ -515,23 +352,17 @@ fn finalize_resolved_layout(
             machine_config: Some(machine_config),
         },
     )?;
-    let mut agent_index = 0usize;
-    for cell in resolved
-        .layout
-        .columns
-        .iter_mut()
-        .flat_map(|column| &mut column.rows)
-    {
-        let Cell::Agent(cell) = cell else {
-            continue;
-        };
-        if let Some(login) = &overrides.login {
-            cell.launch.login = Some(login.clone());
+    if let Some(login) = &overrides.login {
+        for cell in resolved
+            .layout
+            .columns
+            .iter_mut()
+            .flat_map(|column| &mut column.rows)
+        {
+            if let Cell::Agent(cell) = cell {
+                cell.launch.login = Some(login.clone());
+            }
         }
-        if let Some(amendment) = matched_amendments.get(agent_index).copied().flatten() {
-            start_gate::apply_amendment(cell, amendment);
-        }
-        agent_index += 1;
     }
     Ok(FinalizedLaunch {
         resolved,
