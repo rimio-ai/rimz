@@ -523,3 +523,142 @@ fn recent_skips_legacy_account_amendment_and_unknown_assist_lines() {
         vec![redeem(10, "before"), resumed(20)]
     );
 }
+
+#[test]
+fn held_assist_log_matches_recent_across_appends_and_forced_rotation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut held = HeldAssistLog::new(dir.path());
+    assert!(!held.refresh());
+    assert!(held.records().is_empty());
+
+    let steps = [
+        (u64::MAX, redeem(10, "first")),
+        (u64::MAX, resumed(20)),
+        (1, compacted(30)),
+        (u64::MAX, idle_compacted(40)),
+        (1, restored(50)),
+        (u64::MAX, redeem(60, "sixth")),
+    ];
+    for (cap, record) in steps {
+        append_to(dir.path(), &record, cap);
+        let before_refresh = crate::disk::rotating::testkit::open_count();
+        assert!(held.refresh(), "append must report a changed record set");
+        let opens = crate::disk::rotating::testkit::open_count() - before_refresh;
+        if cap == u64::MAX && dir.path().join("assists.log.1.jsonl").is_file() {
+            assert_eq!(
+                opens, 1,
+                "steady-state active append opens only the active file"
+            );
+        }
+        assert_eq!(held.records(), recent(dir.path(), None).as_slice());
+
+        let before_idle = crate::disk::rotating::testkit::open_count();
+        assert!(!held.refresh(), "unchanged log must report no change");
+        assert_eq!(
+            crate::disk::rotating::testkit::open_count() - before_idle,
+            0,
+            "unchanged steady-state refresh opens no files"
+        );
+        assert_eq!(held.records(), recent(dir.path(), None).as_slice());
+    }
+}
+
+#[test]
+fn held_assist_log_orders_out_of_order_timestamps_with_stable_ties() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let active = log_path(dir.path());
+    let rotated = crate::disk::rotating::rotated_path(&active);
+    let write_lines = |path: &Path, records: &[AssistRecord]| {
+        let mut body = String::new();
+        for record in records {
+            body.push_str(&serde_json::to_string(record).expect("serialize"));
+            body.push('\n');
+        }
+        std::fs::write(path, body).expect("write log");
+    };
+    let r1 = redeem(20, "rot-20-a");
+    let r2 = redeem(10, "rot-10-a");
+    let r3 = redeem(20, "rot-20-b");
+    let r4 = redeem(20, "act-20-a");
+    let r5 = redeem(15, "act-15");
+    let r6 = redeem(10, "act-10-a");
+    write_lines(&rotated, &[r1.clone(), r2.clone(), r3.clone()]);
+    write_lines(&active, &[r4.clone(), r5.clone(), r6.clone()]);
+
+    let mut held = HeldAssistLog::new(dir.path());
+    assert!(held.refresh());
+    assert_eq!(
+        held.records(),
+        &[
+            r2.clone(),
+            r6.clone(),
+            r5.clone(),
+            r1.clone(),
+            r3.clone(),
+            r4.clone()
+        ]
+    );
+    assert_eq!(held.records(), recent(dir.path(), None).as_slice());
+
+    let r7 = redeem(10, "act-10-b");
+    let r8 = redeem(20, "act-20-b");
+    append_to(dir.path(), &r7, u64::MAX);
+    append_to(dir.path(), &r8, u64::MAX);
+    assert!(held.refresh());
+    assert_eq!(held.records(), &[r2, r6, r7, r5, r1, r3, r4, r8]);
+    assert_eq!(held.records(), recent(dir.path(), None).as_slice());
+}
+
+#[test]
+fn held_assist_log_reports_changes_across_unchanged_empty_and_replaced_resets() {
+    use std::io::Write as _;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = log_path(dir.path());
+    let mut held = HeldAssistLog::new(dir.path());
+    assert!(!held.refresh());
+    assert!(!held.refresh());
+
+    let first = redeem(10, "a");
+    append_to(dir.path(), &first, u64::MAX);
+    assert!(held.refresh());
+    assert_eq!(held.records(), std::slice::from_ref(&first));
+    assert!(!held.refresh());
+
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .expect("open active")
+        .write_all(b"not-json\n")
+        .expect("append malformed");
+    assert!(!held.refresh());
+    assert_eq!(held.records(), &[first]);
+
+    let old_handle = std::fs::File::open(&path).expect("hold old inode");
+    let replaced = redeem(10, "b");
+    let staged = dir.path().join("staged.jsonl");
+    std::fs::write(
+        &staged,
+        format!("{}\n", serde_json::to_string(&replaced).expect("serialize")),
+    )
+    .expect("write staged");
+    std::fs::rename(&staged, &path).expect("replace active");
+    assert!(held.refresh());
+    assert_eq!(held.records(), &[replaced]);
+    drop(old_handle);
+    assert!(!held.refresh());
+
+    std::fs::remove_file(&path).expect("remove active");
+    assert!(held.refresh());
+    assert!(held.records().is_empty());
+    assert!(!held.refresh());
+
+    let third = redeem(20, "c");
+    append_to(dir.path(), &third, u64::MAX);
+    assert!(held.refresh());
+    assert_eq!(held.records(), &[third]);
+    std::fs::write(&path, b"").expect("truncate active");
+    assert!(held.refresh());
+    assert!(held.records().is_empty());
+    assert!(!held.refresh());
+}
