@@ -325,6 +325,7 @@ pub(super) struct PreviewEnv {
 
 struct PreviewShared {
     pending: VecDeque<PreviewRequest>,
+    pin_queue: VecDeque<PreviewRequest>,
     in_flight_key: Option<PreviewKey>,
     in_flight_seat: Option<String>,
     completed: Vec<(PreviewKey, Option<String>, PreviewOutcome)>,
@@ -455,6 +456,7 @@ impl PreviewWorker {
         let shared = Arc::new((
             Mutex::new(PreviewShared {
                 pending: VecDeque::new(),
+                pin_queue: VecDeque::new(),
                 in_flight_key: None,
                 in_flight_seat: None,
                 completed: Vec::new(),
@@ -497,7 +499,11 @@ impl PreviewWorker {
                             if guard.shutdown {
                                 return;
                             }
-                            if let Some(req) = guard.pending.pop_front() {
+                            if let Some(req) = guard
+                                .pending
+                                .pop_front()
+                                .or_else(|| guard.pin_queue.pop_front())
+                            {
                                 guard.in_flight_key = Some(req.key.clone());
                                 guard.in_flight_seat = req.seat.clone();
                                 break (req, guard.snapshot.clone());
@@ -534,8 +540,25 @@ impl PreviewWorker {
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
         guard.pending.clear();
-        guard.pending.extend(requests);
-        cvar.notify_one();
+        let mut pushed = false;
+        for req in requests {
+            guard
+                .pin_queue
+                .retain(|queued| queued.key != req.key || queued.seat != req.seat);
+            let in_flight =
+                guard.in_flight_key.as_ref() == Some(&req.key) && guard.in_flight_seat == req.seat;
+            let completed = guard
+                .completed
+                .iter()
+                .any(|(done_key, done_seat, _)| done_key == &req.key && done_seat == &req.seat);
+            if !in_flight && !completed {
+                guard.pending.push_back(req);
+                pushed = true;
+            }
+        }
+        if pushed {
+            cvar.notify_one();
+        }
         true
     }
 
@@ -603,6 +626,9 @@ impl PreviewWorker {
         guard.pending.retain(|p| p.key == key);
         let mut pushed = false;
         for req in requests {
+            guard
+                .pin_queue
+                .retain(|queued| queued.key != req.key || queued.seat != req.seat);
             let in_flight =
                 guard.in_flight_key.as_ref() == Some(&req.key) && guard.in_flight_seat == req.seat;
             let already_pending = guard
@@ -665,9 +691,6 @@ impl PreviewWorker {
         let completed = {
             let (lock, _) = &*self.shared;
             let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-            if guard.completed.is_empty() {
-                return (false, None);
-            }
             std::mem::take(&mut guard.completed)
         };
         let mut changed = false;
@@ -687,13 +710,69 @@ impl PreviewWorker {
                 }
             }
         }
+        self.sync_pending_pins(state);
         (changed, launch)
+    }
+
+    fn sync_pending_pins(&mut self, state: &PaletteState) {
+        let pending: Vec<&PreviewRequest> = state.pending_pin_requests().collect();
+        if pending.is_empty() {
+            let (lock, _) = &*self.shared;
+            let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+            guard.pin_queue.clear();
+            return;
+        }
+        if !self.ensure_started() {
+            return;
+        }
+        let (lock, cvar) = &*self.shared;
+        let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+        guard.pin_queue.retain(|queued| {
+            pending
+                .iter()
+                .any(|req| req.key == queued.key && req.seat == queued.seat)
+        });
+        let mut pushed = false;
+        for req in pending {
+            let tracked = (guard.in_flight_key.as_ref() == Some(&req.key)
+                && guard.in_flight_seat == req.seat)
+                || guard
+                    .pending
+                    .iter()
+                    .any(|queued| queued.key == req.key && queued.seat == req.seat)
+                || guard
+                    .pin_queue
+                    .iter()
+                    .any(|queued| queued.key == req.key && queued.seat == req.seat)
+                || guard
+                    .completed
+                    .iter()
+                    .any(|(done_key, done_seat, _)| done_key == &req.key && done_seat == &req.seat);
+            if !tracked {
+                if self
+                    .scheduled
+                    .as_ref()
+                    .is_some_and(|scheduled| scheduled.key == req.key)
+                {
+                    self.scheduled = None;
+                    self.last_dispatched = Some(req.key.clone());
+                }
+                guard.pin_queue.push_back(req.clone());
+                pushed = true;
+            }
+        }
+        if pushed {
+            cvar.notify_one();
+        }
     }
 
     pub(super) fn is_busy(&self) -> bool {
         let (lock, _) = &*self.shared;
         let guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-        guard.in_flight_key.is_some() || !guard.pending.is_empty() || !guard.completed.is_empty()
+        guard.in_flight_key.is_some()
+            || !guard.pending.is_empty()
+            || !guard.pin_queue.is_empty()
+            || !guard.completed.is_empty()
     }
 }
 
@@ -704,6 +783,7 @@ impl Drop for PreviewWorker {
             let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
             guard.shutdown = true;
             guard.pending.clear();
+            guard.pin_queue.clear();
             cvar.notify_all();
         }
         if let Some(handle) = self.handle.take() {

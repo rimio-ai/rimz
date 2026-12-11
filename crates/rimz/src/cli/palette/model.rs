@@ -1322,7 +1322,7 @@ pub(super) struct PaletteState {
     preview: PreviewState,
     preview_trigger: PreviewTrigger,
     last_drawn_preview: Option<(PreviewKey, usize)>,
-    pending_pin_efforts: HashMap<rimz::config::CombinationKey, PreviewKey>,
+    pending_pin_efforts: HashMap<rimz::config::CombinationKey, PreviewRequest>,
     last_key_at: Option<Instant>,
     burst_anchor: Option<BurstAnchor>,
     burst_capture: Option<BurstCapture>,
@@ -2258,13 +2258,18 @@ impl PaletteState {
         self.preview.resolving_deadline(now)
     }
 
+    pub(super) fn pending_pin_requests(&self) -> impl Iterator<Item = &PreviewRequest> {
+        self.pending_pin_efforts.values()
+    }
+
     pub(super) fn apply_preview_result(&mut self, result: PreviewResult) -> bool {
         let current = self.current_preview_target();
         let matched_pins: Vec<rimz::config::CombinationKey> = self
             .pending_pin_efforts
             .iter()
-            .filter_map(|(pin_key, pending_key)| {
-                (*pending_key == result.key).then_some(pin_key.clone())
+            .filter_map(|(pin_key, pending_req)| {
+                (pending_req.key == result.key && pending_req.seat == result.seat)
+                    .then_some(pin_key.clone())
             })
             .collect();
         let resolved_effort = match &result.outcome {
@@ -4494,7 +4499,7 @@ impl PaletteState {
             });
             return;
         }
-        let mut pending_pin_key = None;
+        let mut pending_pin_request = None;
         if let Some(setup) = self.launch.ready_mut() {
             let promoted_effort = promote_recent
                 .and_then(|rec_idx| setup.history.recents.get(rec_idx))
@@ -4509,7 +4514,7 @@ impl PaletteState {
                 && !setup.resolved_efforts.contains_key(&pin_key)
                 && let Some(req) = draft.preview_needed.into_iter().next()
             {
-                pending_pin_key = Some((pin_key.clone(), req.key));
+                pending_pin_request = Some((pin_key.clone(), req));
             }
             let row = if let Some(rec_idx) = promote_recent {
                 let mut existing = setup.history.recents.remove(rec_idx);
@@ -4529,8 +4534,8 @@ impl PaletteState {
             };
             setup.history.pins.push(row);
         }
-        if let Some((key, preview_key)) = pending_pin_key {
-            self.pending_pin_efforts.insert(key, preview_key);
+        if let Some((key, req)) = pending_pin_request {
+            self.pending_pin_efforts.insert(key, req);
         }
         let updated = self.entries();
         self.selected = updated

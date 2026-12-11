@@ -4442,6 +4442,358 @@ fn effort_preview_runs_off_draw_path_at_most_one_in_flight_and_latest_wins() {
 }
 
 #[test]
+fn pinned_effort_preview_survives_newer_query_while_earlier_request_is_in_flight() {
+    const CASE_ENV: &str = "RIMZ_TEST_PALETTE_PIN_SURVIVES_LATEST_WINS_CASE";
+    let test_name = std::any::type_name_of_val(
+        &pinned_effort_preview_survives_newer_query_while_earlier_request_is_in_flight,
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::{Duration, Instant};
+
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let mut s = setup();
+    s.profiles = vec![Profile {
+        name: "hydrogen".to_owned(),
+        kind: "antigravity".to_owned(),
+        brand_kind: Some("antigravity".to_owned()),
+        model: "gemini-4-hydrogen".to_owned(),
+        tier: None,
+        effort: "xhigh".to_owned(),
+        fast: false,
+        description: "Hydrogen".to_owned(),
+    }];
+    s.history = FoldedHistory::default();
+    let mut state = launch_state(s, None);
+
+    let (a_entered_tx, a_entered_rx) = mpsc::channel();
+    let (release_a_tx, release_a_rx) = mpsc::channel();
+    let release_a_rx = Arc::new(Mutex::new(release_a_rx));
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let seen_w = Arc::clone(&seen);
+    let release_w = Arc::clone(&release_a_rx);
+    let mut worker = super::new_draft::PreviewWorker::with_runner(move |req| {
+        let is_first = {
+            let mut log = seen_w.lock().unwrap();
+            log.push(req.query.clone());
+            log.len() == 1
+        };
+        if is_first {
+            let _ = a_entered_tx.send(());
+            let _ = release_w
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5));
+        }
+        if req.query.contains("carbon") {
+            PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+                "antigravity",
+                Some("carbon"),
+                Some("high"),
+            ))
+        } else {
+            PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+                "antigravity",
+                Some("neon"),
+                Some("medium"),
+            ))
+        }
+    });
+
+    state.set_query("+hydrogen --model neon".to_owned());
+    let req_a = state
+        .preview_request_needed()
+        .expect("query A must need preview");
+    worker.request(req_a);
+    a_entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker enters request A");
+
+    state.set_query("+hydrogen --model carbon".to_owned());
+    let req_b = state
+        .preview_request_needed()
+        .expect("query B must need preview");
+    worker.request(req_b);
+    let key_b = CombinationKey::new(CombinationFields {
+        profile: "hydrogen".to_owned(),
+        model: Some("carbon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
+    assert!(
+        state
+            .launch_setup()
+            .unwrap()
+            .history
+            .pins
+            .iter()
+            .any(|row| row.key == key_b),
+        "Ctrl-s must pin query B"
+    );
+
+    state.set_query("+hydrogen --model fable".to_owned());
+    let req_c = state
+        .preview_request_needed()
+        .expect("query C must need preview");
+    worker.request(req_c);
+
+    release_a_tx.send(()).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while worker.is_busy() || state.preview_request_needed().is_some() {
+        worker.poll(&mut state, Instant::now());
+        if Instant::now() >= deadline {
+            panic!("preview worker timed out");
+        }
+        std::thread::yield_now();
+    }
+
+    let executed = seen.lock().unwrap().clone();
+    assert_eq!(
+        state
+            .launch_setup()
+            .unwrap()
+            .resolved_efforts
+            .get(&key_b)
+            .map(String::as_str),
+        Some("high"),
+        "pinned query B must settle its resolved effort even after query C superseded pending; executed={executed:?}"
+    );
+}
+
+#[test]
+fn pending_pin_queue_dedupes_reports_busy_and_drops_on_forget() {
+    const CASE_ENV: &str = "RIMZ_TEST_PALETTE_PIN_QUEUE_DEDUPE_FORGET_CASE";
+    let test_name =
+        std::any::type_name_of_val(&pending_pin_queue_dedupes_reports_busy_and_drops_on_forget)
+            .split_once("::")
+            .expect("crate prefix")
+            .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::{Duration, Instant};
+
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let make_state = || {
+        let mut s = setup();
+        s.profiles = vec![Profile {
+            name: "hydrogen".to_owned(),
+            kind: "antigravity".to_owned(),
+            brand_kind: Some("antigravity".to_owned()),
+            model: "gemini-4-hydrogen".to_owned(),
+            tier: None,
+            effort: "xhigh".to_owned(),
+            fast: false,
+            description: "Hydrogen".to_owned(),
+        }];
+        s.history = FoldedHistory::default();
+        launch_state(s, None)
+    };
+
+    let t0 = Instant::now();
+
+    {
+        let mut state = make_state();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_w = Arc::clone(&seen);
+        let mut worker = super::new_draft::PreviewWorker::with_runner(move |req| {
+            seen_w.lock().unwrap().push(req.query.clone());
+            PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+                "antigravity",
+                Some("carbon"),
+                Some("high"),
+            ))
+        });
+
+        state.set_query("+hydrogen --model carbon".to_owned());
+        let req_carbon = state
+            .preview_request_needed()
+            .expect("carbon preview needed");
+        let key_carbon = CombinationKey::new(CombinationFields {
+            profile: "hydrogen".to_owned(),
+            model: Some("carbon".to_owned()),
+            ..CombinationFields::default()
+        })
+        .unwrap();
+        worker.schedule(req_carbon, super::new_draft::PreviewTrigger::QueryIdle, t0);
+        state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
+        worker.poll(&mut state, t0);
+        assert!(
+            worker.is_busy(),
+            "worker must report busy while a queued pin request is pending or undelivered"
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while worker.is_busy() {
+            worker.poll(&mut state, t0 + Duration::from_millis(10));
+            assert!(Instant::now() < deadline, "debounced pin preview timed out");
+            std::thread::yield_now();
+        }
+        assert!(
+            !worker.flush_due(t0 + Duration::from_secs(1)),
+            "scheduled debounce slot must not re-dispatch a pin that already ran"
+        );
+        let executed = seen.lock().unwrap().clone();
+        assert_eq!(
+            executed.len(),
+            1,
+            "debounced pinned request must run once: {executed:?}"
+        );
+        assert_eq!(
+            state
+                .launch_setup()
+                .unwrap()
+                .resolved_efforts
+                .get(&key_carbon)
+                .map(String::as_str),
+            Some("high")
+        );
+    }
+
+    {
+        let mut state = make_state();
+        let (a_entered_tx, a_entered_rx) = mpsc::channel();
+        let (release_a_tx, release_a_rx) = mpsc::channel();
+        let release_a_rx = Arc::new(Mutex::new(release_a_rx));
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let seen_w = Arc::clone(&seen);
+        let release_w = Arc::clone(&release_a_rx);
+        let mut worker = super::new_draft::PreviewWorker::with_runner(move |req| {
+            let is_first = {
+                let mut log = seen_w.lock().unwrap();
+                log.push(req.query.clone());
+                log.len() == 1
+            };
+            if is_first {
+                let _ = a_entered_tx.send(());
+                let _ = release_w
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+            }
+            PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+                "claude",
+                Some("opus"),
+                Some("medium"),
+            ))
+        });
+
+        state.set_query("+hydrogen --model neon".to_owned());
+        let req_a = state.preview_request_needed().expect("req A");
+        worker.request(req_a);
+        a_entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker enters A");
+
+        state.set_query("+hydrogen --model opus".to_owned());
+        let req_opus = state.preview_request_needed().expect("req opus");
+        let key_opus = CombinationKey::new(CombinationFields {
+            profile: "hydrogen".to_owned(),
+            model: Some("opus".to_owned()),
+            ..CombinationFields::default()
+        })
+        .unwrap();
+        state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
+
+        state.set_query("+hydrogen --model fable".to_owned());
+        let req_fable = state.preview_request_needed().expect("req fable");
+        worker.request(req_fable);
+        worker.poll(&mut state, t0);
+        worker.poll(&mut state, t0);
+        assert!(worker.is_busy());
+
+        state.set_query("+hydrogen --model opus".to_owned());
+        worker.request(req_opus);
+
+        state.set_query("+hydrogen --model sonnet".to_owned());
+        let key_sonnet = CombinationKey::new(CombinationFields {
+            profile: "hydrogen".to_owned(),
+            model: Some("sonnet".to_owned()),
+            ..CombinationFields::default()
+        })
+        .unwrap();
+        state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
+        worker.poll(&mut state, t0);
+        assert_eq!(state.pending_pin_requests().count(), 2);
+
+        state.set_query("+".to_owned());
+        let sonnet_idx = state
+            .entries()
+            .iter()
+            .position(|entry| {
+                matches!(entry.new_row, Some(NewRowRef::Pin(idx)) if state.launch_setup().unwrap().history.pins[idx].key == key_sonnet)
+            })
+            .expect("sonnet pin row");
+        state.selected = sonnet_idx;
+        state.handle_key(KeyCode::Char('x'), KeyModifiers::CONTROL, 10);
+        assert_eq!(
+            state.pending_pin_requests().count(),
+            1,
+            "forgetting a pinned recent must drop its pending pin entry"
+        );
+        worker.poll(&mut state, t0);
+
+        release_a_tx.send(()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while worker.is_busy() {
+            worker.poll(&mut state, t0 + Duration::from_millis(20));
+            assert!(Instant::now() < deadline, "pin worker timed out");
+            std::thread::yield_now();
+        }
+
+        let executed = seen.lock().unwrap().clone();
+        assert_eq!(
+            executed.iter().filter(|q| q.contains("opus")).count(),
+            1,
+            "re-requested queued pin must run once: {executed:?}"
+        );
+        assert!(
+            !executed.iter().any(|q| q.contains("sonnet")),
+            "forgotten pin must be removed from pin queue before running: {executed:?}"
+        );
+        assert_eq!(
+            state
+                .launch_setup()
+                .unwrap()
+                .resolved_efforts
+                .get(&key_opus)
+                .map(String::as_str),
+            Some("medium")
+        );
+        assert!(
+            !state
+                .launch_setup()
+                .unwrap()
+                .resolved_efforts
+                .contains_key(&key_sonnet)
+        );
+    }
+}
+
+#[test]
 fn form_values_drop_mark_first_and_wrap_at_most_three_lines_with_ellipsis() {
     let mut s = setup();
     s.profiles = vec![Profile {
