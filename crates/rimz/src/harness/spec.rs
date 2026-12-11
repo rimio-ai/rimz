@@ -958,12 +958,14 @@ pub(crate) fn validate_repo_team_name(
     commands: &CommandsConfig,
 ) -> Result<()> {
     validate_team_name(name, &ProfilesConfig::default(), commands)?;
-    let repo_key = crate::config::repo_profile_key(name);
-    if profiles.0.contains_key(&repo_key)
-        || profiles.failed(&repo_key).is_some()
-        || subagents.0.contains_key(&repo_key)
-        || subagents.failed(&repo_key).is_some()
-    {
+    let repo_claimed = |bare: &str| {
+        let repo_key = crate::config::repo_profile_key(bare);
+        profiles.0.contains_key(&repo_key)
+            || profiles.failed(&repo_key).is_some()
+            || subagents.0.contains_key(&repo_key)
+            || subagents.failed(&repo_key).is_some()
+    };
+    if repo_claimed(name) || fast_suffix_base(name).is_some_and(repo_claimed) {
         return Err(LayoutErr::ReservedTeamName(name.to_owned()));
     }
     Ok(())

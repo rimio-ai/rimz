@@ -8431,3 +8431,83 @@ fn repo_team_dotted_role_handle_fails_while_home_team_dotted_handle_loads() {
     )
     .expect("home agent must still launch");
 }
+
+#[test]
+fn repo_team_name_colliding_with_repo_profile_fast_variant_is_refused() {
+    use crate::harness::plan::EmbeddedAdmission;
+
+    let project = tempdir().unwrap();
+    let config = tempdir().unwrap();
+    seed_definition_home(config.path());
+    write_test_file(
+        config.path(),
+        "agents/homeonly.md",
+        "---\ndescription: Home only\nharness: claude\n---\nHome body.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/writer.md",
+        "---\ndescription: Repo writer\nharness: claude\n---\nWriter body.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/scout.md",
+        "---\ndescription: Repo scout\nharness: claude\n---\nScout body.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/writer-fast.md",
+        "---\nstages: [Build]\nroles:\n  - profile: writer\n    role: lead\n    owns: [Build]\n---\nPipeline for @lead.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/scout-fast.md",
+        "---\nstages: [Build]\nroles:\n  - profile: writer\n    role: lead\n    owns: [Build]\n---\nPipeline for @lead.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/homeonly-fast.md",
+        "---\nstages: [Build]\nroles:\n  - profile: homeonly\n    role: lead\n    owns: [Build]\n---\nPipeline for @lead.\n",
+    );
+    let (machine, effective) = load_trusted_project(config.path(), project.path(), "", "");
+    assert!(
+        !effective.teams.0.contains_key("writer-fast"),
+        "repo team writer-fast must not load beside repo agent writer"
+    );
+    assert!(
+        !effective.teams.0.contains_key("scout-fast"),
+        "repo team scout-fast must not load beside repo subagent scout"
+    );
+    assert!(
+        effective.teams.0.contains_key("homeonly-fast"),
+        "home agent homeonly must not block repo team homeonly-fast"
+    );
+    assert!(
+        effective
+            .project_definition_errors()
+            .iter()
+            .any(|err| err.path.ends_with("writer-fast.md") && err.message.contains("writer-fast")),
+        "expected writer-fast reserved error, got {:?}",
+        effective.project_definition_errors()
+    );
+    assert!(
+        effective
+            .project_definition_errors()
+            .iter()
+            .any(|err| err.path.ends_with("scout-fast.md") && err.message.contains("scout-fast")),
+        "expected scout-fast reserved error, got {:?}",
+        effective.project_definition_errors()
+    );
+    let resolved = crate::harness::plan::resolve_launch(
+        &effective,
+        ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("writer-fast"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
+    )
+    .expect("writer-fast must resolve to repo writer in fast mode");
+    let cell = resolved.layout.agent_cells().next().expect("agent cell");
+    assert_eq!(cell.launch.profile.as_deref(), Some("~writer"));
+    assert_eq!(cell.launch.fast, Some(true));
+}
