@@ -10964,6 +10964,7 @@ fn picker_choices_across_row_kinds_and_draft_states_parse_ready_and_preview_ok()
         room: Some((&runtime, &state_paths)),
         lane: None,
         cwd: &project,
+        repo_root: None,
     };
     let mut previewed_commands = std::collections::HashSet::new();
     let mut checked_combinations = 0usize;
