@@ -1761,8 +1761,7 @@ fn per_agent_flag_thing(arg: &clap::Arg) -> &'static str {
         Some(Slot::Mode) => "modes",
         Some(Slot::Name) => "names",
         Some(Slot::Placement) => "panes",
-        Some(Slot::Prompt) => "prompts",
-        Some(Slot::Place | Slot::Background) | None => "settings",
+        Some(Slot::Place | Slot::Background | Slot::Prompt) | None => "settings",
     }
 }
 
@@ -1794,8 +1793,18 @@ fn per_agent_flag_refusal(
         if find_arg_by_flag(team_cmd, &flag).is_some() {
             return None;
         }
-        let thing = per_agent_flag_thing(arg);
         let team = extract_team_name_for_error(tail, team_cmd, agent_cmd);
+        if Slot::from_arg_id(arg.get_id().as_str()) == Some(Slot::Prompt) {
+            return Some(match team {
+                Some(team) => format!(
+                    "{flag} is not a team flag; pass a positional prompt after `{team}` (for example `teams launch {team} 'hi'`) to prompt the leader"
+                ),
+                None => format!(
+                    "{flag} is not a team flag; pass a positional prompt after the team name to prompt the leader"
+                ),
+            });
+        }
+        let thing = per_agent_flag_thing(arg);
         Some(match team {
             Some(team) => format!("{flag} is per agent; {team}'s seats keep their own {thing}"),
             None => format!("{flag} is per agent; team seats keep their own {thing}"),
