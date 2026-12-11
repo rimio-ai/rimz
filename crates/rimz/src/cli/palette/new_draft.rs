@@ -278,7 +278,7 @@ impl PreviewWorker {
             match draft.preview(&ctx) {
                 Ok(preview) => PreviewOutcome::Resolved(Box::new(preview)),
                 Err(PreviewError::Refused(msg)) => PreviewOutcome::Refused(msg),
-                Err(PreviewError::Failed(msg)) => PreviewOutcome::Failed(msg),
+                Err(PreviewError::Failed { reason, .. }) => PreviewOutcome::Failed(reason),
             }
         }));
     }

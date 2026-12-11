@@ -2688,11 +2688,12 @@ impl FixturePreviewEnv {
             lane: None,
             cwd: &self.project,
             repo_root: Some(&self.project),
+            now: fixture_now(),
         };
         match draft.preview(&ctx) {
             Ok(preview) => PreviewOutcome::resolved(preview),
             Err(PreviewError::Refused(msg)) => PreviewOutcome::Refused(msg),
-            Err(PreviewError::Failed(msg)) => PreviewOutcome::Failed(msg),
+            Err(PreviewError::Failed { reason, .. }) => PreviewOutcome::Failed(reason),
         }
     }
 }

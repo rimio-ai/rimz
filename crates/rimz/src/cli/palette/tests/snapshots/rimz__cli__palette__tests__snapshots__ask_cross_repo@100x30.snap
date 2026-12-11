@@ -6,18 +6,18 @@ expression: buffer_text(&buffer)
  + brain -w docs-pass                                                                             1
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  THE LAUNCH ASKS                                          │ brainstormer · claude
- The room root (/workspace/rimz) and current Git root     │ Talks a fuzzy problem, hunch, or
- (/workspace/rimz-docs) differ. The worktree will be      │ direction through with the user,
- created under the current Git root's configured          │ arguing its own view, until they can
- worktree directory; this room will not list, remove, or  │ say what they want and what to do next.
- garbage-collect it. Create the worktree at the current   │ For a question not yet a defined…
- Git root and manage its cleanup from there?              │ ───────────────────────────────────────
-                                                          │   model   opus                  profile
-▶  no, back to the form                                   │   effort  high                  profile
-   yes, create it at the Git root                         │   account claude@hooloovoo     room pin
+ The room root and current Git root differ.               │ Talks a fuzzy problem, hunch, or
+ room root: /workspace/rimz                               │ direction through with the user,
+ current git root: /workspace/rimz-docs                   │ arguing its own view, until they can
+ the worktree will be created under the current Git       │ say what they want and what to do next.
+ root's configured worktree directory                     │ For a question not yet a defined…
+ this room will not list, remove, or garbage-collect      │ ───────────────────────────────────────
+ that cross-repo worktree                                 │   model   opus                  profile
+ Create the worktree at the current Git root and manage   │   effort  high                  profile
+ its cleanup from there?                                  │   account claude@hooloovoo     room pin
                                                           │   where   docs-pass  new         ← main
-                                                          │   open    new tab
-                                                          │   mode    auto                  profile
+▶  no, back to the form                                   │   open    new tab
+   yes, create it at the Git root                         │   mode    auto                  profile
                                                           │   fast    off
                                                           │   name    generated
                                                           │   prompt  none
