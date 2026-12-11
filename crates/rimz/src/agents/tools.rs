@@ -163,6 +163,32 @@ pub(super) fn split_variant(spelling: &str) -> Option<(&str, &str)> {
     (!base.is_empty() && !qualifier.is_empty()).then_some((base, qualifier))
 }
 
+pub(super) fn strip_variants(mut spelling: &str) -> &str {
+    while let Some((base, _)) = split_variant(spelling) {
+        spelling = base;
+    }
+    spelling
+}
+
+pub(super) fn find_definition_model<'a>(
+    models: &'a [super::definition::DefinitionModel],
+    model: &str,
+) -> Option<&'a super::definition::DefinitionModel> {
+    let mut candidate = model;
+    loop {
+        if let Some(entry) = models.iter().find(|entry| entry.name == candidate) {
+            return Some(entry);
+        }
+        if let Some(entry) = models.iter().find(|entry| entry.id == candidate) {
+            return Some(entry);
+        }
+        let Some((base, _)) = split_variant(candidate) else {
+            return None;
+        };
+        candidate = base;
+    }
+}
+
 pub fn definition_model_kind(model: &str) -> Option<&'static str> {
     let exact = |name: &str| {
         all_definitions().find(|definition| {
@@ -222,28 +248,17 @@ fn defaults_for_launch(
     pinned_from: Option<&str>,
 ) -> DefinitionDefaults {
     let spec = launch.definitions;
-    let listed = |model: &str| {
-        spec.models
-            .iter()
-            .any(|entry| entry.name == model || entry.id == model)
-    };
     let effort = requested_model
         .map(|model| match pinned_from {
-            Some(name) if spec.effort.is_some() && !listed(model) => name,
+            Some(name)
+                if spec.effort.is_some() && find_definition_model(spec.models, model).is_none() =>
+            {
+                name
+            }
             _ => model,
         })
-        .and_then(|model| {
-            spec.models
-                .iter()
-                .find(|entry| entry.name == model)
-                .and_then(|entry| entry.effort)
-                .or_else(|| {
-                    spec.models
-                        .iter()
-                        .find(|entry| entry.id == model)
-                        .and_then(|entry| entry.effort)
-                })
-        })
+        .and_then(|model| find_definition_model(spec.models, model))
+        .and_then(|entry| entry.effort)
         .or(spec.effort)
         .filter(|_| {
             launch

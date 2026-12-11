@@ -614,10 +614,7 @@ impl LaunchSpec {
         model: Option<&str>,
     ) -> Option<SkippedPresetField> {
         let model = model?;
-        self.definitions
-            .models
-            .iter()
-            .find(|entry| entry.name == model || entry.id == model)
+        super::tools::find_definition_model(self.definitions.models, model)
             .filter(|entry| !entry.takes_effort)?;
         preset
             .effort
@@ -633,10 +630,7 @@ impl LaunchSpec {
     /// `foreign_prefixes` rule, if any.
     pub(super) fn effort_ceiling(self, model: Option<&str>) -> Option<&'static str> {
         let model = model?;
-        self.definitions
-            .models
-            .iter()
-            .find(|entry| entry.name == model || entry.id == model)
+        super::tools::find_definition_model(self.definitions.models, model)
             .and_then(|entry| entry.max_effort)
             .or_else(|| {
                 self.definitions

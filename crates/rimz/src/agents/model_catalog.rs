@@ -14,7 +14,7 @@ use crate::ids::{AgentKind, LoginKey};
 use super::capabilities::CachedModelCatalog;
 use super::definition::{FastSwitch, StaticPresetMatcher};
 use super::registry::{Runtime, all_definitions, spec_by_kind};
-use super::tools::split_variant;
+use super::tools::{find_definition_model, split_variant, strip_variants};
 
 const USUAL_EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
@@ -176,31 +176,39 @@ impl ModelCatalog {
         if let Some(entry) = self.entry_for(spelling) {
             return entry.clone();
         }
-        let base = split_variant(spelling).map_or(spelling, |(base, _)| base);
-        let (provider, display_tier, tier_source, effort, fast) = if base != spelling
-            && let Some(base_entry) = self.entry_for(base)
-        {
-            (
-                base_entry.provider.clone(),
-                base_entry.display_tier,
-                base_entry
-                    .display_tier
-                    .map(|_| DisplayTierSource::Inherited),
-                base_entry.effort.clone(),
-                base_entry.fast,
-            )
-        } else {
-            let provider = super::definition_model_kind(spelling).map(str::to_owned);
-            let effort = effort_for_model(
-                provider.as_deref(),
-                base,
-                None,
-                &self.cached_catalogs,
-                &self.model_pins,
-            );
-            let fast = fast_for_provider(provider.as_deref());
-            (provider, None, None, effort, fast)
+        let mut candidate = spelling;
+        let base_entry = loop {
+            let Some((base, _)) = split_variant(candidate) else {
+                break None;
+            };
+            if let Some(entry) = self.entry_for(base) {
+                break Some(entry);
+            }
+            candidate = base;
         };
+        let (provider, display_tier, tier_source, effort, fast) =
+            if let Some(base_entry) = base_entry {
+                (
+                    base_entry.provider.clone(),
+                    base_entry.display_tier,
+                    base_entry
+                        .display_tier
+                        .map(|_| DisplayTierSource::Inherited),
+                    base_entry.effort.clone(),
+                    base_entry.fast,
+                )
+            } else {
+                let provider = super::definition_model_kind(spelling).map(str::to_owned);
+                let effort = effort_for_model(
+                    provider.as_deref(),
+                    candidate,
+                    None,
+                    &self.cached_catalogs,
+                    &self.model_pins,
+                );
+                let fast = fast_for_provider(provider.as_deref());
+                (provider, None, None, effort, fast)
+            };
         ModelEntry {
             name: spelling.to_owned(),
             id: None,
@@ -403,8 +411,14 @@ fn infer_provider_with_variant(work: &[WorkEntry], spelling: &str) -> Option<Str
     if let Some(kind) = super::definition_model_kind(spelling) {
         return Some(kind.to_owned());
     }
-    let (base, _) = split_variant(spelling)?;
-    find_model_index(work, base, |_| true).and_then(|idx| work[idx].provider.clone())
+    let mut candidate = spelling;
+    while let Some((base, _)) = split_variant(candidate) {
+        if let Some(idx) = find_model_index(work, base, |_| true) {
+            return work[idx].provider.clone();
+        }
+        candidate = base;
+    }
+    None
 }
 
 fn collect_routing_entries(tiers: &TierConfig, work: &mut Vec<WorkEntry>) {
@@ -560,12 +574,17 @@ fn resolve_display_tiers(
         .enumerate()
         .filter(|(_, entry)| entry.display_tier.is_none())
         .filter_map(|(idx, entry)| {
-            let (base, _) = split_variant(&entry.name)?;
-            let base_idx = find_model_index(work, base, |_| true)?;
-            if base_idx == idx {
-                return None;
+            let mut candidate = entry.name.as_str();
+            while let Some((base, _)) = split_variant(candidate) {
+                if let Some(base_idx) = find_model_index(work, base, |_| true)
+                    && base_idx != idx
+                    && let Some(tier) = work[base_idx].display_tier
+                {
+                    return Some((idx, tier));
+                }
+                candidate = base;
             }
-            work[base_idx].display_tier.map(|tier| (idx, tier))
+            None
         })
         .collect();
     for (idx, tier) in inherited {
@@ -585,8 +604,16 @@ fn finalize_and_sort(
         .iter()
         .enumerate()
         .map(|(idx, entry)| {
-            let (base, _) = split_variant(&entry.name)?;
-            find_model_index(&work, base, |_| true).filter(|&base_idx| base_idx != idx)
+            let mut candidate = entry.name.as_str();
+            while let Some((base, _)) = split_variant(candidate) {
+                if let Some(base_idx) = find_model_index(&work, base, |_| true)
+                    && base_idx != idx
+                {
+                    return Some(base_idx);
+                }
+                candidate = base;
+            }
+            None
         })
         .collect();
 
@@ -595,7 +622,7 @@ fn finalize_and_sort(
         if base_indices[idx].is_some() {
             continue;
         }
-        let lookup_name = split_variant(&entry.name).map_or(entry.name.as_str(), |(base, _)| base);
+        let lookup_name = strip_variants(&entry.name);
         efforts[idx] = Some(effort_for_model(
             entry.provider.as_deref(),
             lookup_name,
@@ -608,10 +635,20 @@ fn finalize_and_sort(
         if efforts[idx].is_some() {
             continue;
         }
-        let inherited = base_indices[idx].and_then(|base_idx| efforts[base_idx].clone());
+        let mut cursor = base_indices[idx];
+        let mut inherited = None;
+        for _ in 0..work.len() {
+            let Some(base_idx) = cursor else {
+                break;
+            };
+            if let Some(effort) = efforts[base_idx].clone() {
+                inherited = Some(effort);
+                break;
+            }
+            cursor = base_indices[base_idx];
+        }
         efforts[idx] = Some(inherited.unwrap_or_else(|| {
-            let lookup_name =
-                split_variant(&entry.name).map_or(entry.name.as_str(), |(base, _)| base);
+            let lookup_name = strip_variants(&entry.name);
             effort_for_model(
                 entry.provider.as_deref(),
                 lookup_name,
@@ -774,20 +811,17 @@ fn effort_for_model(
     };
     let kind = spec.kind;
     let launch = &spec.launch;
-    let lookup = id.unwrap_or(name);
-    if launch
-        .definitions
-        .models
-        .iter()
-        .any(|entry| (entry.name == lookup || entry.id == lookup) && !entry.takes_effort)
-    {
-        return ModelEffort::none();
-    }
-
     let pinned = model_pins
         .get(kind)
         .and_then(|pins| pins.get(name))
         .map(String::as_str);
+    let lookup = id.or(pinned).unwrap_or(name);
+    if find_definition_model(launch.definitions.models, lookup)
+        .is_some_and(|entry| !entry.takes_effort)
+    {
+        return ModelEffort::none();
+    }
+
     let default = match pinned {
         Some(target) => super::pinned_definition_defaults(kind, name, target).effort,
         None => super::definition_defaults(kind, Some(name)).effort,
@@ -817,12 +851,7 @@ fn effort_for_model(
                 let target_id = pinned
                     .or_else(|| cached.targets.get(name).map(String::as_str))
                     .or_else(|| {
-                        launch
-                            .definitions
-                            .models
-                            .iter()
-                            .find(|entry| entry.name == name || entry.id == name)
-                            .map(|entry| entry.id)
+                        find_definition_model(launch.definitions.models, name).map(|entry| entry.id)
                     })
                     .or(id)
                     .unwrap_or(name);

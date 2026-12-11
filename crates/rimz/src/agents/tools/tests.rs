@@ -497,6 +497,32 @@ fn model_catalog_and_defaults() {
 }
 
 #[test]
+fn definition_defaults_strip_bracketed_variants() {
+    let cases = [
+        ("antigravity", Some("neon[1m]"), Some("high")),
+        ("antigravity", Some("neon[1m][fast]"), Some("high")),
+        ("antigravity", Some("gemini-4-neon[1m]"), Some("high")),
+        ("antigravity", Some("gemini-pro-orchestrator[1m]"), None),
+        ("claude", Some("fable[1m]"), Some("high")),
+        ("claude", Some("fable[1m][fast]"), Some("high")),
+        ("claude", Some("opus[1m][fast]"), Some("xhigh")),
+    ];
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|&(kind, model, _)| (kind, model, definition_defaults(kind, model).effort))
+        .collect();
+    assert_eq!(actual, cases);
+    assert_eq!(
+        pinned_definition_defaults("claude", "my-fable", "fable[1m]").effort,
+        Some("high")
+    );
+    assert_eq!(
+        pinned_definition_defaults("antigravity", "my-neon", "gemini-4-neon[1m][fast]").effort,
+        Some("high")
+    );
+}
+
+#[test]
 fn definition_effort_defaults_require_a_matcher() {
     let mut launch = super::super::LaunchSpec {
         definitions: DefinitionSpec {
