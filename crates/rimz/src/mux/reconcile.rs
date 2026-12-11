@@ -1,78 +1,43 @@
-//! The cross-backend sidebar repair planner and transaction executor: one
-//! healthy sidebar per working view. Each backend collects [`ViewSidebars`]
-//! and provides native add and close effects; policy and accounting stay pure
-//! and backend-neutral.
-
 use crate::diag::record::SidebarRepairStep;
 use crate::ids::PaneId;
 use std::collections::{HashMap, HashSet};
 
-/// Tally and landed structural effects of one in-place sidebar repair pass.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SidebarRecovery {
-    /// Views that gained a verified sidebar, including add-before-close replacements.
     pub recovered: usize,
-    /// Duplicate, orphaned, or replaced sidebar panes closed.
     pub closed: usize,
-    /// Views whose transaction could not complete; the executor stops at the first.
     pub failed: usize,
-    /// Repairs deferred because their backend cannot act on a detached session:
-    /// sidebar adds and Zellij geometry repairs alike.
     pub deferred: usize,
-    /// The adds among `deferred`, so a launch reopens only for a missing sidebar.
     pub deferred_adds: usize,
-    /// Surviving sidebar panes whose geometry was repaired in place.
     pub redocked: usize,
-    /// Working sidebar panes that remain outside the verified dock.
     pub misdocked: usize,
-    /// Per-view effects that landed, including before a transaction failed.
     pub repairs: Vec<SidebarViewRepair>,
-    /// One entry per add, mount-proof cleanup kill, or close that failed.
     pub failures: Vec<SidebarRepairFailure>,
 }
 
-/// Which verdicts a pass may plan. Launch into a live session only adds where
-/// a view has none; bare reload adds the same and moves no existing pane; the
-/// host's heal only closes duplicates beside a claimed one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReconcileScope {
-    /// Every verdict: add, add-before-close replace, and duplicate or orphan closes.
     Full,
-    /// One add per occupied view without a sidebar pane, and nothing else.
     AddMissing,
-    /// The adds [`Self::AddMissing`] plans, with no geometry effect on any
-    /// existing sidebar or on a pane of another view: bare reload's pass.
-    /// Docking an added sidebar may still narrow, swap or stack the work panes
-    /// of its own view.
     MountMissing,
-    /// In each view with two or more sidebars and one claimed, close all but
-    /// the first claimed one; never a view's last sidebar.
     CloseDuplicates,
 }
 
-/// One native operation a pass attempted and the mux refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SidebarRepairFailure {
-    /// Native view id: the tmux window id or the Zellij stable tab id.
     pub view: String,
     pub step: SidebarRepairStep,
-    /// The pane the operation targeted, when the backend learned its id.
     pub pane: Option<PaneId>,
     pub error: String,
 }
 
-/// Structural effects that landed in one native mux view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SidebarViewRepair {
-    /// Native view id: the tmux window id or the Zellij stable tab id.
     pub view: String,
-    /// Successfully closed panes, in close order.
     pub closed: Vec<PaneId>,
-    /// New sidebar after its mount and current-build heartbeat were verified.
     pub added: Option<PaneId>,
 }
 
-/// Fresh renderer claims plus panes inside the first-heartbeat grace window.
 #[derive(Clone, Debug, Default)]
 pub struct SidebarLiveness {
     pub claimed_panes: HashSet<PaneId>,
@@ -80,7 +45,6 @@ pub struct SidebarLiveness {
     pub young_panes: HashSet<PaneId>,
 }
 
-/// Liveness evidence sampled by a backend for its native pane listing.
 pub trait SidebarLivenessSource {
     fn sample(&self) -> SidebarLiveness;
 }
@@ -91,23 +55,18 @@ impl SidebarLivenessSource for SidebarLiveness {
     }
 }
 
-/// One view's sidebar panes in mux order and whether the view contains work or
-/// managed daemon hosts. A view with neither is an orphan sidebar-only view.
 pub(super) struct ViewSidebars {
     pub(super) view: String,
     pub(super) sidebar_panes: Vec<PaneId>,
     occupied: bool,
 }
 
-/// Backend-neutral structural pane used to group native listings for repair.
 pub(super) struct ReconcilePane {
     pub(super) view: String,
     pub(super) pane_id: PaneId,
     pub(super) is_sidebar: bool,
 }
 
-/// Group participating panes by stable first-seen view order while preserving
-/// native sidebar order within each view.
 pub(super) fn group_reconcile_panes(
     panes: impl IntoIterator<Item = ReconcilePane>,
 ) -> Vec<ViewSidebars> {
@@ -131,8 +90,6 @@ pub(super) fn group_reconcile_panes(
     views
 }
 
-/// One serialized repair transaction. Replacement keeps existing panes alive
-/// until a new pane mounts in the intended view and publishes a heartbeat.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ViewVerdict {
     CloseDuplicates { view: String, close: Vec<PaneId> },
@@ -140,15 +97,12 @@ enum ViewVerdict {
     Replace { view: String, close: Vec<PaneId> },
 }
 
-/// Result of a backend's native add and verification effect.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ReconcileAddOutcome {
     Verified(PaneId),
     VerifiedMisdocked(PaneId),
 }
 
-/// A failed add: the error, the added pane when the backend learned it, and a
-/// failed mount-proof cleanup of that pane.
 #[derive(Debug)]
 pub(super) struct ReconcileAddErr {
     error: Box<crate::mux::MuxErr>,
@@ -167,7 +121,6 @@ impl From<crate::mux::MuxErr> for ReconcileAddErr {
 }
 
 impl ReconcileAddErr {
-    /// An added pane that failed its mount proof, with its cleanup's result.
     pub(super) fn unproven(
         error: crate::mux::MuxErr,
         pane: PaneId,
@@ -181,7 +134,6 @@ impl ReconcileAddErr {
     }
 }
 
-/// First failed transaction, retained for backend-specific warning policy.
 #[derive(Debug)]
 pub(super) struct ReconcileFailure {
     pub(super) view: String,
@@ -244,9 +196,6 @@ impl ReconcilePlan {
     }
 }
 
-/// Execute view transactions in planner order. `defer_adds` pre-counts every
-/// add transaction before execution so a later close failure preserves the
-/// detached-Zellij accounting contract while leaving those views untouched.
 pub(super) fn execute_reconcile_plan<Add, Close>(
     plan: ReconcilePlan,
     report: &mut SidebarRecovery,
@@ -292,8 +241,6 @@ where
     None
 }
 
-/// Execute a close-only plan, as [`ReconcileScope::CloseDuplicates`] plans:
-/// such a plan holds no add, so none is ever attempted.
 pub(super) fn execute_close_plan<Close>(
     plan: ReconcilePlan,
     report: &mut SidebarRecovery,
@@ -414,18 +361,6 @@ fn reconcile_failure(
     })
 }
 
-/// Plan repair one view at a time within `scope`. In the full scope claimed
-/// renderers win, then young panes. An unlocated fresh heartbeat
-/// conservatively protects one physical pane per occupied view. A wholly
-/// unclaimed occupied view uses add-before-close; orphan sidebar-only views
-/// are close-only.
-///
-/// The plan holds only verdicts. tmux converges surviving sidebar widths
-/// outside it, and Zellij's `add_sidebar_to_tab` docks with `move-pane` and
-/// `stack-panes`, which swap or stack that tab's work panes. Before a plan or
-/// doc promises that a reconcile scope moves or resizes no existing pane, list
-/// every mux command each backend's `reconcile_sidebars` and its add path
-/// issue on panes the change did not create.
 pub(super) fn plan_reconcile(
     views: &[ViewSidebars],
     live: &SidebarLiveness,

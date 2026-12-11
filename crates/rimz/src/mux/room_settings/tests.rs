@@ -156,7 +156,6 @@ fn birth_replaces_session_and_clears_prior_client() {
             .contains_key("zellij.pane_frames")
     );
     assert!(record.client.is_none());
-    // Teardown removes the dead session's file; its successor starts without it.
     let mut successor = Record::default();
     successor.replace_session(&config);
     assert_eq!(successor.session, record.session);

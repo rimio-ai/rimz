@@ -1,5 +1,3 @@
-//! Best-effort installation of the resolved machine keymap at room entry and reload.
-
 use std::path::Path;
 
 use crate::config::{SidebarConfig, keys::KeyChord};

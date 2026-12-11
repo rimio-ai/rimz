@@ -1,19 +1,8 @@
-//! Backend selection precedence:
-//!
-//! 1. explicit `--mux <name>` flag
-//! 2. active mux environment (`ZELLIJ` / `TMUX`)
-//! 3. `[mux] default` config, when that backend is installed
-//! 4. installed binary (tmux preferred when both are present)
-//!
-//! The live-session snapshot answers which backend holds a session at batch scale.
-
 use std::collections::HashSet;
 
 use super::{MuxErr, Result};
 use crate::ids::MuxName;
 
-/// Both backends' live session names, probed once for batch operations.
-/// Missing backends and transient list failures contribute an empty set.
 pub(crate) struct LiveSessions {
     zellij: HashSet<String>,
     tmux: HashSet<String>,
@@ -34,8 +23,6 @@ impl LiveSessions {
         }
     }
 
-    /// Resolve a live session with Zellij-first precedence. An absent session
-    /// maps to `None`, preserving best-effort empty-set fallback.
     pub(crate) fn mux_of(&self, session: &str) -> Option<MuxName> {
         if self.zellij.contains(session) {
             Some(MuxName::Zellij)
@@ -77,13 +64,10 @@ fn select_backend(
     }
 }
 
-/// The multiplexer this process runs inside, read from its `ZELLIJ*` and `TMUX*`
-/// environment, Zellij first.
 pub fn enclosing_mux() -> Option<MuxName> {
     detect_env_mux_with(|name| crate::utils::env::var_os(name))
 }
 
-/// Whether `mux`'s binary resolves on `PATH`.
 pub fn is_installed(mux: MuxName) -> bool {
     crate::utils::env::which(mux.as_str()).is_ok()
 }

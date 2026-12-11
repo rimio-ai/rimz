@@ -1,10 +1,3 @@
-//! The bounded subprocess engine every mux control command runs through.
-//!
-//! [`CommandSpec`] builds a `zellij`/`tmux` invocation that either runs to
-//! completion under a deadline ([`CommandSpec::run`]) or hands itself back to
-//! the caller as a [`Command`] for an interactive attach. Pure
-//! process/I/O/timeout machinery — no panes, no sessions, no backends.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
@@ -15,23 +8,15 @@ use super::{MuxErr, Result};
 use crate::child_process::{TEMP_ROOT_KEYS_ENV, USER_TMPDIR_ENV, user_temp_env};
 use crate::proc::{KillScope, pump_child};
 
-/// Upper bound on a single control-command round-trip ([`CommandSpec::run`]).
-/// Generous — a real `zellij`/`tmux` control command answers in milliseconds, so
-/// this only ever fires on a wedged child (a Zellij action client spinning
-/// against a dead server), bounding the hang instead of letting it run forever.
 pub(super) const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Tight bound for `list-sessions`: a read-only local query that runs on hot
-/// paths such as room start and liveness checks.
 pub(super) const LIST_SESSIONS_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// A built-up command we can run or hand back to an interactive caller.
 #[derive(Clone, Default)]
 pub struct CommandSpec {
     pub program: String,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
-    /// Keys cleared from the inherited environment before `env` is applied.
     pub env_remove: BTreeSet<String>,
     pub cwd: Option<PathBuf>,
     stdin: Option<Vec<u8>>,
@@ -39,12 +24,8 @@ pub struct CommandSpec {
     error_redaction: Option<(usize, &'static str)>,
 }
 
-/// A backend's rule for rerunning a command its far side refused before
-/// acting on it. The rule belongs to the backend that knows the refusal; the
-/// bounded run applies it inside the command's own deadline.
 #[derive(Clone, Copy)]
 pub(in crate::mux) struct RefusalRetry {
-    /// Whether this exit left nothing done and can clear on its own.
     pub(in crate::mux) is_refusal: fn(&CommandSpec, &Output) -> bool,
     pub(in crate::mux) reruns: u32,
     pub(in crate::mux) delay: Duration,
@@ -121,30 +102,17 @@ impl CommandSpec {
         self
     }
 
-    /// Clear an inherited variable for the child. [`Self::env`] adds to the
-    /// parent environment rather than replacing it, so an inherited value must
-    /// be dropped explicitly.
     pub(crate) fn env_remove(mut self, key: impl Into<String>) -> Self {
         self.env_remove.insert(key.into());
         self
     }
 
-    /// Remove ambient pane/session identity, leaving endpoint configuration
-    /// inherited. Explicit values supplied by [`Self::env`] still win.
     pub(crate) fn without_mux_context(self) -> Self {
         super::AMBIENT_MUX_ENV
             .into_iter()
             .fold(self, |spec, key| spec.env_remove(key))
     }
 
-    /// Give the child the `TMPDIR` a launch saved in `saved` (the caller's
-    /// [`crate::child_process::USER_TMPDIR_ENV`]), so a mux server started
-    /// from an agent's tree never hands panes the agent's temp unit. `None`
-    /// leaves the inherited value alone; an empty save removes `TMPDIR`. With
-    /// a save, the provider temp-root keys listed in `temp_root_keys` (the
-    /// caller's [`crate::child_process::TEMP_ROOT_KEYS_ENV`]) are dropped too,
-    /// since they name the same unit. Neither save reaches the child, so a
-    /// shell in the room starts its own agents fresh.
     pub(super) fn restore_user_tmpdir(
         self,
         saved: Option<&str>,
@@ -174,15 +142,11 @@ impl CommandSpec {
         self
     }
 
-    /// Feed payload bytes to a bounded control command, then close stdin.
     pub fn stdin_bytes(mut self, bytes: impl Into<Vec<u8>>) -> Self {
         self.stdin = Some(bytes.into());
         self
     }
 
-    /// Render program and args joined with spaces for human status lines.
-    /// `remote::display_ssh_command` remains the shell-safe, pasteable SSH
-    /// variant because remote snippets need quoting.
     pub fn display_line(&self) -> String {
         if self.args.is_empty() {
             self.program.clone()
@@ -204,9 +168,6 @@ impl CommandSpec {
         command
     }
 
-    /// Run the command with raw exit status and captured output. Use this only
-    /// where the caller deliberately accepts an unbounded process. Anything
-    /// that can wedge on a server should use `Self::output_raw_with_timeout`.
     pub(super) fn output_raw(&self) -> Result<Output> {
         #[cfg(test)]
         self.assert_mux_command_allowed();
@@ -215,16 +176,6 @@ impl CommandSpec {
             .map_err(|err| self.spawn_error(err))
     }
 
-    /// Run the command with raw exit status and captured output, bounded by
-    /// `timeout`. Callers inspect nonzero status themselves. The child's
-    /// stdout/stderr and optional stdin are polled on the calling thread;
-    /// their I/O and child exit share the same deadline. Once both outputs
-    /// close, the exit is collected by a `try_wait` retry that starts at tens
-    /// of microseconds and backs off to 1 ms, so a fast command returns within
-    /// a fraction of a millisecond of its exit. On the deadline the
-    /// child is SIGKILLed by pid and reaped, and a [`MuxErr::Timeout`] is
-    /// returned. A [`RefusalRetry`] rule reruns a refused command inside the
-    /// same `timeout`.
     pub(crate) fn output_raw_with_timeout(&self, timeout: Duration) -> Result<Output> {
         let started = Instant::now();
         let mut reruns = 0;
@@ -244,23 +195,10 @@ impl CommandSpec {
         result
     }
 
-    /// Run the command to completion and capture its output, bounded by
-    /// `COMMAND_TIMEOUT`. A control command (`zellij action …`, `tmux …`)
-    /// finishes in milliseconds; exceeding the bound means it wedged — a Zellij
-    /// action client busy-loops at 100% CPU when its session server dies, which
-    /// would otherwise hang the caller (and `rimz start`) forever. On the bound
-    /// the child is SIGKILLed and a [`MuxErr::Timeout`] returned, so callers — all
-    /// of which treat these best-effort — degrade instead of blocking. The
-    /// interactive attach never comes through here (the CLI waits on it
-    /// without a deadline).
     pub fn run(&self) -> Result<Output> {
         self.run_with_timeout(COMMAND_TIMEOUT)
     }
 
-    /// Like [`Self::run`], but with a caller-chosen bound. The health probe at
-    /// `rimz start` uses a tight one so a wedged action client (spinning against
-    /// a dead server) is killed in a few seconds rather than stalling the launch
-    /// for the full `COMMAND_TIMEOUT`.
     pub fn run_with_timeout(&self, timeout: Duration) -> Result<Output> {
         let output = self.output_raw_with_timeout(timeout)?;
         if !output.status.success() {
@@ -276,8 +214,6 @@ impl CommandSpec {
         Ok(output)
     }
 
-    /// One spawn under the caller's `timeout`, counted from `started` so a
-    /// rerun waits only what is left while the error still names the bound.
     fn run_bounded_inner(&self, timeout: Duration, started: Instant) -> Result<Output> {
         #[cfg(test)]
         self.assert_mux_command_allowed();
@@ -306,8 +242,6 @@ impl CommandSpec {
                 timeout,
             });
         }
-        // Preserve the command's stderr on failure; successful commands
-        // must not silently accept an incomplete input payload.
         if output.status.success()
             && let Some(Err(err)) = output.stdin
         {
@@ -345,8 +279,6 @@ thread_local! {
     static FORBID_MUX_COMMANDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Run `f` while panicking before any [`CommandSpec`] spawns a multiplexer
-/// subprocess on the current thread.
 #[cfg(test)]
 pub(crate) fn forbid_mux_commands_in<T>(f: impl FnOnce() -> T) -> T {
     struct Reset(bool);

@@ -1,10 +1,3 @@
-//! Per-pane terminal-input timing and non-typing exclusions shared by sends and sidebar pens.
-//!
-//! tmux and Zellij forward outer-terminal focus reports to a pane that enabled `?1004`, with no
-//! pane change. A rule that reads a pane's terminal input (tty atime, bytes read) as human typing
-//! is probed, on both backends, against focus-out/in and against a popup or floating pane opened
-//! over the pane.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
@@ -18,16 +11,11 @@ use crate::disk::{atomic, lock::WorkspaceLock, paths::RuntimePaths};
 use crate::ids::{MuxClientId, MuxName, PaneId};
 use crate::pane::ClientPaneView;
 
-// Linux `tty_update_time` updates pty atime only when `(now ^ old) & ~7 != 0`
-// (crossing an 8-second aligned block) and zeroes nanoseconds, so an observed
-// atime can lag behind a real keypress by up to 8 seconds.
 const STEP_MS: u64 = 8_000;
-// Allow the plugin's one-second publish floor plus its wake.
 const CORROBORATION_GRACE_MS: u64 = 2_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) struct TypingRecord {
-    // The host prunes absent panes once their hold and exclusion have expired.
     panes: HashMap<PaneId, PaneInput>,
 }
 
@@ -76,7 +64,6 @@ pub(crate) enum InputSource<'a> {
     },
 }
 
-/// Errors from reading or updating a pane's typing-hold state.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum TypingDeadlineErr {
     #[error("reading typing record: {0}")]
@@ -288,9 +275,6 @@ impl<'a> InputSource<'a> {
         }
     }
 
-    /// Sample any recorded tty for `pane`, observe it against `read_view` when a
-    /// live client view is needed, and return the pane's typing-hold deadline in
-    /// Unix milliseconds.
     pub(crate) fn observe_deadline(
         runtime: &RuntimePaths,
         pane: &PaneId,
@@ -706,7 +690,6 @@ mod tests {
             })
         };
 
-        // Missing typing.json: Ok(None), no client_view read.
         let deadline = InputSource::observe_deadline(&runtime, &pane(), hold, 50_000, || {
             view_calls += 1;
             Ok(crate::mux::ClientView::default())
@@ -714,7 +697,6 @@ mod tests {
         .expect("missing record is ok");
         assert_eq!((deadline, view_calls), (None, 0));
 
-        // Recorded input_ms without a tty: returns stored deadline without reading client_view.
         std::fs::create_dir_all(runtime.typing_path().parent().expect("parent")).expect("dir");
         let raw = serde_json::json!({
             "panes": {
@@ -736,7 +718,6 @@ mod tests {
         .expect("stored deadline");
         assert_eq!((deadline, view_calls), (Some(70_000), 0));
 
-        // Corrupt typing.json -> Record error without reading client_view.
         std::fs::write(runtime.typing_path(), b"{broken").expect("corrupt");
         let err = InputSource::observe_deadline(&runtime, &pane(), hold, 50_000, || {
             view_calls += 1;
@@ -746,7 +727,6 @@ mod tests {
         assert!(matches!(err, TypingDeadlineErr::Record(_)), "{err:?}");
         assert_eq!(view_calls, 0);
 
-        // Missing tty path -> Sample error without reading client_view.
         TypingRecord::update(&runtime, |record| {
             record.set_tty(&pane(), dir.path().join("no-such-tty"));
         })
@@ -759,7 +739,6 @@ mod tests {
         assert!(matches!(err, TypingDeadlineErr::Sample(_)), "{err:?}");
         assert_eq!(view_calls, 0);
 
-        // Existing tty path + failing read_view -> View error.
         let tty = dir.path().join("pane-tty");
         std::fs::write(&tty, b"").expect("tty");
         TypingRecord::update(&runtime, |record| {

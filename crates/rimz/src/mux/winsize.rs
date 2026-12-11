@@ -1,5 +1,3 @@
-//! Best-effort repair of an unsized pane tty before its provider starts.
-
 use std::os::fd::BorrowedFd;
 use std::time::{Duration, Instant};
 
@@ -14,7 +12,6 @@ pub enum WinsizeRepair {
     Unavailable(String),
 }
 
-/// Leave sized ttys untouched; repair zero dimensions from live pane content geometry.
 pub fn repair_zero_winsize(
     backend: &dyn MuxBackend,
     pane: &PaneId,
@@ -27,7 +24,6 @@ pub fn repair_zero_winsize(
     })
 }
 
-/// Where the poll loop reads time and waits, so tests can drive it without wall-clock timing.
 trait Clock {
     fn now(&self) -> Instant;
     fn sleep(&self, duration: Duration);

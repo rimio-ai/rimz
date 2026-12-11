@@ -1,12 +1,7 @@
-//! Palette popup sizing: one rule from the room's pane area and the
-//! `[theme.display.popup]` settings. Each backend reads its own area and
-//! spells the result as its own size arguments.
-
 use std::time::Duration;
 
 use crate::config::PopupConfig;
 
-/// Bound on the one area read a popup open makes before it opens.
 pub(super) const AREA_READ_TIMEOUT: Duration = Duration::from_secs(3);
 
 const FLOOR_COLS: u16 = 100;
@@ -15,27 +10,19 @@ const PERCENT_RANGE: (u16, u16) = (10, 100);
 const MIN_MAX_COLS: u16 = 34;
 const MIN_MAX_ROWS: u16 = 10;
 
-/// The room's pane area a popup opens over, in cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PopupArea {
     pub(super) cols: u16,
     pub(super) rows: u16,
 }
 
-/// A popup size, border included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PopupSize {
-    /// Cells per axis, from a known area.
     Cells { cols: u16, rows: u16 },
-    /// Percentages of whatever the multiplexer measures against, when the
-    /// area is unknown.
     Percent { width: u16, height: u16 },
 }
 
 impl PopupSize {
-    /// Per axis, `min(area, ceiling, max(floor, floor(area * percent / 100)))`
-    /// with the settings clamped: the area outranks the ceiling, the ceiling
-    /// the floor, and the floor the percentage.
     pub(super) fn resolve(config: &PopupConfig, area: Option<PopupArea>) -> Self {
         let width = config.width_percent.clamp(PERCENT_RANGE.0, PERCENT_RANGE.1);
         let height = config
@@ -60,8 +47,6 @@ impl PopupSize {
         }
     }
 
-    /// The width and height words both backends take: a bare integer is
-    /// cells, a `%` suffix a percentage.
     pub(super) fn words(self) -> [String; 2] {
         match self {
             Self::Cells { cols, rows } => [cols.to_string(), rows.to_string()],

@@ -1,5 +1,3 @@
-//! One room-runtime sidebar width target shared by every renderer.
-
 use std::fs;
 use std::num::NonZeroU16;
 
@@ -42,7 +40,6 @@ pub(crate) fn pinned(runtime: &RuntimePaths) -> Option<WidthPermille> {
         .map(|file| file.permille)
 }
 
-/// Resolve the room target against the current backend geometry without changing it.
 pub(crate) fn resolve(
     runtime: &RuntimePaths,
     width: SidebarWidth,
@@ -93,7 +90,6 @@ fn resolve_loaded(
     }
 }
 
-/// Adopt the target derived from a proven viewport as the room-wide target.
 pub(crate) fn adopt(
     runtime: &RuntimePaths,
     width: SidebarWidth,
@@ -113,7 +109,6 @@ pub(crate) fn adopt(
     target
 }
 
-/// Pin a user-selected room target as its measured share, bounded by policy.
 pub(crate) fn pin(
     runtime: &RuntimePaths,
     width: SidebarWidth,
@@ -136,8 +131,6 @@ pub(crate) fn pin(
     })
 }
 
-/// Reset the room target to the unpinned width `width` resolves for a view
-/// of `view_cols`, and broadcast it so every renderer re-reads it.
 pub(crate) fn reset(
     runtime: &RuntimePaths,
     width: SidebarWidth,
@@ -166,8 +159,6 @@ fn write_and_broadcast(runtime: &RuntimePaths, file: WidthTargetFile) -> atomic:
     Ok(())
 }
 
-/// Drop the room-runtime target so the next birth starts from config
-/// defaults. Idempotent: a missing file is success.
 pub(crate) fn clear(runtime: &RuntimePaths) -> std::io::Result<()> {
     match fs::remove_file(runtime.sidebar_width_path()) {
         Ok(()) => Ok(()),

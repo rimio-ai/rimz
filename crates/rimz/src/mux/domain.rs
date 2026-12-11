@@ -1,14 +1,7 @@
-//! Environment-resolved process domain identity.
-//!
-//! Every heuristic process kill passes this guard. A process in a foreign
-//! domain, such as a `cargo xtask sandbox` or another runtime namespace, is not
-//! ours to signal, and an unreadable process environment is spared.
-
 use std::path::PathBuf;
 
 use crate::ids::MuxName;
 
-/// The state and multiplexer namespace inherited by a process.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcessDomain {
     rimz_home: PathBuf,
@@ -18,7 +11,6 @@ pub struct ProcessDomain {
 }
 
 impl ProcessDomain {
-    /// Filesystem roots needed to keep the launch environment's mux endpoints reachable.
     pub(crate) fn required_paths(env: &std::collections::BTreeMap<String, String>) -> Vec<PathBuf> {
         let domain = Self::from_env_map(env);
         let mut paths = vec![
@@ -32,9 +24,6 @@ impl ProcessDomain {
         paths
     }
 
-    /// The Zellij socket base `env` resolves. A launch that moves `TMPDIR` pins
-    /// `ZELLIJ_SOCKET_DIR` here, so zellij and this guard keep the endpoint the
-    /// launcher's environment named.
     pub(crate) fn zellij_socket_base(env: &std::collections::BTreeMap<String, String>) -> PathBuf {
         Self::from_env_map(env).zellij_socket_base
     }
@@ -46,7 +35,6 @@ impl ProcessDomain {
         )
     }
 
-    /// Resolve the invoker's process domain from its current environment.
     pub fn current() -> Self {
         Self::from_env(
             |key| {
@@ -58,8 +46,6 @@ impl ProcessDomain {
         )
     }
 
-    /// Resolve `pid`'s inherited process domain. An unreadable environment is
-    /// unknown and returns `None`, allowing signal callers to spare it.
     fn of_process(pid: u32) -> Option<Self> {
         let environment = crate::proc::environ(pid)?;
         Some(Self::from_env(
@@ -73,18 +59,14 @@ impl ProcessDomain {
         ))
     }
 
-    /// Whether two processes share RimZ's persistent and runtime state world.
     fn same_world(&self, other: &Self) -> bool {
         self.rimz_home == other.rimz_home && self.runtime_home == other.runtime_home
     }
 
-    /// Whether `pid` shares RimZ's persistent and runtime state world.
-    /// Unreadable or vanished processes fail closed and are spared.
     pub fn same_world_as_process(&self, pid: u32) -> bool {
         Self::of_process(pid).is_some_and(|other| self.same_world(&other))
     }
 
-    /// Whether two processes share the state world and selected mux endpoint.
     fn same_mux_endpoint(&self, other: &Self, mux: MuxName) -> bool {
         self.same_world(other)
             && match mux {
@@ -93,8 +75,6 @@ impl ProcessDomain {
             }
     }
 
-    /// Whether `pid` shares the state world and selected mux endpoint.
-    /// Unreadable or vanished processes fail closed and are spared.
     pub fn same_mux_endpoint_as_process(&self, pid: u32, mux: MuxName) -> bool {
         Self::of_process(pid).is_some_and(|other| self.same_mux_endpoint(&other, mux))
     }
@@ -115,11 +95,6 @@ impl ProcessDomain {
             &tmpdir,
             &uid.to_string(),
         );
-        // An inherited `$TMUX` names the exact server the process lives in,
-        // ambient or managed. Without it the process is not inside any tmux,
-        // so the endpoint that matters for a RimZ sweep is the managed one —
-        // derived from the same runtime root resolved just above, so socket
-        // identity and state world never disagree.
         let tmux_socket = get("TMUX")
             .as_deref()
             .and_then(crate::mux::tmux::socket_path_from_tmux_var)
@@ -201,9 +176,6 @@ mod tests {
 
     #[test]
     fn explicit_managed_tmux_socket_matches_the_fallback() {
-        // A managed pane inherits `$TMUX` naming the managed socket; a RimZ
-        // process outside any tmux falls back to the same endpoint, so the
-        // sweep recognizes both as its own.
         let managed = crate::mux::tmux::managed_server_socket_path_under(
             &crate::disk::paths::runtime_home_from(Some(Path::new("/run/user/1000")), UID),
         );
@@ -218,8 +190,6 @@ mod tests {
 
     #[test]
     fn the_legacy_default_server_is_a_foreign_tmux_endpoint() {
-        // RimZ owns nothing on the user's default server, so a process living
-        // there must not be swept as if it were managed.
         let ambient = domain(&[
             ("XDG_RUNTIME_DIR", "/run/user/1000"),
             ("TMUX", "/tmp/tmux-1000/default,123,0"),
@@ -248,7 +218,6 @@ mod tests {
             ("TMPDIR", "/var/folders/t"),
         ];
         let launcher = domain(&wrapper);
-        // What `zellij_socket_base` returns for the wrapper, at the fixture uid.
         let base = launcher.zellij_socket_base.to_str().unwrap();
         let unit = "/home/u/.rimz/ws/w/tmp/otter";
         let with_runtime = |tmpdir| {
@@ -277,8 +246,6 @@ mod tests {
             "without the pin, zellij falls back to the moved TMPDIR"
         );
 
-        // A mux server the agent starts gets the user's TMPDIR back and keeps
-        // the inherited pin: the off-Linux shape, with no XDG_RUNTIME_DIR.
         let restored = domain(&[
             ("HOME", "/home/u"),
             ("RIMZ_HOME", "/home/u/.rimz"),
