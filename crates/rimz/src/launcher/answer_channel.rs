@@ -244,15 +244,12 @@ impl AnswerChannel {
             return None;
         }
         let raw = crate::utils::env::var(LAUNCH_ANSWERS_ENV).ok();
-        Self::adopt_from_raw(false, raw.as_deref())
+        Self::adopt_from_raw(raw.as_deref())
     }
 
-    fn adopt_from_raw(is_agent: bool, raw: Option<&str>) -> Option<Self> {
+    fn adopt_from_raw(raw: Option<&str>) -> Option<Self> {
         #[cfg(unix)]
         {
-            if is_agent {
-                return None;
-            }
             let fd = parse_inherited_fd(raw?)?;
             let owned = crate::child_process::adopt_inherited_fd_if(fd, is_connected_unix_stream)
                 .ok()
@@ -264,14 +261,9 @@ impl AnswerChannel {
         }
         #[cfg(not(unix))]
         {
-            let _ = (is_agent, raw);
+            let _ = raw;
             None
         }
-    }
-
-    #[cfg(all(test, unix))]
-    fn cloexec_flag_for_test(&self) -> rustix::io::FdFlags {
-        rustix::io::fcntl_getfd(&self.stream).expect("read cloexec flag")
     }
 
     pub fn ask(&mut self, question: &LaunchAsk) -> bool {
@@ -685,7 +677,7 @@ mod tests {
         for reply in [None, Some("not-json\n"), Some("{}\n")] {
             let (mut peer, child) = UnixStream::pair().unwrap();
             let raw = child.into_raw_fd().to_string();
-            let mut channel = AnswerChannel::adopt_from_raw(false, Some(&raw))
+            let mut channel = AnswerChannel::adopt_from_raw(Some(&raw))
                 .expect("connected unix stream socketpair must adopt");
             let peer_thread = std::thread::spawn(move || {
                 let mut buf = [0u8; 512];
@@ -790,10 +782,22 @@ mod tests {
     }
 
     #[test]
-    fn adopt_from_raw_enforces_agent_and_fd_validation_and_arms_cloexec() {
+    fn adopt_enforces_agent_and_fd_validation_and_arms_cloexec() {
         let (peer, child) = UnixStream::pair().unwrap();
         let raw = child.as_raw_fd().to_string();
-        assert!(AnswerChannel::adopt_from_raw(true, Some(&raw)).is_none());
+        let agent_env = std::collections::BTreeMap::from([
+            (
+                crate::harness::launch::ENV_AGENT_KIND.to_owned(),
+                "claude".to_owned(),
+            ),
+            (LAUNCH_ANSWERS_ENV.to_owned(), raw),
+        ]);
+        assert!(
+            crate::utils::env::with_frame(agent_env, PathBuf::from("/"), || {
+                AnswerChannel::adopt_from_env()
+            })
+            .is_none()
+        );
         assert!(rustix::io::fcntl_getfd(&child).is_ok());
         drop((peer, child));
 
@@ -809,37 +813,29 @@ mod tests {
             Some("999999"),
         ] {
             assert!(
-                AnswerChannel::adopt_from_raw(false, invalid).is_none(),
+                AnswerChannel::adopt_from_raw(invalid).is_none(),
                 "expected None for {invalid:?}"
             );
         }
 
         let (pipe_r, pipe_w) = nix::unistd::pipe().unwrap();
-        assert!(
-            AnswerChannel::adopt_from_raw(false, Some(&pipe_r.as_raw_fd().to_string())).is_none()
-        );
+        assert!(AnswerChannel::adopt_from_raw(Some(&pipe_r.as_raw_fd().to_string())).is_none());
         assert!(rustix::io::fcntl_getfd(&pipe_r).is_ok());
         drop((pipe_r, pipe_w));
 
         let file = tempfile::tempfile().unwrap();
-        assert!(
-            AnswerChannel::adopt_from_raw(false, Some(&file.as_raw_fd().to_string())).is_none()
-        );
+        assert!(AnswerChannel::adopt_from_raw(Some(&file.as_raw_fd().to_string())).is_none());
         assert!(rustix::io::fcntl_getfd(&file).is_ok());
         drop(file);
 
         let dir = tempfile::tempdir().unwrap();
         let listener = UnixListener::bind(dir.path().join("listen.sock")).unwrap();
-        assert!(
-            AnswerChannel::adopt_from_raw(false, Some(&listener.as_raw_fd().to_string())).is_none()
-        );
+        assert!(AnswerChannel::adopt_from_raw(Some(&listener.as_raw_fd().to_string())).is_none());
         assert!(rustix::io::fcntl_getfd(&listener).is_ok());
         drop(listener);
 
         let (dgram_a, dgram_b) = UnixDatagram::pair().unwrap();
-        assert!(
-            AnswerChannel::adopt_from_raw(false, Some(&dgram_a.as_raw_fd().to_string())).is_none()
-        );
+        assert!(AnswerChannel::adopt_from_raw(Some(&dgram_a.as_raw_fd().to_string())).is_none());
         assert!(rustix::io::fcntl_getfd(&dgram_a).is_ok());
         drop((dgram_a, dgram_b));
 
@@ -847,9 +843,9 @@ mod tests {
         peer.set_nonblocking(true).unwrap();
         rustix::io::fcntl_setfd(&child, rustix::io::FdFlags::empty()).unwrap();
         let raw_num = child.into_raw_fd();
-        let adopted = AnswerChannel::adopt_from_raw(false, Some(&raw_num.to_string()))
+        let adopted = AnswerChannel::adopt_from_raw(Some(&raw_num.to_string()))
             .expect("valid connected unix stream socketpair must adopt");
-        let adopted_flags = adopted.cloexec_flag_for_test();
+        let adopted_flags = rustix::io::fcntl_getfd(&adopted.stream).unwrap();
         assert!(
             adopted_flags.contains(rustix::io::FdFlags::CLOEXEC),
             "adopted fd must have FD_CLOEXEC set: {adopted_flags:?}"
@@ -865,7 +861,7 @@ mod tests {
         drop(dropped_peer);
         rustix::io::fcntl_setfd(&orphan_child, rustix::io::FdFlags::empty()).unwrap();
         let raw_num = orphan_child.into_raw_fd();
-        let mut orphan_channel = AnswerChannel::adopt_from_raw(false, Some(&raw_num.to_string()))
+        let mut orphan_channel = AnswerChannel::adopt_from_raw(Some(&raw_num.to_string()))
             .expect("socketpair whose host already dropped must still adopt so ask declines");
         assert!(!orphan_channel.ask(&LaunchAsk::UnmanagedCheckout {
             text: "enter?".to_owned(),
