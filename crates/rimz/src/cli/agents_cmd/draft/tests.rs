@@ -367,6 +367,8 @@ mod parse {
             ),
             ("brain -w --mod", Pending::Flag("--mod".to_owned())),
             ("brain --report -", Pending::Flag("-".to_owned())),
+            ("brain '-' -", Pending::Flag("-".to_owned())),
+            ("brain '-' --mod", Pending::Flag("--mod".to_owned())),
             (
                 "rimz agents launch brain --mod",
                 Pending::Flag("--mod".to_owned()),
@@ -417,6 +419,28 @@ mod parse {
                 "brain -- - --bg",
                 &["agents", "launch", "brain", "--", "-", "--bg"],
             ),
+            (
+                "brain '-' --bg",
+                &["agents", "launch", "brain", "--bg", "--prompt=-"],
+            ),
+            (
+                "brain \"-\" --bg",
+                &["agents", "launch", "brain", "--bg", "--prompt=-"],
+            ),
+            (
+                "brain $'-' --bg",
+                &["agents", "launch", "brain", "--bg", "--prompt=-"],
+            ),
+            (
+                "brain \\- --bg",
+                &["agents", "launch", "brain", "--bg", "--prompt=-"],
+            ),
+            ("brain '-'", &["agents", "launch", "brain", "--prompt=-"]),
+            (
+                "brain --bg '-'",
+                &["agents", "launch", "brain", "--bg", "--prompt=-"],
+            ),
+            ("'-' --bg", &["agents", "launch", "-", "--bg"]),
             ("brain -- --", &["agents", "launch", "brain", "--", "--"]),
             (
                 "brain -- --mod",
@@ -2410,6 +2434,20 @@ mod slots_and_edit {
                 Slot::Prompt,
                 Some("fix"),
                 "brain - --bg --prompt fix",
+            ),
+            (
+                "quoted lone hyphen replaced when setting prompt",
+                "brain '-' --bg",
+                Slot::Prompt,
+                Some("fix"),
+                "brain --prompt fix --bg",
+            ),
+            (
+                "quoted lone hyphen removed when clearing prompt",
+                "brain '-' --bg",
+                Slot::Prompt,
+                None,
+                "brain --bg",
             ),
             // Erroring queries (unknown flag, conflicts, missing req, trailing backslash, missing
             // val).
