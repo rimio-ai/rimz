@@ -11562,21 +11562,27 @@ fn enter_revalidation_fresh_preview_launches_without_check() {
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
         KeyOutcome::Activate
     );
-    let prompt_req = state.preview_request_needed().expect("prompt req");
-    state.sync_preview_key(Some(prompt_req.key.clone()), t0 + Duration::from_secs(1));
-    state.apply_preview_result(super::new_draft::PreviewResult {
-        key: prompt_req.key,
-        outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
-            "antigravity",
-            Some("neon"),
-            Some("high"),
-        )),
-        resolved_at: t0 + Duration::from_secs(1),
-    });
-    assert!(matches!(
-        state.request_launch(t0 + Duration::from_secs(2)),
-        RevalidationDecision::Launch(_)
-    ));
+    assert!(
+        state.preview_request_needed().is_none(),
+        "prompt edits must keep the fresh preview valid"
+    );
+    match state.request_launch(t0 + Duration::from_secs(2)) {
+        RevalidationDecision::Launch(launch) => {
+            assert_eq!(
+                launch.args,
+                vec![
+                    "agents",
+                    "launch",
+                    "brainstormer",
+                    "--model",
+                    "neon",
+                    "--prompt",
+                    "audit the cache",
+                ]
+            );
+        }
+        other => panic!("prompt edit on fresh preview must launch without a check, got {other:?}"),
+    }
 }
 
 #[test]
@@ -13954,7 +13960,12 @@ fn prompt_editor_multiline_keys_empty_hints_and_footer_cut() {
     let decision = state.request_launch(Instant::now());
     let args = match decision {
         RevalidationDecision::Launch(pending) => pending.args,
-        RevalidationDecision::Check(req) => req.key.argv,
+        RevalidationDecision::Check(_) => {
+            state
+                .fail_revalidation_to_launch()
+                .expect("pending launch after check")
+                .args
+        }
         RevalidationDecision::Blocked => panic!("valid multi-line prompt must not block launch"),
     };
     assert!(
@@ -14852,5 +14863,30 @@ fn prompt_editor_external_editor_keys_and_outcome_table_with_fake_editor() {
         std::fs::read_dir(runtime.prompt_dir()).unwrap().count(),
         0,
         "temp file must be deleted after spawn failure"
+    );
+}
+
+#[test]
+fn prompt_edits_keep_preview_key_stable() {
+    let mut state = launch_state(setup(), None);
+    type_text(&mut state, "cod");
+    let before = state
+        .preview_request_needed()
+        .expect("ready draft has preview key");
+
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    state.handle_paste("First paragraph.\n\nSecond paragraph.");
+
+    let after = state
+        .preview_request_needed()
+        .expect("prompt edit keeps preview key");
+    assert_eq!(
+        before.key, after.key,
+        "prompt edits must not invalidate the cached preview key"
+    );
+    assert!(
+        !after.query.contains("--prompt"),
+        "preview request query must omit --prompt: {:?}",
+        after.query
     );
 }

@@ -919,7 +919,6 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
             &input.opener_place.place
         };
         let base_args = launch_args_for_row(profile, row_key, base_place);
-        let base_cmd = command_line(&base_args);
         let fields = ResolvedFields::from_row(row_key);
         let action = Action {
             args: base_args,
@@ -933,7 +932,6 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
             QuerySlots::default(),
             action,
             footer,
-            base_cmd,
         );
     }
 
@@ -990,22 +988,13 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
                 ),
                 MergeOutcome::Ready(merged) => {
                     let argv = merged.argv();
-                    let cmd_line = merged.command_line();
                     let fields = ResolvedFields::from_draft(&merged, &argv);
                     let action = Action {
                         args: argv,
                         effect: Effect::Launch,
                     };
                     let footer = FooterCommand::from_action(&action, true);
-                    build_ready_view(
-                        input,
-                        profile,
-                        &fields,
-                        query_slots,
-                        action,
-                        footer,
-                        cmd_line,
-                    )
+                    build_ready_view(input, profile, &fields, query_slots, action, footer)
                 }
             }
         }
@@ -1322,12 +1311,11 @@ fn build_ready_view(
     query_slots: QuerySlots,
     action: Action,
     mut footer: FooterCommand,
-    cmd_line: String,
 ) -> NewDraftView {
     let block = validate_blocking(input, fields);
     let key = PreviewKey {
         row_id: input.selected.row_id(),
-        argv: action.args.clone(),
+        argv: argv_without_prompt(&action.args),
     };
     let matched_result = input.preview.result.as_ref().filter(|res| res.key == key);
     let preview_outcome = matched_result.map(|res| &res.outcome);
@@ -1365,12 +1353,17 @@ fn build_ready_view(
     );
 
     if let Some(block) = block {
+        let warnings = if let Some(PreviewOutcome::Resolved(preview)) = preview_outcome {
+            apply_preview_fresh(input, profile, fields, preview, &mut projected).0
+        } else {
+            PreviewWarningsView::default()
+        };
         footer.enabled = false;
         return NewDraftView {
             form: projected.form,
             strip: projected.strip,
             strip_warning: None,
-            warnings: PreviewWarningsView::default(),
+            warnings,
             preview_state: PreviewViewState::DraftNotReady,
             preview_key: None,
             footer,
@@ -1388,7 +1381,7 @@ fn build_ready_view(
 
     let request = PreviewRequest {
         key: key.clone(),
-        query: cmd_line,
+        query: command_line(&key.argv),
     };
     let pin_key = fields
         .combination_key(&profile.name)
@@ -2599,6 +2592,29 @@ fn apply_preview_fresh(
     );
 
     build_preview_warnings(&preview.warnings, input.setup.now, false)
+}
+
+fn argv_without_prompt(argv: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(argv.len());
+    let mut idx = 0;
+    while idx < argv.len() {
+        let arg = argv[idx].as_str();
+        if arg == "--" {
+            out.extend(argv[idx..].iter().cloned());
+            break;
+        }
+        if arg == "--prompt" {
+            idx += 2;
+            continue;
+        }
+        if arg.starts_with("--prompt=") {
+            idx += 1;
+            continue;
+        }
+        out.push(argv[idx].clone());
+        idx += 1;
+    }
+    out
 }
 
 fn argv_without_effort(argv: &[String]) -> Vec<&str> {

@@ -1033,19 +1033,14 @@ fn footer_hints(
     }
     if let Some(active) = state.field.as_ref() {
         match active.kind {
-            FormField::Name | FormField::Prompt => {
+            FormField::Name => {
                 if let Some(block) = new_draft.and_then(|draft| draft.block.as_ref()) {
                     return vec![
                         ("", Cow::Owned(block.hint().to_owned())),
                         hint("esc", "done"),
                     ];
                 }
-                let enter = if active.kind == FormField::Name {
-                    "done"
-                } else {
-                    "launch"
-                };
-                return vec![hint("⏎", enter), hint("⇥", "next"), hint("esc", "done")];
+                return vec![hint("⏎", "done"), hint("⇥", "next"), hint("esc", "done")];
             }
             _ => {
                 let invalid_where =
