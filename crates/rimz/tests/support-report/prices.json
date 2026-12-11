@@ -1,4 +1,5 @@
 {
+  "claude-haiku-5-5": {"input_cost_per_token": 0.0000001, "output_cost_per_token": 0.0000005, "cache_creation_input_token_cost": 0.000000125, "cache_read_input_token_cost": 0.00000001, "input_cost_per_token_above_200k_tokens": 0.0000005, "output_cost_per_token_above_200k_tokens": 0.0000025, "cache_creation_input_token_cost_above_200k_tokens": 0.000000625, "cache_read_input_token_cost_above_200k_tokens": 0.00000005, "long_context_threshold": 100000, "max_input_tokens": 1000000},
   "claude-opus-4-6": {"input_cost_per_token": 0.000005, "output_cost_per_token": 0.000025, "cache_creation_input_token_cost": 0.00000625, "cache_read_input_token_cost": 0.0000005, "max_input_tokens": 1000000},
   "claude-sonnet-4-6": {"input_cost_per_token": 0.000003, "output_cost_per_token": 0.000015, "cache_creation_input_token_cost": 0.00000375, "cache_read_input_token_cost": 0.0000003, "max_input_tokens": 1000000},
   "gemini-4-hydrogen": {"input_cost_per_token": 0.0000015, "output_cost_per_token": 0.0000075, "cache_creation_input_token_cost": 0.000001875, "cache_read_input_token_cost": 0.000000075, "max_input_tokens": 1048576},

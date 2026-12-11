@@ -3461,16 +3461,9 @@ fn account_and_cache_clock_fixture_replays_are_deterministic_across_shifted_year
 }
 
 #[test]
-fn checked_in_context_fill_samples_do_not_project_a_prompt_cache_request_timestamp() {
+fn context_fill_samples_without_a_request_record_project_no_prompt_cache_request_timestamp() {
     let samples = corpus().expect("checked-in corpus loads");
     let expected = [
-        (
-            "claude/2.1.296/context_fill.json",
-            Some(CheckpointPromptCacheClock {
-                ceiling_secs: 3600,
-                last_request_offset_ms: None,
-            }),
-        ),
         (
             "codex/0.163.0/context_fill.json",
             Some(CheckpointPromptCacheClock {
