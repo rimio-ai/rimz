@@ -277,10 +277,6 @@ impl Default for PaletteConfig {
 }
 
 impl PaletteConfig {
-    pub fn is_empty(&self) -> bool {
-        self.prompt_history && self.pins.is_empty()
-    }
-
     pub fn pins(&self) -> &[CombinationKey] {
         &self.pins.valid
     }

@@ -4727,11 +4727,15 @@ fn palette_parent_key_set_and_unset_are_refused_without_writing_and_get_still_wo
         dir.path().join("agents-home"),
     ));
 
-    // When [palette] is absent, `get palette` stays a known unset key.
-    assert!(matches!(
-        editor.get(Some("palette")),
-        Err(ConfigEditErr::UnsetKey { ref key }) if key == "palette"
-    ));
+    let default_palette = editor
+        .get(Some("palette"))
+        .expect("get default palette table");
+    let default_table = default_palette.as_table().expect("palette table");
+    assert_eq!(
+        default_table.get("prompt_history"),
+        Some(&toml::Value::Boolean(true))
+    );
+    assert!(default_table.get("pins").is_none());
 
     let original = "\
 [[palette.pins]]

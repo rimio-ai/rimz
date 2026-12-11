@@ -411,25 +411,27 @@ harness = "   "
 }
 
 #[test]
-fn prompt_history_defaults_true_keeps_default_palette_empty_and_round_trips() {
+fn prompt_history_defaults_true_and_round_trips() {
     let default = PaletteConfig::default();
     assert!(default.prompt_history);
-    assert!(default.is_empty());
 
     let parsed_empty: PaletteConfig = toml::from_str("").expect("parse empty palette table");
     assert_eq!(parsed_empty, default);
-    assert!(parsed_empty.is_empty());
 
     let serialized_default = toml::to_string(&default).expect("serialize default palette");
+    assert!(serialized_default.contains("prompt_history = true"));
     assert_eq!(
         toml::from_str::<PaletteConfig>(&serialized_default).expect("round-trip default"),
         default
     );
 
+    let serialized_default_machine =
+        toml::to_string(&MachineConfig::default()).expect("serialize default machine config");
+    assert!(serialized_default_machine.contains("prompt_history = true"));
+
     let parsed_off: PaletteConfig =
         toml::from_str("prompt_history = false\n").expect("parse prompt_history = false");
     assert!(!parsed_off.prompt_history);
-    assert!(!parsed_off.is_empty());
     let serialized_off = toml::to_string(&parsed_off).expect("serialize prompt_history = false");
     assert!(serialized_off.contains("prompt_history = false"));
     assert_eq!(
@@ -443,7 +445,6 @@ fn prompt_history_defaults_true_keeps_default_palette_empty_and_round_trips() {
     std::fs::write(&path, "[palette]\nprompt_history = false\n").unwrap();
     let loaded = MachineConfig::load_from(&path, &dir.path().join("agents")).unwrap();
     assert!(!loaded.palette.prompt_history);
-    assert!(!loaded.palette.is_empty());
     assert!(loaded.notices.unknown_keys.is_empty());
     let serialized_machine = toml::to_string(&loaded).expect("serialize machine config");
     assert!(serialized_machine.contains("prompt_history = false"));
@@ -454,21 +455,56 @@ fn config_editor_sets_gets_and_unsets_palette_prompt_history() {
     let dir = tempfile::tempdir().unwrap();
     let editor = crate::config::ConfigEditor::for_home(dir.path());
 
-    editor
-        .set("palette.prompt_history", "false")
-        .expect("set palette.prompt_history false");
     assert_eq!(
         editor
             .get(Some("palette.prompt_history"))
-            .expect("get palette.prompt_history"),
+            .expect("get default palette.prompt_history"),
+        toml::Value::Boolean(true)
+    );
+
+    let set_false = editor
+        .set("palette.prompt_history", "false")
+        .expect("set palette.prompt_history false");
+    assert!(set_false.contains("was true, the default"), "{set_false}");
+    assert_eq!(
+        editor
+            .get(Some("palette.prompt_history"))
+            .expect("get palette.prompt_history false"),
         toml::Value::Boolean(false)
     );
 
-    editor
+    let set_true = editor
+        .set("palette.prompt_history", "true")
+        .expect("set palette.prompt_history true");
+    assert!(set_true.contains("was false"), "{set_true}");
+    assert_eq!(
+        editor
+            .get(Some("palette.prompt_history"))
+            .expect("get palette.prompt_history true"),
+        toml::Value::Boolean(true)
+    );
+
+    let unset = editor
         .unset("palette.prompt_history")
         .expect("unset palette.prompt_history");
+    assert!(unset.contains("default true"), "{unset}");
+    assert_eq!(
+        editor
+            .get(Some("palette.prompt_history"))
+            .expect("get palette.prompt_history after unset"),
+        toml::Value::Boolean(true)
+    );
     let reloaded =
         MachineConfig::load_from(editor.files().core_path(), editor.files().agents_home()).unwrap();
     assert!(reloaded.palette.prompt_history);
-    assert!(reloaded.palette.is_empty());
+
+    let minimal_dir = tempfile::tempdir().unwrap();
+    let minimal_path = minimal_dir.path().join("config.toml");
+    std::fs::write(&minimal_path, "[sidebar]\nspend_window = \"today\"\n").unwrap();
+    let minimal_editor = crate::config::ConfigEditor::for_home(minimal_dir.path());
+    minimal_editor
+        .set("sidebar.spend_window", "24h")
+        .expect("edit unrelated key");
+    let written = std::fs::read_to_string(&minimal_path).unwrap();
+    assert!(!written.contains("[palette]"), "{written}");
 }

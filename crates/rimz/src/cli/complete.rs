@@ -784,6 +784,17 @@ mod tests {
             leaves,
             [("theme.display.max_cols".to_owned(), "3".to_owned())]
         );
+
+        let default_value =
+            toml::Value::try_from(MachineConfig::default()).expect("serialize default config");
+        let mut default_leaves = Vec::new();
+        collect_config_leaves(&default_value, "", &mut default_leaves);
+        assert!(
+            default_leaves
+                .iter()
+                .any(|(key, val)| key == "palette.prompt_history" && val == "true"),
+            "{default_leaves:?}"
+        );
     }
 
     #[test]
