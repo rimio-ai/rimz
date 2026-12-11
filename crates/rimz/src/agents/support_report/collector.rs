@@ -65,7 +65,7 @@ use crate::store::runtime::RuntimeProjection;
 use crate::store::snapshot::{
     AgentCard, RollupCursor, SidebarRow, SidebarSnapshot, SidebarSubAgent, SubAgentTokens,
 };
-use crate::store::subagent_context::{self, SubagentReporter};
+use crate::store::subagent_context;
 use crate::store::writer::{
     AgentLifecycleIntent, PlannedLifecycleEvent, PlannedLifecycleEvents, plan_lifecycle_events,
 };
@@ -963,7 +963,6 @@ pub(super) fn replay_sample_with_prices_json(
                                 agent,
                                 &resolved,
                                 &observations,
-                                SubagentReporter::StatusLine,
                             )
                             .map_err(|err| format!("writing subagent context sidecar: {err}"))?;
                         }

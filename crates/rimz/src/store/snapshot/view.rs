@@ -793,7 +793,7 @@ impl SidebarSnapshot {
             if let Some(context) = by_key.remove(&(agent.kind.clone(), agent.agent_id.clone())) {
                 // Back-fill the type label when the lifecycle hook never provided one.
                 // Fork agents carry no `agent_type` in `SubagentStart`, so `task`
-                // stays `None` until the first `subagentStatusLine` render. Never
+                // stays `None` until the first mod report. Never
                 // overwrite a type the lifecycle already established.
                 if agent.task.is_none() {
                     agent.task = context.agent_type;
@@ -815,8 +815,8 @@ impl SidebarSnapshot {
                 }
             }
         }
-        // Unmatched sidecars mean the task `id` from `subagentStatusLine` doesn't
-        // match the lifecycle `agent_id`. Log at debug so the mismatch is visible
+        // Unmatched sidecars mean the reported child `id` doesn't match the
+        // lifecycle `agent_id`. Log at debug so the mismatch is visible
         // without polluting production output.
         for key in by_key.keys() {
             debug!(

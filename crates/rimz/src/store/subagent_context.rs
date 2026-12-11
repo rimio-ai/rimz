@@ -1,9 +1,9 @@
 //! Latest-wins per-subagent context sidecar.
 //!
-//! Claude's `subagentStatusLine` enrichment (a child's description, token count,
-//! and start time) is written here by the hook/statusline CLI process — one atomic file per
-//! `(kind, agent_id)` child under the runtime `subagent_context/` dir — and
-//! folded into the snapshot read-side by
+//! Per-child enrichment from the RimZ Claude mod (`rimz mod feed`: a child's
+//! type, model, effort, description, cost, and start time) is written here —
+//! one atomic file per `(kind, agent_id)` child under the runtime
+//! `subagent_context/` dir — and folded into the snapshot read-side by
 //! [`crate::store::snapshot::SidebarSnapshot::with_subagent_context`]. Like its
 //! [`crate::store::agent_context`] sibling it never touches the durable event
 //! log: this is display-only latency, not truth ("Durability first",
@@ -35,24 +35,6 @@ pub struct SubagentContextRecord {
     /// provider transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_cursor: Option<SubagentUsageCursor>,
-    /// Which producer wrote the record last. A record written before the field
-    /// existed came from the status line.
-    #[serde(default)]
-    pub reporter: SubagentReporter,
-}
-
-/// A producer of child sidecars. The mod's agent list outlives the child and
-/// carries every field, so once the mod has written a child's record a status
-/// line push for that child changes nothing: whole-record writes from the
-/// sparser status line would otherwise erase what the mod wrote.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SubagentReporter {
-    /// Claude's `subagentStatusLine`, through `rimz statusline feed --subagent`.
-    #[default]
-    StatusLine,
-    /// RimZ's Claude mod, through `rimz mod feed`.
-    Mod,
 }
 
 impl sidecar::SidecarRecord for SubagentContextRecord {
@@ -69,13 +51,11 @@ impl sidecar::SidecarRecord for SubagentContextRecord {
 
 /// Read-modify-write one child sidecar under its per-record advisory lock.
 /// The caller receives the latest valid record and returns both the display
-/// context and resumable transcript-pricing cursor to publish. A status line
-/// write over a record the mod wrote is skipped, `apply` unread.
+/// context and resumable transcript-pricing cursor to publish.
 pub fn update(
     runtime: &RuntimePaths,
     kind: &str,
     agent_id: &str,
-    reporter: SubagentReporter,
     apply: impl FnOnce(Option<&SubagentContextRecord>) -> (SubagentContext, Option<SubagentUsageCursor>),
 ) -> Result<(), atomic::AtomicErr> {
     sidecar::update(
@@ -97,19 +77,11 @@ pub fn update(
                 observed_at: Timestamp::now(),
             },
             usage_cursor: None,
-            reporter,
         },
         |record, existed| {
-            if existed
-                && record.reporter == SubagentReporter::Mod
-                && reporter == SubagentReporter::StatusLine
-            {
-                return false;
-            }
             let (context, usage_cursor) = apply(existed.then_some(&*record));
             record.context = context;
             record.usage_cursor = usage_cursor;
-            record.reporter = reporter;
             true
         },
     )
@@ -121,30 +93,23 @@ pub fn write_observations(
     agent: &AgentDefinition,
     payload: &serde_json::Value,
     observations: &[SubagentObservation],
-    reporter: SubagentReporter,
 ) -> Result<(), atomic::AtomicErr> {
     let (prices, book_fingerprint) =
         pricing::cached_book_with_fingerprint(&runtime.shared_pricing_table_path());
     for observation in observations {
-        update(
-            runtime,
-            agent.spec().kind,
-            &observation.agent_id,
-            reporter,
-            |prior| {
-                let prior_cursor = prior.and_then(|record| record.usage_cursor.as_ref());
-                let cursor = agent
-                    .subagent_cost_cursor(
-                        payload,
-                        &observation.agent_id,
-                        prior_cursor,
-                        &prices,
-                        book_fingerprint.as_deref(),
-                    )
-                    .or_else(|| prior_cursor.cloned());
-                (observation.context.with_cursor(cursor.as_ref()), cursor)
-            },
-        )?;
+        update(runtime, agent.spec().kind, &observation.agent_id, |prior| {
+            let prior_cursor = prior.and_then(|record| record.usage_cursor.as_ref());
+            let cursor = agent
+                .subagent_cost_cursor(
+                    payload,
+                    &observation.agent_id,
+                    prior_cursor,
+                    &prices,
+                    book_fingerprint.as_deref(),
+                )
+                .or_else(|| prior_cursor.cloned());
+            (observation.context.with_cursor(cursor.as_ref()), cursor)
+        })?;
     }
     Ok(())
 }
@@ -210,18 +175,12 @@ mod tests {
         let (_dir, runtime) = runtime();
         let now = Timestamp::now();
         let context = ctx(now);
-        update(
-            &runtime,
-            "claude",
-            "child-1",
-            SubagentReporter::StatusLine,
-            |prior| {
-                (
-                    context.clone(),
-                    prior.and_then(|record| record.usage_cursor.clone()),
-                )
-            },
-        )
+        update(&runtime, "claude", "child-1", |prior| {
+            (
+                context.clone(),
+                prior.and_then(|record| record.usage_cursor.clone()),
+            )
+        })
         .unwrap();
         let all = read_all(&runtime);
         assert_eq!(all.len(), 1);
@@ -248,18 +207,12 @@ mod tests {
         let (_dir, runtime) = runtime();
         let old = Timestamp::from_second(0).unwrap();
         let context = ctx(old);
-        update(
-            &runtime,
-            "claude",
-            "child-old",
-            SubagentReporter::StatusLine,
-            |prior| {
-                (
-                    context.clone(),
-                    prior.and_then(|record| record.usage_cursor.clone()),
-                )
-            },
-        )
+        update(&runtime, "claude", "child-old", |prior| {
+            (
+                context.clone(),
+                prior.and_then(|record| record.usage_cursor.clone()),
+            )
+        })
         .unwrap();
 
         let all = read_all(&runtime);
@@ -285,13 +238,9 @@ mod tests {
             last_request: None,
         };
 
-        update(
-            &runtime,
-            "claude",
-            "child-1",
-            SubagentReporter::StatusLine,
-            |_| (ctx(now), Some(cursor.clone())),
-        )
+        update(&runtime, "claude", "child-1", |_| {
+            (ctx(now), Some(cursor.clone()))
+        })
         .unwrap();
 
         assert_eq!(read_all(&runtime)[0].usage_cursor, Some(cursor));
@@ -343,22 +292,39 @@ mod tests {
     }
 
     #[test]
+    fn legacy_record_with_reporter_parses() {
+        for reporter in ["status_line", "mod"] {
+            let record: SubagentContextRecord = serde_json::from_str(&format!(
+                r#"{{
+                    "kind":"claude",
+                    "agent_id":"child-1",
+                    "context":{{
+                        "description":"old record",
+                        "observed_at":"2026-01-01T00:00:00Z"
+                    }},
+                    "reporter":"{reporter}"
+                }}"#
+            ))
+            .unwrap();
+
+            assert_eq!(record.kind, "claude");
+            assert_eq!(record.agent_id, "child-1");
+            assert_eq!(record.context.description.as_deref(), Some("old record"));
+            assert_eq!(record.usage_cursor, None);
+        }
+    }
+
+    #[test]
     fn update_reads_prior_and_persists_the_returned_cursor() {
         let (_dir, runtime) = runtime();
         let now = Timestamp::now();
         let context = ctx(now);
-        update(
-            &runtime,
-            "claude",
-            "child-1",
-            SubagentReporter::StatusLine,
-            |prior| {
-                (
-                    context.clone(),
-                    prior.and_then(|record| record.usage_cursor.clone()),
-                )
-            },
-        )
+        update(&runtime, "claude", "child-1", |prior| {
+            (
+                context.clone(),
+                prior.and_then(|record| record.usage_cursor.clone()),
+            )
+        })
         .unwrap();
         let cursor = SubagentUsageCursor {
             anchor: None,
@@ -372,84 +338,21 @@ mod tests {
             last_request: None,
         };
 
-        update(
-            &runtime,
-            "claude",
-            "child-1",
-            SubagentReporter::StatusLine,
-            |prior| {
-                let prior = prior.expect("prior record");
-                assert_eq!(
-                    prior.context.description.as_deref(),
-                    Some("locate the render seam")
-                );
-                let mut context = prior.context.clone();
-                context.cost_usd = cursor.display_cost();
-                (context, Some(cursor.clone()))
-            },
-        )
+        update(&runtime, "claude", "child-1", |prior| {
+            let prior = prior.expect("prior record");
+            assert_eq!(
+                prior.context.description.as_deref(),
+                Some("locate the render seam")
+            );
+            let mut context = prior.context.clone();
+            context.cost_usd = cursor.display_cost();
+            (context, Some(cursor.clone()))
+        })
         .unwrap();
 
         let record = read_all(&runtime).into_iter().next().unwrap();
         assert_eq!(record.context.cost_usd, Some(0.12));
         assert_eq!(record.usage_cursor, Some(cursor));
-    }
-
-    #[test]
-    fn a_mod_record_stands_against_later_status_line_pushes() {
-        let (_dir, runtime) = runtime();
-        let now = Timestamp::now();
-        let sparse = SubagentContext {
-            description: None,
-            effort: None,
-            ..ctx(now)
-        };
-        update(
-            &runtime,
-            "claude",
-            "child-1",
-            SubagentReporter::StatusLine,
-            |_| (sparse.clone(), None),
-        )
-        .unwrap();
-        assert_eq!(
-            read_all(&runtime)[0].context,
-            sparse,
-            "the status line writes alone"
-        );
-
-        update(
-            &runtime,
-            "claude",
-            "child-1",
-            SubagentReporter::Mod,
-            |prior| {
-                assert_eq!(prior.unwrap().reporter, SubagentReporter::StatusLine);
-                (ctx(now), None)
-            },
-        )
-        .unwrap();
-        update(
-            &runtime,
-            "claude",
-            "child-1",
-            SubagentReporter::StatusLine,
-            |_| panic!("a status line push over a mod record is not applied"),
-        )
-        .unwrap();
-        let record = read_all(&runtime).into_iter().next().unwrap();
-        assert_eq!(record.reporter, SubagentReporter::Mod);
-        assert_eq!(record.context, ctx(now), "the mod's fields stand");
-
-        update(&runtime, "claude", "child-1", SubagentReporter::Mod, |_| {
-            (sparse.clone(), None)
-        })
-        .unwrap();
-        assert_eq!(
-            read_all(&runtime)[0].context,
-            sparse,
-            "a later mod report replaces"
-        );
     }
 
     #[test]
@@ -504,14 +407,7 @@ mod tests {
         let payload = serde_json::json!({
             "transcript_path": parent.to_string_lossy()
         });
-        write_observations(
-            &runtime,
-            agent,
-            &payload,
-            std::slice::from_ref(&obs),
-            SubagentReporter::StatusLine,
-        )
-        .unwrap();
+        write_observations(&runtime, agent, &payload, std::slice::from_ref(&obs)).unwrap();
 
         let first = read_all(&runtime).into_iter().next().unwrap();
         assert!((first.context.cost_usd.unwrap() - 0.006).abs() < 1e-12);
@@ -542,14 +438,7 @@ mod tests {
             .unwrap();
         writeln!(file, "{second_row}").unwrap();
 
-        write_observations(
-            &runtime,
-            agent,
-            &payload,
-            std::slice::from_ref(&obs),
-            SubagentReporter::StatusLine,
-        )
-        .unwrap();
+        write_observations(&runtime, agent, &payload, std::slice::from_ref(&obs)).unwrap();
         let second = read_all(&runtime).into_iter().next().unwrap();
         assert!((second.context.cost_usd.unwrap() - 0.009).abs() < 1e-12);
         assert_eq!(
@@ -567,7 +456,6 @@ mod tests {
             agent,
             &missing_payload,
             std::slice::from_ref(&obs),
-            SubagentReporter::StatusLine,
         )
         .unwrap();
         let retained = read_all(&runtime).into_iter().next().unwrap();
