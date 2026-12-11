@@ -1023,3 +1023,46 @@ fn describe_covers_unlisted_spellings_and_unlisted_variants() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<ModelCatalog>();
 }
+
+#[test]
+fn describe_peels_nested_bracketed_variants() {
+    let (_dir, paths) = temp_paths();
+    let catalog = ModelCatalog::build(&MachineConfig::default(), &paths, no_login);
+
+    let sonnet = catalog.describe("sonnet[1m][fast]");
+    assert_eq!(sonnet.name, "sonnet[1m][fast]");
+    assert_eq!(sonnet.provider.as_deref(), Some("claude"));
+    assert_eq!(sonnet.display_tier, Some(ModelTier::Junior));
+    assert_eq!(sonnet.tier_source, Some(DisplayTierSource::Inherited));
+    assert_eq!(sonnet.effort.default.as_deref(), Some("xhigh"));
+    assert!(sonnet.fast);
+    assert_eq!(sonnet.source, ModelSource::Unlisted);
+
+    let carbon = catalog.describe("carbon[1m][fast]");
+    assert_eq!(carbon.provider.as_deref(), Some("antigravity"));
+    assert_eq!(carbon.display_tier, Some(ModelTier::Senior));
+    assert_eq!(carbon.tier_source, Some(DisplayTierSource::Inherited));
+    assert_eq!(carbon.effort.levels, ["low", "medium", "high"]);
+    assert_eq!(carbon.effort.default.as_deref(), Some("high"));
+    assert_eq!(carbon.effort.max_runs_as.as_deref(), Some("high"));
+
+    let fable = catalog.describe("fable[1m][fast]");
+    assert_eq!(fable.provider.as_deref(), Some("claude"));
+    assert_eq!(fable.effort.default.as_deref(), Some("high"));
+
+    let orch = catalog.describe("gemini-pro-orchestrator[1m][fast]");
+    assert_eq!(orch.provider.as_deref(), Some("antigravity"));
+    assert_eq!(orch.effort.status, EffortAuthority::None);
+    assert!(orch.effort.levels.is_empty());
+
+    let unlisted_nested = catalog.describe("gemini-4-future[1m][fast]");
+    assert_eq!(unlisted_nested.provider.as_deref(), Some("antigravity"));
+    assert_eq!(
+        unlisted_nested.effort.status,
+        EffortAuthority::Authoritative
+    );
+    assert_eq!(
+        unlisted_nested.effort.levels,
+        ["low", "medium", "high", "xhigh"]
+    );
+}
