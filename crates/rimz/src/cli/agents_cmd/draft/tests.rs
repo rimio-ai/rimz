@@ -1918,6 +1918,74 @@ mod preview {
     }
 
     #[test]
+    fn preview_classifies_room_account_selection_refusals_vs_trust_and_io_failures() {
+        let fixture = PreviewFixture::new();
+        fixture.state.ensure_dirs().unwrap();
+        let now = preview_now();
+        let id = WorkspaceId::from_project_root(&fixture.project);
+        let ctx = fixture.context(true);
+
+        let record_json = serde_json::json!({
+            "layout": 2,
+            "workspace_id": id.as_str(),
+            "project_root": fixture.project,
+            "session_name": "test-room",
+            "pins": { "claude": "deleted" },
+            "updated_at": now.to_string(),
+        });
+        std::fs::write(
+            &fixture.state.workspace_record,
+            serde_json::to_vec(&record_json).unwrap(),
+        )
+        .unwrap();
+
+        let launch_err = rimz::agents::room_accounts(
+            &fixture.state.workspace_record,
+            Some(&fixture.project),
+            &fixture.machine,
+        )
+        .expect("record is readable")
+        .login(
+            &AgentKind::new_unchecked("claude"),
+            &fixture.machine.accounts,
+        )
+        .expect_err("launch refuses deleted room pin");
+
+        let deleted_pin = parse_ready("lead")
+            .preview(&ctx)
+            .expect_err("deleted room pin must fail preview");
+        assert_eq!(
+            deleted_pin,
+            PreviewError::Refused(launch_err.to_string()),
+            "deleted room pin must classify as Refused with the launch message"
+        );
+
+        std::fs::remove_file(&fixture.state.workspace_record).unwrap();
+        std::fs::write(
+            fixture.project.join(".rimz/config.toml"),
+            "[accounts]\nclaude = \"work\"\n",
+        )
+        .unwrap();
+        let untrusted = parse_ready("lead")
+            .preview(&ctx)
+            .expect_err("untrusted project account config must fail preview");
+        assert!(
+            matches!(untrusted, PreviewError::Failed { ref reason, .. } if reason.contains("project account selections")),
+            "project trust prompt must stay Failed, never Refused, got: {untrusted:?}"
+        );
+
+        std::fs::remove_file(fixture.project.join(".rimz/config.toml")).unwrap();
+        std::fs::create_dir_all(&fixture.state.workspace_record).unwrap();
+        let unreadable_record = parse_ready("lead")
+            .preview(&ctx)
+            .expect_err("unreadable workspace record must fail preview");
+        assert!(
+            matches!(unreadable_record, PreviewError::Failed { .. }),
+            "workspace record I/O error must stay Failed, got: {unreadable_record:?}"
+        );
+    }
+
+    #[test]
     fn preview_classifies_explicit_named_worktree_and_swallows_probe_failures() {
         let git_ok = std::process::Command::new("git")
             .arg("--version")

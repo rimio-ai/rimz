@@ -859,7 +859,9 @@ fn preview_single_agent(
                     ctx.machine,
                 )
                 .map_err(failed_preview_error)?;
-                let account = room.account(&cell.kind).map_err(failed_preview_error)?;
+                let account = room
+                    .account(&cell.kind)
+                    .map_err(classify_room_login_error)?;
                 (
                     rimz::ids::LoginKey {
                         kind: cell.kind.clone(),
@@ -945,6 +947,23 @@ fn preview_single_agent(
         place,
         warnings,
     })
+}
+
+fn classify_room_login_error(err: rimz::agents::RoomLoginErr) -> PreviewError {
+    let mut inner = &err;
+    while let rimz::agents::RoomLoginErr::Resolution(next) = inner {
+        inner = next.as_ref();
+    }
+    match inner {
+        rimz::agents::RoomLoginErr::Login(_)
+        | rimz::agents::RoomLoginErr::Birth(_)
+        | rimz::agents::RoomLoginErr::Config(_) => PreviewError::Refused(err.to_string()),
+        rimz::agents::RoomLoginErr::Record(_)
+        | rimz::agents::RoomLoginErr::Core(_)
+        | rimz::agents::RoomLoginErr::Trust(_)
+        | rimz::agents::RoomLoginErr::Blocked { .. }
+        | rimz::agents::RoomLoginErr::Resolution(_) => failed_preview_error(err),
+    }
 }
 
 fn classify_resolver_error(err: anyhow::Error) -> PreviewError {
