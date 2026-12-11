@@ -1886,11 +1886,13 @@ fn build_targets_marks_main_and_the_resolved_trunk() {
 
 #[test]
 fn gt_detail_args_carry_cached_pr_numbers_origin_url_and_no_input() {
+    let mut calls = 0;
     let _ = probe_gt_detail_with(
         &gt_target("/repo", "feature"),
         "org/repo",
         42,
         |_, program, args| {
+            calls += 1;
             assert_eq!(program, "gt");
             assert_eq!(
                 args,
@@ -1904,6 +1906,32 @@ fn gt_detail_args_carry_cached_pr_numbers_origin_url_and_no_input() {
             );
             Err(ProbeFailureReason::Error)
         },
+    );
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn gt_repo_group_lists_against_the_credential_free_origin_url() {
+    let mut target = gt_target("/repo/local", "feature");
+    target.remote =
+        forge::RemoteRepo::parse("https://user:secret@gitea.example.test/org/repo.git").unwrap();
+    let groups = group_targets(vec![target]);
+    let (repo, group) = groups.first_key_value().unwrap();
+    let mut lists = Vec::new();
+    let result = probe_gt_repo_group_with(repo, group, &BTreeMap::new(), |_, program, args| {
+        if args.starts_with(&["pr", "list"]) {
+            lists.push((program.to_owned(), args.join(" ")));
+            return Ok("[]".to_owned());
+        }
+        Ok(r#"{"state":"pending","sha":"sha","total_count":0,"statuses":null}"#.to_owned())
+    });
+    assert!(result.ok());
+    assert_eq!(
+        lists,
+        [(
+            "gt".to_owned(),
+            "pr list --state open --limit 500 --json number,state,head,head_repo,base,created_at -R https://gitea.example.test/org/repo.git --no-input".to_owned(),
+        )]
     );
 }
 
