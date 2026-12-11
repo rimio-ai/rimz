@@ -361,7 +361,14 @@ fn launch(
         ScheduleTarget::Agent(agent) => {
             let profile = agent.profile.trim();
             let effective = effective::load(machine, root).map_err(anyhow::Error::from)?;
-            if effective.teams.0.contains_key(profile) {
+            let qualified = crate::config::qualify_profile_spec(
+                crate::config::ProfileReferrer::Repo,
+                ProfileScope::Agents,
+                profile,
+                &effective,
+                &machine.agents.commands,
+            );
+            if effective.teams.0.contains_key(qualified.as_ref()) {
                 return Err(Failure::new(format!(
                     "`arguments.profile` `{profile}` is a team; book it with `tool` `team`"
                 )));

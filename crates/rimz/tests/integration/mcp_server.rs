@@ -13034,3 +13034,56 @@ fn shell_start_report_reflects_on_filter() {
         .collect();
     assert_eq!(actual, expected);
 }
+
+#[cfg(unix)]
+#[test]
+fn mcp_agent_and_schedule_launch_repo_profile_shadowing_home_team() {
+    let room = LayoutRoom::new();
+    std::fs::create_dir_all(room.env.project_root.join(".rimz/agents")).unwrap();
+    std::fs::write(
+        room.env.project_root.join(".rimz/agents/solo.md"),
+        "---\ndescription: Repo solo profile\nharness: claude\ntools: []\n---\nRepo solo.\n",
+    )
+    .unwrap();
+    let grant = room.cli(&["trust", "grant"]);
+    assert!(grant.status.success(), "{grant:?}");
+
+    let mut server = room.serve("parent-launch");
+    let (answer, is_error) = server.answer(
+        1,
+        "agent",
+        json!({"profile": "solo", "prompt": "run repo profile"}),
+    );
+    assert!(
+        !is_error,
+        "MCP agent must launch repo profile shadowing home team: {answer}"
+    );
+    assert_eq!(answer["status"], json!("running"), "{answer}");
+    server.close();
+
+    let mut sched_cmd = room.env.rimz();
+    sched_cmd
+        .args(["mcp", "serve", "--launch-env"])
+        .env("RIMZ_MCP_SERVE", "rimz-loop")
+        .env("RIMZ_MCP_CWD", &room.env.project_root)
+        .env(rimz::harness::launch::ENV_AGENT_KIND, "claude")
+        .env(rimz::harness::launch::ENV_AGENT_ID, "parent-launch");
+    let mut sched_server = McpServer::spawn(sched_cmd);
+    sched_server.initialize();
+    let (scheduled, sched_err) = sched_server.answer(
+        2,
+        "schedule",
+        json!({
+            "name": "shadow-solo",
+            "trigger": "cron",
+            "value": "0 * * * *",
+            "tool": "agent",
+            "arguments": {"profile": "solo", "prompt": "run repo profile"}
+        }),
+    );
+    assert!(
+        !sched_err,
+        "MCP schedule(agent) must book repo profile shadowing home team: {scheduled}"
+    );
+    sched_server.close();
+}
