@@ -2,7 +2,7 @@
 
 Local contract for `crates/rimz/src/harness/`, the spawn, drive, and reclaim machinery for agent sessions. Extends [crates/rimz/AGENTS.md](../../AGENTS.md).
 
-Behaviour is documented per topic under `docs/internals/harness/`: [fleet.md](../../../../docs/internals/harness/fleet.md) (launch, address, resume, reclaim), [scripting.md](../../../../docs/internals/harness/scripting.md) (supervised runs), [subagents.md](../../../../docs/internals/harness/subagents.md), [workflow.md](../../../../docs/internals/harness/workflow.md), [loops.md](../../../../docs/internals/harness/loops.md) (scheduling, signals, waits, the start throttle, the assist log), [teams.md](../../../../docs/internals/harness/teams.md), [budget.md](../../../../docs/internals/harness/budget.md), [hibernate.md](../../../../docs/internals/harness/hibernate.md), and [messaging.md](../../../../docs/internals/harness/messaging.md) (the delivery substrate). Read the matching page before changing a topic.
+Read the matching page under `docs/internals/harness/` before changing a topic: [fleet.md](../../../../docs/internals/harness/fleet.md) (launch, address, resume, reclaim), [scripting.md](../../../../docs/internals/harness/scripting.md) (supervised runs), [subagents.md](../../../../docs/internals/harness/subagents.md), [workflow.md](../../../../docs/internals/harness/workflow.md), [loops.md](../../../../docs/internals/harness/loops.md) (scheduling, signals, waits, the start throttle, host-fired helpers, the assist log), [teams.md](../../../../docs/internals/harness/teams.md), [budget.md](../../../../docs/internals/harness/budget.md), [hibernate.md](../../../../docs/internals/harness/hibernate.md), and [messaging.md](../../../../docs/internals/harness/messaging.md) (the delivery substrate).
 
 ## Boundaries
 
@@ -14,9 +14,4 @@ Behaviour is documented per topic under `docs/internals/harness/`: [fleet.md](..
 ## The sidebar import graph
 
 - **Invariant.** The store-write gate in `cargo xtask invariants` searches every harness file the sidebar's production code imports, directly or through other harness files. A file joins that set by being imported, not by a list, so a new import from a sidebar-reached file can fail the gate in a file the change never edited.
-- A sidebar-reached file keeps its evaluation side read-only: it selects, decides, and paces, and a detached helper outside the graph does the durable mutation (an assist record included), the provider transport, and the stop. Its only writes are runtime caches through `disk::atomic::write_temp_then_rename_cache`, and its reads take no blocking lock and run no migration (a non-blocking `WorkspaceLock::try_acquire` probe dropped immediately, such as `locks/hibernate-batch.lock`, is permitted for single-flight helper election).
-
-## Host-fired helpers
-
-- A host pass spawns its helper as a hidden CLI subprocess with fresh null stdio.
-- A helper takes config-derived values from its host-resolved request or loads config from the room's project root, never from the request's checkout path, since project trust is keyed on the project root and a linked worktree reads as untrusted.
+- A sidebar-reached file keeps its evaluation side read-only: it selects, decides, and paces, while durable writes (assists included), provider transport, and stops run in a [detached helper](../../../../docs/internals/harness/loops.md#recovery-the-host-runs) outside the graph. Its only writes are runtime caches through `disk::atomic::write_temp_then_rename_cache`, and its reads take no blocking lock and run no migration.
