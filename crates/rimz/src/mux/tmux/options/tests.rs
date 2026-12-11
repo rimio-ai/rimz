@@ -18,6 +18,7 @@ fn stack_hooks_are_indexed_global_and_guard_zoom_and_floats() {
         assert!(hook[3].contains("window_zoomed_flag"));
         assert!(hook[3].contains("pane_floating_flag"));
     }
+    assert!(hooks[0][3].contains("#{==:#{@rimz_stack},#{P:#{?pane_active,#{@rimz_stack},}}}"));
 }
 
 #[test]

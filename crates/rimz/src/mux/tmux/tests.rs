@@ -2464,3 +2464,365 @@ exit 0
 
     assert_eq!(actual, expected);
 }
+
+#[cfg(unix)]
+#[test]
+fn after_request_resamples_a_failed_baseline() {
+    let (temp, backend) = detached_geometry_shim("%1 @1 50 240 1\n");
+    let pane = crate::PaneId::from_parts(crate::MuxName::Tmux, "%1");
+    let mut memo = WidthMemo::new(backend);
+    let now_ms = crate::utils::time::unix_now_ms();
+    memo.sample = Some(WidthSample {
+        started_at_ms: now_ms.saturating_sub(500),
+        widths: Err(output_error("baseline probe failed")),
+    });
+
+    let step = memo
+        .step(
+            "rimz-test",
+            &pane,
+            WidthRequest::After(now_ms.saturating_sub(1_000)),
+        )
+        .unwrap();
+    let argv = std::fs::read_to_string(temp.path().join("argv")).unwrap_or_default();
+    assert_eq!(
+        argv.lines()
+            .filter(|line| line.contains("list-panes -s"))
+            .count(),
+        1,
+        "{argv}"
+    );
+    assert_eq!(step.view_cols, 240);
+    assert!(
+        memo.sample
+            .as_ref()
+            .is_some_and(|sample| sample.widths.is_ok())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn free_form_border_format_is_read_last() {
+    let (temp, backend) = window_options_shim(
+        "single\n@4||on|on|top|single|1|<rimz-format>\n",
+        "__rimz_script_begin_0__\non\ntop\nsingle\n<rimz-format>\n__rimz_script_end_0__\n",
+        "",
+    );
+    backend
+        .apply_window_options("room", &MultiplexerConfig::default())
+        .unwrap();
+    let read = std::fs::read_to_string(temp.path().join("read-stdin")).unwrap();
+    let show_commands: Vec<_> = read
+        .trim()
+        .split(" ; ")
+        .filter(|command| command.starts_with("'show-options'"))
+        .collect();
+    assert!(show_commands.len() >= 2, "{read}");
+    assert!(
+        show_commands
+            .last()
+            .is_some_and(|command| command.ends_with(&format!("'{TRAILING_FREEFORM_OPTION}'"))),
+        "{show_commands:?}"
+    );
+}
+
+#[test]
+fn birth_env_lets_pin_and_caller_override_runtime_domain() {
+    let workspace_id = crate::WorkspaceId::from_project_root(Path::new("/project/root"));
+    let project_root = PathBuf::from("/project/root");
+    let baseline = crate::disk::paths::runtime_domain_env();
+    let opts = |truecolor| crate::mux::SessionOptions {
+        session_name: "rimz-test".to_owned(),
+        workspace_id: workspace_id.clone(),
+        project_root: project_root.clone(),
+        extra_env: std::collections::BTreeMap::from([
+            ("HOME".to_owned(), "/caller/home".to_owned()),
+            ("XDG_STATE_HOME".to_owned(), "/caller/state".to_owned()),
+            (
+                crate::workspace::ENV_WORKSPACE_ID.to_owned(),
+                "caller-ws".to_owned(),
+            ),
+            ("COLORTERM".to_owned(), "256color".to_owned()),
+        ]),
+        birth_env_keys: &[],
+        cwd: project_root.clone(),
+        config: MultiplexerConfig::default(),
+        detected_size: None,
+        truecolor,
+    };
+
+    let env = super::backend::session_birth_env(&opts(false));
+    assert_eq!(env.get("HOME").map(String::as_str), Some("/caller/home"));
+    assert_eq!(
+        env.get("XDG_STATE_HOME").map(String::as_str),
+        Some("/caller/state")
+    );
+    assert_eq!(
+        env.get(crate::workspace::ENV_WORKSPACE_ID)
+            .map(String::as_str),
+        Some("caller-ws")
+    );
+    assert_eq!(
+        env.get(crate::workspace::ENV_PROJECT_ROOT)
+            .map(String::as_str),
+        Some("/project/root")
+    );
+    assert_eq!(env.get("RIMZ_HOME"), baseline.get("RIMZ_HOME"));
+    assert_eq!(env.get("COLORTERM").map(String::as_str), Some("256color"));
+
+    let truecolor_env = super::backend::session_birth_env(&opts(true));
+    assert_eq!(
+        truecolor_env.get("COLORTERM").map(String::as_str),
+        Some("truecolor")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_window_listing_seeds_no_resume_window() {
+    use crate::mux::{LayoutColumn, LayoutPanes, PaneCmd, ResumeTab, SidebarPaneOptions};
+    use std::collections::BTreeMap;
+
+    let (temp, backend) = script_shim("", "server unavailable\n");
+    let workspace_id = crate::WorkspaceId::from_project_root(temp.path());
+    let opts = SidebarPaneOptions {
+        runtime: crate::RuntimePaths::under(workspace_id.clone(), temp.path()).unwrap(),
+        session_name: "rimz-test".to_owned(),
+        workspace_id,
+        project_root: temp.path().to_path_buf(),
+        extra_env: BTreeMap::new(),
+        cwd: temp.path().to_path_buf(),
+        target: crate::mux::SidebarTarget {
+            share: crate::mux::WidthPermille::from_percent(25),
+            max_cols: std::num::NonZeroU16::new(72).unwrap(),
+            pinned: false,
+        },
+        max_percent: 50,
+        detected_view_size: None,
+        rimz_bin: temp.path().join("rimz"),
+        pristine_birth: true,
+        config: Default::default(),
+        resume_tabs: vec![ResumeTab {
+            label: "coder".to_owned(),
+            cwd: PathBuf::from("/repo"),
+            env: BTreeMap::new(),
+            layout: LayoutPanes {
+                columns: vec![LayoutColumn {
+                    panes: vec![PaneCmd {
+                        argv: vec!["true".to_owned()],
+                        name: None,
+                    }],
+                    stacked: false,
+                }],
+                focused_pane: 0,
+            },
+        }],
+        refresh_ms: None,
+    };
+
+    backend.seed_resume_windows(&opts);
+    let argv = std::fs::read_to_string(temp.path().join("argv")).unwrap();
+    let lines: Vec<_> = argv.lines().collect();
+    assert_eq!(lines.len(), 1, "{argv}");
+    assert!(lines[0].contains("list-windows"), "{argv}");
+    assert!(!argv.contains("new-window"), "{argv}");
+    assert!(!argv.contains("select-window"), "{argv}");
+}
+
+#[cfg(unix)]
+#[test]
+fn companion_append_post_spawn_mark_failure_still_reports_appended() {
+    let (temp, shim) = crate::mux::zellij::tests::support::zellij_shim(
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+shift 3
+printf '%s\n' "$*" >> "$dir/argv"
+case "$1" in
+  list-panes) printf '%%7 0 120 0 80|0|0|0|sleep||sleep 600\n' ;;
+  display-message) printf '%%7|\n' ;;
+  split-window) printf '%%8\n' ;;
+  set-option)
+    if [ "$2" = -p ]; then
+      printf 'retention pin refused\n' >&2
+      exit 1
+    fi
+    ;;
+  set-hook)
+    printf 'stack mark refused\n' >&2
+    exit 1
+    ;;
+esac
+"#,
+    );
+    let mut backend = TmuxBackend::with_socket(temp.path().join("server"));
+    backend.program = Some(shim);
+    let result = backend.append_companion_pane(crate::mux::SplitPaneOptions {
+        target: crate::mux::SplitTarget::SessionPane {
+            session_name: "rimz-test".into(),
+            pane_id: crate::PaneId::from_parts(MuxName::Tmux, "%7"),
+        },
+        command: Some(vec!["sleep".into(), "600".into()]),
+        close_on_exit: true,
+        ..Default::default()
+    });
+    assert!(
+        matches!(result, Ok(crate::mux::CompanionPaneAppend::Opened)),
+        "{result:?}"
+    );
+    let argv = std::fs::read_to_string(temp.path().join("argv")).unwrap();
+    assert!(argv.contains("split-window"), "{argv}");
+    assert!(
+        argv.contains("set-option -p -t %8 remain-on-exit off"),
+        "{argv}"
+    );
+    assert!(
+        argv.lines().any(|line| {
+            line.starts_with("set-hook -g window-pane-changed[240]")
+                && line.contains("set-option -p -t %7 @rimz_stack %7")
+                && line.contains("set-option -p -t %8 @rimz_stack %7")
+        }),
+        "{argv}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn named_birth_targets_the_new_window_and_renames_last() {
+    let (temp, shim) = crate::mux::zellij::tests::support::zellij_shim(
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+shift 3
+printf '%s\n' "$@" >> "$dir/argv"
+if [ "$1" = new-window ]; then
+  printf '@23 %%24\n'
+fi
+"#,
+    );
+    let mut backend = TmuxBackend::with_socket(temp.path().join("server"));
+    backend.program = Some(shim);
+    let opened = backend
+        .open_named_window_after(
+            "room",
+            "coder",
+            Path::new("/project"),
+            &["true".to_owned()],
+            None,
+            &Default::default(),
+        )
+        .unwrap();
+    assert_eq!(opened.window_id, "@23");
+    assert_eq!(opened.first_pane, "%24");
+
+    let log = std::fs::read_to_string(temp.path().join("argv")).unwrap();
+    let words: Vec<_> = log.lines().collect();
+    let parts: Vec<&[&str]> = words.split(|word| *word == ";").collect();
+    assert_eq!(parts.len(), 4, "{parts:?}");
+    fn flag_value<'a>(cmd: &[&'a str], flag: &str) -> &'a str {
+        let pos = cmd.iter().position(|word| *word == flag).unwrap();
+        cmd[pos + 1]
+    }
+    let birth_name = flag_value(parts[0], "-n");
+    assert!(birth_name.starts_with("rimz-birth-"), "{birth_name}");
+    let birth_target = format!("=room:={birth_name}");
+
+    assert_eq!(parts[1][0], "set-option");
+    assert_eq!(flag_value(parts[1], "-t"), birth_target);
+    assert!(parts[1].contains(&super::options::RIMZ_TAB_BASE_OPTION));
+
+    assert_eq!(parts[2][0], "set-option");
+    assert_eq!(flag_value(parts[2], "-t"), birth_target);
+    assert!(parts[2].contains(&super::options::RIMZ_TAB_FOUNDERS_OPTION));
+
+    assert_eq!(parts[3][0], "rename-window");
+    assert_eq!(flag_value(parts[3], "-t"), birth_target);
+}
+
+#[cfg(unix)]
+#[test]
+fn open_sidebar_sets_width_option_before_new_window_hook() {
+    use crate::mux::SidebarPaneOptions;
+
+    for pristine_birth in [true, false] {
+        let (temp, shim) = crate::mux::zellij::tests::support::zellij_shim(
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+shift 3
+printf '%s\n' "$@" >> "$dir/argv"
+printf -- '---\n' >> "$dir/argv"
+case "$1" in
+  list-panes)
+    if [ -f "$dir/spawned" ]; then
+      printf '%%0\n%%1\n'
+    else
+      printf '%%0\n'
+    fi
+    ;;
+  display-message)
+    printf '160\n'
+    ;;
+  respawn-pane|split-window)
+    : > "$dir/spawned"
+    ;;
+esac
+"#,
+        );
+        let mut backend = TmuxBackend::with_socket(temp.path().join("server"));
+        backend.program = Some(shim.clone());
+        let workspace_id = crate::WorkspaceId::from_project_root(temp.path());
+        let opts = SidebarPaneOptions {
+            runtime: crate::RuntimePaths::under(workspace_id.clone(), temp.path()).unwrap(),
+            session_name: "rimz-test".to_owned(),
+            workspace_id,
+            project_root: temp.path().to_path_buf(),
+            extra_env: Default::default(),
+            cwd: temp.path().to_path_buf(),
+            target: crate::mux::SidebarTarget {
+                share: crate::mux::WidthPermille::from_percent(25),
+                max_cols: std::num::NonZeroU16::new(72).unwrap(),
+                pinned: false,
+            },
+            max_percent: 50,
+            detected_view_size: Some((160, 40)),
+            rimz_bin: shim,
+            pristine_birth,
+            config: Default::default(),
+            resume_tabs: Vec::new(),
+            refresh_ms: None,
+        };
+        backend.open_sidebar(&opts, &[]).unwrap();
+
+        let log = std::fs::read_to_string(temp.path().join("argv")).unwrap();
+        let invocations: Vec<Vec<&str>> = log
+            .lines()
+            .collect::<Vec<_>>()
+            .split(|line| *line == "---")
+            .filter(|group| !group.is_empty())
+            .map(|group| group.to_vec())
+            .collect();
+        let batch = invocations
+            .iter()
+            .find(|args| args.contains(&"after-new-window"))
+            .unwrap_or_else(|| panic!("missing hook batch for pristine={pristine_birth}: {log}"));
+        let subcommands: Vec<&[&str]> = batch.split(|word| *word == ";").collect();
+        assert_eq!(
+            subcommands[0][0],
+            if pristine_birth {
+                "respawn-pane"
+            } else {
+                "split-window"
+            }
+        );
+        let width_pos = subcommands
+            .iter()
+            .position(|cmd| cmd[0] == "set-option" && cmd.contains(&"@rimz_sidebar_cols"))
+            .unwrap_or_else(|| panic!("missing width option: {subcommands:?}"));
+        let hook_pos = subcommands
+            .iter()
+            .position(|cmd| cmd[0] == "set-hook" && cmd.contains(&"after-new-window"))
+            .unwrap_or_else(|| panic!("missing after-new-window hook: {subcommands:?}"));
+        assert!(
+            width_pos < hook_pos,
+            "width option must precede hook (pristine={pristine_birth}): {subcommands:?}"
+        );
+    }
+}

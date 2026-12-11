@@ -57,6 +57,26 @@ fn warn_stack_join(target: &str, error: &MuxErr) {
     );
 }
 
+pub(super) fn session_birth_env(opts: &SessionOptions) -> BTreeMap<String, String> {
+    // The runtime domain goes in first so the pin and any caller override
+    // win on conflict: a pane inherits concrete HOME/XDG values naming the
+    // same store and mux endpoint this client resolved.
+    let mut env = crate::disk::paths::runtime_domain_env();
+    env.extend(crate::workspace::pin_env(
+        &opts.workspace_id,
+        &opts.project_root,
+    ));
+    env.extend(opts.extra_env.clone());
+    // tmux strips COLORTERM and births panes under `tmux-256color`, whose
+    // terminfo carries no RGB cap, so apps inside the room — the sidebar and
+    // the user's own TUIs — downgrade to 256-color. Restore it for the room
+    // when the launching terminal advertises 24-bit color.
+    if opts.truecolor {
+        env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
+    }
+    env
+}
+
 fn server_is_absent(stderr: &str) -> Result<bool> {
     let stderr = stderr.trim();
     if stderr == "no server running" || stderr.starts_with("no server running on ") {
@@ -670,22 +690,7 @@ impl MuxBackend for TmuxBackend {
             Err(MuxErr::Command { stderr, .. }) if server_is_absent(&stderr)? => {}
             Err(err) => return Err(err),
         }
-        // The runtime domain goes in first so the pin and any caller override
-        // win on conflict: a pane inherits concrete HOME/XDG values naming the
-        // same store and mux endpoint this client resolved.
-        let mut env = crate::disk::paths::runtime_domain_env();
-        env.extend(crate::workspace::pin_env(
-            &opts.workspace_id,
-            &opts.project_root,
-        ));
-        env.extend(opts.extra_env.clone());
-        // tmux strips COLORTERM and births panes under `tmux-256color`, whose
-        // terminfo carries no RGB cap, so apps inside the room — the sidebar and
-        // the user's own TUIs — downgrade to 256-color. Restore it for the room
-        // when the launching terminal advertises 24-bit color.
-        if opts.truecolor {
-            env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
-        }
+        let env = session_birth_env(opts);
         let born = match self.new_session_command(opts, &env).run() {
             // Only a session this call created proves anything about the
             // server's cwd: a live room's pane may have been `cd`-ed since.
