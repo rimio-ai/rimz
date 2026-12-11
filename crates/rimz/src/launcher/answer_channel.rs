@@ -162,13 +162,8 @@ impl AnswerHost {
                         break;
                     }
                     Ok(n) => {
-                        let prev_len = self.buf.len();
                         self.buf.extend_from_slice(&chunk[..n]);
-                        if let Some(rel) = chunk[..n].iter().position(|&byte| byte == b'\n') {
-                            if prev_len + rel > MAX_LINE_BYTES {
-                                self.buf.clear();
-                                self.close();
-                            }
+                        if chunk[..n].contains(&b'\n') {
                             break;
                         }
                         if self.buf.len() > MAX_LINE_BYTES {
