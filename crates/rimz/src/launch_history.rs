@@ -169,8 +169,7 @@ impl LaunchHistoryFile {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct CombinationRecord {
-    key: CombinationKey,
+struct UsageFields {
     count: u64,
     by_origin: OriginCounts,
     first_used: Timestamp,
@@ -179,7 +178,20 @@ struct CombinationRecord {
     score_at: Timestamp,
 }
 
-impl CombinationRecord {
+impl UsageFields {
+    fn first_hit(origin: LaunchOrigin, now: Timestamp) -> Self {
+        let mut by_origin = OriginCounts::default();
+        by_origin.increment(origin);
+        Self {
+            count: 1,
+            by_origin,
+            first_used: now,
+            last_used: now,
+            score: 1.0,
+            score_at: now,
+        }
+    }
+
     fn stats_at(&self, now: Timestamp) -> CombinationStats {
         CombinationStats {
             count: self.count,
@@ -201,6 +213,24 @@ impl CombinationRecord {
             self.last_used = now;
         }
     }
+
+    fn eviction_cmp(&self, other: &Self, now: Timestamp) -> Ordering {
+        decayed_score(self.score, self.score_at, now)
+            .total_cmp(&decayed_score(other.score, other.score_at, now))
+            .then_with(|| self.last_used.cmp(&other.last_used))
+            .then_with(|| self.count.cmp(&other.count))
+    }
+
+    fn has_valid_score(&self) -> bool {
+        self.score.is_finite() && self.score >= 0.0
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct CombinationRecord {
+    key: CombinationKey,
+    #[serde(flatten)]
+    usage: UsageFields,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -221,36 +251,8 @@ impl TeamHistoryFile {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct TeamRecord {
     team: String,
-    count: u64,
-    by_origin: OriginCounts,
-    first_used: Timestamp,
-    last_used: Timestamp,
-    score: f64,
-    score_at: Timestamp,
-}
-
-impl TeamRecord {
-    fn stats_at(&self, now: Timestamp) -> CombinationStats {
-        CombinationStats {
-            count: self.count,
-            by_origin: self.by_origin,
-            first_used: self.first_used,
-            last_used: self.last_used,
-            current_score: decayed_score(self.score, self.score_at, now),
-        }
-    }
-
-    fn record_hit(&mut self, origin: LaunchOrigin, now: Timestamp) {
-        advance_score(&mut self.score, &mut self.score_at, now);
-        self.count = self.count.saturating_add(1);
-        self.by_origin.increment(origin);
-        if now < self.first_used {
-            self.first_used = now;
-        }
-        if now > self.last_used {
-            self.last_used = now;
-        }
-    }
+    #[serde(flatten)]
+    usage: UsageFields,
 }
 
 /// Record one opened launch of `key` with `origin` at `now` in
@@ -329,18 +331,11 @@ fn record_team_under(
         load_teams_from,
         |file| {
             if let Some(entry) = file.teams.iter_mut().find(|entry| entry.team == team) {
-                entry.record_hit(origin, now);
+                entry.usage.record_hit(origin, now);
             } else {
-                let mut by_origin = OriginCounts::default();
-                by_origin.increment(origin);
                 file.teams.push(TeamRecord {
                     team: team.to_owned(),
-                    count: 1,
-                    by_origin,
-                    first_used: now,
-                    last_used: now,
-                    score: 1.0,
-                    score_at: now,
+                    usage: UsageFields::first_hit(origin, now),
                 });
             }
             while file.teams.len() > MAX_COMBINATIONS {
@@ -373,7 +368,7 @@ fn view_teams_under(
         .filter(|entry| team_exists(&entry.team))
         .map(|entry| RecentTeam {
             team: entry.team.clone(),
-            stats: entry.stats_at(now),
+            stats: entry.usage.stats_at(now),
         })
         .collect();
     recents.sort_by(|left, right| {
@@ -390,18 +385,11 @@ fn record_under(
 ) -> Result<(), LaunchHistoryErr> {
     mutate_under(home, Some(RECORD_LOCK_TIMEOUT), |file| {
         if let Some(entry) = file.combinations.iter_mut().find(|entry| entry.key == *key) {
-            entry.record_hit(origin, now);
+            entry.usage.record_hit(origin, now);
         } else {
-            let mut by_origin = OriginCounts::default();
-            by_origin.increment(origin);
             file.combinations.push(CombinationRecord {
                 key: key.clone(),
-                count: 1,
-                by_origin,
-                first_used: now,
-                last_used: now,
-                score: 1.0,
-                score_at: now,
+                usage: UsageFields::first_hit(origin, now),
             });
         }
         while file.combinations.len() > MAX_COMBINATIONS {
@@ -450,7 +438,7 @@ fn view_under(
         if !pinned_keys.insert(key.clone()) {
             continue;
         }
-        let stats = by_key.get(key).map(|entry| entry.stats_at(now));
+        let stats = by_key.get(key).map(|entry| entry.usage.stats_at(now));
         pins.push(PinnedCombination {
             key: key.clone(),
             stats,
@@ -467,7 +455,7 @@ fn view_under(
                 entry.key.display_text(),
                 RecentCombination {
                     key: entry.key.clone(),
-                    stats: entry.stats_at(now),
+                    stats: entry.usage.stats_at(now),
                 },
             )
         })
@@ -593,10 +581,10 @@ fn load_from(path: &Path) -> Result<LaunchHistoryFile, LaunchHistoryErr> {
     let parsed = load_versioned(path, LaunchHistoryFile::empty)?;
     let mut seen = HashSet::with_capacity(parsed.combinations.len());
     for entry in &parsed.combinations {
-        if !entry.score.is_finite() || entry.score < 0.0 {
+        if !entry.usage.has_valid_score() {
             return Err(LaunchHistoryErr::Invalid {
                 path: path.to_owned(),
-                reason: format!("invalid score {} for `{}`", entry.score, entry.key),
+                reason: format!("invalid score {} for `{}`", entry.usage.score, entry.key),
             });
         }
         if !seen.insert(&entry.key) {
@@ -619,10 +607,10 @@ fn load_teams_from(path: &Path) -> Result<TeamHistoryFile, LaunchHistoryErr> {
                 reason: format!("invalid team name `{}`", entry.team),
             });
         }
-        if !entry.score.is_finite() || entry.score < 0.0 {
+        if !entry.usage.has_valid_score() {
             return Err(LaunchHistoryErr::Invalid {
                 path: path.to_owned(),
-                reason: format!("invalid score {} for `{}`", entry.score, entry.team),
+                reason: format!("invalid score {} for `{}`", entry.usage.score, entry.team),
             });
         }
         if !seen.insert(entry.team.as_str()) {
@@ -668,19 +656,15 @@ fn decayed_score(score: f64, score_at: Timestamp, now: Timestamp) -> f64 {
 /// Ordering for eviction: smaller item is evicted first (lowest current score, then oldest
 /// `last_used`, then lowest count, then reverse ranking display order).
 fn eviction_order(left: &CombinationRecord, right: &CombinationRecord, now: Timestamp) -> Ordering {
-    decayed_score(left.score, left.score_at, now)
-        .total_cmp(&decayed_score(right.score, right.score_at, now))
-        .then_with(|| left.last_used.cmp(&right.last_used))
-        .then_with(|| left.count.cmp(&right.count))
+    left.usage
+        .eviction_cmp(&right.usage, now)
         .then_with(|| right.key.display_text().cmp(&left.key.display_text()))
         .then_with(|| canonical_key_cmp(&right.key, &left.key))
 }
 
 fn team_eviction_order(left: &TeamRecord, right: &TeamRecord, now: Timestamp) -> Ordering {
-    decayed_score(left.score, left.score_at, now)
-        .total_cmp(&decayed_score(right.score, right.score_at, now))
-        .then_with(|| left.last_used.cmp(&right.last_used))
-        .then_with(|| left.count.cmp(&right.count))
+    left.usage
+        .eviction_cmp(&right.usage, now)
         .then_with(|| right.team.cmp(&left.team))
 }
 
