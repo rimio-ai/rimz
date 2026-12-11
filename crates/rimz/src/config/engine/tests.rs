@@ -1951,3 +1951,90 @@ fn harness_refusal_render_escapes_control_and_bidi_chars_while_keeping_facts_raw
         }
     }
 }
+
+#[test]
+fn check_bare_harness_refuses_pin_and_missing_model_and_accepts_model_or_tier() {
+    let codex = rt("codex");
+    let droid = rt("droid");
+
+    let agent_target = || HarnessTarget {
+        kind: HarnessTargetKind::AgentProfile,
+        name: "brainstormer",
+        runtime_kind: "claude",
+        file_backed: true,
+        model: HarnessTargetModel::from_configured(Some("opus"), None),
+    };
+    assert_eq!(
+        HarnessRefusal::check_bare_harness(codex, None, None, Some(agent_target())),
+        Err(HarnessRefusal::NeedsModel {
+            harness: codex,
+            target_kind: HarnessTargetKind::AgentProfile,
+            target_name: "brainstormer".to_owned(),
+            runtime_kind: "claude".to_owned(),
+            moves_with_model: true,
+            model: HarnessTargetModel::Named {
+                model: "opus".to_owned(),
+                provider_kind: Some("claude"),
+            },
+        })
+    );
+    assert_eq!(
+        HarnessRefusal::check_bare_harness(codex, Some("   "), None, Some(agent_target())),
+        HarnessRefusal::check_bare_harness(codex, None, None, Some(agent_target()))
+    );
+    assert_eq!(
+        HarnessRefusal::check_bare_harness(codex, None, None, None),
+        Err(HarnessRefusal::NeedsModelPlain { harness: codex })
+    );
+    assert_eq!(
+        HarnessRefusal::check_bare_harness(
+            codex,
+            None,
+            None,
+            Some(HarnessTarget {
+                kind: HarnessTargetKind::AgentProfile,
+                name: "pi-worker",
+                runtime_kind: "pi",
+                file_backed: true,
+                model: HarnessTargetModel::from_configured(Some("opus"), Some(ModelTier::Senior)),
+            }),
+        ),
+        Err(HarnessRefusal::NeedsModel {
+            harness: codex,
+            target_kind: HarnessTargetKind::AgentProfile,
+            target_name: "pi-worker".to_owned(),
+            runtime_kind: "pi".to_owned(),
+            moves_with_model: false,
+            model: HarnessTargetModel::Tier(ModelTier::Senior),
+        })
+    );
+    assert_eq!(
+        HarnessTargetModel::from_configured(Some(INHERIT_MODEL), Some(ModelTier::Senior)),
+        HarnessTargetModel::Inherit
+    );
+    assert_eq!(
+        HarnessTargetModel::from_configured(Some("   "), None),
+        HarnessTargetModel::ProviderDefault
+    );
+    assert_eq!(
+        HarnessRefusal::check_bare_harness(codex, Some("astra"), None, Some(agent_target())),
+        Ok(())
+    );
+    assert_eq!(
+        HarnessRefusal::check_bare_harness(
+            codex,
+            None,
+            Some(ModelTier::Senior),
+            Some(agent_target())
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        HarnessRefusal::check_bare_harness(droid, Some("opus"), None, Some(agent_target())),
+        Err(HarnessRefusal::NoModelSupport { harness: droid })
+    );
+    assert_eq!(
+        HarnessRefusal::check_bare_harness(droid, None, None, None),
+        Err(HarnessRefusal::NoModelSupport { harness: droid })
+    );
+}

@@ -3716,6 +3716,178 @@ fn new_draft_pending_and_errors_block_enter_with_muted_footer_and_hints() {
 }
 
 #[test]
+fn new_draft_blocks_bare_harness_without_model_or_tier() {
+    use rimz::agents::definition::PermissionMode;
+    use rimz::config::tiers::ModelTier;
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let mut s = setup();
+    s.history = FoldedHistory::default();
+    s.profiles = vec![
+        Profile {
+            name: "brainstormer".to_owned(),
+            kind: "claude".to_owned(),
+            brand_kind: Some("claude".to_owned()),
+            model: "opus".to_owned(),
+            tier: None,
+            effort: "high".to_owned(),
+            fast: false,
+            description: "Brainstormer".to_owned(),
+        },
+        Profile {
+            name: "tiered".to_owned(),
+            kind: "claude".to_owned(),
+            brand_kind: Some("claude".to_owned()),
+            model: "opus".to_owned(),
+            tier: Some(ModelTier::Senior),
+            effort: String::new(),
+            fast: false,
+            description: "Tiered".to_owned(),
+        },
+        Profile {
+            name: "pi-worker".to_owned(),
+            kind: "pi".to_owned(),
+            brand_kind: Some("claude".to_owned()),
+            model: "opus".to_owned(),
+            tier: None,
+            effort: String::new(),
+            fast: false,
+            description: "Pi worker".to_owned(),
+        },
+        Profile {
+            name: "claude".to_owned(),
+            kind: "claude".to_owned(),
+            brand_kind: Some("claude".to_owned()),
+            model: String::new(),
+            tier: None,
+            effort: String::new(),
+            fast: false,
+            description: "Claude base".to_owned(),
+        },
+        Profile {
+            name: "logs".to_owned(),
+            kind: "command".to_owned(),
+            brand_kind: None,
+            model: String::new(),
+            tier: None,
+            effort: String::new(),
+            fast: false,
+            description: "Logs".to_owned(),
+        },
+    ];
+    let mut state = launch_state(s.clone(), None);
+
+    for (query, expected) in [
+        (
+            "+brainstormer --harness codex",
+            "Agent profile `brainstormer` runs `opus`, a Claude model; `--harness` alone does not \
+             change the model. Pass the `--model` or `--tier` you want; it moves `brainstormer` \
+             to that model's provider. Add `--harness` only to run that model through another \
+             provider's plan.",
+        ),
+        (
+            "+tiered --harness codex",
+            "Agent profile `tiered` runs the senior tier; `--harness` alone does not change the \
+             model. Pass the `--model` or `--tier` you want; it moves `tiered` to that model's \
+             provider. Add `--harness` only to run that model through another provider's plan.",
+        ),
+        (
+            "+pi-worker --harness codex",
+            "Agent profile `pi-worker` runs `opus` on Pi, which keeps its own harness under any \
+             model; `--harness` alone does not change the model. Pass both `--harness` and the \
+             `--model` or `--tier` you want.",
+        ),
+        (
+            "+claude --harness codex",
+            "`claude` runs Claude's default model; `--harness` alone does not change the model. \
+             Pass the `--model` or `--tier` you want; it moves `claude` to that model's provider. \
+             Add `--harness` only to run that model through another provider's plan.",
+        ),
+        (
+            "+logs --harness codex",
+            "Harness `codex` alone does not change the model; pass the `--model` or `--tier` you \
+             want with it, or drop `--harness`.",
+        ),
+        (
+            "+brainstormer --harness droid",
+            "Harness `droid` takes no model, so `--harness` cannot pin it; launch `droid` by name \
+             instead.",
+        ),
+        (
+            "+brainstormer --harness droid --model opus",
+            "Harness `droid` takes no model, so `--harness` cannot pin it; launch `droid` by name \
+             instead.",
+        ),
+    ] {
+        state.set_query(query.to_owned());
+        let notice = state.active_notice().expect(query);
+        assert_eq!(notice.tone, NoticeTone::Alarm, "{query}");
+        assert_eq!(notice.text, expected, "{query}");
+        assert!(state.selected_action().is_none(), "{query}");
+        assert!(!state.footer_command().1, "{query}");
+        assert_eq!(
+            state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+            KeyOutcome::Continue,
+            "{query}"
+        );
+        assert!(
+            footer_row(&mut state, 100, 30).contains("fix the flag to launch"),
+            "{query}"
+        );
+    }
+
+    for query in [
+        "+brainstormer --harness codex --model astra",
+        "+brainstormer --harness codex --tier senior",
+    ] {
+        state.set_query(query.to_owned());
+        assert_eq!(state.active_notice(), None, "{query}");
+        assert!(state.selected_action().is_some(), "{query}");
+        assert!(state.footer_command().1, "{query}");
+    }
+
+    let mut with_recent_model = s.clone();
+    with_recent_model.history.recents.push(RecentRow {
+        key: CombinationKey::new(CombinationFields {
+            profile: "brainstormer".to_owned(),
+            model: Some("astra".to_owned()),
+            ..CombinationFields::default()
+        })
+        .unwrap(),
+        member_keys: Vec::new(),
+        pinned: false,
+        stats: None,
+    });
+    let mut recent_model_state = launch_state(with_recent_model, None);
+    recent_model_state.set_query("+brainstormer --harness codex".to_owned());
+    assert_eq!(
+        recent_model_state.active_notice(),
+        None,
+        "recent row with explicit model supplies --model for --harness"
+    );
+    assert!(recent_model_state.selected_action().is_some());
+
+    let mut with_recent_mode = s;
+    with_recent_mode.history.recents.push(RecentRow {
+        key: CombinationKey::new(CombinationFields {
+            profile: "brainstormer".to_owned(),
+            mode: Some(PermissionMode::Yolo),
+            ..CombinationFields::default()
+        })
+        .unwrap(),
+        member_keys: Vec::new(),
+        pinned: false,
+        stats: None,
+    });
+    let mut recent_mode_state = launch_state(with_recent_mode, None);
+    recent_mode_state.set_query("+brainstormer --harness codex".to_owned());
+    assert!(
+        recent_mode_state.selected_action().is_none(),
+        "recent row without model or tier must still block bare --harness"
+    );
+}
+
+#[test]
 fn new_draft_warnings_never_block_enter_and_render_expected_text() {
     let mut s = setup();
     s.profiles = vec![Profile {

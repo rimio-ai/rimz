@@ -557,6 +557,10 @@ pub(crate) fn rewrite_harness_refusal_for_fanout(error: anyhow::Error) -> anyhow
     rewrite_harness_refusal(error, harness_refusal::FANOUT_TASK_SURFACE)
 }
 
+pub(in crate::cli) fn render_harness_refusal(refusal: &rimz::config::HarnessRefusal) -> String {
+    refusal.render(harness_refusal::CLI_SURFACE)
+}
+
 /// The error chain as plain text for a durable record: what `report` prints,
 /// joined by `: ` in place of its prefix, indentation, and color.
 pub(crate) fn error_line(error: &anyhow::Error) -> String {
