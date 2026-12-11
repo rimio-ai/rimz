@@ -1272,7 +1272,7 @@ fn build_ready_view(
     mut footer: FooterCommand,
     cmd_line: String,
 ) -> NewDraftView {
-    let block = validate_blocking(input, fields, &action.args);
+    let block = validate_blocking(input, fields);
     let key = PreviewKey {
         row_id: input.selected.row_id(),
         argv: action.args.clone(),
@@ -1582,11 +1582,7 @@ fn merge_with_row_and_opener(
     }
 }
 
-fn validate_blocking(
-    input: &ResolveInput<'_>,
-    fields: &ResolvedFields,
-    args: &[String],
-) -> Option<DraftBlock> {
+fn validate_blocking(input: &ResolveInput<'_>, fields: &ResolvedFields) -> Option<DraftBlock> {
     if let Some(name) = fields.name.as_deref()
         && let Err(err) = rimz::harness::plan::validate_agent_name(name)
     {
@@ -1661,13 +1657,6 @@ fn validate_blocking(
                 hint: "fix the flag to launch",
             });
         }
-    }
-
-    if args.iter().any(|arg| arg.contains('\0')) {
-        return Some(DraftBlock::Error {
-            notice: "null byte cannot be passed to a launch".to_owned(),
-            hint: "fix the flag to launch",
-        });
     }
 
     None

@@ -10604,25 +10604,23 @@ fn history_load_notice_stays_in_new_mode_and_is_not_masked_by_repeat_none() {
 
 #[test]
 fn interior_nul_blocks_enter_in_palette_new_draft() {
-    let mut state = picker_test_state(None, FoldedHistory::default());
-    press_text(&mut state, "brain --prompt $'a\\x00b'");
-    assert!(
-        state.selected_action().is_none(),
-        "interior NUL must block selected_action"
-    );
-    assert_eq!(
-        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
-        KeyOutcome::Continue
-    );
-    let (_, enabled) = state.footer_command();
-    assert!(!enabled, "footer must be disabled on interior NUL");
-    let notice = state.active_notice().expect("alarm notice for NUL");
-    assert_eq!(notice.tone, NoticeTone::Alarm);
-    assert!(
-        notice.text.contains("null byte"),
-        "unexpected NUL notice: {:?}",
-        notice.text
-    );
+    for input in ["brain --prompt $'a\\x00b'", "brain --prompt 'a\0b'"] {
+        let mut state = picker_test_state(None, FoldedHistory::default());
+        press_text(&mut state, input);
+        assert!(
+            state.selected_action().is_none(),
+            "interior NUL must block selected_action for {input:?}"
+        );
+        assert_eq!(
+            state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+            KeyOutcome::Continue
+        );
+        let (_, enabled) = state.footer_command();
+        assert!(!enabled, "footer must be disabled on interior NUL");
+        let notice = state.active_notice().expect("alarm notice for NUL");
+        assert_eq!(notice.tone, NoticeTone::Alarm);
+        assert_eq!(notice.text, "NUL byte is not allowed");
+    }
 }
 
 #[test]
