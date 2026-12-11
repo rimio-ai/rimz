@@ -945,7 +945,7 @@ pub(super) fn replay_sample_with_prices_json(
                             }
                         }
                     }
-                    ChannelInput::SubagentStatusline { payload } => {
+                    ChannelInput::Mod { payload } => {
                         saw_rimz_ingress = true;
                         let resolved = resolve_sample_tokens(
                             payload,
@@ -953,18 +953,21 @@ pub(super) fn replay_sample_with_prices_json(
                             &fake_home,
                             &staged_workspace,
                         );
-                        let mut observations = agent.observe_subagent_context(&resolved);
-                        for obs in &mut observations {
-                            obs.context.observed_at = step_time;
-                        }
-                        if !observations.is_empty() {
-                            subagent_context::write_observations(
-                                &runtime_paths,
-                                agent,
-                                &resolved,
-                                &observations,
-                            )
-                            .map_err(|err| format!("writing subagent context sidecar: {err}"))?;
+                        if let Some(mut report) = agent.observe_mod_report(&resolved) {
+                            for obs in &mut report.subagents {
+                                obs.context.observed_at = step_time;
+                            }
+                            if !report.subagents.is_empty() {
+                                subagent_context::write_observations(
+                                    &runtime_paths,
+                                    agent,
+                                    &resolved,
+                                    &report.subagents,
+                                )
+                                .map_err(|err| {
+                                    format!("writing subagent context sidecar: {err}")
+                                })?;
+                            }
                         }
                     }
                 }

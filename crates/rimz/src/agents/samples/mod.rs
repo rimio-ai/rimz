@@ -27,10 +27,12 @@
 //! - `steps`: ordered `input` (`offset_ms: u32`, `channel`) and `checkpoint` entries from a fresh
 //!   agent, with at least one of each and non-decreasing `offset_ms`.
 //!
-//! Channels: `hook` (`event`, `payload`), `statusline` (`payload`), `subagent_statusline`
-//! (`payload`), `transcript` (`path`, `rows`), `session_file` (`path`, `rows`), `file` (`root`
-//! optional — `provider_home` [default], `home`, or `workspace` — `path`, `content`), and
-//! `probe_response` (`response`). `transcript` and `session_file` steps append JSONL `rows`
+//! Channels: `hook` (`event`, `payload`), `statusline` (`payload`), `mod` (`payload`),
+//! `transcript` (`path`, `rows`), `session_file` (`path`, `rows`), `file` (`root` optional —
+//! `provider_home` [default], `home`, or `workspace` — `path`, `content`), and `probe_response`
+//! (`response`). `mod` carries one `rimz mod feed` envelope as the mod sends it and replays the
+//! report's listed children only; the session's own readings (`ModReport::context`, the check-in)
+//! are not replayed. `transcript` and `session_file` steps append JSONL `rows`
 //! relative to the staged temporary provider home, creating the file when absent; `file` writes
 //! one whole file relative to the chosen isolated temporary directory, replacing any earlier
 //! content and stamping its modified time to the step's timestamp. `file.content` is either a
@@ -51,7 +53,7 @@
 //! content, expand [`PROVIDER_HOME_TOKEN`] (`{{provider_home}}`), [`HOME_TOKEN`] (`{{home}}`), and
 //! [`WORKSPACE_TOKEN`] (`{{workspace}}`) via [`resolve_sample_tokens`] and
 //! [`resolve_sample_tokens_str`]; binary `file` content is never token-expanded. Hook, statusline,
-//! or subagent-statusline provider-file fields (`transcript_path`, `transcriptPath`,
+//! or mod provider-file fields (`transcript_path`, `transcriptPath`,
 //! `agent_transcript_path`) referencing a staged file start with [`PROVIDER_HOME_TOKEN`]
 //! (`{{provider_home}}`) and must match a `transcript`, `session_file`, or `provider_home` `file`
 //! step in the same sample; literal absolute paths without that prefix are rejected. Pi
@@ -485,7 +487,7 @@ pub(crate) enum ChannelInput {
     Statusline {
         payload: Value,
     },
-    SubagentStatusline {
+    Mod {
         payload: Value,
     },
     Transcript {
@@ -1589,7 +1591,7 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                 match &input.channel {
                     ChannelInput::Hook { payload, .. }
                     | ChannelInput::Statusline { payload }
-                    | ChannelInput::SubagentStatusline { payload } => {
+                    | ChannelInput::Mod { payload } => {
                         for field in PROVIDER_FILE_PATH_FIELDS {
                             let Some(raw) = payload.get(field).and_then(Value::as_str) else {
                                 continue;

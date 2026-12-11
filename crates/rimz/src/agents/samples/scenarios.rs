@@ -186,8 +186,8 @@ pub(crate) const SCENARIOS: &[ScenarioSpec] = &[
     // History scenarios
     ScenarioSpec {
         slug: "outside_rimz_spend",
-        provider_action: "Run a standalone turn directly in the provider CLI outside RimZ (no RimZ hooks, statusline, or session registration) in a working directory other than the sample workspace and capture the saved native session transcript or store file.",
-        expected_native_events: "Provider-home session transcript or storage file (JSONL, SQLite, or compressed archive) written from a working directory other than `sample.workspace` without any RimZ hook/statusline step, discoverable solely via SpendingCapability::spending_sources without binding to the synthetic pane.",
+        provider_action: "Run a standalone turn directly in the provider CLI outside RimZ (no RimZ hooks, statusline, mod, or session registration) in a working directory other than the sample workspace and capture the saved native session transcript or store file.",
+        expected_native_events: "Provider-home session transcript or storage file (JSONL, SQLite, or compressed archive) written from a working directory other than `sample.workspace` without any RimZ hook, statusline, or mod step, discoverable solely via SpendingCapability::spending_sources without binding to the synthetic pane.",
     },
     ScenarioSpec {
         slug: "spend_project_origin",
@@ -324,8 +324,8 @@ pub(crate) const SCENARIOS: &[ScenarioSpec] = &[
     // Subagents scenarios
     ScenarioSpec {
         slug: "native_subagent",
-        provider_action: "Spawn one typed native subagent (with a task description, model, and effort) that executes at least one tool call distinct from any parent tool and finishes cleanly, capturing parent/child hooks, subagent statusline if emitted, and both transcripts.",
-        expected_native_events: "Parent turn opener, SubagentStart carrying name/type, child-addressed PreToolUse/PostToolUse (running a tool the parent did not run), staged parent and companion child transcripts naming the billed model, subagent_statusline input carrying transcript_path (or child hook/transcript carrying description/model/effort/tokens/cost), and SubagentStop settling the child cleanly; checkpoint twice, first after the child tool event and subagent_statusline push while running asserting sub_agents (provider_native=true, non-degraded name, non-empty description when emitted, model, effort, tokens, nonzero cost_micro_usd when billed, phase, advanced last_activity_offset_ms), subagent_heading (count>=1 and summed nonzero cost_micro_usd when billed), child_tool_calls, and parent tool_calls without the child's tool, then after SubagentStop asserting the child settled to success or failed.",
+        provider_action: "Spawn one typed native subagent (with a task description, model, and effort) that executes at least one tool call distinct from any parent tool and finishes cleanly, capturing parent/child hooks, mod reports if emitted, and both transcripts.",
+        expected_native_events: "Parent turn opener, SubagentStart carrying name/type, child-addressed PreToolUse/PostToolUse (running a tool the parent did not run), staged parent and companion child transcripts naming the billed model, mod input carrying transcript_path (or child hook/transcript carrying description/model/effort/tokens/cost), and SubagentStop settling the child cleanly; checkpoint twice, first after the child tool event and mod push while running asserting sub_agents (provider_native=true, non-degraded name, non-empty description when emitted, model, effort, tokens, nonzero cost_micro_usd when billed, phase, advanced last_activity_offset_ms), subagent_heading (count>=1 and summed nonzero cost_micro_usd when billed), child_tool_calls, and parent tool_calls without the child's tool, then after SubagentStop asserting the child settled to success or failed.",
     },
     ScenarioSpec {
         slug: "subagent_turn_dedup",
