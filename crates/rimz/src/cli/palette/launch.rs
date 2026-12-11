@@ -368,10 +368,13 @@ fn strip_launch_prefix(raw: &str) -> &str {
     let Some(after_rimz) = strip_leading_word(trimmed, "rimz") else {
         return trimmed;
     };
-    let Some(after_agents) = strip_leading_word(after_rimz, "agents") else {
-        return trimmed;
-    };
-    strip_leading_word(after_agents, "launch").unwrap_or(after_agents)
+    if let Some(after_agents) = strip_leading_word(after_rimz, "agents") {
+        return strip_leading_word(after_agents, "launch").unwrap_or(after_agents);
+    }
+    if let Some(after_teams) = strip_leading_word(after_rimz, "teams") {
+        return strip_leading_word(after_teams, "launch").unwrap_or(after_teams);
+    }
+    trimmed
 }
 
 pub(super) fn split_new_query(raw: &str) -> (&str, &str) {
@@ -675,7 +678,7 @@ pub(super) fn recent_entry_id(key: &CombinationKey) -> String {
 pub(super) fn resolve_recent_efforts(
     history: &FoldedHistory,
     machine: &MachineConfig,
-    project_root: &Path,
+    effective: Option<&rimz::config::effective::LaunchAgents>,
     room: Option<(&rimz::RuntimePaths, &rimz::StatePaths)>,
 ) -> HashMap<CombinationKey, String> {
     let keys: Vec<&CombinationKey> = history
@@ -691,7 +694,7 @@ pub(super) fn resolve_recent_efforts(
     if keys.is_empty() {
         return HashMap::new();
     }
-    let Ok(effective) = rimz::config::effective::load(machine, project_root) else {
+    let Some(effective) = effective else {
         return HashMap::new();
     };
     let now = jiff::Timestamp::now();
@@ -735,10 +738,232 @@ pub(super) fn resolve_recent_efforts(
     out
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct TeamSeatSpec {
+    pub(super) role: String,
+    pub(super) is_leader: bool,
+    pub(super) kind: String,
+    pub(super) model: String,
+    pub(super) tier: Option<ModelTier>,
+    pub(super) effort: String,
+    pub(super) previewable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Team {
+    pub(super) name: String,
+    pub(super) layout: String,
+    pub(super) leader: Option<String>,
+    pub(super) seats: Vec<TeamSeatSpec>,
+    pub(super) source: Option<String>,
+}
+
+impl Team {
+    #[cfg(test)]
+    pub(super) fn leader_role(&self) -> Option<&str> {
+        self.leader.as_deref().or_else(|| {
+            self.seats
+                .iter()
+                .find(|seat| seat.is_leader)
+                .map(|seat| seat.role.as_str())
+        })
+    }
+}
+
+pub(super) fn load_teams(
+    machine: &MachineConfig,
+    sources: &rimz::config::AgentSpecSources,
+    effective: Option<&rimz::config::effective::LaunchAgents>,
+    now: Timestamp,
+) -> Vec<Team> {
+    let teams_cfg = effective.map_or(&machine.agents.teams, |eff| &eff.teams);
+    let profiles_cfg = effective.map_or(&machine.agents.profiles, |eff| &eff.profiles);
+    let mut ordered_names: Vec<String> = Vec::with_capacity(teams_cfg.0.len());
+    if let Ok(recents) =
+        rimz::launch_history::view_teams(now, |name| teams_cfg.0.contains_key(name))
+    {
+        for recent in recents {
+            if !ordered_names.iter().any(|name| name == &recent.team) {
+                ordered_names.push(recent.team);
+            }
+        }
+    }
+    for name in teams_cfg.0.keys() {
+        if !ordered_names.iter().any(|existing| existing == name) {
+            ordered_names.push(name.clone());
+        }
+    }
+    ordered_names
+        .into_iter()
+        .filter_map(|name| {
+            let team = teams_cfg.0.get(&name)?;
+            Some(build_team_entry(
+                &name,
+                team,
+                teams_cfg,
+                profiles_cfg,
+                &machine.agents.commands,
+                effective.and_then(|eff| eff.team_source(&name)),
+                sources,
+            ))
+        })
+        .collect()
+}
+
+fn build_team_entry(
+    name: &str,
+    team: &rimz::config::Team,
+    teams_cfg: &rimz::config::TeamsConfig,
+    profiles_cfg: &rimz::config::ProfilesConfig,
+    commands: &rimz::config::CommandsConfig,
+    repo_source: Option<&Path>,
+    sources: &rimz::config::AgentSpecSources,
+) -> Team {
+    let resolved = rimz::harness::spec::resolve_team(name, teams_cfg, profiles_cfg, commands).ok();
+    let leader_idx = resolved
+        .as_ref()
+        .and_then(|layout| rimz::harness::spec::prompt_leader(layout).ok());
+    let seats: Vec<TeamSeatSpec> = if team.roles.is_empty() {
+        resolved
+            .as_ref()
+            .map(|layout| {
+                layout
+                    .agent_cells()
+                    .enumerate()
+                    .map(|(idx, cell)| {
+                        let role = cell
+                            .launch
+                            .role
+                            .as_deref()
+                            .or_else(|| {
+                                cell.launch
+                                    .profile
+                                    .as_deref()
+                                    .map(rimz::config::public_profile_name)
+                            })
+                            .unwrap_or(cell.kind.as_str())
+                            .to_owned();
+                        let tier = cell
+                            .launch
+                            .profile
+                            .as_deref()
+                            .and_then(|key| profiles_cfg.0.get(key))
+                            .and_then(|profile| profile.model_tier.as_ref())
+                            .map(|tier| tier.tier);
+                        TeamSeatSpec {
+                            is_leader: team.leader.as_deref() == Some(role.as_str())
+                                || (team.leader.is_none() && leader_idx == Some(idx)),
+                            role,
+                            kind: cell.kind.to_string(),
+                            model: cell.launch.model.clone().unwrap_or_default(),
+                            tier,
+                            effort: cell.launch.effort.clone().unwrap_or_default(),
+                            previewable: false,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        let cells: Vec<&rimz::harness::spec::AgentCell> = resolved
+            .as_ref()
+            .map(|layout| layout.agent_cells().collect())
+            .unwrap_or_default();
+        let leader_role = leader_idx
+            .and_then(|pos| cells.get(pos))
+            .and_then(|cell| cell.launch.role.as_deref());
+        team.roles
+            .iter()
+            .enumerate()
+            .map(|(idx, binding)| {
+                let cell = cells
+                    .iter()
+                    .copied()
+                    .find(|cell| cell.launch.role.as_deref() == Some(binding.role.as_str()));
+                let fallback_profile = cell
+                    .is_none()
+                    .then(|| rimz::harness::spec::resolve_role(binding, profiles_cfg).ok())
+                    .flatten();
+                let kind = cell
+                    .map(|cell| cell.kind.to_string())
+                    .or_else(|| fallback_profile.as_ref().map(|p| p.kind.to_string()))
+                    .unwrap_or_default();
+                let model = cell
+                    .and_then(|cell| cell.launch.model.clone())
+                    .or_else(|| {
+                        fallback_profile
+                            .as_ref()
+                            .and_then(|p| p.launch.model.clone())
+                    })
+                    .or_else(|| binding.model.clone())
+                    .unwrap_or_default();
+                let tier = binding
+                    .model
+                    .is_none()
+                    .then(|| {
+                        profiles_cfg
+                            .0
+                            .get(&binding.profile)
+                            .and_then(|p| p.model_tier.as_ref())
+                            .map(|t| t.tier)
+                    })
+                    .flatten();
+                let effort = cell
+                    .and_then(|cell| cell.launch.effort.clone())
+                    .or_else(|| {
+                        fallback_profile
+                            .as_ref()
+                            .and_then(|p| p.launch.effort.clone())
+                    })
+                    .or_else(|| binding.effort.clone())
+                    .unwrap_or_default();
+                let is_leader = team.leader.as_deref() == Some(binding.role.as_str())
+                    || (team.leader.is_none()
+                        && (leader_role == Some(binding.role.as_str())
+                            || (leader_role.is_none() && idx == 0)));
+                TeamSeatSpec {
+                    role: binding.role.clone(),
+                    is_leader,
+                    kind,
+                    model,
+                    tier,
+                    effort,
+                    previewable: true,
+                }
+            })
+            .collect()
+    };
+    let layout = team.layout.clone().unwrap_or_else(|| {
+        team.roles
+            .iter()
+            .map(|role| role.role.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    });
+    let source = repo_source
+        .or_else(|| sources.team(name))
+        .map(|path| rimz::theme::fmt::home_relative(&path.display().to_string()))
+        .or_else(|| (name == "peer").then(|| "built-in".to_owned()));
+    let leader = team.leader.clone().or_else(|| {
+        seats
+            .iter()
+            .find(|seat| seat.is_leader)
+            .map(|seat| seat.role.clone())
+    });
+    Team {
+        name: name.to_owned(),
+        layout,
+        leader,
+        seats,
+        source,
+    }
+}
+
 /// What the `+` mode reads once when launch inputs are ready.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct LaunchSetup {
     pub(super) profiles: Vec<Profile>,
+    pub(super) teams: Vec<Team>,
     pub(super) root: PathBuf,
     /// `None` when the room cannot hold worktrees, so no `-w` entry is offered.
     pub(super) trees: Option<Vec<Tree>>,
@@ -756,6 +981,11 @@ pub(super) struct LaunchSetup {
 impl LaunchSetup {
     pub(super) fn profile(&self, name: &str) -> Option<&Profile> {
         self.profiles.iter().find(|profile| profile.name == name)
+    }
+
+    #[cfg(test)]
+    pub(super) fn team(&self, name: &str) -> Option<&Team> {
+        self.teams.iter().find(|team| team.name == name)
     }
 
     pub(super) fn recent_display(&self, key: &CombinationKey, profile: &Profile) -> RecentDisplay {

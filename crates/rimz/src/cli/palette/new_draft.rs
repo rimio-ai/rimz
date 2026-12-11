@@ -27,10 +27,10 @@ use crate::cli::agents_cmd::draft::{
 use crate::cli::render::render_harness_refusal;
 
 use super::launch::{
-    LaunchSetup, Place, PlaceOption, Profile, canonicalize_pin_key, fast_flag, fold_model_name,
-    launch_args_for_combination, mode_display, model_label_and_differs, open_tab_label, place_args,
-    place_flag_text, provider_brand_key, resolve_cwd_path, resolve_provider_and_fast,
-    root_checkout_name, same_path, split_new_query,
+    LaunchSetup, Place, PlaceOption, Profile, Team, canonicalize_pin_key, fast_flag,
+    fold_model_name, launch_args_for_combination, mode_display, model_label_and_differs,
+    open_tab_label, place_args, place_flag_text, provider_brand_key, resolve_cwd_path,
+    resolve_provider_and_fast, root_checkout_name, same_path, split_new_query,
 };
 use super::model::{Action, Effect, FooterCommand, PaletteState, SelectedNewRow, command_line};
 use super::picker::FormField;
@@ -923,8 +923,67 @@ pub(super) struct ResolveInput<'a> {
     pub(super) active_field: Option<FormField>,
 }
 
+fn resolve_team_draft(input: &ResolveInput<'_>, team: &Team) -> NewDraftView {
+    let args = vec!["teams".to_owned(), "launch".to_owned(), team.name.clone()];
+    let action = Action {
+        args,
+        effect: Effect::Launch,
+    };
+    let footer = FooterCommand::from_action(&action, true);
+    let place = root_checkout_name(&input.setup.root);
+    NewDraftView {
+        form: NewFormView { rows: Vec::new() },
+        strip: String::new(),
+        strip_warning: None,
+        warnings: PreviewWarningsView::default(),
+        preview_state: PreviewViewState::Unresolved,
+        preview_key: None,
+        footer,
+        action: Some(action),
+        pin_key: None,
+        block: None,
+        warning: None,
+        preview_error_detail: None,
+        preview_needed: None,
+        preview_request: None,
+        launch_summary: LaunchingSummary {
+            profile: team.name.clone(),
+            model: None,
+            short_place: place.clone(),
+            place,
+            verb: LaunchingVerb::Launch,
+        },
+        summary: DraftSummary {
+            effective_model_label: String::new(),
+            described_model: None,
+            effective_provider: String::new(),
+            effective_brand_key: None,
+            harness: None,
+            effort_status: EffortAuthority::None,
+            effort: None,
+            effective_effort: None,
+            baseline_effort: None,
+            supports_fast: false,
+            fast: None,
+            mode: None,
+            place: None,
+            default_place: DefaultPlace::Root,
+            has_channel_extra: false,
+            placement: None,
+            bg: false,
+            name: None,
+            prompt: None,
+            has_explicit_tier: false,
+            query_slots: QuerySlots::default(),
+        },
+    }
+}
+
 pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
-    let profile = input.selected.profile();
+    let profile = match input.selected {
+        SelectedNewRow::Recent { profile, .. } | SelectedNewRow::Profile(profile) => profile,
+        SelectedNewRow::Team(team) => return resolve_team_draft(input, team),
+    };
     let row_key = input.selected.row_key();
 
     let rest_lex = lex_spanned(input.rest);
@@ -1711,8 +1770,8 @@ fn validate_blocking(input: &ResolveInput<'_>, fields: &ResolvedFields) -> Optio
         .harness
         .as_deref()
         .and_then(rimz::agents::find_runtime)
+        && let Some(profile) = input.selected.profile()
     {
-        let profile = input.selected.profile();
         let target = (profile.kind != "command").then(|| {
             let bare_runtime = rimz::agents::find_runtime(&profile.name);
             HarnessTarget {
@@ -1998,6 +2057,7 @@ fn project_strip(
             None,
             profile_kind,
         ),
+        SelectedNewRow::Team(_) => ("", "", None, None, ""),
     };
 
     let mut parts = Vec::new();

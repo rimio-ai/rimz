@@ -11,14 +11,14 @@ use super::{
 };
 use crate::cli::palette::Mode;
 use crate::cli::palette::actions::CardActionsState;
-use crate::cli::palette::launch::{Profile, RecentDisplay, RecentRow};
+use crate::cli::palette::launch::{Profile, RecentDisplay, RecentRow, Team};
 use crate::cli::palette::model::{
     Candidate, CommandGroup, Entry, LaunchAskState, LaunchRefusedState, ListMessageTone,
     MatchField, MatchHighlight, NewRowRef, NewSection, PaletteState,
 };
 use crate::cli::palette::picker::{ModelTag, PickerDisplayRow, PickerView};
 use crate::cli::palette::score::{
-    CardField, ProfileField, RecentField, WorktreeField, description_excerpt,
+    CardField, ProfileField, RecentField, TeamField, WorktreeField, description_excerpt,
 };
 
 enum ListRow<'a> {
@@ -56,6 +56,12 @@ enum ListRow<'a> {
         catalog: &'a ModelCatalog,
         highlight: Option<&'a MatchHighlight>,
     },
+    Team {
+        entry_idx: usize,
+        team: &'a Team,
+        live_count: usize,
+        highlight: Option<&'a MatchHighlight>,
+    },
 }
 
 impl ListRow<'_> {
@@ -65,7 +71,8 @@ impl ListRow<'_> {
             | Self::Worktree { entry_idx, .. }
             | Self::Command { entry_idx, .. }
             | Self::Recent { entry_idx, .. }
-            | Self::Profile { entry_idx, .. } => *entry_idx == selected,
+            | Self::Profile { entry_idx, .. }
+            | Self::Team { entry_idx, .. } => *entry_idx == selected,
             Self::Header { .. } => false,
         }
     }
@@ -278,7 +285,7 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
     let history_row = |row_ref: NewRowRef| match row_ref {
         NewRowRef::Pin(idx) => setup.history.pins.get(idx),
         NewRowRef::Recent(idx) => setup.history.recents.get(idx),
-        NewRowRef::Profile(_) => None,
+        NewRowRef::Profile(_) | NewRowRef::Team(_) => None,
     };
     let has_any_stats = entries
         .iter()
@@ -326,6 +333,20 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
                     },
                 )
             }
+            Some(NewRowRef::Team(idx)) => {
+                let Some(team) = setup.teams.get(idx) else {
+                    continue;
+                };
+                (
+                    NewSection::Teams,
+                    ListRow::Team {
+                        entry_idx,
+                        team,
+                        live_count: state.live_team_count(&team.name),
+                        highlight: entry.highlight.as_ref(),
+                    },
+                )
+            }
             None => continue,
         };
         let section = entry.new_section.unwrap_or(fallback_section);
@@ -336,6 +357,7 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
                 NewSection::BestMatch => ("BEST MATCH", None),
                 NewSection::Recent => ("RECENT", Some(0)),
                 NewSection::Profiles => ("PROFILES", Some(0)),
+                NewSection::Teams => ("TEAMS", Some(0)),
             };
             rows.push(ListRow::Header {
                 label: label.to_owned(),
@@ -520,6 +542,26 @@ fn render_row(
                 muted_style,
                 match_style,
                 theme,
+            );
+        }
+        ListRow::Team {
+            team,
+            live_count,
+            highlight,
+            ..
+        } => {
+            render_team_row(
+                buf,
+                new_content_x,
+                area.right() - 1,
+                y,
+                new_content_w,
+                team,
+                *live_count,
+                *highlight,
+                primary_style,
+                muted_style,
+                match_style,
             );
         }
     }
@@ -938,6 +980,111 @@ fn render_profile_row(
         segments.push(StyledSeg::plain(&profile.effort, muted_style));
     }
     put_styled_segments(buf, sec_x, y, sec_w, &segments, muted_style);
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "renders one row with pre-resolved styles"
+)]
+fn render_team_row(
+    buf: &mut Buffer,
+    content_x: u16,
+    gutter_x: u16,
+    y: u16,
+    content_w: usize,
+    team: &Team,
+    live_count: usize,
+    highlight: Option<&MatchHighlight>,
+    primary_style: Style,
+    muted_style: Style,
+    match_style: Style,
+) {
+    let row_w = content_w.saturating_sub(1);
+    let right_x = gutter_x.saturating_sub(1);
+    let live_text = (live_count > 0).then(|| format!("{live_count} live"));
+    let live_w = live_text.as_deref().map_or(0, UnicodeWidthStr::width);
+    let right_reserve = if live_w > 0 { live_w + 1 } else { 0 };
+    let (name_w, sec_w) = if row_w >= 20 + right_reserve {
+        (15, row_w - 16 - right_reserve)
+    } else if row_w > right_reserve {
+        (row_w - right_reserve, 0)
+    } else {
+        (row_w, 0)
+    };
+    let name_indices = indices_for(highlight, MatchField::Team(TeamField::Name));
+    put_highlighted(
+        buf,
+        content_x,
+        y,
+        name_w,
+        &team.name,
+        primary_style,
+        match_style,
+        name_indices,
+    );
+
+    if sec_w > 0 {
+        let sec_x = content_x + name_w as u16 + 1;
+        let role_indices = match highlight {
+            Some(hl)
+                if let MatchField::Team(TeamField::Role(role_idx)) = hl.field
+                    && let Some(seat) = team.seats.get(role_idx)
+                    && let Some(offset) = role_char_offset(&team.layout, &seat.role) =>
+            {
+                hl.indices.iter().map(|&idx| idx + offset).collect()
+            }
+            _ => Vec::new(),
+        };
+        let mut segments: Vec<StyledSeg<'_>> = Vec::with_capacity(2);
+        if team.layout.is_empty() {
+            segments.push(StyledSeg::plain("team", muted_style));
+        } else {
+            segments.push(StyledSeg::plain("team · ", muted_style));
+            segments.push(StyledSeg::highlighted(
+                &team.layout,
+                muted_style,
+                match_style,
+                &role_indices,
+            ));
+        }
+        put_styled_segments(buf, sec_x, y, sec_w, &segments, muted_style);
+    }
+
+    if let Some(live) = live_text.as_deref()
+        && live_w > 0
+        && row_w >= live_w
+    {
+        put_truncated(
+            buf,
+            right_x.saturating_sub(live_w as u16),
+            y,
+            live_w,
+            live,
+            muted_style,
+        );
+    }
+}
+
+fn role_char_offset(layout: &str, role: &str) -> Option<usize> {
+    let mut token_start: Option<(usize, usize)> = None;
+    for (char_idx, (byte_idx, ch)) in layout.char_indices().enumerate() {
+        let is_delim = matches!(ch, ',' | '/' | ';' | '|') || ch.is_whitespace();
+        if is_delim {
+            if let Some((start_char, start_byte)) = token_start.take()
+                && &layout[start_byte..byte_idx] == role
+            {
+                return Some(start_char);
+            }
+        } else if token_start.is_none() {
+            token_start = Some((char_idx, byte_idx));
+        }
+    }
+    if let Some((start_char, start_byte)) = token_start
+        && &layout[start_byte..] == role
+    {
+        return Some(start_char);
+    }
+    None
 }
 
 enum ExpandedPickerRow<'a> {

@@ -167,6 +167,7 @@ fn setup() -> LaunchSetup {
                 description: format!("{name} profile"),
             })
             .into(),
+        teams: Vec::new(),
         root: PathBuf::from("/project"),
         trees: Some(
             ["feature", "docs"]
@@ -5036,6 +5037,7 @@ fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteS
                 description: "Opus 1M profile.".to_owned(),
             },
         ],
+        teams: Vec::new(),
         root: PathBuf::from("/workspace/main"),
         trees: Some(vec![
             Tree {
@@ -5882,7 +5884,7 @@ fn repeat_launch_selects_matching_row_when_data_lands() {
             .selected_new_row(&tree_entries)
             .and_then(|row| match row {
                 SelectedNewRow::Recent { row, .. } => Some(row.key.clone()),
-                SelectedNewRow::Profile(_) => None,
+                SelectedNewRow::Profile(_) | SelectedNewRow::Team(_) => None,
             }),
         Some(CombinationKey::for_profile("brainstormer").unwrap()),
         "tree opener repeat must select the matching recent row"
@@ -7227,6 +7229,7 @@ fn exact_profile_filter_ranks_above_fuzzy_recent_and_renders_in_order() {
                 description: "Slim coder profile.".to_owned(),
             },
         ],
+        teams: Vec::new(),
         root: PathBuf::from("/workspace/main"),
         trees: Some(Vec::new()),
         catalog: fixtures::fixture_catalog(),
@@ -7601,6 +7604,7 @@ fn foreign_model_on_keeping_runtime_uses_profile_fast_support() {
                 description: "Pi profile.".to_owned(),
             },
         ],
+        teams: Vec::new(),
         root: PathBuf::from("/workspace/main"),
         trees: Some(Vec::new()),
         catalog: fixtures::fixture_catalog(),
@@ -10500,6 +10504,7 @@ fn picker_choices_across_row_kinds_and_draft_states_parse_ready_and_preview_ok()
     let make_state = |history: FoldedHistory, opener: Option<PaneId>| {
         let setup = LaunchSetup {
             profiles: profiles.clone(),
+            teams: Vec::new(),
             root: project.clone(),
             trees: Some(vec![
                 Tree {
@@ -15781,4 +15786,315 @@ fn actions_load_team_seats_reads_machine_and_trusted_project_teams_only() {
             "checker".to_owned(),
         ]))
     );
+}
+
+fn forge_team_spec() -> super::launch::Team {
+    super::launch::Team {
+        name: "forge".to_owned(),
+        layout: "coder/scout,reviewer".to_owned(),
+        leader: Some("coder".to_owned()),
+        seats: vec![
+            super::launch::TeamSeatSpec {
+                role: "coder".to_owned(),
+                is_leader: true,
+                kind: "claude".to_owned(),
+                model: "fable".to_owned(),
+                tier: None,
+                effort: "high".to_owned(),
+                previewable: true,
+            },
+            super::launch::TeamSeatSpec {
+                role: "scout".to_owned(),
+                is_leader: false,
+                kind: "claude".to_owned(),
+                model: "opus".to_owned(),
+                tier: None,
+                effort: "high".to_owned(),
+                previewable: true,
+            },
+            super::launch::TeamSeatSpec {
+                role: "reviewer".to_owned(),
+                is_leader: false,
+                kind: "claude".to_owned(),
+                model: "opus".to_owned(),
+                tier: None,
+                effort: "high".to_owned(),
+                previewable: true,
+            },
+        ],
+        source: Some("~/.rimz/teams/forge.md".to_owned()),
+    }
+}
+
+fn team_cohort_card(pane_num: u32, team: &str, lane: &str, role: &str) -> Candidate {
+    let checkout = PathBuf::from(format!("/workspace/worktrees/{lane}"));
+    Candidate {
+        id: format!("{team}-{lane}-{role}"),
+        pane: Some(pane(pane_num)),
+        target: format!("@{role}#{lane}"),
+        agent: true,
+        compact: true,
+        label: format!("@{role}"),
+        name: String::new(),
+        kind: "claude".to_owned(),
+        status: "running".to_owned(),
+        description: String::new(),
+        worktree: lane.to_owned(),
+        branch: lane.to_owned(),
+        pr: None,
+        group_key: format!("channel:{lane}"),
+        checkout: Some(checkout.clone()),
+        place: CardPlace::Worktree {
+            name: lane.to_owned(),
+            path: checkout,
+        },
+        cohort: Some(actions::CardCohort {
+            team: team.to_owned(),
+            lane: Some(lane.to_owned()),
+            live_roles: vec![role.to_owned()],
+            live_ordinals: Vec::new(),
+            live_count: 1,
+        }),
+    }
+}
+
+#[test]
+fn teams_group_appears_after_profiles_filters_by_role_and_shows_live_count() {
+    let mut setup = setup();
+    setup.teams = vec![
+        forge_team_spec(),
+        super::launch::Team {
+            name: "alpha".to_owned(),
+            layout: "lead,checker".to_owned(),
+            leader: Some("lead".to_owned()),
+            seats: vec![
+                super::launch::TeamSeatSpec {
+                    role: "lead".to_owned(),
+                    is_leader: true,
+                    kind: "claude".to_owned(),
+                    model: "opus".to_owned(),
+                    tier: None,
+                    effort: "high".to_owned(),
+                    previewable: true,
+                },
+                super::launch::TeamSeatSpec {
+                    role: "checker".to_owned(),
+                    is_leader: false,
+                    kind: "codex".to_owned(),
+                    model: "astra".to_owned(),
+                    tier: None,
+                    effort: "high".to_owned(),
+                    previewable: true,
+                },
+            ],
+            source: Some("~/.rimz/teams/alpha.md".to_owned()),
+        },
+    ];
+    let mut state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(setup);
+    state.refresh(
+        vec![
+            team_cohort_card(1, "forge", "palette-seams", "coder"),
+            team_cohort_card(2, "forge", "palette-seams", "scout"),
+            team_cohort_card(3, "forge", "engine-dedup", "coder"),
+        ],
+        true,
+    );
+
+    let entries = state.entries();
+    let labels: Vec<&str> = entries.iter().map(|e| e.label.as_str()).collect();
+    assert_eq!(labels, vec!["coder", "reviewer", "forge", "alpha"]);
+    assert_eq!(entries[2].new_section, Some(NewSection::Teams));
+    assert_eq!(entries[3].new_section, Some(NewSection::Teams));
+
+    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        rendered.contains("PROFILES"),
+        "missing PROFILES:\n{rendered}"
+    );
+    assert!(rendered.contains("TEAMS"), "missing TEAMS:\n{rendered}");
+    assert!(
+        rendered.contains("team · coder/scout,reviewer") && rendered.contains("2 live"),
+        "forge row must show layout and live count:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("team · lead,checker"),
+        "alpha row must show layout:\n{rendered}"
+    );
+
+    press_text(&mut state, "scout");
+    let filtered = state.entries();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].label, "forge");
+    assert_eq!(filtered[0].new_section, Some(NewSection::Teams));
+
+    let team_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        !team_frame.contains("^s pin") && !team_frame.contains("^x forget"),
+        "team footer must omit ^s and ^x:\n{team_frame}"
+    );
+    state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
+    state.handle_key(KeyCode::Char('x'), KeyModifiers::CONTROL, 10);
+    assert_eq!(state.active_notice(), None);
+}
+
+#[test]
+fn teams_best_match_orders_profile_before_same_named_team_and_suggests_team_typo() {
+    let mut setup = setup();
+    setup.profiles.push(Profile {
+        name: "forge".to_owned(),
+        kind: "claude".to_owned(),
+        brand_kind: Some("claude".to_owned()),
+        model: "opus".to_owned(),
+        tier: None,
+        effort: "high".to_owned(),
+        fast: false,
+        description: "Solo forge profile.".to_owned(),
+    });
+    setup.teams = vec![
+        forge_team_spec(),
+        super::launch::Team {
+            name: "anvil".to_owned(),
+            layout: "lead".to_owned(),
+            leader: Some("lead".to_owned()),
+            seats: vec![super::launch::TeamSeatSpec {
+                role: "lead".to_owned(),
+                is_leader: true,
+                kind: "claude".to_owned(),
+                model: "opus".to_owned(),
+                tier: None,
+                effort: "high".to_owned(),
+                previewable: true,
+            }],
+            source: Some("~/.rimz/teams/anvil.md".to_owned()),
+        },
+    ];
+    let mut state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(setup);
+
+    press_text(&mut state, "forge");
+    let entries = state.entries();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].new_section, Some(NewSection::BestMatch));
+    assert_eq!(entries[1].new_section, Some(NewSection::BestMatch));
+    assert!(matches!(entries[0].new_row, Some(NewRowRef::Profile(_))));
+    assert!(matches!(entries[1].new_row, Some(NewRowRef::Team(0))));
+
+    state.set_query("+anvli".to_owned());
+    let msg = state.list_message().expect("typo message");
+    assert_eq!(msg.text, "no matching profile; did you mean anvil?");
+}
+
+#[test]
+fn launch_setup_loads_machine_and_trusted_project_teams_ordered_by_frecency() {
+    const CASE_ENV: &str = "RIMZ_TEST_LAUNCH_SETUP_TEAMS";
+    let test_name = concat!(
+        module_path!(),
+        "::launch_setup_loads_machine_and_trusted_project_teams_ordered_by_frecency"
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    let home = rimz::disk::paths::rimz_home();
+    std::fs::create_dir_all(home.join("agents")).unwrap();
+    std::fs::create_dir_all(home.join("teams")).unwrap();
+    std::fs::write(
+        home.join("agents/dev.md"),
+        "---\ndescription: Dev\nharness: claude\n---\nDev.\n",
+    )
+    .unwrap();
+    for (name, layout) in [
+        ("alpha", "lead"),
+        ("zeta", "lead"),
+        ("forge", "coder,scout"),
+    ] {
+        let roles = if name == "forge" {
+            "  - role: coder\n    profile: dev\n    owns: [Build]\n  - role: scout\n    profile: dev\n"
+        } else {
+            "  - role: lead\n    profile: dev\n    owns: [Build]\n"
+        };
+        let leader = if name == "forge" { "coder" } else { "lead" };
+        std::fs::write(
+            home.join(format!("teams/{name}.md")),
+            format!(
+                "---\ndescription: {name}\nlayout: '{layout}'\nleader: {leader}\nstages: [Build]\nroles:\n{roles}---\n{name}.\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/teams")).unwrap();
+    std::fs::write(
+        project.path().join(".rimz/teams/local_team.md"),
+        "---\ndescription: Local\nlayout: 'lead'\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: dev\n    owns: [Build]\n---\nLocal.\n",
+    )
+    .unwrap();
+
+    let now = fixtures::fixture_now();
+    rimz::launch_history::record_team("zeta", rimz::launch_history::LaunchOrigin::Palette, now)
+        .unwrap();
+    rimz::launch_history::record_team("zeta", rimz::launch_history::LaunchOrigin::Palette, now)
+        .unwrap();
+    rimz::launch_history::record_team("forge", rimz::launch_history::LaunchOrigin::Shell, now)
+        .unwrap();
+
+    let (machine, sources) = rimz::config::MachineConfig::load_with_agent_spec_sources().unwrap();
+    let ws = rimz::ids::WorkspaceId::from_project_root(project.path());
+    let runtime = rimz::RuntimePaths::under(ws.clone(), &home).unwrap();
+    let state_paths = rimz::StatePaths::under(ws, &home).unwrap();
+
+    let untrusted = super::launch_setup(
+        &machine,
+        &sources,
+        project.path(),
+        &runtime,
+        &state_paths,
+        rimz::MuxName::Tmux,
+        now,
+    );
+    let untrusted_names: Vec<&str> = untrusted.teams.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(untrusted_names, vec!["zeta", "forge", "alpha", "peer"]);
+    assert_eq!(
+        rimz::trust::status(project.path()).unwrap().state,
+        rimz::trust::TrustState::Untrusted,
+        "palette launch_setup must never grant trust"
+    );
+
+    rimz::trust::grant(project.path()).unwrap();
+    let trusted = super::launch_setup(
+        &machine,
+        &sources,
+        project.path(),
+        &runtime,
+        &state_paths,
+        rimz::MuxName::Tmux,
+        now,
+    );
+    let trusted_names: Vec<&str> = trusted.teams.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(
+        trusted_names,
+        vec!["zeta", "forge", "alpha", "local_team", "peer"]
+    );
+    assert!(trusted.history.recents.is_empty());
+    let forge = trusted.team("forge").expect("forge loaded");
+    assert_eq!(forge.layout, "coder,scout");
+    assert_eq!(forge.leader_role(), Some("coder"));
+    assert_eq!(
+        forge
+            .seats
+            .iter()
+            .map(|s| s.role.as_str())
+            .collect::<Vec<_>>(),
+        vec!["coder", "scout"]
+    );
+    let peer = trusted.team("peer").expect("built-in peer loaded");
+    assert!(!peer.seats.is_empty());
+    assert!(peer.seats.iter().all(|s| !s.previewable));
 }

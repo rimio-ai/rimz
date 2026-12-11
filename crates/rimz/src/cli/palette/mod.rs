@@ -1040,12 +1040,14 @@ fn launch_setup(
         Ok(view) => FoldedHistory::from_view(view, &profiles, &catalog),
         Err(_) => FoldedHistory::from_unreadable_history(&machine.palette, &profiles, &catalog),
     };
+    let effective = rimz::config::effective::load(machine, project_root).ok();
     let resolved_efforts = launch::resolve_recent_efforts(
         &history,
         machine,
-        project_root,
+        effective.as_ref(),
         Some((runtime_paths, state_paths)),
     );
+    let teams = launch::load_teams(machine, sources, effective.as_ref(), now);
     let trees = rimz::worktree::discover_owned(project_root)
         .ok()
         .map(|owned| {
@@ -1069,6 +1071,7 @@ fn launch_setup(
         mux == MuxName::Zellij && machine.room.style == rimz::config::RoomStyle::Native;
     LaunchSetup {
         profiles,
+        teams,
         root: project_root.to_owned(),
         trees,
         catalog,

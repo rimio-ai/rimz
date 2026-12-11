@@ -28,7 +28,7 @@ use super::actions::{
     classify_card_place, extract_card_cohort,
 };
 use super::launch::{
-    LaunchDataState, LaunchSetup, Place, PlaceOption, Profile, RecentDisplay, RecentRow,
+    LaunchDataState, LaunchSetup, Place, PlaceOption, Profile, RecentDisplay, RecentRow, Team,
     canonicalize_pin_key, opener_place, place_flag_text, recent_display, recent_entry_id,
     resolve_cwd_path, split_new_query,
 };
@@ -49,8 +49,8 @@ use super::prompt_editor::{
 #[cfg(test)]
 pub(super) use super::score::fuzzy_score;
 use super::score::{
-    CardField, ProfileField, RecentField, WorktreeField, fuzzy_match, score_card, score_profile,
-    score_recent, score_worktree,
+    CardField, ProfileField, RecentField, TeamField, WorktreeField, fuzzy_match, score_card,
+    score_profile, score_recent, score_team, score_worktree,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,6 +186,7 @@ pub(super) enum MatchField {
     Card(CardField),
     Profile(ProfileField),
     Recent(RecentField),
+    Team(TeamField),
     Worktree(WorktreeField),
     Command,
 }
@@ -195,6 +196,7 @@ pub(super) enum NewRowRef {
     Pin(usize),
     Recent(usize),
     Profile(usize),
+    Team(usize),
 }
 
 pub(super) enum SelectedNewRow<'a> {
@@ -204,19 +206,28 @@ pub(super) enum SelectedNewRow<'a> {
         display: RecentDisplay,
     },
     Profile(&'a Profile),
+    Team(&'a Team),
 }
 
 impl<'a> SelectedNewRow<'a> {
-    pub(super) fn profile(&self) -> &'a Profile {
+    pub(super) fn profile(&self) -> Option<&'a Profile> {
         match self {
-            Self::Recent { profile, .. } | Self::Profile(profile) => profile,
+            Self::Recent { profile, .. } | Self::Profile(profile) => Some(profile),
+            Self::Team(_) => None,
+        }
+    }
+
+    pub(super) fn name(&self) -> &'a str {
+        match self {
+            Self::Recent { profile, .. } | Self::Profile(profile) => &profile.name,
+            Self::Team(team) => &team.name,
         }
     }
 
     pub(super) fn row_key(&self) -> Option<&'a rimz::config::CombinationKey> {
         match self {
             Self::Recent { row, .. } => Some(&row.key),
-            Self::Profile(_) => None,
+            Self::Profile(_) | Self::Team(_) => None,
         }
     }
 
@@ -224,6 +235,7 @@ impl<'a> SelectedNewRow<'a> {
         match self {
             Self::Recent { row, .. } => recent_entry_id(&row.key),
             Self::Profile(profile) => format!("profile:{}", profile.name),
+            Self::Team(team) => format!("team:{}", team.name),
         }
     }
 }
@@ -245,6 +257,7 @@ pub(super) enum NewSection {
     BestMatch,
     Recent,
     Profiles,
+    Teams,
 }
 
 pub(super) struct Entry {
@@ -1459,7 +1472,7 @@ impl PaletteState {
             .or_else(|| {
                 let entries = self.entries();
                 self.selected_new_row(&entries)
-                    .map(|row| row.profile().name.clone())
+                    .map(|row| row.name().to_owned())
             })
             .unwrap_or_default();
         let action = Action {
@@ -2425,7 +2438,33 @@ impl PaletteState {
                 })
             }
             NewRowRef::Profile(idx) => setup.profiles.get(idx).map(SelectedNewRow::Profile),
+            NewRowRef::Team(idx) => setup.teams.get(idx).map(SelectedNewRow::Team),
         }
+    }
+
+    pub(super) fn live_team_count(&self, team: &str) -> usize {
+        let mut lanes: Vec<&str> = Vec::new();
+        let mut has_external = false;
+        for card in &self.cards {
+            if card.pane.is_none() {
+                continue;
+            }
+            let Some(cohort) = &card.cohort else {
+                continue;
+            };
+            if cohort.team != team || cohort.live_count == 0 {
+                continue;
+            }
+            match cohort.lane.as_deref() {
+                Some(lane) => {
+                    if !lanes.contains(&lane) {
+                        lanes.push(lane);
+                    }
+                }
+                None => has_external = true,
+            }
+        }
+        lanes.len() + usize::from(has_external)
     }
 
     pub(super) fn is_selected_pinned_with_draft(&self, draft: Option<&NewDraftView>) -> bool {
@@ -4063,6 +4102,9 @@ impl PaletteState {
         let Some(row_ref) = entry.new_row else {
             return;
         };
+        if matches!(row_ref, NewRowRef::Team(_)) {
+            return;
+        }
         let prev_row_id = entry.id.clone();
         let prev_result_row = self.has_launch_result().then(|| Some(prev_row_id.clone()));
         let Some(draft) = self.resolve_new_draft(&entries) else {
@@ -4231,7 +4273,7 @@ impl PaletteState {
                 };
                 (false, idx, row)
             }
-            NewRowRef::Profile(_) => return,
+            NewRowRef::Profile(_) | NewRowRef::Team(_) => return,
         };
         let Some(profile) = setup.profile(row.key.profile()) else {
             return;
@@ -4470,9 +4512,17 @@ impl PaletteState {
                     let (filter, _) = split_new_query(raw);
                     let suggestion = (!filter.is_empty())
                         .then(|| {
+                            let needle = filter
+                                .split_once('#')
+                                .filter(|(base, _)| !base.is_empty())
+                                .map_or(filter, |(base, _)| base);
                             suggest_name(
-                                filter,
-                                setup.profiles.iter().map(|profile| profile.name.as_str()),
+                                needle,
+                                setup
+                                    .profiles
+                                    .iter()
+                                    .map(|profile| profile.name.as_str())
+                                    .chain(setup.teams.iter().map(|team| team.name.as_str())),
                             )
                         })
                         .flatten();
@@ -4785,6 +4835,24 @@ impl PaletteState {
             action: None,
         };
 
+        let team_entry = |idx: usize,
+                          section: NewSection,
+                          team: &Team,
+                          highlight: Option<MatchHighlight>| Entry {
+            id: format!("team:{}", team.name),
+            label: team.name.clone(),
+            meta: format!("team · {}", team.layout),
+            #[cfg(test)]
+            detail: team.source.clone().unwrap_or_default(),
+            kind: None,
+            group: None,
+            new_row: Some(NewRowRef::Team(idx)),
+            new_section: Some(section),
+            recent_display: None,
+            highlight,
+            action: None,
+        };
+
         let mut entries = Vec::new();
         let all_recents = setup
             .history
@@ -4818,6 +4886,9 @@ impl PaletteState {
             }
             for (idx, profile) in setup.profiles.iter().enumerate() {
                 entries.push(profile_entry(idx, NewSection::Profiles, profile, None));
+            }
+            for (idx, team) in setup.teams.iter().enumerate() {
+                entries.push(team_entry(idx, NewSection::Teams, team, None));
             }
             return entries;
         }
@@ -4879,10 +4950,39 @@ impl PaletteState {
         exact_profiles.sort_by_key(|(_, rank, _)| Reverse(*rank));
         fuzzy_profiles.sort_by_key(|(_, rank, _)| Reverse(*rank));
 
+        let team_filter = filter
+            .split_once('#')
+            .filter(|(base, _)| !base.is_empty())
+            .map_or(filter, |(base, _)| base);
+        let (mut exact_teams, mut fuzzy_teams): (Vec<_>, Vec<_>) = setup
+            .teams
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, team)| {
+                let matched = score_team(team_filter, team)?;
+                let exact = team.name.eq_ignore_ascii_case(team_filter);
+                let section = if exact {
+                    NewSection::BestMatch
+                } else {
+                    NewSection::Teams
+                };
+                let rank = matched.rank();
+                let highlight = MatchHighlight::from_indices(
+                    MatchField::Team(matched.field),
+                    matched.matched.indices,
+                );
+                Some((exact, rank, team_entry(idx, section, team, highlight)))
+            })
+            .partition(|(exact, _, _)| *exact);
+        exact_teams.sort_by_key(|(_, rank, _)| Reverse(*rank));
+        fuzzy_teams.sort_by_key(|(_, rank, _)| Reverse(*rank));
+
         entries.extend(exact_recents.into_iter().map(|(_, _, entry)| entry));
         entries.extend(exact_profiles.into_iter().map(|(_, _, entry)| entry));
+        entries.extend(exact_teams.into_iter().map(|(_, _, entry)| entry));
         entries.extend(fuzzy_recents.into_iter().map(|(_, _, entry)| entry));
         entries.extend(fuzzy_profiles.into_iter().map(|(_, _, entry)| entry));
+        entries.extend(fuzzy_teams.into_iter().map(|(_, _, entry)| entry));
 
         entries
     }

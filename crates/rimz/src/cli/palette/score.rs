@@ -3,7 +3,7 @@
 use rimz::agents::{ModelCatalog, ModelEntry};
 use unicode_width::UnicodeWidthChar;
 
-use super::launch::{Profile, RecentDisplay, RecentRow, recent_model_aliases};
+use super::launch::{Profile, RecentDisplay, RecentRow, Team, recent_model_aliases};
 use super::model::Candidate;
 
 /// Match quality tier: word-boundary contiguous hits outrank mid-word contiguous hits, which
@@ -60,6 +60,12 @@ pub(super) enum ProfileField {
     Model,
     ModelAlias,
     Description,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TeamField {
+    Name,
+    Role(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -386,6 +392,27 @@ pub(super) fn score_profile(
                 ProfileField::Description,
                 FieldKind::Prose,
                 profile.description.as_str(),
+            ),
+        ],
+    )
+}
+
+pub(super) fn score_team(query: &str, team: &Team) -> Option<FieldMatch<TeamField>> {
+    let (best_role_idx, best_role_text) = best_identity_match(
+        query,
+        team.seats
+            .iter()
+            .enumerate()
+            .map(|(idx, seat)| (idx, seat.role.as_str())),
+    );
+    score_fields(
+        query,
+        &[
+            (TeamField::Name, FieldKind::Identity, team.name.as_str()),
+            (
+                TeamField::Role(best_role_idx),
+                FieldKind::Identity,
+                best_role_text,
             ),
         ],
     )
