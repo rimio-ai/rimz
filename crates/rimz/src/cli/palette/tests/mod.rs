@@ -7729,6 +7729,123 @@ fn model_override_on_recent_drops_or_preserves_inherited_effort_and_fast() {
 }
 
 #[test]
+fn confirming_baseline_model_on_invalid_pin_skips_contradicting_removal_notice() {
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let make_pin_history = |key: CombinationKey| FoldedHistory {
+        pins: vec![RecentRow {
+            key: key.clone(),
+            member_keys: vec![key],
+            pinned: true,
+            stats: None,
+        }],
+        recents: Vec::new(),
+        config_path: "~/.rimz/config.toml".to_owned(),
+        load_notice: None,
+    };
+
+    let carbon_xhigh = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("carbon".to_owned()),
+        effort: Some("xhigh".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let mut invalid_effort = picker_test_state(None, make_pin_history(carbon_xhigh));
+    invalid_effort.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    invalid_effort.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let invalid_effort_args = invalid_effort.selected_action().expect("action").args;
+    assert!(
+        invalid_effort_args
+            .windows(2)
+            .any(|w| w == ["--model", "carbon"])
+            && invalid_effort_args
+                .windows(2)
+                .any(|w| w == ["--effort", "xhigh"]),
+        "confirming baseline carbon on invalid pin keeps row effort in argv: {invalid_effort_args:?}"
+    );
+    assert_eq!(
+        invalid_effort.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "carbon takes low, medium, high; xhigh may be refused".to_owned(),
+        })
+    );
+
+    let neon_fast = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("neon".to_owned()),
+        fast: Some(true),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let mut invalid_fast = picker_test_state(None, make_pin_history(neon_fast));
+    invalid_fast.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    invalid_fast.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let invalid_fast_args = invalid_fast.selected_action().expect("action").args;
+    assert!(
+        invalid_fast_args
+            .windows(2)
+            .any(|w| w == ["--model", "neon"])
+            && invalid_fast_args.iter().any(|arg| arg == "--fast"),
+        "confirming baseline neon on invalid pin keeps row --fast in argv: {invalid_fast_args:?}"
+    );
+    assert_eq!(
+        invalid_fast.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "antigravity has no fast mode; --fast does nothing".to_owned(),
+        })
+    );
+
+    let carbon_plain = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("carbon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let mut typed_effort = picker_test_state(None, make_pin_history(carbon_plain));
+    press_text(&mut typed_effort, "brainstormer --effort xhigh");
+    typed_effort.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    typed_effort.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let typed_effort_args = typed_effort.selected_action().expect("action").args;
+    assert!(
+        !typed_effort_args.iter().any(|arg| arg == "--effort"),
+        "typed invalid --effort on valid pin must still be removed: {typed_effort_args:?}"
+    );
+    assert_eq!(
+        typed_effort.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "carbon does not take xhigh; effort is its default, high".to_owned(),
+        })
+    );
+
+    let neon_plain = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("neon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let mut typed_fast = picker_test_state(None, make_pin_history(neon_plain));
+    press_text(&mut typed_fast, "brainstormer --fast");
+    typed_fast.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    typed_fast.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let typed_fast_args = typed_fast.selected_action().expect("action").args;
+    assert!(
+        !typed_fast_args.iter().any(|arg| arg == "--fast"),
+        "typed invalid --fast on valid pin must still be removed: {typed_fast_args:?}"
+    );
+    assert_eq!(
+        typed_fast.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "antigravity has no fast mode; --fast removed".to_owned(),
+        })
+    );
+}
+
+#[test]
 fn confirming_current_model_under_harness_keeps_model_flag() {
     let mut state = picker_test_state(None, FoldedHistory::default());
     press_text(&mut state, "brainstormer --harness claude --model opus");
