@@ -4747,6 +4747,7 @@ rimz worktree remove (aliases: rm)
 
 rimz worktree status
     <path>  [action=set takes=1..=1]
+    --branch <BRANCH>  [action=set takes=1..=1]
     --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
     --fresh  [action=set-true takes=0..=0]
     -h, --help  [action=help takes=0..=0]

@@ -99,6 +99,10 @@ pub struct PrLink {
     /// stamp and are re-resolved before reuse.
     #[serde(default)]
     pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) head_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cross_repo: Option<bool>,
     /// RimZ worktree creation time this link was resolved for. Legacy links
     /// have no stamp and are re-resolved before reuse by managed worktrees.
     #[serde(default)]

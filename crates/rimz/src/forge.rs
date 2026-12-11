@@ -100,6 +100,8 @@ pub(crate) struct PrCandidate {
     pub number: u64,
     pub state: WorktreePrState,
     pub created_at: Option<jiff::Timestamp>,
+    pub head_branch: Option<String>,
+    pub cross_repo: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +110,8 @@ pub(crate) struct GhBulkPr {
     pub(crate) number: u64,
     pub(crate) state: WorktreePrState,
     pub(crate) created_at: Option<jiff::Timestamp>,
+    pub(crate) head_branch: Option<String>,
+    pub(crate) cross_repo: Option<bool>,
     pub(crate) head_ci: Option<WorktreeCi>,
     pub(crate) head_ci_sha: Option<String>,
     pub(crate) merge_sha: Option<String>,
@@ -197,10 +201,10 @@ pub(crate) fn parse_gt_open_prs(raw: &str, origin_slug: &str) -> Result<Vec<Open
                 .get("head_repo")
                 .and_then(Value::as_str)
                 .and_then(nonempty)?;
-            if !head_repo.eq_ignore_ascii_case(origin_slug) {
+            if !gt_head_repo_matches(&head_repo, origin_slug) {
                 return None;
             }
-            let (head, candidate) = gt_pr_candidate(pull)?;
+            let (head, candidate) = gt_pr_candidate(pull, Some(origin_slug))?;
             (candidate.state == WorktreePrState::Open).then_some(OpenPr {
                 number: candidate.number,
                 head,
@@ -217,6 +221,8 @@ pub(crate) fn parse_gt_open_prs(raw: &str, origin_slug: &str) -> Result<Vec<Open
 pub(crate) struct GtPrDetail {
     pub(crate) state: Option<WorktreePrState>,
     pub(crate) created_at: Option<jiff::Timestamp>,
+    pub(crate) head_branch: Option<String>,
+    pub(crate) cross_repo: Option<bool>,
     pub(crate) merged_sha: Option<String>,
     pub(crate) head_sha: Option<String>,
 }
@@ -486,44 +492,83 @@ fn parse_gh_pr_view_json(raw: &str) -> Result<PrHead, String> {
 
 /// Parse the Gitea pull request from `gt api repos/<slug>/pulls/<N>`.
 fn parse_gt_pr_head_json(raw: &str) -> Result<PrHead, String> {
-    #[derive(Deserialize)]
-    struct Pull {
-        head: Branch,
-        base: Option<Branch>,
-    }
-
-    #[derive(Deserialize)]
-    struct Branch {
-        label: String,
-        repo: Option<Repository>,
-    }
-
-    #[derive(Deserialize)]
-    struct Repository {
-        full_name: String,
-    }
-
-    let pull: Pull = serde_json::from_str(raw).map_err(|err| format!("gt PR payload: {err}"))?;
-    let branch = required_json_text(&pull.head.label, "gt PR head branch")?;
-    let repo_full_name = pull.head.repo.and_then(|repo| nonempty(repo.full_name));
-    let owner = repo_full_name
+    let value: Value = serde_json::from_str(raw).map_err(|err| format!("gt PR payload: {err}"))?;
+    let head = value
+        .get("head")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "gt PR payload: missing head object".to_owned())?;
+    let label = head
+        .get("label")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "gt PR payload: missing head.label".to_owned())?;
+    let branch = required_json_text(label, "gt PR head branch")?;
+    let info = gt_pr_head_info(&value);
+    let owner = info
+        .repo_full_name
         .as_deref()
         .and_then(|repo| repo.split_once('/'))
         .and_then(|(owner, _)| nonempty(owner));
-    let base_full_name = pull
-        .base
-        .and_then(|base| base.repo)
-        .and_then(|repo| nonempty(repo.full_name));
-    let is_cross_repository = repo_full_name
-        .as_deref()
-        .zip(base_full_name.as_deref())
-        .map(|(head, base)| !head.eq_ignore_ascii_case(base));
+    let is_cross_repository = gt_pr_cross_repo(
+        info.repo_full_name.as_deref(),
+        info.base_full_name.as_deref(),
+        false,
+    );
     Ok(PrHead {
         branch,
         owner,
-        repo_full_name,
+        repo_full_name: info.repo_full_name,
         is_cross_repository,
     })
+}
+
+struct GtPrHeadInfo {
+    branch: Option<String>,
+    repo_full_name: Option<String>,
+    base_full_name: Option<String>,
+    head_repo_null: bool,
+}
+
+fn strip_gt_owner_prefix(label: &str) -> Option<String> {
+    let trimmed = label.trim();
+    let branch = trimmed
+        .split_once(':')
+        .map_or(trimmed, |(_, branch)| branch);
+    nonempty(branch)
+}
+
+fn gt_pr_head_info(value: &Value) -> GtPrHeadInfo {
+    let head = value.get("head");
+    let head_repo = head.and_then(|head| head.get("repo"));
+    GtPrHeadInfo {
+        branch: head
+            .and_then(|head| head.get("label"))
+            .and_then(Value::as_str)
+            .and_then(strip_gt_owner_prefix),
+        repo_full_name: head_repo
+            .and_then(|repo| repo.get("full_name"))
+            .and_then(Value::as_str)
+            .and_then(nonempty),
+        base_full_name: value
+            .get("base")
+            .and_then(|base| base.get("repo"))
+            .and_then(|repo| repo.get("full_name"))
+            .and_then(Value::as_str)
+            .and_then(nonempty),
+        head_repo_null: head_repo.is_some_and(Value::is_null),
+    }
+}
+
+fn gt_pr_cross_repo(
+    head_repo: Option<&str>,
+    base_repo: Option<&str>,
+    head_repo_null: bool,
+) -> Option<bool> {
+    if head_repo_null {
+        return Some(true);
+    }
+    head_repo
+        .zip(base_repo)
+        .map(|(head, base)| !gt_head_repo_matches(head, base))
 }
 
 fn required_json_text(raw: &str, label: &str) -> Result<String, String> {
@@ -624,7 +669,7 @@ pub(crate) fn github_bulk_query(
             ));
         }
         fields.push(format!(
-            "pr{index}: pullRequests(first: 10, headRefName: {}, states: [OPEN, MERGED, CLOSED], orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ nodes {{ number state createdAt isCrossRepository statusCheckRollup {{ state commit {{ oid }} }} mergeCommit {{ oid statusCheckRollup {{ state }} }} }} }}",
+            "pr{index}: pullRequests(first: 10, headRefName: {}, states: [OPEN, MERGED, CLOSED], orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ nodes {{ number state createdAt headRefName isCrossRepository statusCheckRollup {{ state commit {{ oid }} }} mergeCommit {{ oid statusCheckRollup {{ state }} }} }} }}",
             graphql_string(branch)
         ));
         fields.push(format!(
@@ -762,8 +807,10 @@ pub(crate) fn parse_github_bulk_response(
     struct Pull {
         number: u64,
         state: String,
+        #[serde(default, rename = "headRefName")]
+        head_ref_name: Option<String>,
         #[serde(default, rename = "isCrossRepository")]
-        is_cross_repository: bool,
+        is_cross_repository: Option<bool>,
         #[serde(rename = "createdAt")]
         created_at: Option<String>,
         #[serde(rename = "statusCheckRollup")]
@@ -945,7 +992,8 @@ pub(crate) fn parse_github_bulk_response(
             .nodes
             .into_iter()
             .filter(|pull| {
-                !pull.is_cross_repository || !repository.contains_key(&format!("ref{index}"))
+                !pull.is_cross_repository.unwrap_or(false)
+                    || !repository.contains_key(&format!("ref{index}"))
             })
             .filter_map(|pull| {
                 let state = parse_pr_state(&pull.state)?;
@@ -965,6 +1013,8 @@ pub(crate) fn parse_github_bulk_response(
                         .created_at
                         .as_deref()
                         .and_then(|created_at| created_at.parse().ok()),
+                    head_branch: pull.head_ref_name.as_deref().and_then(nonempty),
+                    cross_repo: pull.is_cross_repository,
                     head_ci,
                     head_ci_sha: head_ci.and_then(|_| {
                         pull.status_check_rollup
@@ -1155,6 +1205,7 @@ fn ci_from_gh_rollup_state(raw: &str) -> Option<WorktreeCi> {
 pub(crate) fn parse_gt_pr_list_json(
     raw: &str,
     branch: &str,
+    origin_slug: Option<&str>,
 ) -> Result<Option<PrCandidate>, String> {
     let value: Value = serde_json::from_str(raw).map_err(|err| err.to_string())?;
     let pulls = value
@@ -1162,20 +1213,23 @@ pub(crate) fn parse_gt_pr_list_json(
         .ok_or_else(|| "gt PR list output must be a JSON array".to_owned())?;
     Ok(pulls
         .iter()
-        .filter_map(gt_pr_candidate)
+        .filter_map(|pull| gt_pr_candidate(pull, origin_slug))
         .filter(|(head, _)| head == branch)
         .map(|(_, candidate)| candidate)
         .fold(None, |current, next| Some(prefer_candidate(current, next))))
 }
 
-pub(crate) fn parse_gt_pr_list_links(raw: &str) -> Result<BTreeMap<String, PrCandidate>, String> {
+pub(crate) fn parse_gt_pr_list_links(
+    raw: &str,
+    origin_slug: Option<&str>,
+) -> Result<BTreeMap<String, PrCandidate>, String> {
     let value: Value = serde_json::from_str(raw).map_err(|err| err.to_string())?;
     let pulls = value
         .as_array()
         .ok_or_else(|| "gt PR list output must be a JSON array".to_owned())?;
     let mut links = BTreeMap::new();
     for pull in pulls {
-        let Some((branch, candidate)) = gt_pr_candidate(pull) else {
+        let Some((branch, candidate)) = gt_pr_candidate(pull, origin_slug) else {
             continue;
         };
         links.insert(
@@ -1187,7 +1241,10 @@ pub(crate) fn parse_gt_pr_list_links(raw: &str) -> Result<BTreeMap<String, PrCan
 }
 
 /// Parse the Gitea payload from `gt api repos/<slug>/pulls/<number>`.
-pub(crate) fn parse_gt_pr_detail_json(raw: &str) -> Result<GtPrDetail, String> {
+pub(crate) fn parse_gt_pr_detail_json(
+    raw: &str,
+    origin_slug: Option<&str>,
+) -> Result<GtPrDetail, String> {
     let value: Value = serde_json::from_str(raw).map_err(|err| err.to_string())?;
     let text = |value: Option<&Value>| {
         value
@@ -1196,12 +1253,21 @@ pub(crate) fn parse_gt_pr_detail_json(raw: &str) -> Result<GtPrDetail, String> {
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
     };
+    let info = gt_pr_head_info(&value);
+    let target_slug = info.base_full_name.as_deref().or(origin_slug);
+    let cross_repo = gt_pr_cross_repo(
+        info.repo_full_name.as_deref(),
+        target_slug,
+        info.head_repo_null,
+    );
     Ok(GtPrDetail {
         state: pr_detail_state_from_value(&value),
         created_at: value
             .get("created_at")
             .and_then(Value::as_str)
             .and_then(|created_at| created_at.parse().ok()),
+        head_branch: info.branch,
+        cross_repo,
         merged_sha: text(value.get("merge_commit_sha")),
         head_sha: text(value.get("head").and_then(|head| head.get("sha"))),
     })
@@ -1314,7 +1380,24 @@ fn pr_state_rank(state: WorktreePrState) -> u8 {
     }
 }
 
-fn gt_pr_candidate(value: &Value) -> Option<(String, PrCandidate)> {
+fn gt_head_repo_matches(head_repo: &str, origin_slug: &str) -> bool {
+    head_repo.eq_ignore_ascii_case(origin_slug)
+}
+
+fn gt_list_cross_repo(value: &Value, origin_slug: Option<&str>) -> Option<bool> {
+    let head_repo = value.get("head_repo")?.as_str()?;
+    let Some(head_repo) = nonempty(head_repo) else {
+        return Some(true);
+    };
+    let origin_slug = origin_slug?;
+    Some(!gt_head_repo_matches(&head_repo, origin_slug))
+}
+
+fn gt_pr_candidate(value: &Value, origin_slug: Option<&str>) -> Option<(String, PrCandidate)> {
+    let head = value
+        .get("head")
+        .and_then(Value::as_str)
+        .and_then(nonempty)?;
     let candidate = PrCandidate {
         number: value.get("number").and_then(Value::as_u64)?,
         state: value
@@ -1325,11 +1408,9 @@ fn gt_pr_candidate(value: &Value) -> Option<(String, PrCandidate)> {
             .get("created_at")
             .and_then(Value::as_str)
             .and_then(|created_at| created_at.parse().ok()),
+        head_branch: Some(head.clone()),
+        cross_repo: gt_list_cross_repo(value, origin_slug),
     };
-    let head = value
-        .get("head")
-        .and_then(Value::as_str)
-        .and_then(nonempty)?;
     Some((head, candidate))
 }
 

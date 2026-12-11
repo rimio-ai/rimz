@@ -856,7 +856,14 @@ fn a_failed_gt_target_leaves_its_siblings_signals_and_republishes_its_prior() {
     );
     let mut prior = gt_cache(&[&a, &b]);
     for (target, number, ci) in [(&a, 1, Some(WorktreeCi::Pending)), (&b, 2, None)] {
-        let mut link = target.pr_link(WorktreePrState::Open, number, ci, None, None);
+        let mut link = target.pr_link(
+            WorktreePrState::Open,
+            number,
+            PrIdentity::default(),
+            ci,
+            None,
+            None,
+        );
         link.ci_sha = ci.map(|_| "a-ci".to_owned());
         prior.states.insert(target.path.clone(), link);
     }
@@ -923,7 +930,14 @@ fn a_sibling_failure_does_not_hide_the_next_passes_opened_pr() {
     let mut prior = gt_cache(&[&a, &b]);
     prior.states.insert(
         a.path.clone(),
-        a.pr_link(WorktreePrState::Open, 1, None, None, None),
+        a.pr_link(
+            WorktreePrState::Open,
+            1,
+            PrIdentity::default(),
+            None,
+            None,
+            None,
+        ),
     );
     let targets = vec![a.clone(), b.clone()];
     let (failed, signals) = gt_pass(&prior, targets.clone(), |args| match args {
@@ -1052,7 +1066,7 @@ fn with_row(mut cache: PrStateCache, pr: Option<PrLink>, ci: Option<WorktreeCi>)
 }
 
 fn branch_link(state: WorktreePrState, ci: Option<WorktreeCi>) -> PrLink {
-    let mut link = branch_target(false).pr_link(state, 7, ci, None, None);
+    let mut link = branch_target(false).pr_link(state, 7, PrIdentity::default(), ci, None, None);
     link.ci_sha = ci.map(|_| "branch-ci".to_owned());
     link
 }
@@ -1673,6 +1687,8 @@ fn pr_cache(state: WorktreePrState, ci: Option<WorktreeCi>) -> PrStateCache {
             open: None,
             stack: Default::default(),
             branch: Some("feature".to_owned()),
+            head_branch: None,
+            cross_repo: None,
             incarnation: None,
             state,
             number: Some(42),
@@ -1722,6 +1738,7 @@ fn gt_open_pr_populates_base_and_fires_no_extra_transitions() {
         target.pr_link(
             WorktreePrState::Open,
             42,
+            PrIdentity::default(),
             Some(WorktreeCi::Passing),
             Some("head-2".into()),
             None,

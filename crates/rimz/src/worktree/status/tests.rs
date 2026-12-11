@@ -15,6 +15,10 @@ fn checkout(branch: Option<&str>, head: Option<&str>) -> CheckoutInfo {
         path: PathBuf::from(PATH),
         branch: branch.map(str::to_owned),
         head: head.map(str::to_owned),
+        default_branch: None,
+        base: None,
+        ahead: None,
+        behind: None,
         owned: true,
         dirty: false,
     }
@@ -43,6 +47,8 @@ fn projects_github_open_pr_facts_stack_and_ci_currency() {
             }),
         }),
         branch: Some("feat".to_owned()),
+        head_branch: None,
+        cross_repo: None,
         incarnation: None,
         state: WorktreePrState::Open,
         number: Some(42),
@@ -110,6 +116,10 @@ fn projects_github_open_pr_facts_stack_and_ci_currency() {
                 "path": PATH,
                 "branch": "feat",
                 "head": "head-1",
+                "default_branch": null,
+                "base": null,
+                "ahead": null,
+                "behind": null,
                 "owned": true,
                 "dirty": false,
             },
@@ -125,6 +135,8 @@ fn projects_github_open_pr_facts_stack_and_ci_currency() {
                 "state": "open",
                 "base": "main",
                 "head": "head-1",
+                "head_branch": null,
+                "cross_repo": null,
                 "review": "none",
                 "mergeable": "mergeable",
                 "behind_by": 3,
@@ -176,6 +188,8 @@ fn projects_gitea_base_only_open_pr_with_unknown_github_fields() {
             queue: None,
         }),
         branch: Some("feat".to_owned()),
+        head_branch: None,
+        cross_repo: None,
         incarnation: None,
         state: WorktreePrState::Open,
         number: Some(7),
@@ -231,6 +245,8 @@ fn merged_pr_excludes_merge_sha_ci_and_branch_ci_uses_branch_ci_sha() {
     let merged_with_merge_ci = PrLink {
         open: None,
         branch: Some("feat".to_owned()),
+        head_branch: None,
+        cross_repo: None,
         incarnation: None,
         state: WorktreePrState::Merged,
         number: Some(9),
@@ -615,6 +631,8 @@ fn checkout_status_projects_supplied_cache_ignoring_disk_file() {
             PrLink {
                 open: None,
                 branch: Some("feature".to_owned()),
+                head_branch: None,
+                cross_repo: None,
                 incarnation: None,
                 state: WorktreePrState::Open,
                 number: Some(111),
@@ -658,6 +676,8 @@ fn checkout_status_projects_supplied_cache_ignoring_disk_file() {
             PrLink {
                 open: None,
                 branch: Some("feature".to_owned()),
+                head_branch: None,
+                cross_repo: None,
                 incarnation: None,
                 state: WorktreePrState::Open,
                 number: Some(222),
@@ -690,7 +710,7 @@ fn checkout_status_projects_supplied_cache_ignoring_disk_file() {
     };
     let supplied = PrStateSnapshot(supplied_cache);
 
-    let from_supplied = checkout_status(&canon, Some(&runtime), Some(&supplied)).unwrap();
+    let from_supplied = checkout_status(&canon, None, Some(&runtime), Some(&supplied)).unwrap();
     let val = serde_json::to_value(&from_supplied).unwrap();
     assert_eq!(val["freshness"]["state"], "read");
     assert_eq!(val["pr"]["number"], 222);
@@ -703,10 +723,327 @@ fn checkout_status_projects_supplied_cache_ignoring_disk_file() {
         serde_json::to_vec(&PrStateCache::default()).unwrap(),
     )
     .unwrap();
-    let after_eviction = checkout_status(&canon, Some(&runtime), Some(&supplied)).unwrap();
+    let after_eviction = checkout_status(&canon, None, Some(&runtime), Some(&supplied)).unwrap();
     assert_eq!(after_eviction, from_supplied);
 
     // Without a supplied snapshot, `checkout_status` reads the disk file.
-    let from_disk = checkout_status(&canon, Some(&runtime), None).unwrap();
+    let from_disk = checkout_status(&canon, None, Some(&runtime), None).unwrap();
     assert_eq!(from_disk.summary().unread, Some("not-probed"));
+}
+
+#[test]
+fn pr_identity_projects_head_branch_and_cross_repo_without_falling_back_to_lookup_stamp() {
+    let legacy_link = PrLink {
+        open: Some(OpenPrFacts {
+            head: "head-oid".to_owned(),
+            base: Some("main".to_owned()),
+            behind_by: None,
+            mergeability: None,
+            auto_merge: false,
+            review: None,
+            queue: None,
+        }),
+        branch: Some("local-lookup-stamp".to_owned()),
+        head_branch: None,
+        cross_repo: None,
+        incarnation: None,
+        state: WorktreePrState::Open,
+        number: Some(42),
+        url: Some("https://github.com/org/repo/pull/42".to_owned()),
+        ci: None,
+        ci_sha: None,
+        merge_sha: None,
+        stack: PrStack::default(),
+    };
+    let mut cache = PrStateCache {
+        states: BTreeMap::from([(PATH.to_owned(), legacy_link.clone())]),
+        path_repos: BTreeMap::from([(PATH.to_owned(), GH_REPO.to_owned())]),
+        target_seen: BTreeMap::from([(
+            PATH.to_owned(),
+            TargetStamp {
+                branch: "local-lookup-stamp".to_owned(),
+                incarnation: None,
+            },
+        )]),
+        repos: BTreeMap::from([(
+            GH_REPO.to_owned(),
+            RepoProbe {
+                refreshed_at_ms: 1_700_000_000_000,
+                ok: true,
+                consecutive_failures: 0,
+                last_ok_at_ms: Some(1_700_000_000_000),
+                failure_reason: None,
+            },
+        )]),
+        ..PrStateCache::default()
+    };
+
+    let legacy_json = serde_json::to_value(project_status(
+        checkout(Some("local-lookup-stamp"), Some("head-oid")),
+        None,
+        gh_forge(),
+        Some(&cache),
+    ))
+    .unwrap();
+    assert_eq!(legacy_json["pr"]["head"], "head-oid");
+    assert_eq!(legacy_json["pr"]["head_branch"], Value::Null);
+    assert_eq!(legacy_json["pr"]["cross_repo"], Value::Null);
+
+    let mut populated = legacy_link;
+    populated.head_branch = Some("upstream-head-branch".to_owned());
+    populated.cross_repo = Some(true);
+    cache.states.insert(PATH.to_owned(), populated);
+
+    let populated_json = serde_json::to_value(project_status(
+        checkout(Some("local-lookup-stamp"), Some("head-oid")),
+        None,
+        gh_forge(),
+        Some(&cache),
+    ))
+    .unwrap();
+    assert_eq!(populated_json["pr"]["head"], "head-oid");
+    assert_eq!(populated_json["pr"]["head_branch"], "upstream-head-branch");
+    assert_eq!(populated_json["pr"]["cross_repo"], true);
+}
+
+#[test]
+fn project_branch_status_projects_stack_ci_and_unread_cases() {
+    use crate::forge::pr_state::BranchRow;
+
+    let open_link = PrLink {
+        open: Some(OpenPrFacts {
+            head: "branch-head".to_owned(),
+            base: Some("stack-base".to_owned()),
+            behind_by: Some(2),
+            mergeability: Some(SettledMergeability::Mergeable("branch-head".to_owned())),
+            auto_merge: false,
+            review: Some(PrReview::Approved),
+            queue: None,
+        }),
+        branch: Some("feat".to_owned()),
+        head_branch: Some("feat".to_owned()),
+        cross_repo: Some(false),
+        incarnation: None,
+        state: WorktreePrState::Open,
+        number: Some(42),
+        url: Some("https://github.com/org/repo/pull/42".to_owned()),
+        ci: Some(WorktreeCi::Passing),
+        ci_sha: Some("branch-head".to_owned()),
+        merge_sha: None,
+        stack: PrStack {
+            below: vec![StackPr {
+                number: 41,
+                url: Some("https://github.com/org/repo/pull/41".to_owned()),
+            }],
+            above: vec![vec![StackPr {
+                number: 43,
+                url: Some("https://github.com/org/repo/pull/43".to_owned()),
+            }]],
+        },
+    };
+    let merged_link = PrLink {
+        open: None,
+        branch: Some("merged".to_owned()),
+        head_branch: Some("merged".to_owned()),
+        cross_repo: Some(false),
+        incarnation: None,
+        state: WorktreePrState::Merged,
+        number: Some(9),
+        url: Some("https://github.com/org/repo/pull/9".to_owned()),
+        ci: Some(WorktreeCi::Passing),
+        ci_sha: Some("merge-sha".to_owned()),
+        merge_sha: Some("merge-sha".to_owned()),
+        stack: PrStack::default(),
+    };
+    let cache = PrStateCache {
+        path_repos: BTreeMap::from([(PATH.to_owned(), GH_REPO.to_owned())]),
+        repos: BTreeMap::from([(
+            GH_REPO.to_owned(),
+            RepoProbe {
+                refreshed_at_ms: 1_700_000_000_000,
+                ok: true,
+                consecutive_failures: 0,
+                last_ok_at_ms: Some(1_700_000_000_000),
+                failure_reason: None,
+            },
+        )]),
+        branches: BTreeMap::from([(
+            GH_REPO.to_owned(),
+            BTreeMap::from([
+                (
+                    "feat".to_owned(),
+                    BranchRow {
+                        pr: Some(open_link),
+                        ci: Some(WorktreeCi::Failing),
+                        ci_sha: Some("older-ref".to_owned()),
+                        unread: false,
+                    },
+                ),
+                (
+                    "merged".to_owned(),
+                    BranchRow {
+                        pr: Some(merged_link),
+                        ci: Some(WorktreeCi::Failing),
+                        ci_sha: Some("branch-tip".to_owned()),
+                        unread: false,
+                    },
+                ),
+                ("empty".to_owned(), BranchRow::default()),
+                (
+                    "placeholder".to_owned(),
+                    BranchRow {
+                        unread: true,
+                        ..BranchRow::default()
+                    },
+                ),
+            ]),
+        )]),
+        ..PrStateCache::default()
+    };
+
+    let status = project_branch_status("feat", Some("branch-head"), gh_forge(), Some(&cache));
+    let summary = status.summary();
+    assert_eq!(summary.path, None);
+    assert_eq!(summary.branch, Some("feat"));
+    assert_eq!(summary.pr, Some((Some(42), WorktreePrState::Open)));
+    assert_eq!(summary.ci, Some((WorktreeCi::Passing, false)));
+    assert_eq!(summary.unread, None);
+    let val = serde_json::to_value(&status).unwrap();
+    assert!(val.get("checkout").is_none());
+    assert_eq!(val["branch"], "feat");
+    assert_eq!(val["pr"]["number"], 42);
+    assert_eq!(val["pr"]["head_branch"], "feat");
+    assert_eq!(val["pr"]["cross_repo"], false);
+    assert_eq!(val["pr"]["stack"]["below"][0]["number"], 41);
+    assert_eq!(val["pr"]["stack"]["above"][0][0]["number"], 43);
+    assert_eq!(
+        val["ci"],
+        json!({"state": "passing", "sha": "branch-head", "current": true})
+    );
+    assert_eq!(val["freshness"]["state"], "read");
+
+    let stale = project_branch_status("feat", Some("different-head"), gh_forge(), Some(&cache));
+    assert_eq!(stale.summary().ci, Some((WorktreeCi::Passing, true)));
+    assert_eq!(
+        serde_json::to_value(&stale).unwrap()["ci"]["current"],
+        false
+    );
+
+    let no_local = project_branch_status("feat", None, gh_forge(), Some(&cache));
+    assert_eq!(no_local.summary().ci, Some((WorktreeCi::Passing, false)));
+    assert_eq!(
+        serde_json::to_value(&no_local).unwrap()["ci"]["current"],
+        false
+    );
+
+    let merged = project_branch_status("merged", Some("branch-tip"), gh_forge(), Some(&cache));
+    let merged_val = serde_json::to_value(&merged).unwrap();
+    assert_eq!(merged_val["pr"]["state"], "merged");
+    assert_eq!(
+        merged_val["ci"],
+        json!({"state": "failing", "sha": "branch-tip", "current": true})
+    );
+
+    let empty = project_branch_status("empty", None, gh_forge(), Some(&cache));
+    let empty_val = serde_json::to_value(&empty).unwrap();
+    assert_eq!(empty_val["freshness"]["state"], "read");
+    assert_eq!(empty_val["pr"], Value::Null);
+    assert_eq!(empty_val["ci"], Value::Null);
+
+    let missing = project_branch_status("missing", None, gh_forge(), Some(&cache));
+    assert_eq!(missing.summary().unread, Some("not-probed"));
+    let missing_val = serde_json::to_value(&missing).unwrap();
+    assert_eq!(missing_val["freshness"]["state"], "unread");
+    assert_eq!(missing_val["freshness"]["reason"], "not-probed");
+    assert_eq!(missing_val["pr"], Value::Null);
+    assert_eq!(missing_val["ci"], Value::Null);
+
+    let placeholder = project_branch_status("placeholder", None, gh_forge(), Some(&cache));
+    assert_eq!(placeholder.summary().unread, Some("not-probed"));
+    assert_eq!(
+        serde_json::to_value(&placeholder).unwrap()["freshness"]["reason"],
+        "not-probed"
+    );
+
+    let unbound_cache = PrStateCache {
+        path_repos: BTreeMap::new(),
+        ..cache.clone()
+    };
+    let unprobed_checkout = project_branch_status(
+        "feat",
+        Some("branch-head"),
+        gh_forge(),
+        Some(&unbound_cache),
+    );
+    assert_eq!(unprobed_checkout.summary().unread, None);
+    let unprobed_checkout_val = serde_json::to_value(&unprobed_checkout).unwrap();
+    assert_eq!(unprobed_checkout_val["freshness"]["state"], "read");
+    assert_eq!(unprobed_checkout_val["pr"]["number"], 42);
+    assert_eq!(
+        unprobed_checkout_val["freshness"]["read_at"],
+        unprobed_checkout_val["freshness"]["last_ok_at"]
+    );
+
+    let no_repo_probe_cache = PrStateCache {
+        repos: BTreeMap::new(),
+        ..cache.clone()
+    };
+    let no_repo_probe = project_branch_status(
+        "feat",
+        Some("branch-head"),
+        gh_forge(),
+        Some(&no_repo_probe_cache),
+    );
+    assert_eq!(no_repo_probe.summary().unread, Some("not-probed"));
+    let no_repo_probe_val = serde_json::to_value(&no_repo_probe).unwrap();
+    assert_eq!(no_repo_probe_val["freshness"]["state"], "unread");
+    assert_eq!(no_repo_probe_val["freshness"]["reason"], "not-probed");
+    assert_eq!(no_repo_probe_val["freshness"]["read_at"], Value::Null);
+    assert_eq!(no_repo_probe_val["freshness"]["last_ok_at"], Value::Null);
+    assert_eq!(no_repo_probe_val["freshness"]["last_failure"], Value::Null);
+    assert_eq!(no_repo_probe_val["pr"], Value::Null);
+    assert_eq!(no_repo_probe_val["ci"], Value::Null);
+
+    let failed_first_probe_cache = PrStateCache {
+        repos: BTreeMap::from([(
+            GH_REPO.to_owned(),
+            RepoProbe {
+                refreshed_at_ms: 1_700_000_000_000,
+                ok: false,
+                consecutive_failures: 1,
+                last_ok_at_ms: None,
+                failure_reason: Some(ProbeFailureReason::Auth),
+            },
+        )]),
+        ..cache.clone()
+    };
+    let failed_first_probe = project_branch_status(
+        "feat",
+        Some("branch-head"),
+        gh_forge(),
+        Some(&failed_first_probe_cache),
+    );
+    assert_eq!(failed_first_probe.summary().unread, Some("not-probed"));
+    assert_eq!(failed_first_probe.summary().last_failure, Some("auth"));
+    let failed_first_val = serde_json::to_value(&failed_first_probe).unwrap();
+    assert_eq!(failed_first_val["freshness"]["state"], "unread");
+    assert_eq!(failed_first_val["freshness"]["reason"], "not-probed");
+    assert_eq!(failed_first_val["freshness"]["read_at"], Value::Null);
+    assert_eq!(failed_first_val["freshness"]["last_ok_at"], Value::Null);
+    assert_eq!(
+        failed_first_val["freshness"]["last_failure"]["reason"],
+        "auth"
+    );
+    assert_eq!(failed_first_val["pr"], Value::Null);
+    assert_eq!(failed_first_val["ci"], Value::Null);
+
+    let no_room = project_branch_status("feat", None, gh_forge(), None);
+    assert_eq!(no_room.summary().unread, Some("no-room"));
+
+    let no_forge = project_branch_status("feat", None, resolve_forge(None), Some(&cache));
+    assert_eq!(no_forge.summary().unread, Some("no-origin"));
+    assert_eq!(
+        serde_json::to_value(&no_forge).unwrap()["freshness"]["reason"],
+        "no-forge"
+    );
 }
