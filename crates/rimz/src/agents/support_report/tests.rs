@@ -1317,7 +1317,7 @@ fn support_levels_classify_not_yet_usable_usable_and_full() {
 
     // 2. Usable: adding one untested applicable observation drops Full to Usable.
     let mut usable_elements = full_elements.to_vec();
-    usable_elements.push(observation_by_id("state.card_before_first_prompt"));
+    usable_elements.push(observation_by_id("state.hand_started_session"));
     let usable_report = build_report_with_elements(&claude_samples, &usable_elements)
         .expect("usable report builds");
     let claude_usable = find_adapter(&usable_report, "claude");

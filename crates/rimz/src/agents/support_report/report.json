@@ -2541,15 +2541,15 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 4,
+          "supplied": 20,
           "applicable": 39
         },
         "live_figures": {
-          "supplied": 11,
+          "supplied": 12,
           "applicable": 15
         },
         "history": {
-          "supplied": 7,
+          "supplied": 9,
           "applicable": 14
         },
         "account": {
@@ -2738,7 +2738,32 @@
           "version": "2.1.345",
           "scenarios": [
             {
+              "scenario": "clean_exit",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "context_fill",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "fresh_clear",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "manual_compact",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "mid_turn_steer",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "model_switch",
               "provenance": "captured",
               "unmet": []
             },
@@ -2753,7 +2778,47 @@
               "unmet": []
             },
             {
+              "scenario": "resume_session",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "session_startup",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "session_title",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "thinking_mode",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "tool_loop",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "tool_progress",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "turn_ends",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "turn_error",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "turn_limit",
               "provenance": "captured",
               "unmet": []
             },
@@ -2765,13 +2830,17 @@
           ],
           "elements": {
             "state.card_before_first_prompt": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "session_startup",
+              "provenance": "captured"
             },
             "state.hand_started_session": {
               "state": "untested"
             },
             "state.resumed_session_attaches": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "resume_session",
+              "provenance": "captured"
             },
             "state.daemon_session_tracked": {
               "state": "untested"
@@ -2787,7 +2856,9 @@
               "provenance": "captured"
             },
             "state.mid_turn_description_updates": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "mid_turn_steer",
+              "provenance": "captured"
             },
             "state.turn_ends": {
               "state": "observed",
@@ -2795,10 +2866,14 @@
               "provenance": "captured"
             },
             "state.turn_error_label": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "turn_error",
+              "provenance": "captured"
             },
             "state.turn_limit_outcome": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "turn_limit",
+              "provenance": "captured"
             },
             "state.denial_vs_interrupt": {
               "state": "untested"
@@ -2807,22 +2882,32 @@
               "state": "untested"
             },
             "state.tool_call_counted": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "tool_progress",
+              "provenance": "captured"
             },
             "state.tool_loop_warning": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "tool_loop",
+              "provenance": "captured"
             },
             "state.tool_effect_phase": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "tool_progress",
+              "provenance": "captured"
             },
             "state.manual_compact_starts": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "manual_compact",
+              "provenance": "captured"
             },
             "state.compaction_finishes": {
               "state": "untested"
             },
             "state.clean_session_exit": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "clean_exit",
+              "provenance": "captured"
             },
             "state.closed_daemon_reaped": {
               "state": "unsupported",
@@ -2835,7 +2920,9 @@
               "state": "untested"
             },
             "state.follows_fresh_clear": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "fresh_clear",
+              "provenance": "captured"
             },
             "state.follows_same_pane_fork": {
               "state": "untested"
@@ -2847,7 +2934,9 @@
               "state": "untested"
             },
             "state.model_live_switches": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "model_switch",
+              "provenance": "captured"
             },
             "state.reasoning_effort": {
               "state": "observed",
@@ -2855,13 +2944,17 @@
               "provenance": "captured"
             },
             "state.thinking_label": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "thinking_mode",
+              "provenance": "captured"
             },
             "state.fast_mode_live": {
               "state": "untested"
             },
             "state.session_title_description": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "session_title",
+              "provenance": "captured"
             },
             "state.usage_limit_pauses": {
               "state": "untested"
@@ -2873,10 +2966,14 @@
               "state": "untested"
             },
             "state.editing_phase": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "tool_progress",
+              "provenance": "captured"
             },
             "state.non_edit_progress": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "tool_progress",
+              "provenance": "captured"
             },
             "state.hookless_review_settles": {
               "state": "untested"
@@ -2947,7 +3044,9 @@
               "provenance": "captured"
             },
             "live_figures.session_lines_changed": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "tool_progress",
+              "provenance": "captured"
             },
             "live_figures.live_session_cost": {
               "state": "observed",
@@ -2968,7 +3067,9 @@
               "provenance": "captured"
             },
             "history.replay_readable_messages": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "tool_progress",
+              "provenance": "captured"
             },
             "history.stats_outside_rimz": {
               "state": "untested"
@@ -3006,7 +3107,9 @@
               "state": "untested"
             },
             "history.stats_tool_counts": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "tool_progress",
+              "provenance": "captured"
             },
             "history.model_tokens_per_sec": {
               "state": "observed",
