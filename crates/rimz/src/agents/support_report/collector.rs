@@ -4,6 +4,7 @@
 //! library projection; and `cargo xtask invariants` rejects `crate::sidebar` here despite
 //! `#[cfg(test)]` (only `tests.rs`, `*_tests.rs`, and `tests/` paths are exempt).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
@@ -40,9 +41,9 @@ use crate::agents::samples::{
     CheckpointRecordedAnswer, CheckpointReportedContextWindow, CheckpointSessionElapsed,
     CheckpointSessionLinesChanged, CheckpointSessionUsage, CheckpointShownScript,
     CheckpointSubAgent, CheckpointSubAgentHeading, CheckpointSubAgentTokens,
-    CheckpointSubagentTurnDedup, CheckpointToolRepeat, FileRoot, Provenance, Sample, Step,
-    replay_prices_path, resolve_sample_tokens, resolve_sample_tokens_str, restore_sample_tokens,
-    validate_relative_provider_path,
+    CheckpointSubagentTurnDedup, CheckpointToolRepeat, FileContent, FileRoot, Provenance, Sample,
+    Step, replay_prices_path, resolve_sample_tokens, resolve_sample_tokens_str,
+    restore_sample_tokens, validate_relative_provider_path,
 };
 use crate::agents::spending;
 use crate::agents::state::{AgentState, AgentStatus, AskDelivery, settled_outcome};
@@ -1978,7 +1979,7 @@ fn write_staged_file(
     fake_home: &Path,
     staged_workspace: &Path,
     relative_path: &str,
-    content: &str,
+    content: &FileContent,
     step_time: Timestamp,
     staged_files: &mut BTreeSet<PathBuf>,
 ) -> Result<(), String> {
@@ -1993,14 +1994,20 @@ fn write_staged_file(
         fs::create_dir_all(parent)
             .map_err(|err| format!("creating staged dir `{}`: {err}", parent.display()))?;
     }
-    let expanded = resolve_sample_tokens_str(content, provider_home, fake_home, staged_workspace);
     let mut file = OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(true)
         .open(&full)
         .map_err(|err| format!("opening staged file `{}`: {err}", full.display()))?;
-    file.write_all(expanded.as_bytes())
+    let bytes = match content {
+        FileContent::Text(text) => Cow::Owned(
+            resolve_sample_tokens_str(text, provider_home, fake_home, staged_workspace)
+                .into_bytes(),
+        ),
+        FileContent::Binary(bytes) => Cow::Borrowed(bytes.as_slice()),
+    };
+    file.write_all(&bytes)
         .map_err(|err| format!("writing staged file `{}`: {err}", full.display()))?;
     set_staged_mtime(&file, &full, step_time)?;
     if let Ok(canonical) = fs::canonicalize(&full) {
