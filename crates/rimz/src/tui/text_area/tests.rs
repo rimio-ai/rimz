@@ -527,3 +527,170 @@ fn render_and_cursor_position_handle_narrow_wide_unicode_and_scroll() {
     assert_eq!(row_text(&tall_buf, view, 0), "r0");
     assert_eq!(row_text(&tall_buf, view, 1), "r1");
 }
+
+#[test]
+fn constructors_and_insert_str_sanitize_control_characters_and_line_endings() {
+    let raw = "\x1b[31mhi\r\n\x07\x00there\rnext";
+    let mut from_with = TextArea::with_text(raw);
+    assert_eq!(from_with.text(), "hi\nthere\nnext");
+    assert_eq!(from_with.cursor(), "hi\nthere\nnext".len());
+
+    let mut from_set = TextArea::new();
+    from_set.set_text(raw);
+    assert_eq!(from_set.text(), "hi\nthere\nnext");
+    assert_eq!(from_set.cursor(), "hi\nthere\nnext".len());
+
+    let mut from_insert = TextArea::with_text("a");
+    from_insert.insert_str("\x1b]0;title\x07\x1b7\x08b\r\nc\rd");
+    assert_eq!(from_insert.text(), "ab\nc\nd");
+    assert_eq!(from_insert.cursor(), "ab\nc\nd".len());
+
+    let rect = Rect::new(0, 0, 12, 4);
+    let mut buf = Buffer::empty(rect);
+    from_with.render(rect, &mut buf, TextAreaStyle::default());
+    for y in rect.y..rect.bottom() {
+        for x in rect.x..rect.right() {
+            assert!(
+                !buf[(x, y)].symbol().chars().any(char::is_control),
+                "cell ({x}, {y}) held control char: {:?}",
+                buf[(x, y)].symbol()
+            );
+        }
+    }
+}
+
+#[test]
+fn word_left_and_delete_word_back_are_linear_and_keep_zwj_emoji_clusters() {
+    let mut zwj = TextArea::with_text("x 👨‍👩‍👧‍👦 y");
+    assert_eq!(
+        zwj.handle_key(KeyCode::Left, KeyModifiers::NONE, 40),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(
+        zwj.handle_key(KeyCode::Left, KeyModifiers::NONE, 40),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(zwj.cursor(), "x 👨‍👩‍👧‍👦".len());
+    assert_eq!(
+        zwj.handle_key(KeyCode::Left, KeyModifiers::NONE, 40),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(zwj.cursor(), "x ".len());
+
+    let token = "a".repeat(64 * 1024);
+    let mut area = TextArea::with_text(token.clone());
+    let started = std::time::Instant::now();
+    assert_eq!(
+        area.handle_key(KeyCode::Char('b'), KeyModifiers::ALT, 80),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(area.cursor(), 0);
+    area.set_text(token);
+    assert_eq!(
+        area.handle_key(KeyCode::Char('w'), KeyModifiers::CONTROL, 80),
+        TextAreaOutcome::Edited
+    );
+    assert!(area.is_empty());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "word motion took {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn cursor_at_end_of_exact_width_row_draws_on_next_row_start() {
+    let style = TextAreaStyle {
+        text: Style::default(),
+        cursor: Some(Style::default().add_modifier(Modifier::REVERSED)),
+    };
+
+    let mut exact = TextArea::with_text("abcd");
+    let rect = Rect::new(0, 0, 4, 2);
+    let mut buf = Buffer::empty(rect);
+    let at_end = exact.render(rect, &mut buf, style);
+    assert_eq!(at_end, Some((0, 1)));
+    assert_eq!(exact.cursor_position(rect), Some((0, 1)));
+    assert!(!buf[(3, 0)].modifier.contains(Modifier::REVERSED));
+    assert!(buf[(0, 1)].modifier.contains(Modifier::REVERSED));
+
+    exact.handle_key(KeyCode::Left, KeyModifiers::NONE, 4);
+    let before_last = exact.render(rect, &mut buf, style);
+    assert_eq!(before_last, Some((3, 0)));
+    assert_eq!(exact.cursor_position(rect), Some((3, 0)));
+    assert!(buf[(3, 0)].modifier.contains(Modifier::REVERSED));
+
+    let mut single_row = TextArea::with_text("abcd");
+    let one_line = Rect::new(0, 0, 4, 1);
+    let mut one_buf = Buffer::empty(one_line);
+    assert_eq!(
+        single_row.render(one_line, &mut one_buf, style),
+        Some((0, 0))
+    );
+    assert_eq!(single_row.cursor_position(one_line), Some((0, 0)));
+    assert_eq!(row_text(&one_buf, one_line, 0), "");
+
+    single_row.handle_key(KeyCode::Left, KeyModifiers::NONE, 4);
+    assert_eq!(
+        single_row.render(one_line, &mut one_buf, style),
+        Some((3, 0))
+    );
+    assert_eq!(row_text(&one_buf, one_line, 0), "abcd");
+
+    let mut exact_wide = TextArea::with_text("a界");
+    let wide_rect = Rect::new(0, 0, 3, 2);
+    let mut wide_buf = Buffer::empty(wide_rect);
+    assert_eq!(
+        exact_wide.render(wide_rect, &mut wide_buf, style),
+        Some((0, 1))
+    );
+    assert_eq!(exact_wide.cursor_position(wide_rect), Some((0, 1)));
+
+    let mut two_lines = TextArea::with_text("abcd\nefgh");
+    let tall_rect = Rect::new(0, 0, 4, 3);
+    let mut tall_buf = Buffer::empty(tall_rect);
+    two_lines.render(tall_rect, &mut tall_buf, style);
+    assert_eq!(row_text(&tall_buf, tall_rect, 0), "abcd");
+    assert_eq!(row_text(&tall_buf, tall_rect, 1), "efgh");
+    two_lines.handle_key(KeyCode::Up, KeyModifiers::NONE, 4);
+    assert_eq!(two_lines.cursor(), 4);
+    assert_eq!(
+        two_lines.handle_key(KeyCode::Up, KeyModifiers::NONE, 4),
+        TextAreaOutcome::TopBoundary
+    );
+    assert_eq!(
+        two_lines.handle_key(KeyCode::Down, KeyModifiers::NONE, 4),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(two_lines.cursor(), 9);
+}
+
+#[test]
+fn render_clips_area_to_buffer_on_all_edges() {
+    let style = TextAreaStyle {
+        text: Style::default().fg(Color::Cyan),
+        cursor: Some(Style::default().add_modifier(Modifier::REVERSED)),
+    };
+
+    let mut left_clip = TextArea::with_text("a界bc");
+    left_clip.handle_key(KeyCode::Left, KeyModifiers::NONE, 6);
+    left_clip.handle_key(KeyCode::Left, KeyModifiers::NONE, 6);
+    let mut buf = Buffer::empty(Rect::new(2, 1, 3, 2));
+    let pos = left_clip.render(Rect::new(0, 0, 6, 4), &mut buf, style);
+    assert_eq!(pos, Some((3, 0)));
+
+    let mut left_edge = TextArea::with_text("ab");
+    let mut shifted = Buffer::empty(Rect::new(2, 0, 4, 2));
+    assert_eq!(
+        left_edge.render(Rect::new(0, 0, 6, 2), &mut shifted, style),
+        Some((2, 0))
+    );
+    assert!(shifted[(2, 0)].modifier.contains(Modifier::REVERSED));
+
+    let mut disjoint = TextArea::with_text("hi");
+    let mut small = Buffer::empty(Rect::new(0, 0, 3, 2));
+    assert_eq!(
+        disjoint.render(Rect::new(10, 10, 6, 2), &mut small, style),
+        Some((12, 10))
+    );
+}

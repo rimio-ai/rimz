@@ -146,7 +146,7 @@ impl EditorCommand {
         })?;
         Ok(EditOutcome::Edited {
             editor,
-            text: strip_one_trailing_newline(&raw).to_owned(),
+            text: normalize_edited_text(&raw),
         })
     }
 
@@ -158,10 +158,23 @@ impl EditorCommand {
     }
 }
 
-fn strip_one_trailing_newline(text: &str) -> &str {
-    text.strip_suffix("\r\n")
-        .or_else(|| text.strip_suffix('\n'))
-        .unwrap_or(text)
+fn normalize_edited_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(ch);
+        }
+    }
+    if out.ends_with('\n') {
+        out.pop();
+    }
+    out
 }
 
 pub fn display_name() -> String {

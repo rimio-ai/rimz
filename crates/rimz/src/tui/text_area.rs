@@ -2,7 +2,8 @@ use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use ratatui::text::Span;
+use unicode_width::UnicodeWidthStr;
 
 const TAB_WIDTH: usize = 4;
 
@@ -49,7 +50,7 @@ impl TextArea {
     }
 
     pub fn with_text(text: impl Into<String>) -> Self {
-        let text = text.into();
+        let text = sanitize_paste(&text.into());
         let cursor = text.len();
         Self {
             text,
@@ -84,18 +85,19 @@ impl TextArea {
     }
 
     pub fn set_text(&mut self, text: impl Into<String>) {
-        self.text = text.into();
+        self.text = sanitize_paste(&text.into());
         self.cursor = self.text.len();
         self.scroll_row = 0;
         self.preferred_col = None;
     }
 
     pub fn insert_str(&mut self, text: &str) {
-        if text.is_empty() {
+        let clean = sanitize_paste(text);
+        if clean.is_empty() {
             return;
         }
-        self.text.insert_str(self.cursor, text);
-        self.cursor += text.len();
+        self.text.insert_str(self.cursor, &clean);
+        self.cursor += clean.len();
         self.preferred_col = None;
     }
 
@@ -104,8 +106,7 @@ impl TextArea {
     }
 
     pub fn insert_paste(&mut self, raw: &str) {
-        let clean = sanitize_paste(raw);
-        self.insert_str(&clean);
+        self.insert_str(raw);
     }
 
     pub fn handle_key(
@@ -209,10 +210,17 @@ impl TextArea {
         let wrap_width = usize::from(area.width);
         let height = usize::from(area.height);
         let rows = visual_rows(&self.text, wrap_width);
-        let (cursor_row, cursor_col) = locate_cursor(&self.text, &rows, self.cursor, wrap_width);
-        self.scroll_row = self.effective_scroll_row(rows.len(), cursor_row, height);
+        let (raw_row, raw_col) = locate_cursor(&self.text, &rows, self.cursor, wrap_width);
+        let (cursor_row, cursor_col) = cursor_grid_pos(raw_row, raw_col, wrap_width);
+        let row_count = rows.len().max(cursor_row + 1);
+        self.scroll_row = self.effective_scroll_row(row_count, cursor_row, height);
 
+        let screen = screen_cursor(area, cursor_row, cursor_col, self.scroll_row);
         let visible = area.intersection(buf.area);
+        if visible.is_empty() {
+            return Some(screen);
+        }
+
         for y in visible.y..visible.bottom() {
             for x in visible.x..visible.right() {
                 buf[(x, y)].set_symbol(" ").set_style(style.text);
@@ -226,7 +234,7 @@ impl TextArea {
             let y = area
                 .y
                 .saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
-            if y < buf.area.y || y >= buf.area.bottom() {
+            if y < visible.y || y >= visible.bottom() {
                 continue;
             }
             let mut pos = row.start;
@@ -240,8 +248,9 @@ impl TextArea {
                         .x
                         .saturating_add(u16::try_from(col).unwrap_or(u16::MAX));
                     let w_u16 = u16::try_from(w).unwrap_or(u16::MAX);
-                    if x >= buf.area.x
-                        && x.saturating_add(w_u16) <= area.right().min(buf.area.right())
+                    if x >= visible.x
+                        && x.checked_add(w_u16)
+                            .is_some_and(|end| end <= visible.right())
                     {
                         buf[(x, y)].set_symbol(cluster).set_style(style.text);
                         for dx in 1..w_u16 {
@@ -254,19 +263,13 @@ impl TextArea {
             }
         }
 
-        let screen = screen_cursor(area, cursor_row, cursor_col, self.scroll_row);
         if let Some(cursor_style) = style.cursor {
             let (cx, cy) = screen;
-            if cx >= buf.area.x
-                && cx < buf.area.right()
-                && cy >= buf.area.y
-                && cy < buf.area.bottom()
-            {
-                let limit_x = area.right().min(buf.area.right());
-                if buf[(cx, cy)].symbol().is_empty() && cx > area.x {
+            if cx >= visible.x && cx < visible.right() && cy >= visible.y && cy < visible.bottom() {
+                if buf[(cx, cy)].symbol().is_empty() && cx > visible.x {
                     buf[(cx - 1, cy)].set_style(cursor_style);
                     buf[(cx, cy)].set_style(cursor_style);
-                } else if cx + 1 < limit_x && buf[(cx + 1, cy)].symbol().is_empty() {
+                } else if cx + 1 < visible.right() && buf[(cx + 1, cy)].symbol().is_empty() {
                     buf[(cx, cy)].set_style(cursor_style);
                     buf[(cx + 1, cy)].set_style(cursor_style);
                 } else {
@@ -284,8 +287,10 @@ impl TextArea {
         let wrap_width = usize::from(area.width);
         let height = usize::from(area.height);
         let rows = visual_rows(&self.text, wrap_width);
-        let (cursor_row, cursor_col) = locate_cursor(&self.text, &rows, self.cursor, wrap_width);
-        let scroll = self.effective_scroll_row(rows.len(), cursor_row, height);
+        let (raw_row, raw_col) = locate_cursor(&self.text, &rows, self.cursor, wrap_width);
+        let (cursor_row, cursor_col) = cursor_grid_pos(raw_row, raw_col, wrap_width);
+        let row_count = rows.len().max(cursor_row + 1);
+        let scroll = self.effective_scroll_row(row_count, cursor_row, height);
         Some(screen_cursor(area, cursor_row, cursor_col, scroll))
     }
 
@@ -413,30 +418,33 @@ pub fn sanitize_paste(raw: &str) -> String {
     out
 }
 
-fn is_extending(ch: char) -> bool {
-    !ch.is_control() && ch != '\n' && ch != '\t' && UnicodeWidthChar::width(ch) == Some(0)
-}
-
 fn next_cluster_end(text: &str, pos: usize) -> usize {
-    if pos >= text.len() {
-        return text.len();
-    }
-    let mut chars = text[pos..].char_indices();
-    let Some((_, first)) = chars.next() else {
+    let Some(rest) = text.get(pos..) else {
         return text.len();
     };
-    let mut end = pos + first.len_utf8();
-    if first == '\n' || first == '\t' || first.is_control() {
-        return end;
+    let Some(first) = rest.chars().next() else {
+        return text.len();
+    };
+    if first.is_control() {
+        return pos + first.len_utf8();
     }
-    for (rel, ch) in chars {
-        if is_extending(ch) {
-            end = pos + rel + ch.len_utf8();
-        } else {
-            break;
-        }
+    Span::raw(rest)
+        .styled_graphemes(Style::default())
+        .next()
+        .map_or(pos + first.len_utf8(), |grapheme| {
+            pos + grapheme.symbol.len()
+        })
+}
+
+fn line_clusters(text: &str, start: usize, end: usize) -> Vec<(usize, usize)> {
+    let mut clusters = Vec::new();
+    let mut cur = start;
+    while cur < end {
+        let next = next_cluster_end(text, cur).min(end);
+        clusters.push((cur, next));
+        cur = next;
     }
-    end
+    clusters
 }
 
 fn prev_cluster_start(text: &str, pos: usize) -> usize {
@@ -466,30 +474,33 @@ fn cluster_class(cluster: &str) -> CharClass {
     }
 }
 
-fn word_left(text: &str, mut pos: usize) -> usize {
-    while pos > 0 {
-        let prev = prev_cluster_start(text, pos);
-        if cluster_class(&text[prev..pos]) == CharClass::Space {
-            pos = prev;
-        } else {
-            break;
+fn word_left(text: &str, pos: usize) -> usize {
+    let mut cursor = pos.min(text.len());
+    let mut target: Option<CharClass> = None;
+    while cursor > 0 {
+        if text[..cursor].ends_with('\n') {
+            if target.is_some() {
+                break;
+            }
+            cursor -= 1;
+            continue;
+        }
+        let line_start = text[..cursor].rfind('\n').map_or(0, |idx| idx + 1);
+        let clusters = line_clusters(text, line_start, cursor);
+        for &(start, end) in clusters.iter().rev() {
+            let class = cluster_class(&text[start..end]);
+            match target {
+                None if class == CharClass::Space => cursor = start,
+                None => {
+                    target = Some(class);
+                    cursor = start;
+                }
+                Some(want) if class == want => cursor = start,
+                Some(_) => return cursor,
+            }
         }
     }
-    if pos == 0 {
-        return 0;
-    }
-    let prev = prev_cluster_start(text, pos);
-    let target = cluster_class(&text[prev..pos]);
-    pos = prev;
-    while pos > 0 {
-        let prev = prev_cluster_start(text, pos);
-        if cluster_class(&text[prev..pos]) == target {
-            pos = prev;
-        } else {
-            break;
-        }
-    }
-    pos
+    cursor
 }
 
 fn word_right(text: &str, mut pos: usize) -> usize {
@@ -632,6 +643,14 @@ fn offset_for_column(text: &str, row: VisualRow, desired_col: usize, wrap_width:
         pos = next;
     }
     pos
+}
+
+fn cursor_grid_pos(cursor_row: usize, cursor_col: usize, wrap_width: usize) -> (usize, usize) {
+    if cursor_col >= wrap_width {
+        (cursor_row + 1, 0)
+    } else {
+        (cursor_row, cursor_col)
+    }
 }
 
 fn screen_cursor(

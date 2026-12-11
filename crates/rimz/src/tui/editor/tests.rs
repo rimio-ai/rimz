@@ -224,6 +224,11 @@ printf 'edited line 1\nedited line 2\n' > "$file"
             "fake-double-nl",
             r#"printf 'keep one\n\n' > "$1""#,
         );
+        let crlf_script = write_script(
+            dir.path(),
+            "fake-crlf",
+            r#"printf 'line1\r\nline2\rline3\r\n' > "$1""#,
+        );
         let nonzero_script = write_script(
             dir.path(),
             "fake-fail",
@@ -263,6 +268,12 @@ printf 'edited line 1\nedited line 2\n' > "$file"
             CASE_ENV,
             "double_nl",
             &[("VISUAL", Some(double_nl_script.to_str().unwrap()))],
+        );
+        run_reexec_case(
+            TEST_NAME,
+            CASE_ENV,
+            "crlf_and_cr",
+            &[("VISUAL", Some(crlf_script.to_str().unwrap()))],
         );
         run_reexec_case(
             TEST_NAME,
@@ -343,6 +354,17 @@ printf 'edited line 1\nedited line 2\n' > "$file"
                 EditOutcome::Edited {
                     editor: "fake-double-nl".to_owned(),
                     text: "keep one\n".to_owned(),
+                }
+            );
+            assert_eq!(fs::read_dir(&prompt_dir).unwrap().count(), 0);
+        }
+        "crlf_and_cr" => {
+            let outcome = edit_text("seed", &project, &runtime).unwrap();
+            assert_eq!(
+                outcome,
+                EditOutcome::Edited {
+                    editor: "fake-crlf".to_owned(),
+                    text: "line1\nline2\nline3".to_owned(),
                 }
             );
             assert_eq!(fs::read_dir(&prompt_dir).unwrap().count(), 0);
