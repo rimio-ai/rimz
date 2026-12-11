@@ -1547,23 +1547,29 @@ fn worktree_merge_lands_on_master_and_a_stacked_base_checkout() {
 
 #[test]
 fn worktree_merge_fresh_maps_to_a_local_branch_but_list_waits_for_push() {
-    for (target, tracking) in [("main", true), ("master", false), ("release", true)] {
+    for (target, remote_default, tracking) in [
+        ("main", "main", true),
+        ("master", "master", false),
+        ("release", "main", true),
+    ] {
         let env = Env::new();
         let repo = &env.project_root;
         init_repo(repo);
         env.record(repo);
+        if remote_default != "main" {
+            git(repo, &["branch", "-m", remote_default]);
+        }
         let origin = env.home_root.join("origin.git");
         git(repo, &["clone", "--bare", ".", origin.to_str().unwrap()]);
         git(repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
         git(repo, &["fetch", "origin"]);
         git(repo, &["remote", "set-head", "origin", "--auto"]);
-        match target {
-            "master" => git(repo, &["branch", "-m", "master"]),
-            "release" => git(repo, &["checkout", "-b", "release"]),
-            _ => {}
+        if target != remote_default {
+            git(repo, &["checkout", "-b", target]);
         }
+        let remote_ref = format!("origin/{remote_default}");
         if tracking {
-            git(repo, &["branch", "--set-upstream-to=origin/main", target]);
+            git(repo, &["branch", "--set-upstream-to", &remote_ref, target]);
         }
         env.rimz()
             .args(["worktree", "new", "demo", "--base", "fresh"])
@@ -1583,7 +1589,10 @@ fn worktree_merge_fresh_maps_to_a_local_branch_but_list_waits_for_push() {
         );
         for pushed in [false, true] {
             if pushed {
-                git(repo, &["push", "origin", &format!("{target}:main")]);
+                git(
+                    repo,
+                    &["push", "origin", &format!("{target}:{remote_default}")],
+                );
             }
             let output = env
                 .rimz()
@@ -1592,7 +1601,7 @@ fn worktree_merge_fresh_maps_to_a_local_branch_but_list_waits_for_push() {
                 .unwrap();
             assert!(output.status.success());
             let rows: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(rows[0]["base_branch"], "origin/main");
+            assert_eq!(rows[0]["base_branch"], remote_ref);
             assert_eq!(rows[0]["landed"], pushed);
         }
     }

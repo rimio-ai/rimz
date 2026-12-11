@@ -2696,7 +2696,7 @@ fn team_worktree_fetches_the_remote_tip_when_its_short_ref_is_ambiguous() {
 fn assert_team_worktree_fetch(base: Option<WorktreeBase>, never_fetched: bool) {
     let dir = tempfile::tempdir().unwrap();
     let (repo, origin, local, tip) = init_remote_test_repo(dir.path());
-    assert!(origin_head(&repo).is_none());
+    assert!(origin_head_target(&repo).is_none());
     let remote_branch = if never_fetched {
         git_run(&repo, ["update-ref", "-d", "refs/remotes/origin/main"]).unwrap();
         git_run(&origin, ["branch", "-m", "main", "trunk"]).unwrap();
@@ -2723,7 +2723,10 @@ fn assert_team_worktree_fetch(base: Option<WorktreeBase>, never_fetched: bool) {
     assert_eq!(created.marker.base_ref, tip);
     assert_eq!(created.marker.base_branch.as_deref(), Some(remote_branch));
     assert_eq!(resolve_base_commit(&repo, remote_branch).unwrap(), tip);
-    assert_eq!(origin_head(&repo).as_deref(), Some(remote_branch));
+    assert_eq!(
+        origin_head_target(&repo).as_deref(),
+        Some(format!("refs/remotes/{remote_branch}").as_str())
+    );
     assert_eq!(resolve_base_commit(&repo, "HEAD").unwrap(), local);
     assert!(created.trunk_fetch.is_none());
     assert!(created.stale_base.is_none());
@@ -3534,4 +3537,302 @@ fn agent(
         worktree_path: worktree_path.map(ToOwned::to_owned),
         ..crate::testkit::agent_state("codex", id, last_seen)
     }
+}
+
+#[test]
+fn resolve_trunk_follows_origin_head_before_main_and_master_by_exact_ref() {
+    let resolved = |repo: &Path| {
+        resolve_trunk(repo).map(|trunk| {
+            let short = trunk.short_ref().to_owned();
+            (trunk.default_branch, trunk.full_ref, short)
+        })
+    };
+    let mut results = Vec::new();
+
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = init_test_repo(dir.path());
+        git_run(&repo, ["branch", "develop"]).unwrap();
+        git_run(&repo, ["update-ref", "refs/remotes/origin/develop", "HEAD"]).unwrap();
+        git_run(
+            &repo,
+            [
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/develop",
+            ],
+        )
+        .unwrap();
+        results.push((
+            "origin_head_develop_with_local_develop_and_main",
+            resolved(&repo),
+        ));
+    }
+
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = init_test_repo(dir.path());
+        git_run(&repo, ["update-ref", "refs/remotes/origin/develop", "HEAD"]).unwrap();
+        git_run(
+            &repo,
+            [
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/develop",
+            ],
+        )
+        .unwrap();
+        results.push((
+            "origin_head_develop_remote_only_with_local_main",
+            resolved(&repo),
+        ));
+    }
+
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = init_test_repo(dir.path());
+        git_run(&repo, ["update-ref", "refs/remotes/origin/main", "HEAD"]).unwrap();
+        git_run(
+            &repo,
+            [
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        )
+        .unwrap();
+        results.push(("normal_clone_main", resolved(&repo)));
+    }
+
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = init_test_repo(dir.path());
+        git_run(&repo, ["branch", "master"]).unwrap();
+        results.push(("no_origin_main_before_master", resolved(&repo)));
+        git_run(&repo, ["checkout", "-q", "master"]).unwrap();
+        git_run(&repo, ["branch", "-D", "main"]).unwrap();
+        results.push(("no_origin_master_only", resolved(&repo)));
+    }
+
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = init_test_repo(dir.path());
+        git_run(
+            &repo,
+            [
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/gone",
+            ],
+        )
+        .unwrap();
+        results.push((
+            "dangling_origin_head_falls_through_to_main",
+            resolved(&repo),
+        ));
+        git_run(&repo, ["update-ref", "refs/remotes/origin/main", "HEAD"]).unwrap();
+        git_run(&repo, ["checkout", "-q", "--detach"]).unwrap();
+        git_run(&repo, ["branch", "-D", "main"]).unwrap();
+        results.push((
+            "dangling_origin_head_falls_through_to_origin_main",
+            resolved(&repo),
+        ));
+    }
+
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = init_test_repo(dir.path());
+        git_run(&repo, ["checkout", "-q", "-b", "topic"]).unwrap();
+        git_run(&repo, ["branch", "-D", "main"]).unwrap();
+        git_run(&repo, ["tag", "main"]).unwrap();
+        results.push(("tag_only_main_resolves_none", resolved(&repo)));
+        git_run(&repo, ["branch", "master"]).unwrap();
+        results.push(("tag_main_falls_through_to_master", resolved(&repo)));
+    }
+
+    let expected = vec![
+        (
+            "origin_head_develop_with_local_develop_and_main",
+            Some((
+                "develop".to_owned(),
+                "refs/heads/develop".to_owned(),
+                "develop".to_owned(),
+            )),
+        ),
+        (
+            "origin_head_develop_remote_only_with_local_main",
+            Some((
+                "develop".to_owned(),
+                "refs/remotes/origin/develop".to_owned(),
+                "origin/develop".to_owned(),
+            )),
+        ),
+        (
+            "normal_clone_main",
+            Some((
+                "main".to_owned(),
+                "refs/heads/main".to_owned(),
+                "main".to_owned(),
+            )),
+        ),
+        (
+            "no_origin_main_before_master",
+            Some((
+                "main".to_owned(),
+                "refs/heads/main".to_owned(),
+                "main".to_owned(),
+            )),
+        ),
+        (
+            "no_origin_master_only",
+            Some((
+                "master".to_owned(),
+                "refs/heads/master".to_owned(),
+                "master".to_owned(),
+            )),
+        ),
+        (
+            "dangling_origin_head_falls_through_to_main",
+            Some((
+                "main".to_owned(),
+                "refs/heads/main".to_owned(),
+                "main".to_owned(),
+            )),
+        ),
+        (
+            "dangling_origin_head_falls_through_to_origin_main",
+            Some((
+                "main".to_owned(),
+                "refs/remotes/origin/main".to_owned(),
+                "origin/main".to_owned(),
+            )),
+        ),
+        ("tag_only_main_resolves_none", None),
+        (
+            "tag_main_falls_through_to_master",
+            Some((
+                "master".to_owned(),
+                "refs/heads/master".to_owned(),
+                "master".to_owned(),
+            )),
+        ),
+    ];
+    assert_eq!(results, expected);
+}
+
+#[test]
+fn comparison_and_landing_target_follow_origin_head_over_leftover_local_main() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = init_test_repo(dir.path());
+    git_run(&repo, ["checkout", "-q", "-b", "develop"]).unwrap();
+    let origin = dir.path().join("origin.git");
+    git_run(&repo, ["clone", "--bare", ".", origin.to_str().unwrap()]).unwrap();
+    git_run(&repo, ["remote", "add", "origin", origin.to_str().unwrap()]).unwrap();
+    git_run(&repo, ["fetch", "origin"]).unwrap();
+    git_run(
+        &repo,
+        [
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/develop",
+        ],
+    )
+    .unwrap();
+
+    let config = test_worktree_config(dir.path());
+    let created = create(
+        &repo,
+        &config,
+        Some("feat"),
+        Some(WorktreeBase::Fresh),
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .unwrap();
+    assert_eq!(
+        created.marker.base_branch.as_deref(),
+        Some("origin/develop")
+    );
+    let wt = &created.marker.worktree_path;
+    std::fs::write(wt.join("work.txt"), "done\n").unwrap();
+    git_run(wt, ["add", "work.txt"]).unwrap();
+    git_run(wt, ["commit", "-q", "-m", "work"]).unwrap();
+
+    let plan = landing_plan(&repo, &config, "feat").unwrap();
+    assert_eq!(plan.target, "develop");
+
+    git_run(&repo, ["merge", "--ff-only", "feat"]).unwrap();
+    let mut marker = created.marker.clone();
+    marker.base_branch = Some("deleted-base".to_owned());
+    let memo = LandedMemo::load(wt);
+    let st = status(wt, &marker, &memo).unwrap();
+    assert_eq!(st.target.as_deref(), Some("develop"));
+    assert_eq!(st.landed, LandedVerdict::Landed);
+}
+
+#[test]
+fn landed_proof_and_landing_plan_ignore_tag_named_like_trunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = init_test_repo(dir.path());
+    git_run(&repo, ["checkout", "-q", "-b", "develop"]).unwrap();
+    git_run(&repo, ["update-ref", "refs/remotes/origin/develop", "HEAD"]).unwrap();
+    git_run(
+        &repo,
+        [
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/develop",
+        ],
+    )
+    .unwrap();
+
+    let config = test_worktree_config(dir.path());
+    let created = create(
+        &repo,
+        &config,
+        Some("feat"),
+        Some(WorktreeBase::Head),
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .unwrap();
+    let wt = &created.marker.worktree_path;
+    std::fs::write(wt.join("work.txt"), "unlanded\n").unwrap();
+    git_run(wt, ["add", "work.txt"]).unwrap();
+    git_run(wt, ["commit", "-q", "-m", "unlanded work"]).unwrap();
+    git_run(wt, ["tag", "develop", "HEAD"]).unwrap();
+
+    let marker = &created.marker;
+    assert_eq!(marker.base_branch.as_deref(), Some("develop"));
+
+    let memo = LandedMemo::load(wt);
+    let st = status(wt, marker, &memo).unwrap();
+    assert_eq!(st.target.as_deref(), Some("develop"));
+    assert_eq!(st.ahead, Some(1));
+    assert_eq!(st.landed, LandedVerdict::Unlanded);
+    assert!(!branch_landed(&repo, marker, &memo));
+
+    let plan = landing_plan(&repo, &config, "feat").unwrap();
+    assert_eq!(plan.target, "develop");
+
+    let stacked = create(
+        &repo,
+        &config,
+        Some("child"),
+        Some(WorktreeBase::Explicit("feat".to_owned())),
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .unwrap();
+    let child_wt = &stacked.marker.worktree_path;
+    std::fs::write(child_wt.join("child.txt"), "child\n").unwrap();
+    git_run(child_wt, ["add", "child.txt"]).unwrap();
+    git_run(child_wt, ["commit", "-q", "-m", "child work"]).unwrap();
+    let child_st = status(child_wt, &stacked.marker, &memo).unwrap();
+    assert_eq!(child_st.target.as_deref(), Some("feat"));
+    assert_eq!(child_st.ahead, Some(1));
+    assert_eq!(child_st.landed, LandedVerdict::Unlanded);
 }

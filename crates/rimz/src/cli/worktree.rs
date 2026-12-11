@@ -48,7 +48,8 @@ enum WorktreeSubcmd {
         #[arg(value_name = "NAME")]
         name: Option<String>,
         /// Base: `head` (main checkout's HEAD, default unless [agents.worktree] base is set),
-        /// `fresh` (origin/HEAD as last fetched), or any ref.
+        /// `fresh` (the remote-tracking ref of the repository's default branch as last fetched:
+        /// `origin/HEAD`, then `main`, then `master`), or any ref.
         #[arg(long, value_parser = parse_base)]
         base: Option<WorktreeBase>,
         /// Create a new worktree from a pull request number or URL; when a tree already records
@@ -1616,6 +1617,20 @@ mod tests {
                 vec![warning.to_owned()]
             )
         );
+    }
+
+    #[test]
+    fn worktree_new_base_help_describes_fresh_as_default_branch_remote_ref() {
+        use clap::CommandFactory;
+        let cmd = <crate::cli::Cli as CommandFactory>::command();
+        let worktree = cmd.find_subcommand("worktree").expect("worktree subcmd");
+        let new = worktree.find_subcommand("new").expect("worktree new");
+        let help = new.clone().render_long_help().to_string();
+        assert!(
+            help.contains("the remote-tracking ref of the repository's default branch"),
+            "{help}"
+        );
+        assert!(!help.contains("origin/HEAD as last fetched"), "{help}");
     }
 
     fn inspected_worktree(landed: rimz::worktree::LandedVerdict) -> InspectedWorktree {

@@ -1000,12 +1000,13 @@ pub fn create(
         WorktreeBase::Explicit(remote_ref) if team_trunk => Some(remote_ref),
         _ => None,
     };
-    let checkout_base_ref = match remote_trunk {
-        Some(remote_ref) => format!("refs/remotes/{remote_ref}"),
-        None => base.as_refspec().to_owned(),
+    let base_branch = resolve_base_branch(repo_root, &base);
+    let checkout_base_ref = match (remote_trunk, &base, base_branch.as_deref()) {
+        (Some(remote_ref), _, _) => format!("refs/remotes/{remote_ref}"),
+        (None, WorktreeBase::Fresh, Some(remote_ref)) => format!("refs/remotes/{remote_ref}"),
+        _ => base.as_refspec().to_owned(),
     };
     let base_ref = resolve_base_commit(repo_root, &checkout_base_ref)?;
-    let base_branch = resolve_base_branch(repo_root, &base);
     let stale_base = match remote_trunk {
         Some(_) => None,
         None => base_branch
@@ -1033,16 +1034,17 @@ pub fn create(
 }
 
 fn fetch_team_trunk(repo_root: &Path) -> (WorktreeBase, Option<TrunkFetchFailure>) {
-    let cached_head = git_stdout(repo_root, ["symbolic-ref", "refs/remotes/origin/HEAD"])
-        .ok()
-        .and_then(|head| {
-            head.strip_prefix("refs/remotes/origin/")
-                .map(|branch| format!("origin/{branch}"))
-        });
+    let cached_head = origin_head_target(repo_root)
+        .as_deref()
+        .and_then(origin_head_branch)
+        .map(|branch| format!("origin/{branch}"));
     let mut remote_ref = cached_head.clone().unwrap_or_else(|| {
         format!(
             "origin/{}",
-            trunk_ref(repo_root).as_deref().unwrap_or("HEAD")
+            resolve_trunk(repo_root)
+                .map(|trunk| trunk.default_branch)
+                .as_deref()
+                .unwrap_or("HEAD")
         )
     });
     let fetched = (|| -> Result<()> {
@@ -1322,7 +1324,7 @@ pub fn landing_plan(repo_root: &Path, config: &WorktreeConfig, name: &str) -> Re
         .and_then(|target| {
             let symbolic = git_stdout(
                 &managed.path,
-                ["rev-parse", "--symbolic-full-name", &target],
+                ["rev-parse", "--symbolic-full-name", &target.git_ref],
             )
             .ok()?;
             if let Some(branch) = symbolic.strip_prefix("refs/heads/") {
@@ -1346,11 +1348,10 @@ pub fn landing_plan(repo_root: &Path, config: &WorktreeConfig, name: &str) -> Re
                 .iter()
                 .find_map(|(branch, upstream)| (*upstream == remote).then(|| (*branch).to_owned()))
                 .or_else(|| {
-                    let trunk = trunk_ref(repo_root)?;
-                    let trunk = trunk.strip_prefix("origin/").unwrap_or(&trunk);
-                    branches
-                        .iter()
-                        .find_map(|(branch, _)| (*branch == trunk).then(|| (*branch).to_owned()))
+                    let trunk = resolve_trunk(repo_root)?;
+                    branches.iter().find_map(|(branch, _)| {
+                        (*branch == trunk.default_branch).then(|| (*branch).to_owned())
+                    })
                 })
         })
         .ok_or_else(|| WorktreeErr::NoLandingTarget {
@@ -1576,7 +1577,7 @@ pub fn remove_marked_worktree(
     hooks: &WorktreeHooks,
     memo: &LandedMemo,
 ) -> Result<RemovalOutcome> {
-    let target = comparison_ref(repo_root, marker, memo);
+    let target = comparison_ref(repo_root, marker, memo).map(|comparison| comparison.display);
     remove_checkout(repo_root, path, marker, force, hooks)?;
     let branch_tip = git_stdout(
         repo_root,
@@ -1755,14 +1756,14 @@ pub fn status(
     let porcelain = git_stdout(worktree, ["status", "--porcelain"])?;
     let target = comparison_ref(worktree, marker, memo);
     let (landed, ahead) = target
-        .as_deref()
-        .map(|comparison| memo.proof(worktree, comparison, "HEAD"))
+        .as_ref()
+        .map(|comparison| memo.proof(worktree, &comparison.git_ref, "HEAD"))
         .unwrap_or((LandedVerdict::Unknown, None));
     Ok(WorktreeStatus {
         changed_files: porcelain.lines().count().try_into().unwrap_or(u32::MAX),
         ahead,
         landed,
-        target,
+        target: target.map(|comparison| comparison.display),
     })
 }
 
@@ -2487,7 +2488,9 @@ fn stale_base(repo_root: &Path, branch: &str) -> Option<StaleBase> {
 fn resolve_base_branch(repo_root: &Path, base: &WorktreeBase) -> Option<String> {
     match base {
         WorktreeBase::Head => current_branch(repo_root),
-        WorktreeBase::Fresh => origin_head(repo_root),
+        WorktreeBase::Fresh => {
+            resolve_trunk(repo_root).map(|trunk| format!("origin/{}", trunk.default_branch))
+        }
         WorktreeBase::Explicit(value) => resolve_explicit_base_branch(repo_root, value),
     }
     .filter(|name| !name.trim().is_empty())
@@ -2513,36 +2516,112 @@ pub fn current_branch(repo_root: &Path) -> Option<String> {
     git_stdout(repo_root, ["symbolic-ref", "--short", "HEAD"]).ok()
 }
 
-fn origin_head(repo_root: &Path) -> Option<String> {
-    git_stdout(
-        repo_root,
-        ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-    )
-    .ok()
+struct ComparisonRef {
+    display: String,
+    git_ref: String,
 }
 
-fn comparison_ref(cwd: &Path, marker: &WorktreeMarker, memo: &LandedMemo) -> Option<String> {
-    let trunk = trunk_ref(cwd);
-    if let Some(base_branch) = marker.base_branch.as_deref()
-        && ref_resolves(cwd, base_branch)
-        && !base_branch_superseded(cwd, base_branch, trunk.as_deref(), memo)
-    {
-        return Some(base_branch.to_owned());
+impl ComparisonRef {
+    fn from_trunk(trunk: &ResolvedTrunk) -> Self {
+        Self {
+            display: trunk.short_ref().to_owned(),
+            git_ref: trunk.full_ref.clone(),
+        }
     }
-    trunk.or_else(|| {
-        base_ref_is_snapshot_commit(cwd, &marker.base_ref).then(|| marker.base_ref.clone())
+}
+
+fn comparison_ref(cwd: &Path, marker: &WorktreeMarker, memo: &LandedMemo) -> Option<ComparisonRef> {
+    let trunk = resolve_trunk(cwd);
+    if let Some(base_branch) = marker.base_branch.as_deref()
+        && !trunk
+            .is_some_and(|trunk| base_branch == trunk.short_ref() || base_branch == trunk.full_ref)
+        && ref_resolves(cwd, base_branch)
+        && !base_branch_superseded(cwd, base_branch, trunk.as_ref(), memo)
+    {
+        return Some(ComparisonRef {
+            display: base_branch.to_owned(),
+            git_ref: base_branch.to_owned(),
+        });
+    }
+    trunk.as_ref().map(ComparisonRef::from_trunk).or_else(|| {
+        base_ref_is_snapshot_commit(cwd, &marker.base_ref).then(|| ComparisonRef {
+            display: marker.base_ref.clone(),
+            git_ref: marker.base_ref.clone(),
+        })
     })
 }
 
-/// The repository trunk for landed comparisons: the first of `main`, `master`,
-/// or the `origin/HEAD` default branch that resolves in this worktree.
-fn trunk_ref(cwd: &Path) -> Option<String> {
-    for candidate in ["main", "master"] {
-        if ref_resolves(cwd, candidate) {
-            return Some(candidate.to_owned());
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResolvedTrunk {
+    pub(crate) default_branch: String,
+    pub(crate) full_ref: String,
+}
+
+impl ResolvedTrunk {
+    pub(crate) fn short_ref(&self) -> &str {
+        self.full_ref
+            .strip_prefix("refs/heads/")
+            .or_else(|| self.full_ref.strip_prefix("refs/remotes/"))
+            .unwrap_or(&self.full_ref)
+    }
+}
+
+pub(crate) const ORIGIN_HEAD_REF: &str = "refs/remotes/origin/HEAD";
+const ORIGIN_REMOTE_PREFIX: &str = "refs/remotes/origin/";
+
+pub(crate) fn resolve_trunk(cwd: &Path) -> Option<ResolvedTrunk> {
+    let origin_head = origin_head_target(cwd);
+    resolve_trunk_with(origin_head.as_deref(), |full_ref| {
+        ref_resolves(cwd, full_ref).then_some(())
+    })
+    .map(|(trunk, ())| trunk)
+}
+
+pub(crate) fn resolve_trunk_with<T>(
+    origin_head_target: Option<&str>,
+    mut lookup_ref: impl FnMut(&str) -> Option<T>,
+) -> Option<(ResolvedTrunk, T)> {
+    let mut candidates = Vec::with_capacity(3);
+    if let Some(branch) = origin_head_target.and_then(origin_head_branch) {
+        candidates.push(branch);
+    }
+    for fallback in ["main", "master"] {
+        if !candidates.contains(&fallback) {
+            candidates.push(fallback);
         }
     }
-    origin_head(cwd).filter(|head| ref_resolves(cwd, head))
+    for branch in candidates {
+        let local_ref = format!("refs/heads/{branch}");
+        if let Some(value) = lookup_ref(&local_ref) {
+            return Some((
+                ResolvedTrunk {
+                    default_branch: branch.to_owned(),
+                    full_ref: local_ref,
+                },
+                value,
+            ));
+        }
+        let remote_ref = format!("{ORIGIN_REMOTE_PREFIX}{branch}");
+        if let Some(value) = lookup_ref(&remote_ref) {
+            return Some((
+                ResolvedTrunk {
+                    default_branch: branch.to_owned(),
+                    full_ref: remote_ref,
+                },
+                value,
+            ));
+        }
+    }
+    None
+}
+
+fn origin_head_target(cwd: &Path) -> Option<String> {
+    git_stdout(cwd, ["symbolic-ref", "-q", ORIGIN_HEAD_REF]).ok()
+}
+
+fn origin_head_branch(target: &str) -> Option<&str> {
+    let branch = target.strip_prefix(ORIGIN_REMOTE_PREFIX)?;
+    (!branch.is_empty() && !branch.starts_with('-') && !branch.contains("..")).then_some(branch)
 }
 
 /// A base branch is a live destination until its own commits have landed on the
@@ -2552,15 +2631,16 @@ fn trunk_ref(cwd: &Path) -> Option<String> {
 fn base_branch_superseded(
     cwd: &Path,
     base_branch: &str,
-    trunk: Option<&str>,
+    trunk: Option<&ResolvedTrunk>,
     memo: &LandedMemo,
 ) -> bool {
     let Some(trunk) = trunk else {
         return false;
     };
-    base_branch != trunk
-        && !is_ancestor(cwd, base_branch, trunk)
-        && memo.proof(cwd, trunk, base_branch).0 == LandedVerdict::Landed
+    if is_ancestor(cwd, base_branch, &trunk.full_ref) {
+        return false;
+    }
+    memo.proof(cwd, &trunk.full_ref, base_branch).0 == LandedVerdict::Landed
 }
 
 /// Whether the checkout's HEAD is published beyond the tree: in its branch's upstream, or in the PR
@@ -2884,7 +2964,7 @@ fn branch_landed(repo_root: &Path, marker: &WorktreeMarker, memo: &LandedMemo) -
     let Some(comparison) = comparison_ref(repo_root, marker, memo) else {
         return false;
     };
-    memo.proof(repo_root, &comparison, &marker.branch).0 == LandedVerdict::Landed
+    memo.proof(repo_root, &comparison.git_ref, &marker.branch).0 == LandedVerdict::Landed
 }
 
 fn force_delete_branch(repo_root: &Path, branch: &str) -> Result<BranchDeletion> {

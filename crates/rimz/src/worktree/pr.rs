@@ -15,7 +15,7 @@ use super::{
     Result, WorktreeCreateTarget, WorktreeErr, WorktreeMarker, add_worktree, discover_owned,
     ensure_repo, git_network_output, git_run, git_stdout, is_ancestor, list_worktrees,
     read_marker_for_worktree, resolve_base_commit, resolve_branch, resolve_fresh_worktree,
-    trunk_ref,
+    resolve_trunk,
 };
 
 const PR_HEAD_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -530,8 +530,12 @@ fn add_pr_worktree(
 }
 
 fn pr_marker_provenance(repo_root: &Path, pr_head: &str, pr_number: u64) -> MarkerProvenance {
-    let base_branch = trunk_ref(repo_root);
-    let base_ref_name = base_branch.as_deref().unwrap_or("origin/HEAD");
+    let trunk = resolve_trunk(repo_root);
+    let base_branch = trunk.as_ref().map(|trunk| trunk.short_ref().to_owned());
+    let base_ref_name = trunk
+        .as_ref()
+        .map(|trunk| trunk.full_ref.as_str())
+        .unwrap_or(super::ORIGIN_HEAD_REF);
     let base_ref =
         resolve_base_commit(repo_root, base_ref_name).unwrap_or_else(|_| pr_head.to_owned());
     MarkerProvenance {
