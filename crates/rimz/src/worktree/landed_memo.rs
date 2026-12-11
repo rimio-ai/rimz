@@ -3,10 +3,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::{LandedVerdict, content_landed, git_stdout, rev_list_count};
+use super::{LandedVerdict, content_landed, git_stdout, git_stdout_bounded, rev_list_count};
 use crate::utils::time::unix_now_ms;
 
 const VERSION: u32 = 1;
@@ -37,21 +39,32 @@ impl Default for File {
 pub struct LandedMemo {
     path: Option<PathBuf>,
     entries: Mutex<HashMap<String, Entry>>,
+    dirty: AtomicBool,
 }
 
 impl LandedMemo {
     pub fn load(checkout: &Path) -> Self {
-        let path = git_stdout(
+        Self::load_with_timeout(checkout, None)
+    }
+
+    pub(crate) fn load_bounded(checkout: &Path, timeout: Duration) -> Self {
+        Self::load_with_timeout(checkout, Some(timeout))
+    }
+
+    fn load_with_timeout(checkout: &Path, timeout: Option<Duration>) -> Self {
+        let path = git_stdout_bounded(
             checkout,
             ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            timeout,
         )
         .ok()
         .filter(|_| {
-            git_stdout(checkout, ["rev-parse", "--is-shallow-repository"])
+            git_stdout_bounded(checkout, ["rev-parse", "--is-shallow-repository"], timeout)
                 .is_ok_and(|shallow| shallow == "false")
-                && git_stdout(
+                && git_stdout_bounded(
                     checkout,
                     ["for-each-ref", "--format=%(refname)", "refs/replace/"],
+                    timeout,
                 )
                 .is_ok_and(|refs| refs.is_empty())
         })
@@ -60,7 +73,26 @@ impl LandedMemo {
         Self {
             path,
             entries: Mutex::new(entries),
+            dirty: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn save_if_dirty(&self) {
+        if self.dirty.swap(false, Ordering::AcqRel) {
+            self.save();
+        }
+    }
+
+    pub(crate) fn proof_oids(
+        &self,
+        cwd: &Path,
+        comparison_oid: &str,
+        head_oid: &str,
+        ahead: u32,
+        timeout: Option<Duration>,
+    ) -> LandedVerdict {
+        self.proof_for_oids_with(cwd, comparison_oid, head_oid, timeout, || Some(ahead))
+            .0
     }
 
     pub fn save(&self) {
@@ -113,7 +145,20 @@ impl LandedMemo {
         let (Some(comparison), Some(head)) = (oids.next(), oids.next()) else {
             return (LandedVerdict::Unknown, None);
         };
-        let key = format!("{comparison}:{head}");
+        self.proof_for_oids_with(cwd, comparison, head, None, || {
+            rev_list_count(cwd, &format!("{comparison}..{head}"))
+        })
+    }
+
+    fn proof_for_oids_with(
+        &self,
+        cwd: &Path,
+        comparison_oid: &str,
+        head_oid: &str,
+        timeout: Option<Duration>,
+        resolve_ahead: impl FnOnce() -> Option<u32>,
+    ) -> (LandedVerdict, Option<u32>) {
+        let key = format!("{comparison_oid}:{head_oid}");
         if self.path.is_some()
             && let Some(entry) = self
                 .entries
@@ -131,10 +176,10 @@ impl LandedMemo {
                 Some(entry.ahead),
             );
         }
-        let Some(ahead) = rev_list_count(cwd, &format!("{comparison}..{head}")) else {
+        let Some(ahead) = resolve_ahead() else {
             return (LandedVerdict::Unknown, None);
         };
-        let landed = content_landed(cwd, comparison, head);
+        let landed = content_landed(cwd, comparison_oid, head_oid, Some(ahead), timeout);
         if self.path.is_some() && landed != LandedVerdict::Unknown {
             self.entries
                 .lock()
@@ -147,6 +192,7 @@ impl LandedMemo {
                         seen_at_ms: unix_now_ms(),
                     },
                 );
+            self.dirty.store(true, Ordering::Release);
         }
         (landed, Some(ahead))
     }

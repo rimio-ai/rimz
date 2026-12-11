@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use jiff::SignedDuration;
@@ -49,6 +50,9 @@ pub struct DiffStatsCache {
     pub entries: BTreeMap<String, DiffStatsCacheEntry>,
 }
 
+type FirstParentSet = Arc<HashSet<String>>;
+type FirstParentSlot = Arc<OnceLock<Option<FirstParentSet>>>;
+
 /// Long-lived producer state for content-derived Git facts that do not belong
 /// in the renderer-consumed cache. Unneeded roots retain only unexpired lock windows.
 #[derive(Debug, Default)]
@@ -56,6 +60,8 @@ pub(super) struct GitRefreshState {
     untracked: HashMap<String, UntrackedLineMemo>,
     hibernated: BTreeSet<String>,
     index_refresh: HashMap<String, IndexRefreshState>,
+    first_parents: HashMap<PathBuf, (String, FirstParentSet)>,
+    path_repos: HashMap<String, PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -87,6 +93,11 @@ impl GitRefreshState {
                     now.saturating_duration_since(started) < INDEX_REFRESH_INTERVAL
                 })
         });
+        self.path_repos
+            .retain(|path, _| needed.iter().any(|needed| needed == path));
+        let active_repos: HashSet<&PathBuf> = self.path_repos.values().collect();
+        self.first_parents
+            .retain(|repo, _| active_repos.contains(repo));
     }
 
     fn replace_if_successful(&mut self, path: String, memo: Option<UntrackedLineMemo>) {
@@ -94,6 +105,141 @@ impl GitRefreshState {
             self.untracked.insert(path, memo);
         }
     }
+
+    fn record_repo(&mut self, path: String, common_dir: Option<PathBuf>) {
+        match common_dir {
+            Some(common_dir) => {
+                self.path_repos.insert(path, common_dir);
+            }
+            None => {
+                self.path_repos.remove(&path);
+            }
+        }
+    }
+
+    fn record_first_parents(&mut self, scanned: Vec<(PathBuf, String, FirstParentSet)>) {
+        for (repo, trunk_sha, commits) in scanned {
+            self.first_parents.insert(repo, (trunk_sha, commits));
+        }
+    }
+}
+
+#[derive(Default)]
+struct PassLandedMemos {
+    by_repo: Mutex<HashMap<PathBuf, Arc<OnceLock<worktree::LandedMemo>>>>,
+}
+
+impl PassLandedMemos {
+    fn proof_oids(
+        &self,
+        repo_common_dir: &Path,
+        worktree: &Path,
+        comparison_oid: &str,
+        head_oid: &str,
+        ahead: u32,
+    ) -> LandedVerdict {
+        let slot = {
+            let mut guard = self
+                .by_repo
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(
+                guard
+                    .entry(repo_common_dir.to_path_buf())
+                    .or_insert_with(|| Arc::new(OnceLock::new())),
+            )
+        };
+        let memo = slot.get_or_init(|| {
+            worktree::LandedMemo::load_bounded(worktree, super::GIT_COMMAND_TIMEOUT)
+        });
+        memo.proof_oids(
+            worktree,
+            comparison_oid,
+            head_oid,
+            ahead,
+            Some(super::GIT_COMMAND_TIMEOUT),
+        )
+    }
+
+    fn save_dirty(&self) {
+        let slots: Vec<Arc<OnceLock<worktree::LandedMemo>>> = self
+            .by_repo
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        for slot in slots {
+            if let Some(memo) = slot.get() {
+                memo.save_if_dirty();
+            }
+        }
+    }
+}
+
+struct PassFirstParents<'a> {
+    prior: &'a HashMap<PathBuf, (String, FirstParentSet)>,
+    scanned: Mutex<HashMap<(PathBuf, String), FirstParentSlot>>,
+}
+
+impl<'a> PassFirstParents<'a> {
+    fn new(prior: &'a HashMap<PathBuf, (String, FirstParentSet)>) -> Self {
+        Self {
+            prior,
+            scanned: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn contains(
+        &self,
+        repo_common_dir: &Path,
+        trunk_sha: &str,
+        worktree: &Path,
+        head_sha: &str,
+    ) -> Option<bool> {
+        if let Some((cached_trunk, commits)) = self.prior.get(repo_common_dir)
+            && cached_trunk == trunk_sha
+        {
+            return Some(commits.contains(head_sha));
+        }
+        let slot = {
+            let mut guard = self
+                .scanned
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(
+                guard
+                    .entry((repo_common_dir.to_path_buf(), trunk_sha.to_owned()))
+                    .or_insert_with(|| Arc::new(OnceLock::new())),
+            )
+        };
+        let commits = slot.get_or_init(|| {
+            worktree::trunk_first_parent_commits(
+                worktree,
+                trunk_sha,
+                Some(super::GIT_COMMAND_TIMEOUT),
+            )
+            .map(Arc::new)
+        });
+        commits.as_ref().map(|commits| commits.contains(head_sha))
+    }
+
+    fn into_succeeded(self) -> Vec<(PathBuf, String, FirstParentSet)> {
+        self.scanned
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .into_iter()
+            .filter_map(|((repo, trunk_sha), slot)| {
+                let commits = slot.get()?.as_ref().map(Arc::clone)?;
+                Some((repo, trunk_sha, commits))
+            })
+            .collect()
+    }
+}
+
+struct CommitRefreshPass<'a> {
+    memos: &'a PassLandedMemos,
+    first_parents: &'a PassFirstParents<'a>,
 }
 
 type UntrackedLineMemo = BTreeMap<String, UntrackedLineMemoEntry>;
@@ -124,6 +270,16 @@ impl WorktreeRootsCache {
     pub(in crate::sidebar) fn is_fresh(&self, now_ms: u64) -> bool {
         now_ms.saturating_sub(self.refreshed_at_ms) <= WORKTREE_ROOTS_TTL.as_millis() as u64
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(in crate::sidebar) struct CommitFactsKey {
+    pub head_sha: String,
+    pub trunk_sha: String,
+    pub trunk: String,
+    pub clean: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker_base_ref: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -204,6 +360,8 @@ pub struct DiffStatsCacheEntry {
     /// `None` without stats or a successful status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub untracked_added: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::sidebar) commit_key: Option<CommitFactsKey>,
 }
 
 impl DiffStatsCacheEntry {
@@ -456,13 +614,18 @@ fn refresh_diff_stats(
             let mut cache: DiffStatsCache = atomic::read_json_cache(cache_path);
             let refreshed = refresh_entries(&select(&cache), &cache, now_ms, pass, state);
             let pruned = prune_retired(&mut cache, needed, now_ms);
-            let changed = pruned || !refreshed.is_empty();
-            for (path, entry, memo, index_refresh) in refreshed {
-                cache.entries.insert(path.clone(), entry);
+            let changed = pruned || !refreshed.entries.is_empty();
+            refreshed.memos.save_dirty();
+            state.record_first_parents(refreshed.first_parents);
+            for item in refreshed.entries {
+                cache.entries.insert(item.path.clone(), item.entry);
                 if pass == GitPass::Host {
-                    state.index_refresh.insert(path.clone(), index_refresh);
+                    state
+                        .index_refresh
+                        .insert(item.path.clone(), item.index_refresh);
                 }
-                state.replace_if_successful(path, memo);
+                state.record_repo(item.path.clone(), item.common_dir);
+                state.replace_if_successful(item.path, item.untracked_memo);
             }
             if changed && let Err(err) = atomic::write_temp_then_rename_cache(cache_path, &cache) {
                 tracing::warn!(path = %cache_path.display(), error = %err, "sidebar diff-stats cache write failed");
@@ -473,14 +636,17 @@ fn refresh_diff_stats(
         // frame, without overwriting the elected producer's map.
         Coalesced::ProduceLocal => {
             let mut cache = cache;
-            for (path, entry, memo, index_refresh) in
-                refresh_entries(&selection, &cache, now_ms, pass, state)
-            {
-                cache.entries.insert(path.clone(), entry);
+            let refreshed = refresh_entries(&selection, &cache, now_ms, pass, state);
+            state.record_first_parents(refreshed.first_parents);
+            for item in refreshed.entries {
+                cache.entries.insert(item.path.clone(), item.entry);
                 if pass == GitPass::Host {
-                    state.index_refresh.insert(path.clone(), index_refresh);
+                    state
+                        .index_refresh
+                        .insert(item.path.clone(), item.index_refresh);
                 }
-                state.replace_if_successful(path, memo);
+                state.record_repo(item.path.clone(), item.common_dir);
+                state.replace_if_successful(item.path, item.untracked_memo);
             }
             cache
         }
@@ -675,6 +841,19 @@ struct CommitFacts {
     landed: Option<bool>,
     did_work: Option<bool>,
     from_pr: Option<u64>,
+    complete: bool,
+}
+
+struct CommitInputs<'a> {
+    worktree: &'a Path,
+    base: Option<&'a str>,
+    refs: Option<&'a super::git_refs::GitRefs>,
+    trunk_name: Option<&'a str>,
+    trunk_rev: Option<&'a str>,
+    clean: Option<bool>,
+    head_sha: Option<&'a str>,
+    marker: Option<&'a worktree::WorktreeMarker>,
+    marker_ok: bool,
 }
 
 #[derive(Default)]
@@ -695,12 +874,19 @@ const MAX_PARALLEL_GIT: usize = 8;
 /// it but are always selected, first.
 const MAX_HOST_PASS_ENTRIES: usize = 8;
 
-type RefreshedEntry = (
-    String,
-    DiffStatsCacheEntry,
-    Option<UntrackedLineMemo>,
-    IndexRefreshState,
-);
+struct RefreshedEntry {
+    path: String,
+    entry: DiffStatsCacheEntry,
+    untracked_memo: Option<UntrackedLineMemo>,
+    index_refresh: IndexRefreshState,
+    common_dir: Option<PathBuf>,
+}
+
+struct RefreshedEntries {
+    entries: Vec<RefreshedEntry>,
+    memos: PassLandedMemos,
+    first_parents: Vec<(PathBuf, String, FirstParentSet)>,
+}
 
 /// Refresh several worktrees' due diff-stats facts concurrently, returning each
 /// path's merged entry. Independent worktrees run in parallel — bounded to
@@ -713,8 +899,14 @@ fn refresh_entries(
     now_ms: u64,
     pass: GitPass,
     state: &GitRefreshState,
-) -> Vec<RefreshedEntry> {
-    crate::utils::parallel::bounded_map(
+) -> RefreshedEntries {
+    let memos = PassLandedMemos::default();
+    let first_parents = PassFirstParents::new(&state.first_parents);
+    let commit_pass = CommitRefreshPass {
+        memos: &memos,
+        first_parents: &first_parents,
+    };
+    let entries = crate::utils::parallel::bounded_map(
         crate::lane::current(),
         MAX_PARALLEL_GIT,
         paths,
@@ -730,17 +922,29 @@ fn refresh_entries(
                 .get(path.as_str())
                 .copied()
                 .unwrap_or_default();
-            let (entry, memo) = refresh_entry_with_memo(
+            let (entry, untracked_memo, common_dir) = refresh_entry_with_memo(
                 path,
                 prior.as_ref(),
                 *due,
                 now_ms,
                 &prior_memo,
                 (pass == GitPass::Host).then_some(&mut index_refresh),
+                &commit_pass,
             );
-            (path.clone(), entry, memo, index_refresh)
+            RefreshedEntry {
+                path: path.clone(),
+                entry,
+                untracked_memo,
+                index_refresh,
+                common_dir,
+            }
         },
-    )
+    );
+    RefreshedEntries {
+        entries,
+        memos,
+        first_parents: first_parents.into_succeeded(),
+    }
 }
 
 /// Produce a merged diff-stats entry for one worktree path. The trunk and
@@ -753,7 +957,23 @@ fn refresh_entry(
     prior: Option<&DiffStatsCacheEntry>,
     due: DueFacts,
 ) -> DiffStatsCacheEntry {
-    refresh_entry_with_memo(path, prior, due, unix_now_ms(), &Default::default(), None).0
+    let memos = PassLandedMemos::default();
+    let empty_first_parents = HashMap::new();
+    let first_parents = PassFirstParents::new(&empty_first_parents);
+    let commit_pass = CommitRefreshPass {
+        memos: &memos,
+        first_parents: &first_parents,
+    };
+    refresh_entry_with_memo(
+        path,
+        prior,
+        due,
+        unix_now_ms(),
+        &Default::default(),
+        None,
+        &commit_pass,
+    )
+    .0
 }
 
 fn refresh_entry_with_memo(
@@ -763,15 +983,33 @@ fn refresh_entry_with_memo(
     now_ms: u64,
     prior_memo: &UntrackedLineMemo,
     index_refresh: Option<&mut IndexRefreshState>,
-) -> (DiffStatsCacheEntry, Option<UntrackedLineMemo>) {
+    commit_pass: &CommitRefreshPass<'_>,
+) -> (
+    DiffStatsCacheEntry,
+    Option<UntrackedLineMemo>,
+    Option<PathBuf>,
+) {
     let mut entry = prior.cloned().unwrap_or_default();
     let worktree = Path::new(path);
     let refs = super::git_refs::resolve(worktree);
+    let common_dir = refs.as_ref().map(|refs| refs.common_dir.clone());
     let (trunk_name, trunk_rev) = match refs.as_ref() {
         Some(refs) => (Some(refs.trunk_name.clone()), Some(refs.trunk_sha.clone())),
-        None => worktree::resolve_trunk(worktree)
-            .map(|trunk| (Some(trunk.short_ref().to_owned()), Some(trunk.full_ref)))
-            .unwrap_or((None, None)),
+        None => {
+            let Ok(trunk) = worktree::resolve_trunk_bounded(worktree, super::GIT_COMMAND_TIMEOUT)
+            else {
+                if due.local {
+                    entry.refreshed_at_ms = now_ms;
+                }
+                if due.commit {
+                    entry.commit_refreshed_at_ms = Some(now_ms);
+                }
+                return (entry, None, None);
+            };
+            trunk
+                .map(|trunk| (trunk.short_ref().to_owned(), trunk.full_ref))
+                .unzip()
+        }
     };
     let trunk_changed = prior.is_some_and(|prior| prior.trunk != trunk_name);
     let commit_due = due.commit || trunk_changed;
@@ -825,23 +1063,39 @@ fn refresh_entry_with_memo(
     if commit_due {
         // Read marker provenance even when git ancestry facts are reusable so
         // entries written before `from_pr` existed upgrade on their next tick.
-        let marker = worktree::read_marker_from_checkout_metadata(worktree)
-            .ok()
-            .flatten();
+        let marker_read = worktree::read_marker_from_checkout_metadata(worktree);
+        let marker_ok = marker_read.is_ok();
+        let marker = marker_read.ok().flatten();
         entry.from_pr = marker.as_ref().and_then(|marker| marker.from_pr);
-        let reuse = refs
+        let expected_commit_key =
+            marker_ok
+                .then_some(refs.as_ref())
+                .flatten()
+                .map(|refs| CommitFactsKey {
+                    head_sha: refs.head_sha.clone(),
+                    trunk_sha: refs.trunk_sha.clone(),
+                    trunk: refs.trunk_name.clone(),
+                    clean: entry.clean,
+                    marker_base_ref: marker.as_ref().map(|marker| marker.base_ref.clone()),
+                });
+        let reuse = expected_commit_key
             .as_ref()
             .zip(prior)
-            .is_some_and(|(refs, prior)| cached_commit_facts_match(prior, refs, entry.clean));
+            .is_some_and(|(expected, prior)| prior.commit_key.as_ref() == Some(expected));
         if !reuse {
             let commit = refresh_commit_facts(
-                worktree,
-                base.as_deref(),
-                trunk_name.as_deref(),
-                trunk_rev.as_deref(),
-                entry.clean,
-                head.head_sha.as_deref(),
-                marker.as_ref(),
+                &CommitInputs {
+                    worktree,
+                    base: base.as_deref(),
+                    refs: refs.as_ref(),
+                    trunk_name: trunk_name.as_deref(),
+                    trunk_rev: trunk_rev.as_deref(),
+                    clean: entry.clean,
+                    head_sha: head.head_sha.as_deref(),
+                    marker: marker.as_ref(),
+                    marker_ok,
+                },
+                commit_pass,
             );
             entry.commits = commit.commits;
             entry.behind = commit.behind;
@@ -849,6 +1103,7 @@ fn refresh_entry_with_memo(
             entry.landed = commit.landed;
             entry.did_work = commit.did_work;
             entry.from_pr = commit.from_pr;
+            entry.commit_key = commit.complete.then_some(expected_commit_key).flatten();
         }
     }
     if let Some(refs) = refs {
@@ -867,7 +1122,7 @@ fn refresh_entry_with_memo(
     if commit_due {
         entry.commit_refreshed_at_ms = Some(now_ms);
     }
-    (entry, replacement_memo)
+    (entry, replacement_memo, common_dir)
 }
 
 fn cached_refs_match(prior: &DiffStatsCacheEntry, refs: &super::git_refs::GitRefs) -> bool {
@@ -875,19 +1130,6 @@ fn cached_refs_match(prior: &DiffStatsCacheEntry, refs: &super::git_refs::GitRef
         && prior.trunk_sha.as_deref() == Some(refs.trunk_sha.as_str())
         && prior.trunk.as_deref() == Some(refs.trunk_name.as_str())
         && prior.merge_base.is_some()
-}
-
-fn cached_commit_facts_match(
-    prior: &DiffStatsCacheEntry,
-    refs: &super::git_refs::GitRefs,
-    clean: Option<bool>,
-) -> bool {
-    cached_refs_match(prior, refs)
-        && prior.commit_refreshed_at_ms.is_some()
-        && prior.clean == clean
-        && prior.commits.is_some()
-        && prior.behind.is_some()
-        && landed_fact_reusable(prior)
 }
 
 /// The prior tracked counts, when HEAD, base and the status's dirty-record key
@@ -913,15 +1155,6 @@ fn reusable_diff_stats(
         added: stats.added.saturating_sub(untracked_added),
         removed: stats.removed,
     })
-}
-
-fn landed_fact_reusable(prior: &DiffStatsCacheEntry) -> bool {
-    matches!(
-        (prior.commits, prior.clean, prior.landed),
-        (Some(0), _, Some(true))
-            | (Some(_), Some(true), Some(_))
-            | (Some(_), Some(false) | None, None)
-    )
 }
 
 /// Status and dirty-path metadata run before numstat. Matching inputs reuse
@@ -961,48 +1194,79 @@ fn refresh_local_facts(
     }
 }
 
-fn refresh_commit_facts(
-    worktree: &Path,
-    base: Option<&str>,
-    trunk_name: Option<&str>,
-    trunk_rev: Option<&str>,
-    clean: Option<bool>,
-    head_sha: Option<&str>,
-    marker: Option<&worktree::WorktreeMarker>,
-) -> CommitFacts {
-    let (commits, behind) = base
-        .zip(trunk_rev)
-        .and_then(|(_, trunk)| commits_ahead_behind(worktree, trunk))
+fn refresh_commit_facts(inputs: &CommitInputs<'_>, pass: &CommitRefreshPass<'_>) -> CommitFacts {
+    let head_rev = inputs.head_sha.unwrap_or("HEAD");
+    let (commits, behind) = inputs
+        .base
+        .zip(inputs.trunk_rev)
+        .and_then(|(_, trunk)| commits_ahead_behind(inputs.worktree, head_rev, trunk))
         .map(|(commits, behind)| (Some(commits), Some(behind)))
         .unwrap_or((None, None));
-    let landed = match (commits, clean, trunk_rev) {
-        (Some(0), _, _) => Some(true),
-        (Some(_), Some(true), Some(trunk)) => {
-            match worktree::content_landed(worktree, trunk, "HEAD") {
-                LandedVerdict::Landed => Some(true),
-                LandedVerdict::Unlanded => Some(false),
-                LandedVerdict::Unknown => None,
+    let (landed, landed_ok) = match (commits, inputs.clean, inputs.trunk_rev) {
+        (Some(0), _, _) => (Some(true), true),
+        (Some(ahead), Some(true), Some(trunk)) => {
+            let verdict = match inputs.refs {
+                Some(refs) => pass.memos.proof_oids(
+                    &refs.common_dir,
+                    inputs.worktree,
+                    &refs.trunk_sha,
+                    &refs.head_sha,
+                    ahead,
+                ),
+                None => worktree::content_landed(
+                    inputs.worktree,
+                    trunk,
+                    head_rev,
+                    Some(ahead),
+                    Some(super::GIT_COMMAND_TIMEOUT),
+                ),
+            };
+            match verdict {
+                LandedVerdict::Landed => (Some(true), true),
+                LandedVerdict::Unlanded => (Some(false), true),
+                LandedVerdict::Unknown => (None, false),
             }
         }
-        _ => None,
+        (Some(_), _, _) => (None, true),
+        (None, _, _) => (None, false),
     };
-    let did_work = marker.and_then(|marker| {
-        let head = head_sha?;
-        Some(if head == marker.base_ref.as_str() {
-            false
-        } else if let Some(trunk) = trunk_rev {
-            !worktree::on_trunk_first_parent(worktree, trunk, head)
-        } else {
-            true
-        })
-    });
+    let (did_work, did_work_ok) = match inputs.marker {
+        None => (None, inputs.marker_ok),
+        Some(marker) => match inputs.head_sha {
+            None => (None, false),
+            Some(head) if head == marker.base_ref.as_str() => (Some(false), true),
+            Some(head) => match (inputs.refs, inputs.trunk_rev) {
+                (Some(refs), _) => match pass.first_parents.contains(
+                    &refs.common_dir,
+                    &refs.trunk_sha,
+                    inputs.worktree,
+                    head,
+                ) {
+                    Some(on_first_parent) => (Some(!on_first_parent), true),
+                    None => (None, false),
+                },
+                (None, Some(trunk)) => match worktree::trunk_first_parent_commits(
+                    inputs.worktree,
+                    trunk,
+                    Some(super::GIT_COMMAND_TIMEOUT),
+                ) {
+                    Some(commits) => (Some(!commits.contains(head)), true),
+                    None => (None, false),
+                },
+                (None, None) => (Some(true), true),
+            },
+        },
+    };
+    let complete =
+        inputs.marker_ok && commits.is_some() && behind.is_some() && landed_ok && did_work_ok;
     CommitFacts {
         commits,
         behind,
-        trunk: trunk_name.map(ToOwned::to_owned),
+        trunk: inputs.trunk_name.map(ToOwned::to_owned),
         landed,
         did_work,
-        from_pr: marker.and_then(|marker| marker.from_pr),
+        from_pr: inputs.marker.and_then(|marker| marker.from_pr),
+        complete,
     }
 }
 
@@ -1114,8 +1378,8 @@ fn worktree_diff_stats(worktree: &Path, base: &str) -> Option<DiffStats> {
 /// advanced past the worktree. The symmetric-difference form gives left
 /// (HEAD-only) and right (trunk-only) counts in one fork; callers gate it on a
 /// resolved merge-base so unrelated histories keep publishing no counts.
-fn commits_ahead_behind(worktree: &Path, trunk: &str) -> Option<(u32, u32)> {
-    let range = format!("HEAD...{trunk}");
+fn commits_ahead_behind(worktree: &Path, head: &str, trunk: &str) -> Option<(u32, u32)> {
+    let range = format!("{head}...{trunk}");
     let line = git_line(
         worktree,
         &["rev-list", "--count", "--left-right", range.as_str()],

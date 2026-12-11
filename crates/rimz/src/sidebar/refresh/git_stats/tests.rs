@@ -1301,21 +1301,32 @@ fn write_rimz_worktree_marker_with_pr(
     base_ref: &str,
     from_pr: Option<u64>,
 ) {
+    write_marker_at(repo.path(), repo.path(), name, "feature", base_ref, from_pr);
+}
+
+fn write_marker_at(
+    worktree: &Path,
+    repo_root: &Path,
+    name: &str,
+    branch: &str,
+    base_ref: &str,
+    from_pr: Option<u64>,
+) {
     let marker = crate::worktree::WorktreeMarker {
         loop_fire: None,
         external: None,
         version: 1,
         name: name.to_owned(),
-        branch: "feature".to_owned(),
+        branch: branch.to_owned(),
         base_branch: Some("main".to_owned()),
         from_pr,
         base_ref: base_ref.to_owned(),
-        repo_root: repo.path().to_path_buf(),
-        worktree_path: repo.path().to_path_buf(),
+        repo_root: repo_root.to_path_buf(),
+        worktree_path: worktree.to_path_buf(),
         created_at: jiff::Timestamp::now(),
         pr_head: None,
     };
-    let git_dir = crate::worktree::git_admin_dir_from_checkout_metadata(repo.path())
+    let git_dir = crate::worktree::git_admin_dir_from_checkout_metadata(worktree)
         .unwrap()
         .expect("git admin dir");
     crate::disk::atomic::write_temp_then_rename(&git_dir.join("rimz-worktree.json"), &marker)
@@ -3409,4 +3420,590 @@ fn hot_worktree_paths_tool_hooked_pins_every_builtin_and_unknown_kind() {
     let _plugins = crate::agents::registry::overlay_standard_test_plugins();
     assert!(is_hooked("testbot"));
     assert!(!is_hooked("minimalbot"));
+}
+
+#[test]
+fn sidebar_diff_stats_reuses_landed_memo_across_fresh_state_and_cli() {
+    let repo = feature_branch_fixture();
+    assert!(repo.initialized);
+    let main_oid = git_line(repo.path(), &["rev-parse", "main"]).unwrap();
+    let head_oid = git_line(repo.path(), &["rev-parse", "HEAD"]).unwrap();
+    let memo_path = repo.path().join(".git/rimz-landed-memo.json");
+    let key = format!("{main_oid}:{head_oid}");
+    let (_dir, runtime) = runtime_for(repo.path());
+    let path = repo.path_str().to_owned();
+
+    let (cold, cold_spawns) = spawns_during(|| {
+        refresh_diff_stats(
+            &runtime.diff_stats_path(),
+            &runtime,
+            std::slice::from_ref(&path),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            BACKLOG_NOW_MS,
+            GitPass::OneShot,
+            &mut GitRefreshState::default(),
+        )
+    });
+    assert_eq!(cold.entries[&path].landed, Some(false));
+    assert!(
+        memo_path.exists(),
+        "publishing diff-stats pass must persist landed proof to rimz-landed-memo.json"
+    );
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&memo_path).unwrap()).unwrap();
+    assert_eq!(saved["entries"][&key]["landed"], serde_json::json!(false));
+    assert_eq!(saved["entries"][&key]["ahead"], serde_json::json!(1));
+
+    let (_dir2, fresh_runtime) = runtime_for(repo.path());
+    let (warm, warm_spawns) = spawns_during(|| {
+        refresh_diff_stats(
+            &fresh_runtime.diff_stats_path(),
+            &fresh_runtime,
+            std::slice::from_ref(&path),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            BACKLOG_NOW_MS,
+            GitPass::OneShot,
+            &mut GitRefreshState::default(),
+        )
+    });
+    assert_eq!(warm.entries[&path].landed, Some(false));
+    assert!(
+        warm_spawns < cold_spawns,
+        "memo hit on fresh diff-stats state must skip the landed ladder (warm={warm_spawns}, cold={cold_spawns})"
+    );
+
+    let seeded_at = unix_now_ms();
+    std::fs::write(
+        &memo_path,
+        serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "entries": {
+                key.clone(): { "landed": true, "ahead": 1, "seen_at_ms": seeded_at }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let (_dir3, seeded_runtime) = runtime_for(repo.path());
+    let (from_cli_memo, seeded_spawns) = spawns_during(|| {
+        refresh_diff_stats(
+            &seeded_runtime.diff_stats_path(),
+            &seeded_runtime,
+            std::slice::from_ref(&path),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            BACKLOG_NOW_MS,
+            GitPass::OneShot,
+            &mut GitRefreshState::default(),
+        )
+    });
+    assert_eq!(
+        from_cli_memo.entries[&path].landed,
+        Some(true),
+        "sidebar diff-stats must serve a proof stored in rimz-landed-memo.json"
+    );
+    assert_eq!(
+        seeded_spawns, warm_spawns,
+        "serving a memo proof forks no landed ladder"
+    );
+
+    let wt_dir = tempfile::tempdir().unwrap();
+    let wt = wt_dir.path().join("wt-same-head");
+    assert!(repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "feature-copy",
+        wt.to_str().unwrap(),
+        "HEAD",
+    ]));
+    let wt_path = wt.to_str().unwrap().to_owned();
+    let (_dir4, pair_runtime) = runtime_for(repo.path());
+    let (pair, pair_spawns) = spawns_during(|| {
+        refresh_diff_stats(
+            &pair_runtime.diff_stats_path(),
+            &pair_runtime,
+            &[path.clone(), wt_path.clone()],
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            BACKLOG_NOW_MS,
+            GitPass::OneShot,
+            &mut GitRefreshState::default(),
+        )
+    });
+    assert_eq!(pair.entries[&path].landed, Some(true));
+    assert_eq!(pair.entries[&wt_path].landed, Some(true));
+    assert_eq!(
+        pair_spawns, 11,
+        "main checkout and linked worktree share one lazy memo load (3 probes) plus 4 base forks each"
+    );
+}
+
+#[test]
+fn timed_out_landed_probe_publishes_no_verdict_and_reprobes_next_due_pass() {
+    let repo = feature_branch_fixture();
+    assert!(repo.initialized);
+    let (_dir, runtime) = runtime_for(repo.path());
+    let path = repo.path_str().to_owned();
+    let memo_path = repo.path().join(".git/rimz-landed-memo.json");
+    let mut state = GitRefreshState::default();
+
+    let first = {
+        let _timeout =
+            crate::proc::replay::timeout_matching(|_, args| args.iter().any(|a| a == "merge-tree"));
+        refresh_diff_stats(
+            &runtime.diff_stats_path(),
+            &runtime,
+            std::slice::from_ref(&path),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            BACKLOG_NOW_MS,
+            GitPass::OneShot,
+            &mut state,
+        )
+    };
+    let entry = &first.entries[&path];
+    assert_eq!(entry.commits, Some(1));
+    assert_eq!(entry.behind, Some(0));
+    assert_eq!(entry.clean, Some(true));
+    assert_eq!(
+        entry.landed, None,
+        "a timed-out landed ladder call must publish no verdict"
+    );
+    assert_eq!(entry.commit_refreshed_at_ms, Some(BACKLOG_NOW_MS));
+    assert!(
+        !memo_path.exists(),
+        "a timed-out landed check must not persist a memo entry"
+    );
+
+    let next_ms = BACKLOG_NOW_MS + DIFF_STATS_IDLE_TTL.as_millis() as u64 + 1;
+    let second = refresh_diff_stats(
+        &runtime.diff_stats_path(),
+        &runtime,
+        std::slice::from_ref(&path),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        next_ms,
+        GitPass::OneShot,
+        &mut state,
+    );
+    assert_eq!(
+        second.entries[&path].landed,
+        Some(false),
+        "next commit-due pass must re-probe after a timed-out landed check"
+    );
+}
+
+#[test]
+fn timed_out_first_parent_probe_publishes_no_did_work_and_reprobes_next_due_pass() {
+    let repo = feature_branch_fixture();
+    assert!(repo.initialized);
+    let main_oid = git_line(repo.path(), &["rev-parse", "main"]).unwrap();
+    write_rimz_worktree_marker(&repo, &main_oid);
+    let (_dir, runtime) = runtime_for(repo.path());
+    let path = repo.path_str().to_owned();
+    let mut state = GitRefreshState::default();
+
+    let first = {
+        let _timeout = crate::proc::replay::timeout_matching(|_, args| {
+            args.iter().any(|a| a == "--first-parent")
+        });
+        refresh_diff_stats(
+            &runtime.diff_stats_path(),
+            &runtime,
+            std::slice::from_ref(&path),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            BACKLOG_NOW_MS,
+            GitPass::OneShot,
+            &mut state,
+        )
+    };
+    let entry = &first.entries[&path];
+    assert_eq!(entry.commits, Some(1));
+    assert_eq!(entry.landed, Some(false));
+    assert_eq!(
+        entry.did_work, None,
+        "a timed-out first-parent scan must not publish did_work = Some(true)"
+    );
+    assert_eq!(entry.commit_refreshed_at_ms, Some(BACKLOG_NOW_MS));
+
+    let next_ms = BACKLOG_NOW_MS + DIFF_STATS_IDLE_TTL.as_millis() as u64 + 1;
+    let second = refresh_diff_stats(
+        &runtime.diff_stats_path(),
+        &runtime,
+        std::slice::from_ref(&path),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        next_ms,
+        GitPass::OneShot,
+        &mut state,
+    );
+    assert_eq!(
+        second.entries[&path].did_work,
+        Some(true),
+        "next commit-due pass must re-probe after a timed-out first-parent scan"
+    );
+}
+
+#[test]
+fn timed_out_trunk_fallback_keeps_prior_facts_and_publishes_no_verdict() {
+    let repo = feature_branch_fixture();
+    assert!(repo.initialized);
+    let feature_oid = git_line(repo.path(), &["rev-parse", "feature"]).unwrap();
+    assert!(repo.git(&["symbolic-ref", "refs/heads/alias", "refs/heads/main"]));
+    assert!(repo.git(&["checkout", "-q", "alias"]));
+    write_rimz_worktree_marker(&repo, &feature_oid);
+
+    let prior = refresh_entry(repo.path_str(), None, DueFacts::all());
+    assert_eq!(
+        prior.trunk_sha, None,
+        "a symbolic-ref branch resolves through the git fallback"
+    );
+    assert_eq!(prior.trunk.as_deref(), Some("main"));
+    assert_eq!(prior.commits, Some(0));
+    assert_eq!(prior.landed, Some(true));
+    assert_eq!(prior.did_work, Some(false));
+    assert_eq!(prior.clean, Some(true));
+
+    for due in [DueFacts::all(), LOCAL_ONLY] {
+        let _timeout = crate::proc::replay::timeout_matching(|_, args| {
+            args.iter().any(|a| a == "symbolic-ref")
+        });
+        let entry = refresh_entry(repo.path_str(), Some(&prior), due);
+        assert_eq!(entry.trunk, prior.trunk, "due={due:?}");
+        assert_eq!(entry.commits, prior.commits, "due={due:?}");
+        assert_eq!(entry.behind, prior.behind, "due={due:?}");
+        assert_eq!(entry.landed, prior.landed, "due={due:?}");
+        assert_eq!(entry.did_work, prior.did_work, "due={due:?}");
+        assert_eq!(entry.clean, prior.clean, "due={due:?}");
+        assert_eq!(entry.added, prior.added, "due={due:?}");
+    }
+
+    let first_sight = {
+        let _timeout = crate::proc::replay::timeout_matching(|_, args| {
+            args.iter().any(|a| a == "symbolic-ref")
+        });
+        refresh_entry(repo.path_str(), None, DueFacts::all())
+    };
+    assert_eq!(first_sight.did_work, None);
+    assert_eq!(first_sight.landed, None);
+    assert!(first_sight.commit_refreshed_at_ms.is_some());
+}
+
+#[test]
+fn local_only_pass_after_head_or_trunk_move_does_not_launder_stale_commit_facts() {
+    let repo = feature_branch_fixture();
+    assert!(repo.initialized);
+    let main_oid = git_line(repo.path(), &["rev-parse", "main"]).unwrap();
+    write_rimz_worktree_marker(&repo, &main_oid);
+    let (_dir, runtime) = runtime_for(repo.path());
+    let path = repo.path_str().to_owned();
+    let focused = BTreeSet::from([path.clone()]);
+    let mut state = GitRefreshState::default();
+    let local_step = DIFF_STATS_FOCUSED_LOCAL_TTL.as_millis() as u64 + 1;
+    let commit_step = DIFF_STATS_FOCUSED_COMMIT_TTL.as_millis() as u64 + 1;
+
+    let t1 = BACKLOG_NOW_MS;
+    let pass1 = refresh_diff_stats(
+        &runtime.diff_stats_path(),
+        &runtime,
+        std::slice::from_ref(&path),
+        &focused,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        t1,
+        GitPass::Host,
+        &mut state,
+    );
+    assert_eq!(pass1.entries[&path].commits, Some(1));
+    assert_eq!(pass1.entries[&path].behind, Some(0));
+    assert_eq!(pass1.entries[&path].landed, Some(false));
+    assert_eq!(pass1.entries[&path].did_work, Some(true));
+
+    repo.write("second.txt", "two\n");
+    assert!(repo.git(&["add", "second.txt"]));
+    assert!(repo.git(&["commit", "-q", "-m", "second"]));
+
+    let t2 = t1 + local_step;
+    let pass2 = refresh_diff_stats(
+        &runtime.diff_stats_path(),
+        &runtime,
+        std::slice::from_ref(&path),
+        &focused,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        t2,
+        GitPass::Host,
+        &mut state,
+    );
+    assert_ne!(pass2.entries[&path].head_sha, pass1.entries[&path].head_sha);
+    assert_eq!(pass2.entries[&path].commits, Some(1));
+
+    let t3 = t1 + commit_step;
+    let pass3 = refresh_diff_stats(
+        &runtime.diff_stats_path(),
+        &runtime,
+        std::slice::from_ref(&path),
+        &focused,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        t3,
+        GitPass::Host,
+        &mut state,
+    );
+    assert_eq!(
+        pass3.entries[&path].commits,
+        Some(2),
+        "commit-due pass after a local-only pass on a moved HEAD must re-measure commits"
+    );
+
+    assert!(repo.git(&["branch", "-f", "main", "HEAD"]));
+    let t4 = t3 + local_step;
+    let pass4 = refresh_diff_stats(
+        &runtime.diff_stats_path(),
+        &runtime,
+        std::slice::from_ref(&path),
+        &focused,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        t4,
+        GitPass::Host,
+        &mut state,
+    );
+    assert_ne!(
+        pass4.entries[&path].trunk_sha,
+        pass3.entries[&path].trunk_sha
+    );
+    assert_eq!(pass4.entries[&path].commits, Some(2));
+    assert_eq!(pass4.entries[&path].landed, Some(false));
+
+    let t5 = t3 + commit_step;
+    let pass5 = refresh_diff_stats(
+        &runtime.diff_stats_path(),
+        &runtime,
+        std::slice::from_ref(&path),
+        &focused,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        t5,
+        GitPass::Host,
+        &mut state,
+    );
+    assert_eq!(
+        pass5.entries[&path].commits,
+        Some(0),
+        "commit-due pass after a local-only pass on a moved trunk must re-measure commits"
+    );
+    assert_eq!(pass5.entries[&path].behind, Some(0));
+    assert_eq!(pass5.entries[&path].landed, Some(true));
+}
+
+#[test]
+fn marker_base_ref_change_and_legacy_keyless_entry_miss_commit_reuse() {
+    let repo = feature_branch_fixture();
+    assert!(repo.initialized);
+    let main_oid = git_line(repo.path(), &["rev-parse", "main"]).unwrap();
+    let head_oid = git_line(repo.path(), &["rev-parse", "HEAD"]).unwrap();
+    write_rimz_worktree_marker(&repo, &head_oid);
+
+    let first = refresh_entry(repo.path_str(), None, DueFacts::all());
+    assert_eq!(first.did_work, Some(false));
+
+    write_rimz_worktree_marker(&repo, &main_oid);
+    let marker_path = repo.path().join(".git/rimz-worktree.json");
+    set_mtime(&marker_path, SystemTime::now() + Duration::from_secs(2));
+    let updated = refresh_entry(repo.path_str(), Some(&first), DueFacts::all());
+    assert_eq!(
+        updated.did_work,
+        Some(true),
+        "marker base_ref change must invalidate commit reuse"
+    );
+
+    let empty = serde_json::to_value(DiffStatsCacheEntry::default()).unwrap();
+    assert!(
+        empty.get("commit_key").is_none(),
+        "absent commit_key must be omitted from serialized cache entries"
+    );
+
+    let legacy: DiffStatsCacheEntry = serde_json::from_value(serde_json::json!({
+        "refreshed_at_ms": 1_000,
+        "commit_refreshed_at_ms": 1_000,
+        "commits": 99,
+        "behind": 88,
+        "trunk": "main",
+        "clean": true,
+        "landed": true,
+        "did_work": false,
+        "head_sha": head_oid,
+        "trunk_sha": main_oid,
+        "merge_base": main_oid,
+    }))
+    .unwrap();
+    let reprobed = refresh_entry(repo.path_str(), Some(&legacy), DueFacts::all());
+    assert_eq!(
+        reprobed.commits,
+        Some(1),
+        "a legacy entry without a commit key must miss when commit-due"
+    );
+    assert_eq!(reprobed.behind, Some(0));
+    assert_eq!(reprobed.landed, Some(false));
+    assert_eq!(reprobed.did_work, Some(true));
+}
+
+#[test]
+fn first_parent_scan_is_reused_across_paths_and_passes_for_one_trunk_oid() {
+    let repo = GitFixture::init(&["init", "-q", "-b", "main"]);
+    assert!(repo.initialized);
+    repo.write("base.txt", "base\n");
+    assert!(repo.git(&["add", "base.txt"]));
+    assert!(repo.git(&["commit", "-q", "-m", "base"]));
+    let main_oid = git_line(repo.path(), &["rev-parse", "main"]).unwrap();
+
+    let wt_parent = tempfile::tempdir().unwrap();
+    let mut paths = Vec::new();
+    for index in 0..3 {
+        let name = format!("wt-{index}");
+        let branch = format!("feat-{index}");
+        let wt = wt_parent.path().join(&name);
+        assert!(repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            &branch,
+            wt.to_str().unwrap(),
+            "main",
+        ]));
+        std::fs::write(wt.join(format!("f{index}.txt")), "one\n").unwrap();
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(&wt)
+                .args(["add", "."])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(&wt)
+                .args(["commit", "-q", "-m", "work"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::write(wt.join("base.txt"), format!("base\ndirty-{index}\n")).unwrap();
+        write_marker_at(&wt, repo.path(), &name, &branch, &main_oid, None);
+        paths.push(wt.to_str().unwrap().to_owned());
+    }
+
+    let (_dir, runtime) = runtime_for(repo.path());
+    let mut state = GitRefreshState::default();
+    let (pass1, spawns1) = spawns_during(|| {
+        refresh_diff_stats(
+            &runtime.diff_stats_path(),
+            &runtime,
+            &paths,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            BACKLOG_NOW_MS,
+            GitPass::OneShot,
+            &mut state,
+        )
+    });
+    for path in &paths {
+        assert_eq!(pass1.entries[path].did_work, Some(true));
+        assert_eq!(pass1.entries[path].commits, Some(1));
+        assert_eq!(pass1.entries[path].clean, Some(false));
+    }
+    assert_eq!(
+        spawns1, 13,
+        "three dirty marked worktrees on one trunk OID must fork only one first-parent scan"
+    );
+
+    for (index, path) in paths.iter().enumerate() {
+        let wt = Path::new(path);
+        std::fs::write(wt.join(format!("extra{index}.txt")), "two\n").unwrap();
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(wt)
+                .args(["add", &format!("extra{index}.txt")])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(wt)
+                .args(["commit", "-q", "-m", "more"])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    let t2 = BACKLOG_NOW_MS + DIFF_STATS_IDLE_TTL.as_millis() as u64 + 1;
+    let (pass2, spawns2) = spawns_during(|| {
+        refresh_diff_stats(
+            &runtime.diff_stats_path(),
+            &runtime,
+            &paths,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            t2,
+            GitPass::OneShot,
+            &mut state,
+        )
+    });
+    for path in &paths {
+        assert_eq!(pass2.entries[path].did_work, Some(true));
+        assert_eq!(pass2.entries[path].commits, Some(2));
+    }
+    assert_eq!(
+        spawns2, 12,
+        "unchanged trunk OID must reuse cached first-parent set across passes with zero scans"
+    );
+
+    repo.write("trunk.txt", "advance\n");
+    assert!(repo.git(&["add", "trunk.txt"]));
+    assert!(repo.git(&["commit", "-q", "-m", "advance"]));
+    let t3 = t2 + DIFF_STATS_IDLE_TTL.as_millis() as u64 + 1;
+    let (pass3, spawns3) = spawns_during(|| {
+        refresh_diff_stats(
+            &runtime.diff_stats_path(),
+            &runtime,
+            &paths,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            t3,
+            GitPass::OneShot,
+            &mut state,
+        )
+    });
+    for path in &paths {
+        assert_eq!(pass3.entries[path].behind, Some(1));
+        assert_eq!(pass3.entries[path].did_work, Some(true));
+    }
+    assert_eq!(
+        spawns3, 10,
+        "moved trunk OID reuses numstat on unchanged merge-base and forks one shared first-parent scan across all three paths"
+    );
 }

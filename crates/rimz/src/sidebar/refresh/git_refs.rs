@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct GitRefs {
+    pub(super) common_dir: PathBuf,
     pub(super) head_sha: String,
     pub(super) head_branch: Option<String>,
     pub(super) trunk_name: String,
@@ -29,7 +30,11 @@ pub(super) fn resolve(worktree: &Path) -> Option<GitRefs> {
         None => crate::worktree::rebase_branch(&git_dir).ok()?,
     };
     let (trunk_name, trunk_sha) = trunk_ref(&git_dir, &common_dir)?;
+    let canonical_common_dir = common_dir
+        .canonicalize()
+        .unwrap_or_else(|_| crate::utils::path::normalize_path_lexical(&common_dir));
     Some(GitRefs {
+        common_dir: canonical_common_dir,
         head_sha: head.sha,
         head_branch,
         trunk_name,
@@ -245,13 +250,13 @@ fn read_ref(git_dir: &Path, common_dir: &Path, reference: &str) -> Option<String
     } else {
         common_dir.join(reference)
     };
-    if let Some(sha) = read_ref_text(path).and_then(|raw| {
-        let raw = raw.trim();
-        is_hex_oid(raw).then(|| raw.to_owned())
-    }) {
-        return Some(sha);
+    match std::fs::read_to_string(path) {
+        Ok(raw) => {
+            let raw = raw.trim();
+            is_hex_oid(raw).then(|| raw.to_owned())
+        }
+        Err(_) => read_packed_ref(common_dir, reference),
     }
-    read_packed_ref(common_dir, reference)
 }
 
 fn read_ref_text(path: PathBuf) -> Option<String> {
@@ -449,6 +454,15 @@ mod tests {
             "ref: refs/heads/other\n",
         );
         assert!(resolve(dir.path()).is_none());
+
+        write(
+            &dir.path().join(".git/packed-refs"),
+            &format!("{PACKED} refs/heads/feature\n"),
+        );
+        assert!(
+            resolve(dir.path()).is_none(),
+            "a loose symbolic ref shadows its stale packed entry"
+        );
     }
 
     #[test]

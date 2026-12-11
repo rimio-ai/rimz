@@ -1408,7 +1408,7 @@ pub mod testkit {
     }
 }
 
-/// Test-only thread-scoped subprocess capture seam for deterministic sample replay.
+/// Test-only subprocess seams: thread-scoped capture replay and a process-wide forced timeout.
 #[cfg(test)]
 pub(crate) mod replay {
     use std::cell::RefCell;
@@ -1428,9 +1428,59 @@ pub(crate) mod replay {
     }
 
     type SubprocessTable = BTreeMap<(String, Vec<String>), CapturedSubprocess>;
+    type TimeoutMatcher = Box<dyn Fn(&str, &[String]) -> bool + Send + Sync>;
 
     thread_local! {
         static CAPTURE: RefCell<Option<SubprocessTable>> = const { RefCell::new(None) };
+    }
+
+    static TIMEOUT_MATCHER: std::sync::Mutex<Option<TimeoutMatcher>> = std::sync::Mutex::new(None);
+
+    pub(crate) struct TimeoutGuard {
+        previous: Option<TimeoutMatcher>,
+    }
+
+    impl Drop for TimeoutGuard {
+        fn drop(&mut self) {
+            *TIMEOUT_MATCHER
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = self.previous.take();
+        }
+    }
+
+    pub(crate) fn timeout_matching(
+        matcher: impl Fn(&str, &[String]) -> bool + Send + Sync + 'static,
+    ) -> TimeoutGuard {
+        let previous = TIMEOUT_MATCHER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace(Box::new(matcher));
+        TimeoutGuard { previous }
+    }
+
+    pub(crate) fn try_timeout(command: &Command) -> Option<BoundedOutput> {
+        let raw_program = command.get_program();
+        let program = Path::new(raw_program)
+            .file_name()
+            .unwrap_or(raw_program)
+            .to_string_lossy()
+            .into_owned();
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let matched = TIMEOUT_MATCHER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|matcher| matcher(&program, &args));
+        matched.then(|| BoundedOutput {
+            status: ExitStatus::from_raw(9),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            stdin: None,
+            timed_out: true,
+        })
     }
 
     pub(crate) struct ReplaySubprocessGuard {
