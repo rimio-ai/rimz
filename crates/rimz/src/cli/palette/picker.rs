@@ -14,7 +14,10 @@ use super::launch::{
     root_checkout_name, same_path, switched_provider,
 };
 use super::model::{Candidate, InputMode, Notice, NoticeTone, SelectedNewRow};
-use super::new_draft::{DefaultPlace, DraftSummary, OwnedPlace, nearest_catalog_model};
+use super::new_draft::{
+    DefaultPlace, DraftSummary, OwnedPlace, nearest_catalog_model, open_picker_no_pane_info,
+    strip_long_flag_value,
+};
 use super::score::{
     ModelField, OptionField, WhereField, fuzzy_match, score_model, score_option, score_where,
 };
@@ -1182,9 +1185,7 @@ fn build_open_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
 
     let has_info_row = filter.is_empty() || fuzzy_match(filter, "pane").is_some();
     if has_info_row {
-        rows.push(PickerDisplayRow::Info(
-            "no pane offered: cannot split while a popup is open".to_owned(),
-        ));
+        rows.push(PickerDisplayRow::Info(open_picker_no_pane_info()));
     }
 
     let selected = (!choices.is_empty()).then(|| selected_in.min(choices.len() - 1));
@@ -1433,10 +1434,14 @@ pub(super) fn apply_choice_to_query(
             } else {
                 place_flag_text(&Place::Cwd(ctx.setup.root.clone()))
             };
-            raw = set_flag(&raw, Slot::Place, flag.as_deref());
-            if ctx.summary.query_slots.place_is_cwd && ctx.opener_place.place == Place::Root {
-                notices.push("--cwd removed".to_owned());
-            }
+            apply_where_choice(
+                &mut raw,
+                &mut notices,
+                ctx,
+                flag.as_deref(),
+                false,
+                ctx.opener_place.place == Place::Root,
+            );
         }
         PickerChoice::WhereTree(name) => {
             let flag = if matches!(&ctx.opener_place.place, Place::Tree(open) if open == name) {
@@ -1444,35 +1449,23 @@ pub(super) fn apply_choice_to_query(
             } else {
                 place_flag_text(&Place::Tree(name.clone()))
             };
-            raw = set_flag(&raw, Slot::Place, flag.as_deref());
-            if ctx.summary.query_slots.place_is_cwd {
-                match flag.as_deref() {
-                    Some(f) => notices.push(format!("--cwd replaced by {f}")),
-                    None => notices.push("--cwd removed".to_owned()),
-                }
-            }
+            apply_where_choice(&mut raw, &mut notices, ctx, flag.as_deref(), true, true);
         }
         PickerChoice::WhereCwd(path) => {
             let same = matches!(&ctx.opener_place.place, Place::Cwd(open) if same_path(open, path));
             let flag = (!same)
                 .then(|| place_flag_text(&Place::Cwd(path.clone())))
                 .flatten();
-            raw = set_flag(&raw, Slot::Place, flag.as_deref());
+            apply_where_choice(&mut raw, &mut notices, ctx, flag.as_deref(), false, false);
         }
         PickerChoice::WhereNewUnnamed => {
             let flag = "-w --from-trunk";
-            raw = set_flag(&raw, Slot::Place, Some(flag));
-            if ctx.summary.query_slots.place_is_cwd {
-                notices.push(format!("--cwd replaced by {flag}"));
-            }
+            apply_where_choice(&mut raw, &mut notices, ctx, Some(flag), true, true);
         }
         PickerChoice::WhereNewNamed(name) => {
             let base = place_flag_text(&Place::Tree(name.clone())).unwrap_or_default();
             let flag = format!("{base} --from-trunk");
-            raw = set_flag(&raw, Slot::Place, Some(&flag));
-            if ctx.summary.query_slots.place_is_cwd {
-                notices.push(format!("--cwd replaced by {flag}"));
-            }
+            apply_where_choice(&mut raw, &mut notices, ctx, Some(&flag), true, true);
         }
         PickerChoice::Open { bg } => {
             let bg_flag = bg.then_some("--bg");
@@ -1507,6 +1500,46 @@ pub(super) fn apply_choice_to_query(
         text: notices.join(" · "),
     });
     (raw, notice)
+}
+
+fn apply_where_choice(
+    raw: &mut String,
+    notices: &mut Vec<String>,
+    ctx: &PickerContext<'_>,
+    flag: Option<&str>,
+    conflicts_with_channel: bool,
+    notify_cwd: bool,
+) {
+    let strip_channel = ctx.summary.has_channel_extra
+        && (conflicts_with_channel
+            || ctx.summary.default_place == DefaultPlace::Channel
+            || flag.is_none());
+    let channel_removed = if strip_channel {
+        let (stripped, removed) = strip_long_flag_value(raw, "--channel");
+        if removed {
+            *raw = stripped;
+        }
+        removed
+    } else {
+        false
+    };
+    *raw = set_flag(raw, Slot::Place, flag);
+    if notify_cwd && ctx.summary.query_slots.place_is_cwd {
+        match flag {
+            Some(f) => notices.push(format!("--cwd replaced by {f}")),
+            None => notices.push("--cwd removed".to_owned()),
+        }
+    }
+    if channel_removed {
+        if ctx.summary.default_place == DefaultPlace::Channel {
+            match flag {
+                Some(f) => notices.push(format!("--channel replaced by {f}")),
+                None => notices.push("--channel removed".to_owned()),
+            }
+        } else {
+            notices.push("--channel removed".to_owned());
+        }
+    }
 }
 
 fn apply_model_pick_removals(

@@ -3703,7 +3703,7 @@ fn new_draft_pending_and_errors_block_enter_with_muted_footer_and_hints() {
         assert_eq!(pane_notice.tone, NoticeTone::Alarm, "{opener:?}");
         assert_eq!(
             pane_notice.text,
-            "--new-pane cannot split while a popup is open; run it in a shell or drop it for a new tab",
+            "the palette cannot split a pane; run it in a shell or drop it for a new tab",
             "{opener:?}"
         );
         assert!(pane_state.selected_action().is_none(), "{opener:?}");
@@ -5864,7 +5864,7 @@ fn name_field_reuses_launcher_validator_and_open_picker_omits_pane_rows() {
             true,
         ));
         assert!(
-            rendered.contains("no pane offered: cannot split while a popup is open"),
+            rendered.contains("no pane offered: the palette cannot split a pane"),
             "{case_opener:?}:\n{rendered}"
         );
         assert!(
@@ -9071,7 +9071,7 @@ fn open_picker_filtering_for_pane_renders_info_line_instead_of_empty_message() {
     press_text(&mut state, "pane");
     let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
     assert!(
-        rendered.contains("no pane offered: cannot split while a popup is open"),
+        rendered.contains("no pane offered: the palette cannot split a pane"),
         "filtering open picker for 'pane' must show info line:\n{rendered}"
     );
     assert!(
@@ -10268,5 +10268,178 @@ fn exact_profile_match_leads_under_best_match_header_without_repeating_group_hea
     assert!(
         !prefix_text.contains("BEST MATCH"),
         "non-exact prefix filter must not show BEST MATCH:\n{prefix_text}"
+    );
+}
+
+fn form_field_text(state: &PaletteState, field: FormField) -> String {
+    let entries = state.entries();
+    let draft = state.resolve_new_draft(&entries).expect("new draft");
+    draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.field == Some(field))
+        .expect("form row")
+        .segments
+        .iter()
+        .map(|seg| seg.text.as_str())
+        .collect()
+}
+
+#[test]
+fn channel_flag_shown_in_where_is_omitted_from_also_and_narrow_count_while_kept_in_argv() {
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain --channel review");
+    let entries = state.entries();
+    let draft = state.resolve_new_draft(&entries).expect("ready draft");
+    assert_eq!(
+        form_field_text(&state, FormField::Where),
+        "#review  channel"
+    );
+    assert!(
+        draft.form.rows.iter().all(|row| row.field.is_some()),
+        "channel shown on where must not repeat in also: {:?}",
+        draft.form.rows
+    );
+    assert!(
+        !draft.strip.contains("+1"),
+        "narrow strip must not count --channel in +N: {:?}",
+        draft.strip
+    );
+    let args = state.selected_action().expect("action").args;
+    assert!(
+        args.windows(2).any(|w| w == ["--channel", "review"]),
+        "argv must preserve --channel review: {args:?}"
+    );
+
+    let mut with_other = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut with_other, "brain --channel=review --budget 5");
+    let entries = with_other.entries();
+    let draft = with_other.resolve_new_draft(&entries).expect("ready draft");
+    let also_row = draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.field.is_none())
+        .expect("also row for --budget");
+    let also_text: String = also_row.segments.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(also_text, "--budget 5");
+    assert!(
+        draft.strip.contains("+1") && !draft.strip.contains("+2"),
+        "narrow strip must count only non-channel extras: {:?}",
+        draft.strip
+    );
+
+    let mut with_cwd = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut with_cwd, "brain --cwd /tmp/other --channel review");
+    let entries = with_cwd.entries();
+    let draft = with_cwd.resolve_new_draft(&entries).expect("ready draft");
+    let also_row = draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.field.is_none())
+        .expect("also row must keep --channel when --cwd occupies where");
+    let also_text: String = also_row.segments.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(also_text, "--channel review");
+}
+
+#[test]
+fn where_picker_clears_channel_flag_when_picking_opener_tree_or_other_place() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%5"));
+    let mut state = picker_test_state(opener.clone(), FoldedHistory::default());
+
+    press_text(&mut state, "brain --channel review");
+    assert_eq!(
+        form_field_text(&state, FormField::Where),
+        "#review  channel"
+    );
+    for _ in 0..3 {
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(
+        !state.query.contains("--channel"),
+        "picking opener tree under --channel must remove --channel: {}",
+        state.query
+    );
+    assert_eq!(
+        form_field_text(&state, FormField::Where),
+        "account-facts  current checkout"
+    );
+    let args = state.selected_action().expect("action").args;
+    assert!(
+        args.windows(2).any(|w| w == ["-w", "account-facts"]),
+        "{args:?}"
+    );
+
+    let mut pick_root = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut pick_root, "brain --channel review");
+    for _ in 0..3 {
+        pick_root.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    press_text(&mut pick_root, "main");
+    pick_root.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(
+        !pick_root.query.contains("--channel"),
+        "picking root under --channel must remove --channel: {}",
+        pick_root.query
+    );
+    assert_eq!(
+        form_field_text(&pick_root, FormField::Where),
+        "main  root checkout"
+    );
+    assert!(pick_root.selected_action().is_some());
+
+    let mut pick_other = picker_test_state(opener, FoldedHistory::default());
+    press_text(&mut pick_other, "brain --channel review");
+    for _ in 0..3 {
+        pick_other.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    press_text(&mut pick_other, "engine-dedup");
+    pick_other.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(
+        !pick_other.query.contains("--channel") && pick_other.query.contains("-w engine-dedup"),
+        "picking another worktree under --channel must replace --channel: {}",
+        pick_other.query
+    );
+    let args = pick_other
+        .selected_action()
+        .expect("valid launch action")
+        .args;
+    assert!(
+        args.windows(2).any(|w| w == ["-w", "engine-dedup"]),
+        "{args:?}"
+    );
+}
+
+#[test]
+fn no_match_profile_suggests_nearest_name_case_insensitively() {
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brainstromer");
+    assert_eq!(
+        state.list_message(),
+        Some(ListMessage {
+            tone: ListMessageTone::Muted,
+            text: "no matching profile; did you mean brainstormer?".to_owned(),
+        })
+    );
+
+    state.set_query("+Brainstromer".to_owned());
+    assert_eq!(
+        state.list_message(),
+        Some(ListMessage {
+            tone: ListMessageTone::Muted,
+            text: "no matching profile; did you mean brainstormer?".to_owned(),
+        })
+    );
+
+    state.set_query("+zzzzzzzz".to_owned());
+    assert_eq!(
+        state.list_message(),
+        Some(ListMessage {
+            tone: ListMessageTone::Muted,
+            text: "no matching profile".to_owned(),
+        })
     );
 }

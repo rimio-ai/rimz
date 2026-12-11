@@ -22,13 +22,20 @@ use crate::cli::render::render_harness_refusal;
 use super::launch::{
     LaunchSetup, Place, PlaceOption, Profile, canonicalize_pin_key, fast_flag, fold_model_name,
     launch_args_for_combination, mode_display, model_label_and_differs, open_tab_label, place_args,
-    place_flag_text, resolve_provider_and_fast, root_checkout_name, same_path,
+    place_flag_text, resolve_provider_and_fast, root_checkout_name, same_path, split_new_query,
 };
 use super::model::{Action, Effect, FooterCommand, PaletteState, SelectedNewRow, command_line};
 use super::picker::FormField;
 
-const NEW_PANE_UNAVAILABLE: &str =
-    "--new-pane cannot split while a popup is open; run it in a shell or drop it for a new tab";
+pub(super) const CANNOT_SPLIT_PANE_REASON: &str = "the palette cannot split a pane";
+
+pub(super) fn new_pane_unavailable_notice() -> String {
+    format!("{CANNOT_SPLIT_PANE_REASON}; run it in a shell or drop it for a new tab")
+}
+
+pub(super) fn open_picker_no_pane_info() -> String {
+    format!("no pane offered: {CANNOT_SPLIT_PANE_REASON}")
+}
 
 pub(super) type DraftParser = Arc<dyn Fn(&str) -> DraftParse + Send + Sync>;
 
@@ -453,6 +460,7 @@ pub(super) struct DraftSummary {
     pub(super) mode: Option<PermissionMode>,
     pub(super) place: Option<OwnedPlace>,
     pub(super) default_place: DefaultPlace,
+    pub(super) has_channel_extra: bool,
     pub(super) placement: Option<Placement>,
     pub(super) bg: bool,
     pub(super) name: Option<String>,
@@ -731,6 +739,244 @@ fn extra_flag_value<'a>(extras: &'a [String], flag: &str) -> Option<&'a str> {
     None
 }
 
+fn extras_for_also(extras: &[String], omit_channel: bool) -> Vec<&str> {
+    if !omit_channel {
+        return extras.iter().map(String::as_str).collect();
+    }
+    let mut kept = Vec::with_capacity(extras.len());
+    let mut idx = 0;
+    while idx < extras.len() {
+        let tok = extras[idx].as_str();
+        if tok == "--channel" {
+            idx += if idx + 1 < extras.len() { 2 } else { 1 };
+            continue;
+        }
+        if tok
+            .strip_prefix("--channel")
+            .is_some_and(|tail| tail.starts_with('='))
+        {
+            idx += 1;
+            continue;
+        }
+        kept.push(tok);
+        idx += 1;
+    }
+    kept
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ShellToken {
+    pub(super) start: usize,
+    pub(super) end: usize,
+    pub(super) text: String,
+    pub(super) unclosed: bool,
+}
+
+pub(super) fn split_shell_tokens(input: &str) -> Vec<ShellToken> {
+    enum State {
+        Unquoted,
+        SingleQuote,
+        DoubleQuote,
+        AnsiCQuote,
+    }
+
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut start: Option<usize> = None;
+    let mut end = 0;
+    let mut state = State::Unquoted;
+    let mut chars = input.char_indices().peekable();
+
+    while let Some((idx, ch)) = chars.next() {
+        match state {
+            State::Unquoted => match ch {
+                ' ' | '\t' | '\n' | '\r' => {
+                    if let Some(tok_start) = start.take() {
+                        tokens.push(ShellToken {
+                            start: tok_start,
+                            end,
+                            text: std::mem::take(&mut current),
+                            unclosed: false,
+                        });
+                    }
+                }
+                '\'' => {
+                    start.get_or_insert(idx);
+                    end = idx + 1;
+                    state = State::SingleQuote;
+                }
+                '"' => {
+                    start.get_or_insert(idx);
+                    end = idx + 1;
+                    state = State::DoubleQuote;
+                }
+                '$' if chars.peek().is_some_and(|&(_, next)| next == '\'') => {
+                    if let Some((quote_idx, _)) = chars.next() {
+                        start.get_or_insert(idx);
+                        end = quote_idx + 1;
+                        state = State::AnsiCQuote;
+                    }
+                }
+                '\\' => match chars.next() {
+                    Some((nl_idx, '\n')) => {
+                        if start.is_some() {
+                            end = nl_idx + 1;
+                        }
+                    }
+                    Some((esc_idx, escaped)) => {
+                        start.get_or_insert(idx);
+                        end = esc_idx + escaped.len_utf8();
+                        current.push(escaped);
+                    }
+                    None => {
+                        tokens.push(ShellToken {
+                            start: start.unwrap_or(idx),
+                            end: input.len(),
+                            text: current,
+                            unclosed: true,
+                        });
+                        return tokens;
+                    }
+                },
+                other => {
+                    start.get_or_insert(idx);
+                    end = idx + other.len_utf8();
+                    current.push(other);
+                }
+            },
+            State::SingleQuote => {
+                end = idx + ch.len_utf8();
+                if ch == '\'' {
+                    state = State::Unquoted;
+                } else {
+                    current.push(ch);
+                }
+            }
+            State::DoubleQuote => match ch {
+                '"' => {
+                    end = idx + 1;
+                    state = State::Unquoted;
+                }
+                '\\' => match chars.next() {
+                    Some((nl_idx, '\n')) => {
+                        end = nl_idx + 1;
+                    }
+                    Some((esc_idx, escaped @ ('"' | '\\' | '$' | '`'))) => {
+                        end = esc_idx + escaped.len_utf8();
+                        current.push(escaped);
+                    }
+                    Some((esc_idx, other)) => {
+                        end = esc_idx + other.len_utf8();
+                        current.push('\\');
+                        current.push(other);
+                    }
+                    None => break,
+                },
+                other => {
+                    end = idx + other.len_utf8();
+                    current.push(other);
+                }
+            },
+            State::AnsiCQuote => match ch {
+                '\'' => {
+                    end = idx + 1;
+                    state = State::Unquoted;
+                }
+                '\\' => match chars.next() {
+                    Some((esc_idx, escaped)) => {
+                        end = esc_idx + escaped.len_utf8();
+                        match escaped {
+                            'n' => current.push('\n'),
+                            'r' => current.push('\r'),
+                            't' => current.push('\t'),
+                            '\\' => current.push('\\'),
+                            '\'' => current.push('\''),
+                            '"' => current.push('"'),
+                            other => {
+                                current.push('\\');
+                                current.push(other);
+                            }
+                        }
+                    }
+                    None => break,
+                },
+                other => {
+                    end = idx + other.len_utf8();
+                    current.push(other);
+                }
+            },
+        }
+    }
+
+    if let Some(tok_start) = start {
+        let unclosed = !matches!(state, State::Unquoted);
+        tokens.push(ShellToken {
+            start: tok_start,
+            end: if unclosed { input.len() } else { end },
+            text: current,
+            unclosed,
+        });
+    }
+
+    tokens
+}
+
+pub(super) fn strip_long_flag_value(raw: &str, flag: &str) -> (String, bool) {
+    let (filter, rest) = split_new_query(raw);
+    let tokens = split_shell_tokens(rest);
+    let mut kept: Vec<&str> = Vec::with_capacity(tokens.len());
+    let mut removed = false;
+    let mut idx = 0;
+    while idx < tokens.len() {
+        let tok = &tokens[idx];
+        if tok.text == "--" {
+            for rem in &tokens[idx..] {
+                kept.push(&rest[rem.start..rem.end]);
+            }
+            break;
+        }
+        if matches!(tok.text.as_str(), "-p" | "--prompt" | "-n" | "--name")
+            && idx + 1 < tokens.len()
+        {
+            kept.push(&rest[tok.start..tok.end]);
+            let val = &tokens[idx + 1];
+            kept.push(&rest[val.start..val.end]);
+            idx += 2;
+            continue;
+        }
+        if tok.text == flag {
+            removed = true;
+            if idx + 1 < tokens.len() && tokens[idx + 1].text != "--" {
+                idx += 2;
+            } else {
+                idx += 1;
+            }
+            continue;
+        }
+        if tok
+            .text
+            .strip_prefix(flag)
+            .is_some_and(|tail| tail.starts_with('='))
+        {
+            removed = true;
+            idx += 1;
+            continue;
+        }
+        kept.push(&rest[tok.start..tok.end]);
+        idx += 1;
+    }
+    if !removed {
+        return (raw.to_owned(), false);
+    }
+    let joined = kept.join(" ");
+    let rebuilt = match (filter.is_empty(), joined.is_empty()) {
+        (true, _) => joined,
+        (false, true) => filter.to_owned(),
+        (false, false) => format!("{filter} {joined}"),
+    };
+    (rebuilt, true)
+}
+
 fn place_conflicts_with_extras(place: &Place, extras: &[String]) -> bool {
     match place {
         Place::Root => false,
@@ -953,7 +1199,7 @@ fn validate_blocking(input: &ResolveInput<'_>, fields: &ResolvedFields) -> Optio
 
     if fields.placement == Some(Placement::NewPane) {
         return Some(DraftBlock::Error {
-            notice: NEW_PANE_UNAVAILABLE.to_owned(),
+            notice: new_pane_unavailable_notice(),
             hint: "fix the flag to launch",
         });
     }
@@ -1406,9 +1652,10 @@ fn project_form_and_strip(
     );
 
     let baseline_where = input.opener_place.label.as_str();
+    let has_channel_extra = extra_flag_value(&fields.extras, "--channel").is_some();
     let default_place = if fields.place.is_some() {
         DefaultPlace::Opener
-    } else if extra_flag_value(&fields.extras, "--channel").is_some() {
+    } else if has_channel_extra {
         DefaultPlace::Channel
     } else if (input.omit_opener_place && input.opener_place.place != Place::Root)
         || place_conflicts_with_extras(&input.opener_place.place, &fields.extras)
@@ -1487,13 +1734,13 @@ fn project_form_and_strip(
         None => vec![FormSegment::muted("none")],
     };
 
-    let mut also_tokens: Vec<String> = fields.extras.iter().map(|tok| quote_word(tok)).collect();
+    let also_extras = extras_for_also(&fields.extras, default_place == DefaultPlace::Channel);
+    let mut also_tokens: Vec<String> = also_extras.iter().map(|tok| quote_word(tok)).collect();
     if !fields.passthrough.is_empty() {
         also_tokens.push("--".to_owned());
         also_tokens.extend(fields.passthrough.iter().map(|tok| quote_word(tok)));
     }
-    let also_flag_count = fields
-        .extras
+    let also_flag_count = also_extras
         .iter()
         .filter(|tok| tok.starts_with('-'))
         .count()
@@ -1593,6 +1840,7 @@ fn project_form_and_strip(
         mode: fields.mode,
         place: fields.place.clone(),
         default_place,
+        has_channel_extra,
         placement: fields.placement,
         bg: fields.bg,
         name: fields.name.clone(),
