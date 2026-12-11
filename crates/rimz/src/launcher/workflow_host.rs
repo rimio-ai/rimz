@@ -51,7 +51,6 @@ fn seats(
     } else {
         "profile"
     };
-    let workflow = (block == BlockName::Agent).then_some(workflow).flatten();
     let raw_spec = object
         .get(key)
         .and_then(Value::as_str)
@@ -232,10 +231,9 @@ impl WorkflowRoom {
         pin: &Pin,
         owner: Option<&str>,
     ) -> std::result::Result<super::LayoutRequest, String> {
-        let workflow = (block == BlockName::Agent).then_some(owner).flatten();
         let machine = crate::config::MachineConfig::load_lenient();
         let ctx = self.ctx().map_err(|error| format!("{error:#}"))?;
-        let mut launch = layout_launch(block, object, base, workflow)?;
+        let mut launch = layout_launch(block, object, base, owner)?;
         let fire = self.task_fire();
         if let Some(fire) = &fire {
             if let (Some(evidence), Some(prompt)) = (&fire.evidence, launch.prompt.as_mut())
@@ -311,7 +309,7 @@ impl WorkflowRoom {
                 launched_at: None,
                 completion: super::RunCompletion::Detached,
             }),
-            embedded_workflow: workflow.map(str::to_owned),
+            embedded_workflow: owner.map(str::to_owned),
             account_amendments,
         })
     }
@@ -394,13 +392,12 @@ impl WorkflowRoom {
         let machine = crate::config::MachineConfig::load_lenient();
         let project_root = self.project_root()?;
         let effective = crate::config::effective::load(&machine, &project_root)?;
-        let workflow = (block == BlockName::Agent).then_some(owner).flatten();
         let room_logins = crate::agents::RoomLoginSet::resolve(
             &self.state.workspace_record,
             Some(&project_root),
             &machine,
         );
-        seats(&effective, &machine, block, object, workflow)?
+        seats(&effective, &machine, block, object, owner)?
             .into_iter()
             .map(|mut seat| {
                 let requested = seat.account.take().map_or(
