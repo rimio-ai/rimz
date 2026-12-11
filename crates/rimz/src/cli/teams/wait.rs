@@ -237,7 +237,7 @@ fn resolve_targets(
         .into_iter()
         .map(|reference| {
             let (team, lane) = super::team_lane(reference, worktree.clone())?;
-            super::block_unavailable_team(&effective, &commands, &team)?;
+            effective.block_unavailable_team(&team, &commands)?;
             super::validate_team_name(&team, &effective.teams, &effective.profiles)?;
             let target = super::cohort::Target::Team {
                 team: &team,

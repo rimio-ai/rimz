@@ -18,8 +18,10 @@ pub(super) fn run(
 ) -> Result<()> {
     let machine = rimz::config::MachineConfig::load().context("loading machine config")?;
     let (reports, effective) = super::list::load_catalog(globals, lane, &machine)?;
-    let block_unavailable =
-        |name: &str| super::block_unavailable_team(&effective, &machine.agents.commands, name);
+    let block_unavailable = |name: &str| -> Result<()> {
+        effective.block_unavailable_team(name, &machine.agents.commands)?;
+        Ok(())
+    };
     let selected = select_reports(&reports, name, block_unavailable)?;
     let lane = match lane {
         Some(lane) if rimz::address::LaneSelector::parse(Some(lane)).is_trunk() => {

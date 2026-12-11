@@ -1154,6 +1154,18 @@ impl LaunchAgents {
         self.block_held_reference(scope, spec, commands, HeldCheck::Doorway)
     }
 
+    pub fn block_unavailable_team(&self, name: &str, commands: &CommandsConfig) -> Result<()> {
+        let team = name.split_once('.').map_or(name, |(team, _)| team);
+        if self.teams.0.contains_key(team) {
+            return Ok(());
+        }
+        self.block_untrusted_reference(ProfileScope::Agents, Some(name), commands)?;
+        if let Some(detail) = self.definition_failure_for(name) {
+            return Err(EffectiveConfigErr::FailedDefinition(detail));
+        }
+        Ok(())
+    }
+
     fn block_held_reference(
         &self,
         scope: ProfileScope,

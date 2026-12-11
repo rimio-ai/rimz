@@ -143,7 +143,7 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
 pub(super) fn launch_team(tools: &Tools, args: &Team) -> Result<Answer, Failure> {
     let (room, machine, effective) = caller_room(tools, "a team")?;
     let team = args.team.trim();
-    require_team(&effective, team)?;
+    require_team(&effective, &machine.agents.commands, team)?;
     let report_to = ReportTo::resolve(args.report, false, false);
     let (opened, warnings) = open(
         &room,
@@ -261,15 +261,19 @@ fn caller_room(
 }
 
 /// `team` launches only a configured team, and names the valid ones when it is not.
-fn require_team(effective: &LaunchAgents, team: &str) -> Result<(), Failure> {
+fn require_team(
+    effective: &LaunchAgents,
+    commands: &crate::config::CommandsConfig,
+    team: &str,
+) -> Result<(), Failure> {
     effective.block_set_failure().map_err(anyhow::Error::from)?;
     let teams = &effective.teams;
     if teams.0.contains_key(team) {
         return Ok(());
     }
-    if let Some(detail) = effective.definition_failure_for(team) {
-        return Err(Failure::new(detail));
-    }
+    effective
+        .block_unavailable_team(team, commands)
+        .map_err(anyhow::Error::from)?;
     if teams.role_spec(team).is_some() {
         return Err(Failure::new(format!(
             "`{team}` names one role; launch it with `agent`"
@@ -797,5 +801,86 @@ mod tests {
         let blank = build(Some("   "), Some("\t "));
         assert_eq!(blank.overrides.preset.model, None);
         assert_eq!(blank.overrides.preset.effort, None);
+    }
+
+    #[test]
+    fn require_team_refuses_held_repo_team_with_trust_error_and_steps_aside_for_home() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let write = |root: &std::path::Path, rel: &str, content: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        };
+        let team_md = |desc: &str| {
+            format!(
+                "---\ndescription: {desc}\nlayout: lead,worker\nleader: lead\nstages: [Implement, Review]\nroles:\n  - role: lead\n    profile: dev\n    owns: [Implement]\n  - role: worker\n    profile: dev\n    owns: [Review]\n---\nCoordinate.\n"
+            )
+        };
+        write(
+            home.path(),
+            "agents/claude.md",
+            "---\ndescription: Claude base\n---\nBase.\n",
+        );
+        write(
+            home.path(),
+            "agents/dev.md",
+            "---\ndescription: Dev\nharness: claude\nmodel: opus\ntools: [Bash]\n---\nDev.\n",
+        );
+        write(home.path(), "teams/home-crew.md", &team_md("Home crew"));
+        write(
+            project.path(),
+            ".rimz/teams/home-crew.md",
+            &team_md("Held repo override"),
+        );
+        write(
+            project.path(),
+            ".rimz/teams/repo-crew.md",
+            &team_md("Held repo-only team"),
+        );
+
+        let machine = crate::config::MachineConfig::parse_text(
+            &home.path().join("config.toml"),
+            "",
+            home.path(),
+        )
+        .unwrap();
+        assert!(
+            machine.notices.definition_errors.is_empty(),
+            "fixture machine errors: {:?}",
+            machine.notices.definition_errors
+        );
+        let effective =
+            crate::config::effective::load_with_roots(&machine, project.path(), home.path())
+                .unwrap();
+
+        let held_err = require_team(&effective, &machine.agents.commands, "repo-crew")
+            .expect_err("held repo-only team");
+        assert!(
+            held_err.error.contains("untrusted") && held_err.error.contains("rimz trust grant"),
+            "held repo-only team must refuse with trust error, got: {}",
+            held_err.error
+        );
+        let held_role = require_team(&effective, &machine.agents.commands, "repo-crew.lead")
+            .expect_err("held repo-only team role");
+        assert!(
+            held_role.error.contains("untrusted") && held_role.error.contains("rimz trust grant"),
+            "held repo-only team role must refuse with trust error, got: {}",
+            held_role.error
+        );
+        assert!(require_team(&effective, &machine.agents.commands, "home-crew").is_ok());
+        let role_err = require_team(&effective, &machine.agents.commands, "home-crew.lead")
+            .expect_err("home team role");
+        assert_eq!(
+            role_err.error,
+            "`home-crew.lead` names one role; launch it with `agent`"
+        );
+        let unknown =
+            require_team(&effective, &machine.agents.commands, "nosuch").expect_err("unknown team");
+        assert!(
+            unknown.error.starts_with("unknown team `nosuch`"),
+            "unexpected error: {}",
+            unknown.error
+        );
     }
 }
