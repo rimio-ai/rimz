@@ -42,7 +42,7 @@ Each fact has one home, chosen in this order:
 2. **`docs/internals/`.** Hold only what code and tests cannot: why a design beat its alternatives, accepted gaps, and rules that span modules, anchored by path and symbol.
 3. **`docs/externals/`.** Document upstream tool behaviour and protocol specs, pinned to a version and a source.
 
-Write no comments in Rust source except doc comments that clap, the MCP catalog, or `rimz workflow types` render as user-facing text, a required one-line note naming why an impossible-state `unwrap`, `expect`, or panic cannot happen, a required `SAFETY:` note on `unsafe`, and `rimz-invariant` markers ([the comment check](./docs/contributing/gates.md#the-comment-check)).
+Write no comments in Rust source except doc comments that clap, the MCP catalog, or `rimz workflow types` render as user-facing text, a required one-line note naming why an impossible-state `unwrap`, `expect`, or panic cannot happen, a required `SAFETY:` note on `unsafe`, and `rimz-invariant` markers ([the comment check](./docs/contributing/gates.md#the-comment-check)). The rule governs lines a change adds; in files covered by `.config/comment-cleanup/`, fix or delete an existing comment only when the change makes it false, and leave the rest for that area's [cleanup pass](./docs/contributing/refactor-program.md#full-rounds), which moves each fact to its owning home or deletes the comment.
 
 ## Before a change
 
