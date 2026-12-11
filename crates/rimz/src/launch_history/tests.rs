@@ -332,42 +332,48 @@ fn cap_200_evicts_lowest_current_score_ties_oldest_last_used_never_just_recorded
         // older-tie: score 2.0 at t0 -> at t14, score = 2.0 * 2^-2 = 0.5, last_used = t0
         CombinationRecord {
             key: key("older-tie"),
-            count: 2,
-            by_origin: OriginCounts {
-                palette: 0,
-                shell: 2,
+            usage: UsageFields {
+                count: 2,
+                by_origin: OriginCounts {
+                    palette: 0,
+                    shell: 2,
+                },
+                first_used: t0,
+                last_used: t0,
+                score: 2.0,
+                score_at: t0,
             },
-            first_used: t0,
-            last_used: t0,
-            score: 2.0,
-            score_at: t0,
         },
         // newer-tie: score 1.0 at t7 -> at t14, score = 1.0 * 2^-1 = 0.5, last_used = t7
         CombinationRecord {
             key: key("newer-tie"),
-            count: 1,
-            by_origin: OriginCounts {
-                palette: 0,
-                shell: 1,
+            usage: UsageFields {
+                count: 1,
+                by_origin: OriginCounts {
+                    palette: 0,
+                    shell: 1,
+                },
+                first_used: t7,
+                last_used: t7,
+                score: 1.0,
+                score_at: t7,
             },
-            first_used: t7,
-            last_used: t7,
-            score: 1.0,
-            score_at: t7,
         },
     ];
     for idx in 0..198 {
         tie_rows.push(CombinationRecord {
             key: key(&format!("hot-{idx:03}")),
-            count: 10,
-            by_origin: OriginCounts {
-                palette: 10,
-                shell: 0,
+            usage: UsageFields {
+                count: 10,
+                by_origin: OriginCounts {
+                    palette: 10,
+                    shell: 0,
+                },
+                first_used: t14,
+                last_used: t14,
+                score: 10.0,
+                score_at: t14,
             },
-            first_used: t14,
-            last_used: t14,
-            score: 10.0,
-            score_at: t14,
         });
     }
     let tie_path = paths::launch_history_path_under(home_tie.path());
@@ -408,15 +414,17 @@ fn cap_200_evicts_lowest_current_score_ties_oldest_last_used_never_just_recorded
             let at = t14.checked_add(Span::new().seconds(idx as i64)).unwrap();
             CombinationRecord {
                 key: key(&format!("strong-{idx:03}")),
-                count: 5,
-                by_origin: OriginCounts {
-                    palette: 5,
-                    shell: 0,
+                usage: UsageFields {
+                    count: 5,
+                    by_origin: OriginCounts {
+                        palette: 5,
+                        shell: 0,
+                    },
+                    first_used: at,
+                    last_used: at,
+                    score: 5.0,
+                    score_at: at,
                 },
-                first_used: at,
-                last_used: at,
-                score: 5.0,
-                score_at: at,
             }
         })
         .collect();
