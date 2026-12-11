@@ -20,7 +20,7 @@ The adapter maps [`MoonshotAI/kimi-code`](https://github.com/MoonshotAI/kimi-cod
 
 ## Data root
 
-The data root is `$KIMI_CODE_HOME`, else `$HOME/.kimi-code` (`wire::kimi_home_from`). `LaunchCapability::config_home` resolves it from the login env its caller passes, but every other read on this page resolves it from the RimZ process env through `wire::kimi_home`: the hook install, the account and quota probes, the spend sources, and the session lookup. Kimi therefore has one data root per RimZ process, whatever login a caller names, and `KIMI_CODE_HOME` is absent from the provider-home key list that `cargo xtask invariants` keeps out of process-env reads.
+The data root is `$KIMI_CODE_HOME`, else `$HOME/.kimi-code` (`wire::kimi_home_from`). `LaunchCapability::config_home` resolves it from the login env its caller passes, but every other read on this page resolves it through `wire::kimi_home` from the active hook frame's environment, else the RimZ process env: the hook install, the account and quota probes, the spend sources, and the session lookup. Those reads therefore ignore whatever login a caller names, and `KIMI_CODE_HOME` is absent from the provider-home key list that `cargo xtask invariants` keeps out of process-env reads.
 
 ## Hooks
 
@@ -207,6 +207,6 @@ Every spend consumer reads the main wire plus every `agents/<id>/wire.jsonl` in 
 - Structured answering stays in the Kimi UI. RimZ has no SDK, server, or ACP client that can return Kimi's typed answer, so `rimz answer` is unsupported.
 - Background parking is unsupported. `Notification` reports a terminal task, but it does not prove the active-task set, and a clean `Stop` does not include it. `bg` stays unsupported until the adapter joins the durable task state and can prove the parent parked with work in flight.
 - Subagent coverage is partial. A child appears at the next recorded root hook after its spawn record lands. A resumed child stays closed, because the shared derive pass has no run discriminator. A cancellation, an upstream timeout included, shows as finished, not failed. A child's compaction shows on the parent card, and a child cancelled before `PostCompact` leaves the card compacting until the next root signal.
-- The data root follows the RimZ process env, not the caller's login ([data root](#data-root)).
+- The data root follows the hook frame's or the RimZ process's env, not the caller's login ([data root](#data-root)).
 - CLI compatibility is a floor, not an identity probe. Install refuses a detected version below 2.1.1 and passes an unknown one, so a colliding `kimi` executable with an unparseable version is not rejected.
 - Supervised exit codes stay generic. An ordinary prompt exits 1 for a failed, cancelled, or hook-blocked turn and for startup, auth, and option errors alike, so a nonzero exit carries no failure class RimZ could map. A `/goal` prompt passes through unchanged and exits 3 when blocked and 6 when paused, which RimZ also does not map ([prompt mode](../../externals/agent-adapter/kimi-reference.md#prompt-mode)).

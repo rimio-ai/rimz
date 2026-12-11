@@ -113,7 +113,7 @@ Probes are pull-only enrichment. Every probe goes through `run_json_diagnostic` 
 
 - It is synchronous, and the 3-second deadline bounds only the wait for exit. The runner writes the spend request, starts the deadline, polls `try_wait` every 10 ms (`POLL_INTERVAL`), and kills the child at the deadline. After the exit it joins the two pipe readers with no bound. A probe that never reads a request larger than the pipe buffer, or that leaves a descendant holding a pipe open, can therefore hold the calling thread past 3 seconds.
 - Each pipe reader stops after its cap plus one byte and closes its end. A probe that keeps writing past a cap then gets `SIGPIPE` or `EPIPE` on its next write, and it usually reports as a nonzero exit.
-- The child inherits the RimZ process environment. Every `PluginAdapter` method that takes a login environment ignores it, so the probes and the transcript globs read the same files whatever login a session runs under.
+- The child gets the active hook frame's environment, else the RimZ process environment (`child_process::command`). Every `PluginAdapter` method that takes a login environment ignores it, so the probes and the transcript globs read the same files whatever login a session runs under.
 - A failure logs a warning and yields the method's empty result, never an error. The causes are a spawn error, a failed request write, a timeout, a failed wait, a nonzero exit, oversized stdout, and, for spend and account, invalid JSON. The version probe's stdout is plain text, and stdout that is not UTF-8 yields `None` with no warning.
 
 | Probe | Adapter method | Maps to | Empty result |
