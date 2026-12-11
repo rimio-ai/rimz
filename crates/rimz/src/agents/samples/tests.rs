@@ -1226,14 +1226,17 @@ fn checked_in_corpus_covers_target_adapters_and_core_scenarios() {
     for (adapter, expected_version) in [
         ("claude", "2.1.296"),
         ("codex", "0.163.0"),
-        ("antigravity", "1.5.25"),
+        ("antigravity", "1.5.29"),
     ] {
         let versions = by_adapter
             .get(adapter)
             .unwrap_or_else(|| panic!("missing samples for adapter `{adapter}`"));
-        assert_eq!(versions.len(), 1, "adapter `{adapter}` version count");
-        let (version, scenarios) = versions.iter().next().unwrap();
-        assert_eq!(version, expected_version, "adapter `{adapter}` version");
+        let (version, scenarios) = super::newest_by_semver(versions, |(version, _)| version)
+            .unwrap_or_else(|| panic!("empty version set for adapter `{adapter}`"));
+        assert_eq!(
+            version, expected_version,
+            "adapter `{adapter}` newest version"
+        );
         let missing: Vec<&String> = expected_scenarios.difference(scenarios).collect();
         assert!(
             missing.is_empty(),

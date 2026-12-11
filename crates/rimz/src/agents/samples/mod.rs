@@ -1345,6 +1345,16 @@ pub(crate) fn replay_prices_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support-report/prices.json")
 }
 
+pub(super) fn newest_by_semver<T>(
+    items: impl IntoIterator<Item = T>,
+    mut version_of: impl FnMut(&T) -> &str,
+) -> Option<T> {
+    items.into_iter().max_by_key(|item| {
+        // `validate_sample` admits only semver versions, so the parse cannot fail.
+        semver::Version::parse(version_of(item)).expect("sample versions are semver")
+    })
+}
+
 /// Parse and validate one sample JSON document.
 pub(crate) fn parse_sample(raw: &str) -> Result<Sample, SampleErr> {
     let sample: Sample =

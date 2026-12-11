@@ -253,7 +253,7 @@ fn coverage_reports_support_levels_and_progress_in_human_output() {
     for (kind, version) in [
         ("claude", "2.1.296"),
         ("codex", "0.163.0"),
-        ("antigravity", "1.5.25"),
+        ("antigravity", "1.5.29"),
     ] {
         let line = levels_block
             .lines()
@@ -399,7 +399,7 @@ fn coverage_json_includes_adapter_support_levels_with_and_without_wiring() {
         for (kind, expected_version) in [
             ("claude", "2.1.296"),
             ("codex", "0.163.0"),
-            ("antigravity", "1.5.25"),
+            ("antigravity", "1.5.29"),
         ] {
             let entry = by_kind(kind);
             assert_eq!(entry["level"].as_str(), Some("usable"), "{kind}");
