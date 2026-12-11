@@ -19,6 +19,7 @@ use rimz::packs::{
     self, ExclusionOutcome, ExclusionTarget, GitSource, InstallSource, InstallStatus, ItemFate,
     ItemType, PackErr, PackName, Problem, one_line,
 };
+use rimz::tui::editor::{EditorCommand, EditorErr};
 
 use super::render::{self, palette, status::StateRole};
 use super::usage::{UsageError, shell_command};
@@ -149,27 +150,6 @@ fn parse_field(value: &str) -> std::result::Result<(String, String), String> {
         .filter(|(field, _)| !field.is_empty())
         .map(|(field, value)| (field.to_owned(), value.to_owned()))
         .ok_or_else(|| "use FIELD=VALUE".to_owned())
-}
-
-fn editor_command(
-    visual: Option<&str>,
-    editor: Option<&str>,
-    paths: &[PathBuf],
-) -> Result<Option<Vec<std::ffi::OsString>>> {
-    let Some(editor) = visual
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| editor.filter(|value| !value.trim().is_empty()))
-    else {
-        return Ok(None);
-    };
-    let words = shlex::split(editor)
-        .ok_or_else(|| anyhow::anyhow!("editor contains invalid shell quoting"))?;
-    if words.is_empty() {
-        bail!("editor command is empty");
-    }
-    let mut words: Vec<std::ffi::OsString> = words.into_iter().map(Into::into).collect();
-    words.extend(paths.iter().map(|path| path.as_os_str().to_owned()));
-    Ok(Some(words))
 }
 
 impl PacksArgs {
@@ -863,30 +843,47 @@ fn customize(
     Ok(edit_paths)
 }
 
-fn edit(paths: &[PathBuf]) -> Result<()> {
-    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-        let visual = std::env::var("VISUAL").ok();
-        let editor = std::env::var("EDITOR").ok();
-        let result =
-            editor_command(visual.as_deref(), editor.as_deref(), paths).and_then(|words| {
-                let Some(words) = words else { return Ok(false) };
-                let result = std::process::Command::new(&words[0])
-                    .args(&words[1..])
-                    .status()?;
-                if !result.success() {
-                    bail!("editor exited with {result}");
-                }
-                Ok(true)
-            });
-        match result {
-            Ok(true) => return Ok(()),
-            Ok(false) => {}
-            Err(error) => writeln!(
-                render::err(),
+fn try_run_editor(
+    paths: &[PathBuf],
+    is_terminal: bool,
+    resolved: std::result::Result<Option<EditorCommand>, EditorErr>,
+    err: &mut impl Write,
+) -> Result<bool> {
+    if !is_terminal {
+        return Ok(false);
+    }
+    let result = resolved.map_err(anyhow::Error::from).and_then(|command| {
+        let Some(command) = command else {
+            return Ok(false);
+        };
+        let status = command.command_for_paths(paths).status()?;
+        if !status.success() {
+            bail!("editor exited with {status}");
+        }
+        Ok(true)
+    });
+    match result {
+        Ok(opened) => Ok(opened),
+        Err(error) => {
+            writeln!(
+                err,
                 "warning: {error}; override kept at {}",
                 display_paths(paths)
-            )?,
+            )?;
+            Ok(false)
         }
+    }
+}
+
+fn edit(paths: &[PathBuf]) -> Result<()> {
+    let mut err = render::err();
+    if try_run_editor(
+        paths,
+        std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+        EditorCommand::from_env(),
+        &mut err,
+    )? {
+        return Ok(());
     }
     let mut out = render::out();
     let write = paths
@@ -1379,22 +1376,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn editor_resolution_prefers_visual_splits_words_and_appends_the_path() {
-        let path = &[PathBuf::from("/some path/coder.md")];
+    fn edit_falls_back_to_printing_paths_when_no_editor_is_configured_or_quoting_fails() {
+        let paths = &[PathBuf::from("/some path/coder.md")];
+
+        let mut err = Vec::new();
+        assert!(!try_run_editor(paths, true, Ok(None), &mut err).unwrap());
+        assert!(err.is_empty());
+
+        let mut err = Vec::new();
+        assert!(!try_run_editor(paths, true, Err(EditorErr::InvalidQuoting), &mut err).unwrap());
+        let warning = String::from_utf8(err).unwrap();
         assert_eq!(
-            editor_command(Some("code --wait 'two words'"), Some("vi"), path).unwrap(),
-            Some(vec![
-                "code".into(),
-                "--wait".into(),
-                "two words".into(),
-                "/some path/coder.md".into()
-            ])
+            warning,
+            "warning: editor contains invalid shell quoting; override kept at /some path/coder.md\n"
         );
-        assert_eq!(
-            editor_command(None, Some("vi -f"), path).unwrap(),
-            Some(vec!["vi".into(), "-f".into(), "/some path/coder.md".into()])
-        );
-        assert!(editor_command(None, None, path).unwrap().is_none());
-        assert!(editor_command(Some("'unfinished"), None, path).is_err());
+
+        let mut err = Vec::new();
+        assert!(!try_run_editor(paths, false, Err(EditorErr::InvalidQuoting), &mut err).unwrap());
+        assert!(err.is_empty());
     }
 }
