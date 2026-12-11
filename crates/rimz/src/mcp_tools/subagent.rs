@@ -66,7 +66,7 @@ pub(super) fn launch(tools: &Tools, args: &SubagentArgs) -> Result<Answer, Failu
             }));
         }
         Ok(BackgroundLaunchOutcome::BudgetExceeded { reason }) => Failure::new(reason),
-        Ok(BackgroundLaunchOutcome::Aborted) => Failure::new(
+        Ok(BackgroundLaunchOutcome::Declined | BackgroundLaunchOutcome::Aborted) => Failure::new(
             "the launch was declined or found an open launch of the same name; nothing launched",
         )
         .with_hint("call `tasks` to see what you have running"),

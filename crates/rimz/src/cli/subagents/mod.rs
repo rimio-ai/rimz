@@ -410,6 +410,9 @@ fn launch_child(args: SubagentLaunchArgs, json: bool, globals: &GlobalFlags) -> 
             render::report(&err);
             std::process::exit(rimz::store::run::RunStatus::BudgetExceeded.exit_code());
         }
+        agents_cmd::BackgroundLaunchOutcome::Declined => {
+            return Err(crate::cli::launch_interaction::declined_exit_error());
+        }
         agents_cmd::BackgroundLaunchOutcome::Aborted => return Ok(()),
     };
     if !json {
@@ -479,6 +482,9 @@ fn fanout_children(args: FanoutArgs, globals: &GlobalFlags) -> Result<()> {
                     .context(fanout_launch_error_context(index, &launched));
                 render::report(&err);
                 std::process::exit(rimz::store::run::RunStatus::BudgetExceeded.exit_code());
+            }
+            Ok(agents_cmd::BackgroundLaunchOutcome::Declined) => {
+                return Err(crate::cli::launch_interaction::declined_exit_error());
             }
             Ok(agents_cmd::BackgroundLaunchOutcome::Aborted) => return Ok(()),
             Err(err) => {

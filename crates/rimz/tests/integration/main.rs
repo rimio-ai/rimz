@@ -31,6 +31,8 @@ mod hooks;
 #[cfg(unix)]
 mod install_script;
 mod journey;
+#[cfg(unix)]
+mod launch_answers;
 mod list;
 mod list_pets;
 mod list_themes;

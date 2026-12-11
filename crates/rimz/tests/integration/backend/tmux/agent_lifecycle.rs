@@ -3330,7 +3330,7 @@ fn existing_unmanaged_worktree_launch(doorway: &str, spec: &str) {
     assert_unmanaged();
     assert_dirty_files();
 
-    let run_prompt = |answer: &str| {
+    let run_prompt = |answer: &str, expected_code: u32| {
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: 40,
@@ -3377,13 +3377,20 @@ fn existing_unmanaged_worktree_launch(doorway: &str, spec: &str) {
         drop(pair.master);
         let output =
             String::from_utf8_lossy(&output.join().expect("join prompt reader")).into_owned();
-        assert!(status.is_some_and(|status| status.success()), "{output}");
+        assert_eq!(
+            status
+                .as_ref()
+                .map(|status| (status.signal(), status.exit_code())),
+            Some((None, expected_code)),
+            "{output}"
+        );
         assert!(output.contains("not RimZ-managed"), "{output}");
         assert!(output.contains("[y/N]"), "{output}");
         output
     };
+    let declined_code = u32::from(rimz::launcher::LaunchOutcome::DECLINED_EXIT_CODE);
     for answer in ["no\n", "\n"] {
-        let output = run_prompt(answer);
+        let output = run_prompt(answer, declined_code);
         assert!(
             output.contains("Launch aborted; nothing changed."),
             "{output}"
@@ -3398,7 +3405,7 @@ fn existing_unmanaged_worktree_launch(doorway: &str, spec: &str) {
         assert_dirty_files();
     }
 
-    run_prompt("yes\n");
+    run_prompt("yes\n", 0);
     let deadline = Instant::now() + Duration::from_secs(10);
     let launched = loop {
         let rows = agents();

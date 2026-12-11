@@ -420,6 +420,7 @@ pub(super) fn dispatch(preparsed: Option<Cli>) -> Result<()> {
             }
         }
     }
+    launch_interaction::install_answer_channel();
     globals.normalize()?;
     globals.color.write_global();
     rimz::observability::set_command_scope(scope_facts(
