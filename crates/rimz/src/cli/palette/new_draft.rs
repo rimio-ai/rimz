@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -53,7 +53,8 @@ pub(super) struct PreviewEnv {
 
 struct PreviewShared {
     pending: Option<PreviewRequest>,
-    in_flight: bool,
+    pin_queue: VecDeque<PreviewRequest>,
+    in_flight: Option<String>,
     completed: Vec<(String, PreviewOutcome)>,
     snapshot: Option<Arc<SidebarSnapshot>>,
     shutdown: bool,
@@ -123,7 +124,8 @@ impl PreviewWorker {
         let shared = Arc::new((
             Mutex::new(PreviewShared {
                 pending: None,
-                in_flight: false,
+                pin_queue: VecDeque::new(),
+                in_flight: None,
                 completed: Vec::new(),
                 snapshot: None,
                 shutdown: false,
@@ -163,8 +165,10 @@ impl PreviewWorker {
                             if guard.shutdown {
                                 return;
                             }
-                            if let Some(req) = guard.pending.take() {
-                                guard.in_flight = true;
+                            if let Some(req) =
+                                guard.pending.take().or_else(|| guard.pin_queue.pop_front())
+                            {
+                                guard.in_flight = Some(req.query.clone());
                                 break (req, guard.snapshot.clone());
                             }
                             guard = cvar.wait(guard).unwrap_or_else(|err| err.into_inner());
@@ -172,7 +176,7 @@ impl PreviewWorker {
                     };
                     let outcome = runner(&req, snapshot.as_deref());
                     let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-                    guard.in_flight = false;
+                    guard.in_flight = None;
                     guard.completed.push((req.query, outcome));
                 }
             }) {
@@ -197,6 +201,7 @@ impl PreviewWorker {
         self.last_requested = Some(req.query.clone());
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+        guard.pin_queue.retain(|queued| queued.query != req.query);
         guard.pending = Some(req);
         cvar.notify_one();
     }
@@ -205,22 +210,48 @@ impl PreviewWorker {
         let completed = {
             let (lock, _) = &*self.shared;
             let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-            if guard.completed.is_empty() {
-                return false;
-            }
             std::mem::take(&mut guard.completed)
         };
         let mut changed = false;
         for (query, outcome) in completed {
             changed |= state.apply_preview_result(query, outcome);
         }
+        self.enqueue_pending_pins(state);
         changed
+    }
+
+    fn enqueue_pending_pins(&mut self, state: &PaletteState) {
+        let mut queries = state.pending_pin_queries().peekable();
+        if queries.peek().is_none() || !self.ensure_started() {
+            return;
+        }
+        let (lock, cvar) = &*self.shared;
+        let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+        let mut pushed = false;
+        for query in queries {
+            let tracked = guard.in_flight.as_deref() == Some(query)
+                || guard.pending.as_ref().is_some_and(|req| req.query == query)
+                || guard.pin_queue.iter().any(|req| req.query == query)
+                || guard.completed.iter().any(|(done, _)| done == query);
+            if !tracked {
+                guard.pin_queue.push_back(PreviewRequest {
+                    query: query.to_owned(),
+                });
+                pushed = true;
+            }
+        }
+        if pushed {
+            cvar.notify_one();
+        }
     }
 
     pub(super) fn is_busy(&self) -> bool {
         let (lock, _) = &*self.shared;
         let guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-        guard.in_flight || guard.pending.is_some()
+        guard.in_flight.is_some()
+            || guard.pending.is_some()
+            || !guard.pin_queue.is_empty()
+            || !guard.completed.is_empty()
     }
 }
 
@@ -231,6 +262,7 @@ impl Drop for PreviewWorker {
             let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
             guard.shutdown = true;
             guard.pending = None;
+            guard.pin_queue.clear();
             cvar.notify_all();
         }
         if let Some(handle) = self.handle.take() {
