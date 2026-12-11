@@ -8062,6 +8062,351 @@ fn model_reset_under_harness_omits_row_without_tier_and_writes_tier_with_one() {
 }
 
 #[test]
+fn tier_profile_with_routed_model_lists_and_applies_model_reset() {
+    use rimz::config::{CombinationFields, CombinationKey, tiers::ModelTier};
+
+    let make_history = |key: CombinationKey| FoldedHistory {
+        pins: Vec::new(),
+        recents: vec![RecentRow {
+            key: key.clone(),
+            member_keys: vec![key],
+            pinned: false,
+            stats: None,
+        }],
+        config_path: "~/.rimz/config.toml".to_owned(),
+        load_notice: None,
+    };
+    let with_profiles = |history: FoldedHistory| {
+        let mut state = picker_test_state(None, history);
+        let mut setup = state.launch_setup().expect("setup").clone();
+        setup.profiles.push(Profile {
+            name: "tiered".to_owned(),
+            kind: "claude".to_owned(),
+            brand_kind: Some("claude".to_owned()),
+            model: "opus".to_owned(),
+            tier: Some(ModelTier::Senior),
+            effort: "xhigh".to_owned(),
+            fast: false,
+            description: "Senior tier profile with routed model.".to_owned(),
+        });
+        setup.profiles.push(Profile {
+            name: "open-default".to_owned(),
+            kind: "opencode".to_owned(),
+            brand_kind: Some("opencode".to_owned()),
+            model: String::new(),
+            tier: None,
+            effort: String::new(),
+            fast: false,
+            description: "Provider default profile.".to_owned(),
+        });
+        setup.profiles.sort_by(|a, b| a.name.cmp(&b.name));
+        state.set_launch_state(LaunchDataState::Ready(Box::new(setup)));
+        state
+    };
+    let model_picker = |state: &PaletteState| {
+        let entries = state.entries();
+        let (_, picker) = state.resolve_new_draft_and_picker(&entries);
+        picker.expect("model picker")
+    };
+    let reset_row = |state: &PaletteState| {
+        model_picker(state)
+            .rows
+            .into_iter()
+            .find_map(|row| match row {
+                picker::PickerDisplayRow::ModelReset { label, checked, .. } => {
+                    Some((label, checked))
+                }
+                _ => None,
+            })
+    };
+
+    let mut bare = with_profiles(FoldedHistory::default());
+    press_text(&mut bare, "tiered");
+    bare.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        reset_row(&bare),
+        Some(("↺ profile tier senior".to_owned(), false)),
+        "tier profile with routed model must list ↺ profile tier senior"
+    );
+    let opus_row = model_picker(&bare)
+        .rows
+        .into_iter()
+        .find_map(|row| match row {
+            picker::PickerDisplayRow::Model {
+                name, tag, checked, ..
+            } if name == "opus" => Some((tag, checked)),
+            _ => None,
+        });
+    assert_eq!(
+        opus_row,
+        Some((Some(picker::ModelTag::Profile), true)),
+        "routed model row must keep its profile tag and checked state"
+    );
+    bare.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(bare.query, "+tiered");
+
+    let mut profile_typed = with_profiles(FoldedHistory::default());
+    press_text(&mut profile_typed, "tiered --model sol");
+    profile_typed.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(reset_row(&profile_typed).is_some());
+    press_text(&mut profile_typed, "profile tier");
+    profile_typed.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        profile_typed.query, "+tiered",
+        "reset on profile row with typed --model must clear --model and add nothing"
+    );
+    assert_eq!(
+        profile_typed.selected_action().expect("action").args,
+        vec!["agents", "launch", "tiered"]
+    );
+
+    let mut profile_routed_pick = with_profiles(FoldedHistory::default());
+    press_text(&mut profile_routed_pick, "tiered --model sol");
+    profile_routed_pick.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut profile_routed_pick, "opus");
+    profile_routed_pick.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        profile_routed_pick.query, "+tiered",
+        "routed model row on profile row keeps present behaviour"
+    );
+
+    let mut harness_profile = with_profiles(FoldedHistory::default());
+    press_text(&mut harness_profile, "tiered --harness codex --model sol");
+    harness_profile.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        reset_row(&harness_profile),
+        Some(("↺ profile tier senior".to_owned(), false))
+    );
+    press_text(&mut harness_profile, "profile tier");
+    harness_profile.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(
+        harness_profile.query.contains("--harness codex")
+            && harness_profile.query.contains("--tier senior")
+            && !harness_profile.query.contains("--model"),
+        "reset under --harness must keep --harness, write --tier, drop --model: {}",
+        harness_profile.query
+    );
+    let harness_args = harness_profile.selected_action().expect("action").args;
+    assert!(
+        harness_args.windows(2).any(|w| w == ["--harness", "codex"])
+            && harness_args.windows(2).any(|w| w == ["--tier", "senior"])
+            && !harness_args.iter().any(|arg| arg == "--model"),
+        "expected --harness codex --tier senior without --model: {harness_args:?}"
+    );
+    harness_profile.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        reset_row(&harness_profile),
+        Some(("↺ profile tier senior".to_owned(), true)),
+        "reset row must be checked after applying --tier senior"
+    );
+    harness_profile.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(
+        harness_profile.query.contains("--harness codex")
+            && harness_profile.query.contains("--tier senior")
+    );
+
+    let mut harness_routed_pick = with_profiles(FoldedHistory::default());
+    press_text(
+        &mut harness_routed_pick,
+        "tiered --harness codex --model sol",
+    );
+    harness_routed_pick.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut harness_routed_pick, "opus");
+    harness_routed_pick.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(
+        harness_routed_pick.query.contains("--harness codex")
+            && harness_routed_pick.query.contains("--model opus"),
+        "routed model row under --harness keeps present behaviour: {}",
+        harness_routed_pick.query
+    );
+
+    let recent_other_model = CombinationKey::new(CombinationFields {
+        profile: "tiered".to_owned(),
+        model: Some("sol".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let mut from_other_model = with_profiles(make_history(recent_other_model.clone()));
+    press_text(&mut from_other_model, "tiered --model neon");
+    from_other_model.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(reset_row(&from_other_model).is_some());
+    press_text(&mut from_other_model, "profile tier");
+    from_other_model.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(
+        from_other_model.query.contains("--tier senior")
+            && !from_other_model.query.contains("--model"),
+        "reset on recent with another model must write --tier and clear --model: {}",
+        from_other_model.query
+    );
+    assert_eq!(
+        from_other_model.selected_action().expect("action").args,
+        vec!["agents", "launch", "tiered", "--tier", "senior"]
+    );
+
+    let mut recent_routed_pick = with_profiles(make_history(recent_other_model));
+    press_text(&mut recent_routed_pick, "tiered");
+    recent_routed_pick.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut recent_routed_pick, "opus");
+    recent_routed_pick.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(
+        recent_routed_pick.query.contains("--model opus"),
+        "routed model row on recent with another model keeps present behaviour: {}",
+        recent_routed_pick.query
+    );
+
+    let recent_pinned_routed = CombinationKey::new(CombinationFields {
+        profile: "tiered".to_owned(),
+        model: Some("opus".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let mut from_pinned_routed = with_profiles(make_history(recent_pinned_routed));
+    press_text(&mut from_pinned_routed, "tiered");
+    from_pinned_routed.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(reset_row(&from_pinned_routed).is_some());
+    press_text(&mut from_pinned_routed, "profile tier");
+    from_pinned_routed.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(
+        from_pinned_routed.query.contains("--tier senior")
+            && !from_pinned_routed.query.contains("--model"),
+        "reset on recent pinning routed model must write --tier senior: {}",
+        from_pinned_routed.query
+    );
+    assert_eq!(
+        from_pinned_routed.selected_action().expect("action").args,
+        vec!["agents", "launch", "tiered", "--tier", "senior"]
+    );
+
+    let recent_other_tier = CombinationKey::new(CombinationFields {
+        profile: "tiered".to_owned(),
+        tier: Some(ModelTier::Junior),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let mut from_other_tier = with_profiles(make_history(recent_other_tier));
+    press_text(&mut from_other_tier, "tiered --model sol");
+    from_other_tier.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(reset_row(&from_other_tier).is_some());
+    press_text(&mut from_other_tier, "profile tier");
+    from_other_tier.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(
+        from_other_tier.query.contains("--tier senior")
+            && !from_other_tier.query.contains("--model"),
+        "reset on recent with another tier must write --tier senior: {}",
+        from_other_tier.query
+    );
+    assert_eq!(
+        from_other_tier.selected_action().expect("action").args,
+        vec!["agents", "launch", "tiered", "--tier", "senior"]
+    );
+
+    let recent_harness = CombinationKey::new(CombinationFields {
+        profile: "tiered".to_owned(),
+        harness: Some("codex".to_owned()),
+        model: Some("sol".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let mut from_harness_recent = with_profiles(make_history(recent_harness));
+    press_text(&mut from_harness_recent, "tiered");
+    from_harness_recent.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(reset_row(&from_harness_recent).is_some());
+    press_text(&mut from_harness_recent, "profile tier");
+    from_harness_recent.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(
+        from_harness_recent.query.contains("--tier senior")
+            && !from_harness_recent.query.contains("--model"),
+        "reset on recent with harness must write --tier senior: {}",
+        from_harness_recent.query
+    );
+    let harness_recent_args = from_harness_recent.selected_action().expect("action").args;
+    assert!(
+        harness_recent_args
+            .windows(2)
+            .any(|w| w == ["--harness", "codex"])
+            && harness_recent_args
+                .windows(2)
+                .any(|w| w == ["--tier", "senior"])
+            && !harness_recent_args.iter().any(|arg| arg == "--model"),
+        "expected --harness codex --tier senior: {harness_recent_args:?}"
+    );
+
+    let mut concrete_model_profile = with_profiles(FoldedHistory::default());
+    press_text(&mut concrete_model_profile, "brainstormer --model sol");
+    concrete_model_profile.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        reset_row(&concrete_model_profile),
+        None,
+        "profile with configured model and no tier must still omit reset row"
+    );
+
+    let mut no_model_no_tier_harness = with_profiles(FoldedHistory::default());
+    press_text(
+        &mut no_model_no_tier_harness,
+        "open-default --harness opencode --model opus",
+    );
+    no_model_no_tier_harness.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        reset_row(&no_model_no_tier_harness),
+        None,
+        "profile with neither model nor tier must still omit reset row under --harness"
+    );
+}
+
+#[test]
+fn tier_profile_plain_recent_model_reset_clears_typed_model_without_adding_tier() {
+    use rimz::agents::definition::PermissionMode;
+    use rimz::config::{CombinationFields, CombinationKey, tiers::ModelTier};
+
+    let yolo_recent = CombinationKey::new(CombinationFields {
+        profile: "tiered".to_owned(),
+        mode: Some(PermissionMode::Yolo),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let mut state = picker_test_state(
+        None,
+        FoldedHistory {
+            pins: Vec::new(),
+            recents: vec![RecentRow {
+                key: yolo_recent.clone(),
+                member_keys: vec![yolo_recent],
+                pinned: false,
+                stats: None,
+            }],
+            config_path: "~/.rimz/config.toml".to_owned(),
+            load_notice: None,
+        },
+    );
+    let mut setup = state.launch_setup().expect("setup").clone();
+    setup.profiles.push(Profile {
+        name: "tiered".to_owned(),
+        kind: "claude".to_owned(),
+        brand_kind: Some("claude".to_owned()),
+        model: "opus".to_owned(),
+        tier: Some(ModelTier::Senior),
+        effort: "xhigh".to_owned(),
+        fast: false,
+        description: "Senior tier profile with routed model.".to_owned(),
+    });
+    setup.profiles.sort_by(|a, b| a.name.cmp(&b.name));
+    state.set_launch_state(LaunchDataState::Ready(Box::new(setup)));
+
+    press_text(&mut state, "tiered --model sol");
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut state, "profile tier");
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.query, "+tiered",
+        "reset on a tier recent that already uses the profile tier must not add redundant --tier"
+    );
+    assert_eq!(
+        state.selected_action().expect("action").args,
+        vec!["agents", "launch", "tiered", "--yolo"]
+    );
+}
+
+#[test]
 fn where_picker_checked_named_new_worktree_keeps_name_on_enter() {
     let mut state = picker_test_state(None, FoldedHistory::default());
     press_text(&mut state, "brainstormer -w feature --from-trunk");
