@@ -907,10 +907,16 @@ fn peer_hook_enrolls_launcher_delivery_and_fails_it_on_session_end() {
     store
         .record_sent_batch(std::slice::from_ref(&message), "session")
         .unwrap();
+    let before_lookups = super::super::session_run_id_lookup_count();
     feed_peer_hook(
         &store,
         "UserPromptSubmit",
         serde_json::json!({"prompt":"Type: AGENT_MESSAGE\nFrom: @launcher\nContent:\nnext task"}),
+    );
+    assert_eq!(
+        super::super::session_run_id_lookup_count() - before_lookups,
+        2,
+        "confirming a delivery invalidates the cached session_run_id lookup"
     );
     let run = crate::harness::run::open_peer_run(store.paths(), &peer)
         .unwrap()
@@ -921,6 +927,13 @@ fn peer_hook_enrolls_launcher_delivery_and_fails_it_on_session_end() {
     );
     assert_eq!(run.prompt, "next task");
     assert_eq!(run.status, crate::store::run::RunStatus::Running);
+    assert!(
+        crate::agents::spending::user_input::load_in(
+            super::super::user_input_state_root(&store).unwrap()
+        )
+        .is_empty(),
+        "enrolled launcher delivery must not record human user input"
+    );
     feed_peer_hook(&store, "SessionEnd", serde_json::json!({}));
     assert_eq!(
         crate::harness::run::load(store.paths(), &run.run_id)

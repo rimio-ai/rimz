@@ -97,6 +97,7 @@ pub(super) fn handle_lifecycle_frame(
     let workflow_edge = is_workflow_edge(decoded);
     let replay = crate::hook_drain::is_replay();
     let agent_id = decoded.event_agent_id().cloned();
+    let mut session_runs = FrameSessionRunLookup::default();
     let (released, recorded, derived) = if replay {
         let event_name = decoded.event_name().to_owned();
         decoded.take_lifecycle();
@@ -196,7 +197,7 @@ pub(super) fn handle_lifecycle_frame(
             && !recorded.receipt.stale
             && !recorded.receipt.replaced
         {
-            record_prompt_taken_in(workspace, store, agent, recorded);
+            record_prompt_taken_in(workspace, store, agent, recorded, &mut session_runs);
         }
         return Ok(decoded.reply().clone());
     }
@@ -307,7 +308,7 @@ pub(super) fn handle_lifecycle_frame(
         .and_then(|recorded| recorded.receipt.transition.as_ref())
         .is_some_and(|transition| transition.ping.is_some());
     let mut run_id = (!replaced)
-        .then(|| session_run_id(store, agent, agent_id.as_ref()))
+        .then(|| session_runs.resolve(store, agent, agent_id.as_ref()))
         .flatten();
     record_native_answer(workspace, store, agent, decoded, recorded.as_ref());
     let (model_hint, transcript_path, observed_agent_id, parent_agent_id, signal) =
@@ -436,7 +437,7 @@ pub(super) fn handle_lifecycle_frame(
         } else if compaction_prompt {
             // Confirm and record any continuation prompt carried on the close before the
             // compaction ack withdraws queued records with broken premises.
-            record_prompt_taken_in(workspace, store, agent, recorded);
+            record_prompt_taken_in(workspace, store, agent, recorded, &mut session_runs);
             (
                 Vec::new(),
                 confirm_sent_message_for_lifecycle(store, agent, recorded, workspace),
@@ -447,8 +448,11 @@ pub(super) fn handle_lifecycle_frame(
                 confirm_sent_message_for_lifecycle(store, agent, recorded, workspace),
             )
         };
+        if !confirmed.delivered.is_empty() {
+            session_runs.forget();
+        }
         if run_id.is_none() && !replaced {
-            run_id = session_run_id(store, agent, recorded.observation.agent_id.as_ref());
+            run_id = session_runs.resolve(store, agent, recorded.observation.agent_id.as_ref());
         }
         let sections = if compaction_prompt {
             Vec::new()
@@ -1014,13 +1018,17 @@ fn record_prompt_taken_in(
     store: &Store,
     agent: &AgentDefinition,
     recorded: &RecordedLifecycle,
+    session_runs: &mut FrameSessionRunLookup,
 ) {
     let in_flight = in_flight_messages_for_lifecycle(store, agent, recorded);
     let in_flight = in_flight.iter().collect::<Vec<_>>();
     let prompt = recorded.observation.prompt.as_deref().unwrap_or_default();
     let confirmed = confirm_prompt_batches(store, agent, recorded, workspace, prompt);
+    if !confirmed.delivered.is_empty() {
+        session_runs.forget();
+    }
     let sections = confirmed.classify(&in_flight);
-    let run_id = session_run_id(store, agent, recorded.observation.agent_id.as_ref());
+    let run_id = session_runs.resolve(store, agent, recorded.observation.agent_id.as_ref());
     if let Err(err) = record_conversation(
         workspace,
         store,
@@ -1042,11 +1050,58 @@ fn record_prompt_taken_in(
     }
 }
 
+#[derive(Default)]
+struct FrameSessionRunLookup {
+    cached: Option<(Option<crate::ids::AgentSessionId>, Option<crate::RunId>)>,
+}
+
+impl FrameSessionRunLookup {
+    fn resolve(
+        &mut self,
+        store: &Store,
+        agent: &AgentDefinition,
+        agent_id: Option<&crate::ids::AgentSessionId>,
+    ) -> Option<crate::RunId> {
+        self.resolve_with(agent_id, |id| session_run_id(store, agent, id))
+    }
+
+    fn resolve_with(
+        &mut self,
+        agent_id: Option<&crate::ids::AgentSessionId>,
+        lookup: impl FnOnce(Option<&crate::ids::AgentSessionId>) -> Option<crate::RunId>,
+    ) -> Option<crate::RunId> {
+        if let Some((cached_id, cached_run)) = &self.cached
+            && cached_id.as_ref() == agent_id
+        {
+            return cached_run.clone();
+        }
+        let resolved = lookup(agent_id);
+        self.cached = Some((agent_id.cloned(), resolved.clone()));
+        resolved
+    }
+
+    fn forget(&mut self) {
+        self.cached = None;
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static SESSION_RUN_ID_LOOKUPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn session_run_id_lookup_count() -> u64 {
+    SESSION_RUN_ID_LOOKUPS.with(std::cell::Cell::get)
+}
+
 fn session_run_id(
     store: &Store,
     agent: &AgentDefinition,
     agent_id: Option<&crate::ids::AgentSessionId>,
 ) -> Option<crate::RunId> {
+    #[cfg(test)]
+    SESSION_RUN_ID_LOOKUPS.with(|count| count.set(count.get() + 1));
     if let Some(run_id) = env_run_id() {
         return Some(run_id);
     }
@@ -1492,6 +1547,78 @@ mod tests {
         assert!(is_workflow_edge(&complete));
         assert!(is_workflow_edge(&foreground));
         assert!(!is_workflow_edge(&ignored));
+    }
+
+    #[test]
+    fn lifecycle_frame_reuses_session_run_lookup_for_same_agent_id() {
+        let (_dir, store) = test_store();
+        let workspace = test_workspace();
+        let agent = crate::agents::definition_by_kind("claude").unwrap();
+        let payload = serde_json::json!({
+            "session_id": "sess-1",
+            "prompt": "inspect the repository"
+        });
+        let mut decoded = agent
+            .decode_hook("UserPromptSubmit", &payload, &Default::default())
+            .unwrap();
+        let before = session_run_id_lookup_count();
+        handle_lifecycle_frame(
+            &workspace,
+            &workspace.project_root,
+            &store,
+            agent,
+            &mut decoded,
+            &payload,
+            crate::agents::HookIngressOwner::agent(Some(std::process::id())),
+            None,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            session_run_id_lookup_count() - before,
+            1,
+            "same-agent-id lifecycle frame must look up session_run_id once"
+        );
+    }
+
+    #[test]
+    fn frame_session_run_lookup_reuses_same_id_and_queries_different_id() {
+        let mut cache = FrameSessionRunLookup::default();
+        let a = crate::ids::AgentSessionId::from("sess-a");
+        let b = crate::ids::AgentSessionId::from("sess-b");
+        let run_a = crate::RunId::new();
+        let run_b = crate::RunId::new();
+        let calls = std::cell::Cell::new(0);
+        let query = |cache: &mut FrameSessionRunLookup,
+                     id: Option<&crate::ids::AgentSessionId>,
+                     next: Option<crate::RunId>| {
+            cache.resolve_with(id, |_| {
+                calls.set(calls.get() + 1);
+                next
+            })
+        };
+
+        assert_eq!(query(&mut cache, Some(&a), None), None);
+        assert_eq!(query(&mut cache, Some(&a), Some(run_a.clone())), None);
+        assert_eq!(calls.get(), 1);
+
+        cache.forget();
+        assert_eq!(
+            query(&mut cache, Some(&a), Some(run_a.clone())),
+            Some(run_a.clone())
+        );
+        assert_eq!(calls.get(), 2);
+
+        assert_eq!(
+            query(&mut cache, Some(&b), Some(run_b.clone())),
+            Some(run_b.clone())
+        );
+        assert_eq!(query(&mut cache, Some(&b), None), Some(run_b));
+        assert_eq!(calls.get(), 3);
+
+        assert_eq!(query(&mut cache, None, None), None);
+        assert_eq!(query(&mut cache, None, Some(run_a)), None);
+        assert_eq!(calls.get(), 4);
     }
 
     fn test_agent() -> AgentState {

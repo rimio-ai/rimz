@@ -601,8 +601,8 @@ fn cold_prompt_reports_process_work() {
     cold_frame(
         json!({"hook_event_name": "UserPromptSubmit", "prompt": "inspect the repository"}),
         2,
-        // Two three-row runtime projections and three own-row reads; Audit borrows.
-        9,
+        // Two three-row runtime projections and two own-row reads; Audit borrows.
+        8,
         0,
     );
 }
@@ -613,8 +613,8 @@ fn cold_read_reports_process_work() {
         json!({"hook_event_name": "PostToolUse", "tool_name": "Read",
         "tool_input": {"file_path": "README.md"}, "tool_response": "contents"}),
         2,
-        // Two three-row runtime projections and two own-row reads; Audit borrows.
-        8,
+        // Two three-row runtime projections and one own-row read; Audit borrows.
+        7,
         0,
     );
 }
@@ -624,9 +624,9 @@ fn cold_stop_reports_process_work() {
     cold_frame(
         json!({"hook_event_name": "Stop", "last_assistant_message": "done"}),
         2,
-        // Two three-row runtime projections and two own-row reads; Audit borrows.
+        // Two three-row runtime projections and one own-row read; Audit borrows.
         // This cold Stop has no queued dispatch or context-row join.
-        8,
+        7,
         // Core defaults/accounts/attention and the lifecycle task catalog read only their files.
         0,
     );
