@@ -16,13 +16,14 @@ use crate::{Store, store::StoreErr};
 const FOCUS_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 const TRANSIENT_BACKOFF_INITIAL: std::time::Duration = std::time::Duration::from_secs(60);
 const TRANSIENT_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+pub(super) const BATCH_LOCK_NAME: &str = "hibernate-batch.lock";
 
 mod execute;
 #[cfg(all(test, target_os = "linux"))]
 pub(in crate::harness) use execute::session_persistence_hold_from_argv;
 pub use execute::{
     EnteredStage, HibernateOutcome, HibernateTarget, RequestedStage, claim_unload_assist,
-    hibernate_agent, publish_unloaded_if_unloading, run_request,
+    hibernate_agent, publish_unloaded_if_unloading, run_batch,
 };
 mod wake;
 pub use crate::proc::cgroup::scope_prefix;
@@ -46,6 +47,104 @@ enum SwapAction {
     Deepen { step: u32 },
 }
 
+enum CachedVerdicts<'a> {
+    Lazy(std::cell::OnceCell<Verdicts>),
+    Borrowed(&'a Verdicts),
+}
+
+pub(super) struct RuntimeReads<'a> {
+    runtime: &'a crate::RuntimePaths,
+    focus_anchor: std::cell::OnceCell<Option<crate::mux::focus_anchor::FocusAnchor>>,
+    workspace_wake_stamp: std::cell::OnceCell<Option<WakeStamp>>,
+    focus_trail: std::cell::OnceCell<FocusTrail>,
+    unload_wake_dir_exists: std::cell::OnceCell<bool>,
+    verdicts: CachedVerdicts<'a>,
+}
+
+impl<'a> RuntimeReads<'a> {
+    pub(super) fn new(runtime: &'a crate::RuntimePaths) -> Self {
+        Self {
+            runtime,
+            focus_anchor: std::cell::OnceCell::new(),
+            workspace_wake_stamp: std::cell::OnceCell::new(),
+            focus_trail: std::cell::OnceCell::new(),
+            unload_wake_dir_exists: std::cell::OnceCell::new(),
+            verdicts: CachedVerdicts::Lazy(std::cell::OnceCell::new()),
+        }
+    }
+
+    pub(super) fn with_verdicts(runtime: &'a crate::RuntimePaths, verdicts: &'a Verdicts) -> Self {
+        Self {
+            verdicts: CachedVerdicts::Borrowed(verdicts),
+            ..Self::new(runtime)
+        }
+    }
+
+    fn with_focus_trail(runtime: &'a crate::RuntimePaths, trail: FocusTrail) -> Self {
+        Self {
+            focus_trail: std::cell::OnceCell::from(trail),
+            ..Self::new(runtime)
+        }
+    }
+
+    fn runtime(&self) -> &'a crate::RuntimePaths {
+        self.runtime
+    }
+
+    fn verdicts(&self) -> &Verdicts {
+        match &self.verdicts {
+            CachedVerdicts::Lazy(cell) => cell.get_or_init(|| read_verdicts(self.runtime)),
+            CachedVerdicts::Borrowed(verdicts) => verdicts,
+        }
+    }
+
+    pub(super) fn verdict(
+        &self,
+        kind: &AgentKind,
+        agent_id: &AgentSessionId,
+    ) -> Option<&VerdictRecord> {
+        self.verdicts().get(kind, agent_id)
+    }
+
+    fn focus_anchor(&self) -> Option<&crate::mux::focus_anchor::FocusAnchor> {
+        self.focus_anchor
+            .get_or_init(|| crate::mux::focus_anchor::load(self.runtime))
+            .as_ref()
+    }
+
+    fn pane_focus_anchor_active(&self, pane: &PaneId) -> bool {
+        self.focus_anchor().is_some_and(|anchor| {
+            &anchor.pane_id == pane && anchor.is_fresh_at(crate::utils::time::unix_now_ms())
+        })
+    }
+
+    fn workspace_wake_stamp(&self) -> Option<&WakeStamp> {
+        self.workspace_wake_stamp
+            .get_or_init(|| read_wake_stamp(self.runtime, None))
+            .as_ref()
+    }
+
+    fn focus_trail(&self) -> &FocusTrail {
+        self.focus_trail
+            .get_or_init(|| read_focus_trail(self.runtime))
+    }
+
+    fn active_unload_wake_pending(
+        &self,
+        pane: &PaneId,
+        agent: Option<&AgentState>,
+        now: jiff::Timestamp,
+    ) -> Option<UnloadWakePending> {
+        if !*self
+            .unload_wake_dir_exists
+            .get_or_init(|| unload_wake_pending_dir(self.runtime).is_dir())
+        {
+            return None;
+        }
+        active_unload_wake_pending(self.runtime, pane, agent, now)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn plan_agent_action(
     agent: &AgentState,
@@ -55,23 +154,29 @@ fn plan_agent_action(
     focused: bool,
     policy: &Policy,
     admission: &Admission,
-    runtime: &crate::RuntimePaths,
+    reads: &RuntimeReads<'_>,
     identity: &StructuralIdentity,
     now: jiff::Timestamp,
 ) -> Option<ProducerAction> {
     if entry.is_some_and(|entry| entry.stage().is_unload() || entry.is_stripped_unload()) {
         return None;
     }
-    if active_unload_wake_pending(runtime, pane_id, Some(agent), now).is_some() {
+    if reads
+        .active_unload_wake_pending(pane_id, Some(agent), now)
+        .is_some()
+    {
         return None;
     }
-    let mut verdict = VerdictCache::new(runtime, &agent.kind, &agent.agent_id);
+    let verdict = reads.verdict(&agent.kind, &agent.agent_id);
     let agent_rested_at = rested_at(agent);
     if admission.unload_available
         && let Some(unload_after) = policy.unload_after
         && unload_cheap_eligible(agent)
+        && !verdict.is_some_and(|record| {
+            record.suppresses(StageSlot::Unload, identity, agent_rested_at, now)
+        })
         && common_holds(
-            runtime,
+            reads,
             agent,
             peers,
             Some(pane_id),
@@ -81,24 +186,11 @@ fn plan_agent_action(
             Some(unload_after),
         )
         .is_none()
-        && !verdict
-            .get()
-            .suppresses(StageSlot::Unload, identity, agent_rested_at, now)
     {
         return Some(ProducerAction::Unload);
     }
     plan_swap_action_with(
-        agent,
-        peers,
-        entry,
-        pane_id,
-        focused,
-        policy,
-        admission,
-        runtime,
-        &mut verdict,
-        identity,
-        now,
+        agent, peers, entry, pane_id, focused, policy, admission, reads, verdict, identity, now,
     )
     .map(ProducerAction::Swap)
 }
@@ -112,23 +204,13 @@ fn plan_swap_action(
     focused: bool,
     policy: &Policy,
     admission: &Admission,
-    runtime: &crate::RuntimePaths,
+    reads: &RuntimeReads<'_>,
     identity: &StructuralIdentity,
     now: jiff::Timestamp,
 ) -> Option<SwapAction> {
-    let mut verdict = VerdictCache::new(runtime, &agent.kind, &agent.agent_id);
+    let verdict = reads.verdict(&agent.kind, &agent.agent_id);
     plan_swap_action_with(
-        agent,
-        peers,
-        entry,
-        pane_id,
-        focused,
-        policy,
-        admission,
-        runtime,
-        &mut verdict,
-        identity,
-        now,
+        agent, peers, entry, pane_id, focused, policy, admission, reads, verdict, identity, now,
     )
 }
 
@@ -141,8 +223,8 @@ fn plan_swap_action_with(
     focused: bool,
     policy: &Policy,
     admission: &Admission,
-    runtime: &crate::RuntimePaths,
-    verdict: &mut VerdictCache<'_>,
+    reads: &RuntimeReads<'_>,
+    verdict: Option<&VerdictRecord>,
     identity: &StructuralIdentity,
     now: jiff::Timestamp,
 ) -> Option<SwapAction> {
@@ -151,15 +233,20 @@ fn plan_swap_action_with(
     }
     let schedule = policy.swap_schedule?;
     let agent_rested_at = rested_at(agent);
+    let swap_suppressed = verdict
+        .and_then(|record| record.slot(StageSlot::Swap))
+        .is_some_and(|swap| {
+            entry.is_none_or(|entry| swap.recorded_at >= entry.frozen_at)
+                && swap.suppresses(identity, agent_rested_at, now)
+        });
+    if swap_suppressed {
+        return None;
+    }
     if let Some(entry) = entry {
-        let step = next_step(entry, schedule, now)?;
-        return (!verdict
-            .get()
-            .suppresses(StageSlot::Swap, identity, agent_rested_at, now))
-        .then_some(SwapAction::Deepen { step });
+        return next_step(entry, schedule, now).map(|step| SwapAction::Deepen { step });
     }
     if common_holds(
-        runtime,
+        reads,
         agent,
         peers,
         Some(pane_id),
@@ -172,10 +259,7 @@ fn plan_swap_action_with(
     {
         return None;
     }
-    (!verdict
-        .get()
-        .suppresses(StageSlot::Swap, identity, agent_rested_at, now))
-    .then_some(SwapAction::Freeze)
+    Some(SwapAction::Freeze)
 }
 
 fn unload_cheap_eligible(agent: &AgentState) -> bool {
@@ -224,15 +308,84 @@ impl Policy {
     }
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct HibernateHelperRequest {
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum BatchStage {
+    Deepen,
+    Freeze,
+    Unload,
+}
+
+impl BatchStage {
+    pub(super) fn slot(self) -> StageSlot {
+        match self {
+            Self::Deepen | Self::Freeze => StageSlot::Swap,
+            Self::Unload => StageSlot::Unload,
+        }
+    }
+}
+
+impl From<ProducerAction> for BatchStage {
+    fn from(action: ProducerAction) -> Self {
+        match action {
+            ProducerAction::Swap(SwapAction::Deepen { .. }) => Self::Deepen,
+            ProducerAction::Swap(SwapAction::Freeze) => Self::Freeze,
+            ProducerAction::Unload => Self::Unload,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct HibernateHelperRequest {
+    pub(super) kind: AgentKind,
+    pub(super) agent_id: AgentSessionId,
+    pub(super) pane_id: PaneId,
+    pub(super) root_pid: u32,
+    pub(super) stage: BatchStage,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HibernateBatchRequest {
     pub workspace_id: WorkspaceId,
-    pub kind: AgentKind,
-    pub agent_id: AgentSessionId,
-    pub pane_id: PaneId,
-    pub label: String,
-    pub root_pid: u32,
-    pub idle_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) build_id: Option<String>,
+    pub(super) requests: Vec<HibernateHelperRequest>,
+}
+
+impl HibernateBatchRequest {
+    pub fn take_file(path: &Path) -> Result<Self, HibernateErr> {
+        let bytes = std::fs::read(path);
+        let _ = std::fs::remove_file(path);
+        let bytes = bytes.map_err(|source| HibernateErr::RequestRead {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        serde_json::from_slice(&bytes).map_err(|source| HibernateErr::RequestParse {
+            path: path.to_path_buf(),
+            source,
+        })
+    }
+
+    pub fn mux(&self) -> Option<crate::ids::MuxName> {
+        self.requests.first().map(|request| request.pane_id.mux())
+    }
+}
+
+fn batch_request_path(runtime: &crate::RuntimePaths) -> PathBuf {
+    runtime
+        .live_path("hibernate")
+        .join(format!("batch-{}.json", uuid::Uuid::now_v7().simple()))
+}
+
+fn batch_helper_argv(request_file: &Path) -> Vec<std::ffi::OsString> {
+    vec![
+        std::ffi::OsString::from("agents"),
+        std::ffi::OsString::from("hibernate"),
+        std::ffi::OsString::from("--request-file"),
+        request_file.as_os_str().to_os_string(),
+    ]
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -454,14 +607,12 @@ fn decide(
 }
 
 pub(super) fn pane_focus_anchor_active(runtime: &crate::RuntimePaths, pane: &PaneId) -> bool {
-    crate::mux::focus_anchor::load(runtime).is_some_and(|anchor| {
-        &anchor.pane_id == pane && anchor.is_fresh_at(crate::utils::time::unix_now_ms())
-    })
+    RuntimeReads::new(runtime).pane_focus_anchor_active(pane)
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn common_holds(
-    runtime: &crate::RuntimePaths,
+    reads: &RuntimeReads<'_>,
     agent: &AgentState,
     peers: &[AgentState],
     pane_id: Option<&PaneId>,
@@ -474,7 +625,9 @@ pub(super) fn common_holds(
         return Some(shared_hold(hold));
     }
     if let Some(pane) = pane_id
-        && active_unload_wake_pending(runtime, pane, Some(agent), now).is_some()
+        && reads
+            .active_unload_wake_pending(pane, Some(agent), now)
+            .is_some()
     {
         return Some(Hold::WakeClock);
     }
@@ -483,7 +636,7 @@ pub(super) fn common_holds(
     {
         return Some(Hold::Clock);
     }
-    if focused || pane_id.is_some_and(|pane| pane_focus_anchor_active(runtime, pane)) {
+    if focused || pane_id.is_some_and(|pane| reads.pane_focus_anchor_active(pane)) {
         return Some(Hold::Focused);
     }
     if policy.remote_control.enabled_for(agent.kind.as_str()) {
@@ -497,7 +650,7 @@ pub(super) fn common_holds(
         return Some(Hold::KeepWarm);
     }
     if let Some(after) = clock
-        && wake_stamp_holds(runtime, pane_id, after, now)
+        && wake_stamp_holds(reads, pane_id, after, now)
     {
         return Some(Hold::WakeClock);
     }
@@ -548,12 +701,13 @@ pub(super) fn swap_holds(
     now: jiff::Timestamp,
     clock: Option<std::time::Duration>,
 ) -> Result<Option<Hold>, StoreErr> {
+    let reads = RuntimeReads::new(store.runtime_paths());
     let peers = store
         .snapshot_cached()
         .map(|snapshot| snapshot.agents)
         .unwrap_or_default();
     if let Some(hold) = common_holds(
-        store.runtime_paths(),
+        &reads,
         agent,
         &peers,
         pane_id,
@@ -696,8 +850,9 @@ pub fn hibernate_idle_agents(
         runtime,
         config,
         keep_warm,
-        |request| {
-            let args = crate::child_process::agent_helper_argv("hibernate", request);
+        crate::build_id::current(),
+        |request_file| {
+            let args = batch_helper_argv(request_file);
             match crate::child_process::spawn_detached_rimz(runtime, args, "agent-hibernate") {
                 Ok(_) => true,
                 Err(error) => {
@@ -710,16 +865,18 @@ pub fn hibernate_idle_agents(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn hibernate_idle_agents_with(
     snapshot: &crate::store::snapshot::SidebarSnapshot,
     paths: &crate::StatePaths,
     runtime: &crate::RuntimePaths,
     config: &MachineConfig,
     keep_warm: &SeatPolicy,
-    mut spawn: impl FnMut(&HibernateHelperRequest) -> bool,
+    build_id: Option<&str>,
+    mut spawn: impl FnMut(&Path) -> bool,
     wake: impl FnMut(&PaneId),
 ) {
-    update_focus_trail(runtime, snapshot.focused_pane.as_ref(), snapshot.now);
+    let focus_trail = update_focus_trail(runtime, snapshot.focused_pane.as_ref(), snapshot.now);
     let entries = crate::store::hibernate::read(paths);
     if let Some(pane) = &snapshot.focused_pane {
         let event = crate::wakeup::events::SidebarEvent::FocusChanged {
@@ -742,26 +899,38 @@ fn hibernate_idle_agents_with(
     if !policy.any_configured() {
         return;
     }
+    let reads = RuntimeReads::with_focus_trail(runtime, focus_trail);
+    let mut entry_by_agent: std::collections::HashMap<
+        (&AgentKind, &AgentSessionId),
+        &crate::store::hibernate::Entry,
+    > = std::collections::HashMap::with_capacity(entries.len());
+    for entry in &entries {
+        entry_by_agent
+            .entry((&entry.kind, &entry.agent_id))
+            .or_insert(entry);
+    }
+    let mut pane_by_agent: std::collections::HashMap<
+        (&AgentKind, &AgentSessionId),
+        &crate::store::snapshot::PaneAgent,
+    > = std::collections::HashMap::with_capacity(snapshot.agent_panes.len());
+    for pane in snapshot.agent_panes.iter() {
+        if let Some(agent_id) = pane.agent_id.as_ref() {
+            pane_by_agent.entry((&pane.kind, agent_id)).or_insert(pane);
+        }
+    }
+    let mut due = Vec::new();
     for agent in snapshot.agents.iter() {
-        let entry = entries
-            .iter()
-            .find(|entry| entry.kind == agent.kind && entry.agent_id == agent.agent_id);
-        let Some(pane) = snapshot.agent_panes.iter().find(|pane| {
-            pane.kind == agent.kind && pane.agent_id.as_ref() == Some(&agent.agent_id)
-        }) else {
+        let key = (&agent.kind, &agent.agent_id);
+        let entry = entry_by_agent.get(&key).copied();
+        let Some(pane) = pane_by_agent.get(&key).copied() else {
             continue;
         };
         let Some(root_pid) = pane.pane_pid else {
             continue;
         };
         let focused = snapshot.focused_pane.as_ref() == Some(&pane.pane_id);
-        let identity = StructuralIdentity::from_agent(
-            agent,
-            &pane.pane_id,
-            root_pid,
-            crate::build_id::current(),
-        );
-        if plan_agent_action(
+        let identity = StructuralIdentity::from_agent(agent, &pane.pane_id, root_pid, build_id);
+        let Some(action) = plan_agent_action(
             agent,
             &snapshot.agents,
             entry,
@@ -769,51 +938,47 @@ fn hibernate_idle_agents_with(
             focused,
             &policy,
             &admission,
-            runtime,
+            &reads,
             &identity,
             snapshot.now,
-        )
-        .is_none()
-        {
+        ) else {
             continue;
+        };
+        due.push((agent, pane, root_pid, BatchStage::from(action)));
+    }
+    if due.is_empty() {
+        return;
+    }
+    match crate::disk::lock::WorkspaceLock::try_acquire(&paths.lock_path(BATCH_LOCK_NAME)) {
+        Ok(Some(guard)) => drop(guard),
+        Ok(None) => return,
+        Err(error) => {
+            tracing::debug!(%error, "failed to probe hibernation batch lock");
+            return;
         }
-        let path = verdict_record_path(runtime, &agent.kind, &agent.agent_id);
-        let mut record = read_verdict_record(&path);
-        if record.fired_at.is_some_and(|fired| {
-            snapshot.now.as_second() - fired.as_second() < 30
-                && (entry.is_some()
-                    || !matches!(
-                        read_wake_stamp(runtime, Some(&pane.pane_id)),
-                        Some(WakeStamp::Focus { focus }) if focus > fired
-                    ))
-        }) {
-            continue;
-        }
-        let peers = crate::address::addressable_agents(snapshot);
-        let request = HibernateHelperRequest {
-            workspace_id: runtime.workspace_id.clone(),
+    }
+    let requests: Vec<HibernateHelperRequest> = due
+        .into_iter()
+        .map(|(agent, pane, root_pid, stage)| HibernateHelperRequest {
             kind: agent.kind.clone(),
             agent_id: agent.agent_id.clone(),
             pane_id: pane.pane_id.clone(),
             root_pid,
-            label: crate::address::agent_handle(agent, &peers, false),
-            idle_secs: snapshot
-                .now
-                .duration_since(rested_at(agent))
-                .as_secs()
-                .max(0) as u64,
-        };
-        // Publish before spawning: the helper may immediately update this record's hold reason.
-        record.fired_at = Some(snapshot.now);
-        if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &record) {
-            tracing::warn!(%error, "failed to record hibernation pacing");
-        }
-        if !spawn(&request) {
-            record.fired_at = None;
-            if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &record) {
-                tracing::debug!(%error, "failed to clear hibernation pacing after spawn failure");
-            }
-        }
+            stage,
+        })
+        .collect();
+    let batch = HibernateBatchRequest {
+        workspace_id: runtime.workspace_id.clone(),
+        build_id: build_id.map(str::to_owned),
+        requests,
+    };
+    let request_path = batch_request_path(runtime);
+    if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&request_path, &batch) {
+        tracing::warn!(%error, "failed to publish hibernation batch request");
+        return;
+    }
+    if !spawn(&request_path) {
+        let _ = std::fs::remove_file(&request_path);
     }
 }
 
@@ -881,6 +1046,8 @@ pub(super) enum VerdictClass {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct StageVerdict {
     pub(super) reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) assisted_reason: Option<String>,
     pub(super) recorded_at: jiff::Timestamp,
     #[serde(flatten)]
     pub(super) class: VerdictClass,
@@ -909,8 +1076,6 @@ pub(super) struct VerdictRecord {
     pub(super) swap: Option<StageVerdict>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) unload: Option<StageVerdict>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    fired_at: Option<jiff::Timestamp>,
 }
 
 impl VerdictRecord {
@@ -940,7 +1105,7 @@ impl VerdictRecord {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.swap.is_none() && self.unload.is_none() && self.fired_at.is_none()
+        self.swap.is_none() && self.unload.is_none()
     }
 }
 
@@ -951,34 +1116,6 @@ pub(super) fn transient_backoff(attempts: u32) -> std::time::Duration {
         .saturating_mul(1_u64 << shift)
         .min(TRANSIENT_BACKOFF_MAX.as_secs());
     std::time::Duration::from_secs(secs)
-}
-
-struct VerdictCache<'a> {
-    runtime: &'a crate::RuntimePaths,
-    kind: &'a AgentKind,
-    agent_id: &'a AgentSessionId,
-    loaded: Option<VerdictRecord>,
-}
-
-impl<'a> VerdictCache<'a> {
-    fn new(
-        runtime: &'a crate::RuntimePaths,
-        kind: &'a AgentKind,
-        agent_id: &'a AgentSessionId,
-    ) -> Self {
-        Self {
-            runtime,
-            kind,
-            agent_id,
-            loaded: None,
-        }
-    }
-
-    fn get(&mut self) -> &VerdictRecord {
-        self.loaded.get_or_insert_with(|| {
-            read_verdict_record(&verdict_record_path(self.runtime, self.kind, self.agent_id))
-        })
-    }
 }
 
 fn wake_stamp_path(runtime: &crate::RuntimePaths, pane: Option<&PaneId>) -> PathBuf {
@@ -1008,23 +1145,24 @@ fn read_wake_stamp(runtime: &crate::RuntimePaths, pane: Option<&PaneId>) -> Opti
 }
 
 fn wake_stamp_holds(
-    runtime: &crate::RuntimePaths,
+    reads: &RuntimeReads<'_>,
     pane: Option<&PaneId>,
     after: std::time::Duration,
     now: jiff::Timestamp,
 ) -> bool {
-    if let Some(WakeStamp::Sync(at)) = read_wake_stamp(runtime, None)
-        && now.duration_since(at).as_nanos() < after.as_nanos() as i128
+    if let Some(WakeStamp::Sync(at)) = reads.workspace_wake_stamp()
+        && now.duration_since(*at).as_nanos() < after.as_nanos() as i128
     {
         return true;
     }
     let Some(pane) = pane else {
         return false;
     };
-    let (at, grace) = match read_wake_stamp(runtime, Some(pane)) {
+    let (at, grace) = match read_wake_stamp(reads.runtime(), Some(pane)) {
         Some(WakeStamp::Sync(at)) => (at, after),
         Some(WakeStamp::Focus { focus }) => (
-            read_focus_trail(runtime)
+            reads
+                .focus_trail()
                 .departed
                 .get(pane)
                 .copied()
@@ -1054,10 +1192,10 @@ fn update_focus_trail(
     runtime: &crate::RuntimePaths,
     focused: Option<&PaneId>,
     now: jiff::Timestamp,
-) {
+) -> FocusTrail {
     let mut trail = read_focus_trail(runtime);
     if trail.focused.as_ref() == focused {
-        return;
+        return trail;
     }
     trail
         .departed
@@ -1072,21 +1210,40 @@ fn update_focus_trail(
     ) {
         tracing::debug!(%error, "failed to record hibernation focus trail");
     }
+    trail
 }
 
-pub(super) fn verdict_record_path(
-    runtime: &crate::RuntimePaths,
-    kind: &AgentKind,
-    agent_id: &AgentSessionId,
-) -> PathBuf {
-    runtime.live_path("hibernate").join(format!(
-        "{}.json",
-        crate::store::sidecar::digest(kind.as_str(), agent_id.as_str())
-    ))
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub(super) struct Verdicts(pub(super) std::collections::BTreeMap<String, VerdictRecord>);
+
+impl Verdicts {
+    pub(super) fn get(
+        &self,
+        kind: &AgentKind,
+        agent_id: &AgentSessionId,
+    ) -> Option<&VerdictRecord> {
+        if self.0.is_empty() {
+            return None;
+        }
+        self.0.get(&verdict_key(kind, agent_id))
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
-pub(super) fn read_verdict_record(path: &Path) -> VerdictRecord {
-    std::fs::read(path)
+pub(super) fn verdict_key(kind: &AgentKind, agent_id: &AgentSessionId) -> String {
+    crate::store::sidecar::digest(kind.as_str(), agent_id.as_str())
+}
+
+pub(super) fn verdicts_path(runtime: &crate::RuntimePaths) -> PathBuf {
+    runtime.live_path("hibernate").join("verdicts.json")
+}
+
+pub(super) fn read_verdicts(runtime: &crate::RuntimePaths) -> Verdicts {
+    std::fs::read(verdicts_path(runtime))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
@@ -1563,6 +1720,18 @@ pub enum HibernateErr {
     Schedule(#[from] crate::config::HibernateScheduleErr),
     #[error("wrapper did not finish unloading before the timeout; unload is still in progress")]
     UnloadTimeout,
+    #[error("reading hibernation batch request {path}: {source}")]
+    RequestRead {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("parsing hibernation batch request {path}: {source}")]
+    RequestParse {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
 }
 
 impl From<HibernateErr> for crate::blocker::Blocker {
