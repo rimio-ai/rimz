@@ -2137,8 +2137,9 @@ fn launch_loader_handles_fast_arrival_no_live_room_and_worker_panic() {
         (LaunchDataState::NoLiveRoom("no live room".to_owned()), None)
     });
     let deadline = Instant::now() + Duration::from_secs(2);
-    while !no_room_loader.poll(Instant::now(), &mut no_room, None) {
+    while matches!(no_room.launch_state(), LaunchDataState::Loading { .. }) {
         assert!(Instant::now() < deadline, "no-room worker did not land");
+        no_room_loader.poll(Instant::now(), &mut no_room, None);
         std::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(
@@ -2157,8 +2158,9 @@ fn launch_loader_handles_fast_arrival_no_live_room_and_worker_panic() {
         panic!("simulated worker failure")
     });
     let deadline = Instant::now() + Duration::from_secs(2);
-    while !panic_loader.poll(Instant::now(), &mut panicked, None) {
+    while matches!(panicked.launch_state(), LaunchDataState::Loading { .. }) {
         assert!(Instant::now() < deadline, "panicking worker did not settle");
+        panic_loader.poll(Instant::now(), &mut panicked, None);
         std::thread::sleep(Duration::from_millis(2));
     }
     let msg = panicked.list_message().expect("config error message");
