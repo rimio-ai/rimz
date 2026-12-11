@@ -1,0 +1,1483 @@
+{
+  "adapter": "claude",
+  "version": "2.1.345",
+  "scenario": "network_permission",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #schema, #field-reference, #transcript-jsonl); captured 2026-12-11 from Claude Code 2.1.345, an interactive session on model claude-haiku-5-5 (--model haiku), --permission-mode default; the WebSearch permission dialog was approved in the pane with its first option (Yes), and the turn then ended on its own. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Transcript rows keep the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
+  "clock_epoch": "2026-12-11T18:09:09Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 523,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000030001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "effort": {
+            "level": "medium"
+          },
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0,
+            "total_duration_ms": 263,
+            "total_api_duration_ms": 0,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "context_window_size": 1000000,
+            "current_usage": null,
+            "used_percentage": null,
+            "remaining_percentage": null
+          },
+          "exceeds_200k_tokens": false,
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 529,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000030001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "hook_event_name": "SessionStart",
+          "source": "startup",
+          "model": "claude-haiku-5-5"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2305,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000030001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "effort": {
+            "level": "medium"
+          },
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0,
+            "total_duration_ms": 2088,
+            "total_api_duration_ms": 0,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "context_window_size": 1000000,
+            "current_usage": null,
+            "used_percentage": null,
+            "remaining_percentage": null
+          },
+          "exceeds_200k_tokens": false,
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2929,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000030001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000030002",
+          "permission_mode": "default",
+          "hook_event_name": "UserPromptSubmit",
+          "prompt": "Use the WebSearch tool to search for \"example domain\" and tell me the first result title."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3086,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+        "rows": [
+          {
+            "parentUuid": null,
+            "isSidechain": false,
+            "promptId": "00000000-0000-4000-8000-000000030002",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": "Use the WebSearch tool to search for \"example domain\" and tell me the first result title."
+            },
+            "uuid": "00000000-0000-4000-8000-000000030003",
+            "timestamp": "2026-12-11T18:09:11.920Z",
+            "permissionMode": "default",
+            "origin": {
+              "kind": "human"
+            },
+            "promptSource": "typed",
+            "turnOrigin": "human",
+            "turnPromptId": "00000000-0000-4000-8000-000000030002",
+            "turnPosition": {
+              "promptIndex": 1,
+              "turnIndex": 1
+            },
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000030001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "type": "api-request",
+            "sessionId": "00000000-0000-4000-8000-000000030001",
+            "id": "00000000-0000-4000-8000-000000030004",
+            "timestamp": "2026-12-11T18:09:12.024Z",
+            "version": "2.1.345",
+            "querySource": "repl_main_thread",
+            "shapeHash": "0000000000000000000000000000000000000000000000000000000000000005",
+            "params": {
+              "model": "claude-haiku-5-5",
+              "betas": [
+                "oauth-2025-04-20",
+                "interleaved-thinking-2025-05-14",
+                "context-management-2025-06-27",
+                "prompt-caching-scope-2026-01-05",
+                "claude-code-20250219",
+                "per-turn-control-2026-07-01",
+                "mid-conversation-tool-changes-2026-07-01",
+                "inline-tools-2026-09-15",
+                "advisor-tool-2026-03-01",
+                "thinking-token-count-2026-05-13",
+                "advanced-tool-use-2025-11-20",
+                "mid-conversation-system-clear-at-2026-08-21",
+                "effort-2025-11-24",
+                "thinking-binding-controls-2026-08-01",
+                "thinking-display-updates-2026-08-18",
+                "extended-cache-ttl-2025-04-11",
+                "cache-diagnosis-2026-04-07",
+                "message-threads-2026-12-01"
+              ],
+              "max_tokens": 128000,
+              "thinking": {
+                "type": "adaptive",
+                "display": "updates"
+              },
+              "context_management": {
+                "edits": [
+                  {
+                    "type": "clear_thinking_20251015",
+                    "keep": "all"
+                  }
+                ]
+              },
+              "output_config": {
+                "effort": "medium"
+              }
+            },
+            "thread": {
+              "type": "create"
+            },
+            "echoWireToolInputs": true,
+            "keep": 0,
+            "tail": [
+              "0000000000000000000000000000000000000000000000000000000000000006",
+              "0000000000000000000000000000000000000000000000000000000000000007"
+            ],
+            "account": "<redacted>",
+            "cacheControl": [
+              {
+                "path": [
+                  "system",
+                  1
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h",
+                  "scope": "global"
+                }
+              },
+              {
+                "path": [
+                  "system",
+                  2
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              },
+              {
+                "path": [
+                  "messages",
+                  1,
+                  "content",
+                  0
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              }
+            ],
+            "requestDigest": "0000000000000000000000000000000000000000000000000000000000000008"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4087,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000030001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000030002",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "WebSearch example domain query",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.00013110000000000002,
+            "total_duration_ms": 3874,
+            "total_api_duration_ms": 808,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "context_window_size": 1000000,
+            "current_usage": null,
+            "used_percentage": null,
+            "remaining_percentage": null
+          },
+          "exceeds_200k_tokens": false,
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4801,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000030001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000030002",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "PreToolUse",
+          "tool_name": "WebSearch",
+          "tool_input": {
+            "query": "example domain",
+            "mode": "standard"
+          },
+          "tool_use_id": "toolu_sample_0009"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4876,
+      "channel": {
+        "type": "hook",
+        "event": "PermissionRequest",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000030001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000030002",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "PermissionRequest",
+          "tool_name": "WebSearch",
+          "tool_input": {
+            "query": "example domain",
+            "mode": "standard"
+          },
+          "permission_suggestions": [
+            {
+              "type": "addRules",
+              "rules": [
+                {
+                  "toolName": "WebSearch"
+                }
+              ],
+              "behavior": "allow",
+              "destination": "localSettings"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "waiting",
+      "open_ask": {
+        "state": "present",
+        "kind": "permission",
+        "ordinal": 1
+      },
+      "listed_asks": [
+        {
+          "ordinal": 1,
+          "kind": "permission",
+          "delivery": "blocking",
+          "detail": "WebSearch: example domain"
+        }
+      ]
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4893,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+        "rows": [
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000030010",
+            "isSidechain": false,
+            "message": {
+              "model": "claude-haiku-5-5",
+              "id": "msg_sample_0011",
+              "type": "message",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_sample_0009",
+                  "name": "WebSearch",
+                  "input": {
+                    "query": "example domain",
+                    "mode": "standard"
+                  },
+                  "caller": {
+                    "type": "direct"
+                  }
+                }
+              ],
+              "container": null,
+              "stop_reason": "tool_use",
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 2,
+                "cache_creation_input_tokens": 35326,
+                "cache_read_input_tokens": 0,
+                "output_tokens": 74,
+                "output_tokens_details": {
+                  "thinking_tokens": 0
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 35326,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "global",
+                "iterations": [
+                  {
+                    "input_tokens": 2,
+                    "output_tokens": 74,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 35326,
+                    "cache_creation": {
+                      "ephemeral_5m_input_tokens": 0,
+                      "ephemeral_1h_input_tokens": 35326
+                    },
+                    "type": "message"
+                  }
+                ],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "input_transformations": [],
+              "diagnostics": null,
+              "context_management": null
+            },
+            "toolInputStreamMs": 1,
+            "wireToolInputs": {
+              "toolu_sample_0009": {
+                "query": "example domain",
+                "mode": "standard"
+              }
+            },
+            "apiBlockIndex": 0,
+            "requestId": "req_sample_0012",
+            "requestRef": "00000000-0000-4000-8000-000000030004",
+            "requestedModel": "claude-haiku-5-5",
+            "promptCacheRequested": "1h",
+            "type": "assistant",
+            "uuid": "00000000-0000-4000-8000-000000030013",
+            "timestamp": "2026-12-11T18:09:13.772Z",
+            "advisorModel": "claude-opus-5-5",
+            "effort": "medium",
+            "perTurnEffort": "medium",
+            "madeBy": "model",
+            "session_id": "00000000-0000-4000-8000-000000030001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000030001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10875,
+      "channel": {
+        "type": "hook",
+        "event": "Notification",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000030001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000030002",
+          "hook_event_name": "Notification",
+          "message": "Claude needs your permission",
+          "notification_type": "permission_prompt"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "waiting",
+      "open_ask": {
+        "state": "present",
+        "kind": "permission",
+        "ordinal": 1
+      },
+      "listed_asks": [
+        {
+          "ordinal": 1,
+          "kind": "permission",
+          "delivery": "blocking",
+          "detail": "WebSearch: example domain"
+        }
+      ]
+    },
+    {
+      "kind": "input",
+      "offset_ms": 39721,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000030001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000030002",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "WebSearch example domain query",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.007233500000000001,
+            "total_duration_ms": 39505,
+            "total_api_duration_ms": 2581,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 35328,
+            "total_output_tokens": 74,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 74,
+              "cache_creation_input_tokens": 35326,
+              "cache_read_input_tokens": 0
+            },
+            "used_percentage": 9,
+            "remaining_percentage": 91
+          },
+          "exceeds_200k_tokens": false,
+          "prompt_cache": {
+            "warm": true,
+            "caching_observed": true,
+            "ttl": "1h",
+            "expires_at": 1797016153,
+            "requests": 1,
+            "misses": 0,
+            "expected_rebuilds": 0,
+            "hit_ratio": 0,
+            "cache_write_tokens": 35326,
+            "miss_recache_tokens": 0,
+            "last_miss_at": null,
+            "last_miss_cause": null,
+            "miss_causes": {},
+            "recache_tokens_if_cold": 35328
+          },
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 44330,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000030001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000030002",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "PostToolUse",
+          "tool_name": "WebSearch",
+          "tool_input": {
+            "query": "example domain",
+            "mode": "standard"
+          },
+          "tool_response": {
+            "query": "example domain",
+            "results": [
+              {
+                "tool_use_id": "srvtoolu_sample_0014",
+                "content": [
+                  {
+                    "title": "Example Domains",
+                    "url": "https://www.iana.org/domains/example%5C"
+                  },
+                  {
+                    "title": "Example Domains",
+                    "url": "https://iana.org/help/example-domains"
+                  },
+                  {
+                    "title": "Example Domain",
+                    "url": "https://webarchive.library.unt.edu/web/20130212194846mp_/http://example.com"
+                  },
+                  {
+                    "title": "Example Domain",
+                    "url": "https://webarchive.library.unt.edu/web/20170125204749mp_/https://example.com"
+                  },
+                  {
+                    "title": "www.wikipedia.org",
+                    "url": "https://Www.Wikipedia.org/wiki/.example"
+                  },
+                  {
+                    "title": "www.wikipedia.org",
+                    "url": "https://Www.wikipedia.org/wiki/Example.com"
+                  },
+                  {
+                    "title": "# What is a domain? Definitions and examples",
+                    "url": "https://www.ionos.com/digitalguide/domains/domain-tips/what-is-a-domain.md"
+                  },
+                  {
+                    "title": "top of page",
+                    "url": "https://www.wix.com/blog/what-is-an-example-of-a-domain-name"
+                  },
+                  {
+                    "title": "# What is a domain? Definitions and examples",
+                    "url": "https://www.ionos.com/en-ie/digitalguide/domains/domain-tips/what-is-a-domain.md"
+                  },
+                  {
+                    "title": "# What is a domain? Definitions and examples",
+                    "url": "https://www.ionos.ca/digitalguide/domains/domain-tips/what-is-a-domain.md"
+                  },
+                  {
+                    "title": "Example Domain",
+                    "url": "https://www.scribd.com/document/801974499/Example-Domain"
+                  },
+                  {
+                    "title": "example values",
+                    "url": "https://developers.cloudflare.com/style-guide/formatting/example-values"
+                  },
+                  {
+                    "title": "Domain names",
+                    "url": "https://help.splunk.com/en/splunk-style-guide/grammar-and-word-choice/example-names-and-domains/domain-names"
+                  },
+                  {
+                    "title": "Example domains and names",
+                    "url": "https://developers.google.cn/style/examples?authuser=2"
+                  },
+                  {
+                    "title": "Example Domain",
+                    "url": "https://polaris7.io/companies/example-domain"
+                  },
+                  {
+                    "title": "www.netify.ai",
+                    "url": "https://www.netify.ai/resources/domains/example.com"
+                  },
+                  {
+                    "title": "icannwiki.com",
+                    "url": "https://icannwiki.com/.example"
+                  },
+                  {
+                    "title": "The .EXAMPLE Domain",
+                    "url": "https://domaintyper.com/example-domain"
+                  },
+                  {
+                    "title": "example dot com redesign history",
+                    "url": "https://www.debugbear.com/blog/example-dot-com-redesign-history"
+                  },
+                  {
+                    "title": "Domains and IP Ranges",
+                    "url": "https://docs.digitalocean.com/style/digitalocean/language/domains-and-ip-ranges/"
+                  },
+                  {
+                    "title": "0% found this document useful (0 votes)",
+                    "url": "https://www.scribd.com/document/618906748/Example-Domain"
+                  },
+                  {
+                    "title": "iiab.live",
+                    "url": "https://iiab.live/kiwix/content/wikipedia_en_all_maxi_2023-05/A/.example"
+                  }
+                ]
+              },
+              "The search for \"example domain\" mostly returned information about the reserved example domains used in documentation.\n\n- **Reserved for documentation:** IANA says a number of domains such as example.com and example.org are maintained for documentation purposes. Wikipedia lists example.edu alongside them as second-level domain names in the Domain Name System of the Internet.\n- **Rules of use:** The example.com page says the domain is for illustrative examples, and that you can use it without asking permission and it cannot be registered. These domain names are reserved for use in documentation and are not available for registration.\n- **Web service:** IANA runs a basic information page on these hosts, but it is provided as best effort, but are not designed to support production applications.\n- **.example top-level domain:** This is separate from the second-level names. .example is a reserved special-use top level domain name. The name example is reserved by the Internet Engineering Task Force (IETF) as a domain name that may not be installed as a top-level domain in the Domain Name System.\n- **Style guidance:** Google's developer style guide recommends use example.com, example.org, or example.net for generic domain names in examples.\n\nSome results were low quality. A Polaris7 page and a Domaintyper page contain generic or speculative content, so I'd rely on the IANA and Wikipedia results for accuracy."
+            ],
+            "durationSeconds": 4.568644411999994,
+            "searchCount": 1
+          },
+          "tool_use_id": "toolu_sample_0009",
+          "duration_ms": 4570
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "open_ask": {
+        "state": "absent"
+      },
+      "open_ask_event": "retired_other",
+      "retired_ask_ordinal": 1
+    },
+    {
+      "kind": "input",
+      "offset_ms": 44649,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+        "rows": [
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000030013",
+            "isSidechain": false,
+            "promptId": "00000000-0000-4000-8000-000000030002",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "tool_use_id": "toolu_sample_0009",
+                  "type": "tool_result",
+                  "content": "Web search results for query: \"example domain\"\n\nLinks: [{\"title\":\"Example Domains\",\"url\":\"https://www.iana.org/domains/example%5C\"},{\"title\":\"Example Domains\",\"url\":\"https://iana.org/help/example-domains\"},{\"title\":\"Example Domain\",\"url\":\"https://webarchive.library.unt.edu/web/20130212194846mp_/http://example.com\"},{\"title\":\"Example Domain\",\"url\":\"https://webarchive.library.unt.edu/web/20170125204749mp_/https://example.com\"},{\"title\":\"www.wikipedia.org\",\"url\":\"https://Www.Wikipedia.org/wiki/.example\"},{\"title\":\"www.wikipedia.org\",\"url\":\"https://Www.wikipedia.org/wiki/Example.com\"},{\"title\":\"# What is a domain? Definitions and examples\",\"url\":\"https://www.ionos.com/digitalguide/domains/domain-tips/what-is-a-domain.md\"},{\"title\":\"top of page\",\"url\":\"https://www.wix.com/blog/what-is-an-example-of-a-domain-name\"},{\"title\":\"# What is a domain? Definitions and examples\",\"url\":\"https://www.ionos.com/en-ie/digitalguide/domains/domain-tips/what-is-a-domain.md\"},{\"title\":\"# What is a domain? Definitions and examples\",\"url\":\"https://www.ionos.ca/digitalguide/domains/domain-tips/what-is-a-domain.md\"},{\"title\":\"Example Domain\",\"url\":\"https://www.scribd.com/document/801974499/Example-Domain\"},{\"title\":\"example values\",\"url\":\"https://developers.cloudflare.com/style-guide/formatting/example-values\"},{\"title\":\"Domain names\",\"url\":\"https://help.splunk.com/en/splunk-style-guide/grammar-and-word-choice/example-names-and-domains/domain-names\"},{\"title\":\"Example domains and names\",\"url\":\"https://developers.google.cn/style/examples?authuser=2\"},{\"title\":\"Example Domain\",\"url\":\"https://polaris7.io/companies/example-domain\"},{\"title\":\"www.netify.ai\",\"url\":\"https://www.netify.ai/resources/domains/example.com\"},{\"title\":\"icannwiki.com\",\"url\":\"https://icannwiki.com/.example\"},{\"title\":\"The .EXAMPLE Domain\",\"url\":\"https://domaintyper.com/example-domain\"},{\"title\":\"example dot com redesign history\",\"url\":\"https://www.debugbear.com/blog/example-dot-com-redesign-history\"},{\"title\":\"Domains and IP Ranges\",\"url\":\"https://docs.digitalocean.com/style/digitalocean/language/domains-and-ip-ranges/\"},{\"title\":\"0% found this document useful (0 votes)\",\"url\":\"https://www.scribd.com/document/618906748/Example-Domain\"},{\"title\":\"iiab.live\",\"url\":\"https://iiab.live/kiwix/content/wikipedia_en_all_maxi_2023-05/A/.example\"}]\n\nThe search for \"example domain\" mostly returned information about the reserved example domains used in documentation.\n\n- **Reserved for documentation:** IANA says a number of domains such as example.com and example.org are maintained for documentation purposes. Wikipedia lists example.edu alongside them as second-level domain names in the Domain Name System of the Internet.\n- **Rules of use:** The example.com page says the domain is for illustrative examples, and that you can use it without asking permission and it cannot be registered. These domain names are reserved for use in documentation and are not available for registration.\n- **Web service:** IANA runs a basic information page on these hosts, but it is provided as best effort, but are not designed to support production applications.\n- **.example top-level domain:** This is separate from the second-level names. .example is a reserved special-use top level domain name. The name example is reserved by the Internet Engineering Task Force (IETF) as a domain name that may not be installed as a top-level domain in the Domain Name System.\n- **Style guidance:** Google's developer style guide recommends use example.com, example.org, or example.net for generic domain names in examples.\n\nSome results were low quality. A Polaris7 page and a Domaintyper page contain generic or speculative content, so I'd rely on the IANA and Wikipedia results for accuracy.\n\n\nREMINDER: You MUST include the sources above in your response to the user using markdown hyperlinks."
+                }
+              ]
+            },
+            "uuid": "00000000-0000-4000-8000-000000030015",
+            "timestamp": "2026-12-11T18:09:53.413Z",
+            "toolUseResult": {
+              "query": "example domain",
+              "results": [
+                {
+                  "tool_use_id": "srvtoolu_sample_0014",
+                  "content": [
+                    {
+                      "title": "Example Domains",
+                      "url": "https://www.iana.org/domains/example%5C"
+                    },
+                    {
+                      "title": "Example Domains",
+                      "url": "https://iana.org/help/example-domains"
+                    },
+                    {
+                      "title": "Example Domain",
+                      "url": "https://webarchive.library.unt.edu/web/20130212194846mp_/http://example.com"
+                    },
+                    {
+                      "title": "Example Domain",
+                      "url": "https://webarchive.library.unt.edu/web/20170125204749mp_/https://example.com"
+                    },
+                    {
+                      "title": "www.wikipedia.org",
+                      "url": "https://Www.Wikipedia.org/wiki/.example"
+                    },
+                    {
+                      "title": "www.wikipedia.org",
+                      "url": "https://Www.wikipedia.org/wiki/Example.com"
+                    },
+                    {
+                      "title": "# What is a domain? Definitions and examples",
+                      "url": "https://www.ionos.com/digitalguide/domains/domain-tips/what-is-a-domain.md"
+                    },
+                    {
+                      "title": "top of page",
+                      "url": "https://www.wix.com/blog/what-is-an-example-of-a-domain-name"
+                    },
+                    {
+                      "title": "# What is a domain? Definitions and examples",
+                      "url": "https://www.ionos.com/en-ie/digitalguide/domains/domain-tips/what-is-a-domain.md"
+                    },
+                    {
+                      "title": "# What is a domain? Definitions and examples",
+                      "url": "https://www.ionos.ca/digitalguide/domains/domain-tips/what-is-a-domain.md"
+                    },
+                    {
+                      "title": "Example Domain",
+                      "url": "https://www.scribd.com/document/801974499/Example-Domain"
+                    },
+                    {
+                      "title": "example values",
+                      "url": "https://developers.cloudflare.com/style-guide/formatting/example-values"
+                    },
+                    {
+                      "title": "Domain names",
+                      "url": "https://help.splunk.com/en/splunk-style-guide/grammar-and-word-choice/example-names-and-domains/domain-names"
+                    },
+                    {
+                      "title": "Example domains and names",
+                      "url": "https://developers.google.cn/style/examples?authuser=2"
+                    },
+                    {
+                      "title": "Example Domain",
+                      "url": "https://polaris7.io/companies/example-domain"
+                    },
+                    {
+                      "title": "www.netify.ai",
+                      "url": "https://www.netify.ai/resources/domains/example.com"
+                    },
+                    {
+                      "title": "icannwiki.com",
+                      "url": "https://icannwiki.com/.example"
+                    },
+                    {
+                      "title": "The .EXAMPLE Domain",
+                      "url": "https://domaintyper.com/example-domain"
+                    },
+                    {
+                      "title": "example dot com redesign history",
+                      "url": "https://www.debugbear.com/blog/example-dot-com-redesign-history"
+                    },
+                    {
+                      "title": "Domains and IP Ranges",
+                      "url": "https://docs.digitalocean.com/style/digitalocean/language/domains-and-ip-ranges/"
+                    },
+                    {
+                      "title": "0% found this document useful (0 votes)",
+                      "url": "https://www.scribd.com/document/618906748/Example-Domain"
+                    },
+                    {
+                      "title": "iiab.live",
+                      "url": "https://iiab.live/kiwix/content/wikipedia_en_all_maxi_2023-05/A/.example"
+                    }
+                  ]
+                },
+                "The search for \"example domain\" mostly returned information about the reserved example domains used in documentation.\n\n- **Reserved for documentation:** IANA says a number of domains such as example.com and example.org are maintained for documentation purposes. Wikipedia lists example.edu alongside them as second-level domain names in the Domain Name System of the Internet.\n- **Rules of use:** The example.com page says the domain is for illustrative examples, and that you can use it without asking permission and it cannot be registered. These domain names are reserved for use in documentation and are not available for registration.\n- **Web service:** IANA runs a basic information page on these hosts, but it is provided as best effort, but are not designed to support production applications.\n- **.example top-level domain:** This is separate from the second-level names. .example is a reserved special-use top level domain name. The name example is reserved by the Internet Engineering Task Force (IETF) as a domain name that may not be installed as a top-level domain in the Domain Name System.\n- **Style guidance:** Google's developer style guide recommends use example.com, example.org, or example.net for generic domain names in examples.\n\nSome results were low quality. A Polaris7 page and a Domaintyper page contain generic or speculative content, so I'd rely on the IANA and Wikipedia results for accuracy."
+              ],
+              "durationSeconds": 4.568644411999994,
+              "searchCount": 1
+            },
+            "sourceToolAssistantUUID": "00000000-0000-4000-8000-000000030013",
+            "toolResultScreened": false,
+            "permissionDecision": {
+              "decision": "accept",
+              "source": "user_temporary",
+              "grantScope": "once",
+              "reasonCode": "unknown"
+            },
+            "session_id": "00000000-0000-4000-8000-000000030001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000030001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 44712,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+        "rows": [
+          {
+            "type": "api-request",
+            "sessionId": "00000000-0000-4000-8000-000000030001",
+            "id": "00000000-0000-4000-8000-000000030016",
+            "timestamp": "2026-12-11T18:09:53.646Z",
+            "version": "2.1.345",
+            "querySource": "repl_main_thread",
+            "shapeHash": "0000000000000000000000000000000000000000000000000000000000000005",
+            "params": {
+              "model": "claude-haiku-5-5",
+              "betas": [
+                "oauth-2025-04-20",
+                "interleaved-thinking-2025-05-14",
+                "context-management-2025-06-27",
+                "prompt-caching-scope-2026-01-05",
+                "claude-code-20250219",
+                "per-turn-control-2026-07-01",
+                "mid-conversation-tool-changes-2026-07-01",
+                "inline-tools-2026-09-15",
+                "advisor-tool-2026-03-01",
+                "thinking-token-count-2026-05-13",
+                "advanced-tool-use-2025-11-20",
+                "mid-conversation-system-clear-at-2026-08-21",
+                "effort-2025-11-24",
+                "thinking-binding-controls-2026-08-01",
+                "thinking-display-updates-2026-08-18",
+                "extended-cache-ttl-2025-04-11",
+                "cache-diagnosis-2026-04-07",
+                "message-threads-2026-12-01"
+              ],
+              "max_tokens": 128000,
+              "thinking": {
+                "type": "adaptive",
+                "display": "updates"
+              },
+              "context_management": {
+                "edits": [
+                  {
+                    "type": "clear_thinking_20251015",
+                    "keep": "all"
+                  }
+                ]
+              },
+              "output_config": {
+                "effort": "medium"
+              }
+            },
+            "thread": {
+              "type": "continue",
+              "previous_message_id": "msg_sample_0011"
+            },
+            "echoWireToolInputs": true,
+            "base": "00000000-0000-4000-8000-000000030004",
+            "keep": 2,
+            "tail": [
+              "0000000000000000000000000000000000000000000000000000000000000017",
+              "0000000000000000000000000000000000000000000000000000000000000018",
+              "0000000000000000000000000000000000000000000000000000000000000019"
+            ],
+            "account": "<redacted>",
+            "cacheControl": [
+              {
+                "path": [
+                  "system",
+                  1
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h",
+                  "scope": "global"
+                }
+              },
+              {
+                "path": [
+                  "system",
+                  2
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              },
+              {
+                "path": [
+                  "messages",
+                  4,
+                  "content",
+                  10
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              }
+            ],
+            "requestDigest": "0000000000000000000000000000000000000000000000000000000000000020"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 46570,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000030001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000030002",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "WebSearch example domain query",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.0187854,
+            "total_duration_ms": 46291,
+            "total_api_duration_ms": 7146,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 46671,
+            "total_output_tokens": 7,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 7,
+              "cache_creation_input_tokens": 11343,
+              "cache_read_input_tokens": 35326
+            },
+            "used_percentage": 12,
+            "remaining_percentage": 88
+          },
+          "exceeds_200k_tokens": false,
+          "prompt_cache": {
+            "warm": true,
+            "caching_observed": true,
+            "ttl": "1h",
+            "expires_at": 1797016153,
+            "requests": 1,
+            "misses": 0,
+            "expected_rebuilds": 0,
+            "hit_ratio": 0,
+            "cache_write_tokens": 35326,
+            "miss_recache_tokens": 0,
+            "last_miss_at": null,
+            "last_miss_cause": null,
+            "miss_causes": {},
+            "recache_tokens_if_cold": 35328
+          },
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 47158,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000030001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000030002",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "Stop",
+          "stop_hook_active": false,
+          "last_assistant_message": "The first result is **\"Example Domains\"**, from [iana.org/domains/example%5C](https://www.iana.org/domains/example%5C).\n\nOther sources from the search:\n- [Example Domains (IANA help)](https://iana.org/help/example-domains)\n- [Example Domain (web archive, 2013)](https://webarchive.library.unt.edu/web/20130212194846mp_/http://example.com)\n- [Example Domain (web archive, 2017)](https://webarchive.library.unt.edu/web/20170125204749mp_/https://example.com)\n- [.example (Wikipedia)](https://Www.Wikipedia.org/wiki/.example)\n- [Example.com (Wikipedia)](https://Www.wikipedia.org/wiki/Example.com)",
+          "background_tasks": [],
+          "session_crons": []
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 47229,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+        "rows": [
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000030021",
+            "isSidechain": false,
+            "message": {
+              "model": "claude-haiku-5-5",
+              "id": "msg_sample_0022",
+              "type": "message",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "thinking",
+                  "thinking": "",
+                  "signature": "sample-signature"
+                }
+              ],
+              "container": null,
+              "stop_reason": "end_turn",
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 2,
+                "cache_creation_input_tokens": 11343,
+                "cache_read_input_tokens": 35326,
+                "output_tokens": 390,
+                "output_tokens_details": {
+                  "thinking_tokens": 131
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 11343,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "global",
+                "iterations": [
+                  {
+                    "input_tokens": 2,
+                    "output_tokens": 390,
+                    "cache_read_input_tokens": 35326,
+                    "cache_creation_input_tokens": 11343,
+                    "cache_creation": {
+                      "ephemeral_5m_input_tokens": 0,
+                      "ephemeral_1h_input_tokens": 11343
+                    },
+                    "type": "message"
+                  }
+                ],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "input_transformations": [],
+              "diagnostics": null,
+              "context_management": null
+            },
+            "thinkingDurationMs": 495,
+            "thinkingDisplay": "updates",
+            "apiBlockIndex": 0,
+            "requestId": "req_sample_0023",
+            "requestRef": "00000000-0000-4000-8000-000000030016",
+            "requestedModel": "claude-haiku-5-5",
+            "promptCacheRequested": "1h",
+            "type": "assistant",
+            "uuid": "00000000-0000-4000-8000-000000030024",
+            "timestamp": "2026-12-11T18:09:55.178Z",
+            "advisorModel": "claude-opus-5-5",
+            "effort": "medium",
+            "perTurnEffort": "medium",
+            "madeBy": "model",
+            "session_id": "00000000-0000-4000-8000-000000030001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000030001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000030024",
+            "isSidechain": false,
+            "message": {
+              "model": "claude-haiku-5-5",
+              "id": "msg_sample_0022",
+              "type": "message",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The first result is **\"Example Domains\"**, from [iana.org/domains/example%5C](https://www.iana.org/domains/example%5C).\n\nOther sources from the search:\n- [Example Domains (IANA help)](https://iana.org/help/example-domains)\n- [Example Domain (web archive, 2013)](https://webarchive.library.unt.edu/web/20130212194846mp_/http://example.com)\n- [Example Domain (web archive, 2017)](https://webarchive.library.unt.edu/web/20170125204749mp_/https://example.com)\n- [.example (Wikipedia)](https://Www.Wikipedia.org/wiki/.example)\n- [Example.com (Wikipedia)](https://Www.wikipedia.org/wiki/Example.com)"
+                }
+              ],
+              "container": null,
+              "stop_reason": "end_turn",
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 2,
+                "cache_creation_input_tokens": 11343,
+                "cache_read_input_tokens": 35326,
+                "output_tokens": 390,
+                "output_tokens_details": {
+                  "thinking_tokens": 131
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 11343,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "global",
+                "iterations": [
+                  {
+                    "input_tokens": 2,
+                    "output_tokens": 390,
+                    "cache_read_input_tokens": 35326,
+                    "cache_creation_input_tokens": 11343,
+                    "cache_creation": {
+                      "ephemeral_5m_input_tokens": 0,
+                      "ephemeral_1h_input_tokens": 11343
+                    },
+                    "type": "message"
+                  }
+                ],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "input_transformations": [],
+              "diagnostics": null,
+              "context_management": null
+            },
+            "apiBlockIndex": 1,
+            "requestId": "req_sample_0023",
+            "requestRef": "00000000-0000-4000-8000-000000030016",
+            "requestedModel": "claude-haiku-5-5",
+            "promptCacheRequested": "1h",
+            "type": "assistant",
+            "uuid": "00000000-0000-4000-8000-000000030025",
+            "timestamp": "2026-12-11T18:09:56.011Z",
+            "advisorModel": "claude-opus-5-5",
+            "effort": "medium",
+            "perTurnEffort": "medium",
+            "madeBy": "model",
+            "session_id": "00000000-0000-4000-8000-000000030001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000030001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 47427,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+        "rows": [
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000030026",
+            "isSidechain": false,
+            "type": "system",
+            "subtype": "turn_duration",
+            "durationMs": 9476,
+            "messageCount": 22,
+            "timestamp": "2026-12-11T18:09:56.223Z",
+            "uuid": "00000000-0000-4000-8000-000000030027",
+            "isMeta": false,
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000030001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 47493,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000030001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000030002",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "WebSearch example domain query",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.02160246,
+            "total_duration_ms": 47219,
+            "total_api_duration_ms": 9726,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 46671,
+            "total_output_tokens": 390,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 390,
+              "cache_creation_input_tokens": 11343,
+              "cache_read_input_tokens": 35326
+            },
+            "used_percentage": 12,
+            "remaining_percentage": 88
+          },
+          "exceeds_200k_tokens": false,
+          "prompt_cache": {
+            "warm": true,
+            "caching_observed": true,
+            "ttl": "1h",
+            "expires_at": 1797016194,
+            "requests": 2,
+            "misses": 0,
+            "expected_rebuilds": 0,
+            "hit_ratio": 0.43081013183087596,
+            "cache_write_tokens": 46669,
+            "miss_recache_tokens": 0,
+            "last_miss_at": null,
+            "last_miss_cause": null,
+            "miss_causes": {},
+            "recache_tokens_if_cold": 46671
+          },
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 57668,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000030001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000030028",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "WebSearch example domain query",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.02160246,
+            "total_duration_ms": 57454,
+            "total_api_duration_ms": 9726,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 46671,
+            "total_output_tokens": 390,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 390,
+              "cache_creation_input_tokens": 11343,
+              "cache_read_input_tokens": 35326
+            },
+            "used_percentage": 12,
+            "remaining_percentage": 88
+          },
+          "exceeds_200k_tokens": false,
+          "prompt_cache": {
+            "warm": true,
+            "caching_observed": true,
+            "ttl": "1h",
+            "expires_at": 1797016194,
+            "requests": 2,
+            "misses": 0,
+            "expected_rebuilds": 0,
+            "hit_ratio": 0.43081013183087596,
+            "cache_write_tokens": 46669,
+            "miss_recache_tokens": 0,
+            "last_miss_at": null,
+            "last_miss_cause": null,
+            "miss_causes": {},
+            "recache_tokens_if_cold": 46671
+          },
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 57713,
+      "channel": {
+        "type": "hook",
+        "event": "SessionEnd",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000030001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000030001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000030028",
+          "hook_event_name": "SessionEnd",
+          "reason": "prompt_input_exit"
+        }
+      }
+    }
+  ]
+}
