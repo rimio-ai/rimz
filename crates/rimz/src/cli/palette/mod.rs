@@ -737,7 +737,7 @@ fn load_launch(
                 &sources,
                 &workspace.project_root,
                 runtime_paths,
-                &state_paths.workspace_record,
+                state_paths,
                 Timestamp::now(),
             );
             let preview_env = Arc::new(PreviewEnv {
@@ -760,7 +760,7 @@ fn launch_setup(
     sources: &rimz::config::AgentSpecSources,
     project_root: &Path,
     runtime_paths: &RuntimePaths,
-    workspace_record: &Path,
+    state_paths: &StatePaths,
     now: Timestamp,
 ) -> LaunchSetup {
     let reports = super::profile_report::available_profiles(
@@ -794,7 +794,7 @@ fn launch_setup(
             }
         })
         .collect();
-    let logins = RoomLoginSet::resolve(workspace_record, Some(project_root), machine);
+    let logins = RoomLoginSet::resolve(&state_paths.workspace_record, Some(project_root), machine);
     let catalog = ModelCatalog::build(machine, runtime_paths, |kind| logins.default_key(kind));
     let profile_exists = |name: &str| profiles.iter().any(|profile| profile.name == name);
     let history = match rimz::launch_history::view(now, profile_exists) {
@@ -803,7 +803,12 @@ fn launch_setup(
             FoldedHistory::from_unreadable_history(&machine.palette, profile_exists, &catalog)
         }
     };
-    let resolved_efforts = launch::resolve_recent_efforts(&history, machine, project_root);
+    let resolved_efforts = launch::resolve_recent_efforts(
+        &history,
+        machine,
+        project_root,
+        Some((runtime_paths, state_paths)),
+    );
     let trees = rimz::worktree::discover_owned(project_root)
         .ok()
         .map(|owned| {

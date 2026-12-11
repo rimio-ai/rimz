@@ -643,6 +643,7 @@ pub(super) fn resolve_recent_efforts(
     history: &FoldedHistory,
     machine: &MachineConfig,
     project_root: &Path,
+    room: Option<(&rimz::RuntimePaths, &rimz::StatePaths)>,
 ) -> HashMap<CombinationKey, String> {
     let keys: Vec<&CombinationKey> = history
         .pins
@@ -687,7 +688,7 @@ pub(super) fn resolve_recent_efforts(
             None,
             None,
             false,
-            None,
+            room,
             rimz::harness::plan::EmbeddedAdmission::None,
         ) {
             let mut cells = finalized.resolved.layout.agent_cells();
