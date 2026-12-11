@@ -917,7 +917,7 @@ The host's tick also drives unattended recovery that is not a loop task. Each in
 | Auto-gc ([`auto_gc.rs`](../../../crates/rimz/src/harness/auto_gc.rs)) | runs `rimz gc --unattended` once per 24 hours per workspace, after 5 minutes of producer uptime, paced by the durable room stamp and a 10-minute respawn throttle. The helper sweeps its room unless it wins the daily machine election, which also covers closed rooms. `gc.auto = false` skips it | [maintenance.md § Automatic sweeps](../../reference/cli/maintenance.md#automatic-sweeps), [store.md § Maintenance](../store.md#maintenance) |
 | Temp pressure ([`tmp_floor.rs`](../../../crates/rimz/src/harness/tmp_floor.rs)) | `auto_gc.rs` probes free space on heavy passes and spawns `rimz gc --tmp-floor` below the configured floor, throttled ten minutes per producer. The machine-locked helper evicts ended or rowless temp units oldest-first, rechecking space and ownership before every removal. `gc.auto = false` skips it | [maintenance.md § Automatic sweeps](../../reference/cli/maintenance.md#automatic-sweeps) |
 
-Each decides on the producer tick and acts through a detached helper, which keeps store-writing code out of the sidebar's import graph ([sidebar.md](../sidebar/sidebar.md)).
+Each decides on the producer tick and acts through a detached helper, which keeps store-writing code out of the sidebar's import graph ([sidebar.md](../sidebar/sidebar.md)). A host pass spawns its helper as a hidden CLI subprocess with fresh null stdio. A helper takes config-derived values from its host-resolved request or loads config from the room's project root, never from the request's checkout path, since project trust is keyed on the project root and a linked worktree reads as untrusted.
 
 ### Idle stop
 
