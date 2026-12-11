@@ -85,39 +85,72 @@ fn claimed<'a>(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TraitScope {
+    Machine,
+    Repo,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ScopedTrait {
+    pub name: String,
+    pub scope: TraitScope,
+}
+
+pub(super) fn scoped(names: Option<&[String]>, scope: TraitScope) -> Vec<ScopedTrait> {
+    names
+        .unwrap_or_default()
+        .iter()
+        .map(|name| ScopedTrait {
+            name: name.clone(),
+            scope,
+        })
+        .collect()
+}
+
 pub(super) fn render(
     home: &Path,
-    paths: &BTreeMap<String, ClaimResolution>,
+    machine: &BTreeMap<String, ClaimResolution>,
+    repo: &BTreeMap<String, ClaimResolution>,
     source: &Path,
     body: &str,
-    names: &[String],
-    read: impl Fn(&Path) -> TextRead,
+    entries: &[ScopedTrait],
+    read: impl Fn(TraitScope, &Path) -> TextRead,
 ) -> Result<String, DefinitionErr> {
-    if !names.is_empty() && !body.contains("${traits}") {
+    if !entries.is_empty() && !body.contains("${traits}") {
+        let mut names: Vec<&str> = Vec::new();
+        for entry in entries {
+            if !names.contains(&entry.name.as_str()) {
+                names.push(&entry.name);
+            }
+        }
         return Err(DefinitionErr::new(
             source,
             format!("names traits {names:?} but its body has no `${{traits}}` token"),
         ));
     }
-    let mut seen = Vec::new();
+    let mut seen: Vec<&Path> = Vec::new();
     let mut fragments = Vec::new();
-    for name in names {
-        if seen.contains(name) {
+    for entry in entries {
+        let paths = match entry.scope {
+            TraitScope::Machine => machine,
+            TraitScope::Repo => repo,
+        };
+        let path =
+            claimed(home, paths, &entry.name).map_err(|error| DefinitionErr::new(source, error))?;
+        if seen.contains(&path) {
             continue;
         }
-        let path = claimed(home, paths, name).map_err(|error| DefinitionErr::new(source, error))?;
-        let text = read(path).map_err(|error| {
+        let text = read(entry.scope, path).map_err(|error| {
             DefinitionErr::new(
                 source,
                 format!("cannot read trait '{}': {error}", path.display()),
             )
         })?;
-        seen.push(name.clone());
+        seen.push(path);
         fragments.push(text.trim().to_owned());
     }
     let traits = fragments.join("\n\n");
-    // `build` substitutes the first token in place and folds every later one,
-    // with the newlines around it, into one blank line.
     let Some((head, tail)) = body.split_once("${traits}") else {
         return Ok(body.trim().to_owned());
     };

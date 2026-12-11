@@ -4188,16 +4188,21 @@ fn traits_deduplicate_and_preserve_unrelated_placeholders() {
         &mut LoadedDefinitions::default(),
     );
     let render = |body, names: &[&str]| {
+        let scoped: Vec<_> = names
+            .iter()
+            .map(|name| traits::ScopedTrait {
+                name: (*name).to_owned(),
+                scope: traits::TraitScope::Machine,
+            })
+            .collect();
         traits::render(
             root.path(),
             &sources.claims["traits"],
+            &sources.claims["traits"],
             &source,
             body,
-            &names
-                .iter()
-                .map(|name| (*name).to_owned())
-                .collect::<Vec<_>>(),
-            |path: &Path| catalog.read_text(path),
+            &scoped,
+            |_, path: &Path| catalog.read_text(path),
         )
     };
     assert_eq!(

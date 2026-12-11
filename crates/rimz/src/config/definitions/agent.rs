@@ -117,9 +117,10 @@ struct DefinitionSourceInner {
 
 enum CraftState<'a> {
     Pending {
-        traits: &'a BTreeMap<String, crate::packs::ClaimResolution>,
+        machine_traits: &'a BTreeMap<String, crate::packs::ClaimResolution>,
+        repo_traits: &'a BTreeMap<String, crate::packs::ClaimResolution>,
         body: &'a str,
-        trait_names: &'a [String],
+        traits: &'a [traits::ScopedTrait],
         cached: Option<Result<String, DefinitionErr>>,
         read_trait: Option<&'a dyn Fn(&Path) -> super::TextRead>,
     },
@@ -1338,25 +1339,13 @@ impl Resolver<'_> {
                 .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
             (written_kind, written_variant, tier)
         };
-        let (craft_traits, read_trait) = match crate::config::split_profile_key(name) {
-            crate::config::ProfileKey::Machine(_) => {
-                (self.machine_traits.unwrap_or(self.scope.traits), None)
-            }
-            crate::config::ProfileKey::Workflow { workflow, .. }
-                if !self.repo_workflows.contains(workflow) =>
-            {
-                (self.machine_traits.unwrap_or(self.scope.traits), None)
-            }
-            crate::config::ProfileKey::Repo(_) | crate::config::ProfileKey::Workflow { .. } => {
-                (self.scope.traits, self.read_trait)
-            }
-        };
         let mut craft_state = CraftState::Pending {
-            traits: craft_traits,
+            machine_traits: self.machine_traits.unwrap_or(self.scope.traits),
+            repo_traits: self.scope.traits,
             body: &definition.body,
-            trait_names: definition.frontmatter.traits.as_deref().unwrap_or_default(),
+            traits: &definition.traits,
             cached: None,
-            read_trait,
+            read_trait: self.read_trait,
         };
         let mut source = DefinitionSourceInner {
             name: self
@@ -1496,9 +1485,10 @@ impl Resolver<'_> {
             ));
         }
         let mut craft_state = CraftState::Pending {
-            traits: self.scope.traits,
+            machine_traits: self.scope.traits,
+            repo_traits: self.scope.traits,
             body: &definition.body,
-            trait_names: definition.frontmatter.traits.as_deref().unwrap_or_default(),
+            traits: &definition.traits,
             cached: None,
             read_trait: None,
         };
@@ -1913,9 +1903,10 @@ fn finish_profile(
     profile.env = fm.env.unwrap_or_default();
     profile.description = Some(frontmatter::description(path, fm.description.as_deref())?);
     if let CraftState::Pending {
-        traits,
+        machine_traits,
+        repo_traits,
         body,
-        trait_names,
+        traits,
         cached,
         read_trait,
     } = craft_state
@@ -1923,12 +1914,18 @@ fn finish_profile(
         let read_trait = *read_trait;
         let craft = cached
             .get_or_insert_with(|| {
-                traits::render(&shared.home, traits, path, body, trait_names, |file| {
-                    match read_trait {
-                        Some(read) => read(file),
-                        None => shared.skills.read_text(file),
-                    }
-                })
+                traits::render(
+                    &shared.home,
+                    machine_traits,
+                    repo_traits,
+                    path,
+                    body,
+                    traits,
+                    |scope, file| match (scope, read_trait) {
+                        (traits::TraitScope::Repo, Some(read)) => read(file),
+                        _ => shared.skills.read_text(file),
+                    },
+                )
             })
             .clone()?;
         if !craft.is_empty() {
