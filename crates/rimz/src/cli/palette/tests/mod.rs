@@ -6805,9 +6805,9 @@ fn empty_profile_effort_requests_preview_on_own_model() {
     let mut setup = state.launch_setup().cloned().expect("ready setup");
     setup.profiles.push(Profile {
         name: "tier-senior".to_owned(),
-        kind: "opencode".to_owned(),
-        brand_kind: Some("opencode".to_owned()),
-        model: String::new(),
+        kind: "claude".to_owned(),
+        brand_kind: Some("claude".to_owned()),
+        model: "opus".to_owned(),
         tier: Some(ModelTier::Senior),
         effort: String::new(),
         fast: false,
@@ -8287,7 +8287,7 @@ fn model_override_on_recent_drops_or_preserves_inherited_effort_and_fast() {
             name: "tier-claude".to_owned(),
             kind: "claude".to_owned(),
             brand_kind: Some("claude".to_owned()),
-            model: String::new(),
+            model: "opus".to_owned(),
             tier: Some(rimz::config::tiers::ModelTier::Senior),
             effort: String::new(),
             fast: false,
@@ -8493,7 +8493,7 @@ fn model_reset_under_harness_omits_row_without_tier_and_writes_tier_with_one() {
             name: "tier-claude".to_owned(),
             kind: "claude".to_owned(),
             brand_kind: Some("claude".to_owned()),
-            model: String::new(),
+            model: "opus".to_owned(),
             tier: Some(rimz::config::tiers::ModelTier::Senior),
             effort: String::new(),
             fast: false,
@@ -10702,5 +10702,380 @@ fn escaped_trailing_space_survives_resolve_new_draft() {
         action.args.windows(2).any(|w| w == ["--prompt", "hello\\"]),
         "{:?}",
         action.args
+    );
+}
+
+#[test]
+fn picker_choices_across_row_kinds_and_draft_states_parse_ready_and_preview_ok() {
+    use crate::cli::agents_cmd::draft::{DraftParse, LaunchDraft, PreviewContext};
+    use rimz::config::tiers::ModelTier;
+    use rimz::config::{CombinationFields, CombinationKey, MachineConfig};
+    use rimz::ids::WorkspaceId;
+    use rimz::{RuntimePaths, StatePaths};
+
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(root.path().join("agents")).unwrap();
+    for (rel, content) in [
+        (
+            "agents/brainstormer.md",
+            "---\ndescription: Brainstormer\nharness: claude\nmodel: opus\neffort: high\ntools: [Read]\n---\nBrainstorm.\n",
+        ),
+        (
+            "agents/tiered.md",
+            "---\ndescription: Tiered\nharness: claude\ntier: senior\neffort: xhigh\ntools: [Read]\n---\nTiered.\n",
+        ),
+        (
+            "agents/open-default.md",
+            "---\ndescription: Open default\nharness: opencode\ntools: [Read]\n---\nOpen.\n",
+        ),
+    ] {
+        std::fs::write(root.path().join(rel), content).unwrap();
+    }
+    let config_toml = "[tiers]\nintern = ['luna', 'haiku']\njunior = ['sol', 'sonnet']\n\
+         senior = ['opus', 'astra']\nprincipal = ['fable']\n";
+    std::fs::write(root.path().join("config.toml"), config_toml).unwrap();
+    let machine =
+        MachineConfig::parse_text(&root.path().join("config.toml"), config_toml, root.path())
+            .unwrap();
+    let effective =
+        rimz::config::effective::load_with_roots(&machine, &project, root.path()).unwrap();
+    let ws_id = WorkspaceId::from_project_root(&project);
+    let runtime = RuntimePaths::under(ws_id.clone(), root.path()).unwrap();
+    let state_paths = StatePaths::under(ws_id, root.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    let catalog = rimz::agents::ModelCatalog::build(&machine, &runtime, |_| None);
+
+    let profiles = vec![
+        Profile {
+            name: "brainstormer".to_owned(),
+            kind: "claude".to_owned(),
+            brand_kind: Some("claude".to_owned()),
+            model: "opus".to_owned(),
+            tier: None,
+            effort: "high".to_owned(),
+            fast: false,
+            description: "Brainstormer".to_owned(),
+        },
+        Profile {
+            name: "open-default".to_owned(),
+            kind: "opencode".to_owned(),
+            brand_kind: Some("opencode".to_owned()),
+            model: String::new(),
+            tier: None,
+            effort: String::new(),
+            fast: false,
+            description: "Open default".to_owned(),
+        },
+        Profile {
+            name: "tiered".to_owned(),
+            kind: "claude".to_owned(),
+            brand_kind: Some("claude".to_owned()),
+            model: "opus".to_owned(),
+            tier: Some(ModelTier::Senior),
+            effort: "xhigh".to_owned(),
+            fast: false,
+            description: "Tiered".to_owned(),
+        },
+    ];
+
+    let pin_brain_neon = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("neon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let rec_tiered_opus = CombinationKey::new(CombinationFields {
+        profile: "tiered".to_owned(),
+        model: Some("opus".to_owned()),
+        effort: Some("xhigh".to_owned()),
+        fast: Some(true),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let rec_tiered_junior = CombinationKey::new(CombinationFields {
+        profile: "tiered".to_owned(),
+        tier: Some(ModelTier::Junior),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+
+    let make_state = |history: FoldedHistory, opener: Option<PaneId>| {
+        let setup = LaunchSetup {
+            profiles: profiles.clone(),
+            root: project.clone(),
+            trees: Some(vec![
+                Tree {
+                    name: "engine-dedup".to_owned(),
+                    path: root.path().join("wt-engine-dedup"),
+                    branch: "engine-dedup".to_owned(),
+                },
+                Tree {
+                    name: "account-facts".to_owned(),
+                    path: root.path().join("wt-account-facts"),
+                    branch: "account-facts".to_owned(),
+                },
+            ]),
+            catalog: catalog.clone(),
+            history,
+            resolved_efforts: std::collections::HashMap::new(),
+            now: fixtures::fixture_now(),
+        };
+        let mut st = PaletteState::new(Mode::New, opener, "room").with_launch(setup);
+        st.refresh(
+            vec![Candidate {
+                id: "c5".to_owned(),
+                pane: Some(pane(5)),
+                target: "@tree#account-facts".to_owned(),
+                agent: true,
+                compact: true,
+                label: "@tree".to_owned(),
+                name: String::new(),
+                kind: "claude".to_owned(),
+                status: "running".to_owned(),
+                description: String::new(),
+                worktree: "account-facts".to_owned(),
+                branch: "account-facts".to_owned(),
+                pr: None,
+                group_key: "channel:account-facts".to_owned(),
+                checkout: Some(root.path().join("wt-account-facts")),
+            }],
+            true,
+        );
+        st
+    };
+
+    let row_cases: Vec<(&str, &str, FoldedHistory, Option<PaneId>)> = vec![
+        (
+            "profile:brainstormer",
+            "brainstormer",
+            FoldedHistory::default(),
+            None,
+        ),
+        (
+            "profile:tiered",
+            "tiered",
+            FoldedHistory::default(),
+            Some(pane(5)),
+        ),
+        (
+            "profile:open-default",
+            "open-default",
+            FoldedHistory::default(),
+            None,
+        ),
+        (
+            "pin:brainstormer-neon",
+            "brainstormer",
+            FoldedHistory {
+                pins: vec![RecentRow {
+                    key: pin_brain_neon.clone(),
+                    member_keys: vec![pin_brain_neon],
+                    pinned: true,
+                    stats: None,
+                }],
+                recents: Vec::new(),
+                config_path: "~/.rimz/config.toml".to_owned(),
+                load_notice: None,
+            },
+            Some(pane(5)),
+        ),
+        (
+            "recent:tiered-opus-fast",
+            "tiered",
+            FoldedHistory {
+                pins: Vec::new(),
+                recents: vec![RecentRow {
+                    key: rec_tiered_opus.clone(),
+                    member_keys: vec![rec_tiered_opus],
+                    pinned: false,
+                    stats: None,
+                }],
+                config_path: "~/.rimz/config.toml".to_owned(),
+                load_notice: None,
+            },
+            None,
+        ),
+        (
+            "recent:tiered-junior",
+            "tiered",
+            FoldedHistory {
+                pins: Vec::new(),
+                recents: vec![RecentRow {
+                    key: rec_tiered_junior.clone(),
+                    member_keys: vec![rec_tiered_junior],
+                    pinned: false,
+                    stats: None,
+                }],
+                config_path: "~/.rimz/config.toml".to_owned(),
+                load_notice: None,
+            },
+            Some(pane(5)),
+        ),
+    ];
+
+    let draft_states = [
+        "",
+        "--model neon",
+        "--effort low --fast",
+        "--channel review",
+        "--cwd . --bg --yolo",
+        "--new-pane",
+    ];
+    let fields = [
+        FormField::Model,
+        FormField::Effort,
+        FormField::Where,
+        FormField::Open,
+        FormField::Mode,
+        FormField::Fast,
+    ];
+
+    let open_picker = |state: &mut PaletteState, base_query: &str, field: FormField| {
+        state.set_query(base_query.to_owned());
+        let reverse = matches!(field, FormField::Mode | FormField::Fast);
+        let key = if reverse {
+            KeyCode::BackTab
+        } else {
+            KeyCode::Tab
+        };
+        let mods = if reverse {
+            KeyModifiers::SHIFT
+        } else {
+            KeyModifiers::NONE
+        };
+        for _ in 0..=10 {
+            state.handle_key(key, mods, 10);
+            if state.field.as_ref().is_some_and(|f| f.kind == field) {
+                return;
+            }
+        }
+        panic!(
+            "failed to reach {field:?} via {key:?} for query `{base_query}` (current: {:?})",
+            state.field.as_ref().map(|f| f.kind)
+        );
+    };
+
+    let ctx = PreviewContext {
+        snapshot: None,
+        machine: &machine,
+        effective: &effective,
+        room: Some((&runtime, &state_paths)),
+        lane: None,
+        cwd: &project,
+    };
+    let mut previewed_commands = std::collections::HashSet::new();
+    let mut checked_combinations = 0usize;
+    for (row_label, filter, history, opener) in row_cases {
+        let mut state = make_state(history, opener);
+        for tail in draft_states {
+            let base_query = if tail.is_empty() {
+                format!("+{filter}")
+            } else {
+                format!("+{filter} {tail}")
+            };
+            state.set_query(base_query.clone());
+            let entries = state.entries();
+            let base_draft = state
+                .resolve_new_draft(&entries)
+                .unwrap_or_else(|| panic!("{row_label} | {tail}: missing base draft"));
+
+            for field in fields {
+                if !field.is_available(&base_draft.summary) {
+                    continue;
+                }
+                if tail == "--new-pane" && !matches!(field, FormField::Open | FormField::Model) {
+                    continue;
+                }
+                open_picker(&mut state, &base_query, field);
+                let opened_entries = state.entries();
+                let (_, picker_view) = state.resolve_new_draft_and_picker(&opened_entries);
+                let picker_view = picker_view.expect("picker view");
+                let checked_index = picker_view.checked_index;
+                let choices = picker_view.choices;
+                assert!(
+                    !choices.is_empty(),
+                    "{row_label} | {tail} | {field:?}: empty picker"
+                );
+
+                let mut pick_indices = Vec::new();
+                if tail.is_empty() {
+                    pick_indices.push(0usize);
+                } else if let Some(first_unchecked) =
+                    (0..choices.len()).find(|&idx| Some(idx) != checked_index)
+                {
+                    pick_indices.push(first_unchecked);
+                } else {
+                    pick_indices.push(0usize);
+                }
+                if let Some(reset_idx) = choices
+                    .iter()
+                    .position(|c| matches!(c, picker::PickerChoice::ModelReset))
+                    && !pick_indices.contains(&reset_idx)
+                {
+                    pick_indices.push(reset_idx);
+                }
+                let last = choices.len() - 1;
+                if tail.is_empty() && !pick_indices.contains(&last) {
+                    pick_indices.push(last);
+                }
+
+                for (step_idx, choice_idx) in pick_indices.into_iter().enumerate() {
+                    if step_idx > 0 {
+                        open_picker(&mut state, &base_query, field);
+                    }
+                    if let Some(active) = state.field.as_mut() {
+                        active.selected = choice_idx;
+                        active.touched = true;
+                    }
+                    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+
+                    let after_entries = state.entries();
+                    let after_draft = state.resolve_new_draft(&after_entries).unwrap_or_else(|| {
+                        panic!(
+                            "{row_label} | {tail} | {field:?}[{choice_idx}={:?}]: missing draft after pick ({})",
+                            choices[choice_idx], state.query
+                        )
+                    });
+                    let expect_blocked = tail.contains("--new-pane") && field != FormField::Open;
+                    if !expect_blocked {
+                        assert_eq!(
+                            after_draft.block, None,
+                            "{row_label} | {tail} | {field:?}[{choice_idx}={:?}] ({}): unexpected block",
+                            choices[choice_idx], state.query
+                        );
+                        let action = after_draft.action.as_ref().expect("ready action");
+                        let cmd = action.command_line();
+                        let parsed = LaunchDraft::parse(&cmd);
+                        let DraftParse::Ready(parsed_draft) = parsed else {
+                            panic!(
+                                "{row_label} | {tail} | {field:?}[{choice_idx}={:?}]: `{cmd}` did not parse ready: {parsed:?}",
+                                choices[choice_idx]
+                            );
+                        };
+                        if previewed_commands.insert(cmd.clone()) {
+                            let preview = parsed_draft.preview(&ctx).unwrap_or_else(|err| {
+                                panic!(
+                                    "{row_label} | {tail} | {field:?}[{choice_idx}={:?}]: preview failed for `{cmd}`: {err:#}",
+                                    choices[choice_idx]
+                                )
+                            });
+                            assert!(
+                                !preview.provider.is_empty(),
+                                "{row_label} | {tail} | {field:?}[{choice_idx}={:?}]: empty provider for `{cmd}`",
+                                choices[choice_idx]
+                            );
+                        }
+                    }
+                    checked_combinations += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        checked_combinations >= 180 && previewed_commands.len() >= 80,
+        "expected broad matrix coverage, checked {checked_combinations} combinations ({} unique previews)",
+        previewed_commands.len()
     );
 }
