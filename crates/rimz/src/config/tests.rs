@@ -2508,7 +2508,6 @@ fn display_enums_lists_and_nested_bands_parse() {
 fn sidebar_fields_parse_defaults_and_reject_zero() {
     let dir = tempdir().expect("tempdir");
     let defaults = MachineConfig::default();
-    assert_eq!(defaults.sidebar.trunk, None);
     assert_eq!(
         defaults.sidebar.spend_window,
         crate::agents::SpendWindowMode::Session
@@ -2532,14 +2531,12 @@ fn sidebar_fields_parse_defaults_and_reject_zero() {
         &dir,
         "timezone = \"America/New_York\"\n\
          [sidebar]\n\
-         trunk = \"develop\"\n\
          spend_window = \"session\"\n\
          afk_after_secs = 60\n\
          focus_key = \"Alt+x\"\n\
          zoom_key = \"off\"\n",
     ))
     .expect("load");
-    assert_eq!(config.sidebar.trunk.as_deref(), Some("develop"));
     assert_eq!(
         config.sidebar.spend_window,
         crate::agents::SpendWindowMode::Session
@@ -3851,6 +3848,38 @@ fn provider_sandbox_never_falls_back_off_linux() {
     config.fall_back_to_host_isolation(&mut notices);
     assert_eq!(config.agents.isolation, Isolation::Sandbox);
     assert!(notices.scoped_fallbacks.is_empty());
+}
+
+#[test]
+fn retired_sidebar_trunk_warns_and_loads_without_changing_other_settings() {
+    let dir = tempdir().unwrap();
+    let path = write(
+        &dir,
+        "[sidebar]\ntrunk = \"develop\"\nfocus_key = \"Alt+x\"\n",
+    );
+    for config in [
+        load_no_fragments(&path).unwrap(),
+        load_lenient_no_fragments(&path),
+    ] {
+        assert_eq!(config.sidebar.focus_key, "Alt+x");
+        let notices: Vec<_> = config
+            .notices
+            .unknown_keys
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("sidebar.trunk"), "{}", notices[0]);
+        assert!(notices[0].contains("retired"), "{}", notices[0]);
+        assert!(notices[0].contains("has no effect"), "{}", notices[0]);
+        assert!(
+            notices[0].contains("git remote set-head origin <branch>"),
+            "{}",
+            notices[0]
+        );
+        assert!(notices[0].contains("rimz setup"), "{}", notices[0]);
+        assert!(!notices[0].contains("unknown config key"), "{}", notices[0]);
+    }
 }
 
 #[test]

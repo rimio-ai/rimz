@@ -516,13 +516,7 @@ pub(super) fn refresh_heavy_lanes(
         );
     });
     steps.step("diff_stats", || {
-        refresh_diff_stats_for(
-            base,
-            runtime,
-            config.sidebar.trunk.as_deref(),
-            git_pass,
-            &mut state.git,
-        )
+        refresh_diff_stats_for(base, runtime, git_pass, &mut state.git)
     });
     steps.step("cohort_spend", || {
         refresh_cohort_spend_for(
@@ -557,12 +551,8 @@ pub(super) fn refresh_heavy_lanes(
             seated.then_some(teams),
         )
     });
-    let pr_cache = steps.step("pr_states", || {
-        produce_pr_states(base, runtime, config.sidebar.trunk.as_deref(), state)
-    });
-    steps.step("trunk", || {
-        trunk::produce_trunk_state(base, runtime, config.sidebar.trunk.as_deref())
-    });
+    let pr_cache = steps.step("pr_states", || produce_pr_states(base, runtime, state));
+    steps.step("trunk", || trunk::produce_trunk_state(base, runtime));
     state.pass_steps = steps;
 
     RefreshedLanes {

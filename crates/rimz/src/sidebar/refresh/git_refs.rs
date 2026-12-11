@@ -4,8 +4,8 @@
 //! need git's full revision parser returns `None` and the caller falls back to
 //! the existing `git` subprocess chain. A reftable repository keeps its refs in
 //! binary tables this module does not decode: [`trunk`] names the stack instead,
-//! and [`trunk_from_for_each_ref`] runs the same trunk ladder over the caller's
-//! `git for-each-ref` output.
+//! and [`resolve_reftable_trunk`] resolves the same trunk rule through
+//! `git for-each-ref` and `git symbolic-ref`.
 
 use std::path::{Path, PathBuf};
 
@@ -18,7 +18,7 @@ pub(super) struct GitRefs {
     pub(super) merge_in_progress: bool,
 }
 
-pub(super) fn resolve(worktree: &Path, configured_trunk: Option<&str>) -> Option<GitRefs> {
+pub(super) fn resolve(worktree: &Path) -> Option<GitRefs> {
     let git_dir = crate::worktree::git_admin_dir_from_checkout_metadata(worktree)
         .ok()
         .flatten()?;
@@ -28,7 +28,7 @@ pub(super) fn resolve(worktree: &Path, configured_trunk: Option<&str>) -> Option
         Some(branch) => Some(branch),
         None => crate::worktree::rebase_branch(&git_dir).ok()?,
     };
-    let (trunk_name, trunk_sha) = trunk_ref(&git_dir, &common_dir, configured_trunk)?;
+    let (trunk_name, trunk_sha) = trunk_ref(&git_dir, &common_dir)?;
     Some(GitRefs {
         head_sha: head.sha,
         head_branch,
@@ -52,7 +52,7 @@ pub(super) enum TrunkRefs {
 /// Resolve the trunk ladder of [`resolve`] without reading HEAD, so an unborn
 /// or unparseable HEAD still yields the trunk; `None` when `worktree` has no
 /// git admin directory.
-pub(super) fn trunk(worktree: &Path, configured_trunk: Option<&str>) -> Option<TrunkRefs> {
+pub(super) fn trunk(worktree: &Path) -> Option<TrunkRefs> {
     let git_dir = crate::worktree::git_admin_dir_from_checkout_metadata(worktree)
         .ok()
         .flatten()?;
@@ -60,27 +60,83 @@ pub(super) fn trunk(worktree: &Path, configured_trunk: Option<&str>) -> Option<T
     if let Ok(stack) = std::fs::read_to_string(common_dir.join("reftable/tables.list")) {
         return Some(TrunkRefs::Reftable { stack });
     }
-    Some(TrunkRefs::Files(trunk_ref(
-        &git_dir,
-        &common_dir,
-        configured_trunk,
-    )))
+    Some(TrunkRefs::Files(trunk_ref(&git_dir, &common_dir)))
 }
 
-/// Every full refname the trunk ladder may read, for one `git for-each-ref`.
-pub(super) fn trunk_ref_patterns(configured_trunk: Option<&str>) -> Vec<String> {
-    trunk_names(configured_trunk)
-        .flat_map(ref_candidates)
-        .chain([ORIGIN_HEAD.to_owned()])
-        .collect()
+const TRUNK_REF_PATTERNS: &[&str] = &[
+    crate::worktree::ORIGIN_HEAD_REF,
+    "refs/heads/main",
+    "refs/remotes/origin/main",
+    "refs/heads/master",
+    "refs/remotes/origin/master",
+];
+
+pub(super) fn resolve_reftable_trunk(repo: &Path) -> Option<Option<(String, String)>> {
+    let mut args = vec![
+        "for-each-ref",
+        "--format=%(refname)%00%(objectname)%00%(symref)",
+    ];
+    args.extend_from_slice(TRUNK_REF_PATTERNS);
+    let output = super::git_output(repo, &args).filter(|output| output.status.success())?;
+    let mut symref_failed = false;
+    let mut extra_failed = false;
+    let resolved = trunk_from_for_each_ref_with(
+        &output.stdout,
+        || {
+            let Some(symref) = super::git_output(
+                repo,
+                &["symbolic-ref", "-q", crate::worktree::ORIGIN_HEAD_REF],
+            ) else {
+                symref_failed = true;
+                return None;
+            };
+            if symref.status.success() {
+                String::from_utf8_lossy(&symref.stdout)
+                    .lines()
+                    .next()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_owned)
+            } else if symref.status.code() == Some(1) {
+                None
+            } else {
+                symref_failed = true;
+                None
+            }
+        },
+        |reference| {
+            if extra_failed {
+                return None;
+            }
+            let Some(extra) = super::git_output(
+                repo,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname)%00%(objectname)",
+                    reference,
+                ],
+            )
+            .filter(|output| output.status.success()) else {
+                extra_failed = true;
+                return None;
+            };
+            let text = String::from_utf8_lossy(&extra.stdout);
+            text.lines().find_map(|line| {
+                let (name, sha) = line.split_once('\0')?;
+                (name == reference && is_hex_oid(sha)).then(|| sha.to_owned())
+            })
+        },
+    );
+    (!symref_failed && !extra_failed).then_some(resolved)
 }
 
 /// Run the trunk ladder over `git for-each-ref
 /// --format=%(refname)%00%(objectname)%00%(symref)` output, matching each
 /// refname exactly since a literal pattern also matches the refs below it.
-pub(super) fn trunk_from_for_each_ref(
-    configured_trunk: Option<&str>,
+fn trunk_from_for_each_ref_with(
     stdout: &[u8],
+    mut lookup_dangling_origin_head: impl FnMut() -> Option<String>,
+    mut lookup_extra: impl FnMut(&str) -> Option<String>,
 ) -> Option<(String, String)> {
     let text = String::from_utf8_lossy(stdout);
     let rows: Vec<[&str; 3]> = text
@@ -92,15 +148,32 @@ pub(super) fn trunk_from_for_each_ref(
         })
         .collect();
     let row = |reference: &str| rows.iter().find(|row| row[0] == reference);
-    trunk_ladder(
-        configured_trunk,
-        |reference| row(reference).map(|row| row[1].to_owned()),
-        || {
-            let [_, sha, target] = row(ORIGIN_HEAD)?;
-            Some((target.to_string(), sha.to_string()))
-        },
-    )
-    .filter(|(_, sha)| is_hex_oid(sha))
+    let origin_head = row(crate::worktree::ORIGIN_HEAD_REF);
+    let dangling_origin_target = if origin_head.is_none() {
+        lookup_dangling_origin_head()
+    } else {
+        None
+    };
+    let origin_target = origin_head
+        .map(|row| row[2])
+        .filter(|target| !target.is_empty())
+        .or(dangling_origin_target.as_deref());
+    let origin_oid = origin_head.map(|row| row[1]).filter(|sha| is_hex_oid(sha));
+    let (resolved, sha) = crate::worktree::resolve_trunk_with(origin_target, |reference| {
+        if let Some(found) = row(reference)
+            && is_hex_oid(found[1])
+        {
+            return Some(found[1].to_owned());
+        }
+        if origin_target == Some(reference) {
+            return origin_oid.map(str::to_owned);
+        }
+        if !TRUNK_REF_PATTERNS.contains(&reference) {
+            return lookup_extra(reference);
+        }
+        None
+    })?;
+    Some((resolved.short_ref().to_owned(), sha))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,60 +223,17 @@ fn read_head(git_dir: &Path, common_dir: &Path) -> Option<HeadRef> {
     })
 }
 
-const ORIGIN_HEAD: &str = "refs/remotes/origin/HEAD";
-
-fn trunk_ref(
-    git_dir: &Path,
-    common_dir: &Path,
-    configured: Option<&str>,
-) -> Option<(String, String)> {
-    trunk_ladder(
-        configured,
-        |reference| read_ref(git_dir, common_dir, reference),
-        || {
-            let raw = read_ref_text(common_dir.join(ORIGIN_HEAD))?;
-            let reference = raw.strip_prefix("ref:").map(str::trim)?;
-            let sha = read_ref(git_dir, common_dir, reference)?;
-            Some((reference.to_owned(), sha))
-        },
-    )
-}
-
-/// The configured trunk, then `main`, `master`, and `origin/HEAD`'s target:
-/// `sha_of` reads one full refname, `origin_head` returns the symref's target
-/// refname and SHA.
-fn trunk_ladder(
-    configured: Option<&str>,
-    sha_of: impl Fn(&str) -> Option<String>,
-    origin_head: impl FnOnce() -> Option<(String, String)>,
-) -> Option<(String, String)> {
-    for name in trunk_names(configured) {
-        if let Some(sha) = ref_candidates(name)
-            .iter()
-            .find_map(|reference| sha_of(reference))
-        {
-            return Some((name.to_owned(), sha));
-        }
-    }
-    let (reference, sha) = origin_head()?;
-    Some((short_ref(&reference)?, sha))
-}
-
-fn trunk_names(configured: Option<&str>) -> impl Iterator<Item = &str> {
-    configured
-        .filter(|name| !name.is_empty() && !name.starts_with('-'))
-        .into_iter()
-        .chain(["main", "master"])
-}
-
-fn ref_candidates(name: &str) -> Vec<String> {
-    if name.starts_with("refs/") {
-        vec![name.to_owned()]
-    } else if name.contains('/') {
-        vec![format!("refs/remotes/{name}"), format!("refs/heads/{name}")]
-    } else {
-        vec![format!("refs/heads/{name}"), format!("refs/remotes/{name}")]
-    }
+fn trunk_ref(git_dir: &Path, common_dir: &Path) -> Option<(String, String)> {
+    let origin_head_target = read_ref_text(common_dir.join(crate::worktree::ORIGIN_HEAD_REF))
+        .and_then(|raw| {
+            raw.strip_prefix("ref:")
+                .map(|target| target.trim().to_owned())
+        });
+    let (resolved, sha) =
+        crate::worktree::resolve_trunk_with(origin_head_target.as_deref(), |reference| {
+            read_ref(git_dir, common_dir, reference)
+        })?;
+    Some((resolved.short_ref().to_owned(), sha))
 }
 
 fn read_ref(git_dir: &Path, common_dir: &Path, reference: &str) -> Option<String> {
@@ -247,13 +277,6 @@ fn read_packed_ref(common_dir: &Path, reference: &str) -> Option<String> {
     None
 }
 
-fn short_ref(reference: &str) -> Option<String> {
-    reference
-        .strip_prefix("refs/heads/")
-        .or_else(|| reference.strip_prefix("refs/remotes/"))
-        .map(ToOwned::to_owned)
-}
-
 fn merge_in_progress(git_dir: &Path) -> bool {
     [
         "MERGE_HEAD",
@@ -289,7 +312,7 @@ mod tests {
         write(&dir.path().join(".git/refs/heads/feature"), HEAD);
         write(&dir.path().join(".git/refs/heads/main"), MAIN);
 
-        let refs = resolve(dir.path(), None).unwrap();
+        let refs = resolve(dir.path()).unwrap();
 
         assert_eq!(refs.head_sha, HEAD);
         assert_eq!(refs.head_branch.as_deref(), Some("feature"));
@@ -307,7 +330,7 @@ mod tests {
             &format!("# pack\n{PACKED} refs/heads/main\n^{}\n", "4".repeat(40)),
         );
 
-        let refs = resolve(dir.path(), None).unwrap();
+        let refs = resolve(dir.path()).unwrap();
 
         assert_eq!(refs.head_branch, None);
         assert_eq!(refs.trunk_sha, PACKED);
@@ -327,7 +350,7 @@ mod tests {
         write(&repo.join("refs/heads/main"), MAIN);
         write(&linked.join("MERGE_HEAD"), HEAD);
 
-        let refs = resolve(&worktree, None).unwrap();
+        let refs = resolve(&worktree).unwrap();
 
         assert_eq!(refs.head_branch.as_deref(), Some("feature"));
         assert_eq!(refs.trunk_sha, MAIN);
@@ -345,29 +368,49 @@ mod tests {
         );
         let stdout = format!("{below}{origin}");
         assert_eq!(
-            trunk_from_for_each_ref(None, stdout.as_bytes()),
+            trunk_from_for_each_ref_with(stdout.as_bytes(), || None, |_| None),
             Some(("origin/trunk".into(), PACKED.into()))
         );
-        let stdout = format!("{stdout}{}", row("refs/heads/main", MAIN, ""));
+        let with_main = format!("{stdout}{}", row("refs/heads/main", MAIN, ""));
         assert_eq!(
-            trunk_from_for_each_ref(None, stdout.as_bytes()),
-            Some(("main".into(), MAIN.into()))
+            trunk_from_for_each_ref_with(with_main.as_bytes(), || None, |_| None),
+            Some(("origin/trunk".into(), PACKED.into()))
         );
-        let stdout = format!("{stdout}{}", row("refs/remotes/develop", HEAD, ""));
+        let with_local_trunk = format!("{with_main}{}", row("refs/heads/trunk", HEAD, ""));
         assert_eq!(
-            trunk_from_for_each_ref(Some("develop"), stdout.as_bytes()),
+            trunk_from_for_each_ref_with(with_local_trunk.as_bytes(), || None, |_| None),
+            Some(("trunk".into(), HEAD.into()))
+        );
+        let fallback = format!("{below}{}", row("refs/remotes/origin/master", PACKED, ""));
+        assert_eq!(
+            trunk_from_for_each_ref_with(fallback.as_bytes(), || None, |_| None),
+            Some(("origin/master".into(), PACKED.into()))
+        );
+        let main_only = row("refs/heads/main", MAIN, "");
+        assert_eq!(
+            trunk_from_for_each_ref_with(
+                main_only.as_bytes(),
+                || Some("refs/remotes/origin/develop".into()),
+                |reference| (reference == "refs/heads/develop").then(|| HEAD.into()),
+            ),
             Some(("develop".into(), HEAD.into()))
         );
         assert_eq!(
-            trunk_ref_patterns(Some("develop")),
+            trunk_from_for_each_ref_with(
+                main_only.as_bytes(),
+                || Some("refs/remotes/origin/gone".into()),
+                |_| None,
+            ),
+            Some(("main".into(), MAIN.into()))
+        );
+        assert_eq!(
+            TRUNK_REF_PATTERNS,
             [
-                "refs/heads/develop",
-                "refs/remotes/develop",
-                "refs/heads/main",
-                "refs/remotes/main",
-                "refs/heads/master",
-                "refs/remotes/master",
                 "refs/remotes/origin/HEAD",
+                "refs/heads/main",
+                "refs/remotes/origin/main",
+                "refs/heads/master",
+                "refs/remotes/origin/master",
             ]
         );
     }
@@ -381,7 +424,7 @@ mod tests {
             &merge.path().join(".git/rebase-merge/head-name"),
             "refs/heads/feat/rebase-pr\n",
         );
-        let refs = resolve(merge.path(), None).unwrap();
+        let refs = resolve(merge.path()).unwrap();
         assert_eq!(refs.head_branch.as_deref(), Some("feat/rebase-pr"));
         assert!(refs.merge_in_progress);
 
@@ -391,7 +434,7 @@ mod tests {
         write(&unreadable.path().join(".git/HEAD"), HEAD);
         write(&unreadable.path().join(".git/refs/heads/main"), MAIN);
         std::fs::create_dir_all(unreadable.path().join(".git/rebase-merge/head-name")).unwrap();
-        assert!(resolve(unreadable.path(), None).is_none());
+        assert!(resolve(unreadable.path()).is_none());
     }
 
     #[test]
@@ -399,12 +442,90 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(&dir.path().join(".git/HEAD"), "ref: refs/heads/feature\n");
         write(&dir.path().join(".git/refs/heads/main"), MAIN);
-        assert!(resolve(dir.path(), None).is_none());
+        assert!(resolve(dir.path()).is_none());
 
         write(
             &dir.path().join(".git/refs/heads/feature"),
             "ref: refs/heads/other\n",
         );
-        assert!(resolve(dir.path(), None).is_none());
+        assert!(resolve(dir.path()).is_none());
+    }
+
+    #[test]
+    fn resolve_follows_origin_head_before_main_and_master_by_exact_ref() {
+        let mut results = Vec::new();
+        let dev_local = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let dev_remote = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+        {
+            let dir = tempfile::tempdir().unwrap();
+            write(&dir.path().join(".git/HEAD"), "ref: refs/heads/feature\n");
+            write(&dir.path().join(".git/refs/heads/feature"), HEAD);
+            write(&dir.path().join(".git/refs/heads/main"), MAIN);
+            write(&dir.path().join(".git/refs/heads/develop"), dev_local);
+            write(
+                &dir.path().join(".git/refs/remotes/origin/develop"),
+                dev_remote,
+            );
+            write(
+                &dir.path().join(".git/refs/remotes/origin/HEAD"),
+                "ref: refs/remotes/origin/develop\n",
+            );
+            results.push((
+                "origin_head_develop_with_local_develop_and_main",
+                resolve(dir.path()).map(|r| (r.trunk_name, r.trunk_sha)),
+            ));
+        }
+
+        {
+            let dir = tempfile::tempdir().unwrap();
+            write(&dir.path().join(".git/HEAD"), "ref: refs/heads/feature\n");
+            write(&dir.path().join(".git/refs/heads/feature"), HEAD);
+            write(&dir.path().join(".git/refs/heads/main"), MAIN);
+            write(
+                &dir.path().join(".git/refs/remotes/origin/develop"),
+                dev_remote,
+            );
+            write(
+                &dir.path().join(".git/refs/remotes/origin/HEAD"),
+                "ref: refs/remotes/origin/develop\n",
+            );
+            results.push((
+                "origin_head_develop_remote_only_with_local_main",
+                resolve(dir.path()).map(|r| (r.trunk_name, r.trunk_sha)),
+            ));
+        }
+
+        {
+            let dir = tempfile::tempdir().unwrap();
+            write(&dir.path().join(".git/HEAD"), "ref: refs/heads/feature\n");
+            write(&dir.path().join(".git/refs/heads/feature"), HEAD);
+            write(&dir.path().join(".git/refs/tags/main"), MAIN);
+            write(&dir.path().join(".git/refs/remotes/origin/master"), PACKED);
+            write(
+                &dir.path().join(".git/refs/remotes/origin/HEAD"),
+                "ref: refs/remotes/origin/gone\n",
+            );
+            results.push((
+                "dangling_origin_head_and_tag_main_fall_through_to_origin_master",
+                resolve(dir.path()).map(|r| (r.trunk_name, r.trunk_sha)),
+            ));
+        }
+
+        let expected = vec![
+            (
+                "origin_head_develop_with_local_develop_and_main",
+                Some(("develop".to_owned(), dev_local.to_owned())),
+            ),
+            (
+                "origin_head_develop_remote_only_with_local_main",
+                Some(("origin/develop".to_owned(), dev_remote.to_owned())),
+            ),
+            (
+                "dangling_origin_head_and_tag_main_fall_through_to_origin_master",
+                Some(("origin/master".to_owned(), PACKED.to_owned())),
+            ),
+        ];
+        assert_eq!(results, expected);
     }
 }

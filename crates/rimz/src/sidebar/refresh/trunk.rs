@@ -23,17 +23,9 @@ struct TrunkState {
     /// against; `None` in the files backend or before the first resolution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reftable_stack: Option<String>,
-    /// The `[sidebar] trunk` setting the trunk was resolved under, so a changed
-    /// setting re-reads an unchanged reftable stack.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    configured: Option<String>,
 }
 
-pub(super) fn produce_trunk_state(
-    snapshot: &SidebarSnapshot,
-    runtime: &RuntimePaths,
-    configured: Option<&str>,
-) {
+pub(super) fn produce_trunk_state(snapshot: &SidebarSnapshot, runtime: &RuntimePaths) {
     let Some(repo) = snapshot.project_root.as_deref() else {
         return;
     };
@@ -63,7 +55,7 @@ pub(super) fn produce_trunk_state(
         return;
     }
     let prior: TrunkState = crate::disk::atomic::read_json_cache(&path);
-    let (trunk, reftable_stack) = resolve_trunk(repo, configured, &prior);
+    let (trunk, reftable_stack) = resolve_trunk(repo, &prior);
     // A pass that cannot resolve the trunk ref (a lock held mid `pack-refs`, an
     // unborn trunk, a failed reftable read) carries the prior reading forward,
     // so the next resolvable pass still compares against the last known trunk
@@ -73,7 +65,6 @@ pub(super) fn produce_trunk_state(
         refreshed_at_ms: unix_now_ms(),
         trunk: trunk.or_else(|| prior.trunk.clone()),
         reftable_stack,
-        configured: configured.map(str::to_owned),
     };
     if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &next) {
         tracing::debug!(%error, "sidebar trunk-state cache write failed");
@@ -91,34 +82,21 @@ pub(super) fn produce_trunk_state(
 }
 
 /// The trunk this pass reads, and the reftable stack to record beside it. The
-/// files backend reads ref files in process. A reftable stack and trunk setting
-/// equal to the ones the prior trunk was resolved under reuse that trunk without
-/// a fork; otherwise one bounded `git for-each-ref` runs, and a failed one
-/// records no stack so the next pass retries.
-fn resolve_trunk(
-    repo: &Path,
-    configured: Option<&str>,
-    prior: &TrunkState,
-) -> (Option<(String, String)>, Option<String>) {
-    let stack = match super::git_refs::trunk(repo, configured) {
+/// files backend reads ref files in process. A reftable stack equal to the one
+/// the prior trunk was resolved under reuses that trunk without a fork;
+/// otherwise bounded `git` ref queries run, and a failed read records no
+/// stack so the next pass retries.
+fn resolve_trunk(repo: &Path, prior: &TrunkState) -> (Option<(String, String)>, Option<String>) {
+    let stack = match super::git_refs::trunk(repo) {
         None => return (None, None),
         Some(TrunkRefs::Files(trunk)) => return (trunk, None),
         Some(TrunkRefs::Reftable { stack }) => stack,
     };
-    if prior.reftable_stack.as_ref() == Some(&stack) && prior.configured.as_deref() == configured {
+    if prior.reftable_stack.as_ref() == Some(&stack) {
         return (prior.trunk.clone(), Some(stack));
     }
-    let mut args = vec![
-        "for-each-ref",
-        "--format=%(refname)%00%(objectname)%00%(symref)",
-    ];
-    let patterns = super::git_refs::trunk_ref_patterns(configured);
-    args.extend(patterns.iter().map(String::as_str));
-    match super::git_output(repo, &args).filter(|output| output.status.success()) {
-        Some(output) => (
-            super::git_refs::trunk_from_for_each_ref(configured, &output.stdout),
-            Some(stack),
-        ),
+    match super::git_refs::resolve_reftable_trunk(repo) {
+        Some(trunk) => (trunk, Some(stack)),
         None => (None, None),
     }
 }
@@ -177,12 +155,6 @@ mod tests {
     }
 
     fn pass(repo: &Path, runtime: &RuntimePaths) -> TrunkState {
-        pass_under(repo, runtime, None)
-    }
-
-    /// Run one lane pass under the `configured` trunk setting after aging the
-    /// record past the TTL, and return it.
-    fn pass_under(repo: &Path, runtime: &RuntimePaths, configured: Option<&str>) -> TrunkState {
         let path = runtime.trunk_state_path();
         let mut state: TrunkState = crate::disk::atomic::read_json_cache(&path);
         state.refreshed_at_ms = 0;
@@ -193,7 +165,7 @@ mod tests {
             jiff::Timestamp::now(),
         );
         snapshot.project_root = Some(repo.to_path_buf());
-        produce_trunk_state(&snapshot, runtime, configured);
+        produce_trunk_state(&snapshot, runtime);
         crate::disk::atomic::read_json_cache(&path)
     }
 
@@ -316,19 +288,96 @@ mod tests {
             "an unchanged stack forks nothing"
         );
 
-        let before = spawn_count();
-        assert_eq!(
-            pass_under(&repo, &runtime, Some("develop")).trunk,
-            Some(("develop".into(), first))
-        );
-        assert_eq!(spawn_count() - before, 1, "a changed setting re-reads");
-        pass(&repo, &runtime);
-
         git(&repo, &["commit", "-q", "--allow-empty", "-m", "two"]);
         let second = git(&repo, &["rev-parse", "main"]);
         let before = spawn_count();
+        assert_eq!(
+            pass(&repo, &runtime).trunk,
+            Some(("main".into(), second.clone()))
+        );
+        assert_eq!(
+            spawn_count() - before,
+            2,
+            "a moved stack without origin/HEAD runs for-each-ref and symbolic-ref"
+        );
+
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "main"]);
+        git(
+            &repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
         assert_eq!(pass(&repo, &runtime).trunk, Some(("main".into(), second)));
-        assert_eq!(spawn_count() - before, 1, "a moved stack forks once");
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "three"]);
+        let third = git(&repo, &["rev-parse", "main"]);
+        let before = spawn_count();
+        assert_eq!(pass(&repo, &runtime).trunk, Some(("main".into(), third)));
+        assert_eq!(
+            spawn_count() - before,
+            1,
+            "a moved stack with resolved origin/HEAD -> origin/main forks once"
+        );
+
+        git(
+            &repo,
+            &["update-ref", "refs/remotes/origin/develop", "develop"],
+        );
+        git(
+            &repo,
+            [
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/develop",
+            ]
+            .as_slice(),
+        );
+        assert_eq!(pass(&repo, &runtime).trunk, Some(("develop".into(), first)));
+    }
+
+    #[test]
+    fn reftable_dangling_origin_head_resolves_local_target_over_main() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(repo) = init_repo(dir.path(), true) else {
+            return;
+        };
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "main-one"]);
+        let main_sha = git(&repo, &["rev-parse", "refs/heads/main"]);
+        git(&repo, &["checkout", "-q", "-b", "develop"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "dev-one"]);
+        let develop_sha = git(&repo, &["rev-parse", "refs/heads/develop"]);
+        git(
+            &repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/develop",
+            ],
+        );
+
+        let (_runtime_dir, runtime) = runtime_for(&repo);
+        assert_eq!(
+            pass(&repo, &runtime).trunk,
+            Some(("develop".into(), develop_sha))
+        );
+        assert_eq!(
+            crate::worktree::resolve_trunk(&repo)
+                .as_ref()
+                .map(|trunk| trunk.default_branch.as_str()),
+            Some("develop")
+        );
+
+        git(
+            &repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/gone",
+            ],
+        );
+        assert_eq!(pass(&repo, &runtime).trunk, Some(("main".into(), main_sha)));
     }
 
     fn state(name: &str, sha: &str) -> TrunkState {
@@ -336,7 +385,6 @@ mod tests {
             refreshed_at_ms: 0,
             trunk: Some((name.into(), sha.into())),
             reftable_stack: None,
-            configured: None,
         }
     }
 

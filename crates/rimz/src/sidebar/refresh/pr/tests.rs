@@ -1029,7 +1029,6 @@ fn target_assembly_reuses_origins_but_reads_head_fresh() {
             &BTreeMap::new(),
             &paths,
             &DiffStatsCache::default(),
-            None,
             &mut state,
         )
         .targets;
@@ -1063,14 +1062,7 @@ fn target_assembly_reuses_origins_but_reads_head_fresh() {
             .iter()
             .map(|path| (path.clone(), BTreeSet::from(["feature/shared".to_owned()]))),
     );
-    let targets = build_targets(
-        &demand,
-        &paths,
-        &DiffStatsCache::default(),
-        None,
-        &mut state,
-    )
-    .targets;
+    let targets = build_targets(&demand, &paths, &DiffStatsCache::default(), &mut state).targets;
     let branches = targets
         .iter()
         .filter(|target| target.branch_only)
@@ -1121,7 +1113,6 @@ fn target_assembly_retries_failed_origin_reads() {
             &BTreeMap::new(),
             &paths,
             &DiffStatsCache::default(),
-            None,
             &mut state
         )
         .targets
@@ -1134,7 +1125,6 @@ fn target_assembly_retries_failed_origin_reads() {
             &BTreeMap::new(),
             &paths,
             &DiffStatsCache::default(),
-            None,
             &mut state
         )
         .targets
@@ -1149,7 +1139,6 @@ fn target_assembly_retries_failed_origin_reads() {
             &BTreeMap::new(),
             &paths,
             &DiffStatsCache::default(),
-            None,
             &mut state
         )
         .targets
@@ -1160,7 +1149,6 @@ fn target_assembly_retries_failed_origin_reads() {
             &BTreeMap::new(),
             &paths,
             &DiffStatsCache::default(),
-            None,
             &mut state
         )
         .targets
@@ -1207,7 +1195,7 @@ fn retryable_discovery_keeps_prior_truth_and_backs_off_on_the_fast_path() {
         let first_sight = prior.states.is_empty();
         std::fs::write(&included, "[invalid\n").unwrap();
         let mut state = super::super::ProducerRefreshState::default();
-        let discovered = build_targets(&BTreeMap::new(), &needed, &diff, None, &mut state);
+        let discovered = build_targets(&BTreeMap::new(), &needed, &diff, &mut state);
         let groups = group_targets(discovered.targets);
         let retry = |cache: &PrStateCache, now| {
             DiscoveryRetry::new(
@@ -1268,7 +1256,7 @@ fn retryable_discovery_keeps_prior_truth_and_backs_off_on_the_fast_path() {
         assert_eq!(bumped.discovery_failures[&path].consecutive_failures, 2);
 
         std::fs::write(&included, "").unwrap();
-        let discovered = build_targets(&BTreeMap::new(), &needed, &diff, None, &mut state);
+        let discovered = build_targets(&BTreeMap::new(), &needed, &diff, &mut state);
         assert!(discovered.retryable.is_empty());
         let groups = group_targets(discovered.targets);
         let paths = current_target_paths(&groups);
@@ -1304,7 +1292,6 @@ fn definitive_discovery_absences_stay_unsupported() {
         &BTreeMap::new(),
         &needed,
         &DiffStatsCache::default(),
-        None,
         &mut super::super::ProducerRefreshState::default(),
     );
     assert!(discovered.targets.is_empty() && discovered.retryable.is_empty());
@@ -1385,7 +1372,6 @@ fn mid_rebase_checkout_discovers_rebasing_branch_and_keeps_pr_continuity() {
         &BTreeMap::new(),
         &needed,
         &DiffStatsCache::default(),
-        None,
         &mut state,
     );
     assert_eq!(before.targets.len(), 1);
@@ -1422,7 +1408,7 @@ fn mid_rebase_checkout_discovers_rebasing_branch_and_keeps_pr_continuity() {
         )]),
     };
     let spawns_before = crate::proc::testkit::spawn_count();
-    let mid_merge = build_targets(&BTreeMap::new(), &needed, &diff, None, &mut state);
+    let mid_merge = build_targets(&BTreeMap::new(), &needed, &diff, &mut state);
     assert_eq!(
         crate::proc::testkit::spawn_count() - spawns_before,
         0,
@@ -1476,7 +1462,7 @@ fn mid_rebase_checkout_discovers_rebasing_branch_and_keeps_pr_continuity() {
             .unwrap()
             .success()
     );
-    let mid_apply = build_targets(&BTreeMap::new(), &needed, &diff, None, &mut state);
+    let mid_apply = build_targets(&BTreeMap::new(), &needed, &diff, &mut state);
     assert!(mid_apply.detached.is_empty());
     assert!(mid_apply.retryable.is_empty());
     assert_eq!(mid_apply.targets.len(), 1);
@@ -1512,7 +1498,6 @@ fn mid_rebase_checkout_discovers_rebasing_branch_and_keeps_pr_continuity() {
         &BTreeMap::new(),
         std::slice::from_ref(&wt_path),
         &DiffStatsCache::default(),
-        None,
         &mut state,
     );
     assert!(mid_wt.detached.is_empty());
@@ -1534,7 +1519,7 @@ fn mid_rebase_checkout_discovers_rebasing_branch_and_keeps_pr_continuity() {
             .unwrap()
             .success()
     );
-    let detached_rebase = build_targets(&BTreeMap::new(), &needed, &diff, None, &mut state);
+    let detached_rebase = build_targets(&BTreeMap::new(), &needed, &diff, &mut state);
     assert!(detached_rebase.targets.is_empty());
     assert!(detached_rebase.retryable.is_empty());
     assert_eq!(detached_rebase.detached, BTreeSet::from([path.clone()]));
@@ -1543,7 +1528,7 @@ fn mid_rebase_checkout_discovers_rebasing_branch_and_keeps_pr_continuity() {
     let head_name = repo.path().join(".git/rebase-merge/head-name");
     std::fs::remove_file(&head_name).unwrap();
     std::fs::create_dir(&head_name).unwrap();
-    let unreadable = build_targets(&BTreeMap::new(), &needed, &diff, None, &mut state);
+    let unreadable = build_targets(&BTreeMap::new(), &needed, &diff, &mut state);
     assert!(unreadable.targets.is_empty());
     assert!(unreadable.detached.is_empty());
     assert_eq!(unreadable.retryable, BTreeSet::from([path]));
@@ -1598,7 +1583,6 @@ fn mid_rebase_reftable_checkout_discovers_rebasing_branch() {
         &BTreeMap::new(),
         std::slice::from_ref(&path),
         &DiffStatsCache::default(),
-        None,
         &mut state,
     );
     assert!(discovered.detached.is_empty());
@@ -1630,7 +1614,6 @@ fn an_unborn_branch_is_a_target_that_drops_the_old_branchs_link() {
         &BTreeMap::new(),
         &needed,
         &DiffStatsCache::default(),
-        None,
         &mut super::super::ProducerRefreshState::default(),
     );
 
@@ -1662,7 +1645,6 @@ fn an_unreadable_head_is_a_retryable_discovery_failure() {
         &BTreeMap::new(),
         std::slice::from_ref(&path),
         &DiffStatsCache::default(),
-        None,
         &mut super::super::ProducerRefreshState::default(),
     );
     assert!(discovered.targets.is_empty());
@@ -1718,7 +1700,6 @@ fn origin_memo_keeps_only_the_repositories_the_last_pass_reached() {
             &BTreeMap::new(),
             needed,
             &DiffStatsCache::default(),
-            None,
             &mut state,
         )
         .targets
@@ -1765,7 +1746,6 @@ fn target_assembly_falls_back_for_symbolic_branch_refs() {
         &BTreeMap::new(),
         &paths,
         &DiffStatsCache::default(),
-        None,
         &mut super::super::ProducerRefreshState::default(),
     )
     .targets;
@@ -1781,7 +1761,7 @@ fn target_assembly_falls_back_for_symbolic_branch_refs() {
 fn build_targets_marks_main_and_the_resolved_trunk() {
     let mut state = super::super::ProducerRefreshState::default();
     let mut build_targets = |needed: &[String], diff: &DiffStatsCache| {
-        super::build_targets(&BTreeMap::new(), needed, diff, None, &mut state).targets
+        super::build_targets(&BTreeMap::new(), needed, diff, &mut state).targets
     };
     let repo = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
@@ -1817,6 +1797,18 @@ fn build_targets_marks_main_and_the_resolved_trunk() {
     let targets = build_targets(std::slice::from_ref(&path), &DiffStatsCache::default());
     assert_eq!(targets.len(), 1);
     assert!(targets[0].trunk);
+
+    let mut develop_trunk = DiffStatsCache::default();
+    develop_trunk.entries.insert(
+        path.clone(),
+        DiffStatsCacheEntry {
+            trunk: Some("develop".to_owned()),
+            ..DiffStatsCacheEntry::default()
+        },
+    );
+    let targets = build_targets(std::slice::from_ref(&path), &develop_trunk);
+    assert_eq!(targets.len(), 1);
+    assert!(!targets[0].trunk);
 
     assert!(git(&["checkout", "-q", "-b", "feature"]));
     let marker_created_at = jiff::Timestamp::from_second(2_000).unwrap();
@@ -4142,7 +4134,6 @@ fn forced_repo_key_probes_inside_ttl_and_backoff_without_forcing_siblings() {
             &snapshot,
             &runtime,
             checkout_a.path(),
-            None,
             started_ms,
             Duration::from_millis(200),
             Duration::from_millis(10),
@@ -4162,7 +4153,7 @@ fn forced_repo_key_probes_inside_ttl_and_backoff_without_forcing_siblings() {
 
 #[test]
 fn discover_target_resolves_head_and_trunk_when_diff_stats_entry_is_missing() {
-    // 1. Files backend: head and configured trunk resolve in-process with zero extra spawns.
+    // 1. Files backend: head and trunk resolve in-process with zero extra spawns.
     let repo = tempfile::tempdir().unwrap();
     git_in(repo.path(), &["init", "-q", "-b", "develop"]);
     git_in(
@@ -4182,6 +4173,18 @@ fn discover_target_resolves_head_and_trunk_when_diff_stats_entry_is_missing() {
         repo.path(),
         &["remote", "add", "origin", "https://github.com/org/repo.git"],
     );
+    git_in(
+        repo.path(),
+        &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+    );
+    git_in(
+        repo.path(),
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/develop",
+        ],
+    );
     let head = super::super::git_line(repo.path(), &["rev-parse", "HEAD"]).unwrap();
     let path = repo.path().display().to_string();
     let mut state = super::super::ProducerRefreshState::default();
@@ -4189,14 +4192,13 @@ fn discover_target_resolves_head_and_trunk_when_diff_stats_entry_is_missing() {
         &BTreeMap::new(),
         std::slice::from_ref(&path),
         &DiffStatsCache::default(),
-        Some("develop"),
         &mut state,
     );
     assert_eq!(warm.targets.len(), 1);
     assert_eq!(warm.targets[0].head_sha.as_deref(), Some(head.as_str()));
     assert!(
         warm.targets[0].trunk,
-        "configured trunk must mark develop as trunk without diff-stats"
+        "origin/HEAD trunk must mark develop as trunk without diff-stats"
     );
     assert_eq!(warm.targets[0].trunk_ref.as_deref(), Some("develop"));
 
@@ -4205,7 +4207,6 @@ fn discover_target_resolves_head_and_trunk_when_diff_stats_entry_is_missing() {
         &BTreeMap::new(),
         std::slice::from_ref(&path),
         &DiffStatsCache::default(),
-        Some("develop"),
         &mut state,
     );
     assert_eq!(
@@ -4226,7 +4227,6 @@ fn discover_target_resolves_head_and_trunk_when_diff_stats_entry_is_missing() {
         &BTreeMap::new(),
         std::slice::from_ref(&path),
         &DiffStatsCache::default(),
-        Some("develop"),
         &mut state,
     );
     assert_eq!(sym.targets.len(), 1);
@@ -4264,19 +4264,47 @@ fn discover_target_resolves_head_and_trunk_when_diff_stats_entry_is_missing() {
                 "https://github.com/org/reftable.git",
             ],
         );
+        git_in(
+            reftable.path(),
+            &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+        );
+        git_in(
+            reftable.path(),
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/develop",
+            ],
+        );
         let rt_head = super::super::git_line(reftable.path(), &["rev-parse", "HEAD"]).unwrap();
         let rt_path = reftable.path().display().to_string();
         let rt_targets = build_targets(
             &BTreeMap::new(),
             std::slice::from_ref(&rt_path),
             &DiffStatsCache::default(),
-            Some("develop"),
             &mut super::super::ProducerRefreshState::default(),
         )
         .targets;
         assert_eq!(rt_targets.len(), 1);
         assert_eq!(rt_targets[0].head_sha.as_deref(), Some(rt_head.as_str()));
         assert!(rt_targets[0].trunk);
+        assert_eq!(rt_targets[0].trunk_ref.as_deref(), Some("develop"));
+
+        git_in(reftable.path(), &["branch", "main"]);
+        git_in(
+            reftable.path(),
+            &["update-ref", "-d", "refs/remotes/origin/develop"],
+        );
+        let rt_dangling_targets = build_targets(
+            &BTreeMap::new(),
+            std::slice::from_ref(&rt_path),
+            &DiffStatsCache::default(),
+            &mut super::super::ProducerRefreshState::default(),
+        )
+        .targets;
+        assert_eq!(rt_dangling_targets.len(), 1);
+        assert!(rt_dangling_targets[0].trunk);
+        assert_eq!(rt_dangling_targets[0].trunk_ref.as_deref(), Some("develop"));
     }
 }
 
@@ -4386,7 +4414,6 @@ fn forced_refresh_demands_extra_path_and_preserves_siblings_on_thin_snapshot() {
         &snapshot,
         &runtime,
         extra.path(),
-        None,
         now_ms,
         Duration::from_millis(200),
         Duration::from_millis(10),
@@ -4466,7 +4493,6 @@ fn forced_refresh_fires_one_transition_for_checkout_and_its_branch_row() {
         &demand,
         std::slice::from_ref(&path),
         &DiffStatsCache::default(),
-        None,
         &mut state,
     );
     let groups = group_targets(discovered.targets);
@@ -4613,7 +4639,6 @@ fn forced_refresh_lock_reuses_fresh_peer_or_runs_own_pass_after_stale_peer() {
             &snapshot,
             &runtime,
             checkout.path(),
-            None,
             started_ms,
             Duration::from_millis(500),
             Duration::from_millis(10),
@@ -4682,7 +4707,6 @@ fn forced_refresh_lock_reuses_fresh_peer_or_runs_own_pass_after_stale_peer() {
             &snapshot,
             &runtime,
             checkout.path(),
-            None,
             started_ms,
             Duration::from_millis(500),
             Duration::from_millis(10),
@@ -4749,7 +4773,6 @@ fn forced_refresh_lock_reuses_fresh_peer_or_runs_own_pass_after_stale_peer() {
             &snapshot,
             &runtime,
             checkout.path(),
-            None,
             started_ms,
             Duration::from_millis(500),
             Duration::from_millis(10),
@@ -4805,7 +4828,6 @@ fn forced_refresh_lock_reuses_fresh_peer_or_runs_own_pass_after_stale_peer() {
             &snapshot,
             &runtime,
             checkout.path(),
-            None,
             started_ms,
             Duration::from_millis(200),
             Duration::from_millis(10),
@@ -4866,7 +4888,6 @@ fn forced_refresh_lock_reuses_fresh_peer_or_runs_own_pass_after_stale_peer() {
             &snapshot,
             &runtime,
             checkout.path(),
-            None,
             started_ms,
             Duration::from_millis(200),
             Duration::from_millis(10),
@@ -4930,7 +4951,6 @@ fn forced_refresh_lock_reuses_fresh_peer_or_runs_own_pass_after_stale_peer() {
             &snapshot,
             &runtime,
             checkout.path(),
-            None,
             started_ms,
             Duration::from_millis(200),
             Duration::from_millis(10),
@@ -5001,7 +5021,6 @@ fn live_head_overrides_stale_diff_stats_in_forced_and_host_passes() {
         &base_snapshot,
         &runtime,
         checkout.path(),
-        None,
         unix_now_ms(),
         Duration::from_millis(200),
         Duration::from_millis(10),
@@ -5045,7 +5064,6 @@ fn live_head_overrides_stale_diff_stats_in_forced_and_host_passes() {
     let after_host = produce_pr_states_with(
         &host_snapshot,
         &runtime,
-        None,
         &mut host_state,
         &|repo, group, _| {
             host_probes.fetch_add(1, Ordering::SeqCst);
@@ -5075,7 +5093,6 @@ fn live_head_overrides_stale_diff_stats_in_forced_and_host_passes() {
         &BTreeMap::new(),
         std::slice::from_ref(&checkout_key),
         &diff_cache,
-        None,
         &mut host_state,
     );
     assert_eq!(discovered.targets.len(), 1);
@@ -5096,7 +5113,6 @@ fn live_head_overrides_stale_diff_stats_in_forced_and_host_passes() {
     let refreshed_host = produce_pr_states_with(
         &host_snapshot,
         &runtime,
-        None,
         &mut host_state,
         &|repo, group, _| {
             for t in &group.targets {
@@ -5164,7 +5180,6 @@ fn discover_target_fallback_strips_refs_heads_with_same_named_tag() {
         &BTreeMap::new(),
         std::slice::from_ref(&path),
         &DiffStatsCache::default(),
-        None,
         &mut state,
     );
     assert_eq!(discovered.targets.len(), 1);
@@ -5199,7 +5214,6 @@ fn forced_refresh_lock_timeout_and_unopenable_lock_fail_without_probing_or_writi
             &snapshot,
             &runtime,
             checkout.path(),
-            None,
             unix_now_ms(),
             wait,
             Duration::from_millis(10),
@@ -5239,7 +5253,6 @@ fn forced_refresh_lock_timeout_and_unopenable_lock_fail_without_probing_or_writi
             &snapshot,
             &runtime,
             checkout.path(),
-            None,
             unix_now_ms(),
             Duration::from_millis(80),
             Duration::from_millis(10),
