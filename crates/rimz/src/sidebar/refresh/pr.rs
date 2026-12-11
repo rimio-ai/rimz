@@ -85,7 +85,6 @@ pub fn refresh_pr_state(
         &snapshot,
         runtime,
         checkout,
-        config.sidebar.trunk.as_deref(),
         started_ms,
         FORCED_PR_STATE_WAIT,
         PR_STATE_WAIT_STEP,
@@ -160,7 +159,6 @@ fn refresh_pr_state_for_snapshot(
     snapshot: &SidebarSnapshot,
     runtime: &RuntimePaths,
     checkout: &Path,
-    configured_trunk: Option<&str>,
     started_ms: u64,
     wait: Duration,
     wait_step: Duration,
@@ -175,13 +173,8 @@ fn refresh_pr_state_for_snapshot(
         crate::disk::atomic::read_json_cache(&runtime.diff_stats_path());
     let mut state = super::ProducerRefreshState::default();
     let mut reached = BTreeSet::new();
-    let forced_target = match discover_target(
-        &checkout_key,
-        &diff_cache,
-        configured_trunk,
-        &mut state,
-        &mut reached,
-    ) {
+    let forced_target = match discover_target(&checkout_key, &diff_cache, &mut state, &mut reached)
+    {
         Ok(Discovery::Target(target)) => target,
         Ok(Discovery::NoForge | Discovery::Detached) => return Ok(read_pr_state_cache(&path)),
         Err(RetryableDiscovery) => {
@@ -213,13 +206,7 @@ fn refresh_pr_state_for_snapshot(
         collect_pr_demand(snapshot, runtime, Some(&checkout_key), Some(&prior));
     let hot = hot_worktree_paths(snapshot).into_keys().collect();
     let focused = focused_worktree_paths(snapshot);
-    let discovered = build_targets(
-        &condition_scopes,
-        &needed,
-        &diff_cache,
-        configured_trunk,
-        &mut state,
-    );
+    let discovered = build_targets(&condition_scopes, &needed, &diff_cache, &mut state);
     let groups = group_targets(discovered.targets);
     let due = due_repo_keys(
         &groups,
@@ -342,22 +329,14 @@ fn execute_pr_pass(
 pub(super) fn produce_pr_states(
     snapshot: &SidebarSnapshot,
     runtime: &RuntimePaths,
-    configured_trunk: Option<&str>,
     state: &mut super::ProducerRefreshState,
 ) -> PrStateCache {
-    produce_pr_states_with(
-        snapshot,
-        runtime,
-        configured_trunk,
-        state,
-        &probe_repo_group,
-    )
+    produce_pr_states_with(snapshot, runtime, state, &probe_repo_group)
 }
 
 fn produce_pr_states_with(
     snapshot: &SidebarSnapshot,
     runtime: &RuntimePaths,
-    configured_trunk: Option<&str>,
     state: &mut super::ProducerRefreshState,
     probe_group: &(impl Fn(&str, &RepoGroup, &BTreeMap<String, PrLink>) -> RepoGroupProbe + Sync),
 ) -> PrStateCache {
@@ -382,13 +361,7 @@ fn produce_pr_states_with(
         return cache;
     }
 
-    let discovered = build_targets(
-        &condition_scopes,
-        &needed,
-        &diff_cache,
-        configured_trunk,
-        state,
-    );
+    let discovered = build_targets(&condition_scopes, &needed, &diff_cache, state);
     let groups = group_targets(discovered.targets);
     let target_paths = current_target_paths(&groups);
     let due_and_reconcile = |cache: &PrStateCache, now_ms| {
@@ -924,15 +897,13 @@ fn build_targets(
     branch_demand: &BTreeMap<String, BTreeSet<String>>,
     needed: &[String],
     diff_cache: &DiffStatsCache,
-    configured_trunk: Option<&str>,
     state: &mut super::ProducerRefreshState,
 ) -> Discovered {
     let mut discovered = Discovered::default();
     let mut seen_branches = BTreeSet::new();
     let mut reached = BTreeSet::new();
     for path in needed {
-        let target = match discover_target(path, diff_cache, configured_trunk, state, &mut reached)
-        {
+        let target = match discover_target(path, diff_cache, state, &mut reached) {
             Ok(Discovery::Target(target)) => *target,
             Ok(Discovery::Detached) => {
                 discovered.detached.insert(path.clone());
@@ -976,7 +947,6 @@ fn build_targets(
 fn discover_target(
     path: &str,
     diff_cache: &DiffStatsCache,
-    configured_trunk: Option<&str>,
     state: &mut super::ProducerRefreshState,
     reached: &mut BTreeSet<PathBuf>,
 ) -> Result<Discovery, RetryableDiscovery> {
@@ -1060,7 +1030,7 @@ fn discover_target(
             super::git_refs::head_sha(&git_dir, &common_dir).or_else(|| entry.head_sha.clone()),
             entry.trunk.clone(),
         ),
-        None => resolve_fallback_refs(checkout, worktree, &git_dir, &common_dir, configured_trunk),
+        None => resolve_fallback_refs(checkout, worktree, &git_dir, &common_dir),
     };
     let trunk = is_trunk_branch(&branch, trunk_ref.as_deref());
     let marker = crate::worktree::read_marker_from_checkout_metadata(worktree)
@@ -1097,27 +1067,17 @@ fn resolve_fallback_refs(
     worktree: &Path,
     git_dir: &Path,
     common_dir: &Path,
-    configured_trunk: Option<&str>,
 ) -> (Option<String>, Option<String>) {
-    if let Some(refs) = super::git_refs::resolve(checkout, configured_trunk) {
+    if let Some(refs) = super::git_refs::resolve(checkout) {
         return (Some(refs.head_sha), Some(refs.trunk_name));
     }
     let head_sha = super::git_refs::head_sha(git_dir, common_dir)
         .or_else(|| super::git_line(worktree, &["rev-parse", "--verify", "--quiet", "HEAD"]));
-    let trunk_ref = match super::git_refs::trunk(checkout, configured_trunk) {
+    let trunk_ref = match super::git_refs::trunk(checkout) {
         Some(super::git_refs::TrunkRefs::Files(trunk)) => trunk.map(|(name, _)| name),
         Some(super::git_refs::TrunkRefs::Reftable { .. }) => {
-            let patterns = super::git_refs::trunk_ref_patterns(configured_trunk);
-            let mut args = vec![
-                "for-each-ref",
-                "--format=%(refname)%00%(objectname)%00%(symref)",
-            ];
-            args.extend(patterns.iter().map(String::as_str));
-            super::git_output(worktree, &args)
-                .filter(|output| output.status.success())
-                .and_then(|output| {
-                    super::git_refs::trunk_from_for_each_ref(configured_trunk, &output.stdout)
-                })
+            super::git_refs::resolve_reftable_trunk(worktree)
+                .flatten()
                 .map(|(name, _)| name)
         }
         None => None,

@@ -145,9 +145,9 @@ pub struct DiffStatsCacheEntry {
     /// <merge-base>..<trunk>`), refreshed on the same git tick.
     #[serde(default)]
     pub behind: Option<u32>,
-    /// The trunk ref the stats compared against, as the ladder resolved it
-    /// (configured `[sidebar] trunk`, else `main`/`master`/remote default).
-    /// Names the header's `≡` equal and `✓` clear markers.
+    /// The trunk ref the stats compared against, as the shared trunk rule
+    /// resolved it (`origin/HEAD`, then `main`, then `master`). Names the
+    /// header's `≡` equal and `✓` clear markers.
     #[serde(default)]
     pub trunk: Option<String>,
     /// Live branch resolved from the worktree path, cached under the same TTL
@@ -227,12 +227,8 @@ impl DiffStatsCacheEntry {
     }
 }
 
-/// Whether `branch` names this repository's trunk checkout. `main` remains a
-/// trunk name even when the repository resolves a different configured or
-/// remote-default trunk.
 pub(in crate::sidebar) fn is_trunk_branch(branch: &str, trunk: Option<&str>) -> bool {
-    branch == "main"
-        || trunk.map(|trunk| trunk.strip_prefix("origin/").unwrap_or(trunk)) == Some(branch)
+    trunk.map(|trunk| trunk.strip_prefix("origin/").unwrap_or(trunk)) == Some(branch)
 }
 
 /// Which pass is refreshing: the long-lived host takes a bounded share of its
@@ -255,12 +251,10 @@ impl GitPass {
 
 /// Refresh the producer's per-worktree git facts. The git forks are the
 /// producer's job — consumers and the fetch worker project the published cache
-/// without reaching here. `configured_trunk` is the per-machine `[sidebar] trunk`
-/// preference the trunk ladder tries first.
+/// without reaching here.
 pub(super) fn refresh_diff_stats_for(
     snapshot: &SidebarSnapshot,
     runtime: &crate::RuntimePaths,
-    configured_trunk: Option<&str>,
     pass: GitPass,
     state: &mut GitRefreshState,
 ) {
@@ -284,7 +278,6 @@ pub(super) fn refresh_diff_stats_for(
         &hot,
         &hibernated,
         now_ms,
-        configured_trunk,
         pass,
         state,
     );
@@ -399,7 +392,6 @@ fn refresh_diff_stats(
     hot: &BTreeMap<String, HotWorktree>,
     hibernated: &BTreeSet<String>,
     now_ms: u64,
-    configured_trunk: Option<&str>,
     pass: GitPass,
     state: &mut GitRefreshState,
 ) -> DiffStatsCache {
@@ -462,14 +454,7 @@ fn refresh_diff_stats(
         // run in parallel across worktrees — and write once.
         Coalesced::Produce(_guard) => {
             let mut cache: DiffStatsCache = atomic::read_json_cache(cache_path);
-            let refreshed = refresh_entries(
-                &select(&cache),
-                &cache,
-                now_ms,
-                configured_trunk,
-                pass,
-                state,
-            );
+            let refreshed = refresh_entries(&select(&cache), &cache, now_ms, pass, state);
             let pruned = prune_retired(&mut cache, needed, now_ms);
             let changed = pruned || !refreshed.is_empty();
             for (path, entry, memo, index_refresh) in refreshed {
@@ -489,7 +474,7 @@ fn refresh_diff_stats(
         Coalesced::ProduceLocal => {
             let mut cache = cache;
             for (path, entry, memo, index_refresh) in
-                refresh_entries(&selection, &cache, now_ms, configured_trunk, pass, state)
+                refresh_entries(&selection, &cache, now_ms, pass, state)
             {
                 cache.entries.insert(path.clone(), entry);
                 if pass == GitPass::Host {
@@ -726,7 +711,6 @@ fn refresh_entries(
     paths: &[(String, DueFacts)],
     cache: &DiffStatsCache,
     now_ms: u64,
-    configured_trunk: Option<&str>,
     pass: GitPass,
     state: &GitRefreshState,
 ) -> Vec<RefreshedEntry> {
@@ -751,7 +735,6 @@ fn refresh_entries(
                 prior.as_ref(),
                 *due,
                 now_ms,
-                configured_trunk,
                 &prior_memo,
                 (pass == GitPass::Host).then_some(&mut index_refresh),
             );
@@ -769,18 +752,8 @@ fn refresh_entry(
     path: &str,
     prior: Option<&DiffStatsCacheEntry>,
     due: DueFacts,
-    configured_trunk: Option<&str>,
 ) -> DiffStatsCacheEntry {
-    refresh_entry_with_memo(
-        path,
-        prior,
-        due,
-        unix_now_ms(),
-        configured_trunk,
-        &Default::default(),
-        None,
-    )
-    .0
+    refresh_entry_with_memo(path, prior, due, unix_now_ms(), &Default::default(), None).0
 }
 
 fn refresh_entry_with_memo(
@@ -788,20 +761,23 @@ fn refresh_entry_with_memo(
     prior: Option<&DiffStatsCacheEntry>,
     due: DueFacts,
     now_ms: u64,
-    configured_trunk: Option<&str>,
     prior_memo: &UntrackedLineMemo,
     index_refresh: Option<&mut IndexRefreshState>,
 ) -> (DiffStatsCacheEntry, Option<UntrackedLineMemo>) {
     let mut entry = prior.cloned().unwrap_or_default();
     let worktree = Path::new(path);
-    let refs = super::git_refs::resolve(worktree, configured_trunk);
-    let trunk = refs
-        .as_ref()
-        .map(|refs| refs.trunk_name.clone())
-        .or_else(|| trunk_ref(worktree, configured_trunk));
+    let refs = super::git_refs::resolve(worktree);
+    let (trunk_name, trunk_rev) = match refs.as_ref() {
+        Some(refs) => (Some(refs.trunk_name.clone()), Some(refs.trunk_sha.clone())),
+        None => worktree::resolve_trunk(worktree)
+            .map(|trunk| (Some(trunk.short_ref().to_owned()), Some(trunk.full_ref)))
+            .unwrap_or((None, None)),
+    };
+    let trunk_changed = prior.is_some_and(|prior| prior.trunk != trunk_name);
+    let commit_due = due.commit || trunk_changed;
     let base = match (refs.as_ref(), prior) {
         (Some(refs), Some(prior)) if cached_refs_match(prior, refs) => prior.merge_base.clone(),
-        _ => trunk
+        _ => trunk_rev
             .as_deref()
             .and_then(|trunk| diff_base(worktree, trunk)),
     };
@@ -846,7 +822,7 @@ fn refresh_entry_with_memo(
         entry.merge_in_progress = local.merge_in_progress;
         replacement_memo = local.untracked_memo;
     }
-    if due.commit {
+    if commit_due {
         // Read marker provenance even when git ancestry facts are reusable so
         // entries written before `from_pr` existed upgrade on their next tick.
         let marker = worktree::read_marker_from_checkout_metadata(worktree)
@@ -861,7 +837,8 @@ fn refresh_entry_with_memo(
             let commit = refresh_commit_facts(
                 worktree,
                 base.as_deref(),
-                trunk.as_deref(),
+                trunk_name.as_deref(),
+                trunk_rev.as_deref(),
                 entry.clean,
                 head.head_sha.as_deref(),
                 marker.as_ref(),
@@ -887,7 +864,7 @@ fn refresh_entry_with_memo(
     if due.local {
         entry.refreshed_at_ms = now_ms;
     }
-    if due.commit {
+    if commit_due {
         entry.commit_refreshed_at_ms = Some(now_ms);
     }
     (entry, replacement_memo)
@@ -987,17 +964,18 @@ fn refresh_local_facts(
 fn refresh_commit_facts(
     worktree: &Path,
     base: Option<&str>,
-    trunk: Option<&str>,
+    trunk_name: Option<&str>,
+    trunk_rev: Option<&str>,
     clean: Option<bool>,
     head_sha: Option<&str>,
     marker: Option<&worktree::WorktreeMarker>,
 ) -> CommitFacts {
     let (commits, behind) = base
-        .zip(trunk)
+        .zip(trunk_rev)
         .and_then(|(_, trunk)| commits_ahead_behind(worktree, trunk))
         .map(|(commits, behind)| (Some(commits), Some(behind)))
         .unwrap_or((None, None));
-    let landed = match (commits, clean, trunk) {
+    let landed = match (commits, clean, trunk_rev) {
         (Some(0), _, _) => Some(true),
         (Some(_), Some(true), Some(trunk)) => {
             match worktree::content_landed(worktree, trunk, "HEAD") {
@@ -1012,7 +990,7 @@ fn refresh_commit_facts(
         let head = head_sha?;
         Some(if head == marker.base_ref.as_str() {
             false
-        } else if let Some(trunk) = trunk {
+        } else if let Some(trunk) = trunk_rev {
             !worktree::on_trunk_first_parent(worktree, trunk, head)
         } else {
             true
@@ -1021,7 +999,7 @@ fn refresh_commit_facts(
     CommitFacts {
         commits,
         behind,
-        trunk: trunk.map(ToOwned::to_owned),
+        trunk: trunk_name.map(ToOwned::to_owned),
         landed,
         did_work,
         from_pr: marker.and_then(|marker| marker.from_pr),
@@ -1457,27 +1435,6 @@ fn parse_commit_count(count: &str) -> Option<u32> {
 /// e.g. an orphan branch.
 fn diff_base(worktree: &Path, trunk: &str) -> Option<String> {
     git_line(worktree, &["merge-base", "HEAD", trunk])
-}
-
-/// The repo's trunk branch: the configured `[sidebar] trunk` when it resolves
-/// in this repo, else the local `main`/`master` a worktree forks from and
-/// merges back into, falling back to the remote's advertised default for a
-/// non-standard name. The configured name is a machine-wide *preference* — a
-/// repo without that branch falls through to detection rather than losing its
-/// stats — and an option-shaped name (leading `-`) is never handed to git.
-/// Branch refs are shared across a repo's worktrees, so this resolves from
-/// inside any of them.
-fn trunk_ref(worktree: &Path, configured: Option<&str>) -> Option<String> {
-    let configured = configured.filter(|name| !name.is_empty() && !name.starts_with('-'));
-    for name in configured.into_iter().chain(["main", "master"]) {
-        if git_line(worktree, &["rev-parse", "--verify", "--quiet", name]).is_some() {
-            return Some(name.to_owned());
-        }
-    }
-    git_line(
-        worktree,
-        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-    )
 }
 
 fn parse_numstat(output: &str) -> DiffStats {

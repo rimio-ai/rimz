@@ -1546,13 +1546,7 @@ fn signal_and_condition_demand_read_a_branch_alike_through_the_poll() {
         let demand = crate::harness::schedule::probe::probe_demand(&runtime, Some(root.path()));
         let needed = vec![root.path().display().to_string()];
         let mut producer = super::super::super::ProducerRefreshState::default();
-        let targets = build_targets(
-            &demand,
-            &needed,
-            &DiffStatsCache::default(),
-            None,
-            &mut producer,
-        );
+        let targets = build_targets(&demand, &needed, &DiffStatsCache::default(), &mut producer);
         let groups = group_targets(targets.targets);
         let (repo, group) = groups.first_key_value().unwrap();
         let mut calls = BTreeMap::<String, usize>::new();

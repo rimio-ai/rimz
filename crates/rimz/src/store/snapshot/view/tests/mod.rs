@@ -206,7 +206,7 @@ fn apply_machine_config_stamps_sidebar_theme_keys_and_attention() {
         std::path::Path::new("missing-definitions"),
     )
     .unwrap();
-    config.sidebar.trunk = Some("develop".into());
+    config.sidebar.focus_key = "Alt+x".into();
     config.theme.display.provider_list = vec!["codex".into()];
     config.agents.attention.stalled_after_secs = std::num::NonZeroU32::new(2700).unwrap();
 

@@ -304,7 +304,6 @@ fn diff_stats_pass_stamp_keeps_a_tool_call_during_git_due() {
         &hot_paths([path.clone()]),
         &BTreeSet::new(),
         started,
-        None,
         GitPass::Host,
         &mut GitRefreshState::default(),
     );
@@ -1324,14 +1323,24 @@ fn write_rimz_worktree_marker_with_pr(
 }
 
 #[test]
-fn trunk_branch_recognizes_main_and_the_resolved_trunk() {
-    assert!(is_trunk_branch("main", None));
-    assert!(is_trunk_branch("main", Some("develop")));
-    assert!(is_trunk_branch("main", Some("origin/main")));
-    assert!(is_trunk_branch("develop", Some("develop")));
-    assert!(is_trunk_branch("develop", Some("origin/develop")));
-    assert!(!is_trunk_branch("feature", Some("origin/main")));
-    assert!(!is_trunk_branch("origin/main", Some("origin/main")));
+fn is_trunk_branch_rejects_main_when_resolved_trunk_is_develop() {
+    let cases = [
+        ("main", None, false),
+        ("main", Some("develop"), false),
+        ("main", Some("origin/develop"), false),
+        ("main", Some("main"), true),
+        ("main", Some("origin/main"), true),
+        ("develop", Some("develop"), true),
+        ("develop", Some("origin/develop"), true),
+        ("feature", Some("origin/main"), false),
+        ("origin/main", Some("origin/main"), false),
+    ];
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|&(branch, trunk, _)| (branch, trunk, is_trunk_branch(branch, trunk)))
+        .collect();
+    let expected: Vec<_> = cases.to_vec();
+    assert_eq!(actual, expected);
 }
 
 #[test]
@@ -1339,7 +1348,7 @@ fn from_pr_marker_stamps_the_diff_cache_entry() {
     let repo = GitFixture::init(&["init", "-q"]);
     write_rimz_worktree_marker_with_pr(&repo, "feature", "HEAD", Some(69));
 
-    let entry = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    let entry = refresh_entry(repo.path_str(), None, DueFacts::all());
 
     assert_eq!(entry.from_pr, Some(69));
 }
@@ -1781,7 +1790,7 @@ fn head_facts_and_refresh_entry_read_branch_being_rebased() {
     let merge_facts = head_facts(repo.path());
     assert_eq!(merge_facts.branch.as_deref(), Some("feat/rebase-me"));
     assert_eq!(merge_facts.merge_in_progress, Some(true));
-    let entry = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    let entry = refresh_entry(repo.path_str(), None, DueFacts::all());
     assert_eq!(entry.branch.as_deref(), Some("feat/rebase-me"));
     assert_eq!(entry.merge_in_progress, Some(true));
     assert!(repo.git(&["rebase", "--abort"]));
@@ -1834,7 +1843,7 @@ fn worktree_diff_stats_total_committed_staged_and_unstaged_over_trunk() {
     // degrades to None, which is the documented fallback.
     if !repo.initialized {
         assert_eq!(
-            refresh_entry(repo.path_str(), None, DueFacts::all(), None).stats(),
+            refresh_entry(repo.path_str(), None, DueFacts::all()).stats(),
             None
         );
         return;
@@ -1862,7 +1871,7 @@ fn worktree_diff_stats_total_committed_staged_and_unstaged_over_trunk() {
     // Unstaged: one more line appended to a tracked file.
     repo.write("base.txt", "a\nb\nc\nd\n");
 
-    let entry = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    let entry = refresh_entry(repo.path_str(), None, DueFacts::all());
     assert_eq!(
         entry.stats(),
         Some(DiffStats {
@@ -1893,7 +1902,7 @@ fn worktree_diff_stats_total_committed_staged_and_unstaged_over_trunk() {
 
     // A non-repository path has nothing to diff, count, or status-read.
     let plain = tempfile::tempdir().unwrap();
-    let plain_entry = refresh_entry(plain.path().to_str().unwrap(), None, DueFacts::all(), None);
+    let plain_entry = refresh_entry(plain.path().to_str().unwrap(), None, DueFacts::all());
     assert_eq!(plain_entry.stats(), None);
     assert_eq!(plain_entry.commits, None);
     assert_eq!(plain_entry.behind, None);
@@ -1916,7 +1925,7 @@ fn orphan_branch_without_merge_base_omits_commit_counts() {
     let _ = repo.git(&["add", "orphan.txt"]);
     let _ = repo.git(&["commit", "-q", "-m", "orphan"]);
 
-    let entry = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    let entry = refresh_entry(repo.path_str(), None, DueFacts::all());
 
     assert_eq!(entry.stats(), None);
     assert_eq!(entry.commits, None);
@@ -1966,7 +1975,6 @@ fn focused_diff_stats_refreshes_local_facts_before_commit_facts() {
         &BTreeMap::new(),
         &BTreeSet::new(),
         1_000 + DIFF_STATS_FOCUSED_LOCAL_TTL.as_millis() as u64 + 1,
-        None,
         GitPass::OneShot,
         &mut GitRefreshState::default(),
     );
@@ -2034,7 +2042,6 @@ fn non_focused_diff_stats_refreshes_local_and_commit_facts_together() {
         &hot_paths([path.clone()]),
         &BTreeSet::new(),
         now_ms,
-        None,
         GitPass::OneShot,
         &mut GitRefreshState::default(),
     );
@@ -2067,7 +2074,7 @@ fn warm_unchanged_refs_skip_trunk_base_and_head_forks() {
     repo.write("base.txt", "base\n");
     let _ = repo.git(&["add", "base.txt"]);
     let _ = repo.git(&["commit", "-q", "-m", "base"]);
-    let cold = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    let cold = refresh_entry(repo.path_str(), None, DueFacts::all());
     assert!(cold.head_sha.is_some());
     assert!(cold.trunk_sha.is_some());
     assert!(cold.merge_base.is_some());
@@ -2080,7 +2087,6 @@ fn warm_unchanged_refs_skip_trunk_base_and_head_forks() {
             local: true,
             commit: false,
         },
-        None,
     );
 
     assert_eq!(
@@ -2109,7 +2115,7 @@ fn warm_unchanged_head_skips_commit_forks() {
     let _ = repo.git(&["add", "feature.txt"]);
     let _ = repo.git(&["commit", "-q", "-m", "feature"]);
 
-    let cold = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    let cold = refresh_entry(repo.path_str(), None, DueFacts::all());
     assert_eq!(cold.clean, Some(true));
     assert_eq!(cold.commits, Some(1));
     assert_eq!(cold.behind, Some(0));
@@ -2120,7 +2126,7 @@ fn warm_unchanged_head_skips_commit_forks() {
     assert!(cold.merge_base.is_some());
 
     let before = crate::proc::testkit::spawn_count();
-    let warm = refresh_entry(repo.path_str(), Some(&cold), DueFacts::all(), None);
+    let warm = refresh_entry(repo.path_str(), Some(&cold), DueFacts::all());
     assert_eq!(
         crate::proc::testkit::spawn_count() - before,
         1,
@@ -2133,7 +2139,7 @@ fn warm_unchanged_head_skips_commit_forks() {
 
     repo.write("dirty.txt", "dirty\n");
     let before = crate::proc::testkit::spawn_count();
-    let dirty = refresh_entry(repo.path_str(), Some(&warm), DueFacts::all(), None);
+    let dirty = refresh_entry(repo.path_str(), Some(&warm), DueFacts::all());
     assert!(
         crate::proc::testkit::spawn_count() - before > 1,
         "changed clean verdict re-probes commit facts even with stable HEAD"
@@ -2142,7 +2148,7 @@ fn warm_unchanged_head_skips_commit_forks() {
     assert_eq!(dirty.landed, None);
 
     let before = crate::proc::testkit::spawn_count();
-    let dirty_warm = refresh_entry(repo.path_str(), Some(&dirty), DueFacts::all(), None);
+    let dirty_warm = refresh_entry(repo.path_str(), Some(&dirty), DueFacts::all());
     assert_eq!(
         crate::proc::testkit::spawn_count() - before,
         1,
@@ -2155,7 +2161,7 @@ fn warm_unchanged_head_skips_commit_forks() {
     let _ = repo.git(&["add", "dirty.txt", "second.txt"]);
     let _ = repo.git(&["commit", "-q", "-m", "second"]);
     let before = crate::proc::testkit::spawn_count();
-    let moved = refresh_entry(repo.path_str(), Some(&dirty_warm), DueFacts::all(), None);
+    let moved = refresh_entry(repo.path_str(), Some(&dirty_warm), DueFacts::all());
     assert!(
         crate::proc::testkit::spawn_count() - before > 2,
         "moved HEAD re-probes commit facts"
@@ -2201,11 +2207,11 @@ fn dirty_counts_reuse_persisted_records_and_recompute_only_untracked_lines() {
     let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
     repo.write("feature.txt", "one\nedit\n");
     set_mtime(&file, modified);
-    let first = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    let first = refresh_entry(repo.path_str(), None, DueFacts::all());
     let persisted: DiffStatsCacheEntry =
         serde_json::from_slice(&serde_json::to_vec(&first).unwrap()).unwrap();
     let (stable, spawns) =
-        spawns_during(|| refresh_entry(repo.path_str(), Some(&persisted), LOCAL_ONLY, None));
+        spawns_during(|| refresh_entry(repo.path_str(), Some(&persisted), LOCAL_ONLY));
     assert_eq!(
         spawns, 1,
         "unchanged dirty records skip numstat across serialization"
@@ -2214,7 +2220,7 @@ fn dirty_counts_reuse_persisted_records_and_recompute_only_untracked_lines() {
 
     repo.write("scratch.txt", "scratch\nmore\n");
     let (untracked, spawns) =
-        spawns_during(|| refresh_entry(repo.path_str(), Some(&stable), LOCAL_ONLY, None));
+        spawns_during(|| refresh_entry(repo.path_str(), Some(&stable), LOCAL_ONLY));
     assert_eq!(
         spawns, 1,
         "untracked records do not invalidate tracked counts"
@@ -2225,7 +2231,7 @@ fn dirty_counts_reuse_persisted_records_and_recompute_only_untracked_lines() {
 
     repo.write("scratch.txt", "single\n");
     let (untracked, spawns) =
-        spawns_during(|| refresh_entry(repo.path_str(), Some(&untracked), LOCAL_ONLY, None));
+        spawns_during(|| refresh_entry(repo.path_str(), Some(&untracked), LOCAL_ONLY));
     assert_eq!(spawns, 1);
     assert_eq!(untracked.added, Some(3));
     assert_eq!(untracked.untracked_added, Some(1));
@@ -2233,7 +2239,7 @@ fn dirty_counts_reuse_persisted_records_and_recompute_only_untracked_lines() {
     repo.write("feature.txt", "one\nedit\nmore\n");
     set_mtime(&file, modified);
     let (resized, spawns) =
-        spawns_during(|| refresh_entry(repo.path_str(), Some(&untracked), LOCAL_ONLY, None));
+        spawns_during(|| refresh_entry(repo.path_str(), Some(&untracked), LOCAL_ONLY));
     assert_eq!(spawns, 2, "size changes invalidate even at the same mtime");
     assert_eq!(resized.added, Some(4));
 
@@ -2241,18 +2247,18 @@ fn dirty_counts_reuse_persisted_records_and_recompute_only_untracked_lines() {
     repo.write("feature.txt", "one\nlong-more\n");
     set_mtime(&file, modified + Duration::from_secs(10));
     let (rewritten, spawns) =
-        spawns_during(|| refresh_entry(repo.path_str(), Some(&resized), LOCAL_ONLY, None));
+        spawns_during(|| refresh_entry(repo.path_str(), Some(&resized), LOCAL_ONLY));
     assert_eq!(spawns, 2, "mtime changes invalidate a same-size rewrite");
     assert_eq!(rewritten.added, Some(3));
 
     repo.write("base.txt", "base\nextra\n");
     let (entered, spawns) =
-        spawns_during(|| refresh_entry(repo.path_str(), Some(&rewritten), LOCAL_ONLY, None));
+        spawns_during(|| refresh_entry(repo.path_str(), Some(&rewritten), LOCAL_ONLY));
     assert_eq!(spawns, 2, "entering the dirty set invalidates");
     assert_eq!(entered.added, Some(4));
     repo.write("base.txt", "base\n");
     let (left, spawns) =
-        spawns_during(|| refresh_entry(repo.path_str(), Some(&entered), LOCAL_ONLY, None));
+        spawns_during(|| refresh_entry(repo.path_str(), Some(&entered), LOCAL_ONLY));
     assert_eq!(spawns, 2, "leaving the dirty set invalidates");
     assert_eq!(left.added, Some(3));
 }
@@ -2276,17 +2282,17 @@ fn submodule_counts_reuse_inner_dirt_but_invalidate_on_head_moves() {
     let modified = std::fs::symlink_metadata(&sub).unwrap().modified().unwrap();
     repo.write("sub/feature.txt", "one\nedit\n");
     set_mtime(&sub, modified);
-    let dirty = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    let dirty = refresh_entry(repo.path_str(), None, DueFacts::all());
     assert_eq!(dirty.stats(), Some(DiffStats::default()));
     let (stable, spawns) =
-        spawns_during(|| refresh_entry(repo.path_str(), Some(&dirty), LOCAL_ONLY, None));
+        spawns_during(|| refresh_entry(repo.path_str(), Some(&dirty), LOCAL_ONLY));
     assert_eq!(spawns, 1, "stable submodule dirt skips numstat");
     assert_eq!(stable.stats(), dirty.stats());
 
     repo.write("sub/feature.txt", "one\nedit\nmore\n");
     set_mtime(&sub, modified);
     let (inner_edit, spawns) =
-        spawns_during(|| refresh_entry(repo.path_str(), Some(&stable), LOCAL_ONLY, None));
+        spawns_during(|| refresh_entry(repo.path_str(), Some(&stable), LOCAL_ONLY));
     assert_eq!(
         spawns, 1,
         "inner file contents do not change the gitlink count"
@@ -2306,7 +2312,7 @@ fn submodule_counts_reuse_inner_dirt_but_invalidate_on_head_moves() {
     ]));
     set_mtime(&sub, modified);
     let (moved, spawns) =
-        spawns_during(|| refresh_entry(repo.path_str(), Some(&inner_edit), LOCAL_ONLY, None));
+        spawns_during(|| refresh_entry(repo.path_str(), Some(&inner_edit), LOCAL_ONLY));
     assert_eq!(
         spawns, 2,
         "submodule HEAD invalidates with unchanged directory metadata"
@@ -2329,14 +2335,14 @@ fn submodule_counts_reuse_inner_dirt_but_invalidate_on_head_moves() {
     ]));
     assert!(repo.git(&["-C", "sub", "symbolic-ref", "HEAD", "refs/heads/alias"]));
     set_mtime(&sub, modified);
-    let opaque = refresh_entry(repo.path_str(), Some(&moved), LOCAL_ONLY, None);
+    let opaque = refresh_entry(repo.path_str(), Some(&moved), LOCAL_ONLY);
     assert_eq!(opaque.stats(), moved.stats());
     let original = git_line(source.path(), &["rev-parse", "HEAD"]).unwrap();
     assert!(repo.git(&["-C", "sub", "reset", "--hard", "-q", &original]));
     repo.write("sub/feature.txt", "one\nedit\n");
     set_mtime(&sub, modified);
     let (returned, spawns) =
-        spawns_during(|| refresh_entry(repo.path_str(), Some(&opaque), LOCAL_ONLY, None));
+        spawns_during(|| refresh_entry(repo.path_str(), Some(&opaque), LOCAL_ONLY));
     assert_eq!(
         returned.stats(),
         Some(DiffStats::default()),
@@ -2350,11 +2356,11 @@ fn submodule_counts_reuse_inner_dirt_but_invalidate_on_head_moves() {
 fn moved_merge_base_remeasures_line_counts() {
     let repo = feature_branch_fixture();
     assert!(repo.initialized);
-    let prior = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    let prior = refresh_entry(repo.path_str(), None, DueFacts::all());
     assert_eq!(prior.added, Some(1));
     assert!(repo.git(&["branch", "-f", "main", "HEAD"]));
     let (moved, spawns) =
-        spawns_during(|| refresh_entry(repo.path_str(), Some(&prior), LOCAL_ONLY, None));
+        spawns_during(|| refresh_entry(repo.path_str(), Some(&prior), LOCAL_ONLY));
     assert_eq!(
         spawns, 3,
         "merge-base, status and numstat run after trunk moves"
@@ -2422,15 +2428,15 @@ fn non_utf8_dirty_paths_reuse_then_invalidate_line_counts() {
         .join(std::ffi::OsStr::from_bytes(b"raw-\xff.txt"));
     std::fs::write(&path, "first\n").unwrap();
     assert!(repo.git(&["add", "-N", "."]));
-    let first = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    let first = refresh_entry(repo.path_str(), None, DueFacts::all());
     let (stable, spawns) =
-        spawns_during(|| refresh_entry(repo.path_str(), Some(&first), LOCAL_ONLY, None));
+        spawns_during(|| refresh_entry(repo.path_str(), Some(&first), LOCAL_ONLY));
     assert_eq!(spawns, 1);
     assert_eq!(stable.added, Some(2));
 
     std::fs::write(&path, "first\nsecond\nthird\n").unwrap();
     let (changed, spawns) =
-        spawns_during(|| refresh_entry(repo.path_str(), Some(&stable), LOCAL_ONLY, None));
+        spawns_during(|| refresh_entry(repo.path_str(), Some(&stable), LOCAL_ONLY));
     assert_eq!(spawns, 2);
     assert_eq!(changed.added, Some(4));
     assert_ne!(changed.stats_dirty_key, stable.stats_dirty_key);
@@ -2442,7 +2448,7 @@ fn dirty_then_clean_pays_one_diff_and_the_next_clean_pass_none() {
     if !repo.initialized {
         return;
     }
-    let cold = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    let cold = refresh_entry(repo.path_str(), None, DueFacts::all());
     let committed = DiffStats {
         added: 1,
         removed: 0,
@@ -2450,20 +2456,19 @@ fn dirty_then_clean_pays_one_diff_and_the_next_clean_pass_none() {
     assert_eq!(cold.stats(), Some(committed));
 
     repo.write("feature.txt", "one\nscratch\n");
-    let (dirty, spawns) =
-        spawns_during(|| refresh_entry(repo.path_str(), Some(&cold), LOCAL_ONLY, None));
+    let (dirty, spawns) = spawns_during(|| refresh_entry(repo.path_str(), Some(&cold), LOCAL_ONLY));
     assert_eq!(spawns, 2, "a changed tracked record diffs");
     assert_eq!(dirty.clean, Some(false));
     assert_eq!(dirty.added, Some(2), "tracked edits fold into the churn");
 
     repo.write("feature.txt", "one\n");
     let (clean, spawns) =
-        spawns_during(|| refresh_entry(repo.path_str(), Some(&dirty), LOCAL_ONLY, None));
+        spawns_during(|| refresh_entry(repo.path_str(), Some(&dirty), LOCAL_ONLY));
     assert_eq!(spawns, 2, "the first clean pass after a dirty one diffs");
     assert_eq!(clean.stats(), Some(committed));
 
     let (settled, spawns) =
-        spawns_during(|| refresh_entry(repo.path_str(), Some(&clean), LOCAL_ONLY, None));
+        spawns_during(|| refresh_entry(repo.path_str(), Some(&clean), LOCAL_ONLY));
     assert_eq!(spawns, 1, "the next clean pass pays only status");
     assert_eq!(settled.stats(), Some(committed));
 }
@@ -2474,14 +2479,14 @@ fn reused_stats_match_a_fresh_diff_when_index_bits_hide_an_edit() {
     if !repo.initialized {
         return;
     }
-    let cold = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    let cold = refresh_entry(repo.path_str(), None, DueFacts::all());
     let base = cold.merge_base.clone().expect("merge-base resolved");
     for bit in ["skip-worktree", "assume-unchanged"] {
         assert!(repo.git(&["update-index", &format!("--{bit}"), "feature.txt"]));
         repo.write("feature.txt", "one\ntwo\n");
 
         let (reused, spawns) =
-            spawns_during(|| refresh_entry(repo.path_str(), Some(&cold), LOCAL_ONLY, None));
+            spawns_during(|| refresh_entry(repo.path_str(), Some(&cold), LOCAL_ONLY));
         assert_eq!(
             spawns, 1,
             "{bit}: status reads clean, so the diff is skipped"
@@ -2503,7 +2508,7 @@ fn commit_only_refresh_does_not_launder_stale_numbers_into_a_reuse() {
     if !repo.initialized {
         return;
     }
-    let cold = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    let cold = refresh_entry(repo.path_str(), None, DueFacts::all());
     assert_eq!(cold.added, Some(1));
 
     repo.write("more.txt", "a\nb\n");
@@ -2516,7 +2521,6 @@ fn commit_only_refresh_does_not_launder_stale_numbers_into_a_reuse() {
             local: false,
             commit: true,
         },
-        None,
     );
     assert_ne!(commit_only.head_sha, cold.head_sha, "HEAD moved");
     assert_eq!(
@@ -2526,7 +2530,7 @@ fn commit_only_refresh_does_not_launder_stale_numbers_into_a_reuse() {
     );
 
     let (local, spawns) =
-        spawns_during(|| refresh_entry(repo.path_str(), Some(&commit_only), LOCAL_ONLY, None));
+        spawns_during(|| refresh_entry(repo.path_str(), Some(&commit_only), LOCAL_ONLY));
     assert_eq!(
         spawns, 2,
         "numbers measured at an older HEAD are not reused"
@@ -2534,7 +2538,7 @@ fn commit_only_refresh_does_not_launder_stale_numbers_into_a_reuse() {
     assert_eq!(local.added, Some(3));
     assert_eq!(
         local.stats(),
-        refresh_entry(repo.path_str(), None, DueFacts::all(), None).stats()
+        refresh_entry(repo.path_str(), None, DueFacts::all()).stats()
     );
 }
 
@@ -2544,7 +2548,7 @@ fn entry_without_stats_provenance_diffs_once_then_skips() {
     if !repo.initialized {
         return;
     }
-    let prior = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    let prior = refresh_entry(repo.path_str(), None, DueFacts::all());
     let empty = serde_json::to_value(DiffStatsCacheEntry::default()).unwrap();
     assert!(empty.get("stats_dirty_key").is_none());
     assert!(empty.get("untracked_added").is_none());
@@ -2558,13 +2562,13 @@ fn entry_without_stats_provenance_diffs_once_then_skips() {
         wire.as_object_mut().unwrap().remove(field);
         let legacy: DiffStatsCacheEntry = serde_json::from_value(wire).unwrap();
         let (first, spawns) =
-            spawns_during(|| refresh_entry(repo.path_str(), Some(&legacy), LOCAL_ONLY, None));
+            spawns_during(|| refresh_entry(repo.path_str(), Some(&legacy), LOCAL_ONLY));
         assert_eq!(spawns, 2, "missing {field} pays one diff");
         assert!(first.stats_head_sha.is_some() && first.stats_merge_base.is_some());
         assert!(first.stats_dirty_key.is_some() && first.untracked_added.is_some());
 
         let (second, spawns) =
-            spawns_during(|| refresh_entry(repo.path_str(), Some(&first), LOCAL_ONLY, None));
+            spawns_during(|| refresh_entry(repo.path_str(), Some(&first), LOCAL_ONLY));
         assert_eq!(spawns, 1);
         assert_eq!(second.stats(), first.stats());
     }
@@ -2655,7 +2659,7 @@ fn worktree_status_folds_untracked_into_churn_and_reads_clean() {
     // degrades to None, which is the documented fallback.
     if !repo.initialized {
         assert_eq!(
-            refresh_entry(repo.path_str(), None, DueFacts::all(), None).clean,
+            refresh_entry(repo.path_str(), None, DueFacts::all()).clean,
             None
         );
         return;
@@ -2666,7 +2670,7 @@ fn worktree_status_folds_untracked_into_churn_and_reads_clean() {
 
     // A pristine checkout at the trunk tip: proven clean, zero churn — the
     // exact reading the `≡` marker requires.
-    let entry = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    let entry = refresh_entry(repo.path_str(), None, DueFacts::all());
     assert_eq!(entry.clean, Some(true));
     assert_eq!(entry.stats(), Some(DiffStats::default()));
 
@@ -2676,7 +2680,7 @@ fn worktree_status_folds_untracked_into_churn_and_reads_clean() {
     std::fs::create_dir_all(repo.path().join("sub")).unwrap();
     repo.write("sub/notes.txt", "n1\nn2\n");
     let (entry, spawns) =
-        spawns_during(|| refresh_entry(repo.path_str(), Some(&entry), LOCAL_ONLY, None));
+        spawns_during(|| refresh_entry(repo.path_str(), Some(&entry), LOCAL_ONLY));
     assert_eq!(spawns, 1, "untracked-only dirt skips numstat");
     assert_eq!(entry.clean, Some(false));
     assert_eq!(
@@ -2690,7 +2694,7 @@ fn worktree_status_folds_untracked_into_churn_and_reads_clean() {
 
     // An untracked binary contributes no lines but still dirties the tree.
     std::fs::write(repo.path().join("blob.bin"), b"\x00\x01\x02").unwrap();
-    let entry = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    let entry = refresh_entry(repo.path_str(), None, DueFacts::all());
     assert_eq!(entry.clean, Some(false));
     assert_eq!(
         entry.stats(),
@@ -2707,7 +2711,7 @@ fn did_work_reads_head_against_rimz_worktree_marker_base_ref() {
     let repo = GitFixture::init(&["init", "-q", "-b", "main"]);
     if !repo.initialized {
         assert_eq!(
-            refresh_entry(repo.path_str(), None, DueFacts::all(), None).did_work,
+            refresh_entry(repo.path_str(), None, DueFacts::all()).did_work,
             None
         );
         return;
@@ -2719,7 +2723,7 @@ fn did_work_reads_head_against_rimz_worktree_marker_base_ref() {
     write_rimz_worktree_marker(&repo, &base_ref);
 
     assert_eq!(
-        refresh_entry(repo.path_str(), None, DueFacts::all(), None).did_work,
+        refresh_entry(repo.path_str(), None, DueFacts::all()).did_work,
         Some(false),
         "a fresh fork has not moved past its marker base_ref"
     );
@@ -2729,7 +2733,7 @@ fn did_work_reads_head_against_rimz_worktree_marker_base_ref() {
     let _ = repo.git(&["add", "feature.txt"]);
     let _ = repo.git(&["commit", "-q", "-m", "feature"]);
     assert_eq!(
-        refresh_entry(repo.path_str(), None, DueFacts::all(), None).did_work,
+        refresh_entry(repo.path_str(), None, DueFacts::all()).did_work,
         Some(true),
         "a worktree commit is visible even when later ancestry collapses"
     );
@@ -2740,7 +2744,7 @@ fn did_work_treats_rebased_empty_worktree_as_trunk_lineage() {
     let repo = GitFixture::init(&["init", "-q", "-b", "main"]);
     if !repo.initialized {
         assert_eq!(
-            refresh_entry(repo.path_str(), None, DueFacts::all(), None).did_work,
+            refresh_entry(repo.path_str(), None, DueFacts::all()).did_work,
             None
         );
         return;
@@ -2759,7 +2763,7 @@ fn did_work_treats_rebased_empty_worktree_as_trunk_lineage() {
     assert!(repo.git(&["checkout", "-q", "feature"]));
     assert!(repo.git(&["rebase", "main"]));
 
-    let entry = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    let entry = refresh_entry(repo.path_str(), None, DueFacts::all());
     assert_eq!(
         entry.did_work,
         Some(false),
@@ -2774,7 +2778,7 @@ fn did_work_treats_rebased_empty_worktree_as_trunk_lineage() {
     let _ = repo.git(&["commit", "-q", "-m", "later"]);
     assert!(repo.git(&["checkout", "-q", "feature"]));
 
-    let entry = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    let entry = refresh_entry(repo.path_str(), None, DueFacts::all());
     assert_eq!(
         entry.did_work,
         Some(false),
@@ -2789,7 +2793,7 @@ fn did_work_stays_true_for_no_ff_merged_branch_tip() {
     let repo = GitFixture::init(&["init", "-q", "-b", "main"]);
     if !repo.initialized {
         assert_eq!(
-            refresh_entry(repo.path_str(), None, DueFacts::all(), None).did_work,
+            refresh_entry(repo.path_str(), None, DueFacts::all()).did_work,
             None
         );
         return;
@@ -2808,7 +2812,7 @@ fn did_work_stays_true_for_no_ff_merged_branch_tip() {
     assert!(repo.git(&["merge", "--no-ff", "feature", "-m", "merge feature"]));
     assert!(repo.git(&["checkout", "-q", "feature"]));
 
-    let entry = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    let entry = refresh_entry(repo.path_str(), None, DueFacts::all());
     assert_eq!(
         entry.did_work,
         Some(true),
@@ -2844,34 +2848,75 @@ fn merge_in_progress_reads_git_state_paths() {
 }
 
 #[test]
-fn trunk_ladder_prefers_a_configured_branch_that_resolves() {
+fn refresh_entry_follows_unified_trunk_and_recomputes_on_trunk_change() {
     let repo = GitFixture::init(&["init", "-q", "-b", "main"]);
     if !repo.initialized {
-        assert_eq!(trunk_ref(repo.path(), Some("develop")), None);
         return;
     }
-    repo.write("f", "x");
-    let _ = repo.git(&["add", "f"]);
-    let _ = repo.git(&["commit", "-q", "-m", "init"]);
-    let _ = repo.git(&["branch", "develop"]);
+    repo.write("f", "x\n");
+    assert!(repo.git(&["add", "f"]));
+    assert!(repo.git(&["commit", "-q", "-m", "init"]));
+    assert!(repo.git(&["branch", "develop"]));
 
-    // The configured branch exists here, so it wins over `main`.
-    assert_eq!(
-        trunk_ref(repo.path(), Some("develop")).as_deref(),
-        Some("develop")
-    );
-    // A machine-wide preference this repo lacks falls through to detection
-    // rather than losing the repo's stats.
-    assert_eq!(
-        trunk_ref(repo.path(), Some("absent")).as_deref(),
-        Some("main")
-    );
-    // An option-shaped name is never handed to git; detection stands alone.
-    assert_eq!(
-        trunk_ref(repo.path(), Some("--help")).as_deref(),
-        Some("main")
-    );
-    assert_eq!(trunk_ref(repo.path(), None).as_deref(), Some("main"));
+    let initial = refresh_entry(repo.path_str(), None, DueFacts::all());
+    assert_eq!(initial.trunk.as_deref(), Some("main"));
+
+    assert!(repo.git(&["update-ref", "refs/remotes/origin/develop", "develop"]));
+    assert!(repo.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/develop",
+    ]));
+
+    let local_tick = refresh_entry(repo.path_str(), Some(&initial), LOCAL_ONLY);
+    assert_eq!(local_tick.trunk.as_deref(), Some("develop"));
+}
+
+#[test]
+fn refresh_entry_ignores_tag_named_like_trunk() {
+    for reftable in [false, true] {
+        let init_args: &[&str] = if reftable {
+            &["init", "-q", "--ref-format=reftable", "-b", "develop"]
+        } else {
+            &["init", "-q", "-b", "develop"]
+        };
+        let repo = GitFixture::init(init_args);
+        if !repo.initialized {
+            continue;
+        }
+        repo.write("f", "base\n");
+        assert!(repo.git(&["add", "f"]));
+        assert!(repo.git(&["commit", "-q", "-m", "base"]));
+        assert!(repo.git(&["update-ref", "refs/remotes/origin/develop", "HEAD"]));
+        assert!(repo.git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/develop",
+        ]));
+        let develop_sha = super::git_line(repo.path(), &["rev-parse", "refs/heads/develop"])
+            .expect("develop sha");
+        assert!(repo.git(&["checkout", "-q", "-b", "topic"]));
+        repo.write("f", "base\ntopic\n");
+        assert!(repo.git(&["add", "f"]));
+        assert!(repo.git(&["commit", "-q", "-m", "topic"]));
+        assert!(repo.git(&["tag", "develop", "HEAD"]));
+
+        let entry = refresh_entry(repo.path_str(), None, DueFacts::all());
+        assert_eq!(
+            entry.trunk.as_deref(),
+            Some("develop"),
+            "reftable={reftable}"
+        );
+        assert_eq!(entry.commits, Some(1), "reftable={reftable}");
+        assert_eq!(entry.behind, Some(0), "reftable={reftable}");
+        assert_eq!(entry.landed, Some(false), "reftable={reftable}");
+        assert_eq!(
+            entry.merge_base.as_deref(),
+            Some(develop_sha.as_str()),
+            "reftable={reftable}"
+        );
+        assert_eq!(entry.added, Some(1), "reftable={reftable}");
+    }
 }
 
 /// Idle, dirty entries for `count` scratch directories that are
@@ -2927,7 +2972,6 @@ fn run_pass(
         hot,
         &BTreeSet::new(),
         BACKLOG_NOW_MS,
-        None,
         pass,
         &mut GitRefreshState::default(),
     )
@@ -3119,7 +3163,6 @@ fn thawed_paths_are_due_and_priority_beyond_the_host_cap() {
         &BTreeMap::new(),
         &none,
         BACKLOG_NOW_MS,
-        None,
         GitPass::Host,
         &mut state,
     );
@@ -3149,7 +3192,6 @@ fn host_pass_always_takes_every_due_focused_and_thawed_entry() {
         &hot,
         &BTreeSet::new(),
         BACKLOG_NOW_MS,
-        None,
         GitPass::Host,
         &mut GitRefreshState {
             hibernated: thawed,
@@ -3269,7 +3311,6 @@ fn retirement_pass(
         &BTreeMap::new(),
         &BTreeSet::new(),
         RETIRED_NOW_MS,
-        None,
         pass,
         &mut GitRefreshState::default(),
     )

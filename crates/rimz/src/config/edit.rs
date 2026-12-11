@@ -108,7 +108,7 @@ pub enum ConfigEditErr {
 }
 
 fn unknown_key_message(key: &str) -> String {
-    if let Some(fix) = super::retired_redeem_fix(key) {
+    if let Some(fix) = super::retired_key_fix(key) {
         return format!("config key `{key}` is retired; {fix}");
     }
     // A `[tiers.display]` key is a model name, and a dotted one splits into more segments than

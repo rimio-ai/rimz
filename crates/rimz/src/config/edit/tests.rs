@@ -634,7 +634,6 @@ const LEGACY_SET_KEYS: &[&str] = &[
     "theme.colors.bright.white",
     "theme.colors.selection.background",
     "theme.colors.selection.text",
-    "sidebar.trunk",
     "theme.mode",
     "theme.scheme",
     "theme.good",
@@ -4089,6 +4088,36 @@ fn unset_inside_an_inline_table_keeps_its_siblings() {
     let steps = &doc["theme"]["display"]["highlight_steps"];
     assert_eq!(steps.get("band"), None, "{rendered}");
     assert_eq!(steps["wash"].as_integer(), Some(2), "{rendered}");
+}
+
+#[test]
+fn config_edit_refuses_retired_sidebar_trunk_with_replacement_hint() {
+    let dir = tempfile::tempdir().unwrap();
+    let editor = unset_editor(&dir);
+    let results: Vec<_> = [
+        ("set", editor.set("sidebar.trunk", "develop").err()),
+        ("get", editor.get(Some("sidebar.trunk")).err()),
+        ("unset", editor.unset("sidebar.trunk").err()),
+    ]
+    .into_iter()
+    .map(|(verb, err)| {
+        let message = err.as_ref().map(ToString::to_string);
+        let is_unknown = matches!(
+            err,
+            Some(ConfigEditErr::UnknownKey { ref key }) if key == "sidebar.trunk"
+        );
+        let has_retired = message.as_deref().is_some_and(|m| {
+            m.contains("retired") && m.contains("git remote set-head origin <branch>")
+        });
+        (verb, is_unknown, has_retired, message)
+    })
+    .collect();
+    for (verb, is_unknown, has_retired, message) in results {
+        assert!(
+            is_unknown && has_retired,
+            "{verb} sidebar.trunk: {message:?}"
+        );
+    }
 }
 
 #[test]

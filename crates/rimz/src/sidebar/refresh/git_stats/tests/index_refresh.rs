@@ -411,7 +411,6 @@ fn pass(
         &BTreeMap::new(),
         &BTreeSet::new(),
         now_ms,
-        Some("main"),
         kind,
         state,
     )
@@ -596,7 +595,6 @@ fn a_contended_index_refresh_returns_facts_and_consumes_its_lock_window() {
             &BTreeMap::new(),
             &BTreeSet::new(),
             u64::MAX,
-            Some("main"),
             GitPass::Host,
             &mut state,
         );

@@ -1070,7 +1070,7 @@ fn snapshot_for_a_room_less_id_carries_the_machine_config() {
     std::fs::create_dir_all(env.rimz_home()).expect("rimz home");
     std::fs::write(
         env.rimz_home().join("config.toml"),
-        "[sidebar]\ntrunk = \"develop\"\n[agents.attention]\nstalled_after_secs = 2700\n",
+        "[sidebar]\nfocus_key = \"Alt+x\"\n[agents.attention]\nstalled_after_secs = 2700\n",
     )
     .expect("write machine config");
     std::fs::write(
@@ -1098,7 +1098,7 @@ fn snapshot_for_a_room_less_id_carries_the_machine_config() {
     );
     let snapshot: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("snapshot json");
-    assert_eq!(snapshot["sidebar"]["trunk"], "develop");
+    assert_eq!(snapshot["sidebar"]["focus_key"], "Alt+x");
     assert_eq!(
         snapshot["theme"]["display"]["provider_list"],
         serde_json::json!(["codex"])

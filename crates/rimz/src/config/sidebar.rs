@@ -12,15 +12,6 @@ pub struct SidebarConfig {
     /// burst, trailing 24 hours, or the local calendar day.
     #[serde(default)]
     pub spend_window: crate::agents::spending::SpendWindowMode,
-    /// Preferred comparison target for the worktree header's git stats (the
-    /// `+/-` diff, the `⇡`/`⇣` commit delta, and the `≡`/`✓` landed markers).
-    /// Tried
-    /// first in the trunk ladder, per repo: a repo where the branch doesn't
-    /// resolve falls back to the `main` → `master` → remote-default detection,
-    /// so one machine-wide value never breaks other projects. Unset means
-    /// detection alone.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub trunk: Option<String>,
     /// The global multiplexer chord that focuses the sidebar from any pane — a
     /// toggle, so pressing it again returns to your last working pane. RimZ
     /// registers it room-scoped at session birth (tmux as a `bind-key`, Zellij
@@ -45,7 +36,6 @@ impl Default for SidebarConfig {
     fn default() -> Self {
         Self {
             spend_window: Default::default(),
-            trunk: None,
             focus_key: default_focus_key(),
             zoom_key: default_zoom_key(),
             afk_after_secs: NonZeroU32::new(DEFAULT_AFK_AFTER_SECS)

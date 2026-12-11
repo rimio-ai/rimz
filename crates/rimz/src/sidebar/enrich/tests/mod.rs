@@ -490,7 +490,7 @@ fn fold_producing(
 fn fold_stamps_the_machine_config_onto_the_rendered_snapshot() {
     let (_dir, runtime, snapshot) = runtime();
     let mut config = crate::config::MachineConfig::default();
-    config.sidebar.trunk = Some("develop".into());
+    config.sidebar.focus_key = "Alt+x".into();
     config.theme.display.provider_list = vec!["codex".into()];
     config.agents.attention.stalled_after_secs = std::num::NonZeroU32::new(2700).unwrap();
     let opts = FoldOpts {
@@ -745,6 +745,15 @@ fn trunk_sync_classifier_uses_marker_and_local_git_state() {
             "{label}"
         );
     }
+    assert_eq!(
+        classify_trunk_sync(
+            &diff_entry(true, true, Some(false), 1, 0),
+            "main",
+            "develop",
+        ),
+        Some(WorktreeTrunkSync::Diverged),
+        "branch named main is not treated as trunk when resolved trunk is develop"
+    );
 }
 
 fn stats(rtt_ms: Option<u32>, miss_pct: u16) -> LinkStats {

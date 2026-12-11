@@ -545,7 +545,7 @@ impl std::fmt::Display for UnknownConfigKey {
                 self.path.display()
             );
         }
-        if let Some(fix) = retired_redeem_fix(&self.key) {
+        if let Some(fix) = retired_key_fix(&self.key) {
             return write!(
                 formatter,
                 "config key `{}` in {} is retired and has no effect; {fix}; run `rimz setup` to remove it",
@@ -562,9 +562,16 @@ impl std::fmt::Display for UnknownConfigKey {
     }
 }
 
-/// Where a removed `[resume]` redeem key now lives, for the load warning and the
+/// Where a retired config key moved or how to replace it, for the load warning and the
 /// `rimz config` refusal.
-fn retired_redeem_fix(key: &str) -> Option<String> {
+fn retired_key_fix(key: &str) -> Option<String> {
+    if key == "sidebar.trunk" {
+        return Some(
+            "trunk resolves per repository from `origin/HEAD`, then `main`, then `master`; \
+             set a repository's default branch with `git remote set-head origin <branch>`"
+                .to_owned(),
+        );
+    }
     let new = match key {
         "resume.auto_redeem" => "level",
         "resume.auto_redeem_min_gain" => "min_gain",
