@@ -2620,11 +2620,49 @@ pub(crate) const ORIGIN_HEAD_REF: &str = "refs/remotes/origin/HEAD";
 const ORIGIN_REMOTE_PREFIX: &str = "refs/remotes/origin/";
 
 pub(crate) fn resolve_trunk(cwd: &Path) -> Option<ResolvedTrunk> {
-    let origin_head = origin_head_target(cwd);
-    resolve_trunk_with(origin_head.as_deref(), |full_ref| {
-        ref_resolves(cwd, full_ref).then_some(())
-    })
-    .map(|(trunk, ())| trunk)
+    resolve_trunk_with_timeout(cwd, None).ok().flatten()
+}
+
+pub(crate) fn resolve_trunk_bounded(
+    cwd: &Path,
+    timeout: Duration,
+) -> Result<Option<ResolvedTrunk>> {
+    resolve_trunk_with_timeout(cwd, Some(timeout))
+}
+
+fn resolve_trunk_with_timeout(
+    cwd: &Path,
+    timeout: Option<Duration>,
+) -> Result<Option<ResolvedTrunk>> {
+    let origin_head =
+        match git_stdout_bounded(cwd, ["symbolic-ref", "-q", ORIGIN_HEAD_REF], timeout) {
+            Ok(target) => Some(target),
+            Err(err) if err.is_timeout() => return Err(err.into_worktree_err()),
+            Err(_) => None,
+        };
+    let mut timed_out = None;
+    let resolved = resolve_trunk_with(origin_head.as_deref(), |full_ref| {
+        if timed_out.is_some() {
+            return None;
+        }
+        let commitish = format!("{full_ref}^{{commit}}");
+        match git_run_bounded(
+            cwd,
+            ["rev-parse", "--verify", "--quiet", commitish.as_str()],
+            timeout,
+        ) {
+            Ok(()) => Some(()),
+            Err(err) if err.is_timeout() => {
+                timed_out = Some(err);
+                None
+            }
+            Err(_) => None,
+        }
+    });
+    match timed_out {
+        Some(err) => Err(err.into_worktree_err()),
+        None => Ok(resolved.map(|(trunk, ())| trunk)),
+    }
 }
 
 pub(crate) fn resolve_trunk_with<T>(
@@ -2717,16 +2755,32 @@ fn ref_resolves(cwd: &Path, name: &str) -> bool {
     .is_ok()
 }
 
-pub(crate) fn content_landed(cwd: &Path, comparison_ref: &str, head_ref: &str) -> LandedVerdict {
-    let Some(ancestry_count) = rev_list_count(cwd, &format!("{comparison_ref}..{head_ref}")) else {
+pub(crate) fn content_landed(
+    cwd: &Path,
+    comparison_ref: &str,
+    head_ref: &str,
+    known_ahead: Option<u32>,
+    timeout: Option<Duration>,
+) -> LandedVerdict {
+    let Some(ancestry_count) = known_ahead
+        .or_else(|| rev_list_count_bounded(cwd, &format!("{comparison_ref}..{head_ref}"), timeout))
+    else {
         return LandedVerdict::Unknown;
     };
     if ancestry_count == 0 {
         return LandedVerdict::Landed;
     }
 
-    let comparison_tree = tree_id(cwd, comparison_ref);
-    let head_tree = tree_id(cwd, head_ref);
+    let comparison_tree = match tree_id_bounded(cwd, comparison_ref, timeout) {
+        Ok(tree) => Some(tree),
+        Err(err) if err.is_timeout() => return LandedVerdict::Unknown,
+        Err(_) => None,
+    };
+    let head_tree = match tree_id_bounded(cwd, head_ref, timeout) {
+        Ok(tree) => Some(tree),
+        Err(err) if err.is_timeout() => return LandedVerdict::Unknown,
+        Err(_) => None,
+    };
     if comparison_tree
         .as_ref()
         .zip(head_tree.as_ref())
@@ -2735,15 +2789,17 @@ pub(crate) fn content_landed(cwd: &Path, comparison_ref: &str, head_ref: &str) -
         return LandedVerdict::Landed;
     }
 
-    if comparison_tree
-        .as_deref()
-        .is_some_and(|tree| merge_absorbed(cwd, comparison_ref, head_ref, tree))
-    {
-        return LandedVerdict::Landed;
+    if let Some(tree) = comparison_tree.as_deref() {
+        match merge_absorbed_bounded(cwd, comparison_ref, head_ref, tree, timeout) {
+            Ok(true) => return LandedVerdict::Landed,
+            Ok(false) => {}
+            Err(err) if err.is_timeout() => return LandedVerdict::Unknown,
+            Err(_) => {}
+        }
     }
 
     let range = format!("{comparison_ref}...{head_ref}");
-    let non_merge = match git_stdout(
+    let non_merge = match git_stdout_bounded(
         cwd,
         [
             "log",
@@ -2753,6 +2809,7 @@ pub(crate) fn content_landed(cwd: &Path, comparison_ref: &str, head_ref: &str) -
             "--format=%H",
             range.as_str(),
         ],
+        timeout,
     ) {
         Ok(output) => output,
         Err(_) => return LandedVerdict::Unknown,
@@ -2763,11 +2820,14 @@ pub(crate) fn content_landed(cwd: &Path, comparison_ref: &str, head_ref: &str) -
             return LandedVerdict::Unknown;
         };
         let exclusive_range = format!("{head_ref}..{comparison_ref}");
-        let comparison_trees =
-            match git_stdout(cwd, ["log", "--format=%T", exclusive_range.as_str()]) {
-                Ok(output) => output,
-                Err(_) => return LandedVerdict::Unknown,
-            };
+        let comparison_trees = match git_stdout_bounded(
+            cwd,
+            ["log", "--format=%T", exclusive_range.as_str()],
+            timeout,
+        ) {
+            Ok(output) => output,
+            Err(_) => return LandedVerdict::Unknown,
+        };
         return if comparison_trees
             .lines()
             .map(str::trim)
@@ -2779,7 +2839,7 @@ pub(crate) fn content_landed(cwd: &Path, comparison_ref: &str, head_ref: &str) -
         };
     }
 
-    let merge_trees = match git_stdout(
+    let merge_trees = match git_stdout_bounded(
         cwd,
         [
             "log",
@@ -2788,6 +2848,7 @@ pub(crate) fn content_landed(cwd: &Path, comparison_ref: &str, head_ref: &str) -
             "--format=%T",
             range.as_str(),
         ],
+        timeout,
     ) {
         Ok(output) => output,
         Err(_) => return LandedVerdict::Unknown,
@@ -2802,9 +2863,10 @@ pub(crate) fn content_landed(cwd: &Path, comparison_ref: &str, head_ref: &str) -
     }
 
     let cap = LANDED_BASE_SCAN_CAP.to_string();
-    let base_trees = match git_stdout(
+    let base_trees = match git_stdout_bounded(
         cwd,
         ["log", "--format=%T", "-n", cap.as_str(), comparison_ref],
+        timeout,
     ) {
         Ok(output) => output,
         Err(_) => return LandedVerdict::Unknown,
@@ -2821,35 +2883,60 @@ pub(crate) fn content_landed(cwd: &Path, comparison_ref: &str, head_ref: &str) -
     }
 }
 
-/// True when `head` sits on the trunk's first-parent lineage — the chain the
-/// trunk itself advanced through. A HEAD there holds no work of its own: it only
-/// tracked the trunk by fresh fork, rebase onto a newer trunk, or fast-forward.
-/// Landed side-branch tips stay off this lineage. Scan capped at
-/// `LANDED_BASE_SCAN_CAP`.
-pub(crate) fn on_trunk_first_parent(cwd: &Path, trunk: &str, head: &str) -> bool {
+pub(crate) fn trunk_first_parent_commits(
+    cwd: &Path,
+    trunk: &str,
+    timeout: Option<Duration>,
+) -> Option<HashSet<String>> {
     let cap = LANDED_BASE_SCAN_CAP.to_string();
-    let Ok(commits) = git_stdout(
+    let commits = git_stdout_bounded(
         cwd,
         ["rev-list", "--first-parent", "-n", cap.as_str(), trunk],
-    ) else {
-        return false;
-    };
-    commits.lines().map(str::trim).any(|commit| commit == head)
+        timeout,
+    )
+    .ok()?;
+    Some(
+        commits
+            .lines()
+            .map(str::trim)
+            .filter(|commit| !commit.is_empty())
+            .map(ToOwned::to_owned)
+            .collect(),
+    )
 }
 
+#[cfg(test)]
 fn tree_id(cwd: &Path, ref_name: &str) -> Option<String> {
+    tree_id_bounded(cwd, ref_name, None).ok()
+}
+
+fn tree_id_bounded(
+    cwd: &Path,
+    ref_name: &str,
+    timeout: Option<Duration>,
+) -> std::result::Result<String, GitCallErr> {
     let tree_ref = format!("{ref_name}^{{tree}}");
-    git_stdout(cwd, ["rev-parse", tree_ref.as_str()]).ok()
+    git_stdout_bounded(cwd, ["rev-parse", tree_ref.as_str()], timeout)
 }
 
 /// True when a three-way merge of `head_ref` into `comparison_ref` produces
 /// `comparison_ref`'s own tree. The branch adds nothing, so its changes are
 /// already present even when patch context drift makes `--cherry-pick` miss it.
-fn merge_absorbed(cwd: &Path, comparison_ref: &str, head_ref: &str, comparison_tree: &str) -> bool {
-    matches!(
-        merge_tree(cwd, comparison_ref, head_ref),
-        Ok(merged_tree) if merged_tree == comparison_tree
+fn merge_absorbed_bounded(
+    cwd: &Path,
+    comparison_ref: &str,
+    head_ref: &str,
+    comparison_tree: &str,
+    timeout: Option<Duration>,
+) -> std::result::Result<bool, GitCallErr> {
+    merge_tree_in_bounded(
+        cwd,
+        comparison_ref,
+        head_ref,
+        &crate::utils::env::temp_dir(),
+        timeout,
     )
+    .map(|merged_tree| merged_tree == comparison_tree)
 }
 
 struct MergeObjectDir(PathBuf);
@@ -2860,15 +2947,23 @@ impl Drop for MergeObjectDir {
     }
 }
 
+#[cfg(test)]
+fn merge_tree_in(cwd: &Path, ours: &str, theirs: &str, scratch_parent: &Path) -> Result<String> {
+    merge_tree_in_bounded(cwd, ours, theirs, scratch_parent, None)
+        .map_err(GitCallErr::into_worktree_err)
+}
+
 /// Merge into a throwaway object store so repeated checks do not accumulate
 /// unreferenced objects in the repository. Read the real store through
 /// `info/alternates`: `GIT_ALTERNATE_OBJECT_DIRECTORIES` splits paths on `:`.
-fn merge_tree(cwd: &Path, ours: &str, theirs: &str) -> Result<String> {
-    merge_tree_in(cwd, ours, theirs, &crate::utils::env::temp_dir())
-}
-
-fn merge_tree_in(cwd: &Path, ours: &str, theirs: &str, scratch_parent: &Path) -> Result<String> {
-    let objects = git_stdout(
+fn merge_tree_in_bounded(
+    cwd: &Path,
+    ours: &str,
+    theirs: &str,
+    scratch_parent: &Path,
+    timeout: Option<Duration>,
+) -> std::result::Result<String, GitCallErr> {
+    let objects = git_stdout_bounded(
         cwd,
         [
             "rev-parse",
@@ -2876,6 +2971,7 @@ fn merge_tree_in(cwd: &Path, ours: &str, theirs: &str, scratch_parent: &Path) ->
             "--git-path",
             "objects",
         ],
+        timeout,
     )?;
     let path = crate::utils::env::absolute_path(scratch_parent)?
         .join(format!("rimz-merge-tree-{}", Uuid::now_v7()));
@@ -2885,23 +2981,21 @@ fn merge_tree_in(cwd: &Path, ours: &str, theirs: &str, scratch_parent: &Path) ->
     std::fs::write(scratch.0.join("info/alternates"), format!("{objects}\n"))?;
 
     let args = ["merge-tree", "--write-tree", ours, theirs];
-    let output = crate::proc::git_command(cwd)
-        .args(args)
-        .env("LC_ALL", "C")
-        .env("GIT_OBJECT_DIRECTORY", &scratch.0)
-        .output()?;
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
-    }
-    Err(WorktreeErr::Git {
-        cwd: cwd.to_path_buf(),
-        args: args.join(" "),
-        stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-    })
+    let output = git_output_with(
+        cwd,
+        args,
+        &[("GIT_OBJECT_DIRECTORY", scratch.0.as_os_str())],
+        timeout,
+    )?;
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 fn rev_list_count(cwd: &Path, range: &str) -> Option<u32> {
-    git_stdout(cwd, ["rev-list", "--count", range])
+    rev_list_count_bounded(cwd, range, None)
+}
+
+fn rev_list_count_bounded(cwd: &Path, range: &str, timeout: Option<Duration>) -> Option<u32> {
+    git_stdout_bounded(cwd, ["rev-list", "--count", range], timeout)
         .ok()
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .map(|count| count.min(u64::from(u32::MAX)) as u32)
@@ -3027,11 +3121,54 @@ fn force_delete_branch(repo_root: &Path, branch: &str) -> Result<BranchDeletion>
     }
 }
 
+enum GitCallErr {
+    TimedOut {
+        cwd: PathBuf,
+        args: String,
+        timeout: Duration,
+    },
+    Failed(WorktreeErr),
+}
+
+impl GitCallErr {
+    fn into_worktree_err(self) -> WorktreeErr {
+        match self {
+            Self::TimedOut { cwd, args, timeout } => WorktreeErr::Git {
+                cwd,
+                args,
+                stderr: format!("timed out after {}s", timeout.as_secs()),
+            },
+            Self::Failed(err) => err,
+        }
+    }
+
+    fn is_timeout(&self) -> bool {
+        matches!(self, Self::TimedOut { .. })
+    }
+}
+
+impl From<std::io::Error> for GitCallErr {
+    fn from(err: std::io::Error) -> Self {
+        Self::Failed(WorktreeErr::Io(err))
+    }
+}
+
 fn git_run<'a, I>(cwd: &Path, args: I) -> Result<()>
 where
     I: IntoIterator<Item = &'a str>,
 {
     git_output(cwd, args).map(|_| ())
+}
+
+fn git_run_bounded<'a, I>(
+    cwd: &Path,
+    args: I,
+    timeout: Option<Duration>,
+) -> std::result::Result<(), GitCallErr>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    git_output_with(cwd, args, &[], timeout).map(|_| ())
 }
 
 fn git_stdout<'a, I>(cwd: &Path, args: I) -> Result<String>
@@ -3042,16 +3179,62 @@ where
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+fn git_stdout_bounded<'a, I>(
+    cwd: &Path,
+    args: I,
+    timeout: Option<Duration>,
+) -> std::result::Result<String, GitCallErr>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let output = git_output_with(cwd, args, &[], timeout)?;
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
 fn git_output<'a, I>(cwd: &Path, args: I) -> Result<std::process::Output>
 where
     I: IntoIterator<Item = &'a str>,
 {
+    git_output_with(cwd, args, &[], None).map_err(GitCallErr::into_worktree_err)
+}
+
+fn git_output_with<'a, I>(
+    cwd: &Path,
+    args: I,
+    extra_env: &[(&str, &OsStr)],
+    timeout: Option<Duration>,
+) -> std::result::Result<std::process::Output, GitCallErr>
+where
+    I: IntoIterator<Item = &'a str>,
+{
     let args: Vec<&str> = args.into_iter().collect();
-    let output = crate::proc::git_command(cwd)
-        .args(&args)
-        .env("LC_ALL", "C")
-        .output()?;
-    git_success(cwd, &args, output)
+    let mut command = match timeout {
+        Some(_) => crate::proc::git_command_uncounted(cwd),
+        None => crate::proc::git_command(cwd),
+    };
+    command.args(&args).env("LC_ALL", "C");
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    let output = match timeout {
+        Some(timeout) => {
+            let output = crate::proc::run_bounded_output(&mut command, timeout)?;
+            if output.timed_out {
+                return Err(GitCallErr::TimedOut {
+                    cwd: cwd.to_path_buf(),
+                    args: args.join(" "),
+                    timeout,
+                });
+            }
+            std::process::Output {
+                status: output.status,
+                stdout: output.stdout,
+                stderr: output.stderr,
+            }
+        }
+        None => command.output()?,
+    };
+    git_success(cwd, &args, output).map_err(GitCallErr::Failed)
 }
 
 fn git_success(

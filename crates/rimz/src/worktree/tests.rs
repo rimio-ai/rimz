@@ -1105,7 +1105,7 @@ fn content_landed_preserves_objects_with_shifted_context() {
 
     let before = object_files(&worktree);
     assert_eq!(
-        content_landed(&worktree, "main", "HEAD"),
+        content_landed(&worktree, "main", "HEAD", None, None),
         LandedVerdict::Landed
     );
     assert_eq!(
@@ -1124,7 +1124,7 @@ fn content_landed_preserves_objects_when_the_merge_builds_a_new_tree() {
 
     let before = object_files(&worktree);
     assert_eq!(
-        content_landed(&worktree, "main", "HEAD"),
+        content_landed(&worktree, "main", "HEAD", None, None),
         LandedVerdict::Unlanded
     );
     assert_eq!(
@@ -1284,6 +1284,176 @@ fn landed_memo_rebuilds_missing_unreadable_and_old_version_files() {
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["version"], 1);
         assert_eq!(saved["entries"].as_object().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn landed_memo_proof_oids_reuses_cli_proof_without_forks_and_serves_cli_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, worktree) = merge_test_worktree(dir.path(), "base\n");
+    commit_merge_file(&worktree, "feature.txt", "feature\n");
+    let main_oid = git_stdout(&worktree, ["rev-parse", "main"]).unwrap();
+    let head_oid = git_stdout(&worktree, ["rev-parse", "HEAD"]).unwrap();
+    let memo_path = repo.join(".git/rimz-landed-memo.json");
+
+    let cli = LandedMemo::load(&worktree);
+    assert_eq!(
+        cli.proof(&worktree, "main", "HEAD"),
+        (LandedVerdict::Unlanded, Some(1))
+    );
+    cli.save();
+
+    let sidebar = LandedMemo::load_bounded(&worktree, Duration::from_secs(10));
+    let before = crate::proc::testkit::spawn_count();
+    assert_eq!(
+        sidebar.proof_oids(
+            &worktree,
+            &main_oid,
+            &head_oid,
+            1,
+            Some(Duration::from_secs(10))
+        ),
+        LandedVerdict::Unlanded
+    );
+    assert_eq!(
+        crate::proc::testkit::spawn_count() - before,
+        0,
+        "proof_oids hit must fork nothing"
+    );
+    std::fs::remove_file(&memo_path).unwrap();
+    sidebar.save_if_dirty();
+    assert!(
+        !memo_path.exists(),
+        "save_if_dirty must not write when no proof was added"
+    );
+
+    commit_merge_file(&worktree, "second.txt", "second\n");
+    let head2_oid = git_stdout(&worktree, ["rev-parse", "HEAD"]).unwrap();
+    let sidebar2 = LandedMemo::load_bounded(&worktree, Duration::from_secs(10));
+    assert_eq!(
+        sidebar2.proof_oids(
+            &worktree,
+            &main_oid,
+            &head2_oid,
+            2,
+            Some(Duration::from_secs(10))
+        ),
+        LandedVerdict::Unlanded
+    );
+    sidebar2.save_if_dirty();
+    assert!(
+        memo_path.exists(),
+        "save_if_dirty must persist newly proven OID pairs"
+    );
+
+    let cli2 = LandedMemo::load(&worktree);
+    let before = crate::proc::testkit::spawn_count();
+    assert_eq!(
+        cli2.proof(&worktree, "main", "HEAD"),
+        (LandedVerdict::Unlanded, Some(2))
+    );
+    assert_eq!(
+        crate::proc::testkit::spawn_count() - before,
+        1,
+        "CLI proof must serve the sidebar-stored proof with only OID resolution"
+    );
+}
+
+#[test]
+fn bounded_content_landed_timeout_is_unknown_and_not_memoized() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, worktree) = merge_test_worktree(dir.path(), "base\n");
+    commit_merge_file(&repo, "trunk.txt", "trunk\n");
+    commit_merge_file(&worktree, "feature.txt", "feature\n");
+    let main_oid = git_stdout(&worktree, ["rev-parse", "main"]).unwrap();
+    let head_oid = git_stdout(&worktree, ["rev-parse", "HEAD"]).unwrap();
+    let memo_path = repo.join(".git/rimz-landed-memo.json");
+
+    assert_eq!(
+        content_landed(
+            &worktree,
+            &main_oid,
+            &head_oid,
+            Some(1),
+            Some(Duration::ZERO)
+        ),
+        LandedVerdict::Unknown,
+        "a zero-duration bounded ladder must return Unknown"
+    );
+
+    let memo = LandedMemo::load_bounded(&worktree, Duration::from_secs(10));
+    {
+        let _timeout =
+            crate::proc::replay::timeout_matching(|_, args| args.iter().any(|a| a == "merge-tree"));
+        assert_eq!(
+            memo.proof_oids(
+                &worktree,
+                &main_oid,
+                &head_oid,
+                1,
+                Some(Duration::from_secs(10))
+            ),
+            LandedVerdict::Unknown,
+            "a timed-out merge-tree must return Unknown, never fall through to Unlanded"
+        );
+    }
+    memo.save_if_dirty();
+    assert!(
+        !memo_path.exists(),
+        "a timed-out proof must not be stored in the landed memo"
+    );
+
+    {
+        let _timeout = crate::proc::replay::timeout_matching(|_, args| {
+            args.iter().any(|a| a.ends_with("^{tree}"))
+        });
+        assert_eq!(
+            content_landed(
+                &worktree,
+                &main_oid,
+                &head_oid,
+                Some(1),
+                Some(Duration::from_secs(10))
+            ),
+            LandedVerdict::Unknown,
+            "a timed-out tree lookup must return Unknown"
+        );
+    }
+
+    let disabled = {
+        let _timeout = crate::proc::replay::timeout_matching(|_, args| {
+            args.iter().any(|a| a == "--is-shallow-repository")
+        });
+        LandedMemo::load_bounded(&worktree, Duration::from_secs(10))
+    };
+    assert_eq!(
+        disabled.proof_oids(
+            &worktree,
+            &main_oid,
+            &head_oid,
+            1,
+            Some(Duration::from_secs(10))
+        ),
+        LandedVerdict::Unlanded,
+        "a timed-out memo load disables persistence while still running the bounded ladder"
+    );
+    disabled.save_if_dirty();
+    assert!(!memo_path.exists());
+
+    assert_eq!(
+        trunk_first_parent_commits(&worktree, "main", Some(Duration::ZERO)),
+        None,
+        "a timed-out first-parent scan must return None"
+    );
+
+    {
+        let _timeout = crate::proc::replay::timeout_matching(|_, args| {
+            args.iter().any(|a| a == "symbolic-ref")
+        });
+        assert!(
+            resolve_trunk_bounded(&worktree, Duration::from_secs(10)).is_err(),
+            "a timed-out trunk fallback probe is an error, never \"no trunk\""
+        );
     }
 }
 

@@ -265,6 +265,10 @@ fn run_bounded(
         return captured;
     }
     super::testkit::count_spawn();
+    #[cfg(test)]
+    if let Some(timed_out) = super::replay::try_timeout(command) {
+        return Ok(timed_out);
+    }
     command.process_group(0);
     let mut child = command
         .stdout(Stdio::piped())
