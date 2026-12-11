@@ -2030,26 +2030,27 @@ fn repo_workflow_inline_script_child_stays_confined_to_parent_item() {
     assert_eq!(done["abs"][0], "invalid", "{done:#}");
     let abs_reason = done["abs"][1].as_str().unwrap_or_default();
     assert!(
-        abs_reason.contains("is an absolute path") && abs_reason.contains("workflow({ name })"),
+        abs_reason.contains("is called from an inline script")
+            && abs_reason.contains("workflow({ name })"),
         "inline child of repo workflow must refuse absolute path: {abs_reason}"
     );
     assert_eq!(done["leaving"][0], "invalid", "{done:#}");
     let leaving_reason = done["leaving"][1].as_str().unwrap_or_default();
     assert!(
-        leaving_reason.contains("leaves the repository workflow's folder")
+        leaving_reason.contains("is called from an inline script")
             && leaving_reason.contains("workflow({ name })"),
         "inline child of repo workflow must refuse leaving path: {leaving_reason}"
     );
     assert_eq!(done["rel"][0], "invalid", "{done:#}");
     let rel_reason = done["rel"][1].as_str().unwrap_or_default();
     assert!(
-        rel_reason.contains("has no directory to read it against"),
-        "inline child of repo workflow still has no directory for relative paths: {rel_reason}"
+        rel_reason.contains("is called from an inline script"),
+        "inline child of repo workflow has no folder for relative paths: {rel_reason}"
     );
     assert_eq!(done["nested"][0], "invalid", "{done:#}");
     let nested_reason = done["nested"][1].as_str().unwrap_or_default();
     assert!(
-        nested_reason.contains("is an absolute path")
+        nested_reason.contains("is called from an inline script")
             && nested_reason.contains("workflow({ name })"),
         "nested inline child of repo workflow must stay confined: {nested_reason}"
     );
@@ -2082,7 +2083,8 @@ fn repo_workflow_inline_script_child_stays_confined_to_parent_item() {
     .err()
     .expect("replay inline child must refuse absolute path");
     assert!(
-        abs_err.contains("is an absolute path") && abs_err.contains("workflow({ name })"),
+        abs_err.contains("is called from an inline script")
+            && abs_err.contains("workflow({ name })"),
         "{abs_err}"
     );
     let leaving_err = reader(&Calling {
@@ -2094,7 +2096,7 @@ fn repo_workflow_inline_script_child_stays_confined_to_parent_item() {
     .err()
     .expect("replay inline child must refuse leaving path");
     assert!(
-        leaving_err.contains("leaves the repository workflow's folder")
+        leaving_err.contains("is called from an inline script")
             && leaving_err.contains("workflow({ name })"),
         "{leaving_err}"
     );
@@ -2107,7 +2109,7 @@ fn repo_workflow_inline_script_child_stays_confined_to_parent_item() {
     .err()
     .expect("replay inline child has no directory for relative paths");
     assert!(
-        rel_err.contains("has no directory to read it against"),
+        rel_err.contains("is called from an inline script"),
         "{rel_err}"
     );
     reader(&Calling {
@@ -2126,7 +2128,8 @@ fn repo_workflow_inline_script_child_stays_confined_to_parent_item() {
     .err()
     .expect("replay nested inline child must refuse absolute path");
     assert!(
-        nested_err.contains("is an absolute path") && nested_err.contains("workflow({ name })"),
+        nested_err.contains("is called from an inline script")
+            && nested_err.contains("workflow({ name })"),
         "{nested_err}"
     );
 }

@@ -297,6 +297,13 @@ fn repo_path_refusal(raw: &str) -> String {
     }
 }
 
+fn inline_path_refusal(raw: &str) -> String {
+    let display = crate::packs::one_line(raw);
+    format!(
+        "`{display}` is called from an inline script; an inline script in a repository workflow has no folder and cannot call `workflow({{ path }})` (call an installed workflow with `workflow({{ name }})`)"
+    )
+}
+
 fn no_directory_refusal(raw: &str) -> String {
     format!(
         "`{raw}` is a relative path, and the script that calls it has no directory to read it against"
@@ -375,12 +382,12 @@ fn read_called(
         }
         WorkflowTarget::Path(raw) => {
             if let Some((item_root, rel_dir)) = &parent.repo_item {
+                if parent.dir.is_none() {
+                    return Err(inline_path_refusal(raw));
+                }
                 let Some(new_rel) = resolve_within_rel(rel_dir, raw) else {
                     return Err(repo_path_refusal(raw));
                 };
-                if parent.dir.is_none() {
-                    return Err(no_directory_refusal(raw));
-                }
                 let target = item_root.join(&new_rel);
                 if target_escapes_root(item_root, &target) {
                     return Err(repo_path_refusal(raw));
@@ -529,11 +536,11 @@ fn resolve_call(
                     parent.sealed_rel.as_deref()?,
                 ))
             }) {
+                let Some(base) = calling_dir else {
+                    return Err(inline_path_refusal(raw));
+                };
                 let Some(new_rel) = resolve_within_rel(rel_dir, raw) else {
                     return Err(repo_path_refusal(raw));
-                };
-                let Some(base) = calling_dir else {
-                    return Err(no_directory_refusal(raw));
                 };
                 let target = store::copy_dir(&at.join(root_key)).join(&new_rel);
                 let live_origin = normalize_lexical(&base.join(raw));
