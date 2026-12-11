@@ -627,3 +627,33 @@ fn adopt_inherited_fd_leaves_raw_fd_open_on_failure() {
     );
     assert!(adopt_inherited_fd(-1).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn adopt_inherited_fd_checks_open_before_make_pair_and_accepts_non_socket() {
+    use std::io::{Read as _, Write as _};
+    use std::os::fd::{AsRawFd as _, IntoRawFd as _};
+    use std::os::unix::net::UnixStream;
+
+    let (a, b) = UnixStream::pair().unwrap();
+    let closed_fd = a.as_raw_fd();
+    drop((a, b));
+
+    let err = adopt_inherited_fd_matching(
+        closed_fd,
+        || panic!("make_pair must not run for a closed inherited fd"),
+        |_| true,
+    )
+    .expect_err("closed fd must error before creating helper pair");
+    assert_eq!(err.raw_os_error(), Some(nix::errno::Errno::EBADF as i32));
+
+    let (pipe_r, pipe_w) = nix::unistd::pipe().unwrap();
+    let mut writer = std::fs::File::from(pipe_w);
+    let raw_pipe = pipe_r.into_raw_fd();
+    let owned = adopt_inherited_fd(raw_pipe).expect("open non-socket pipe must still adopt");
+    let mut reader = std::fs::File::from(owned);
+    writer.write_all(b"hi").unwrap();
+    let mut buf = [0u8; 2];
+    reader.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"hi");
+}
