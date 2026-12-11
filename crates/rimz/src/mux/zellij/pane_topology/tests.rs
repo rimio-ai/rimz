@@ -523,3 +523,35 @@ fn fresh_pane_listing_survives_withheld_clients_and_rejects_stale_or_foreign_cac
     );
     assert!(PaneTopologyCache::fresh_pane_listing(&runtime, "room-b", now_ms).is_none());
 }
+
+#[test]
+fn held_and_exited_tiled_panes_hold_cells_but_are_not_live() {
+    let live = test_pane(1, 0, "sh");
+    let held = PaneTopologyPane {
+        is_held: true,
+        ..test_pane(2, 0, "sh")
+    };
+    let exited = PaneTopologyPane {
+        exited: true,
+        ..test_pane(3, 0, "sh")
+    };
+    let plugin = PaneTopologyPane {
+        is_plugin: true,
+        ..test_pane(4, 0, "plugin")
+    };
+    let suppressed = PaneTopologyPane {
+        is_suppressed: true,
+        ..test_pane(5, 0, "sh")
+    };
+    let floating = PaneTopologyPane {
+        is_floating: true,
+        ..test_pane(6, 0, "sh")
+    };
+
+    assert!(live.is_terminal() && live.is_live_terminal());
+    assert!(held.is_terminal() && !held.is_live_terminal());
+    assert!(exited.is_terminal() && !exited.is_live_terminal());
+    assert!(!plugin.is_terminal() && !plugin.is_live_terminal());
+    assert!(!suppressed.is_terminal() && !suppressed.is_live_terminal());
+    assert!(!floating.is_terminal() && !floating.is_live_terminal());
+}

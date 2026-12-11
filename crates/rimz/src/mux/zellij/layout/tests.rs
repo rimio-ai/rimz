@@ -931,3 +931,132 @@ fn session_layout_focused_first_places_leading_dashboard_at_position_one_and_dae
         render_session_layout(&sidebar, &[], &resume, None, BirthTabOrder::DaemonFirst).unwrap();
     assert_eq!(no_daemon_focused, no_daemon_default);
 }
+
+#[test]
+fn rendered_layouts_have_no_children_node_and_one_focused_pane_per_tab() {
+    fn assert_no_children_node(doc: &kdl::KdlDocument, context: &str) {
+        for node in doc.nodes() {
+            assert_ne!(node.name().value(), "children", "{context}");
+            if let Some(children) = node.children() {
+                assert_no_children_node(children, context);
+            }
+        }
+    }
+
+    fn focused_pane_count(doc: &kdl::KdlDocument) -> usize {
+        doc.nodes()
+            .iter()
+            .map(|node| {
+                let own = usize::from(
+                    node.name().value() == "pane"
+                        && node.get("focus").and_then(|entry| entry.value().as_bool())
+                            == Some(true),
+                );
+                let nested = node.children().map_or(0, focused_pane_count);
+                own + nested
+            })
+            .sum()
+    }
+
+    let sidebar = sidebar_opts("rimz-room", None, Some(160));
+    let views = [
+        dashboard_view(),
+        daemons_view(vec![
+            stats_host(),
+            host(&["/usr/bin/rimz", "broker"], "/proj/worktree"),
+        ]),
+    ];
+    let resume = vec![
+        resume_tab("#solo", &[&["claude", "--resume", "s1"]], "/proj/solo"),
+        ResumeTab {
+            label: "#team".to_owned(),
+            cwd: PathBuf::from("/proj/team"),
+            env: std::collections::BTreeMap::new(),
+            layout: crate::mux::LayoutPanes {
+                columns: vec![
+                    layout_column(&[&["claude", "a"], &["codex", "b"]], true),
+                    layout_column(&[&["zsh"]], false),
+                ],
+                focused_pane: 2,
+            },
+        },
+    ];
+
+    for (label, rendered) in [
+        (
+            "plain session",
+            render_session_layout(&sidebar, &[], &[], None, BirthTabOrder::DaemonFirst).unwrap(),
+        ),
+        (
+            "full session daemon-first",
+            render_session_layout(&sidebar, &views, &resume, None, BirthTabOrder::DaemonFirst)
+                .unwrap(),
+        ),
+        (
+            "full session focused-first",
+            render_session_layout(&sidebar, &views, &resume, None, BirthTabOrder::FocusedFirst)
+                .unwrap(),
+        ),
+    ] {
+        let doc: kdl::KdlDocument = rendered
+            .parse()
+            .unwrap_or_else(|err| panic!("{label}: {err}"));
+        assert_no_children_node(&doc, &rendered);
+        let layout_children = doc.get("layout").unwrap().children().unwrap();
+        let tab_blocks: Vec<_> = layout_children
+            .nodes()
+            .iter()
+            .filter(|node| matches!(node.name().value(), "tab" | "new_tab_template"))
+            .collect();
+        assert!(tab_blocks.len() >= 2, "{label}:\n{rendered}");
+        for block in tab_blocks {
+            assert_eq!(
+                focused_pane_count(block.children().unwrap()),
+                1,
+                "{label} block {}:\n{rendered}",
+                block.name().value()
+            );
+        }
+    }
+
+    let tab_opts = TabOptions {
+        env: std::collections::BTreeMap::new(),
+        title: "team".to_owned(),
+        panes: crate::mux::LayoutPanes {
+            columns: vec![
+                layout_column(&[&["claude", "a"], &["codex", "b"]], false),
+                layout_column(&[&["gemini", "c"], &["zsh"]], true),
+            ],
+            focused_pane: 3,
+        },
+        focus: true,
+        after: None,
+        sidebar,
+    };
+    for (label, rendered) in [
+        (
+            "dashboard background view",
+            render_background_view_layout(&background_view_opts(dashboard_view())).unwrap(),
+        ),
+        (
+            "multi-host background view",
+            render_background_view_layout(&background_view_opts(daemons_view(vec![
+                stats_host(),
+                host(&["/usr/bin/rimz", "broker"], "/proj/worktree"),
+            ])))
+            .unwrap(),
+        ),
+        ("tab layout", render_tab_layout(&tab_opts, 25).unwrap()),
+    ] {
+        let doc: kdl::KdlDocument = rendered
+            .parse()
+            .unwrap_or_else(|err| panic!("{label}: {err}"));
+        assert_no_children_node(&doc, &rendered);
+        let layout_children = doc.get("layout").unwrap().children().unwrap();
+        assert_eq!(
+            focused_pane_count(layout_children),
+            1,
+            "{label}:\n{rendered}"
+        );
+    }
+}

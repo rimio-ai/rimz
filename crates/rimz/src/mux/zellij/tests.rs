@@ -894,10 +894,10 @@ fn capture_pane_classifies_a_stderr_banner_without_retry() {
 fn paste_text_chunks_large_byte_streams_without_changing_bytes() {
     use crate::pane::keys::{BRACKET_PASTE_CLOSE, BRACKET_PASTE_OPEN};
 
-    for text in [
-        String::new(),
-        "x".repeat(100),
-        "é\r\n\0\x1b[200~".repeat(2048),
+    for (text, exact_chunks) in [
+        (String::new(), Some(1)),
+        ("x".repeat(100), Some(1)),
+        ("é\r\n\0\x1b[200~".repeat(2048), None),
     ] {
         let (temp, shim) = support::logging_shim();
         let backend = ZellijBackend::with_program_for_test(&shim);
@@ -909,10 +909,13 @@ fn paste_text_chunks_large_byte_streams_without_changing_bytes() {
         let expected =
             format!("{BRACKET_PASTE_OPEN}{normalized}{BRACKET_PASTE_CLOSE}").into_bytes();
         let log = shim_log(&temp);
-        assert_eq!(
-            log.lines().count(),
-            expected.len().div_ceil(ZELLIJ_WRITE_CHUNK)
-        );
+        let write_count = log.lines().count();
+        assert_eq!(write_count, expected.len().div_ceil(ZELLIJ_WRITE_CHUNK));
+        if let Some(expected_chunks) = exact_chunks {
+            assert_eq!(write_count, expected_chunks);
+        } else {
+            assert!(write_count > 1);
+        }
         let mut actual = Vec::new();
         for line in log.lines() {
             let bytes = line
@@ -7330,4 +7333,129 @@ fn zellij_cmd_resolves_per_frame_path_and_override() {
     assert_eq!(PathBuf::from(first), zellij_a);
     assert_eq!(PathBuf::from(second), zellij_b);
     assert_eq!(PathBuf::from(third), custom);
+}
+
+#[test]
+fn presence_pipe_names_match_the_plugin_wire() {
+    let wire = include_str!("../../../../rimz-presence-zellij/src/wire.rs");
+    for (wire_const, host_value) in [
+        ("DUMP_TOPOLOGY_PIPE", PRESENCE_TOPOLOGY_PIPE),
+        ("RETIRE_PIPE", PRESENCE_RETIRE_PIPE),
+        ("FOCUS_PANE_PIPE", PRESENCE_FOCUS_PANE_PIPE),
+    ] {
+        let needle = format!("pub const {wire_const}: &str = \"{host_value}\";");
+        assert!(wire.contains(&needle), "missing {needle}");
+    }
+}
+
+#[test]
+fn session_option_words_are_bare_kdl_identifiers() {
+    use crate::config::{ZellijClipboard, ZellijForceClose};
+
+    let configs = [
+        ZellijConfig::default(),
+        ZellijConfig {
+            on_force_close: Some(ZellijForceClose::Detach),
+            copy_clipboard: Some(ZellijClipboard::System),
+            ..ZellijConfig::default()
+        },
+        ZellijConfig {
+            on_force_close: Some(ZellijForceClose::Quit),
+            copy_clipboard: Some(ZellijClipboard::Primary),
+            ..ZellijConfig::default()
+        },
+    ];
+    let mut word_count = 0;
+    for config in configs {
+        for option in zellij_session_options(&config) {
+            if let ZellijOptionValue::Word(word) = option.value {
+                word_count += 1;
+                assert!(!word.is_empty(), "{} must not be empty", option.key);
+                assert!(
+                    word.chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_'),
+                    "{} has non-identifier word {word:?}",
+                    option.key
+                );
+                let line = format!("{} {}\n", option.key, option.value.kdl());
+                let doc: kdl::KdlDocument = line
+                    .parse()
+                    .unwrap_or_else(|err| panic!("invalid KDL {line:?}: {err}"));
+                assert_eq!(
+                    doc.nodes()[0]
+                        .get(0)
+                        .and_then(|entry| entry.value().as_string()),
+                    Some(word),
+                    "{line}"
+                );
+            }
+        }
+    }
+    assert!(word_count >= 4);
+}
+
+#[cfg(unix)]
+#[test]
+fn tab_position_zero_goes_to_tab_one() {
+    let (temp, shim) = support::logging_shim();
+    let backend = ZellijBackend::with_program_for_test(&shim);
+    backend.go_to_tab_position("room-a", 0).unwrap();
+    backend.go_to_tab_position("room-a", 2).unwrap();
+    let log = shim_log(&temp);
+    assert_eq!(
+        log.lines().collect::<Vec<_>>(),
+        [
+            "--session room-a action go-to-tab 1",
+            "--session room-a action go-to-tab 3",
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cached_topology_rereads_clients_after_the_wait_times_out() {
+    let room = TestRoom::new();
+    let (temp, shim) = zellij_shim(
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+if [ "$1" = "--version" ]; then printf 'zellij 0.46.1\n'; exit 0; fi
+printf '%s\n' "$*" >> "$dir/zellij.log"
+case " $* " in
+  *" list-sessions "*) printf 'rimz-test [Created 0s ago]\n' ;;
+  *" action list-clients "*)
+    printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n'
+    if [ ! -f "$dir/listed-once" ]; then
+      : > "$dir/listed-once"
+      printf '2 terminal_1 sh\n'
+    fi
+    ;;
+  *" action list-panes "*)
+    printf '[{"id":1,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"sh","pane_columns":90,"pane_x":30}]\n'
+    ;;
+esac
+exit 0
+"#,
+    );
+    let backend = room.backend(&shim);
+    let listing = backend
+        .list_panes(PaneListOptions {
+            session_name: Some("rimz-test".to_owned()),
+            runtime_paths: Some(room.runtime.clone()),
+            workspace_id: Some(room.workspace_id.clone()),
+            min_topology_produced_at_ms: None,
+            consistency: PaneReadConsistency::Cached,
+            command_timeout: Some(Duration::from_millis(80)),
+        })
+        .expect("detaching during topology wait must fall back to authoritative listing");
+    assert!(listing.authoritative);
+    assert_eq!(listing.panes.len(), 1);
+    let log = shim_log(&temp);
+    assert!(log.contains("rimz:dump_topology"), "{log}");
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.contains("action list-clients"))
+            .count(),
+        2,
+        "{log}"
+    );
 }

@@ -762,3 +762,25 @@ fn every_bundled_keymap_binds_each_normal_key_once_per_mode_and_reuses_its_step(
     }
     assert_eq!(errors, Vec::<String>::new());
 }
+
+#[test]
+fn normal_mode_sorts_first() {
+    let others = [
+        KeyMode::Prefix,
+        KeyMode::Pane,
+        KeyMode::Tab,
+        KeyMode::Resize,
+        KeyMode::Move,
+    ];
+    let _exhaustive = |mode: KeyMode| match mode {
+        KeyMode::Normal
+        | KeyMode::Prefix
+        | KeyMode::Pane
+        | KeyMode::Tab
+        | KeyMode::Resize
+        | KeyMode::Move => {}
+    };
+    for mode in others {
+        assert!(KeyMode::Normal < mode, "{mode:?}");
+    }
+}
