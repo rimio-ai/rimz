@@ -681,6 +681,7 @@ pub fn relaunch_request(
 /// and continues.
 pub fn restart_posture(
     agent: &AgentState,
+    peers: &[AgentState],
     project_root: &Path,
     machine_config: &crate::config::MachineConfig,
 ) -> Result<(ResumePosture, Option<String>)> {
@@ -695,7 +696,7 @@ pub fn restart_posture(
         agent.record.as_deref(),
         scope,
     )?;
-    let teams = launch.teams_for_seat(agent.profile.as_deref(), agent.team.as_deref());
+    let teams = launch.teams_for_agent(agent, peers);
     let posture = member_posture(agent, profiles, fallback, teams);
     let warning = match &posture.degraded {
         Some(reason @ PostureDegrade::KindChanged { .. }) => {

@@ -1,18 +1,14 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(any(test, feature = "testkit"))]
-use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::packs::{ClaimResolution, ItemType};
 
-#[cfg(any(test, feature = "testkit"))]
-use super::{BaseLoad, SharedLoadState, SkillCatalog, SkillCheck};
 use super::{
     CommandsConfig, DefinitionCause, DefinitionErr, DefinitionOrigin, EmbeddedFolderTarget,
     EmbeddedLoadError, EmbeddedScope, LoadContext, LoadContexts, LoadScope, Namespace, Profile,
-    ProfilesConfig, RepoDefinitionEntry, SubagentCheck, TextRead, agent, frontmatter,
+    ProfilesConfig, RepoDefinitionEntry, TextRead, agent, frontmatter,
     load_embedded_workflow_folder, load_ordinary_definition, repo_definition_files, team,
 };
 
@@ -34,58 +30,6 @@ impl TextCache {
             })
             .clone()
     }
-}
-
-#[cfg(any(test, feature = "testkit"))]
-enum ResolvedContexts<'a> {
-    Borrowed(&'a LoadContexts),
-    Owned(LoadContexts),
-}
-
-#[cfg(any(test, feature = "testkit"))]
-impl Deref for ResolvedContexts<'_> {
-    type Target = LoadContexts;
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Borrowed(contexts) => contexts,
-            Self::Owned(contexts) => contexts,
-        }
-    }
-}
-
-#[cfg(any(test, feature = "testkit"))]
-fn resolve_contexts<'a>(
-    contexts: Option<&'a LoadContexts>,
-    agents_home: &Path,
-    tiers: &super::super::tiers::TierConfig,
-    auto_compact_default: Option<super::super::AutoCompactDefault>,
-    machine_agents: &ProfilesConfig,
-    machine_subagent_profiles: &ProfilesConfig,
-) -> ResolvedContexts<'a> {
-    match contexts {
-        Some(contexts) => ResolvedContexts::Borrowed(contexts),
-        None => ResolvedContexts::Owned(fallback_contexts(
-            agents_home,
-            tiers,
-            auto_compact_default,
-            machine_agents,
-            machine_subagent_profiles,
-        )),
-    }
-}
-
-#[cfg(not(any(test, feature = "testkit")))]
-fn resolve_contexts<'a>(
-    contexts: Option<&'a LoadContexts>,
-    _agents_home: &Path,
-    _tiers: &super::super::tiers::TierConfig,
-    _auto_compact_default: Option<super::super::AutoCompactDefault>,
-    _machine_agents: &ProfilesConfig,
-    _machine_subagent_profiles: &ProfilesConfig,
-) -> &'a LoadContexts {
-    // Every production MachineConfig reaching effective::load goes through load_definitions.
-    contexts.expect("machine config loaded without definition contexts")
 }
 
 fn file_stem_string(path: &Path) -> String {
@@ -158,15 +102,17 @@ pub(in crate::config) fn probe_repo_claimed_names(
                 let name = frontmatter::probe_name(&path, read_text, stem.clone());
                 (kind, repo_claim(kind, Some(&stem), &name, commands))
             }
-            RepoDefinitionEntry::Refused(refused) => {
-                if !refused.is_file {
+            RepoDefinitionEntry::Refused {
+                kind,
+                is_file,
+                path,
+                ..
+            } => {
+                if !is_file {
                     continue;
                 }
-                let stem = file_stem_string(&refused.path);
-                (
-                    refused.kind,
-                    repo_claim(refused.kind, Some(&stem), &stem, commands),
-                )
+                let stem = file_stem_string(&path);
+                (kind, repo_claim(kind, Some(&stem), &stem, commands))
             }
         };
         if let Some(name) = claim {
@@ -204,10 +150,7 @@ pub(in crate::config) struct RepoDefinitionsInput<'a> {
     pub project_root: &'a Path,
     pub config_root: &'a Path,
     pub config_path: &'a Path,
-    pub contexts: Option<&'a LoadContexts>,
-    pub tiers: &'a super::super::tiers::TierConfig,
-    pub auto_compact_default: Option<super::super::AutoCompactDefault>,
-    pub machine_agents: &'a ProfilesConfig,
+    pub contexts: &'a LoadContexts,
     pub machine_subagent_profiles: &'a ProfilesConfig,
     pub commands: &'a CommandsConfig,
     pub old_toml_agents: &'a BTreeSet<String>,
@@ -345,63 +288,6 @@ fn in_project(
     row
 }
 
-#[cfg(any(test, feature = "testkit"))]
-fn fallback_contexts(
-    agents_home: &Path,
-    tiers: &super::super::tiers::TierConfig,
-    auto_compact_default: Option<super::super::AutoCompactDefault>,
-    machine_agents: &ProfilesConfig,
-    machine_subagent_profiles: &ProfilesConfig,
-) -> LoadContexts {
-    let packs = crate::packs::ResolvedPacks::default();
-    let catalog = Arc::new(SkillCatalog::new(SkillCheck::Skip, agents_home, &packs));
-    let mut bases = BTreeMap::new();
-    let mut failed_bases = BTreeMap::new();
-    let built_in = BaseLoad {
-        home: agents_home,
-        skills: &catalog,
-        tiers,
-        auto_compact_default,
-        traits: &BTreeMap::new(),
-    }
-    .built_ins(&mut bases, &mut failed_bases, None);
-    let shared = Arc::new(SharedLoadState {
-        home: agents_home.to_owned(),
-        bases,
-        base_paths: BTreeMap::new(),
-        built_in,
-        failed_bases,
-        skills: catalog,
-        tiers: tiers.clone(),
-        auto_compact_default,
-    });
-    let allowed: BTreeSet<String> = machine_subagent_profiles.0.keys().cloned().collect();
-    let subagents = Arc::new(LoadContext {
-        shared: Arc::clone(&shared),
-        subagents: None,
-    });
-    let agents = Arc::new(LoadContext {
-        shared,
-        subagents: Some(Arc::new(SubagentCheck {
-            defined: BTreeSet::new(),
-            failed: BTreeSet::new(),
-            problems: BTreeMap::new(),
-            packs: BTreeSet::new(),
-            allowed,
-            machine_dir: agents_home.join("subagents"),
-            project_subagents_dir: None,
-        })),
-    });
-    LoadContexts {
-        agents,
-        subagents,
-        agents_ns: Arc::new(Namespace::default()),
-        subagents_ns: Arc::new(Namespace::default()),
-        agent_profiles: Arc::new(machine_agents.clone()),
-        traits: Arc::new(BTreeMap::new()),
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RepoClaimKind {
     Agent,
@@ -430,14 +316,7 @@ pub(in crate::config) fn resolve_repo_definitions(
     input: RepoDefinitionsInput<'_>,
     machine_failure: impl Fn(&str) -> Option<String>,
 ) -> RepoDefinitionsOutput {
-    let contexts = resolve_contexts(
-        input.contexts,
-        input.config_root,
-        input.tiers,
-        input.auto_compact_default,
-        input.machine_agents,
-        input.machine_subagent_profiles,
-    );
+    let contexts = input.contexts;
 
     let mut agents_ns = (*contexts.agents_ns).clone();
     let mut subagents_ns = (*contexts.subagents_ns).clone();
@@ -492,22 +371,27 @@ pub(in crate::config) fn resolve_repo_definitions(
 
     for entry in entries {
         match entry {
-            RepoDefinitionEntry::Refused(refused) => {
-                let err = DefinitionErr::new(&refused.path, &refused.reason);
-                if !refused.is_file {
+            RepoDefinitionEntry::Refused {
+                kind,
+                is_file,
+                path,
+                reason,
+                ..
+            } => {
+                let err = DefinitionErr::new(&path, &reason);
+                if !is_file {
                     errors.push(err);
                     continue;
                 }
-                let stem = file_stem_string(&refused.path);
-                match refused.kind {
+                let stem = file_stem_string(&path);
+                match kind {
                     ItemType::Agents | ItemType::Subagents | ItemType::Teams => {
-                        let claim_kind = match refused.kind {
+                        let claim_kind = match kind {
                             ItemType::Agents => RepoClaimKind::Agent,
                             ItemType::Subagents => RepoClaimKind::Subagent,
                             _ => RepoClaimKind::Team,
                         };
-                        let Some(name) =
-                            repo_claim(refused.kind, Some(&stem), &stem, input.commands)
+                        let Some(name) = repo_claim(kind, Some(&stem), &stem, input.commands)
                         else {
                             errors.push(err);
                             continue;
@@ -521,7 +405,7 @@ pub(in crate::config) fn resolve_repo_definitions(
                         fail_repo_claim!(claim_kind, &name, err);
                         if let Some(first) = repo_names.get(&name) {
                             if !first.refused {
-                                let dup_err = collision_err(&refused.path, &name, &first.path);
+                                let dup_err = collision_err(&path, &name, &first.path);
                                 errors.push(dup_err.clone());
                                 fail_repo_claim!(first.kind, &name, dup_err);
                             }
@@ -530,7 +414,7 @@ pub(in crate::config) fn resolve_repo_definitions(
                                 name,
                                 RepoClaimEntry {
                                     kind: claim_kind,
-                                    path: refused.path,
+                                    path,
                                     refused: true,
                                 },
                             );
@@ -744,7 +628,7 @@ pub(in crate::config) fn resolve_repo_definitions(
         .collect();
 
     let agents_ctx = build_repo_subagent_context(
-        &contexts,
+        contexts,
         input.project_root,
         resolved_subagents.keys().map(String::as_str),
         subagent_errors.keys().map(String::as_str),
@@ -909,12 +793,7 @@ pub(in crate::config) fn resolve_repo_definitions(
 
 pub(in crate::config) struct RepoWorkflowsInput<'a> {
     pub project_root: &'a Path,
-    pub contexts: Option<&'a LoadContexts>,
-    pub agents_home: &'a Path,
-    pub tiers: &'a super::super::tiers::TierConfig,
-    pub auto_compact_default: Option<super::super::AutoCompactDefault>,
-    pub machine_agents: &'a ProfilesConfig,
-    pub machine_subagent_profiles: &'a ProfilesConfig,
+    pub contexts: &'a LoadContexts,
     pub project_agents: Namespace,
     pub project_subagents_tree: Namespace,
     pub project_subagents: &'a BTreeSet<String>,
@@ -936,14 +815,7 @@ pub(in crate::config) fn resolve_repo_workflows(
     input: RepoWorkflowsInput<'_>,
     failure_lookup: impl Fn(&str) -> Option<String>,
 ) -> RepoWorkflowsOutput {
-    let contexts = resolve_contexts(
-        input.contexts,
-        input.agents_home,
-        input.tiers,
-        input.auto_compact_default,
-        input.machine_agents,
-        input.machine_subagent_profiles,
-    );
+    let contexts = input.contexts;
 
     let mut agents_ns = input.project_agents;
     let mut subagents_ns = input.project_subagents_tree;
@@ -1051,7 +923,7 @@ pub(in crate::config) fn resolve_repo_workflows(
         .collect();
 
     let agents_ctx = build_repo_subagent_context(
-        &contexts,
+        contexts,
         input.project_root,
         input
             .project_subagents

@@ -3284,8 +3284,6 @@ fn failed_kind_bases_refuse_project_profile_chains_in_each_launch_shape() {
         "{other_failure}"
     );
 
-    // Repository files named after a harness refuse with rename advice and claim nothing, so
-    // bare launches still hit the broken machine harness base.
     for rel in [".rimz/agents/claude.md", ".rimz/subagents/claude.md"] {
         std::fs::write(
             root.path().join(rel),
@@ -4210,7 +4208,7 @@ fn cli_prompt_replaces_profile_path_and_requires_replacement_support() {
     .expect_err("droid cannot replace prompts");
     assert_eq!(
         err.to_string(),
-        "droid does not support config key `system-prompt-file` / flag `--system-prompt-file`; remove it or put provider-specific flags in `args`"
+        "droid does not support `--system-prompt-file`; remove it or pass provider-specific flags after `--`"
     );
 }
 
@@ -6578,7 +6576,9 @@ impl SupervisedPlan<'_> {
         let planned = plan_supervised_launch(
             self.request,
             self.caller,
-            self.lane.as_ref().map(|(lane, team)| (lane, *team)),
+            self.lane
+                .as_ref()
+                .map(|(channel, team)| (channel, *team, [].as_slice())),
             self.parent_isolation,
             &workspace,
             self.machine,

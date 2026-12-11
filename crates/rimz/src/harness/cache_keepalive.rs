@@ -74,9 +74,9 @@ impl SeatPolicy {
         }
     }
 
-    fn teams_for(&self, agent: &AgentState) -> &TeamsConfig {
+    fn teams_for(&self, agent: &AgentState, peers: &[AgentState]) -> &TeamsConfig {
         match &self.effective {
-            Some(launch) => launch.teams_for_seat(agent.profile.as_deref(), agent.team.as_deref()),
+            Some(launch) => launch.teams_for_agent(agent, peers),
             None => &self.teams,
         }
     }
@@ -86,8 +86,13 @@ impl SeatPolicy {
     /// the hold, so an unknown one keeps it; a while with no resolved maximum takes the ping
     /// cap. A `rimz subagents` child has no configured horizon; an explicit session override
     /// also applies to a child.
-    pub fn horizon(&self, agent: &AgentState, harness: &HarnessConfig) -> Option<Duration> {
-        let teams = self.teams_for(agent);
+    pub fn horizon(
+        &self,
+        agent: &AgentState,
+        peers: &[AgentState],
+        harness: &HarnessConfig,
+    ) -> Option<Duration> {
+        let teams = self.teams_for(agent, peers);
         let (horizon, while_clause) = match agent.tune.keep_warm() {
             Some(horizon) => (horizon?, None),
             None => crate::config::effective::KeepWarmSeat::from(agent).declared_horizon(
@@ -121,8 +126,13 @@ impl SeatPolicy {
     /// override, else the first value up the seat's profile chain (a Markdown role's value lives on
     /// its `<team>.<role>` profile), else `harness.idle_compact`. A `rimz subagents` child has no
     /// configured floor, but honours an explicit session override.
-    pub fn idle_compact_floor(&self, agent: &AgentState, harness: &HarnessConfig) -> Option<u64> {
-        let teams = self.teams_for(agent);
+    pub fn idle_compact_floor(
+        &self,
+        agent: &AgentState,
+        peers: &[AgentState],
+        harness: &HarnessConfig,
+    ) -> Option<u64> {
+        let teams = self.teams_for(agent, peers);
         agent.tune.idle_compact().unwrap_or_else(|| {
             crate::config::effective::IdleCompactSeat::from(agent).resolve(
                 teams,
@@ -137,9 +147,10 @@ impl SeatPolicy {
     pub fn smart_compact(
         &self,
         agent: &AgentState,
+        peers: &[AgentState],
         harness: &HarnessConfig,
     ) -> Option<crate::store::message::AutoCompact> {
-        let teams = self.teams_for(agent);
+        let teams = self.teams_for(agent, peers);
         agent.tune.smart_compact().unwrap_or_else(|| {
             crate::config::effective::SmartCompactSeat::from(agent).resolve(
                 teams,
@@ -154,9 +165,10 @@ impl SeatPolicy {
     pub fn configured_values(
         &self,
         agent: &AgentState,
+        peers: &[AgentState],
         harness: &HarnessConfig,
     ) -> ConfiguredValues {
-        let teams = self.teams_for(agent);
+        let teams = self.teams_for(agent, peers);
         let keep_warm = crate::config::effective::KeepWarmSeat::from(agent);
         let idle_compact = crate::config::effective::IdleCompactSeat::from(agent);
         let smart_compact = crate::config::effective::SmartCompactSeat::from(agent);
@@ -186,10 +198,11 @@ impl SeatPolicy {
     pub fn holding(
         &self,
         agent: &AgentState,
+        peers: &[AgentState],
         harness: &HarnessConfig,
         now: Timestamp,
     ) -> Option<Duration> {
-        holds(agent, self.horizon(agent, harness), harness, now)
+        holds(agent, self.horizon(agent, peers, harness), harness, now)
     }
 }
 
@@ -267,7 +280,7 @@ impl CacheKeepaliveRequest {
                     .as_ref()
                     == Some(&self.pane_id)
         })?;
-        let holding = policy.holding(agent, config, now);
+        let holding = policy.holding(agent, &snapshot.agents, config, now);
         (should_keepalive(agent, config, holding, now)
             && !ProviderCapacity::login_window_spent(runtime, agent, now))
         .then_some((agent, holding))
@@ -379,7 +392,7 @@ fn keepalive_agents_with(
         return;
     };
     for agent in snapshot.agents.iter() {
-        let holding = policy.holding(agent, config, snapshot.now);
+        let holding = policy.holding(agent, &snapshot.agents, config, snapshot.now);
         // A ping in flight already answers for this anchor. A spent window leaves no claim, so
         // the ping still fires once the window resets while the agent is due.
         if agent.ping_turn

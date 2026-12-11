@@ -56,23 +56,22 @@ pub enum LaneResumeSelector {
 
 /// Effective launch configuration a lane resume restores against: the team and
 /// profile definitions its closed members relaunch from.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct LaneRestoreConfig {
-    pub teams: TeamsConfig,
     pub profiles: ProfilesConfig,
     pub subagent_profiles: ProfilesConfig,
     pub commands: CommandsConfig,
     /// A launch with no flags under tier availability keyed by login, which each member's cell is
     /// chosen under.
     pub selection: crate::config::Selection,
-    effective: Option<crate::config::effective::LaunchAgents>,
+    effective: crate::config::effective::LaunchAgents,
     failed_definitions: BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for LaneRestoreConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LaneRestoreConfig")
-            .field("teams", &self.teams)
+            .field("teams", &self.effective.teams)
             .field("profiles", &self.profiles)
             .field("subagent_profiles", &self.subagent_profiles)
             .field("commands", &self.commands)
@@ -82,49 +81,45 @@ impl std::fmt::Debug for LaneRestoreConfig {
     }
 }
 
-#[derive(Clone, Copy)]
-enum TeamTiers<'a> {
-    Effective(&'a crate::config::effective::LaunchAgents),
-    Single(&'a TeamsConfig),
-}
-
-impl<'a> TeamTiers<'a> {
-    #[cfg(test)]
-    fn single(teams: &'a TeamsConfig) -> Self {
-        Self::Single(teams)
-    }
-
-    fn uses_repo_teams(self, profile: Option<&str>, team: Option<&str>) -> bool {
-        match self {
-            Self::Effective(launch) => {
-                std::ptr::eq(launch.teams_for_seat(profile, team), &launch.teams)
-            }
-            Self::Single(_) => false,
-        }
-    }
-
-    fn for_tier(self, is_repo: bool) -> &'a TeamsConfig {
-        match self {
-            Self::Effective(launch) if is_repo => &launch.teams,
-            Self::Effective(launch) => &launch.machine_teams,
-            Self::Single(teams) => teams,
-        }
-    }
-
-    fn for_seat(self, profile: Option<&str>, team: Option<&str>) -> &'a TeamsConfig {
-        match self {
-            Self::Effective(launch) => launch.teams_for_seat(profile, team),
-            Self::Single(teams) => teams,
-        }
+#[cfg(test)]
+impl Default for LaneRestoreConfig {
+    fn default() -> Self {
+        Self::from_test_tables(
+            TeamsConfig::default(),
+            ProfilesConfig::default(),
+            CommandsConfig::default(),
+            crate::config::Selection::default(),
+        )
     }
 }
 
 impl LaneRestoreConfig {
-    fn team_tiers(&self) -> TeamTiers<'_> {
-        match &self.effective {
-            Some(launch) => TeamTiers::Effective(launch),
-            None => TeamTiers::Single(&self.teams),
+    #[cfg(test)]
+    fn from_test_tables(
+        teams: TeamsConfig,
+        profiles: ProfilesConfig,
+        commands: CommandsConfig,
+        selection: crate::config::Selection,
+    ) -> Self {
+        Self {
+            profiles,
+            subagent_profiles: ProfilesConfig::default(),
+            commands,
+            selection,
+            effective: crate::config::effective::LaunchAgents::from_test_teams(teams),
+            failed_definitions: BTreeMap::new(),
         }
+    }
+
+    #[cfg(test)]
+    fn teams(&self) -> &TeamsConfig {
+        &self.effective.teams
+    }
+
+    #[cfg(test)]
+    fn clear_teams(&mut self) {
+        self.effective.teams.0.clear();
+        self.effective.machine_teams.0.clear();
     }
 
     /// The trust-filtered effective launch config for one workspace.
@@ -156,13 +151,12 @@ impl LaneRestoreConfig {
         let launch = crate::config::effective::load_with_roots(machine, project_root, config_root)?;
         let failed_definitions = launch.all_failed_definitions();
         Ok(Self {
-            teams: launch.teams.clone(),
             profiles: launch.profiles.clone(),
             subagent_profiles: launch.subagent_profiles.clone(),
             commands: machine.agents.commands.clone(),
             selection: crate::config::Selection::new(&machine.tiers)
                 .availability_by_login(unavailable),
-            effective: Some(launch),
+            effective: launch,
             failed_definitions,
         })
     }
@@ -885,11 +879,6 @@ fn resolve_posture_with_role(
         }
         cell.tuning.fast = record.fast.map(|_| TuningSource::Recorded);
         record.effort = record.effort.or_else(|| cell.launch.effort.clone());
-        // Only RimZ's own switch is the record's to replace, and only where it differs
-        // from what the profile's `fast` field rendered: a recorded on or off swaps the
-        // switch, a record without `fast` (auto, or written before off was forced)
-        // strips it, and a switch the profile writes in raw `args` stays where the
-        // record and the field agree, as a fresh launch keeps it.
         let fast = record.fast.filter(|_| record.fast != cell.launch.fast);
         if record.fast.is_none()
             && cell.launch.fast.is_some()
@@ -2182,10 +2171,10 @@ fn plan_closed_lane(
     restore: LaneRestoreConfig,
     liveness: impl Fn(&AgentState) -> AgentLiveness,
 ) -> Result<LaneResumeAction, LaneResumeError> {
-    let (team, flat_agents) = split_team_and_flat_with(
+    let (team, flat_agents) = split_team_and_flat(
         &closed,
         request.accounts,
-        restore.team_tiers(),
+        &restore.effective,
         &restore.profiles,
         &restore.commands,
         &restore.selection,
@@ -2534,7 +2523,7 @@ fn missing_team_cause(team: &str, failure: Option<String>) -> String {
 fn plan_team_restore_tabs(
     agents: &[AgentState],
     accounts: &AccountsConfig,
-    teams: TeamTiers<'_>,
+    launch: &crate::config::effective::LaunchAgents,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
     selection: &crate::config::Selection,
@@ -2547,7 +2536,7 @@ fn plan_team_restore_tabs(
     liveness: impl Fn(&AgentState) -> AgentLiveness,
     definition_failure_for: impl Fn(&str) -> Option<String>,
 ) -> TeamRestorePlan {
-    let mut groups: BTreeMap<(String, PathBuf, bool), Vec<&AgentState>> = BTreeMap::new();
+    let mut groups: BTreeMap<(String, PathBuf), Vec<&AgentState>> = BTreeMap::new();
     for agent in agents {
         if !root_session(agent) {
             continue;
@@ -2558,19 +2547,21 @@ fn plan_team_restore_tabs(
         let Some(worktree) = normalized_agent_worktree(agent) else {
             continue;
         };
-        let is_repo = teams.uses_repo_teams(agent.profile.as_deref(), Some(team));
         groups
-            .entry((team.to_owned(), worktree, is_repo))
+            .entry((team.to_owned(), worktree))
             .or_default()
             .push(agent);
     }
 
     let mut plan = TeamRestorePlan::default();
-    for ((team, cwd, is_repo), group) in groups {
+    for ((team, cwd), group) in groups {
         let Some(newest) = newest_agent(&group) else {
             continue;
         };
-        let tier_teams = teams.for_tier(is_repo);
+        let tier_teams = launch.teams_for_cohort(
+            Some(&team),
+            group.iter().map(|agent| agent.profile.as_deref()),
+        );
         let label = channel_label(newest.lane_name().as_ref().map(LaneName::as_str), &cwd);
         let consequence = if fresh {
             "members are not relaunched"
@@ -2599,7 +2590,6 @@ fn plan_team_restore_tabs(
             .iter()
             .filter(|agent| cohort_admits(roster, &roster_holders, agent, &liveness))
             .filter(|agent| agent.team.as_deref() == Some(team.as_str()))
-            .filter(|agent| teams.uses_repo_teams(agent.profile.as_deref(), Some(&team)) == is_repo)
             .filter(|agent| normalized_agent_worktree(agent).as_deref() == Some(cwd.as_path()))
             .filter(|agent| {
                 row_blocking_liveness(roster, &roster_holders, agent, &liveness)
@@ -2728,48 +2718,10 @@ pub(super) fn split_team_and_flat(
     liveness: impl Fn(&AgentState) -> AgentLiveness,
     definition_failure_for: impl Fn(&str) -> Option<String>,
 ) -> (TeamRestorePlan, Vec<AgentState>) {
-    split_team_and_flat_with(
-        agents,
-        accounts,
-        TeamTiers::Effective(launch),
-        profiles,
-        commands,
-        selection,
-        project_root,
-        workspace_id,
-        worktree_exists,
-        session_backed,
-        fresh,
-        roster,
-        liveness,
-        definition_failure_for,
-    )
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the resume planners' shared inputs, borrowed from two different callers"
-)]
-fn split_team_and_flat_with(
-    agents: &[AgentState],
-    accounts: &AccountsConfig,
-    teams: TeamTiers<'_>,
-    profiles: &ProfilesConfig,
-    commands: &CommandsConfig,
-    selection: &crate::config::Selection,
-    project_root: Option<&Path>,
-    workspace_id: &WorkspaceId,
-    worktree_exists: impl Fn(&Path) -> bool,
-    session_backed: impl Fn(&AgentState) -> bool,
-    fresh: bool,
-    roster: &[AgentState],
-    liveness: impl Fn(&AgentState) -> AgentLiveness,
-    definition_failure_for: impl Fn(&str) -> Option<String>,
-) -> (TeamRestorePlan, Vec<AgentState>) {
     let team = plan_team_restore_tabs(
         agents,
         accounts,
-        teams,
+        launch,
         profiles,
         commands,
         selection,
@@ -2999,9 +2951,22 @@ impl SplitMemberRestore<'_> {
             );
         };
         let teams = self
-            .restore
-            .team_tiers()
-            .for_seat(identity.profile.as_deref(), Some(name));
+            .peers
+            .iter()
+            .copied()
+            .find(|peer| peer.kind == identity.kind && peer.agent_id == identity.session_id)
+            .map_or_else(
+                || {
+                    self.restore
+                        .effective
+                        .teams_for_cohort(Some(name), [identity.profile.as_deref()])
+                },
+                |agent| {
+                    self.restore
+                        .effective
+                        .teams_for_agent(agent, self.peers.iter().copied())
+                },
+            );
         let Some((team, binding)) = member_binding(teams, name, role) else {
             let warning = self.warning(identity, name, self.unbound_cause(teams, name, role));
             let solo = resolve_posture_under(request, profiles, fallback, &selection);

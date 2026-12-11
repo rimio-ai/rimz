@@ -607,6 +607,7 @@ fn only_the_seat_written_as_leader_takes_the_resume_continue() {
         &crate::config::MachineConfig::default(),
         None,
         "peer",
+        [],
     )
     .unwrap()
     .expect("built-in peer team")

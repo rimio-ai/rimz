@@ -31,9 +31,14 @@ pub fn run_idle_compact(request: IdleCompactRequest) -> Result<()> {
         .context("idle-compaction target agent is no longer in the rollup")?;
     let policy = SeatPolicy::load(&config, Some(&workspace.project_root));
     let now = Timestamp::now();
-    let Some((_, expected_command)) = due_compaction(agent, &policy, &config.harness, now, || {
-        ProviderCapacity::login_compaction_blocked(ctx.runtime(), agent, now)
-    }) else {
+    let Some((_, expected_command)) = due_compaction(
+        agent,
+        &snapshot.agents,
+        &policy,
+        &config.harness,
+        now,
+        || ProviderCapacity::login_compaction_blocked(ctx.runtime(), agent, now),
+    ) else {
         return Ok(());
     };
     if request.command != expected_command {
@@ -93,11 +98,14 @@ pub fn run_idle_compact(request: IdleCompactRequest) -> Result<()> {
         return Ok(());
     };
     let now = Timestamp::now();
-    let Some((window, expected_command)) =
-        due_compaction(agent, &policy, &config.harness, now, || {
-            ProviderCapacity::login_compaction_blocked(ctx.runtime(), agent, now)
-        })
-    else {
+    let Some((window, expected_command)) = due_compaction(
+        agent,
+        &snapshot.agents,
+        &policy,
+        &config.harness,
+        now,
+        || ProviderCapacity::login_compaction_blocked(ctx.runtime(), agent, now),
+    ) else {
         return Ok(());
     };
     let idle_secs = now.as_second() - last_request_at.as_second();

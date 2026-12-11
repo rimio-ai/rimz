@@ -764,7 +764,7 @@ pub enum LayoutErr {
     #[error("team `{team}` layout places role `{role}` more than once")]
     DuplicateRoleInLayout { team: String, role: String },
     #[error(
-        "team `{team}` sets consensus or append-system-prompt-files but role `{role}` ({kind}) has no base system prompt to compose them onto; add system-prompt-file to role {role} or its profile{kind_base_fix}",
+        "team `{team}` sets consensus or a team prompt, but role `{role}` ({kind}) has no base system prompt to compose them onto; give role {role}'s profile a body or `traits:` or pass `--system-prompt-file`{kind_base_fix}",
         kind_base_fix = team_kind_base_fix(.kind)
     )]
     TeamPromptWithoutBase {

@@ -996,7 +996,7 @@ pub fn resolve_leader<'a>(
     worktree_flag: Option<&str>,
     current_channel: &AddressContext,
     mut load_leader_seat: impl FnMut(
-        &str,
+        &TeamCohort<'_>,
     )
         -> Result<Option<crate::config::effective::TeamLeaderSeat>, String>,
 ) -> Result<&'a AgentState, TargetErr> {
@@ -1077,7 +1077,7 @@ pub fn resolve_leader<'a>(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let seat = match load_leader_seat(cohort.team()) {
+    let seat = match load_leader_seat(cohort) {
         Ok(Some(seat)) => seat,
         Ok(None) => {
             return Err(TargetErr::TeamLeaderUnavailable {

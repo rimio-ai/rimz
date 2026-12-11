@@ -3286,9 +3286,13 @@ fn build_unload_resume_exec(
         bail!("unloaded agent session has already ended");
     }
     let machine_config = crate::cli::machine_config();
-    let (posture, warning) =
-        rimz::launcher::swap::restart_posture(agent, &workspace.project_root, &machine_config)
-            .context("replaying agent launch posture for unload resume")?;
+    let (posture, warning) = rimz::launcher::swap::restart_posture(
+        agent,
+        &audit.agents,
+        &workspace.project_root,
+        &machine_config,
+    )
+    .context("replaying agent launch posture for unload resume")?;
     if let Some(warning) = warning {
         let _ = writeln!(std::io::stderr().lock(), "{warning}");
     }

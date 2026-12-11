@@ -2905,3 +2905,121 @@ fn unattended_refusals_raise_typed_error_with_exact_messages() {
         Some(UnattendedRefusal::UnmanagedCheckout { name }) if name == "review"
     ));
 }
+
+#[test]
+fn lane_bare_role_resolves_against_home_cohort_when_repo_shadows_team() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::create_dir_all(home.path().join("teams")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/teams")).unwrap();
+    std::fs::write(
+        home.path().join("agents/worker.md"),
+        "---\ndescription: Home worker\nharness: claude\n---\nHome worker.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("teams/crew.md"),
+        "---\ndescription: Home crew\nleader: lead\nstages: [HomeStage]\nroles:\n  - role: lead\n    profile: worker\n    owns: [HomeStage]\n  - role: planner\n    profile: worker\n    mode: ask\n---\nHome crew.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".rimz/agents/worker.md"),
+        "---\ndescription: Repo worker\nharness: claude\n---\nRepo worker.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".rimz/teams/crew.md"),
+        "---\ndescription: Repo crew\nleader: lead\nstages: [RepoStage]\nroles:\n  - role: lead\n    profile: worker\n    owns: [RepoStage]\n  - role: scout\n    profile: worker\n    mode: yolo\n---\nRepo crew.\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let machine =
+        crate::config::MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path())
+            .unwrap();
+    let effective =
+        crate::config::effective::load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    let lane: crate::ids::LaneName = "crew-home".parse().unwrap();
+    let mut lead =
+        crate::agents::AgentState::stub("claude", "home-lead", crate::agents::AgentStatus::Idle);
+    lead.team = Some("crew".to_owned());
+    lead.role = Some("lead".to_owned());
+    lead.profile = Some("crew.lead".to_owned());
+    lead.lane = Some(
+        crate::ids::Lane::own(
+            crate::ids::LaneHome::Worktree,
+            project.path().display().to_string(),
+        )
+        .named(lane.clone()),
+    );
+    let snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        crate::ids::WorkspaceId::from_project_root(project.path()),
+        vec![lead],
+        jiff::Timestamp::now(),
+    );
+
+    let finalized = resolve::resolve_finalized_layout(
+        Some(&snapshot),
+        &machine,
+        &effective,
+        crate::config::effective::ProfileScope::Agents,
+        Some("planner"),
+        None,
+        &LaunchOverrides::default(),
+        None,
+        None,
+        Some(&lane),
+        false,
+        None,
+        crate::harness::plan::EmbeddedAdmission::None,
+    )
+    .expect("bare role of home cohort must resolve against home team");
+    let cell = finalized
+        .resolved
+        .layout
+        .agent_cells()
+        .next()
+        .expect("planner cell");
+    assert_eq!(cell.launch.profile.as_deref(), Some("crew.planner"));
+    assert_eq!(finalized.resolved.team_name.as_deref(), Some("crew"));
+    assert_eq!(cell.launch.role.as_deref(), Some("planner"));
+    assert_eq!(cell.launch.mode, Some(crate::agents::PermissionMode::Ask));
+
+    let workspace =
+        crate::workspace::WorkspaceResolver::resolve_under(project.path(), None, home.path())
+            .unwrap();
+    let sup_request = crate::harness::run::SupervisedRunRequest::new(
+        "planner".to_owned(),
+        "check home cohort role".to_owned(),
+        None,
+        crate::agents::ManagedLaunchState::PendingResolution,
+    );
+    let lane_ctx = super::resolve::lane_team_context(Some(&snapshot), Some(&lane));
+    let planned = crate::harness::plan::plan_supervised_launch(
+        &sup_request,
+        None,
+        lane_ctx,
+        None,
+        &workspace,
+        &machine,
+        effective.clone(),
+        |_| crate::store::writer::LaunchLogin::RoomDefault,
+        &mut Vec::new(),
+        crate::harness::plan::EmbeddedAdmission::None,
+    )
+    .expect("supervised bare role in home cohort lane must resolve against home team");
+    let sup_cell = planned
+        .layout
+        .agent_cells()
+        .next()
+        .expect("sup planner cell");
+    assert_eq!(sup_cell.launch.profile.as_deref(), Some("crew.planner"));
+    assert_eq!(planned.team_name.as_deref(), Some("crew"));
+    assert_eq!(sup_cell.launch.role.as_deref(), Some("planner"));
+    assert_eq!(
+        sup_cell.launch.mode,
+        Some(crate::agents::PermissionMode::Ask)
+    );
+}

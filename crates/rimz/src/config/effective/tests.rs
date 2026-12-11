@@ -574,8 +574,6 @@ fn a_failed_kind_base_is_read_on_every_bare_path_and_refuses_ahead_of_a_tier_err
         "a refused repository harness base claims nothing and never blocks the home base"
     );
 
-    // With no written home base for the kind either, the walk and bare launches land on its
-    // built-in base because a repository harness base claims nothing.
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     write(home.path(), &[]);
@@ -3404,14 +3402,12 @@ fn repo_markdown_profiles_resolve_inheritance_defaults_and_tiers() {
         crate::harness::subagent_policy::SubagentCatalog::NoneAllowed
     );
 
-    // Row 17: subagent inherits repo agents definition, dropping direct-only fields.
     let r17_row = &launch.subagent_profiles.0["~r17_sub"];
     assert_eq!(r17_row.agent, "claude");
     assert_eq!(r17_row.subagents, None);
     assert_eq!(r17_row.idle_compact, None);
     assert_eq!(r17_row.keep_warm, None);
 
-    // Row 18: auto-compact default applied on chained definition.
     let r18 = agents_spec::resolve_profile("~r18_chain", &launch.profiles).unwrap();
     assert_eq!(
         r18.auto_compact_default,
@@ -3422,8 +3418,6 @@ fn repo_markdown_profiles_resolve_inheritance_defaults_and_tiers() {
             .and_then(|d| d.resolve_for_kind(&r18.kind)),
         Some(272_000)
     );
-
-    // `--tier` on a repo team with role `model`.
 
     let team_resolved = launch_under(
         &launch,
@@ -3579,7 +3573,10 @@ fn project_config_loads_without_machine_load_contexts() {
     );
     crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
     let machine = MachineConfig::default();
-    assert!(machine.definition_contexts.is_none());
+    assert_eq!(
+        machine.definition_contexts,
+        crate::config::definitions::LoadContexts::default()
+    );
     let launch = load_with_roots(&machine, project.path(), config.path()).unwrap();
     assert!(launch.profiles.0.contains_key("~promptless"));
     assert_eq!(launch.profiles.0["~needs_base"].tools, None);
@@ -3598,7 +3595,6 @@ fn machine_definition_under_edited_project_child_never_serves_stale_memo() {
     let cfg_path = home.path().join("config.toml");
     let machine = MachineConfig::parse_text(&cfg_path, "", home.path()).unwrap();
 
-    // First repo definition: child sets effort = low.
     write_test_file(
         project.path(),
         ".rimz/agents/px.md",
@@ -3609,7 +3605,6 @@ fn machine_definition_under_edited_project_child_never_serves_stale_memo() {
     let r1 = agents_spec::resolve_profile("~px", &launch1.profiles).unwrap();
     assert_eq!(r1.launch.effort.as_deref(), Some("low"));
 
-    // Second repo definition in the same process sharing `machine`: child sets effort = high.
     write_test_file(
         project.path(),
         ".rimz/agents/px.md",
@@ -3810,7 +3805,6 @@ fn failed_project_row_and_team_never_fall_through_to_other_readings() {
         .unwrap_or_else(|err| panic!("{spec} stays unaffected: {err}"));
     }
 
-    // An `[agents.commands]` entry keeps winning over a same-named failed repo definition.
     let mut commands = machine.agents.commands.clone();
     commands.0.insert("git".to_owned(), "git status".to_owned());
     let resolved = crate::harness::plan::resolve_launch(
@@ -3859,7 +3853,6 @@ fn failed_project_row_in_team_layout_variant_fails_only_that_team() {
     }
     let (machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
 
-    // Healthy definitions still launch.
     crate::harness::plan::resolve_launch(
         &launch,
         ProfileScope::Agents,
@@ -3870,7 +3863,6 @@ fn failed_project_row_in_team_layout_variant_fails_only_that_team() {
     )
     .expect("healthy definition ok must still launch");
 
-    // Only the team citing the failed definition fails.
     for spec in ["tc", "tc.lead"] {
         let err = crate::harness::plan::resolve_launch(
             &launch,
@@ -3979,9 +3971,6 @@ fn failed_repo_subagent_never_falls_back_while_refused_repo_kind_base_claims_not
     }
     let (machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
 
-    // 1. Failing `.rimz/subagents/worker.md` (`~worker`) with machine `agents/worker.md` must NOT
-    //    resolve to machine worker on replay or seat settings. `.rimz/agents/codex.md` claims
-    //    nothing, so bare `codex` stays healthy.
     let mut sub_worker =
         crate::testkit::agent_state("claude", "sub-worker", jiff::Timestamp::UNIX_EPOCH);
     sub_worker.profile = Some("~worker".into());
@@ -4058,8 +4047,6 @@ fn failed_repo_subagent_never_falls_back_while_refused_repo_kind_base_claims_not
         }
     }
 
-    // Child resume gate refuses failing `~worker`, leaves refused `claude` healthy, and ignores
-    // legacy `record.agent`.
     for (label, kind, profile, record_agent, expected) in [
         (
             "child_worker",
@@ -4099,7 +4086,6 @@ fn failed_repo_subagent_never_falls_back_while_refused_repo_kind_base_claims_not
         }
     }
 
-    // Seat settings must NOT read machine agents/worker.md for failing `~worker`.
     let kw_worker = resolve_seat_setting(
         Some("~worker"),
         Some("claude"),
@@ -4202,7 +4188,6 @@ fn project_subagent_validation_isolates_machine_definitions_and_legacy_replay() 
     let cell = resolved.layout.agent_cells().next().unwrap();
     assert_eq!(cell.kind.as_str(), "claude");
 
-    // Replay of `l` under legacy recorded `record.agent = "x"` discards `"x"` without degrading.
     let record = crate::agents::LaunchRecord {
         agent: Some("x".to_owned()),
         ..Default::default()
@@ -4261,7 +4246,6 @@ fn advisory_project_subagent_shadow_and_kind_named_cause_chain() {
     let project = tempdir().unwrap();
     seed_definition_home(home.path());
     std::fs::create_dir_all(home.path().join("subagents")).unwrap();
-    // Broken machine subagent (frontmatter problem) shadowed by a broken repo subagent.
     std::fs::write(home.path().join("subagents/dup.md"), "invalid frontmatter").unwrap();
 
     for (rel, content) in [
@@ -4300,10 +4284,6 @@ fn advisory_project_subagent_shadow_and_kind_named_cause_chain() {
     );
 }
 
-/// Machine definitions whose `subagents:` list allows `shd` stay on home `subagents/shd.md` even
-/// when the trusted repository carries a broken `.rimz/subagents/shd.md`, while repository
-/// definitions, repository teams, and the `rimz subagents shd` doorway refuse with the repo
-/// failure.
 #[test]
 fn machine_definition_allowing_a_failed_project_subagent_stays_on_home_while_repo_referrers_fail() {
     let home = tempdir().unwrap();
@@ -4386,9 +4366,6 @@ fn machine_definition_allowing_a_failed_project_subagent_stays_on_home_while_rep
     }
 }
 
-/// The machine-definition fixture of the tests below: `files` written into `home` beside the
-/// seeded harness bases, loaded with `project_toml` trusted and `tiers` the intern row, the only
-/// one.
 fn load_definitions_in_project(
     home: &std::path::Path,
     project: &std::path::Path,
@@ -4536,15 +4513,11 @@ fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
         (ProfileScope::Agents, "only_sub", sub_file("only_sub")),
         (ProfileScope::Agents, "fb,only_sub", sub_file("only_sub")),
         (ProfileScope::Subagents, "only_agent", Err(only_agent)),
-        // The other table's failure is its repo file, which shadows the machine file.
         (ProfileScope::Agents, "dup", sub_file("dup")),
-        // Each spec resolves, beside a failed subagent file named by another reading of it.
         (ProfileScope::Agents, "fa-fast", Ok(())),
         (ProfileScope::Agents, "fb-fast", Ok(())),
         (ProfileScope::Agents, "claude-yolo", Ok(())),
         (ProfileScope::Agents, "sx", Ok(())),
-        // A healthy repo definition in the other table shadows its broken machine file, so the
-        // launch's own wrong-doorway refusal answers.
         (
             ProfileScope::Subagents,
             "ax",
@@ -4584,7 +4557,6 @@ fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
         ),
     ));
     assert_eq!(outcomes, expected);
-    // `--subagent-profile` names the failed subagent file over the healthy agents definition.
     assert_eq!(
         crate::harness::plan::check_subagent_profile_spec(
             &launch,
@@ -4605,8 +4577,6 @@ fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
     );
 }
 
-/// A repository `.rimz/subagents/antigravity.md` refuses with a notice and claims nothing, so
-/// machine agents allowing `agy` or `antigravity` keep launching cleanly.
 #[test]
 fn a_subagents_alias_entry_ignores_refused_repo_kind_named_subagent() {
     let home = tempdir().unwrap();
@@ -5320,11 +5290,9 @@ fn project_profiles_reject_commands_in_subagent_allowlists() {
         &BTreeMap::new(),
     )
     .unwrap();
-    assert!(machine.definition_contexts.is_some());
-
-    for (label, clear_contexts) in [("loaded contexts", false), ("fallback contexts", true)] {
-        if clear_contexts {
-            machine.definition_contexts = None;
+    for (label, use_default_contexts) in [("loaded contexts", false), ("default contexts", true)] {
+        if use_default_contexts {
+            machine.definition_contexts = crate::config::definitions::LoadContexts::default();
         }
         let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
         let detail = launch
@@ -5462,24 +5430,22 @@ fn load_team_leader_seat_resolves_written_seat_and_respects_project_trust_and_er
     let machine =
         MachineConfig::parse_text(&config.path().join("config.toml"), "", config.path()).unwrap();
 
-    // Built-in roleless `peer` resolves cell 0 (`claude`), missing is None,
-    // and a failed machine team surfaces its failure detail.
     assert_eq!(
-        super::load_team_leader_seat_with_roots(&machine, None, config.path(), "peer").unwrap(),
+        super::load_team_leader_seat_with_roots(&machine, None, config.path(), "peer", []).unwrap(),
         Some(super::TeamLeaderSeat::Ordinal {
             label: "claude".to_owned(),
             index: 0,
         })
     );
     assert_eq!(
-        super::load_team_leader_seat_with_roots(&machine, None, config.path(), "missing").unwrap(),
+        super::load_team_leader_seat_with_roots(&machine, None, config.path(), "missing", [])
+            .unwrap(),
         None
     );
-    let err = super::load_team_leader_seat_with_roots(&machine, None, config.path(), "broken")
+    let err = super::load_team_leader_seat_with_roots(&machine, None, config.path(), "broken", [])
         .expect_err("failed machine team surfaces its failure detail");
     assert!(err.contains("stages:"), "{err}");
 
-    // Trusted repo teams resolve role seats.
     let trusted_project = tempdir().unwrap();
     write_test_file(
         trusted_project.path(),
@@ -5497,13 +5463,13 @@ fn load_team_leader_seat_resolves_written_seat_and_respects_project_trust_and_er
             &machine,
             Some(trusted_project.path()),
             config.path(),
-            "roled"
+            "roled",
+            [],
         )
         .unwrap(),
         Some(super::TeamLeaderSeat::Role("lead".to_owned()))
     );
 
-    // A malformed project config must refuse instead of falling back to machine `peer`.
     let syntax_project = tempdir().unwrap();
     std::fs::create_dir_all(syntax_project.path().join(".rimz")).unwrap();
     std::fs::write(
@@ -5516,12 +5482,11 @@ fn load_team_leader_seat_resolves_written_seat_and_respects_project_trust_and_er
         Some(syntax_project.path()),
         config.path(),
         "peer",
+        [],
     )
     .expect_err("broken project config must refuse instead of falling back to machine peer");
     assert!(err.contains("config.toml"), "{err}");
 
-    // A trusted project with a broken `peer` override refuses instead of falling back to machine
-    // `peer`.
     let bad_override = tempdir().unwrap();
     write_test_file(
         bad_override.path(),
@@ -5539,12 +5504,11 @@ fn load_team_leader_seat_resolves_written_seat_and_respects_project_trust_and_er
         Some(bad_override.path()),
         config.path(),
         "peer",
+        [],
     )
     .expect_err("broken trusted override of peer must refuse instead of falling back");
     assert!(err.contains("ghost"), "{err}");
 
-    // An untrusted project overriding `peer` refuses as untrusted, while an
-    // untrusted project declaring an unrelated team leaves machine `peer` working.
     let untrusted_override = tempdir().unwrap();
     write_test_file(
         untrusted_override.path(),
@@ -5556,6 +5520,7 @@ fn load_team_leader_seat_resolves_written_seat_and_respects_project_trust_and_er
         Some(untrusted_override.path()),
         config.path(),
         "peer",
+        [],
     )
     .expect_err("untrusted project override of peer must refuse");
     assert!(err.contains("untrusted"), "{err}");
@@ -5571,7 +5536,8 @@ fn load_team_leader_seat_resolves_written_seat_and_respects_project_trust_and_er
             &machine,
             Some(untrusted_other.path()),
             config.path(),
-            "peer"
+            "peer",
+            [],
         )
         .unwrap(),
         Some(super::TeamLeaderSeat::Ordinal {
@@ -5583,7 +5549,6 @@ fn load_team_leader_seat_resolves_written_seat_and_respects_project_trust_and_er
 
 #[test]
 fn repo_task_refuses_auto_approve_target() {
-    // Repo loop task targeting an auto-approve cell still refuses.
     for target in [
         "claude-auto-approve",
         "claude-auto-approve-fast",
@@ -6141,7 +6106,6 @@ fn repo_workflow_embedded_definitions_obey_repo_profile_rules() {
         "---\ndescription: Home sub\nextends: shared_sub\nisolation: host\nmode: auto-approve\n---\nHome sub.\n",
     );
 
-    // Repo Markdown definitions that repo workflow definitions may extend.
     write(
         project.path(),
         ".rimz/agents/repo_base.md",

@@ -47,6 +47,7 @@ enum SwapAction {
 #[allow(clippy::too_many_arguments)]
 fn plan_agent_action(
     agent: &AgentState,
+    peers: &[AgentState],
     entry: Option<&crate::store::hibernate::Entry>,
     pane_id: &PaneId,
     focused: bool,
@@ -68,6 +69,7 @@ fn plan_agent_action(
         && common_holds(
             runtime,
             agent,
+            peers,
             Some(pane_id),
             focused,
             policy,
@@ -79,7 +81,7 @@ fn plan_agent_action(
         return Some(ProducerAction::Unload);
     }
     plan_swap_action(
-        agent, entry, pane_id, focused, policy, admission, runtime, now,
+        agent, peers, entry, pane_id, focused, policy, admission, runtime, now,
     )
     .map(ProducerAction::Swap)
 }
@@ -87,6 +89,7 @@ fn plan_agent_action(
 #[allow(clippy::too_many_arguments)]
 fn plan_swap_action(
     agent: &AgentState,
+    peers: &[AgentState],
     entry: Option<&crate::store::hibernate::Entry>,
     pane_id: &PaneId,
     focused: bool,
@@ -105,6 +108,7 @@ fn plan_swap_action(
     common_holds(
         runtime,
         agent,
+        peers,
         Some(pane_id),
         focused,
         policy,
@@ -401,9 +405,11 @@ pub(super) fn pane_focus_anchor_active(runtime: &crate::RuntimePaths, pane: &Pan
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn common_holds(
     runtime: &crate::RuntimePaths,
     agent: &AgentState,
+    peers: &[AgentState],
     pane_id: Option<&PaneId>,
     focused: bool,
     policy: &Policy,
@@ -431,7 +437,7 @@ pub(super) fn common_holds(
     }
     if policy
         .keep_warm
-        .holding(agent, &policy.harness, now)
+        .holding(agent, peers, &policy.harness, now)
         .is_some()
     {
         return Some(Hold::KeepWarm);
@@ -488,9 +494,14 @@ pub(super) fn swap_holds(
     now: jiff::Timestamp,
     clock: Option<std::time::Duration>,
 ) -> Result<Option<Hold>, StoreErr> {
+    let peers = store
+        .snapshot_cached()
+        .map(|snapshot| snapshot.agents)
+        .unwrap_or_default();
     if let Some(hold) = common_holds(
         store.runtime_paths(),
         agent,
+        &peers,
         pane_id,
         scope.focused,
         policy,
@@ -692,6 +703,7 @@ fn hibernate_idle_agents_with(
         let focused = snapshot.focused_pane.as_ref() == Some(&pane.pane_id);
         if plan_agent_action(
             agent,
+            &snapshot.agents,
             entry,
             &pane.pane_id,
             focused,

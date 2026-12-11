@@ -157,6 +157,20 @@ fn is_overridden_embedded<V>(key: &str, overridden: &BTreeMap<String, V>) -> boo
         .is_some_and(|(workflow, _)| overridden.contains_key(workflow))
 }
 
+fn is_team_seat_key(bare: &str, team: &str) -> bool {
+    bare.split_once('.')
+        .is_some_and(|(prefix, role)| prefix == team && !role.is_empty())
+}
+
+fn is_seat_key_of(profile: &str, team: &str) -> bool {
+    match super::split_profile_key(profile) {
+        super::ProfileKey::Repo(bare) | super::ProfileKey::Machine(bare) => {
+            is_team_seat_key(bare, team)
+        }
+        super::ProfileKey::Workflow { .. } => false,
+    }
+}
+
 /// Read `agents` and `subagents.profiles` from the machine snapshot without reloading it.
 pub fn load(machine: &MachineConfig, project_root: &Path) -> Result<LaunchAgents> {
     load_with_roots(machine, project_root, &crate::disk::paths::rimz_home())
@@ -166,33 +180,9 @@ pub(crate) fn load_seat_tables(
     machine: &MachineConfig,
     project_root: Option<&Path>,
 ) -> LaunchAgents {
-    if let Some(launch) = project_root.and_then(|root| load(machine, root).ok()) {
-        return launch;
-    }
-    LaunchAgents {
-        env_reminder: machine.agents.env_reminder,
-        runtime_env: machine.agents.runtime_env,
-        allow_routine_rimz: machine.agents.allow_routine_rimz,
-        lsp_servers: machine.lsp.servers.clone(),
-        untrusted_lsp_servers: Vec::new(),
-        profiles: machine.agents.profiles.clone(),
-        subagent_profiles: machine.subagents.profiles.clone(),
-        teams: machine.agents.teams.clone(),
-        machine_teams: machine.agents.teams.clone(),
-        failed_definitions: BTreeMap::new(),
-        failed_trees: BTreeMap::new(),
-        failed_teams: BTreeMap::new(),
-        repo_failed_teams: BTreeMap::new(),
-        project_definition_errors: Vec::new(),
-        repo_workflow_definition_errors: Vec::new(),
-        set_failure: None,
-        repo_sources: AgentSpecSources::default(),
-        repo_workflow_failures: BTreeMap::new(),
-        state: TrustState::NoConfig,
-        project_root: PathBuf::new(),
-        config_root: PathBuf::new(),
-        config_path: PathBuf::new(),
-    }
+    project_root
+        .and_then(|root| load(machine, root).ok())
+        .unwrap_or_else(|| LaunchAgents::from_machine(machine))
 }
 
 /// Which live cohort member holds a team's leader seat.
@@ -250,24 +240,27 @@ impl LoadedTeam {
 /// Load one effective team definition by name with the trust and failure rules
 /// shared by stage delivery and `@leader`: a project load error or an untrusted
 /// project reference fails instead of falling back to a machine namesake.
-pub(crate) fn load_effective_team(
+pub(crate) fn load_effective_team<'a>(
     machine: &MachineConfig,
     project_root: Option<&Path>,
     name: &str,
+    member_profiles: impl IntoIterator<Item = Option<&'a str>>,
 ) -> Result<Option<LoadedTeam>> {
     load_effective_team_with_roots(
         machine,
         project_root,
         &crate::disk::paths::rimz_home(),
         name,
+        member_profiles,
     )
 }
 
-fn load_effective_team_with_roots(
+fn load_effective_team_with_roots<'a>(
     machine: &MachineConfig,
     project_root: Option<&Path>,
     config_root: &Path,
     name: &str,
+    member_profiles: impl IntoIterator<Item = Option<&'a str>>,
 ) -> Result<Option<LoadedTeam>> {
     if let Some(root) = project_root {
         let effective = load_with_roots(machine, root, config_root)?;
@@ -276,8 +269,10 @@ fn load_effective_team_with_roots(
             Some(name),
             &machine.agents.commands,
         )?;
-        effective.block_failed_team_with_repo(name, true)?;
-        if let Some(team) = effective.teams.0.get(name) {
+        let teams = effective.teams_for_cohort(Some(name), member_profiles);
+        let include_repo = std::ptr::eq(teams, &effective.teams);
+        effective.block_failed_team_with_repo(name, include_repo)?;
+        if let Some(team) = teams.0.get(name) {
             return Ok(Some(LoadedTeam {
                 name: name.to_owned(),
                 team: team.clone(),
@@ -305,27 +300,31 @@ fn load_effective_team_with_roots(
 
 /// Resolve one effective team's leader seat rule by name, keeping load, trust,
 /// and layout failures as errors rather than falling back to a machine namesake.
-pub fn load_team_leader_seat(
+pub fn load_team_leader_seat<'a>(
     machine: &MachineConfig,
     project_root: Option<&Path>,
     name: &str,
+    member_profiles: impl IntoIterator<Item = Option<&'a str>>,
 ) -> std::result::Result<Option<TeamLeaderSeat>, String> {
     load_team_leader_seat_with_roots(
         machine,
         project_root,
         &crate::disk::paths::rimz_home(),
         name,
+        member_profiles,
     )
 }
 
-fn load_team_leader_seat_with_roots(
+fn load_team_leader_seat_with_roots<'a>(
     machine: &MachineConfig,
     project_root: Option<&Path>,
     config_root: &Path,
     name: &str,
+    member_profiles: impl IntoIterator<Item = Option<&'a str>>,
 ) -> std::result::Result<Option<TeamLeaderSeat>, String> {
-    let Some(loaded) = load_effective_team_with_roots(machine, project_root, config_root, name)
-        .map_err(|err| err.to_string())?
+    let Some(loaded) =
+        load_effective_team_with_roots(machine, project_root, config_root, name, member_profiles)
+            .map_err(|err| err.to_string())?
     else {
         return Ok(None);
     };
@@ -356,7 +355,6 @@ pub fn load_with_roots(
     let set_failure = machine.unattributed_definition_failure();
     let machine_subagent_profiles = &machine.subagents.profiles;
     let mut lsp_servers = machine.lsp.servers.clone();
-    let auto_compact_default = machine.harness.auto_compact_default();
     let machine = &machine.agents;
     let repo_workflows = trust::repo_workflows_with_roots(project_root, config_root)?;
     let config_path = project_root.join(PROJECT_CONFIG_REL);
@@ -391,30 +389,17 @@ pub fn load_with_roots(
                     .map(|servers| servers.keys().cloned().collect())
             })
             .unwrap_or_default();
-        return Ok(LaunchAgents {
-            env_reminder: machine.env_reminder,
-            runtime_env: machine.runtime_env,
-            allow_routine_rimz: machine.allow_routine_rimz,
-            lsp_servers,
-            untrusted_lsp_servers,
-            profiles: machine.profiles.clone(),
-            subagent_profiles: machine_subagent_profiles.clone(),
-            teams: machine.teams.clone(),
-            machine_teams: machine.teams.clone(),
-            failed_definitions,
-            failed_trees,
-            failed_teams: machine_failed_teams,
-            repo_failed_teams: BTreeMap::new(),
-            project_definition_errors: Vec::new(),
-            repo_workflow_definition_errors: Vec::new(),
-            set_failure,
-            repo_sources: AgentSpecSources::default(),
-            repo_workflow_failures: BTreeMap::new(),
-            state: repo_workflows.state,
-            project_root: project_root.to_path_buf(),
-            config_root: config_root.to_path_buf(),
-            config_path,
-        });
+        let mut launch = LaunchAgents::from_machine(machine_config);
+        launch.untrusted_lsp_servers = untrusted_lsp_servers;
+        launch.failed_definitions = failed_definitions;
+        launch.failed_trees = failed_trees;
+        launch.failed_teams = machine_failed_teams;
+        launch.set_failure = set_failure;
+        launch.state = repo_workflows.state;
+        launch.project_root = project_root.to_path_buf();
+        launch.config_root = config_root.to_path_buf();
+        launch.config_path = config_path;
+        return Ok(launch);
     }
 
     let mut profiles = machine.profiles.clone();
@@ -455,10 +440,7 @@ pub fn load_with_roots(
             project_root,
             config_root,
             config_path: &config_path,
-            contexts: machine_config.definition_contexts.as_ref(),
-            tiers: &machine_config.tiers,
-            auto_compact_default,
-            machine_agents: &machine.profiles,
+            contexts: &machine_config.definition_contexts,
             machine_subagent_profiles,
             commands: &machine.commands,
             old_toml_agents: &old_toml_agents,
@@ -515,12 +497,7 @@ pub fn load_with_roots(
         let repo_embedded = super::definitions::resolve_repo_workflows(
             super::definitions::RepoWorkflowsInput {
                 project_root,
-                agents_home: config_root,
-                contexts: machine_config.definition_contexts.as_ref(),
-                tiers: &machine_config.tiers,
-                auto_compact_default,
-                machine_agents: &machine.profiles,
-                machine_subagent_profiles,
+                contexts: &machine_config.definition_contexts,
                 project_agents: resolved.agents_tree,
                 project_subagents_tree: resolved.subagents_tree,
                 project_subagents: &project_subagents_resolved,
@@ -686,44 +663,102 @@ impl LaunchAgents {
         self.repo_sources.teams.get(name).map(PathBuf::as_path)
     }
 
-    pub fn teams_for_seat(&self, profile: Option<&str>, team: Option<&str>) -> &TeamsConfig {
-        if let Some(profile) = profile {
+    fn from_machine(machine: &MachineConfig) -> Self {
+        Self {
+            env_reminder: machine.agents.env_reminder,
+            runtime_env: machine.agents.runtime_env,
+            allow_routine_rimz: machine.agents.allow_routine_rimz,
+            lsp_servers: machine.lsp.servers.clone(),
+            untrusted_lsp_servers: Vec::new(),
+            profiles: machine.agents.profiles.clone(),
+            subagent_profiles: machine.subagents.profiles.clone(),
+            teams: machine.agents.teams.clone(),
+            machine_teams: machine.agents.teams.clone(),
+            failed_definitions: BTreeMap::new(),
+            failed_trees: BTreeMap::new(),
+            failed_teams: BTreeMap::new(),
+            repo_failed_teams: BTreeMap::new(),
+            project_definition_errors: Vec::new(),
+            repo_workflow_definition_errors: Vec::new(),
+            set_failure: None,
+            repo_sources: AgentSpecSources::default(),
+            repo_workflow_failures: BTreeMap::new(),
+            state: TrustState::NoConfig,
+            project_root: PathBuf::new(),
+            config_root: PathBuf::new(),
+            config_path: PathBuf::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_teams(teams: TeamsConfig) -> Self {
+        let mut machine = MachineConfig::default();
+        machine.agents.teams = teams;
+        Self::from_machine(&machine)
+    }
+
+    pub fn teams_for_cohort<'a>(
+        &self,
+        team: Option<&str>,
+        profiles: impl IntoIterator<Item = Option<&'a str>>,
+    ) -> &TeamsConfig {
+        let Some(team_name) = team.filter(|team| !team.is_empty()) else {
+            return &self.teams;
+        };
+        let mut saw_home_seat = false;
+        for profile in profiles.into_iter().flatten() {
             match super::split_profile_key(profile) {
-                super::ProfileKey::Repo(_) => return &self.teams,
-                super::ProfileKey::Workflow { workflow, .. } => {
-                    return if self.is_repo_workflow(workflow) {
-                        &self.teams
-                    } else {
-                        &self.machine_teams
-                    };
+                super::ProfileKey::Repo(bare) if is_team_seat_key(bare, team_name) => {
+                    return &self.teams;
                 }
-                super::ProfileKey::Machine(_) => {}
+                super::ProfileKey::Machine(bare) if is_team_seat_key(bare, team_name) => {
+                    saw_home_seat = true;
+                }
+                super::ProfileKey::Repo(_)
+                | super::ProfileKey::Machine(_)
+                | super::ProfileKey::Workflow { .. } => {}
             }
         }
-        let Some(team_name) = team else {
-            return &self.machine_teams;
-        };
-        if self.machine_teams.0.contains_key(team_name) {
-            return &self.machine_teams;
-        }
-        let bare_team_role = profile.is_some_and(|name| {
-            name.split_once('.')
-                .is_some_and(|(prefix, _)| prefix == team_name)
-        });
-        if bare_team_role
-            && self
-                .teams
-                .0
-                .get(team_name)
-                .is_some_and(super::Team::is_repo)
-        {
-            return &self.machine_teams;
-        }
-        if self.teams.0.contains_key(team_name) {
-            &self.teams
-        } else {
+        if saw_home_seat {
             &self.machine_teams
+        } else {
+            &self.teams
         }
+    }
+
+    pub fn teams_for_agent<'a>(
+        &self,
+        agent: &crate::agents::AgentState,
+        peers: impl IntoIterator<Item = &'a crate::agents::AgentState>,
+    ) -> &TeamsConfig {
+        let Some(team) = agent.team.as_deref().filter(|team| !team.is_empty()) else {
+            return &self.teams;
+        };
+        if agent
+            .profile
+            .as_deref()
+            .is_some_and(|profile| is_seat_key_of(profile, team))
+        {
+            return self.teams_for_cohort(Some(team), [agent.profile.as_deref()]);
+        }
+        let instance = agent.team_instance();
+        let peer_profiles = peers
+            .into_iter()
+            .filter(|peer| {
+                peer.team_instance() == instance
+                    && if agent.ended_at.is_none() {
+                        peer.ended_at.is_none()
+                    } else if agent.launch_group.is_some() {
+                        peer.launch_group == agent.launch_group
+                    } else {
+                        true
+                    }
+            })
+            .map(|peer| peer.profile.as_deref());
+        self.teams_for_cohort(
+            Some(team),
+            std::iter::once(agent.profile.as_deref()).chain(peer_profiles),
+        )
     }
 
     pub fn project_definition_errors(&self) -> &[super::definitions::DefinitionErr] {

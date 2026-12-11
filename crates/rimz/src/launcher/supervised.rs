@@ -346,12 +346,7 @@ fn prepare(
                 .groups
             } else {
                 let forecast_team_lane =
-                    lane.as_ref()
-                        .zip(snapshot.as_ref())
-                        .and_then(|(channel, snapshot)| {
-                            crate::address::channel_team(&snapshot.agents, channel)
-                                .map(|team| (channel, team))
-                        });
+                    super::resolve::lane_team_context(snapshot.as_ref(), lane.as_ref());
                 let forecast_caller = hydrated_caller.as_ref().or(caller.as_ref());
                 let cell = crate::harness::plan::forecast_supervised_cell(
                     request,
@@ -427,12 +422,7 @@ fn prepare(
                 .transpose()?;
         }
     }
-    let team_lane = lane
-        .as_ref()
-        .zip(snapshot.as_ref())
-        .and_then(|(channel, snapshot)| {
-            crate::address::channel_team(&snapshot.agents, channel).map(|team| (channel, team))
-        });
+    let team_lane = super::resolve::lane_team_context(snapshot.as_ref(), lane.as_ref());
     let plan_caller = hydrated_caller.as_ref().or(caller.as_ref());
     let matched_amendment = if run_layout.is_none() {
         supervised_first_pick.as_ref().and_then(|(kind, asked)| {
@@ -1336,17 +1326,7 @@ fn resolve_subagent_request<'a>(
         commands,
     );
     let embedded = match (referrer, caller_workflow) {
-        _ if spec.as_ref() != raw
-            && spec
-                .split([',', '+', '/'])
-                .flat_map(|cell| cell.split([':', '#']))
-                .any(|token| {
-                    matches!(
-                        crate::config::split_profile_key(token.trim()),
-                        crate::config::ProfileKey::Repo(_)
-                    )
-                }) =>
-        {
+        _ if spec.as_ref() != raw && raw_admission.check_spec(spec.as_ref()).is_err() => {
             crate::harness::plan::EmbeddedAdmission::Any
         }
         (_, Some(workflow)) => crate::harness::plan::EmbeddedAdmission::Workflow(workflow),

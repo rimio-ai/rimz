@@ -374,6 +374,7 @@ fn launch_replacement(
         effective.block_set_failure().map_err(MoltErr::other)?;
         let (kind, posture) = replacement_posture(
             source,
+            &caller.agents,
             machine,
             &effective,
             &overrides,
@@ -382,7 +383,7 @@ fn launch_replacement(
         )?;
         (kind, posture, Some(effective))
     } else {
-        let (posture, warning) = plain_molt_posture(source, workspace, machine)?;
+        let (posture, warning) = plain_molt_posture(source, &caller.agents, workspace, machine)?;
         if let Some(warning) = warning {
             report(warning)?;
         }
@@ -606,6 +607,7 @@ fn launch_replacement(
 /// record since molt starts a fresh conversation.
 fn plain_molt_posture(
     source: &AgentState,
+    peers: &[AgentState],
     workspace: &ResolvedWorkspace,
     machine: &MachineConfig,
 ) -> Result<(ResumePosture, Option<String>)> {
@@ -613,7 +615,8 @@ fn plain_molt_posture(
     if let Some(record) = source.record.as_deref_mut() {
         record.code_mode = None;
     }
-    let (mut posture, warning) = swap::restart_posture(&source, &workspace.project_root, machine)?;
+    let (mut posture, warning) =
+        swap::restart_posture(&source, peers, &workspace.project_root, machine)?;
     if let Some(record) = posture.launch.record.as_deref_mut() {
         record.code_mode = posture.launch.code_mode;
     } else if posture.launch.code_mode.is_some() {
@@ -631,6 +634,7 @@ fn plain_molt_posture(
 
 fn replacement_posture(
     agent: &AgentState,
+    peers: &[AgentState],
     machine: &crate::config::MachineConfig,
     effective: &crate::config::effective::LaunchAgents,
     overrides: &MoltOverrides,
@@ -645,14 +649,12 @@ fn replacement_posture(
         );
     let (spec, embedded) = match (agent.team.as_deref(), agent.role.as_deref()) {
         (Some(team), Some(role)) => {
-            let admission = if std::ptr::eq(
-                effective.teams_for_seat(agent.profile.as_deref(), Some(team)),
-                &effective.teams,
-            ) {
-                crate::harness::plan::EmbeddedAdmission::None
-            } else {
-                crate::harness::plan::EmbeddedAdmission::Machine
-            };
+            let admission =
+                if std::ptr::eq(effective.teams_for_agent(agent, peers), &effective.teams) {
+                    crate::harness::plan::EmbeddedAdmission::None
+                } else {
+                    crate::harness::plan::EmbeddedAdmission::Machine
+                };
             (format!("{team}.{role}"), admission)
         }
         _ => (

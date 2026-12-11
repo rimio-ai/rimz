@@ -546,9 +546,8 @@ fn missing_or_empty_file_is_default_off() {
     let dir = tempdir().expect("tempdir");
     for path in [dir.path().join("absent.toml"), write(&dir, "")] {
         let config = load_no_fragments(&path).expect("load");
-        // Load contexts keep the home they were loaded from.
         let unhomed = MachineConfig {
-            definition_contexts: None,
+            definition_contexts: definitions::LoadContexts::default(),
             ..config.clone()
         };
         assert_eq!(unhomed, MachineConfig::default());

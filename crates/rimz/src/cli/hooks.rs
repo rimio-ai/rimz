@@ -605,7 +605,14 @@ fn sample_frontend_runtime_env(frame: &HookIngress, source: &str) -> Option<Stri
     };
     let team = seat(rimz::harness::launch::ENV_TEAM);
     let role = seat(rimz::harness::launch::ENV_AGENT_ROLE);
-    rimz::harness::runtime_env::sample(&workspace, &frame.cwd, team.as_deref(), role.as_deref())
+    let profile = seat(rimz::harness::launch::ENV_AGENT_PROFILE);
+    rimz::harness::runtime_env::sample(
+        &workspace,
+        &frame.cwd,
+        team.as_deref(),
+        role.as_deref(),
+        [profile.as_deref()],
+    )
 }
 
 fn attach_prompt_context_reply(

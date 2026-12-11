@@ -175,7 +175,8 @@ pub(in crate::cli) fn restart_resolved(
         rimz::agents::empty_dir::prepare_reentry(store.paths(), &cwd)?;
     }
     let machine_config = crate::cli::machine_config();
-    let (posture, warning) = restart_posture(agent, &workspace.project_root, &machine_config)?;
+    let (posture, warning) =
+        restart_posture(agent, agents, &workspace.project_root, &machine_config)?;
     if let Some(warning) = warning {
         writeln!(render::err(), "{warning}")?;
     }

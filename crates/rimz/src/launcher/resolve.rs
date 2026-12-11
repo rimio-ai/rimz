@@ -347,6 +347,15 @@ pub fn routable_kinds(
     }
 }
 
+pub(super) fn lane_team_context<'a>(
+    snapshot: Option<&'a SidebarSnapshot>,
+    lane: Option<&'a LaneName>,
+) -> Option<(&'a LaneName, &'a str, &'a [crate::agents::AgentState])> {
+    let (snapshot, channel) = snapshot.zip(lane)?;
+    let team = crate::address::channel_team(&snapshot.agents, channel)?;
+    Some((channel, team, &snapshot.agents))
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "shared launch inputs keep channel qualification and routing selection explicit"
@@ -364,20 +373,20 @@ fn qualify_and_resolve(
     // A bare role in a team's lane names that team's role, not a global profile.
     let mut qualified_spec = None;
     let mut inferred_lane = None;
-    if let (Some(snapshot), Some(spec), Some(channel)) = (snapshot, spec, lane)
-        && let Some(team) = crate::address::channel_team(&snapshot.agents, channel)
-    {
-        let qualified = crate::harness::spec::qualify_spec_in_channel(
+    let mut resolve_embedded = embedded;
+    if let (Some(spec), Some(lane_ctx)) = (spec, lane_team_context(snapshot, lane)) {
+        let (qualified, inferred, next_embedded) = crate::harness::plan::qualify_spec_in_lane(
             spec,
-            channel.as_str(),
-            team,
-            &effective.teams,
-            effective.profiles_for(scope),
+            lane_ctx,
+            effective,
+            scope,
             &machine_config.agents.commands,
+            embedded,
         )?;
         if let Cow::Owned(qualified) = qualified {
             qualified_spec = Some(qualified);
-            inferred_lane = Some(channel.clone());
+            inferred_lane = inferred;
+            resolve_embedded = next_embedded;
         }
     }
     let spec = qualified_spec.as_deref().or(spec);
@@ -387,7 +396,7 @@ fn qualify_and_resolve(
         &machine_config.agents.commands,
         spec,
         selection,
-        embedded,
+        resolve_embedded,
     )?;
     Ok((resolved, inferred_lane, qualified_spec))
 }

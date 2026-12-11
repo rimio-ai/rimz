@@ -124,8 +124,8 @@ pub use glyphs::{GlyphRole, ThemeGlyphsConfig};
 use glyphs::{is_named_glyph_set, validate_glyph_source};
 use harness::IdleCompactParseError;
 pub use harness::{
-    AutoCompactDefault, AutoCompactWindow, CompactSeat, ConfiguredLifetime, DayCap, HarnessConfig,
-    IdleCompact, KeepWarm, KeepWarmFields, KeepWarmPolicy, LifetimeSource,
+    AutoCompactDefault, AutoCompactWindow, CompactSeat, DayCap, HarnessConfig, IdleCompact,
+    KeepWarm, KeepWarmFields, KeepWarmPolicy, LifetimeSource,
 };
 pub(crate) use logo::{parse_logo_svg, read_logo_file};
 pub(crate) use loop_::WaitMeta;
@@ -745,9 +745,8 @@ pub struct MachineConfig {
     pub r#loop: LoopConfig,
     #[serde(skip)]
     pub notices: ConfigNotices,
-    /// Retained machine-definition load contexts for both namespaces, absent on default configs.
     #[serde(skip)]
-    pub definition_contexts: Option<definitions::LoadContexts>,
+    pub definition_contexts: definitions::LoadContexts,
 }
 
 impl MachineConfig {
@@ -1091,7 +1090,7 @@ impl MachineConfig {
             subagents: core.subagents,
             r#loop: loop_,
             notices: ConfigNotices::default(),
-            definition_contexts: None,
+            definition_contexts: definitions::LoadContexts::default(),
         }
     }
 
@@ -1971,7 +1970,7 @@ fn check_removed_core_keys(path: &Path, text: &str) -> Result<()> {
             ));
         }
     }
-    if let Some(detail) = agents::retired_agents_key(&doc) {
+    if let Some(detail) = agents::retired_project_agents_key(&doc) {
         return Err(ConfigErr::RemovedKey {
             path: path.to_path_buf(),
             detail,
