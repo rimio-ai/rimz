@@ -79,6 +79,11 @@ pub enum ThrottleError {
     WriteStamps(#[source] AtomicErr),
     #[error("loop throttle ticket {0} vanished from the queue")]
     Vanished(PathBuf),
+    #[error("{hold}")]
+    Held {
+        kind: Option<HoldKind>,
+        hold: String,
+    },
     #[error("start held for {}: {hold}", format_duration_compact(*waited))]
     TimedOut {
         waited: Duration,
@@ -349,57 +354,55 @@ enum Attempt {
     Held(Hold),
 }
 
-/// What the machine's gate answers a script run's step start.
-pub(crate) enum StepGate {
-    Go(Turn),
-    Hold(String, Option<HoldKind>),
-    /// A start that can never fit, in this sentence.
-    Never(String),
-}
-
-pub(crate) fn admit_step(
-    root: &Path,
-    checkout: &Path,
-    groups: Vec<(AgentKind, Option<LoginName>, usize)>,
+pub(crate) fn admit_once(
+    config: &ThrottleConfig,
+    request: &StartRequest<'_>,
     skip: bool,
-) -> StepGate {
-    let config = MachineConfig::load_lenient();
-    admit_step_in(
+) -> Result<Option<Turn>> {
+    admit_once_in(
         &(Arc::new(SystemHost) as Arc<dyn Host>),
-        &config.throttle,
-        root,
-        checkout,
-        &groups,
+        config,
+        request,
         skip,
     )
 }
 
-fn admit_step_in(
+fn admit_once_in(
     host: &Arc<dyn Host>,
     config: &ThrottleConfig,
-    root: &Path,
-    checkout: &Path,
-    groups: &[(AgentKind, Option<LoginName>, usize)],
+    request: &StartRequest<'_>,
     skip: bool,
-) -> StepGate {
+) -> Result<Option<Turn>> {
     let run = Run {
-        task: String::new(),
-        fire: None,
-        root: root.to_owned(),
-        checkout: checkout.to_owned(),
-        disk: checkout.to_owned(),
-        workspace: WorkspaceId::from_project_root(root),
-        groups: start_groups(groups),
+        task: request.task.to_owned(),
+        fire: request.fire.clone(),
+        root: request.root.to_owned(),
+        checkout: request.checkout.to_owned(),
+        disk: request.checkout.to_owned(),
+        workspace: WorkspaceId::from_project_root(request.root),
+        groups: start_groups(request.groups),
         gives_up_ms: None,
         skip,
-        automation_stamped: true,
+        automation_stamped: request.automation_stamped,
         fail_on_check_error: false,
     };
-    match check_group_size(config, &run).and_then(|()| try_admit_in(host, config, &run)) {
-        Ok(Attempt::Turn(turn)) => StepGate::Go(turn),
-        Ok(Attempt::Held(hold)) => StepGate::Hold(hold.text, Some(hold.kind)),
-        Err(error @ ThrottleError::Oversized { .. }) => StepGate::Never(error.to_string()),
-        Err(error) => StepGate::Hold(error.to_string(), None),
+    let attempt = if skip {
+        try_admit_in(host, config, &run)
+    } else {
+        check_group_size(config, &run).and_then(|()| try_admit_in(host, config, &run))
+    };
+    match attempt {
+        Ok(Attempt::Turn(turn)) => Ok(Some(turn)),
+        _ if skip => Ok(None),
+        Ok(Attempt::Held(hold)) => Err(ThrottleError::Held {
+            kind: Some(hold.kind),
+            hold: hold.text,
+        }),
+        Err(error @ ThrottleError::Oversized { .. }) => Err(error),
+        Err(error) => Err(ThrottleError::Held {
+            kind: None,
+            hold: error.to_string(),
+        }),
     }
 }
 
@@ -1023,7 +1026,9 @@ fn pass(
     now: u64,
     blocked: &mut Option<(u64, Hold)>,
 ) -> Result<Pass> {
-    check_group_size(config, run)?;
+    if !run.skip {
+        check_group_size(config, run)?;
+    }
     let ceiling = if config.check.is_some() {
         CHECK_CEILING
     } else {

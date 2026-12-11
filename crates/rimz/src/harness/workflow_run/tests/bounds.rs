@@ -911,7 +911,7 @@ fn a_never_registered_agent_timeout_records_not_registered() {
     // Case 3: expired while held by the room -> no at_timeout, reason names the room hold.
     let h = Harness::new();
     h.fake
-        .set_admit(Admit::Hold("claude 5h window short".to_owned(), None));
+        .set_admit(Admit::Hold("claude 5h window short".to_owned()));
     h.start(script(
         "try { await agent({ profile: 'a', prompt: 'p', timeout: '5m' }) } catch (e) { return [e.cause, e.reason] }",
     ));

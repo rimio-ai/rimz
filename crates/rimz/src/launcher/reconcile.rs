@@ -551,7 +551,6 @@ mod tests {
             loop_on: None,
             loop_booked_by: Vec::new(),
             workflow_step,
-            throttle_turn: None,
             reader: None,
             response_receipt: false,
             launched_at: None,

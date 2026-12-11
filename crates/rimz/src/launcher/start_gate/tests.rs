@@ -2,7 +2,7 @@ use super::*;
 use crate::agents::{FolderTrust, HookInstallOptions, LaunchParams, account::AccountsCache};
 use crate::config::MachineConfig;
 use crate::harness::run::SupervisedRunRequest;
-use crate::harness::workflow_run::{Admit, Room};
+use crate::harness::workflow_run::{Admit, Launched, Room};
 use crate::ids::{AgentKind, AgentSessionId, FireId, LoginName, TaskId, WorkflowRunId};
 use crate::launcher::execute::{PreparedState, RunCompletion, SupervisedContext};
 use crate::launcher::workflow_host::WorkflowRoom;
@@ -335,6 +335,8 @@ impl TestRoom {
             automation: None,
             leader_run: None,
             embedded_workflow: None,
+            skip_capacity: false,
+            workflow_base: None,
         }
     }
 
@@ -450,7 +452,7 @@ fn classify_start_covers_automated_signals_and_typed_fallback() {
     );
     assert!(should_forecast(StartClass::Automated));
     assert!(!should_forecast(StartClass::Typed));
-    assert!(!should_forecast(StartClass::WorkflowStep));
+    assert!(should_forecast(StartClass::WorkflowStep));
 }
 
 #[test]
@@ -914,13 +916,9 @@ fn multi_provider_account_refuses_before_check_and_workflow_team_step_gates_once
         ),
         Admit::Go
     );
-    assert_eq!(
-        std::fs::read_to_string(&count_file)
-            .unwrap()
-            .lines()
-            .count(),
-        2,
-        "two-kind team admit must run check once per (kind, account) group"
+    assert!(
+        !count_file.exists(),
+        "WorkflowRoom::admit must not invoke [throttle] check"
     );
     let pin = crate::harness::workflow_run::Pin {
         run: wf_run.clone(),
@@ -933,6 +931,7 @@ fn multi_provider_account_refuses_before_check_and_workflow_team_step_gates_once
             &team_obj,
             &room.repo,
             &pin,
+            false,
             None,
         )
         .unwrap();
@@ -947,7 +946,7 @@ fn multi_provider_account_refuses_before_check_and_workflow_team_step_gates_once
             .lines()
             .count(),
         2,
-        "Starter::Workflow team step must not run [throttle] check again in prepare_layout"
+        "Starter::Workflow team step must run [throttle] check once per (kind, account) group in prepare_layout"
     );
     let PreparedState::Layout(wf_team) = prepared_team.state else {
         panic!("expected layout state for workflow team step");
@@ -1417,7 +1416,7 @@ fn reconcile_only_cohort_launch_skips_start_gate_when_capacity_is_full() {
         &format!("echo hit >> {}\nexit 75", count_file.display()),
     );
     let machine = room.write_config(&format!(
-        "[throttle]\ncheck = {:?}\nmax-parallel-agents = 2\nwait-timeout = \"1s\"\n",
+        "[throttle]\ncheck = {:?}\nwait-timeout = \"1s\"\n",
         hook.display().to_string()
     ));
     room.setup_provider("claude", "default", &machine);
@@ -2137,7 +2136,7 @@ fn check_stdout_on_exit_zero_is_ignored_and_changes_nothing() {
         ),
         Admit::Go
     );
-    assert_eq!(queue_tickets().len(), 1);
+    assert!(queue_tickets().is_empty());
     let pin = crate::harness::workflow_run::Pin {
         run: wf_run.clone(),
         step: 1,
@@ -2149,6 +2148,7 @@ fn check_stdout_on_exit_zero_is_ignored_and_changes_nothing() {
             &step_obj,
             &room.repo,
             &pin,
+            false,
             None,
         )
         .unwrap();
@@ -2157,6 +2157,7 @@ fn check_stdout_on_exit_zero_is_ignored_and_changes_nothing() {
     else {
         panic!("expected prepared workflow step launch");
     };
+    assert_eq!(queue_tickets().len(), 1);
     let PreparedState::Ready(wf_fresh) = wf_prepared.state else {
         panic!("expected ready workflow agent step launch");
     };
@@ -2373,7 +2374,6 @@ fn teams_scene_resolves_team_ahead_of_repo_agent_and_refuses_non_teams() {
             step: 1,
             attempt: 1,
         }),
-        throttle_turn: None,
         reader: None,
         response_receipt: false,
         launched_at: None,
@@ -2387,4 +2387,426 @@ fn teams_scene_resolves_team_ahead_of_repo_agent_and_refuses_non_teams() {
         err.contains("unknown team `solo`"),
         "expected unknown team refusal for non-team spec, got: {err}"
     );
+}
+
+#[test]
+fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_honour_skip() {
+    let name = concat!(
+        module_path!(),
+        "::workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_honour_skip"
+    );
+    let foreign_fire = FireId::new(&TaskId::new());
+    if !run_isolated(
+        name,
+        "RIMZ_TEST_START_GATE_WF_KERNELS",
+        &[
+            ("RIMZ_LOOP_FIRE", foreign_fire.as_str()),
+            ("RIMZ_LOOP_TASK", "foreign-task"),
+        ],
+    ) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    std::fs::create_dir_all(room.rimz_home.join("agents")).unwrap();
+    std::fs::create_dir_all(room.rimz_home.join("teams")).unwrap();
+    std::fs::write(
+        room.rimz_home.join("agents/lead.md"),
+        "---\ndescription: Lead\nmodel: sonnet\n---\nLead.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.rimz_home.join("agents/builder.md"),
+        "---\ndescription: Builder\nmodel: sonnet\n---\nBuild.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.rimz_home.join("teams/duo.md"),
+        "---\ndescription: Duo\nstages: [Build]\nroles:\n  - profile: lead\n    role: lead\n    owns: [Build]\n  - profile: builder\n    role: builder\nleader: lead\nlayout: lead,builder\n---\nDuo.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.rimz_home.join("teams/trio.md"),
+        "---\ndescription: Trio\nstages: [Build]\nroles:\n  - profile: lead\n    role: lead\n    owns: [Build]\n  - profile: builder\n    role: b1\n  - profile: builder\n    role: b2\nleader: lead\nlayout: lead,b1,b2\n---\nTrio.\n",
+    )
+    .unwrap();
+
+    let mode_file = room._dir.path().join("wf-hook-mode");
+    let log_file = room._dir.path().join("wf-hook.log");
+    let hook = room.write_script(
+        "wf-check.sh",
+        &format!(
+            "printf 'kind=%s agents=%s pwd=%s wt=%s task=%s fire=%s\\n' \
+             \"$RIMZ_START_KIND\" \"$RIMZ_START_AGENTS\" \"$(pwd -P)\" \"$RIMZ_WORKTREE_PATH\" \"$RIMZ_START_TASK\" \"$RIMZ_LOOP_FIRE\" >> {}\n\
+             mode=\"$(cat {} 2>/dev/null)\"\n\
+             if [ \"$mode\" = \"hold\" ]; then exit 75; fi\n\
+             if [ \"$mode\" = \"error\" ]; then echo 'check broke' >&2; exit 1; fi\n",
+            log_file.display(),
+            mode_file.display()
+        ),
+    );
+    let machine = room.write_config(&format!(
+        "[throttle]\ncheck = {:?}\nmax-parallel-agents = 2\nwait-timeout = \"1s\"\n",
+        hook.display().to_string()
+    ));
+    room.setup_provider("claude", "default", &machine);
+
+    let fire = FireId::new(&TaskId::new());
+    let wf_run = WorkflowRunId::new();
+    let wf_paths = room.store.paths().workflow_run(&wf_run);
+    std::fs::create_dir_all(&wf_paths.home).unwrap();
+    let mut wf_record = crate::store::workflow_run::Record::sample(wf_run.clone(), &room.repo);
+    wf_record.starter = crate::store::workflow_run::Starter::Task {
+        task: "nightly-flow".to_owned(),
+        fire: fire.clone(),
+        evidence: None,
+        facts: serde_json::Value::Null,
+        manual: false,
+        booked_by: Vec::new(),
+        on: None,
+    };
+    std::fs::write(&wf_paths.record, serde_json::to_vec(&wf_record).unwrap()).unwrap();
+    let wf_room = WorkflowRoom::new(room.store.paths(), &wf_run);
+
+    let team_allow_obj = serde_json::json!({
+        "team": "duo",
+        "worktree": "wt-team-allow",
+        "prompt": "ship it"
+    });
+    let agent_allow_obj = serde_json::json!({
+        "profile": "lead",
+        "worktree": "wt-agent-allow",
+        "prompt": "do work"
+    });
+    let team_obj = serde_json::json!({
+        "team": "duo",
+        "worktree": "wt-team-held",
+        "prompt": "ship it"
+    });
+    let agent_obj = serde_json::json!({
+        "profile": "lead",
+        "worktree": "wt-agent-held",
+        "prompt": "do work"
+    });
+
+    let step_base = room.repo.join("pkg");
+    let step_sub = step_base.join("sub");
+    std::fs::create_dir_all(&step_sub).unwrap();
+    room.trust_dir("claude", "default", &machine, &step_sub);
+    let canonical_base = std::fs::canonicalize(&step_base).unwrap();
+    let canonical_sub = std::fs::canonicalize(&step_sub).unwrap();
+
+    std::fs::write(&mode_file, "allow").unwrap();
+    let mut allow_logs = Vec::new();
+    for (step, block, obj, wt, expect_agents) in [
+        (
+            1,
+            crate::harness::block::BlockName::Team,
+            &team_allow_obj,
+            "wt-team-allow",
+            2,
+        ),
+        (
+            2,
+            crate::harness::block::BlockName::Agent,
+            &agent_allow_obj,
+            "wt-agent-allow",
+            1,
+        ),
+    ] {
+        let wt_path =
+            crate::worktree::worktree_path(&room.repo, &machine.agents.worktree, wt).unwrap();
+        assert!(
+            !wt_path.exists(),
+            "{}: target worktree must not exist before gating",
+            block.as_str()
+        );
+        let _ = std::fs::remove_file(&log_file);
+        assert_eq!(
+            wf_room.admit(block, obj, &step_base, false, None),
+            Admit::Go
+        );
+        assert!(
+            !log_file.exists(),
+            "{}: admit must not invoke [throttle] check",
+            block.as_str()
+        );
+        assert!(
+            queue_tickets().is_empty(),
+            "{}: admit must take no throttle ticket",
+            block.as_str()
+        );
+
+        let pin = crate::harness::workflow_run::Pin {
+            run: wf_run.clone(),
+            step,
+            attempt: 1,
+        };
+        let req = wf_room
+            .build_open_request_for_test(block, obj, &step_base, &pin, false, None)
+            .unwrap();
+        let Preparation::Prepared(prepared) =
+            prepare_layout(req, &mut RecordingInteraction::default()).unwrap()
+        else {
+            panic!("{}: expected prepared launch", block.as_str());
+        };
+        assert_eq!(
+            queue_tickets().len(),
+            1,
+            "{}: kernel gate must hold one ticket until dropped",
+            block.as_str()
+        );
+        match &prepared.state {
+            PreparedState::Layout(layout) => {
+                assert_eq!(block, crate::harness::block::BlockName::Team);
+                assert!(layout.throttle_turn.is_some());
+            }
+            PreparedState::Ready(fresh) => {
+                assert_eq!(block, crate::harness::block::BlockName::Agent);
+                assert!(fresh.throttle_turn.is_some());
+            }
+        }
+        drop(prepared);
+        assert!(
+            queue_tickets().is_empty(),
+            "{}: dropping unreported prepared launch must remove ticket",
+            block.as_str()
+        );
+        let logged = std::fs::read_to_string(&log_file).unwrap();
+        allow_logs.push((block.as_str(), expect_agents, logged));
+    }
+    assert_eq!(
+        allow_logs
+            .iter()
+            .map(|(kind, _, logged)| (*kind, logged.lines().map(str::to_owned).collect::<Vec<_>>()))
+            .collect::<Vec<_>>(),
+        allow_logs
+            .iter()
+            .map(|(kind, expect_agents, _)| {
+                (
+                    *kind,
+                    vec![format!(
+                        "kind=claude agents={expect_agents} pwd={} wt={} task=nightly-flow fire={fire}",
+                        canonical_base.display(),
+                        canonical_base.display(),
+                    )],
+                )
+            })
+            .collect::<Vec<_>>(),
+        "new-worktree workflow steps must run [throttle] check in the step's base with task and fire: {allow_logs:?}"
+    );
+
+    let existing_wt =
+        crate::worktree::worktree_path(&room.repo, &machine.agents.worktree, "wt-agent-allow")
+            .unwrap();
+    assert!(existing_wt.is_dir());
+    room.trust_dir("claude", "default", &machine, &existing_wt);
+    let canonical_existing_wt = std::fs::canonicalize(&existing_wt).unwrap();
+    let team_existing_obj = serde_json::json!({
+        "team": "duo",
+        "worktree": "wt-agent-allow",
+        "prompt": "ship it"
+    });
+    let agent_cwd_obj = serde_json::json!({
+        "profile": "lead",
+        "cwd": "sub",
+        "prompt": "do work"
+    });
+    for (block, obj, expect_agents, expect_dir) in [
+        (
+            crate::harness::block::BlockName::Team,
+            &team_existing_obj,
+            2,
+            &canonical_existing_wt,
+        ),
+        (
+            crate::harness::block::BlockName::Agent,
+            &agent_allow_obj,
+            1,
+            &canonical_existing_wt,
+        ),
+        (
+            crate::harness::block::BlockName::Agent,
+            &agent_cwd_obj,
+            1,
+            &canonical_sub,
+        ),
+    ] {
+        let _ = std::fs::remove_file(&log_file);
+        let pin = crate::harness::workflow_run::Pin {
+            run: wf_run.clone(),
+            step: 10,
+            attempt: 1,
+        };
+        let req = wf_room
+            .build_open_request_for_test(block, obj, &step_base, &pin, false, None)
+            .unwrap();
+        drop(prepare_layout(req, &mut RecordingInteraction::default()).unwrap());
+        let logged = std::fs::read_to_string(&log_file).unwrap();
+        assert_eq!(
+            logged.lines().collect::<Vec<_>>(),
+            vec![format!(
+                "kind=claude agents={expect_agents} pwd={} wt={} task=nightly-flow fire={fire}",
+                expect_dir.display(),
+                expect_dir.display(),
+            )],
+            "{}: existing worktree or launch cwd must win over step base: {logged}",
+            block.as_str()
+        );
+    }
+
+    let hand_run = WorkflowRunId::new();
+    let hand_paths = room.store.paths().workflow_run(&hand_run);
+    std::fs::create_dir_all(&hand_paths.home).unwrap();
+    let hand_record = crate::store::workflow_run::Record::sample(hand_run.clone(), &room.repo);
+    std::fs::write(
+        &hand_paths.record,
+        serde_json::to_vec(&hand_record).unwrap(),
+    )
+    .unwrap();
+    let hand_room = WorkflowRoom::new(room.store.paths(), &hand_run);
+    for (block, obj) in [
+        (crate::harness::block::BlockName::Team, &team_allow_obj),
+        (crate::harness::block::BlockName::Agent, &agent_allow_obj),
+    ] {
+        let _ = std::fs::remove_file(&log_file);
+        let pin = crate::harness::workflow_run::Pin {
+            run: hand_run.clone(),
+            step: 1,
+            attempt: 1,
+        };
+        let req = hand_room
+            .build_open_request_for_test(block, obj, &room.repo, &pin, false, None)
+            .unwrap();
+        drop(prepare_layout(req, &mut RecordingInteraction::default()).unwrap());
+        let logged = std::fs::read_to_string(&log_file).unwrap();
+        assert!(
+            logged.contains(" task= fire=\n"),
+            "{}: a run no task started must not take the pass's ambient fire as its own: {logged}",
+            block.as_str()
+        );
+    }
+
+    for (mode, expected_kind) in [
+        ("hold", crate::ids::HoldKind::Capacity),
+        ("error", crate::ids::HoldKind::CheckFailed),
+    ] {
+        let _ = std::fs::remove_file(crate::disk::paths::loop_throttle_check_cache());
+        std::fs::write(&mode_file, mode).unwrap();
+        for (step, block, obj, wt) in [
+            (
+                3,
+                crate::harness::block::BlockName::Team,
+                &team_obj,
+                "wt-team-held",
+            ),
+            (
+                4,
+                crate::harness::block::BlockName::Agent,
+                &agent_obj,
+                "wt-agent-held",
+            ),
+        ] {
+            let pin = crate::harness::workflow_run::Pin {
+                run: wf_run.clone(),
+                step,
+                attempt: 1,
+            };
+            let outcome = wf_room.launch(block, obj, &room.repo, &pin, false, None);
+            assert!(
+                matches!(
+                    outcome,
+                    Launched::Held {
+                        kind: Some(kind),
+                        ..
+                    } if kind == expected_kind
+                ),
+                "{} ({mode}): expected Held({expected_kind:?}), got {outcome:?}",
+                block.as_str()
+            );
+            let wt_path =
+                crate::worktree::worktree_path(&room.repo, &machine.agents.worktree, wt).unwrap();
+            assert!(
+                !wt_path.exists(),
+                "{} ({mode}): held launch must not create worktree",
+                block.as_str()
+            );
+            assert!(
+                room.store.snapshot_cached().unwrap().agents.is_empty(),
+                "{} ({mode}): held launch must write no agent row",
+                block.as_str()
+            );
+            assert!(
+                crate::harness::run::list(room.store.paths())
+                    .unwrap()
+                    .is_empty(),
+                "{} ({mode}): held launch must write no run record",
+                block.as_str()
+            );
+            assert!(
+                queue_tickets().is_empty(),
+                "{} ({mode}): held launch must leave no ticket",
+                block.as_str()
+            );
+        }
+    }
+
+    let _ = std::fs::remove_file(crate::disk::paths::loop_throttle_check_cache());
+    std::fs::write(&mode_file, "allow").unwrap();
+    let trio_obj = serde_json::json!({
+        "team": "trio",
+        "worktree": "wt-trio-oversized",
+        "prompt": "ship big"
+    });
+    let oversized_pin = crate::harness::workflow_run::Pin {
+        run: wf_run.clone(),
+        step: 5,
+        attempt: 1,
+    };
+    let oversized = wf_room.launch(
+        crate::harness::block::BlockName::Team,
+        &trio_obj,
+        &room.repo,
+        &oversized_pin,
+        false,
+        None,
+    );
+    assert!(
+        matches!(oversized, Launched::Refused(ref reason) if reason.contains("max-parallel-agents")),
+        "oversized team step must refuse, not hold: {oversized:?}"
+    );
+
+    std::fs::write(&mode_file, "hold").unwrap();
+    let blocker = write_live_admitted_ticket(&room.repo);
+    for (step, block, obj) in [
+        (6, crate::harness::block::BlockName::Team, &trio_obj),
+        (7, crate::harness::block::BlockName::Agent, &agent_obj),
+    ] {
+        let pin = crate::harness::workflow_run::Pin {
+            run: wf_run.clone(),
+            step,
+            attempt: 1,
+        };
+        let req = wf_room
+            .build_open_request_for_test(block, obj, &room.repo, &pin, true, None)
+            .unwrap();
+        let Preparation::Prepared(prepared) =
+            prepare_layout(req, &mut RecordingInteraction::default()).unwrap_or_else(|err| {
+                panic!(
+                    "{}: skip_capacity must pass holds and oversized: {err:#}",
+                    block.as_str()
+                )
+            })
+        else {
+            panic!("{}: expected prepared skip launch", block.as_str());
+        };
+        assert_eq!(
+            queue_tickets().len(),
+            2,
+            "{}: skip launch must take its turn behind blocker",
+            block.as_str()
+        );
+        drop(prepared);
+        assert_eq!(queue_tickets(), vec![blocker.clone()]);
+    }
 }

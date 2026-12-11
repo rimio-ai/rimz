@@ -1913,8 +1913,10 @@ fn blocking_gate_reruns_check_past_fresh_cached_error() {
 }
 
 #[test]
-fn step_admission_still_reuses_fresh_cached_check_error() {
-    let configured = config("check = 'capacity'\ncheck-timeout = '5s'\nwait-timeout = '5s'\n");
+fn admit_once_reuses_fresh_cached_check_error_refuses_oversized_and_honours_skip() {
+    let configured = config(
+        "check = 'capacity'\ncheck-timeout = '5s'\nwait-timeout = '5s'\nmax-parallel-agents = 1\n",
+    );
     let fake = FakeHost::new();
     let groups = [(AgentKind::new_unchecked("claude"), Some(login("work")), 1)];
     let request = StartRequest {
@@ -1936,28 +1938,53 @@ fn step_admission_still_reuses_fresh_cached_check_error() {
     fake.clock.fetch_add(13_000, Ordering::SeqCst);
     *fake.check_answer.lock().unwrap() = Ok((Some(0), false));
     fake.check_stderr_line.lock().unwrap().clear();
-    let gate = admit_step_in(
-        &fake.host(),
-        &configured,
-        Path::new("/repo"),
-        Path::new("/repo"),
-        &groups,
-        false,
-    );
+    let held = admit_once_in(&fake.host(), &configured, &request, false)
+        .expect_err("admit_once must reuse the cached check error");
     assert!(
         matches!(
-            gate,
-            StepGate::Hold(ref text, Some(HoldKind::CheckFailed))
-                if text.contains("exit 1: check broke")
+            held,
+            ThrottleError::Held {
+                kind: Some(HoldKind::CheckFailed),
+                ref hold,
+            } if hold.contains("exit 1: check broke")
         ),
-        "step admission must reuse the cached check error"
+        "admit_once must return Held(CheckFailed): {held:?}"
     );
     assert_eq!(
         fake.checked_groups().len(),
         1,
-        "step admission must not rerun the check inside CHECK_REUSE_MS"
+        "admit_once must not rerun the check inside CHECK_REUSE_MS"
     );
     assert_eq!(check_errors_in(fake.as_ref(), &configured).len(), 1);
+
+    let big_groups = [(AgentKind::new_unchecked("claude"), Some(login("work")), 2)];
+    let big_request = StartRequest {
+        groups: &big_groups,
+        ..request
+    };
+    let oversized = admit_once_in(&fake.host(), &configured, &big_request, false)
+        .expect_err("oversized group must refuse rather than hold");
+    assert!(
+        matches!(
+            oversized,
+            ThrottleError::Oversized {
+                agents: 2,
+                cap: 1,
+                ..
+            }
+        ),
+        "{oversized:?}"
+    );
+
+    let skipped = admit_once_in(&fake.host(), &configured, &big_request, true)
+        .expect("skip must pass cached holds and oversized caps");
+    assert!(
+        skipped.is_some(),
+        "skip must still take its turn when the queue lock succeeds"
+    );
+    assert_eq!(fake.tickets(), 1);
+    drop(skipped);
+    assert_eq!(fake.tickets(), 0);
 }
 
 #[test]

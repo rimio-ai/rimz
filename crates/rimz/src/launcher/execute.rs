@@ -47,7 +47,6 @@ pub struct LeaderRun {
     /// The step of a script's run this launch is made for, stamped on its run.
     pub workflow_step: Option<crate::store::workflow_run::Pin>,
     pub reminder_section: Option<crate::harness::launch::ReminderSection>,
-    pub throttle_turn: Option<crate::harness::throttle::Turn>,
     pub reader: Option<String>,
     pub response_receipt: bool,
     /// When this run's first attempt launched; none before it opens. A retry's call record

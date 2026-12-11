@@ -441,6 +441,7 @@ struct Change {
     lines: Vec<AnswerLine>,
     calls: Vec<AnswerLine>,
     entries: Vec<Entry>,
+    unseen: bool,
 }
 
 impl<'a> Run<'a> {
@@ -490,6 +491,7 @@ impl<'a> Run<'a> {
             lines: Vec::new(),
             calls: Vec::new(),
             entries: Vec::new(),
+            unseen: false,
         };
         let Some(out) = change(&on_disk, &mut building) else {
             return Ok(None);
@@ -504,7 +506,9 @@ impl<'a> Run<'a> {
             &building.entries,
             guard,
         )?;
-        self.published.borrow_mut().push((on_disk, next, settled));
+        if !building.unseen {
+            self.published.borrow_mut().push((on_disk, next, settled));
+        }
         Ok(Some(out))
     }
 }
