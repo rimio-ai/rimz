@@ -279,6 +279,11 @@ exit 0
 }
 
 #[cfg(unix)]
+fn runtime_dir_beside_shim(temp: &tempfile::TempDir) -> PathBuf {
+    temp.path().join("run")
+}
+
+#[cfg(unix)]
 fn socket_listing_fixture(reply: &str) -> (tempfile::TempDir, ZellijBackend, PathBuf) {
     let (temp, shim) = support::zellij_shim(&format!(
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$(dirname \"$0\")/zellij.log\"\n{reply}\n"
@@ -286,7 +291,7 @@ fn socket_listing_fixture(reply: &str) -> (tempfile::TempDir, ZellijBackend, Pat
     // Put the runtime dir in a subdirectory: the shim lives at `temp/zellij`,
     // where `$XDG_CACHE_HOME/zellij` would otherwise land.
     let mut backend =
-        ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path().join("run"));
+        ZellijBackend::with_program_and_runtime_for_test(&shim, runtime_dir_beside_shim(&temp));
     // The fixture must never create an entry under an inherited socket root.
     backend.socket_dir = Some(temp.path().join("sock"));
     let socket = socket::spec_socket_path(&backend.cmd(), "room");
@@ -6836,7 +6841,8 @@ echo "$n" > "$dir/runs"
 "#
     ));
     // The shim is `zellij` in the temp dir, where the socket base would land.
-    let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path().join("run"));
+    let backend =
+        ZellijBackend::with_program_and_runtime_for_test(&shim, runtime_dir_beside_shim(&temp));
     (temp, backend)
 }
 

@@ -162,6 +162,7 @@ mod tests {
 
     #[test]
     fn concurrent_writers_keep_each_others_live_records() {
+        const CONTENTION_TEST_LOCK_WAIT: Duration = crate::disk::lock::LOCK_TIMEOUT;
         let dir = tempfile::tempdir().unwrap();
         let runtime = runtime(dir.path());
         // The last of 16 writers queues behind every other hold, so production's tab-chrome
@@ -170,7 +171,7 @@ mod tests {
             for id in 0..16 {
                 let runtime = &runtime;
                 scope.spawn(move || {
-                    update_within(runtime, "room", crate::disk::lock::LOCK_TIMEOUT, |tabs| {
+                    update_within(runtime, "room", CONTENTION_TEST_LOCK_WAIT, |tabs| {
                         tabs.insert(id, owner("agent"));
                         Ok(true)
                     })

@@ -286,7 +286,7 @@ pub(super) enum SidebarDock {
 pub(super) fn sidebar_dock_verdict(
     pane: &PaneTopologyPane,
     panes: &[PaneTopologyPane],
-    excluded: &HashSet<u64>,
+    closing_pane_ids: &HashSet<u64>,
 ) -> Option<SidebarDock> {
     let x = pane.pane_x?;
     let cols = pane.pane_columns?;
@@ -296,7 +296,7 @@ pub(super) fn sidebar_dock_verdict(
     let intrudes = panes.iter().any(|other| {
         other.tab_position == pane.tab_position
             && other.id != pane.id
-            && !excluded.contains(&other.id)
+            && !closing_pane_ids.contains(&other.id)
             && other.is_terminal()
             && other.pane_x.is_some_and(|other_x| other_x < cols)
     });
