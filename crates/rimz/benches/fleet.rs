@@ -618,3 +618,155 @@ fn produce_warm(bencher: Bencher, fleet: usize) {
             );
         });
 }
+
+mod hibernate_producer {
+    use super::*;
+    use rimz::config::MachineConfig;
+    use rimz::harness::cache_keepalive::SeatPolicy;
+    use rimz::harness::hibernate::{Admission, testkit as hibernate_testkit};
+    use rimz::ids::{MuxName, PaneId};
+    use rimz::pane::{PaneRef, RuntimeOwner, RuntimeOwnerKind};
+    use rimz::store::snapshot::{PaneAgent, SidebarSnapshot};
+
+    const FLEET_SIZE: usize = 200;
+    const BUILD_ID: &str = "bench-build";
+
+    struct Fixture {
+        _tempdir: TempDir,
+        paths: rimz::StatePaths,
+        runtime: rimz::RuntimePaths,
+        config: MachineConfig,
+        keep_warm: SeatPolicy,
+        snapshot: SidebarSnapshot,
+    }
+
+    impl Fixture {
+        fn new(due: usize, latched: bool) -> Self {
+            assert!(
+                due <= FLEET_SIZE,
+                "due count {due} exceeds fleet size {FLEET_SIZE}"
+            );
+            let (tempdir, paths, runtime) = workspace();
+            hibernate_testkit::publish_admission(
+                &Admission {
+                    available: true,
+                    reason: None,
+                    unload_available: true,
+                    unload_reason: None,
+                },
+                &runtime,
+            )
+            .expect("publish admission");
+            let config = MachineConfig::default();
+            let keep_warm = SeatPolicy::default();
+            let now = jiff::Timestamp::now();
+            let due_rested = now - std::time::Duration::from_secs(45 * 60);
+            let fresh_rested = now - std::time::Duration::from_secs(5 * 60);
+
+            let pane_pid = |idx: usize| 1_000 + idx as u32;
+            let mut agents = Vec::with_capacity(FLEET_SIZE);
+            let mut panes = Vec::with_capacity(FLEET_SIZE);
+            for idx in 0..FLEET_SIZE {
+                let rested = if idx < due { due_rested } else { fresh_rested };
+                let pane_id = PaneId::from_parts(MuxName::Tmux, format!("%{}", idx + 1));
+                let pid = pane_pid(idx);
+                let mut agent =
+                    rimz::testkit::agent_state("claude", &format!("fleet-{idx}"), rested);
+                agent.name = Some(format!("agent-{idx}"));
+                agent.turn_ended_at = Some(rested);
+                agent.epoch = 1;
+                agent.runtime_owner = Some(RuntimeOwner::new(
+                    RuntimeOwnerKind::Agent,
+                    format!("owner-{idx}"),
+                    5_000 + idx as u32,
+                    Some(format!("owner-{idx}")),
+                ));
+                let mut pane_ref = PaneRef::from_id(pane_id.clone());
+                pane_ref.pane_pid = Some(pid);
+                pane_ref.pane_process_start = Some(rested);
+                agent.pane = Some(pane_ref);
+                panes.push(PaneAgent {
+                    checkout: None,
+                    root_lane: false,
+                    lane: None,
+                    kind: agent.kind.clone(),
+                    kind_ordinal: None,
+                    name: agent.name.clone(),
+                    name_explicit: false,
+                    profile: agent.profile.clone(),
+                    role: None,
+                    channel: None,
+                    agent_id: Some(agent.agent_id.clone()),
+                    pane_id,
+                    pane_pid: Some(pid),
+                    worktree_path: None,
+                    worktree_branch: None,
+                });
+                agents.push(agent);
+            }
+            if latched {
+                hibernate_testkit::seed_structural_swap_verdicts(
+                    &runtime,
+                    (0..due).map(|idx| (&agents[idx], &panes[idx].pane_id, pane_pid(idx))),
+                    Some(BUILD_ID),
+                    now,
+                );
+            }
+            let mut snapshot =
+                SidebarSnapshot::build_with_agents(paths.workspace_id.clone(), agents, now);
+            *std::sync::Arc::make_mut(&mut snapshot.agent_panes) = panes;
+            Self {
+                _tempdir: tempdir,
+                paths,
+                runtime,
+                config,
+                keep_warm,
+                snapshot,
+            }
+        }
+
+        fn run_pass(&self) -> usize {
+            let mut spawns = 0usize;
+            hibernate_testkit::hibernate_idle_agents(
+                &self.snapshot,
+                &self.paths,
+                &self.runtime,
+                &self.config,
+                &self.keep_warm,
+                Some(BUILD_ID),
+                |_| {
+                    spawns += 1;
+                    true
+                },
+                |_| {},
+            );
+            spawns
+        }
+    }
+
+    #[divan::bench(args = [10, 200], sample_count = 20, sample_size = 1, skip_ext_time)]
+    fn first_pass(bencher: Bencher, due: usize) {
+        bencher
+            .with_inputs(move || Fixture::new(due, false))
+            .bench_local_refs(|fixture| {
+                let spawns = fixture.run_pass();
+                assert_eq!(
+                    spawns, 1,
+                    "first pass with {due} due must spawn one batch helper"
+                );
+            });
+    }
+
+    #[divan::bench(args = [10, 200], sample_count = 20, sample_size = 1, skip_ext_time)]
+    fn latched_steady_state(bencher: Bencher, due: usize) {
+        bencher
+            .with_inputs(move || Fixture::new(due, true))
+            .bench_local_refs(|fixture| {
+                let spawns = fixture.run_pass();
+                assert_eq!(
+                    spawns, 0,
+                    "latched pass with {due} structural verdicts must spawn zero helpers"
+                );
+            });
+    }
+}
