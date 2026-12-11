@@ -733,7 +733,6 @@ pub struct MachineConfig {
     pub remote_control: RemoteControlConfig,
     pub remote: RemoteConfig,
     pub notifications: NotificationsPrefs,
-    #[serde(default, skip_serializing_if = "PaletteConfig::is_empty")]
     pub palette: PaletteConfig,
     pub sidebar: SidebarConfig,
     pub zellij: ZellijConfig,
