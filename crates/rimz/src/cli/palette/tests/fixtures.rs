@@ -21,6 +21,7 @@ use crate::cli::palette::launch::{FoldedHistory, LaunchDataState, LaunchSetup, P
 use crate::cli::palette::model::{
     Candidate, ChildOutcome, InputMode, KeyOutcome, LaunchChildOutcome, PaletteState,
 };
+use crate::cli::palette::new_draft::PreviewOutcome;
 use crate::cli::palette::ui::{PaletteTheme, render};
 use crate::cli::palette::{Mode, prepare_repeat};
 
@@ -437,6 +438,12 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: false,
         build: build_new_picker_effort,
+    },
+    PaletteFixture {
+        name: "new.picker-effort-resolved",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_new_picker_effort_resolved,
     },
     PaletteFixture {
         name: "new.picker-effort-unchecked",
@@ -1996,6 +2003,18 @@ fn build_new_picker_model_variant() -> PaletteState {
 fn build_new_picker_effort() -> PaletteState {
     let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain --model neon");
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    state
+}
+
+fn build_new_picker_effort_resolved() -> PaletteState {
+    let mut state = ready_new_with(FoldedHistory::default());
+    type_chars(&mut state, "brain --model neon");
+    state.apply_preview_result(
+        "rimz agents launch brainstormer --model neon".to_owned(),
+        PreviewOutcome::Resolved(Some("high".to_owned())),
+    );
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     state
