@@ -106,16 +106,17 @@ fn should_compact(
 /// pacing it and compacts once the window resets while still due.
 pub fn due_compaction(
     agent: &AgentState,
+    peers: &[AgentState],
     policy: &SeatPolicy,
     harness: &HarnessConfig,
     now: Timestamp,
     compaction_blocked: impl FnOnce() -> bool,
 ) -> Option<(IdleWindow, String)> {
-    let floor = policy.idle_compact_floor(agent, harness);
+    let floor = policy.idle_compact_floor(agent, peers, harness);
     let window = fire_point(agent, floor, harness)?;
     let command = crate::agents::compact_command(agent, harness)?;
     (should_compact(agent, Some(&command), Some(window), now)
-        && policy.holding(agent, harness, now).is_none()
+        && policy.holding(agent, peers, harness, now).is_none()
         && !compaction_blocked())
     .then_some((window, command))
 }
@@ -144,11 +145,14 @@ fn compact_idle_agents_with(
     mut spawn: impl FnMut(&IdleCompactRequest) -> bool,
 ) {
     for agent in snapshot.agents.iter() {
-        let Some((_, command)) =
-            due_compaction(agent, policy, &config.harness, snapshot.now, || {
-                capacities.compaction_blocked(agent, snapshot.now)
-            })
-        else {
+        let Some((_, command)) = due_compaction(
+            agent,
+            &snapshot.agents,
+            policy,
+            &config.harness,
+            snapshot.now,
+            || capacities.compaction_blocked(agent, snapshot.now),
+        ) else {
             continue;
         };
         let record_path = fire_record_path(runtime, &agent.kind, &agent.agent_id);

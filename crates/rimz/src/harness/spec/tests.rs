@@ -2555,7 +2555,7 @@ fn profile_fast_follows_the_chain_and_skips_where_unsupported() {
 }
 
 #[test]
-fn profile_code_mode_follows_the_chain_and_renders_before_raw_args() {
+fn profile_code_mode_follows_the_chain() {
     let profiles = md_defs_off(
         &[],
         &[
@@ -3568,19 +3568,18 @@ fn team_prompt_without_base_names_the_kind_and_supported_fixes() {
         actual,
         [
             format!(
-                "team `crew` sets consensus or \
-                 append-system-prompt-files but role `worker` \
-                 (claude) has no base system prompt to compose them onto; add system-prompt-file \
-                 to role worker or its profile, or write {} with a nonempty body as the claude \
-                 harness base (run `rimz agents validate` if it did not load)",
+                "team `crew` sets consensus or a team prompt, but role `worker` \
+                 (claude) has no base system prompt to compose them onto; give role worker's \
+                 profile a body or `traits:` or pass `--system-prompt-file`, or write {} with a \
+                 nonempty body as the claude harness base (run `rimz agents validate` if it did \
+                 not load)",
                 crate::disk::paths::agents_home()
                     .join("agents/claude.md")
                     .display()
             ),
-            "team `crew` sets consensus or \
-             append-system-prompt-files but role `worker` \
-             (amp) has no base system prompt to compose them onto; add system-prompt-file to role \
-             worker or its profile"
+            "team `crew` sets consensus or a team prompt, but role `worker` \
+             (amp) has no base system prompt to compose them onto; give role worker's profile a \
+             body or `traits:` or pass `--system-prompt-file`"
                 .into(),
         ]
     );
@@ -4730,7 +4729,6 @@ fn team_seat_and_toml_profiles_follow_one_chain_and_agree_between_fresh_and_repl
     assert_eq!(replay_toml.launch.effort.as_deref(), Some("low"));
     assert_eq!(replay_toml.launch.fast, Some(false));
 
-    // Repo L under `--harness codex --model astra` keeps L's effort and re-bases onto codex.
     let repo_l_cell = profile_cell_with_selection("~repo_l", &profiles, &codex_astra, None)
         .expect("repo_l --harness codex --model astra");
     assert_eq!(repo_l_cell.kind.as_str(), "codex");

@@ -50,18 +50,21 @@ fn tune_overrides_roles_profiles_defaults_and_launched_children() {
         }
         let agent = tuned(agent, "3h");
         assert_eq!(
-            policy.horizon(&agent, &harness),
+            policy.horizon(&agent, &[], &harness),
             Some(Duration::from_secs(10800))
         );
-        assert_eq!(policy.idle_compact_floor(&agent, &harness), Some(120_000));
         assert_eq!(
-            policy.smart_compact(&agent, &harness),
+            policy.idle_compact_floor(&agent, &[], &harness),
+            Some(120_000)
+        );
+        assert_eq!(
+            policy.smart_compact(&agent, &[], &harness),
             Some(crate::store::message::AutoCompact::Percent(70))
         );
         let off = tuned(agent, "off");
-        assert_eq!(policy.horizon(&off, &harness), None);
-        assert_eq!(policy.idle_compact_floor(&off, &harness), None);
-        assert_eq!(policy.smart_compact(&off, &harness), None);
+        assert_eq!(policy.horizon(&off, &[], &harness), None);
+        assert_eq!(policy.idle_compact_floor(&off, &[], &harness), None);
+        assert_eq!(policy.smart_compact(&off, &[], &harness), None);
     }
 }
 
@@ -69,7 +72,7 @@ fn tune_overrides_roles_profiles_defaults_and_launched_children() {
 fn tune_keep_warm_still_requires_the_cache_lifetime_floor() {
     let harness = toml::from_str("[prompt_cache_ttl]\nclaude = '5m'").unwrap();
     assert_eq!(
-        SeatPolicy::default().horizon(&tuned(idle(), "3h"), &harness),
+        SeatPolicy::default().horizon(&tuned(idle(), "3h"), &[], &harness),
         None
     );
 }
@@ -814,7 +817,7 @@ fn keep_warm_global_default_yields_to_the_profile_chain_and_excludes_children() 
     .into_iter()
     .map(|profile| {
         agent.profile = profile.map(str::to_owned);
-        held.horizon(&agent, &harness)
+        held.horizon(&agent, &[], &harness)
             .map(|duration| duration.as_secs())
     })
     .collect();
@@ -833,12 +836,12 @@ fn keep_warm_global_default_yields_to_the_profile_chain_and_excludes_children() 
     );
     agent.profile = None;
     agent.launch_depth = Some(1);
-    assert_eq!(held.horizon(&agent, &harness), Some(TWO_HOURS));
+    assert_eq!(held.horizon(&agent, &[], &harness), Some(TWO_HOURS));
     agent.parent_agent_id = Some("parent".into());
-    assert_eq!(held.horizon(&agent, &harness), None);
+    assert_eq!(held.horizon(&agent, &[], &harness), None);
     agent.parent_agent_id = None;
     let disabled = toml::from_str("keep_warm = '2h'\ncache_keepalive = false").unwrap();
-    assert_eq!(held.holding(&agent, &disabled, ts(3540)), None);
+    assert_eq!(held.holding(&agent, &[], &disabled, ts(3540)), None);
 }
 
 #[test]
@@ -873,7 +876,7 @@ fn keep_warm_global_team_default_preserves_overrides_and_while_only_fallback() {
                 .keep_warm
                 .unwrap()
         });
-        held.horizon(&agent, &harness)
+        held.horizon(&agent, &[], &harness)
             .map(|duration| duration.as_secs())
     })
     .collect();
@@ -904,12 +907,12 @@ fn keep_warm_team_default_holds_seats_without_role_bindings() {
     for role in [Some("claude"), None] {
         seat.role = role.map(str::to_owned);
         assert_eq!(
-            policy.horizon(&seat, &HarnessConfig::default()),
+            policy.horizon(&seat, &[], &HarnessConfig::default()),
             Some(TWO_HOURS),
             "team default must reach role {role:?}"
         );
         assert_eq!(
-            policy.holding(&seat, &HarnessConfig::default(), ts(3540)),
+            policy.holding(&seat, &[], &HarnessConfig::default(), ts(3540)),
             Some(TWO_HOURS),
             "consumer must hold role {role:?}"
         );
@@ -964,14 +967,18 @@ roles = [
                 _ => (stage != "Done").then_some(6),
             };
             let expected = hours.map(|hours| Duration::from_secs(hours * 3600));
-            assert_eq!(held.horizon(&seat, &harness), expected, "{role} at {stage}");
             assert_eq!(
-                held.holding(&seat, &harness, ts(3540)),
+                held.horizon(&seat, &[], &harness),
+                expected,
+                "{role} at {stage}"
+            );
+            assert_eq!(
+                held.holding(&seat, &[], &harness, ts(3540)),
                 expected,
                 "consumer {role} at {stage}"
             );
             assert_eq!(
-                held.horizon(&tuned(seat.clone(), "3h"), &harness),
+                held.horizon(&tuned(seat.clone(), "3h"), &[], &harness),
                 Some(Duration::from_secs(10800)),
                 "a tune drops the while clause for {role} at {stage}"
             );
@@ -1005,20 +1012,23 @@ roles = [{role = "coder", profile = "claude"}]"#,
         }
         seat.worktree_path = Some(root.path().to_string_lossy().into_owned());
         assert_eq!(
-            held.holding(&seat, &harness, ts(3540)),
+            held.holding(&seat, &[], &harness, ts(3540)),
             harness.cache_keepalive_max
         );
     }
     seat.worktree_path = None;
-    assert_eq!(held.horizon(&seat, &harness), harness.cache_keepalive_max);
+    assert_eq!(
+        held.horizon(&seat, &[], &harness),
+        harness.cache_keepalive_max
+    );
     let off = toml::from_str("cache_keepalive_max = 'off'").unwrap();
-    assert_eq!(held.horizon(&seat, &off), None);
+    assert_eq!(held.horizon(&seat, &[], &off), None);
     let global = toml::from_str("keep_warm = '2h'\ncache_keepalive_max = 'off'").unwrap();
-    assert_eq!(held.horizon(&seat, &global), Some(TWO_HOURS));
+    assert_eq!(held.horizon(&seat, &[], &global), Some(TWO_HOURS));
     seat.keepalive_since = Some(ts(0));
     seat.pinged_at = Some(ts(5 * 3600 + 60));
     assert_eq!(
-        held.holding(&seat, &harness, ts(5 * 3600 + 3540)),
+        held.holding(&seat, &[], &harness, ts(5 * 3600 + 3540)),
         None,
         "the ping run cap still ends a while-held run"
     );
@@ -1055,7 +1065,7 @@ fn keep_warm_while_stops_on_false_alone_even_beside_an_unread_term() {
         seat.team = Some("forge".into());
         seat.role = Some("coder".into());
         seat.worktree_path = Some(root.path().to_string_lossy().into_owned());
-        assert_eq!(held.horizon(&seat, &harness), horizon, "{clause}");
+        assert_eq!(held.horizon(&seat, &[], &harness), horizon, "{clause}");
     }
 }
 
@@ -1066,32 +1076,35 @@ fn keep_warm_horizon_follows_role_or_profile_and_ttl_admission() {
     let mut solo = idle();
     solo.profile = Some("warm".into());
     assert_eq!(
-        policy(two_hours, None).horizon(&solo, &config),
+        policy(two_hours, None).horizon(&solo, &[], &config),
         Some(TWO_HOURS)
     );
-    assert_eq!(policy(None, two_hours).horizon(&solo, &config), None);
+    assert_eq!(policy(None, two_hours).horizon(&solo, &[], &config), None);
     assert_eq!(
-        policy(Some(KeepWarm::Off), None).horizon(&solo, &config),
+        policy(Some(KeepWarm::Off), None).horizon(&solo, &[], &config),
         None
     );
     solo.profile = Some("other".into());
-    assert_eq!(policy(two_hours, None).horizon(&solo, &config), None);
+    assert_eq!(policy(two_hours, None).horizon(&solo, &[], &config), None);
 
     let mut seat = idle();
     seat.profile = Some("warm".into());
     seat.team = Some("forge".into());
     seat.role = Some("coder".into());
     assert_eq!(
-        policy(None, two_hours).horizon(&seat, &config),
+        policy(None, two_hours).horizon(&seat, &[], &config),
         Some(TWO_HOURS)
     );
     assert_eq!(
-        policy(two_hours, None).horizon(&seat, &config),
+        policy(two_hours, None).horizon(&seat, &[], &config),
         None,
         "a seat's role decides, not the profile behind it"
     );
     seat.role = Some("judge".into());
-    assert_eq!(policy(two_hours, two_hours).horizon(&seat, &config), None);
+    assert_eq!(
+        policy(two_hours, two_hours).horizon(&seat, &[], &config),
+        None
+    );
 
     let held = policy(two_hours, None);
     solo.profile = Some("warm".into());
@@ -1121,7 +1134,7 @@ fn keep_warm_horizon_follows_role_or_profile_and_ttl_admission() {
         solo.kind = AgentKind::new_unchecked(kind);
         let harness: HarnessConfig = toml::from_str(harness).unwrap();
         assert_eq!(
-            held.horizon(&solo, &harness),
+            held.horizon(&solo, &[], &harness),
             expected,
             "{kind} {harness:?}"
         );
@@ -1153,18 +1166,18 @@ fn keep_warm_follows_a_project_profile_chain_and_skips_launched_children() {
         ("~cold", None),
     ] {
         agent.profile = Some(profile.into());
-        assert_eq!(held.horizon(&agent, &config), expected, "{profile}");
+        assert_eq!(held.horizon(&agent, &[], &config), expected, "{profile}");
     }
     agent.profile = Some("~warm".into());
     agent.launch_depth = Some(1);
     assert_eq!(
-        held.horizon(&agent, &config),
+        held.horizon(&agent, &[], &config),
         Some(TWO_HOURS),
         "an agent-launched peer resolves its horizon"
     );
     agent.parent_agent_id = Some("parent".into());
     assert_eq!(
-        held.horizon(&agent, &config),
+        held.horizon(&agent, &[], &config),
         None,
         "a rimz subagents child never resolves a horizon"
     );
@@ -1196,7 +1209,7 @@ fn idle_compact_floor_follows_role_then_profile_chain_then_harness() {
     ] {
         agent.profile = Some(profile.into());
         assert_eq!(
-            policy.idle_compact_floor(&agent, &harness),
+            policy.idle_compact_floor(&agent, &[], &harness),
             expected,
             "{profile}"
         );
@@ -1206,26 +1219,26 @@ fn idle_compact_floor_follows_role_then_profile_chain_then_harness() {
     agent.team = Some("forge".into());
     agent.role = Some("coder".into());
     assert_eq!(
-        policy.idle_compact_floor(&agent, &harness),
+        policy.idle_compact_floor(&agent, &[], &harness),
         Some(200_000),
         "a TOML role override outranks the profile"
     );
     agent.launch_depth = Some(1);
     assert_eq!(
-        policy.idle_compact_floor(&agent, &harness),
+        policy.idle_compact_floor(&agent, &[], &harness),
         Some(200_000),
         "an agent-launched team peer resolves its role override"
     );
     agent.role = Some("judge".into());
     assert_eq!(
-        policy.idle_compact_floor(&agent, &harness),
+        policy.idle_compact_floor(&agent, &[], &harness),
         Some(30_000),
         "a role without an override reads its profile"
     );
 
     agent.parent_agent_id = Some("parent".into());
     assert_eq!(
-        policy.idle_compact_floor(&agent, &harness),
+        policy.idle_compact_floor(&agent, &[], &harness),
         None,
         "a rimz subagents child never compacts idly"
     );
@@ -1241,7 +1254,7 @@ fn keep_warm_pings_an_idle_agent_each_window_until_the_horizon() {
         should_keepalive(
             agent,
             &config,
-            held.holding(agent, &config, ts(now)),
+            held.holding(agent, &[], &config, ts(now)),
             ts(now),
         )
     };
@@ -1270,7 +1283,7 @@ fn keep_warm_pings_an_idle_agent_each_window_until_the_horizon() {
     assert!(!due(&agent, 10_630), "horizon passed at 7210");
     assert!(
         policy(Some(KeepWarm::For(Duration::from_secs(3 * 3600))), None)
-            .holding(&agent, &config, ts(10_630))
+            .holding(&agent, &[], &config, ts(10_630))
             .is_some()
     );
     agent.turn_started_at = Some(ts(7092));
@@ -1282,7 +1295,7 @@ fn keep_warm_pings_an_idle_agent_each_window_until_the_horizon() {
     assert!(!should_keepalive(
         &agent,
         &disabled,
-        held.holding(&agent, &disabled, ts(10_632)),
+        held.holding(&agent, &[], &disabled, ts(10_632)),
         ts(10_632)
     ));
 }
@@ -1300,7 +1313,7 @@ fn keep_warm_and_the_sleeping_path_both_continue_after_done() {
         should_keepalive(
             agent,
             &config,
-            held.holding(agent, &config, ts(3540)),
+            held.holding(agent, &[], &config, ts(3540)),
             ts(3540),
         )
     };
@@ -1334,7 +1347,7 @@ fn keep_warm_holds_only_an_agent_it_can_still_ping() {
     );
     let on = HarnessConfig::default();
     let holding =
-        |agent: &AgentState, config: &HarnessConfig| held.holding(agent, config, ts(3540));
+        |agent: &AgentState, config: &HarnessConfig| held.holding(agent, &[], config, ts(3540));
     let mut solo = idle();
     solo.profile = Some("warm".into());
     assert_eq!(holding(&solo, &on), Some(TWO_HOURS));
@@ -1412,7 +1425,7 @@ fn keep_warm_holds_only_an_agent_it_can_still_ping() {
     );
 
     assert_eq!(
-        holding(&solo, &on).map(|_| held.holding(&solo, &on, ts(3600))),
+        holding(&solo, &on).map(|_| held.holding(&solo, &[], &on, ts(3600))),
         Some(None),
         "a missed window leaves the cache cold, so nothing holds it"
     );
@@ -1460,7 +1473,7 @@ fn keep_warm_holds_only_while_the_cap_permits_another_ping() {
     agent.profile = Some("warm".into());
     agent.keepalive_since = Some(ts(0));
     let due = |agent: &AgentState, now: i64| {
-        let holding = held.holding(agent, &config, ts(now));
+        let holding = held.holding(agent, &[], &config, ts(now));
         (holding, should_keepalive(agent, &config, holding, ts(now)))
     };
     agent.pinged_at = Some(ts(cap - 3541));
@@ -1477,7 +1490,10 @@ fn keep_warm_holds_only_while_the_cap_permits_another_ping() {
     );
     let mut uncapped = config.clone();
     uncapped.cache_keepalive_max = None;
-    assert!(held.holding(&agent, &uncapped, ts(cap - 3000)).is_some());
+    assert!(
+        held.holding(&agent, &[], &uncapped, ts(cap - 3000))
+            .is_some()
+    );
 }
 
 #[test]
@@ -1728,7 +1744,7 @@ fn helper_declines_a_window_spent_after_the_producer_claimed() {
         "the window filled after the producer claimed"
     );
     assert_eq!(
-        held.holding(&agent, &config, ts(3540)),
+        held.holding(&agent, &[], &config, ts(3540)),
         Some(TWO_HOURS),
         "the hold the card, idle compaction and hibernation read is unchanged"
     );
@@ -2024,7 +2040,7 @@ fn seat_policy_resolves_keep_warm_idle_compact_and_smart_compact_from_profile_an
         agent
     };
     let read = |agent: &AgentState| {
-        let configured = policy.configured_values(agent, &harness);
+        let configured = policy.configured_values(agent, &[], &harness);
         (
             configured.keep_warm.map(|(max, _)| max.as_secs()),
             configured.idle_compact,
@@ -2284,18 +2300,18 @@ fn seat_policy_keeps_home_team_seat_on_machine_team_when_repo_shadows_name() {
     repo_seat.profile = Some("~crew.lead".into());
 
     assert_eq!(
-        policy.horizon(&home_seat, &harness),
+        policy.horizon(&home_seat, &[], &harness),
         Some(Duration::from_secs(2 * 3600))
     );
     assert_eq!(
-        policy.idle_compact_floor(&home_seat, &harness),
+        policy.idle_compact_floor(&home_seat, &[], &harness),
         Some(60_000)
     );
     assert_eq!(
-        policy.smart_compact(&home_seat, &harness),
+        policy.smart_compact(&home_seat, &[], &harness),
         Some(AutoCompact::Tokens(70_000))
     );
-    let home_cfg = policy.configured_values(&home_seat, &harness);
+    let home_cfg = policy.configured_values(&home_seat, &[], &harness);
     assert_eq!(
         home_cfg.keep_warm.map(|(max, _)| max.as_secs()),
         Some(2 * 3600)
@@ -2304,22 +2320,36 @@ fn seat_policy_keeps_home_team_seat_on_machine_team_when_repo_shadows_name() {
     assert_eq!(home_cfg.smart_compact, Some(AutoCompact::Tokens(70_000)));
 
     assert_eq!(
-        policy.horizon(&repo_seat, &harness),
+        policy.horizon(&repo_seat, &[], &harness),
         Some(Duration::from_secs(5 * 3600))
     );
     assert_eq!(
-        policy.idle_compact_floor(&repo_seat, &harness),
+        policy.idle_compact_floor(&repo_seat, &[], &harness),
         Some(120_000)
     );
     assert_eq!(
-        policy.smart_compact(&repo_seat, &harness),
+        policy.smart_compact(&repo_seat, &[], &harness),
         Some(AutoCompact::Tokens(140_000))
     );
-    let repo_cfg = policy.configured_values(&repo_seat, &harness);
+    let repo_cfg = policy.configured_values(&repo_seat, &[], &harness);
     assert_eq!(
         repo_cfg.keep_warm.map(|(max, _)| max.as_secs()),
         Some(5 * 3600)
     );
     assert_eq!(repo_cfg.idle_compact, Some(120_000));
     assert_eq!(repo_cfg.smart_compact, Some(AutoCompact::Tokens(140_000)));
+
+    let mut non_role = idle();
+    non_role.kind = AgentKind::new_unchecked("claude");
+    non_role.team = Some("crew".into());
+    non_role.role = None;
+    non_role.profile = None;
+    assert_eq!(
+        policy.horizon(&non_role, std::slice::from_ref(&home_seat), &harness),
+        Some(Duration::from_secs(2 * 3600))
+    );
+    assert_eq!(
+        policy.horizon(&non_role, std::slice::from_ref(&repo_seat), &harness),
+        Some(Duration::from_secs(5 * 3600))
+    );
 }

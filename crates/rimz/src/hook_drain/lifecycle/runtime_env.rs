@@ -46,7 +46,29 @@ pub(super) fn attach_runtime_env(
     let seat = agent_state(store, agent, session).filter(crate::agents::AgentState::is_team_seat);
     let team = seat.as_ref().and_then(|state| state.team.as_deref());
     let role = seat.as_ref().and_then(|state| state.role.as_deref());
-    if let Some(block) = sample(workspace, hook_cwd, team, role) {
+    let profiles: Vec<Option<String>> = match seat.as_ref() {
+        Some(seat) => store
+            .audit_rows()
+            .ok()
+            .map(|rows| {
+                rows.iter()
+                    .filter(|peer| {
+                        peer.ended_at.is_none() && peer.team_instance() == seat.team_instance()
+                    })
+                    .map(|peer| peer.profile.clone())
+                    .collect()
+            })
+            .filter(|profiles: &Vec<Option<String>>| !profiles.is_empty())
+            .unwrap_or_else(|| vec![seat.profile.clone()]),
+        None => Vec::new(),
+    };
+    if let Some(block) = sample(
+        workspace,
+        hook_cwd,
+        team,
+        role,
+        profiles.iter().map(Option::as_deref),
+    ) {
         agent.attach_prompt_context(decoded, &block);
     }
 }

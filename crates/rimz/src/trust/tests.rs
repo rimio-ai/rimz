@@ -1134,9 +1134,6 @@ fn unconverted_profiles_and_profileless_configs_keep_pinned_hashes() {
     let profileless: ProjectConfig =
         toml::from_str("[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n")
             .unwrap();
-    // Row-less grants keep their exact pinned hash because `profiles` and
-    // `teams` remain empty arrays in the projection. A repo carrying retired
-    // TOML profile or team rows re-keys once to the row-less hash.
     assert_eq!(
         executable_surface_hash(&profileless),
         "sha256:30c6655fd7aaa92c4a37a20db523d387bb3197d63bdd818d6a598b1f8e310703",
@@ -1150,8 +1147,6 @@ fn unconverted_profiles_and_profileless_configs_keep_pinned_hashes() {
         "sha256:c4118adf4af489f7150db7e5afe331b9593e4ef17fb59c2c9cd3fd0c0fed7f8f",
     );
 
-    // Retired TOML rows carrying legacy or malformed inner keys still keep
-    // trust status readable while the loader refuses each row by name.
     for section in ["profiles", "subagents.profiles"] {
         let raw_int = project_with(&format!(
             "[{section}.bad]\nagent = 7\nappend-system-prompt-file = \"x.md\"\n"
@@ -2072,8 +2067,8 @@ fn linked_dot_rimz_keeps_trunk_hash_workflows_and_contains_definitions_against_t
     assert!(
         !entries.iter().any(|entry| matches!(
             entry,
-            crate::config::definitions::RepoDefinitionEntry::Refused(refused)
-                if refused.relative == ".rimz"
+            crate::config::definitions::RepoDefinitionEntry::Refused { relative, .. }
+                if relative == ".rimz"
         )),
         "{entries:?}"
     );
@@ -2088,8 +2083,8 @@ fn linked_dot_rimz_keeps_trunk_hash_workflows_and_contains_definitions_against_t
     assert!(
         entries.iter().any(|entry| matches!(
             entry,
-            crate::config::definitions::RepoDefinitionEntry::Refused(refused)
-                if refused.relative == "agents/escape.md"
+            crate::config::definitions::RepoDefinitionEntry::Refused { relative, .. }
+                if relative == "agents/escape.md"
         )),
         "{entries:?}"
     );

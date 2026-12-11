@@ -47,7 +47,7 @@ pub fn tune(
     change: Option<(TuneSetting, &str)>,
     by: Option<String>,
 ) -> Result<Tuned> {
-    let agent = match change {
+    let (agent, peers) = match change {
         Some((setting, raw)) => {
             let value = if raw.trim() == "reset" {
                 None
@@ -64,19 +64,26 @@ pub fn tune(
                 },
                 &workspace.session_name,
             )?;
-            store
-                .snapshot()?
+            let snapshot = store.snapshot()?;
+            let updated = snapshot
                 .agents
                 .iter()
                 .find(|updated| updated.kind == agent.kind && updated.agent_id == agent.agent_id)
                 .cloned()
-                .context("tuned session is no longer in the rollup")?
+                .context("tuned session is no longer in the rollup")?;
+            (updated, snapshot.agents)
         }
-        None => agent.clone(),
+        None => {
+            let peers = store
+                .snapshot_cached()
+                .map(|snapshot| snapshot.agents)
+                .unwrap_or_default();
+            (agent.clone(), peers)
+        }
     };
     let machine = MachineConfig::load_lenient();
     let policy = SeatPolicy::load(&machine, Some(&workspace.project_root));
-    let configured = policy.configured_values(&agent, &machine.harness);
+    let configured = policy.configured_values(&agent, &peers, &machine.harness);
     let reports = [
         setting_report(
             TuneSetting::KeepWarm,

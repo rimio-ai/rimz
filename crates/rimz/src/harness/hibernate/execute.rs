@@ -275,9 +275,14 @@ fn check_unload_holds(
     {
         return Ok(Some(Hold::AlreadyHibernating));
     }
+    let peers = store
+        .snapshot_cached()
+        .map(|snapshot| snapshot.agents)
+        .unwrap_or_default();
     if let Some(hold) = common_holds(
         store.runtime_paths(),
         agent,
+        &peers,
         Some(target.pane_id),
         focused,
         policy,
@@ -819,6 +824,7 @@ pub(super) fn run_request_with(
     let now = jiff::Timestamp::now();
     let Some(action) = plan_agent_action(
         agent,
+        &snapshot.agents,
         entry,
         &request.pane_id,
         focused,
@@ -906,6 +912,7 @@ pub(super) fn run_request_with(
                     });
                     let Some(swap) = plan_swap_action(
                         agent,
+                        &snapshot.agents,
                         entry,
                         &request.pane_id,
                         focused,

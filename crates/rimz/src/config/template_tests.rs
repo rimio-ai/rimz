@@ -64,9 +64,8 @@ fn template_defaults_deserialize_to_machine_defaults() {
     )
     .expect("template defaults parse");
 
-    // Load contexts keep the home they were loaded from.
     let parsed = MachineConfig {
-        definition_contexts: None,
+        definition_contexts: super::definitions::LoadContexts::default(),
         ..parsed
     };
     assert_eq!(

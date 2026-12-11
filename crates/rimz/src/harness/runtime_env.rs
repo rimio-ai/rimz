@@ -140,14 +140,15 @@ impl Claim {
 /// The git fence samples at `workspace.worktree_root`; the memory-file listing and
 /// board-missing paragraph scan [`scratch::nearest_team_checkout`] from `hook_cwd`
 /// up to `workspace.worktree_root`.
-pub fn sample(
+pub fn sample<'a>(
     workspace: &ResolvedWorkspace,
     hook_cwd: &Path,
     team: Option<&str>,
     role: Option<&str>,
+    member_profiles: impl IntoIterator<Item = Option<&'a str>>,
 ) -> Option<String> {
     let team = team.and_then(|name| {
-        team_stage::load_member_team(workspace, name)
+        team_stage::load_member_team(workspace, name, member_profiles)
             .map(|loaded| loaded.team)
             .inspect_err(|error| {
                 tracing::warn!(%error, "runtime environment: team listing unavailable");

@@ -1305,7 +1305,7 @@ mod agent_ref {
         assert_eq!(
             reason,
             Some(
-                "droid does not support --model; remove it or put provider-specific flags in `args`"
+                "droid does not support --model; remove it or pass provider-specific flags after `--`"
             ),
             "{stderr}"
         );

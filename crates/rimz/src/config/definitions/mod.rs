@@ -317,7 +317,7 @@ pub struct LoadedDefinitions {
     pub pack_items: Vec<PackItem>,
     pub warnings: Vec<crate::packs::Problem>,
     pack_problems: BTreeMap<PackName, Vec<Problem>>,
-    pub(in crate::config) contexts: Option<LoadContexts>,
+    pub(in crate::config) contexts: LoadContexts,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -570,17 +570,14 @@ pub(crate) enum RepoDefinitionEntry {
         relative: String,
         symlink_target: Option<PathBuf>,
     },
-    Refused(RefusedRepoDefinition),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RefusedRepoDefinition {
-    pub kind: crate::packs::ItemType,
-    pub is_file: bool,
-    pub path: PathBuf,
-    pub relative: String,
-    pub reason: String,
-    pub symlink_target: PathBuf,
+    Refused {
+        kind: crate::packs::ItemType,
+        is_file: bool,
+        path: PathBuf,
+        relative: String,
+        reason: String,
+        symlink_target: PathBuf,
+    },
 }
 
 pub(crate) fn repo_dot_rimz(
@@ -617,60 +614,65 @@ pub(crate) enum ContainedSymlink {
     },
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum SymlinkTarget {
+    Any,
+    Dir,
+    File,
+}
+
 pub(crate) fn contained_symlink(
     path: &Path,
     root: &Path,
-    expect_dir: Option<bool>,
+    expect: SymlinkTarget,
     root_label: &str,
     noun: &str,
 ) -> std::result::Result<ContainedSymlink, (PathBuf, std::io::Error)> {
     let link_target = std::fs::read_link(path).map_err(|err| (path.to_path_buf(), err))?;
-    match path.canonicalize() {
-        Ok(target) if target.starts_with(root) => match expect_dir {
-            None => Ok(ContainedSymlink::Contained {
-                target,
+    let target = match path.canonicalize() {
+        Ok(target) if target.starts_with(root) => target,
+        Ok(_) => {
+            return Ok(ContainedSymlink::Refused {
                 link_target,
-            }),
-            Some(true) => match std::fs::metadata(&target) {
-                Ok(meta) if meta.is_dir() => Ok(ContainedSymlink::Contained {
-                    target,
-                    link_target,
-                }),
-                Ok(_) => Ok(ContainedSymlink::Refused {
-                    link_target,
-                    reason: format!(
-                        "links to a non-directory; keep {noun} in a directory inside {root_label}"
-                    ),
-                }),
-                Err(error) => Ok(ContainedSymlink::Refused {
-                    link_target,
-                    reason: format!("symlink does not resolve inside {root_label}: {error}"),
-                }),
-            },
-            Some(false) => match std::fs::metadata(&target) {
-                Ok(meta) if meta.is_file() => Ok(ContainedSymlink::Contained {
-                    target,
-                    link_target,
-                }),
-                Ok(_) => Ok(ContainedSymlink::Refused {
-                    link_target,
-                    reason: format!(
-                        "links to a non-regular file; {noun} must be regular files inside {root_label}"
-                    ),
-                }),
-                Err(error) => Ok(ContainedSymlink::Refused {
-                    link_target,
-                    reason: format!("symlink does not resolve inside {root_label}: {error}"),
-                }),
-            },
+                reason: format!("links outside {root_label}; keep {noun} inside {root_label}"),
+            });
+        }
+        Err(error) => {
+            return Ok(ContainedSymlink::Refused {
+                link_target,
+                reason: format!("symlink does not resolve inside {root_label}: {error}"),
+            });
+        }
+    };
+    let mismatch = match expect {
+        SymlinkTarget::Any => None,
+        SymlinkTarget::Dir => match std::fs::metadata(&target) {
+            Ok(meta) if meta.is_dir() => None,
+            Ok(_) => Some(format!(
+                "links to a non-directory; keep {noun} in a directory inside {root_label}"
+            )),
+            Err(error) => Some(format!(
+                "symlink does not resolve inside {root_label}: {error}"
+            )),
         },
-        Ok(_) => Ok(ContainedSymlink::Refused {
+        SymlinkTarget::File => match std::fs::metadata(&target) {
+            Ok(meta) if meta.is_file() => None,
+            Ok(_) => Some(format!(
+                "links to a non-regular file; {noun} must be regular files inside {root_label}"
+            )),
+            Err(error) => Some(format!(
+                "symlink does not resolve inside {root_label}: {error}"
+            )),
+        },
+    };
+    match mismatch {
+        Some(reason) => Ok(ContainedSymlink::Refused {
             link_target,
-            reason: format!("links outside {root_label}; keep {noun} inside {root_label}"),
+            reason,
         }),
-        Err(error) => Ok(ContainedSymlink::Refused {
+        None => Ok(ContainedSymlink::Contained {
+            target,
             link_target,
-            reason: format!("symlink does not resolve inside {root_label}: {error}"),
         }),
     }
 }
@@ -701,7 +703,7 @@ pub(crate) fn repo_definition_files(
             match contained_symlink(
                 &dir,
                 &canon_rimz,
-                Some(true),
+                SymlinkTarget::Dir,
                 ".rimz/",
                 "repository definitions",
             )? {
@@ -710,14 +712,14 @@ pub(crate) fn repo_definition_files(
                     link_target: symlink_target,
                     reason,
                 } => {
-                    listed.push(RepoDefinitionEntry::Refused(RefusedRepoDefinition {
+                    listed.push(RepoDefinitionEntry::Refused {
                         kind,
                         is_file: false,
                         path: dir,
                         relative: namespace.to_owned(),
                         reason,
                         symlink_target,
-                    }));
+                    });
                     continue;
                 }
             }
@@ -751,7 +753,7 @@ pub(crate) fn repo_definition_files(
                 match contained_symlink(
                     &path,
                     &canon_rimz,
-                    Some(false),
+                    SymlinkTarget::File,
                     ".rimz/",
                     "repository definitions",
                 )? {
@@ -771,14 +773,14 @@ pub(crate) fn repo_definition_files(
                         link_target: symlink_target,
                         reason,
                     } => {
-                        listed.push(RepoDefinitionEntry::Refused(RefusedRepoDefinition {
+                        listed.push(RepoDefinitionEntry::Refused {
                             kind,
                             is_file: true,
                             path,
                             relative,
                             reason,
                             symlink_target,
-                        }));
+                        });
                     }
                 }
             }
@@ -786,9 +788,9 @@ pub(crate) fn repo_definition_files(
     }
     fn sort_key(entry: &RepoDefinitionEntry) -> (&str, &Path) {
         match entry {
-            RepoDefinitionEntry::File { relative, path, .. } => (relative.as_str(), path.as_path()),
-            RepoDefinitionEntry::Refused(refused) => {
-                (refused.relative.as_str(), refused.path.as_path())
+            RepoDefinitionEntry::File { relative, path, .. }
+            | RepoDefinitionEntry::Refused { relative, path, .. } => {
+                (relative.as_str(), path.as_path())
             }
         }
     }
@@ -857,7 +859,6 @@ struct SubagentCheck {
     allowed: BTreeSet<String>,
     /// The machine `subagents/` directory, where a listed name can be defined.
     machine_dir: PathBuf,
-    /// The repository `.rimz/subagents/` directory, when resolving repository definitions.
     project_subagents_dir: Option<PathBuf>,
 }
 
@@ -966,9 +967,6 @@ struct LoadContext {
     subagents: Option<Arc<SubagentCheck>>,
 }
 
-/// Retained machine-tier load contexts, parsed namespaces, resolved agent profiles, and trait
-/// claims from a machine load, so repository definitions and repository workflow embedded
-/// definitions build against `home > pack` without rereading machine disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadContexts {
     agents: Arc<LoadContext>,
@@ -977,6 +975,65 @@ pub struct LoadContexts {
     subagents_ns: Arc<Namespace>,
     agent_profiles: Arc<ProfilesConfig>,
     traits: Arc<BTreeMap<String, ClaimResolution>>,
+}
+
+impl Default for LoadContexts {
+    fn default() -> Self {
+        static DEFAULT: std::sync::OnceLock<LoadContexts> = std::sync::OnceLock::new();
+        DEFAULT
+            .get_or_init(|| {
+                let home = Path::new("");
+                let packs = ResolvedPacks::default();
+                let tiers = super::tiers::TierConfig::default();
+                let traits = BTreeMap::new();
+                let skills = Arc::new(SkillCatalog::new(SkillCheck::Skip, home, &packs));
+                let mut bases = BTreeMap::new();
+                let mut failed_bases = BTreeMap::new();
+                let built_in = BaseLoad {
+                    home,
+                    skills: &skills,
+                    tiers: &tiers,
+                    auto_compact_default: None,
+                    traits: &traits,
+                }
+                .built_ins(&mut bases, &mut failed_bases, None);
+                let shared = Arc::new(SharedLoadState {
+                    home: PathBuf::new(),
+                    bases,
+                    base_paths: BTreeMap::new(),
+                    built_in,
+                    failed_bases,
+                    skills,
+                    tiers,
+                    auto_compact_default: None,
+                });
+                let subagents = Arc::new(LoadContext {
+                    shared: Arc::clone(&shared),
+                    subagents: None,
+                });
+                let agents = Arc::new(LoadContext {
+                    shared,
+                    subagents: Some(Arc::new(SubagentCheck {
+                        defined: BTreeSet::new(),
+                        failed: BTreeSet::new(),
+                        problems: BTreeMap::new(),
+                        packs: BTreeSet::new(),
+                        allowed: BTreeSet::new(),
+                        machine_dir: PathBuf::from("subagents"),
+                        project_subagents_dir: None,
+                    })),
+                });
+                LoadContexts {
+                    agents,
+                    subagents,
+                    agents_ns: Arc::new(Namespace::default()),
+                    subagents_ns: Arc::new(Namespace::default()),
+                    agent_profiles: Arc::new(ProfilesConfig::default()),
+                    traits: Arc::new(traits),
+                }
+            })
+            .clone()
+    }
 }
 
 /// The inputs every resolver and seat loader in one [`load`] shares.
@@ -1341,7 +1398,7 @@ fn check_repo_embedded_file(path: &Path, root: &Path) -> Result<(), DefinitionEr
     match contained_symlink(
         path,
         root,
-        Some(false),
+        SymlinkTarget::File,
         "the workflow's directory",
         "embedded definitions",
     ) {
@@ -1387,7 +1444,7 @@ fn load_embedded_workflow_folder(
             match contained_symlink(
                 &tree_dir,
                 root,
-                None,
+                SymlinkTarget::Any,
                 "the workflow's directory",
                 "embedded definitions",
             ) {
@@ -2082,14 +2139,14 @@ fn load_resolved(
     machine_agent_profiles
         .0
         .retain(|name, _| super::split_embedded_profile(name).is_none());
-    loaded.contexts = Some(LoadContexts {
+    loaded.contexts = LoadContexts {
         agents: Arc::clone(&agents_ctx),
         subagents: Arc::clone(&subagents_ctx),
         agents_ns: Arc::new(strip_embedded(&agents)),
         subagents_ns: Arc::new(strip_embedded(&subagents)),
         agent_profiles: Arc::new(machine_agent_profiles),
         traits: Arc::new(sources.claims["traits"].clone()),
-    });
+    };
     loaded.list_tuning();
     loaded.pack_items = sources.pack_items(&loaded, &catalog);
     loaded

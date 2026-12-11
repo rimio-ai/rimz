@@ -178,15 +178,12 @@ fn closed_lane_warns_when_its_team_cannot_restore() {
     let action = LaneCase::new(LaneResumeSelector::Current, &agents)
         .current_root("/lane")
         .restore(|| {
-            Ok(LaneRestoreConfig {
+            Ok(LaneRestoreConfig::from_test_tables(
                 teams,
                 profiles,
-                subagent_profiles: ProfilesConfig::default(),
                 commands,
-                selection: crate::config::Selection::default(),
-                failed_definitions: BTreeMap::new(),
-                ..Default::default()
-            })
+                crate::config::Selection::default(),
+            ))
         })
         .run()
         .unwrap();
@@ -360,15 +357,12 @@ fn fresh_lane_rebuilds_team_and_skips_flat_roots() {
         .fresh()
         .session_backed(|_| false)
         .restore(|| {
-            Ok(LaneRestoreConfig {
+            Ok(LaneRestoreConfig::from_test_tables(
                 teams,
                 profiles,
-                subagent_profiles: ProfilesConfig::default(),
                 commands,
-                selection: crate::config::Selection::default(),
-                failed_definitions: BTreeMap::new(),
-                ..Default::default()
-            })
+                crate::config::Selection::default(),
+            ))
         })
         .run()
         .expect("fresh does not require saved conversations or matching accounts");
@@ -447,15 +441,12 @@ fn fresh_lane_materializes_new_team_launches() {
         .current_root(lane)
         .fresh()
         .restore(|| {
-            Ok(LaneRestoreConfig {
+            Ok(LaneRestoreConfig::from_test_tables(
                 teams,
                 profiles,
-                subagent_profiles: ProfilesConfig::default(),
                 commands,
-                selection: crate::config::Selection::default(),
-                failed_definitions: BTreeMap::new(),
-                ..Default::default()
-            })
+                crate::config::Selection::default(),
+            ))
         })
         .run()
         .unwrap();
@@ -793,15 +784,12 @@ fn split_team_restore(root: &Path) -> LaneRestoreConfig {
     let prompt = root.join("team.md");
     std::fs::write(&prompt, "Team instructions").unwrap();
     team.append_system_prompt_files = vec![crate::config::PromptSource::File(prompt)];
-    LaneRestoreConfig {
+    LaneRestoreConfig::from_test_tables(
         teams,
         profiles,
-        subagent_profiles: ProfilesConfig::default(),
         commands,
-        selection: crate::config::Selection::default(),
-        failed_definitions: BTreeMap::new(),
-        ..Default::default()
-    }
+        crate::config::Selection::default(),
+    )
 }
 
 fn split_member(id: &str, role: &str, secs_ago: i64) -> AgentState {
@@ -840,7 +828,7 @@ fn lane_split_keeps_the_fresh_role_and_team_prompt_layers() {
     let restore = split_team_restore(root.path());
     let fresh = crate::harness::spec::resolve_team(
         "forge",
-        &restore.teams,
+        restore.teams(),
         &restore.profiles,
         &restore.commands,
     )
@@ -878,7 +866,7 @@ fn lane_split_warns_with_the_missing_teams_definition_cause() {
     let mut expected = Vec::new();
     for cause in [None, Some(failure), Some(multiple.as_str())] {
         let mut restore = split_team_restore(root.path());
-        restore.teams.0.clear();
+        restore.clear_teams();
         if let Some(cause) = cause {
             restore
                 .failed_definitions
@@ -958,12 +946,12 @@ fn lane_split_rejected_team_prompt_keeps_the_solo_profile() {
     assert_eq!(
         warnings,
         [format!(
-            "cannot restore team `forge` in #lane: team `forge` sets consensus \
-         or append-system-prompt-files but role `planner` (claude) has no base system prompt to \
-         compose them onto; add system-prompt-file to role planner or its profile, or write {} \
-         with a nonempty body as the claude harness base (run `rimz agents validate` if it did not \
-         load); members @planner#lane (@closed) resume as individual sessions \
-         without the team's prompt layers",
+            "cannot restore team `forge` in #lane: team `forge` sets consensus or a team prompt, \
+             but role `planner` (claude) has no base system prompt to compose them onto; give \
+             role planner's profile a body or `traits:` or pass `--system-prompt-file`, or write \
+             {} with a nonempty body as the claude harness base (run `rimz agents validate` if it \
+             did not load); members @planner#lane (@closed) resume as individual sessions without \
+             the team's prompt layers",
             crate::disk::paths::agents_home()
                 .join("agents/claude.md")
                 .display()
@@ -975,7 +963,7 @@ fn lane_split_rejected_team_prompt_keeps_the_solo_profile() {
 fn lane_split_groups_missing_team_notices_and_excludes_skipped_members() {
     let root = tempfile::tempdir().unwrap();
     let mut restore = split_team_restore(root.path());
-    restore.teams.0.clear();
+    restore.clear_teams();
     let agents = [
         split_member("live", "coder", 1),
         split_member("older", "planner", 4),
@@ -1109,7 +1097,7 @@ fn lane_split_notices_follow_solo_warnings_in_first_affected_member_order() {
 fn lane_split_notices_exclude_members_skipped_for_unsupported_prompts() {
     let root = tempfile::tempdir().unwrap();
     let mut restore = split_team_restore(root.path());
-    restore.teams.0.clear();
+    restore.clear_teams();
     let mut unsupported = profile("claude");
     unsupported.append_system_prompt_files = vec![crate::config::PromptSource::Text {
         origin: "/solo.md".into(),
@@ -1300,15 +1288,12 @@ fn lane_all_closed_restores_team_first_within_the_cap() {
             .current_root("/lane")
             .max(max)
             .restore(|| {
-                Ok(LaneRestoreConfig {
+                Ok(LaneRestoreConfig::from_test_tables(
                     teams,
                     profiles,
-                    subagent_profiles: ProfilesConfig::default(),
                     commands,
-                    selection: crate::config::Selection::default(),
-                    failed_definitions: BTreeMap::new(),
-                    ..Default::default()
-                })
+                    crate::config::Selection::default(),
+                ))
             })
             .run()
             .unwrap();
@@ -1358,15 +1343,12 @@ fn lane_restore_gives_a_team_and_a_standalone_agent_in_one_channel_distinct_tabs
         .current_root("/lane")
         .max(128)
         .restore(|| {
-            Ok(LaneRestoreConfig {
+            Ok(LaneRestoreConfig::from_test_tables(
                 teams,
                 profiles,
-                subagent_profiles: ProfilesConfig::default(),
                 commands,
-                selection: crate::config::Selection::default(),
-                failed_definitions: BTreeMap::new(),
-                ..Default::default()
-            })
+                crate::config::Selection::default(),
+            ))
         })
         .run()
         .unwrap();
@@ -1446,10 +1428,10 @@ fn recovery_plan_gives_colliding_teams_unique_labels_and_relabels_flat_past_them
         in_lane(agent("claude", "flat-a", "/lane", 7), "auth"),
         in_lane(agent("codex", "flat-b", "/lane", 8), "auth"),
     ];
-    let (team_plan, flat_agents) = split_team_and_flat_with(
+    let (team_plan, flat_agents) = split_team_and_flat(
         &agents,
         &AccountsConfig::default(),
-        TeamTiers::single(&teams),
+        &crate::config::effective::LaunchAgents::from_test_teams(teams.clone()),
         &profiles,
         &commands,
         &crate::config::Selection::default(),
@@ -1506,15 +1488,12 @@ fn closed_lane_restore_orders_team_and_flat_tabs_by_freshness() {
         .current_root("/lane")
         .max(128)
         .restore(|| {
-            Ok(LaneRestoreConfig {
+            Ok(LaneRestoreConfig::from_test_tables(
                 teams,
                 profiles,
-                subagent_profiles: ProfilesConfig::default(),
                 commands,
-                selection: crate::config::Selection::default(),
-                failed_definitions: BTreeMap::new(),
-                ..Default::default()
-            })
+                crate::config::Selection::default(),
+            ))
         })
         .run()
         .unwrap();
@@ -1555,15 +1534,12 @@ fn lane_all_closed_drops_launched_children_of_team_and_flat_roots() {
         .current_root("/lane")
         .max(128)
         .restore(|| {
-            Ok(LaneRestoreConfig {
+            Ok(LaneRestoreConfig::from_test_tables(
                 teams,
                 profiles,
-                subagent_profiles: ProfilesConfig::default(),
                 commands,
-                selection: crate::config::Selection::default(),
-                failed_definitions: BTreeMap::new(),
-                ..Default::default()
-            })
+                crate::config::Selection::default(),
+            ))
         })
         .run()
         .unwrap();
@@ -1761,15 +1737,12 @@ fn lane_recovery_materializes_team_first_and_fails_strictly() {
         .current_root(&lane)
         .max(3)
         .restore(|| {
-            Ok(LaneRestoreConfig {
+            Ok(LaneRestoreConfig::from_test_tables(
                 teams,
                 profiles,
-                subagent_profiles: ProfilesConfig::default(),
                 commands,
-                selection: crate::config::Selection::default(),
-                failed_definitions: BTreeMap::new(),
-                ..Default::default()
-            })
+                crate::config::Selection::default(),
+            ))
         })
         .run()
         .unwrap();
@@ -2083,15 +2056,12 @@ fn lane_restore_routes_recordless_session_on_its_own_account_availability() {
         .current_root("/lane")
         .accounts(&accounts)
         .restore(|| {
-            Ok(LaneRestoreConfig {
-                teams: TeamsConfig::default(),
-                profiles: profiles.clone(),
-                subagent_profiles: ProfilesConfig::default(),
-                commands: CommandsConfig::default(),
-                selection: selection.clone(),
-                failed_definitions: BTreeMap::new(),
-                ..Default::default()
-            })
+            Ok(LaneRestoreConfig::from_test_tables(
+                TeamsConfig::default(),
+                profiles.clone(),
+                CommandsConfig::default(),
+                selection.clone(),
+            ))
         })
         .run()
         .expect("lane restore should succeed");
@@ -2255,27 +2225,28 @@ fn lane_resume_keeps_home_team_seat_on_machine_team_when_repo_shadows_name() {
     repo_lead.mode = None;
     repo_lead.record = Some(Box::default());
 
-    let agents = [home_lead, repo_lead];
-    let action = LaneCase::new(LaneResumeSelector::Current, &agents)
-        .current_root(&cwd)
-        .restore(move || Ok(restore_cfg))
-        .run()
-        .expect("plan lane resume");
-    let LaneResumeAction::RestoreClosed { plan, .. } = action else {
-        panic!("expected RestoreClosed, got {action:?}");
-    };
-    assert_eq!(
-        plan.recovery.entries.len(),
-        2,
-        "{:?}",
-        plan.recovery.entries
-    );
-
-    let mut home_prompt = None;
-    let mut repo_prompt = None;
-    for entry in &plan.recovery.entries {
-        let RecoveryEntry::Team(tab) = entry else {
-            panic!("expected Team recovery entry, got {entry:?}");
+    let plan_for = |lead: AgentState| {
+        let restore_cfg = restore_cfg.clone();
+        let agents = [lead];
+        let action = LaneCase::new(LaneResumeSelector::Current, &agents)
+            .current_root(&cwd)
+            .restore(move || Ok(restore_cfg))
+            .run()
+            .expect("plan lane resume");
+        let LaneResumeAction::RestoreClosed { plan, .. } = action else {
+            panic!("expected RestoreClosed, got {action:?}");
+        };
+        assert_eq!(
+            plan.recovery.entries.len(),
+            1,
+            "{:?}",
+            plan.recovery.entries
+        );
+        let RecoveryEntry::Team(tab) = &plan.recovery.entries[0] else {
+            panic!(
+                "expected Team recovery entry, got {:?}",
+                plan.recovery.entries[0]
+            );
         };
         let cell = tab.layout.agent_cells().next().expect("lead cell");
         let prompt_text = cell
@@ -2288,16 +2259,104 @@ fn lane_resume_keeps_home_team_seat_on_machine_team_when_repo_shadows_name() {
             })
             .unwrap_or_default()
             .to_owned();
-        match cell.launch.profile.as_deref() {
-            Some("crew.lead") => home_prompt = Some((cell.launch.mode, prompt_text)),
-            Some("~crew.lead") => repo_prompt = Some((cell.launch.mode, prompt_text)),
-            other => panic!("unexpected profile {other:?}"),
-        }
-    }
-    let (home_mode, home_text) = home_prompt.expect("home seat resumed");
-    let (repo_mode, repo_text) = repo_prompt.expect("repo seat resumed");
+        (cell.launch.profile.clone(), cell.launch.mode, prompt_text)
+    };
+    let (home_profile, home_mode, home_text) = plan_for(home_lead);
+    let (repo_profile, repo_mode, repo_text) = plan_for(repo_lead);
+    assert_eq!(home_profile.as_deref(), Some("crew.lead"));
     assert_eq!(home_mode, Some(PermissionMode::Ask));
     assert!(home_text.contains("Home crew body."), "{home_text}");
+    assert_eq!(repo_profile.as_deref(), Some("~crew.lead"));
     assert_eq!(repo_mode, Some(PermissionMode::Yolo));
     assert!(repo_text.contains("Repo crew body."), "{repo_text}");
+}
+
+#[test]
+fn lane_resume_restores_repo_team_with_non_role_cell_as_one_repo_tab() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::create_dir_all(home.path().join("teams")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/teams")).unwrap();
+    std::fs::write(
+        home.path().join("agents/reviewer.md"),
+        "---\ndescription: Home reviewer\nharness: claude\n---\nHome reviewer.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("teams/crew.md"),
+        "---\ndescription: Home crew\nleader: lead\nstages: [HomeStage]\nroles:\n  - role: lead\n    profile: reviewer\n    mode: ask\n    owns: [HomeStage]\n  - role: helper\n    profile: reviewer\n---\nHome crew body.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".rimz/agents/reviewer.md"),
+        "---\ndescription: Repo reviewer\nharness: claude\n---\nRepo reviewer.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".rimz/teams/crew.md"),
+        "---\ndescription: Repo crew\nlayout: \"lead, claude\"\nleader: lead\nstages: [RepoStage]\nroles:\n  - role: lead\n    profile: reviewer\n    mode: yolo\n    owns: [RepoStage]\n---\nRepo crew body.\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let machine =
+        crate::config::MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path())
+            .unwrap();
+    assert!(
+        machine.notices.definition_errors.is_empty(),
+        "{:?}",
+        machine.notices.definition_errors
+    );
+    let restore_cfg =
+        LaneRestoreConfig::load_with_roots(&machine, project.path(), home.path(), |_, _, _| None)
+            .expect("lane restore config");
+
+    let cwd = project.path().to_string_lossy().into_owned();
+    let mut repo_lead = agent("claude", "repo-lead", &cwd, 1);
+    repo_lead.profile = Some("~crew.lead".into());
+    repo_lead.team = Some("crew".into());
+    repo_lead.role = Some("lead".into());
+    repo_lead.lane = Some(checkout_lane(&cwd));
+    repo_lead.mode = None;
+    repo_lead.record = Some(Box::default());
+
+    let mut bare_cell = agent("claude", "repo-bare", &cwd, 2);
+    bare_cell.profile = None;
+    bare_cell.team = Some("crew".into());
+    bare_cell.role = None;
+    bare_cell.lane = Some(checkout_lane(&cwd));
+    bare_cell.mode = None;
+    bare_cell.record = Some(Box::default());
+
+    let agents = [repo_lead, bare_cell];
+    let action = LaneCase::new(LaneResumeSelector::Current, &agents)
+        .current_root(&cwd)
+        .restore(move || Ok(restore_cfg))
+        .run()
+        .expect("plan lane resume");
+    let LaneResumeAction::RestoreClosed { plan, .. } = action else {
+        panic!("expected RestoreClosed, got {action:?}");
+    };
+    assert_eq!(
+        plan.recovery.entries.len(),
+        1,
+        "repo team with non-role cell must restore as one repo tab, got: {:?}",
+        plan.recovery.entries
+    );
+    let RecoveryEntry::Team(tab) = &plan.recovery.entries[0] else {
+        panic!("expected Team entry, got {:?}", plan.recovery.entries[0]);
+    };
+    assert!(
+        tab.cohort
+            .seeds
+            .iter()
+            .all(|seed| matches!(seed, CohortSeed::Resume(_))),
+        "expected both cells resumed without fresh refill, got {:?}",
+        tab.cohort.seeds
+    );
+    assert_eq!(tab.cohort.seeds.len(), 2);
+    let lead_cell = tab.layout.agent_cells().next().expect("lead cell");
+    assert_eq!(lead_cell.launch.profile.as_deref(), Some("~crew.lead"));
+    assert_eq!(lead_cell.launch.mode, Some(PermissionMode::Yolo));
 }

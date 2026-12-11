@@ -235,7 +235,7 @@ pub(crate) fn compact_agents(
 ) {
     let mut peers = None;
     for agent in snapshot.agents.iter() {
-        let threshold = policy.smart_compact(agent, &config.harness);
+        let threshold = policy.smart_compact(agent, &snapshot.agents, &config.harness);
         let verdict = reminder_due(
             snapshot,
             agent,

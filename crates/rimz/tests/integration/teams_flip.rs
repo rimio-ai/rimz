@@ -4622,8 +4622,6 @@ fn a_resumed_member_is_owed_its_stage_the_leaders_continue_or_nothing() {
 #[test]
 fn a_roleless_teams_named_leader_takes_the_resume_continue() {
     let mut woken = Vec::new();
-    // Built-in `peer` is the roleless team (`layout = "claude,codex"`, `leader = "claude"` at
-    // ordinal 0; `codex` at ordinal 1); Markdown team definitions always require declared roles.
     for (name, kind, ordinal) in [("lead", "claude", 0), ("other", "codex", 1)] {
         let fixture = Fixture::new();
         fixture.env.install_agent_hooks("codex");
@@ -5410,5 +5408,110 @@ fn pid_namespaced_commit_resolves_caller_without_reaping_or_overwriting_host_sna
         std::fs::read(&latest_path).expect("read latest.json after private-ns commit"),
         before_latest,
         "private-ns commit must not overwrite snapshots/latest.json or expel host agents"
+    );
+}
+
+#[test]
+fn home_cohort_flips_and_resolves_leader_on_home_team_when_repo_shadows_name() {
+    let fixture = Fixture::new();
+    std::fs::create_dir_all(fixture.env.project_root.join(".rimz/teams")).unwrap();
+    std::fs::write(
+        fixture.env.project_root.join(".rimz/teams/forge.md"),
+        "---\ndescription: Repo forge\nleader: reviewer\nstages: [Ship, Audit]\nroles:\n  - role: coder\n    profile: worker\n    owns: [Ship]\n  - role: reviewer\n    profile: worker\n    owns: [Audit]\n---\nRepo forge.\n",
+    )
+    .unwrap();
+    success(
+        fixture
+            .env
+            .rimz()
+            .args(["trust", "grant"])
+            .output()
+            .unwrap(),
+    );
+
+    let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);
+    let store = fixture.env.store();
+    fixture.register(&fixture.env.project_root);
+    for (role, pane) in [("coder", "terminal_1"), ("reviewer", "terminal_2")] {
+        let launched = EventEnvelope::agent_launched(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            &AgentKind::new_unchecked("claude"),
+            AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: AgentSessionId::from(format!("launch_{role}")),
+                launch_id: Some(AgentSessionId::from(format!("launch_{role}"))),
+                agent_name: role.to_owned(),
+                agent_name_explicit: true,
+                launch: rimz::agents::LaunchParams {
+                    team: Some("forge".to_owned()),
+                    role: Some(role.to_owned()),
+                    profile: Some(format!("forge.{role}")),
+                    lane: Some(crate::common::wait::stamped_lane(
+                        &fixture.env,
+                        &fixture.env.project_root,
+                        "feature-team",
+                    )),
+                    ..Default::default()
+                },
+                state: AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: None,
+                runtime_owner: None,
+                worktree_path: Some(fixture.env.project_root.display().to_string()),
+                worktree_branch: Some("feature-team".to_owned()),
+                prompt: None,
+                description: None,
+            },
+        );
+        store.append_event(&launched).unwrap();
+        fixture.hook(role, "SessionStart", Some(pane));
+        fixture.hook(role, "UserPromptSubmit", Some(pane));
+    }
+    fixture.live_panes(&["terminal_1", "terminal_2"]);
+    let board = fixture.board();
+    std::fs::write(&board, BOARD).unwrap();
+
+    let flip = fixture
+        .command()
+        .args([
+            "teams",
+            "flip",
+            "Review",
+            "--team",
+            "forge",
+            "home stage handoff",
+        ])
+        .output()
+        .expect("run teams flip");
+    let stdout = String::from_utf8_lossy(&flip.stdout);
+    let stderr = String::from_utf8_lossy(&flip.stderr);
+    assert!(
+        flip.status.success(),
+        "home cohort must flip using home stages, got status {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        flip.status
+    );
+    assert!(
+        stdout.contains("Flipped Build -> Review"),
+        "expected home stage transition in stdout: {stdout}"
+    );
+
+    let show = fixture
+        .command()
+        .args(["agents", "show", "@leader#feature-team", "--json"])
+        .output()
+        .expect("run agents show @leader");
+    let show_stdout = String::from_utf8_lossy(&show.stdout);
+    let show_stderr = String::from_utf8_lossy(&show.stderr);
+    assert!(
+        show.status.success(),
+        "@leader must resolve against home cohort leader, got {:?}\nstdout: {show_stdout}\nstderr: {show_stderr}",
+        show.status
+    );
+    let shown: serde_json::Value = serde_json::from_str(&show_stdout).expect("parse show json");
+    assert_eq!(
+        shown["agent"]["role"].as_str(),
+        Some("coder"),
+        "home cohort @leader must resolve to home leader `coder`, not repo leader `reviewer`: {shown}"
     );
 }

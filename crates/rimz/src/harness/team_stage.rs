@@ -336,12 +336,21 @@ pub fn flip_cohort(request: CohortFlipRequest<'_>) -> Result<CohortFlip, CohortF
         Some(team_name),
         &machine.agents.commands,
     )?;
-    let team = effective.teams.0.get(team_name).ok_or_else(|| {
-        CohortFlipErr::TeamUnconfigured(
-            effective
-                .definition_failure_for(team_name)
-                .unwrap_or_else(|| format!("team `{team_name}` is no longer configured")),
-        )
+    let teams = effective.teams_for_cohort(
+        Some(team_name),
+        cohort
+            .members
+            .iter()
+            .map(|member| member.profile.as_deref()),
+    );
+    let include_repo = std::ptr::eq(teams, &effective.teams);
+    let team = teams.0.get(team_name).ok_or_else(|| {
+        let detail = effective
+            .block_failed_team_with_repo(team_name, include_repo)
+            .err()
+            .map(|err| err.to_string())
+            .unwrap_or_else(|| format!("team `{team_name}` is no longer configured"));
+        CohortFlipErr::TeamUnconfigured(detail)
     })?;
     let by = match request.member {
         Some(agent) => {
@@ -752,17 +761,21 @@ pub fn rewake_resumed(
     else {
         return Ok(ResumeWake::Nobody);
     };
-    let loaded = match load_member_team(workspace, name) {
+    let members = cohort_members(&audit.agents, member)
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    let loaded = match load_member_team(
+        workspace,
+        name,
+        members.iter().map(|agent| agent.profile.as_deref()),
+    ) {
         Ok(loaded) => loaded,
         Err(err) => {
             warn!(error = %err, "resume: failed to load team configuration");
             return Ok(ResumeWake::Nobody);
         }
     };
-    let members = cohort_members(&audit.agents, member)
-        .into_iter()
-        .cloned()
-        .collect::<Vec<_>>();
     let rewake = with_rewake(
         workspace,
         store,
@@ -928,7 +941,16 @@ fn react_lifecycle(
                     && member.parent_agent_id.is_none()
             });
         let registered_team = registered_member.and_then(|member| {
-            load_member_team(workspace, member.team.as_deref()?)
+            let profiles = audit.as_ref().map_or_else(
+                || vec![member.profile.as_deref()],
+                |audit| {
+                    cohort_members(&audit.agents, member)
+                        .into_iter()
+                        .map(|peer| peer.profile.as_deref())
+                        .collect()
+                },
+            );
+            load_member_team(workspace, member.team.as_deref()?, profiles)
                 .inspect_err(|err| {
                     warn!(error = %err, "lifecycle: failed to load team configuration");
                 })
@@ -1043,18 +1065,24 @@ pub(super) enum MemberTeamErr {
     Effective(#[from] crate::config::effective::EffectiveConfigErr),
 }
 
-pub(super) fn load_member_team(
+pub(super) fn load_member_team<'a>(
     workspace: &ResolvedWorkspace,
     name: &str,
+    member_profiles: impl IntoIterator<Item = Option<&'a str>>,
 ) -> Result<crate::config::effective::LoadedTeam, MemberTeamErr> {
     let machine = MachineConfig::load()?;
-    crate::config::effective::load_effective_team(&machine, Some(&workspace.project_root), name)?
-        .ok_or_else(|| {
-            crate::config::effective::EffectiveConfigErr::FailedDefinition(format!(
-                "team `{name}` is no longer configured"
-            ))
-            .into()
-        })
+    crate::config::effective::load_effective_team(
+        &machine,
+        Some(&workspace.project_root),
+        name,
+        member_profiles,
+    )?
+    .ok_or_else(|| {
+        crate::config::effective::EffectiveConfigErr::FailedDefinition(format!(
+            "team `{name}` is no longer configured"
+        ))
+        .into()
+    })
 }
 
 /// The pipeline as every human surface prints it: `A → [current] → Done`, terminal stage included.

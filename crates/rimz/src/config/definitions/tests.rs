@@ -3566,6 +3566,49 @@ fn names_and_kind_bases_are_validated() {
 }
 
 #[test]
+fn home_definition_checks_name_and_claims_collision_before_frontmatter() {
+    let root = fixture();
+    write(root.path(), "agents/worker.md", "No frontmatter here.\n");
+    definition(
+        root.path(),
+        "subagents/worker.md",
+        "harness: claude",
+        "Valid subagent.",
+    );
+    write(root.path(), "agents/peer.md", "No frontmatter here.\n");
+
+    let loaded = load_checked(root.path());
+    assert!(!loaded.agent_profiles.0.contains_key("worker"));
+    assert!(!loaded.subagent_profiles.0.contains_key("worker"));
+    assert_eq!(
+        loaded.failed.get("worker"),
+        Some(&BTreeSet::from([
+            root.path().join("agents/worker.md"),
+            root.path().join("subagents/worker.md"),
+        ]))
+    );
+    assert!(
+        loaded.errors.iter().any(|err| {
+            err.path == root.path().join("subagents/worker.md")
+                && err.message.contains("declared by both")
+        }),
+        "missing-frontmatter agents/worker.md must claim `worker` ahead of frontmatter split: {:?}",
+        loaded.errors
+    );
+
+    let peer_path = root.path().join("agents/peer.md");
+    let peer_error = loaded
+        .errors
+        .iter()
+        .find(|err| err.path == peer_path)
+        .unwrap_or_else(|| panic!("expected peer error: {:?}", loaded.errors));
+    assert!(
+        peer_error.message.contains("peer") && !peer_error.message.contains("frontmatter"),
+        "reserved name must fail before frontmatter split: {peer_error}"
+    );
+}
+
+#[test]
 fn non_prompt_kind_bases_are_refused_before_their_contents() {
     let mut actual = Vec::new();
     let mut expected = Vec::new();
@@ -8418,21 +8461,17 @@ fn shadowed_qualified_foreign_parent_failure_is_reported_once() {
 
 #[test]
 fn machine_config_retains_load_contexts_with_kind_bases_only() {
-    assert!(
-        crate::config::MachineConfig::default()
-            .definition_contexts
-            .is_none()
-    );
+    let default_contexts = crate::config::MachineConfig::default().definition_contexts;
+    assert!(default_contexts.agents.shared.bases.contains_key("claude"));
+    assert!(default_contexts.agents.shared.base_paths.is_empty());
+    assert!(default_contexts.agents_ns.definitions.is_empty());
 
     let root = fixture();
     let cfg_path = root.path().join("config.toml");
     let first = crate::config::MachineConfig::parse_text(&cfg_path, "", root.path()).unwrap();
     let second = crate::config::MachineConfig::parse_text(&cfg_path, "", root.path()).unwrap();
     assert_eq!(first, second);
-    let contexts = first
-        .definition_contexts
-        .as_ref()
-        .expect("machine load retains definition load contexts");
+    let contexts = &first.definition_contexts;
     assert!(contexts.agents.shared.bases.contains_key("claude"));
     assert!(contexts.agents.subagents.is_some());
     assert!(contexts.subagents.subagents.is_none());
@@ -11889,8 +11928,8 @@ fn repo_definition_files_lists_four_namespaces_with_reserved_skips_and_home_excl
         .iter()
         .map(|entry| match entry {
             RepoDefinitionEntry::File { kind, relative, .. } => (*kind, relative.clone()),
-            RepoDefinitionEntry::Refused(refused) => {
-                panic!("unexpected refused entry: {refused:?}")
+            RepoDefinitionEntry::Refused { .. } => {
+                panic!("unexpected refused entry: {entry:?}")
             }
         })
         .collect();
@@ -11992,7 +12031,17 @@ fn repo_definition_files_contains_symlinks_to_dot_rimz_without_reading_outside_t
                 symlink_target,
                 ..
             } => allowed.push((relative, symlink_target)),
-            RepoDefinitionEntry::Refused(item) => refused.push(item),
+            RepoDefinitionEntry::Refused {
+                kind,
+                is_file,
+                relative,
+                reason,
+                symlink_target,
+                ..
+            } => {
+                assert!(!reason.is_empty(), "{relative}");
+                refused.push((kind, is_file, relative, symlink_target));
+            }
         }
     }
     assert_eq!(
@@ -12008,20 +12057,8 @@ fn repo_definition_files_contains_symlinks_to_dot_rimz_without_reading_outside_t
         ]
     );
 
-    let refused_keys: Vec<(crate::packs::ItemType, bool, String, PathBuf)> = refused
-        .iter()
-        .map(|item| {
-            assert!(!item.reason.is_empty(), "{item:?}");
-            (
-                item.kind,
-                item.is_file,
-                item.relative.clone(),
-                item.symlink_target.clone(),
-            )
-        })
-        .collect();
     assert_eq!(
-        refused_keys,
+        refused,
         vec![
             (
                 crate::packs::ItemType::Agents,
@@ -12061,11 +12098,13 @@ fn repo_definition_files_contains_symlinks_to_dot_rimz_without_reading_outside_t
     assert_eq!(root_entries.len(), 2, "{root_entries:?}");
     assert!(matches!(
         &root_entries[0],
-        RepoDefinitionEntry::Refused(item)
-            if item.kind == crate::packs::ItemType::Agents
-                && item.is_file
-                && item.relative == "agents/escape.md"
-                && item.symlink_target == outside_file
+        RepoDefinitionEntry::Refused {
+            kind: crate::packs::ItemType::Agents,
+            is_file: true,
+            relative,
+            symlink_target,
+            ..
+        } if relative == "agents/escape.md" && *symlink_target == outside_file
     ));
     assert!(matches!(
         &root_entries[1],

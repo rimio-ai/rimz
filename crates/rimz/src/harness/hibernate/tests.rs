@@ -1913,6 +1913,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
     assert_eq!(
         plan_agent_action(
             &agent,
+            &[],
             None,
             &pane,
             false,
@@ -1926,6 +1927,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
     assert_eq!(
         plan_agent_action(
             &agent,
+            &[],
             None,
             &pane,
             false,
@@ -1939,6 +1941,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
     assert_eq!(
         plan_agent_action(
             &agent,
+            &[],
             Some(&swap_entry(0)),
             &pane,
             false,
@@ -1952,6 +1955,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
     assert_eq!(
         plan_agent_action(
             &agent,
+            &[],
             Some(&swap_entry(3)),
             &pane,
             false,
@@ -1965,6 +1969,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
     assert_eq!(
         plan_agent_action(
             &agent,
+            &[],
             Some(&swap_entry(3)),
             &pane,
             false,
@@ -1979,6 +1984,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
     assert_eq!(
         plan_agent_action(
             &agent,
+            &[],
             None,
             &pane,
             false,
@@ -1997,6 +2003,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
     assert_eq!(
         plan_agent_action(
             &agent,
+            &[],
             None,
             &pane,
             false,
@@ -2021,6 +2028,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
     assert_eq!(
         plan_agent_action(
             &agent,
+            &[],
             None,
             &pane,
             false,
@@ -2034,6 +2042,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
     assert_eq!(
         plan_agent_action(
             &agent,
+            &[],
             Some(&swap_entry(3)),
             &pane,
             false,
@@ -2056,6 +2065,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
         assert_eq!(
             plan_agent_action(
                 &agent,
+                &[],
                 None,
                 &pane,
                 false,
@@ -2070,6 +2080,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
         assert_eq!(
             plan_agent_action(
                 &agent,
+                &[],
                 None,
                 &pane,
                 false,
@@ -2084,6 +2095,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
         assert_eq!(
             plan_agent_action(
                 &agent,
+                &[],
                 None,
                 &pane,
                 false,
@@ -2104,6 +2116,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
     assert_eq!(
         plan_agent_action(
             &agent,
+            &[],
             Some(&unloaded_entry),
             &pane,
             false,
@@ -2125,6 +2138,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
     assert_eq!(
         plan_agent_action(
             &agent,
+            &[],
             None,
             &pane,
             false,
@@ -2500,7 +2514,17 @@ fn refused_automatic_unload_falls_through_to_swap_until_the_next_rest() {
 
     let policy = Policy::lenient(&config, &SeatPolicy::default());
     let plan = |agent: &AgentState, at: jiff::Timestamp| {
-        plan_agent_action(agent, None, &pane, false, &policy, &admission, &runtime, at)
+        plan_agent_action(
+            agent,
+            &[],
+            None,
+            &pane,
+            false,
+            &policy,
+            &admission,
+            &runtime,
+            at,
+        )
     };
     assert_eq!(
         plan(&agent, now),
@@ -2652,15 +2676,17 @@ fn automatic_unload_honors_trusted_room_keep_warm_for_linked_worktree_and_refuse
     let loaded_err = crate::config::effective::load(&config, &project).err();
     let room_seat = SeatPolicy::load(&config, Some(&project));
     assert!(
-        room_seat.holding(&agent, &config.harness, now).is_some(),
+        room_seat
+            .holding(&agent, &[], &config.harness, now)
+            .is_some(),
         "trusted room project root must load keep-warm for @warm (err={loaded_err:?}, horizon={:?}, ttl={:?}, cold={:?})",
-        room_seat.horizon(&agent, &config.harness),
+        room_seat.horizon(&agent, &[], &config.harness),
         config.harness.ping_lifetime(&agent),
         config.harness.cache_cold_at(&agent),
     );
     assert!(
         SeatPolicy::load(&config, Some(&linked_worktree))
-            .holding(&agent, &config.harness, now)
+            .holding(&agent, &[], &config.harness, now)
             .is_none(),
         "linked worktree must not carry the room's trusted keep-warm profile"
     );

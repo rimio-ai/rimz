@@ -46,7 +46,7 @@ pub(super) fn publish(
             .agents
             .iter()
             .filter_map(|agent| {
-                let horizon = policy.horizon(agent, harness)?;
+                let horizon = policy.horizon(agent, &snapshot.agents, harness)?;
                 Some((horizon_key(agent), horizon.as_secs()))
             })
             .collect(),

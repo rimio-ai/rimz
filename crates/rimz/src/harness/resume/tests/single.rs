@@ -776,7 +776,7 @@ fn unsupported_explicit_preset_refuses_instead_of_resuming_bare() {
     assert!(plan.tabs.is_empty());
     assert_eq!(
         plan.skipped[0].reason.label(),
-        "droid does not support --model; remove it or put provider-specific flags in `args`"
+        "droid does not support --model; remove it or pass provider-specific flags after `--`"
     );
     assert!(plan.warnings.is_empty());
     assert!(facts.is_none());
@@ -1525,7 +1525,6 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
     std::fs::write(&cfg_path, "").unwrap();
     let machine = crate::config::MachineConfig::parse_text(&cfg_path, "", home.path()).unwrap();
 
-    // Valid repository Markdown definition replays without degradation.
     std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
     std::fs::create_dir_all(project.path().join(".rimz/subagents")).unwrap();
     std::fs::write(
@@ -1554,9 +1553,6 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
     );
     assert!(ok_posture.degraded.is_none(), "{:?}", ok_posture.degraded);
 
-    // Broken repository Markdown definitions (agent definition, subagent definition shadowing
-    // machine, kind-named definition claiming nothing, and failing subagent override) behave
-    // consistently through `LaneRestoreConfig::load_with_roots`.
     std::fs::write(
         project.path().join(".rimz/agents/worker.md"),
         "---\nharness: claude\n---\nBroken worker.\n",

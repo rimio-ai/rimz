@@ -1058,7 +1058,7 @@ fn exec_launch_reminders(
     config: &Path,
 ) -> LaunchReminders {
     let effective = crate::config::effective::load_with_roots(machine, project, config);
-    reminders(request, effective.as_ref().ok()).0
+    reminders(request, effective.as_ref().ok(), None).0
 }
 
 /// The allow rule Antigravity gets for one granted folder, on its resolved path.
@@ -3199,7 +3199,7 @@ fn shared_lsp_configuration_reaches_child_reminders_without_a_live_server() {
     for subagent in [false, true] {
         let mut request = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
         request.subagent = subagent;
-        let (reminder, _) = reminders(&request, Some(&effective));
+        let (reminder, _) = reminders(&request, Some(&effective), None);
         assert!(reminder.lsp_configured);
         assert!(reminder.lsp_servers.is_empty());
     }
@@ -6097,7 +6097,7 @@ fn actual_kind_base_governs_model_reminder_subagent_catalog_and_withholding() {
             .join(","),
     };
     let check = |req: &ExecRequest| {
-        let (rem, _) = reminders(req, Some(&effective));
+        let (rem, _) = reminders(req, Some(&effective), None);
         let denies_subagents = rem
             .denied_capabilities(req)
             .contains(&Capability::Subagents);
@@ -6105,8 +6105,8 @@ fn actual_kind_base_governs_model_reminder_subagent_catalog_and_withholding() {
             rem.model,
             catalog_summary(rem.subagent_catalog.as_ref()),
             denies_subagents,
-            long_cache_requested(req, &machine, Some(&effective)),
-            idle_compact_covered(req, &machine, Some(&effective)),
+            long_cache_requested(req, &machine, Some(&effective), None),
+            idle_compact_covered(req, &machine, Some(&effective), None),
         )
     };
     let cases = [
@@ -6248,8 +6248,6 @@ fn unchanged_profile_reads_model_reminder_directly_and_changed_kind_uses_recorde
             .contains(&format!("You are @{display}, running on"))
     };
 
-    // Repo Markdown `~child` inherits `model-reminder: false` from `~parent` through the shared
-    // definition loader, matching machine Markdown inheritance.
     assert!(!check_model_reminder("claude", "~child"));
     assert!(!check_model_reminder("claude", "~parent"));
     // Unchanged Markdown reviewer on claude gets claude base's true; when moved to codex with no
@@ -6329,7 +6327,7 @@ fn agent_tool_definition_ignores_lower_subagents_lists_across_all_readers() {
             harness: harness_name.map(str::to_owned),
             ..Default::default()
         }));
-        let (rem, _) = reminders(&req, Some(&effective));
+        let (rem, _) = reminders(&req, Some(&effective), None);
         assert!(
             !rem.denied_capabilities(&req)
                 .contains(&crate::mcp::catalog::Capability::Subagents),
@@ -6877,7 +6875,7 @@ fn commands_only_home_leaves_subagents_disabled_and_keeps_native_delegation() {
     let effective =
         crate::config::effective::load_with_roots(&machine, root.path(), root.path()).unwrap();
     assert!(effective.profiles.0.contains_key("worker"));
-    let (mut rem, _) = reminders(&req, Some(&effective));
+    let (mut rem, _) = reminders(&req, Some(&effective), None);
     rem.mcp_server = Some((PathBuf::from("/bin/rimz"), Vec::new()));
     assert!(
         !rem.built_in_base,
@@ -6902,7 +6900,7 @@ fn commands_only_home_leaves_subagents_disabled_and_keeps_native_delegation() {
         toml::from_str("[explorer]\nagent = 'claude'\ndescription = 'Sweeps.'\n").unwrap();
     let effective_with_subagent =
         crate::config::effective::load_with_roots(&machine, root.path(), root.path()).unwrap();
-    let (mut rem_with_subagent, _) = reminders(&req, Some(&effective_with_subagent));
+    let (mut rem_with_subagent, _) = reminders(&req, Some(&effective_with_subagent), None);
     rem_with_subagent.mcp_server = Some((PathBuf::from("/bin/rimz"), Vec::new()));
     assert!(!rem_with_subagent.built_in_base);
     assert!(

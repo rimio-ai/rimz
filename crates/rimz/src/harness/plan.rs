@@ -245,7 +245,12 @@ impl<'a> LaunchCompactPolicy<'a> {
         }
     }
 
-    fn append_warnings(self, cell: &AgentCell, warnings: &mut Vec<LaunchFinalizeWarning>) {
+    fn append_warnings(
+        self,
+        cell: &AgentCell,
+        cohort_cells: &[(Option<String>, Option<String>)],
+        warnings: &mut Vec<LaunchFinalizeWarning>,
+    ) {
         let seat = crate::config::effective::SmartCompactSeat {
             team: cell.launch.team.as_deref().or(self.team),
             role: cell.launch.role.as_deref(),
@@ -253,7 +258,14 @@ impl<'a> LaunchCompactPolicy<'a> {
             kind: Some(cell.kind.as_str()),
             scope: cell.launch.profile_scope.unwrap_or(self.scope),
         };
-        let teams = self.effective.teams_for_seat(seat.profile, seat.team);
+        let cohort_profiles = cohort_cells
+            .iter()
+            .filter(|(team, _)| team.as_deref().or(self.team) == seat.team)
+            .map(|(_, profile)| profile.as_deref());
+        let teams = self.effective.teams_for_cohort(
+            seat.team,
+            std::iter::once(seat.profile).chain(cohort_profiles),
+        );
         let Some(line) = seat.resolve(
             teams,
             &self.effective.profiles,
@@ -888,10 +900,12 @@ impl<'a> EmbeddedAdmission<'a> {
         if !spec.contains('~') {
             return Ok(());
         }
-        for cell in spec.split([',', '+', '/']) {
-            for token in cell.split([':', '#']) {
-                self.check_word(token)?;
-            }
+        for token in spec
+            .split([',', '+', '/'])
+            .flat_map(|cell| cell.split([':', '#']))
+            .map(str::trim)
+        {
+            self.check_word(token)?;
         }
         Ok(())
     }
@@ -1396,13 +1410,68 @@ struct ResolvedSupervisedCell<'a> {
     resolved: ResolvedLaunch,
 }
 
+pub(crate) fn qualify_spec_in_lane<'a>(
+    spec: &'a str,
+    lane: (&LaneName, &str, &[crate::agents::AgentState]),
+    effective: &crate::config::effective::LaunchAgents,
+    scope: crate::config::effective::ProfileScope,
+    commands: &crate::config::CommandsConfig,
+    embedded: EmbeddedAdmission<'a>,
+) -> Result<(Cow<'a, str>, Option<LaneName>, EmbeddedAdmission<'a>)> {
+    let (channel, team, agents) = lane;
+    let lane_teams = if embedded.allows_repo(effective) {
+        let live: Vec<Option<&str>> = agents
+            .iter()
+            .filter(|agent| {
+                agent.ended_at.is_none()
+                    && agent.team.as_deref() == Some(team)
+                    && agent.lane_name().as_ref() == Some(channel)
+            })
+            .map(|agent| agent.profile.as_deref())
+            .collect();
+        if !live.is_empty() {
+            effective.teams_for_cohort(Some(team), live)
+        } else {
+            let all = agents
+                .iter()
+                .filter(|agent| {
+                    agent.team.as_deref() == Some(team)
+                        && agent.lane_name().as_ref() == Some(channel)
+                })
+                .map(|agent| agent.profile.as_deref());
+            effective.teams_for_cohort(Some(team), all)
+        }
+    } else {
+        &effective.machine_teams
+    };
+    let qualified = crate::harness::spec::qualify_spec_in_channel(
+        spec,
+        channel.as_str(),
+        team,
+        lane_teams,
+        effective.profiles_for(scope),
+        commands,
+    )?;
+    match qualified {
+        Cow::Owned(qualified) => {
+            let next_embedded = if std::ptr::eq(lane_teams, &effective.teams) {
+                embedded
+            } else {
+                EmbeddedAdmission::Machine
+            };
+            Ok((Cow::Owned(qualified), Some(channel.clone()), next_embedded))
+        }
+        Cow::Borrowed(_) => Ok((Cow::Borrowed(spec), None, embedded)),
+    }
+}
+
 fn resolve_supervised_cell<'a>(
     request: &'a crate::harness::run::SupervisedRunRequest,
     caller: Option<&crate::agents::AgentState>,
-    lane: Option<(&LaneName, &str)>,
+    lane: Option<(&LaneName, &str, &[crate::agents::AgentState])>,
     machine_config: &crate::config::MachineConfig,
     effective: &crate::config::effective::LaunchAgents,
-    embedded: EmbeddedAdmission<'_>,
+    embedded: EmbeddedAdmission<'a>,
     availability: Option<LaunchAvailability>,
 ) -> Result<ResolvedSupervisedCell<'a>> {
     let scope = if request.subagent || request.subagent_profile {
@@ -1416,19 +1485,21 @@ fn resolve_supervised_cell<'a>(
     }
     let mut spec = Cow::Borrowed(request.spec.as_str());
     let mut inferred_lane = None;
+    let mut resolve_embedded = embedded;
     // --subagent-profile already names one profile, so a lane's team role never claims it.
-    if let Some((channel, team)) = lane.filter(|_| !request.subagent_profile) {
-        let qualified = crate::harness::spec::qualify_spec_in_channel(
+    if let Some(lane_ctx) = lane.filter(|_| !request.subagent_profile) {
+        let (qualified, inferred, next_embedded) = qualify_spec_in_lane(
             &request.spec,
-            channel.as_str(),
-            team,
-            &effective.teams,
-            effective.profiles_for(scope),
+            lane_ctx,
+            effective,
+            scope,
             commands,
+            embedded,
         )?;
         if let Cow::Owned(qualified) = qualified {
             spec = Cow::Owned(qualified);
-            inferred_lane = Some(channel.clone());
+            inferred_lane = inferred;
+            resolve_embedded = next_embedded;
         }
     }
     let parent_engine = caller.filter(|_| request.subagent).map(|parent| {
@@ -1467,7 +1538,7 @@ fn resolve_supervised_cell<'a>(
         commands,
         Some(&spec),
         &selection,
-        embedded,
+        resolve_embedded,
     )?;
     reject_prompt_that_looks_like_spec(
         Some(&spec),
@@ -1531,7 +1602,7 @@ fn resolve_supervised_cell<'a>(
 pub(crate) fn forecast_supervised_cell(
     request: &crate::harness::run::SupervisedRunRequest,
     caller: Option<&crate::agents::AgentState>,
-    lane: Option<(&LaneName, &str)>,
+    lane: Option<(&LaneName, &str, &[crate::agents::AgentState])>,
     machine_config: &crate::config::MachineConfig,
     effective: &crate::config::effective::LaunchAgents,
     embedded: EmbeddedAdmission<'_>,
@@ -1572,7 +1643,7 @@ pub(crate) fn forecast_supervised_cell(
 pub fn plan_supervised_launch(
     request: &crate::harness::run::SupervisedRunRequest,
     caller: Option<&crate::agents::AgentState>,
-    lane: Option<(&LaneName, &str)>,
+    lane: Option<(&LaneName, &str, &[crate::agents::AgentState])>,
     parent_isolation: Option<crate::config::Isolation>,
     workspace: &crate::workspace::ResolvedWorkspace,
     machine_config: &crate::config::MachineConfig,
@@ -2033,7 +2104,7 @@ fn format_unsupported_preset_field(agent: &str, field: &str, reason: Option<&str
     match reason {
         Some(reason) => format!("{agent} does not support --{field}; {reason}; remove it"),
         None => format!(
-            "{agent} does not support --{field}; remove it or put provider-specific flags in `args`"
+            "{agent} does not support --{field}; remove it or pass provider-specific flags after `--`"
         ),
     }
 }
@@ -2053,7 +2124,7 @@ pub enum LaunchFinalizeError {
         reason: Option<&'static str>,
     },
     #[error(
-        "{agent} does not support config key `system-prompt-file` / flag `--system-prompt-file`; remove it or put provider-specific flags in `args`"
+        "{agent} does not support `--system-prompt-file`; remove it or pass provider-specific flags after `--`"
     )]
     UnsupportedSystemPrompt { agent: &'static str },
     #[error(
@@ -2066,7 +2137,7 @@ pub enum LaunchFinalizeError {
         origin: PathBuf,
     },
     #[error(
-        "{agent} append-system-prompt-files requires a base system-prompt-file; add one to the profile, role, or launch command"
+        "{agent} `--append-system-prompt-file` requires a base system prompt; pass `--system-prompt-file`, add a profile body or `traits:`, or write a harness base file"
     )]
     MissingSystemPromptBase { agent: &'static str },
     #[error(
@@ -2106,7 +2177,8 @@ impl LaunchFinalizeError {
 }
 
 /// Validate a launch preset without changing argv, returning skipped-field warnings.
-pub fn validate_launch_preset(
+#[cfg(test)]
+fn validate_launch_preset(
     kind: &str,
     preset: &crate::agents::LaunchPreset,
 ) -> std::result::Result<Vec<LaunchFinalizeWarning>, LaunchFinalizeError> {
@@ -2145,9 +2217,20 @@ pub fn finalize_launch_layout(
     layout: &mut LayoutSpec,
     options: LaunchFinalizeOptions<'_>,
 ) -> std::result::Result<Vec<LaunchFinalizeWarning>, LaunchFinalizeError> {
+    let cohort_cells: Vec<(Option<String>, Option<String>)> = if options.smart_compact.is_some() {
+        layout
+            .agent_cells()
+            .map(|cell| (cell.launch.team.clone(), cell.launch.profile.clone()))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut warnings = Vec::new();
     for cell in layout.agent_cells_mut() {
         finalize_agent_cell(cell, options, false, &mut warnings)?;
+        if let Some(policy) = options.smart_compact {
+            policy.append_warnings(cell, &cohort_cells, &mut warnings);
+        }
         if let Some(stamp) = cell.launch.tier.as_ref().filter(|stamp| stamp.moved()) {
             warnings.push(LaunchFinalizeWarning::TierMoved {
                 profile: cell
@@ -2372,9 +2455,6 @@ pub(super) fn finalize_agent_cell(
             .as_ref()
             .and_then(|record| record.loop_section.clone()),
     }));
-    if let Some(policy) = options.smart_compact {
-        policy.append_warnings(cell, warnings);
-    }
     Ok(())
 }
 

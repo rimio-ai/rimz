@@ -679,10 +679,18 @@ impl ResolutionView<'_> {
                 raw,
                 self.scope,
                 self.channel,
-                |team| {
+                |cohort| {
                     let machine =
                         machine.get_or_insert_with(crate::config::MachineConfig::load_lenient);
-                    crate::config::effective::load_team_leader_seat(machine, project_root, team)
+                    crate::config::effective::load_team_leader_seat(
+                        machine,
+                        project_root,
+                        cohort.team(),
+                        cohort
+                            .members
+                            .iter()
+                            .map(|member| member.profile.as_deref()),
+                    )
                 },
             )?;
             let pane = (!self.rollup_only)
@@ -1070,8 +1078,7 @@ impl CompactDefaults {
                     let Some(launch) = &self.launch else {
                         return self.harness.smart_compact;
                     };
-                    let teams =
-                        launch.teams_for_seat(agent.profile.as_deref(), agent.team.as_deref());
+                    let teams = launch.teams_for_agent(agent, snapshot.agents.iter());
                     SmartCompactSeat::from(agent).resolve(
                         teams,
                         &launch.profiles,

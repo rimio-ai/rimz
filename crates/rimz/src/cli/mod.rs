@@ -628,11 +628,15 @@ fn resolve_agent_one_unhinted<'a>(
             raw,
             worktree_flag,
             current_channel,
-            |team| {
+            |cohort| {
                 rimz::config::effective::load_team_leader_seat(
                     &machine,
                     project_root.as_deref(),
-                    team,
+                    cohort.team(),
+                    cohort
+                        .members
+                        .iter()
+                        .map(|member| member.profile.as_deref()),
                 )
             },
         )?);

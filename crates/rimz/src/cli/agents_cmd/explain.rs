@@ -91,7 +91,7 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
             &effective.subagent_profiles,
         );
         let fallback = (resolved_scope == ProfileScope::Subagents).then_some(&effective.profiles);
-        let teams = effective.teams_for_seat(agent.profile.as_deref(), agent.team.as_deref());
+        let teams = effective.teams_for_agent(&agent, snapshot.agents.iter());
         let posture = rimz::launcher::swap::member_posture(&agent, profiles, fallback, teams);
         if let Some(reason) = &posture.degraded {
             warnings.push(format!("{reason}; showing bare {} posture", agent.kind));

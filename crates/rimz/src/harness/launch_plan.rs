@@ -751,6 +751,7 @@ pub(super) fn resolve_model(
 fn seat_teams<'a>(
     request: &ExecRequest,
     effective: &'a LaunchAgents,
+    agents: Option<&crate::store::runtime::AuditRows>,
 ) -> &'a crate::config::TeamsConfig {
     let params = &request.identity.params;
     let machine_only = matches!(
@@ -761,7 +762,23 @@ fn seat_teams<'a>(
     if machine_only {
         &effective.machine_teams
     } else {
-        effective.teams_for_seat(params.profile.as_deref(), params.team.as_deref())
+        let Some(team) = params.team.as_deref().filter(|team| !team.is_empty()) else {
+            return &effective.teams;
+        };
+        let instance = crate::ids::TeamInstanceId::new(
+            team,
+            params.lane.as_ref().map(crate::ids::Lane::routing_name),
+        )
+        .ok();
+        let peer_profiles = agents
+            .into_iter()
+            .flat_map(|rows| rows.iter())
+            .filter(|peer| peer.ended_at.is_none() && peer.team_instance() == instance)
+            .map(|peer| peer.profile.as_deref());
+        effective.teams_for_cohort(
+            Some(team),
+            std::iter::once(params.profile.as_deref()).chain(peer_profiles),
+        )
     }
 }
 
@@ -769,6 +786,7 @@ fn long_cache_requested(
     request: &ExecRequest,
     machine: &crate::config::MachineConfig,
     effective: Option<&LaunchAgents>,
+    agents: Option<&crate::store::runtime::AuditRows>,
 ) -> bool {
     if !machine.harness.cache_keepalive {
         return false;
@@ -781,7 +799,7 @@ fn long_cache_requested(
         ),
         |effective| {
             (
-                seat_teams(request, effective),
+                seat_teams(request, effective, agents),
                 &effective.profiles,
                 &effective.subagent_profiles,
             )
@@ -805,6 +823,7 @@ fn idle_compact_covered(
     request: &ExecRequest,
     machine: &crate::config::MachineConfig,
     effective: Option<&LaunchAgents>,
+    agents: Option<&crate::store::runtime::AuditRows>,
 ) -> bool {
     let (teams, profiles, subagent_profiles) = effective.map_or(
         (
@@ -814,7 +833,7 @@ fn idle_compact_covered(
         ),
         |effective| {
             (
-                seat_teams(request, effective),
+                seat_teams(request, effective, agents),
                 &effective.profiles,
                 &effective.subagent_profiles,
             )
@@ -872,12 +891,13 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
         }
         _ => None,
     };
-    let (mut reminders, mut warnings) = reminders(&request, inputs.effective);
+    let agents = inputs.agents.ok();
+    let (mut reminders, mut warnings) = reminders(&request, inputs.effective, agents);
     reminders.definition_env =
         super::launch_reminders::definition_env(&request, inputs.machine, inputs.effective);
-    reminders.long_cache = long_cache_requested(&request, inputs.machine, inputs.effective);
+    reminders.long_cache = long_cache_requested(&request, inputs.machine, inputs.effective, agents);
     reminders.disable_native_idle_compaction =
-        idle_compact_covered(&request, inputs.machine, inputs.effective);
+        idle_compact_covered(&request, inputs.machine, inputs.effective, agents);
     reminders.enable_native_auto_continue = inputs.machine.resume.auto_continue;
     if request
         .allowed_tools
@@ -1532,6 +1552,7 @@ fn refresh_consensus_copy(plan: &LaunchPlan) {
 fn reminders(
     request: &ExecRequest,
     effective: Option<&LaunchAgents>,
+    agents: Option<&crate::store::runtime::AuditRows>,
 ) -> (LaunchReminders, Vec<LaunchPlanWarning>) {
     let Some(effective) = effective else {
         return (
@@ -1586,7 +1607,7 @@ fn reminders(
         |workflow| effective.is_repo_workflow(workflow),
     ));
     let mut warnings = Vec::new();
-    let teams = seat_teams(request, effective);
+    let teams = seat_teams(request, effective, agents);
     let team = request.identity.params.team.as_deref().and_then(|name| {
         let team = teams.0.get(name).cloned();
         if team.is_none() {
@@ -1684,7 +1705,7 @@ fn blanket_source(request: &ExecRequest) -> String {
 
 /// Lowercase hex SHA-256 of the configured system-prompt inputs: the composed
 /// replacement prompt and the adapter's native prompt text or file contents in
-/// the profile's own args. RimZ's per-launch reminder is merged later and so
+/// the launch's extra args. RimZ's per-launch reminder is merged later and so
 /// never reaches it.
 fn configured_system_prompt_digest(
     adapter: &crate::agents::AgentDefinition,

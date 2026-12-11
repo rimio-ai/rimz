@@ -933,10 +933,14 @@ fn hash_definition_files(
                 };
                 hashed.insert(relative.clone(), value);
             }
-            RepoDefinitionEntry::Refused(refused) => {
+            RepoDefinitionEntry::Refused {
+                relative,
+                symlink_target,
+                ..
+            } => {
                 hashed.insert(
-                    refused.relative.clone(),
-                    format_symlink("symlink", None, &refused.symlink_target),
+                    relative.clone(),
+                    format_symlink("symlink", None, symlink_target),
                 );
             }
         }
@@ -964,7 +968,7 @@ fn discover_repo_workflows(project_root: &Path, config_root: &Path) -> Result<Di
         match crate::config::definitions::contained_symlink(
             &dir,
             &canon_rimz,
-            Some(true),
+            crate::config::definitions::SymlinkTarget::Dir,
             ".rimz/",
             "repository workflows",
         )
@@ -1017,7 +1021,7 @@ fn discover_repo_workflows(project_root: &Path, config_root: &Path) -> Result<Di
             match crate::config::definitions::contained_symlink(
                 &path,
                 &canon_rimz,
-                None,
+                crate::config::definitions::SymlinkTarget::Any,
                 ".rimz/",
                 "repository workflows",
             )

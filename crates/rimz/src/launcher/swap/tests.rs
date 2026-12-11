@@ -665,7 +665,7 @@ fn restart_posture_uses_the_profile_table_of_the_launch_doorway() {
     fork.profile_scope = Some(ProfileScope::Subagents);
 
     let tools = [&child, &peer, &top_level, &fork].map(|agent| {
-        restart_posture(agent, &workspace.project_root, &machine)
+        restart_posture(agent, &[], &workspace.project_root, &machine)
             .unwrap()
             .0
             .launch
@@ -727,7 +727,7 @@ fn restart_posture_keeps_a_team_role_childs_agent_profile() {
     fork.parent_agent_kind = None;
     fork.profile_scope = Some(ProfileScope::Subagents);
     let actual = [&child, &fork].map(|agent| {
-        let (posture, _) = restart_posture(agent, &workspace.project_root, &machine).unwrap();
+        let (posture, _) = restart_posture(agent, &[], &workspace.project_root, &machine).unwrap();
         (posture.degraded, posture.launch.allowed_tools)
     });
     assert_eq!(
@@ -807,14 +807,14 @@ fn restart_posture_refuses_failed_kind_chains_before_degrading() {
     rebased.profile = Some("worker".into());
     rebased.record.as_mut().unwrap().agent = Some("codex".into());
     let actual = [&direct, &child, &bare, &overridden, &rebased].map(|agent| {
-        restart_posture(agent, &workspace.project_root, &machine)
+        restart_posture(agent, &[], &workspace.project_root, &machine)
             .err()
             .map(|error| error.to_string())
     });
     let mut legacy = bare;
     legacy.record = None;
     assert!(
-        restart_posture(&legacy, &workspace.project_root, &machine)
+        restart_posture(&legacy, &[], &workspace.project_root, &machine)
             .unwrap()
             .0
             .degraded
@@ -839,7 +839,7 @@ fn restart_posture_refuses_failed_kind_chains_before_degrading() {
     team_seat.team = Some("crew".into());
     team_seat.role = Some("lead".into());
     assert_eq!(
-        restart_posture(&team_seat, &workspace.project_root, &machine)
+        restart_posture(&team_seat, &[], &workspace.project_root, &machine)
             .err()
             .map(|error| error.to_string()),
         machine.definition_failure_for("crew")
@@ -894,7 +894,8 @@ fn restart_posture_resolves_subagent_recorded_override_from_agents_table() {
     forked.profile_scope = Some(ProfileScope::Subagents);
 
     for agent in [&child, &forked] {
-        let (posture, warning) = restart_posture(agent, &workspace.project_root, &machine).unwrap();
+        let (posture, warning) =
+            restart_posture(agent, &[], &workspace.project_root, &machine).unwrap();
         assert!(warning.is_none(), "{warning:?}");
         assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
         assert_eq!(posture.launch.model.as_deref(), Some("astra"));
@@ -937,7 +938,7 @@ fn restart_posture_resolves_subagent_recorded_override_from_agents_table() {
         .profiles
         .0
         .insert("astra".into(), toml::from_str("agent = 'codex'").unwrap());
-    let err = restart_posture(&child, &bad_ws.project_root, &bad_machine)
+    let err = restart_posture(&child, &[], &bad_ws.project_root, &bad_machine)
         .expect_err("failed harness base on agents override must refuse");
     assert_eq!(
         Some(err.to_string()),
@@ -987,7 +988,7 @@ fn restart_replays_recorded_code_mode_over_differing_profile() {
         });
 
         let (posture, warning) =
-            restart_posture(&agent, &workspace.project_root, &machine).unwrap();
+            restart_posture(&agent, &[], &workspace.project_root, &machine).unwrap();
         assert!(warning.is_none(), "{warning:?}");
         assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
 
@@ -1105,7 +1106,7 @@ fn restart_posture_keeps_the_team_prompt_layer() {
     agent.team = Some("forge".into());
     agent.role = Some("reviewer".into());
 
-    let (posture, _) = restart_posture(&agent, &workspace.project_root, &machine).unwrap();
+    let (posture, _) = restart_posture(&agent, &[], &workspace.project_root, &machine).unwrap();
 
     assert_eq!(posture.degraded, None);
     assert_eq!(
@@ -1140,15 +1141,14 @@ fn restart_posture_refuses_undeliverable_team_prompt_layers() {
     .unwrap();
     machine.agents.teams.0.insert("forge".into(), team);
     assert_eq!(
-        restart_posture(&agent, &workspace.project_root, &machine)
+        restart_posture(&agent, &[], &workspace.project_root, &machine)
             .err()
             .map(|reason| reason.to_string()),
         Some(format!(
-            "team `forge` sets consensus or \
-                 append-system-prompt-files but role \
-                 `reviewer` (claude) has no base system prompt to compose them onto; add \
-                 system-prompt-file to role reviewer or its profile, or write {} with a \
-                 nonempty body as the claude harness base \
+            "team `forge` sets consensus or a team prompt, but role \
+                 `reviewer` (claude) has no base system prompt to compose them onto; give role \
+                 reviewer's profile a body or `traits:` or pass `--system-prompt-file`, or write {} \
+                 with a nonempty body as the claude harness base \
                  (run `rimz agents validate` if it did not load)",
             crate::disk::paths::agents_home()
                 .join("agents/claude.md")
@@ -1373,7 +1373,7 @@ fn restart_replays_legacy_record_agent_per_d6() {
             ..Default::default()
         }));
         let (posture, warning) =
-            restart_posture(&agent, &workspace.project_root, &machine).unwrap();
+            restart_posture(&agent, &[], &workspace.project_root, &machine).unwrap();
         assert!(warning.is_none(), "{label}: {warning:?}");
         assert!(
             posture.degraded.is_none(),
@@ -1466,7 +1466,7 @@ fn restart_degrades_legacy_record_when_profile_cannot_build_alone_on_session_kin
         ..Default::default()
     }));
 
-    let (posture, warning) = restart_posture(&agent, &workspace.project_root, &machine)
+    let (posture, warning) = restart_posture(&agent, &[], &workspace.project_root, &machine)
         .unwrap_or_else(|err| panic!("legacy restart must degrade rather than refuse: {err}"));
     assert!(
         matches!(posture.degraded, Some(PostureDegrade::Unresolved { .. })),
@@ -1542,7 +1542,7 @@ fn restart_posture_preserves_stamped_auto_approve_for_claude() {
 
     // Covers both `rimz agents restart` and hibernation unload wake (`build_unload_resume_exec`).
     let (posture, _warning) =
-        restart_posture(&agent, &workspace.project_root, &machine).expect("restart posture");
+        restart_posture(&agent, &[], &workspace.project_root, &machine).expect("restart posture");
     assert_eq!(posture.launch.mode, Some(AutoApprove));
     assert_eq!(
         posture.launch.args,
@@ -1582,7 +1582,7 @@ fn restart_posture_kind_changed_advises_fresh_launch_with_model() {
         crate::testkit::agent_state("claude", "sess-kind-changed", jiff::Timestamp::UNIX_EPOCH);
     agent.profile = Some("worker".into());
 
-    let err = restart_posture(&agent, dir.path(), &machine)
+    let err = restart_posture(&agent, &[], dir.path(), &machine)
         .expect_err("profile moved to another provider must refuse restart");
     let rendered = err.to_string();
     assert!(

@@ -100,7 +100,12 @@ pub(super) fn dispatch(args: HibernateArgs, globals: &GlobalFlags) -> Result<()>
     };
     let focused = pane_is_focused(backend.as_ref(), &session_name, &pane_id);
     let config = crate::cli::machine_config();
-    let refusal = replay_refusal(&agent, &ctx.workspace.project_root, &config);
+    let refusal = replay_refusal(
+        &agent,
+        &snapshot.agents,
+        &ctx.workspace.project_root,
+        &config,
+    );
     let stage = if args.unload {
         RequestedStage::Unload
     } else {
@@ -183,10 +188,11 @@ fn pane_root_pid(
 /// not hold an agent that cannot wake.
 fn replay_refusal(
     agent: &rimz::agents::AgentState,
+    peers: &[rimz::agents::AgentState],
     project_root: &std::path::Path,
     config: &rimz::config::MachineConfig,
 ) -> Option<String> {
-    rimz::launcher::swap::restart_posture(agent, project_root, config)
+    rimz::launcher::swap::restart_posture(agent, peers, project_root, config)
         .err()
         .map(|error| error.to_string())
 }
@@ -226,7 +232,14 @@ pub(super) fn run(request: HibernateHelperRequest) -> Result<()> {
         request.kind.as_str(),
         &request.agent_id,
     )
-    .and_then(|agent| replay_refusal(agent, &ctx.workspace.project_root, &config));
+    .and_then(|agent| {
+        replay_refusal(
+            agent,
+            &snapshot.agents,
+            &ctx.workspace.project_root,
+            &config,
+        )
+    });
     hibernate::run_request(
         &ctx.store,
         &ctx.workspace.project_root,
@@ -318,7 +331,7 @@ mod tests {
                 "worker".to_owned(),
                 toml::from_str(&format!("agent = '{kind}'")).unwrap(),
             );
-            let refusal = super::replay_refusal(&agent, dir.path(), &config);
+            let refusal = super::replay_refusal(&agent, &[], dir.path(), &config);
             if kind == "codex" {
                 let reason = refusal.expect("a profile that names another provider refuses resume");
                 assert!(

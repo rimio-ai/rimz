@@ -428,7 +428,7 @@ fn unloaded_seat_is_skipped_while_swap_frozen_seat_remains_eligible() {
     harness.idle_compact = crate::config::IdleCompact::Tokens(50_000);
     let policy = SeatPolicy::default();
     assert!(
-        due_compaction(&unloaded, &policy, &harness, ts(NOW), || false).is_none(),
+        due_compaction(&unloaded, &[], &policy, &harness, ts(NOW), || false).is_none(),
         "shared helper recheck must also skip an unloaded seat"
     );
 }
@@ -841,7 +841,7 @@ fn the_helpers_recheck_reads_the_window_spent_since_the_producer() {
     harness.idle_compact = crate::config::IdleCompact::Tokens(50_000);
     let policy = SeatPolicy::default();
     let due = || {
-        due_compaction(&seat, &policy, &harness, ts(NOW), || {
+        due_compaction(&seat, &[], &policy, &harness, ts(NOW), || {
             ProviderCapacity::login_compaction_blocked(&runtime, &seat, ts(NOW))
         })
         .is_some()
