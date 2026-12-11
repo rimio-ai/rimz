@@ -524,10 +524,26 @@ fn classify_named_reports_new_managed_unmanaged_and_probe_errors() {
     let plain_dir = rimz::worktree::worktree_path(&env.project_root, &config, "feat-plain")
         .expect("plain dir path");
     std::fs::create_dir_all(&plain_dir).expect("plain dir");
-    assert_eq!(
-        rimz::worktree::classify_named(&env.project_root, &config, "feat-plain")
-            .expect("classify plain dir"),
-        rimz::worktree::WorktreeClass::Unmanaged
+    let plain_result = rimz::worktree::classify_named(&env.project_root, &config, "feat-plain");
+    assert!(
+        matches!(
+            plain_result,
+            Err(rimz::worktree::WorktreeErr::NotLinkedWorktree { .. })
+        ),
+        "classify plain dir must refuse as NotLinkedWorktree, got: {plain_result:?}"
+    );
+
+    let foreign_repo = rimz::worktree::worktree_path(&env.project_root, &config, "feat-foreign")
+        .expect("foreign repo path");
+    std::fs::create_dir_all(&foreign_repo).expect("foreign repo dir");
+    init_repo(&foreign_repo);
+    let foreign_result = rimz::worktree::classify_named(&env.project_root, &config, "feat-foreign");
+    assert!(
+        matches!(
+            foreign_result,
+            Err(rimz::worktree::WorktreeErr::NotLinkedWorktree { .. })
+        ),
+        "classify foreign repo must refuse as NotLinkedWorktree, got: {foreign_result:?}"
     );
 
     assert_eq!(
