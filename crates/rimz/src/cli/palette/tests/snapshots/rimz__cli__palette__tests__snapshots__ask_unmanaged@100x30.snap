@@ -18,7 +18,7 @@ expression: buffer_text(&buffer)
                                                           │   where   old-spike  not managed
                                                           │   open    new tab
                                                           │   mode    auto                  profile
-                                                          │   fast    off
+                                                          │   fast    off                   default
                                                           │   name    generated
                                                           │   prompt  none
                                                           │

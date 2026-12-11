@@ -13249,3 +13249,163 @@ fn loop_driver_poll_launch_handles_ask_decline_refusal_and_resume_repeat_rule() 
     assert!(refused_state.launch_refused().is_some());
     assert!(refused_state.launch_failure().is_none());
 }
+
+#[test]
+fn preview_unset_mode_and_fast_show_faint_default_source() {
+    use std::time::Instant;
+
+    use ratatui::style::Color;
+    use rimz::agents::definition::PermissionMode;
+    use rimz::config::ThemeConfig;
+    use rimz::harness::spec::TuningSource;
+    use rimz::theme::Palette;
+
+    use crate::cli::agents_cmd::draft::{PreviewFast, PreviewFastState, PreviewMode};
+    use crate::cli::render::tui_color;
+
+    let config = ThemeConfig::default();
+    let palette = Palette::resolve(&config, config.effective_theme_mode().depth(true));
+    let faint = tui_color(palette.faint());
+    let muted = tui_color(palette.muted());
+    assert_ne!(faint, muted);
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain");
+    let req = state.preview_request_needed().expect("req");
+    let mut preview = fixtures::minimal_resolution_preview("claude", Some("opus"), Some("high"));
+    preview.mode = Some(PreviewMode {
+        requested: PermissionMode::AutoApprove,
+        effective: PermissionMode::AutoApprove,
+        source: None,
+    });
+    preview.fast = Some(PreviewFast {
+        state: PreviewFastState::Off,
+        source: None,
+    });
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key.clone(),
+        outcome: PreviewOutcome::resolved(preview),
+        resolved_at: Instant::now(),
+    });
+
+    let entries = state.entries();
+    let draft = state.resolve_new_draft(&entries).expect("draft");
+    let mode_row = draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.label() == "mode")
+        .expect("mode row");
+    assert_eq!(mode_row.mark.as_deref(), Some("default"));
+    assert!(mode_row.mark_faint);
+    let fast_row = draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.label() == "fast")
+        .expect("fast row");
+    assert_eq!(fast_row.mark.as_deref(), Some("default"));
+    assert!(fast_row.mark_faint);
+
+    for (width, height) in [(80u16, 24u16), (100u16, 30u16)] {
+        let colour = fixtures::render_state_buffer(&mut state, width, height, false);
+        let text = fixtures::buffer_text(&colour);
+        for (label, value) in [("mode", "auto-approve"), ("fast", "off")] {
+            let y = (0..height)
+                .find(|&row| {
+                    let line: String = (0..width).map(|x| colour[(x, row)].symbol()).collect();
+                    line.contains(label) && line.contains(value)
+                })
+                .unwrap_or_else(|| panic!("missing {label} row at {width}x{height}:\n{text}"));
+            let line: String = (0..width).map(|x| colour[(x, y)].symbol()).collect();
+            let byte_idx = line.rfind("default").unwrap_or_else(|| {
+                panic!("{label} row must show default at {width}x{height}: {line:?}")
+            });
+            let mark_x = line[..byte_idx].chars().count() as u16;
+            assert_eq!(
+                colour[(mark_x, y)].fg,
+                faint,
+                "{label} default mark must use faint at {width}x{height}"
+            );
+        }
+
+        let plain = fixtures::render_state_buffer(&mut state, width, height, true);
+        assert!(
+            plain
+                .content
+                .iter()
+                .all(|cell| cell.fg == Color::Reset && cell.bg == Color::Reset)
+        );
+    }
+
+    let mut preview_on = fixtures::minimal_resolution_preview("claude", Some("opus"), Some("high"));
+    preview_on.fast = Some(PreviewFast {
+        state: PreviewFastState::On,
+        source: None,
+    });
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key.clone(),
+        outcome: PreviewOutcome::resolved(preview_on),
+        resolved_at: Instant::now(),
+    });
+    let entries = state.entries();
+    let draft_on = state.resolve_new_draft(&entries).expect("draft_on");
+    let fast_on = draft_on
+        .form
+        .rows
+        .iter()
+        .find(|row| row.label() == "fast")
+        .expect("fast row");
+    assert_eq!(fast_on.mark.as_deref(), Some("default"));
+    assert!(fast_on.mark_faint);
+
+    let mut preview_unsup =
+        fixtures::minimal_resolution_preview("antigravity", Some("neon"), Some("high"));
+    preview_unsup.mode = Some(PreviewMode {
+        requested: PermissionMode::Auto,
+        effective: PermissionMode::Auto,
+        source: Some(TuningSource::Profile("brainstormer".to_owned())),
+    });
+    preview_unsup.fast = Some(PreviewFast {
+        state: PreviewFastState::Unsupported,
+        source: None,
+    });
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key,
+        outcome: PreviewOutcome::resolved(preview_unsup),
+        resolved_at: Instant::now(),
+    });
+    let entries = state.entries();
+    let draft_unsup = state.resolve_new_draft(&entries).expect("draft_unsup");
+    let mode_cfg = draft_unsup
+        .form
+        .rows
+        .iter()
+        .find(|row| row.label() == "mode")
+        .expect("mode row");
+    assert_eq!(mode_cfg.mark.as_deref(), Some("profile"));
+    assert!(!mode_cfg.mark_faint);
+    let fast_unsup = draft_unsup
+        .form
+        .rows
+        .iter()
+        .find(|row| row.label() == "fast")
+        .expect("fast row");
+    assert_eq!(fast_unsup.mark, None);
+    assert!(!fast_unsup.mark_faint);
+
+    let colour_cfg = fixtures::render_state_buffer(&mut state, 100, 30, false);
+    let mode_y = (0..30u16)
+        .find(|&row| {
+            let line: String = (0..100u16).map(|x| colour_cfg[(x, row)].symbol()).collect();
+            line.contains("mode") && line.contains("auto")
+        })
+        .expect("configured mode row");
+    let mode_line: String = (0..100u16)
+        .map(|x| colour_cfg[(x, mode_y)].symbol())
+        .collect();
+    let prof_x = mode_line[..mode_line.rfind("profile").expect("profile mark")]
+        .chars()
+        .count() as u16;
+    assert_eq!(colour_cfg[(prof_x, mode_y)].fg, muted);
+}

@@ -657,6 +657,22 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(tier_l[(tier_arrow_x, tier_model_y)].fg, codex_brand);
             let tier_mark_x = find_substring_x(&tier_l, tier_model_y, "tier junior");
             assert_eq!(tier_l[(tier_mark_x, tier_model_y)].fg, muted);
+            let tier_mode_y = (3..tier_l.area.height)
+                .find(|&row| {
+                    let line = row_text(&tier_l, row);
+                    line.contains("mode") && line.contains("auto")
+                })
+                .expect("tier fixture must show mode row");
+            let tier_mode_mark_x = find_substring_x(&tier_l, tier_mode_y, "profile");
+            assert_eq!(tier_l[(tier_mode_mark_x, tier_mode_y)].fg, muted);
+            let tier_fast_y = (3..tier_l.area.height)
+                .find(|&row| {
+                    let line = row_text(&tier_l, row);
+                    line.contains("fast") && line.contains("off")
+                })
+                .expect("tier fixture must show fast row");
+            let tier_fast_mark_x = find_substring_x(&tier_l, tier_fast_y, "default");
+            assert_eq!(tier_l[(tier_fast_mark_x, tier_fast_y)].fg, faint);
 
             let acct_row_y = (3..acct_l.area.height)
                 .find(|&row| row_text(&acct_l, row).contains("codex@default ⚠"))

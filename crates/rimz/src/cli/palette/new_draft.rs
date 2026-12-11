@@ -2085,10 +2085,12 @@ fn set_form_row(
     field: FormField,
     segments: Vec<FormSegment>,
     mark: Option<String>,
+    mark_faint: bool,
 ) {
     if let Some(row) = form.rows.iter_mut().find(|row| row.field == Some(field)) {
         row.segments = segments;
         row.mark = mark;
+        row.mark_faint = mark_faint;
     }
 }
 
@@ -2246,7 +2248,7 @@ fn mode_segments_and_mark(
     fields: &ResolvedFields,
     provider: &str,
     has_mode_warning: bool,
-) -> (Vec<FormSegment>, Option<String>, &'static str) {
+) -> (Vec<FormSegment>, Option<String>, bool, &'static str) {
     let eff_label = permission_mode_label(preview_mode.effective);
     let remapped = preview_mode.effective != preview_mode.requested || has_mode_warning;
     let base = if preview_mode.effective == PermissionMode::Yolo {
@@ -2258,20 +2260,27 @@ fn mode_segments_and_mark(
     if remapped {
         segs.push(FormSegment::warn(" ⚠"));
     }
-    let mark = if preview_mode.effective != preview_mode.requested {
-        Some(format!(
-            "← {}",
-            permission_mode_label(preview_mode.requested)
-        ))
+    let (mark, mark_faint) = if preview_mode.effective != preview_mode.requested {
+        (
+            Some(format!(
+                "← {}",
+                permission_mode_label(preview_mode.requested)
+            )),
+            false,
+        )
     } else if fields.mode.is_some() || matches!(preview_mode.source, Some(TuningSource::Flag(_))) {
-        Some("← default".to_owned())
+        (Some("← default".to_owned()), false)
     } else {
-        preview_mode
+        match preview_mode
             .source
             .as_ref()
             .and_then(|src| format_tuning_source(src, provider, None))
+        {
+            Some(label) => (Some(label), false),
+            None => (Some("default".to_owned()), true),
+        }
     };
-    (segs, mark, eff_label)
+    (segs, mark, mark_faint, eff_label)
 }
 
 fn fast_segments_and_mark(
@@ -2279,7 +2288,7 @@ fn fast_segments_and_mark(
     profile: &Profile,
     fields: &ResolvedFields,
     provider: &str,
-) -> (Vec<FormSegment>, Option<String>, bool) {
+) -> (Vec<FormSegment>, Option<String>, bool, bool) {
     match preview_fast.state {
         PreviewFastState::Unsupported => {
             let msg = if !provider.is_empty() && provider != "command" {
@@ -2287,33 +2296,41 @@ fn fast_segments_and_mark(
             } else {
                 "not supported".to_owned()
             };
-            (vec![FormSegment::muted(msg)], None, false)
+            (vec![FormSegment::muted(msg)], None, false, false)
         }
         PreviewFastState::On => {
-            let mark = if fields.fast == Some(true)
+            let (mark, mark_faint) = if fields.fast == Some(true)
                 || matches!(preview_fast.source, Some(TuningSource::Flag(_)))
             {
-                (!profile.fast).then(|| "← default".to_owned())
+                ((!profile.fast).then(|| "← default".to_owned()), false)
             } else {
-                preview_fast
+                match preview_fast
                     .source
                     .as_ref()
                     .and_then(|src| format_tuning_source(src, provider, None))
+                {
+                    Some(label) => (Some(label), false),
+                    None => (Some("default".to_owned()), true),
+                }
             };
-            (vec![FormSegment::body("on")], mark, true)
+            (vec![FormSegment::body("on")], mark, mark_faint, true)
         }
         PreviewFastState::Off => {
-            let mark = if fields.fast == Some(false)
+            let (mark, mark_faint) = if fields.fast == Some(false)
                 || matches!(preview_fast.source, Some(TuningSource::Flag(_)))
             {
-                profile.fast.then(|| "← default".to_owned())
+                (profile.fast.then(|| "← default".to_owned()), false)
             } else {
-                preview_fast
+                match preview_fast
                     .source
                     .as_ref()
                     .and_then(|src| format_tuning_source(src, provider, None))
+                {
+                    Some(label) => (Some(label), false),
+                    None => (Some("default".to_owned()), true),
+                }
             };
-            (vec![FormSegment::body("off")], mark, true)
+            (vec![FormSegment::body("off")], mark, mark_faint, true)
         }
     }
 }
@@ -2388,6 +2405,7 @@ fn apply_preview_fresh(
         FormField::Model,
         model_segs,
         model_mark,
+        false,
     );
     if !resolved_model_label.is_empty() {
         projected.summary.described_model = Some(catalog.describe(&resolved_model_label));
@@ -2453,6 +2471,7 @@ fn apply_preview_fresh(
         FormField::Effort,
         effort_segs,
         effort_mark,
+        false,
     );
     if effort_status == EffortAuthority::None {
         projected.summary.effective_effort = None;
@@ -2478,19 +2497,31 @@ fn apply_preview_fresh(
         .any(|w| w.row() == Some(WarningRow::Mode));
     let mut mode_strip = projected.mode_strip;
     if let Some(pm) = &preview.mode {
-        let (mode_segs, mode_mark, eff_label) =
+        let (mode_segs, mode_mark, mode_mark_faint, eff_label) =
             mode_segments_and_mark(pm, fields, &effective_provider, has_mode_warn);
-        set_form_row(&mut projected.form, FormField::Mode, mode_segs, mode_mark);
+        set_form_row(
+            &mut projected.form,
+            FormField::Mode,
+            mode_segs,
+            mode_mark,
+            mode_mark_faint,
+        );
         if fields.mode.is_some() {
             mode_strip = Some(eff_label);
         }
     }
 
     if let Some(pf) = &preview.fast {
-        let (fast_segs, fast_mark, supports_fast) =
+        let (fast_segs, fast_mark, fast_mark_faint, supports_fast) =
             fast_segments_and_mark(pf, profile, fields, &effective_provider);
         projected.summary.supports_fast = supports_fast;
-        set_form_row(&mut projected.form, FormField::Fast, fast_segs, fast_mark);
+        set_form_row(
+            &mut projected.form,
+            FormField::Fast,
+            fast_segs,
+            fast_mark,
+            fast_mark_faint,
+        );
     }
 
     projected.strip = project_strip(
@@ -2578,16 +2609,28 @@ fn apply_preview_resolving(
                 .warnings
                 .iter()
                 .any(|w| w.row() == Some(WarningRow::Mode));
-            let (mode_segs, mode_mark, _) =
+            let (mode_segs, mode_mark, mode_mark_faint, _) =
                 mode_segments_and_mark(pm, fields, provider_for_format, has_mode_warn);
-            set_form_row(&mut projected.form, FormField::Mode, mode_segs, mode_mark);
+            set_form_row(
+                &mut projected.form,
+                FormField::Mode,
+                mode_segs,
+                mode_mark,
+                mode_mark_faint,
+            );
         }
         if let Some(pf) = &prev.fast
             && fields.fast.is_none()
         {
-            let (fast_segs, fast_mark, _) =
+            let (fast_segs, fast_mark, fast_mark_faint, _) =
                 fast_segments_and_mark(pf, profile, fields, provider_for_format);
-            set_form_row(&mut projected.form, FormField::Fast, fast_segs, fast_mark);
+            set_form_row(
+                &mut projected.form,
+                FormField::Fast,
+                fast_segs,
+                fast_mark,
+                fast_mark_faint,
+            );
         }
         if !resolving_slow {
             let has_acct_warn = prev
