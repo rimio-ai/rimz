@@ -174,6 +174,8 @@ claude 2.1.345 element state.turn_ends
 claude 2.1.345 element state.turn_error_label
 claude 2.1.345 element state.turn_limit_outcome
 claude 2.1.345 element state.turn_starts
+claude 2.1.345 element subagents.parent_parked_on_child
+claude 2.1.345 element subagents.parked_parent_settles
 claude 2.1.345 scenario ask_answered
 claude 2.1.345 scenario clean_exit
 claude 2.1.345 scenario context_fill
@@ -189,6 +191,7 @@ claude 2.1.345 scenario multi_question
 claude 2.1.345 scenario network_permission
 claude 2.1.345 scenario no_request_alert
 claude 2.1.345 scenario outside_rimz_spend
+claude 2.1.345 scenario parent_parked_child
 claude 2.1.345 scenario permission_waiting
 claude 2.1.345 scenario plan_approval
 claude 2.1.345 scenario pre_tool_progress

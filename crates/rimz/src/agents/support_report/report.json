@@ -2561,7 +2561,7 @@
           "applicable": 25
         },
         "subagents": {
-          "supplied": 0,
+          "supplied": 2,
           "applicable": 22
         },
         "control": {
@@ -2809,6 +2809,11 @@
             },
             {
               "scenario": "outside_rimz_spend",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "parent_parked_child",
               "provenance": "captured",
               "unmet": []
             },
@@ -3407,10 +3412,14 @@
               "state": "untested"
             },
             "subagents.parent_parked_on_child": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "parent_parked_child",
+              "provenance": "captured"
             },
             "subagents.parked_parent_settles": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "parent_parked_child",
+              "provenance": "captured"
             },
             "subagents.background_shells_listed": {
               "state": "untested"
