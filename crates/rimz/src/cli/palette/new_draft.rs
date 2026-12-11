@@ -19,9 +19,9 @@ use rimz::worktree::WorktreeClass;
 use rimz::{RuntimePaths, StatePaths};
 
 use crate::cli::agents_cmd::draft::{
-    AccountLayer, DraftParse, DraftPlace, LaunchDraft, Pending, PreviewAccount, PreviewContext,
-    PreviewError, PreviewFast, PreviewFastState, PreviewMode, PreviewWarning, ResolutionPreview,
-    Slot, quote_word, set_flag,
+    AccountLayer, DraftParse, DraftPlace, LaunchDraft, LexError, Pending, PreviewAccount,
+    PreviewContext, PreviewError, PreviewFast, PreviewFastState, PreviewMode, PreviewWarning,
+    ResolutionPreview, Slot, SpannedWord, lex_spanned, quote_word, set_flag,
 };
 use crate::cli::render::render_harness_refusal;
 
@@ -848,7 +848,11 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
     let profile = input.selected.profile();
     let row_key = input.selected.row_key();
 
-    let rest_trimmed = trim_unescaped_trailing_whitespace(input.rest);
+    let rest_lex = lex_spanned(input.rest);
+    let rest_trimmed = match (rest_lex.words.first(), rest_lex.words.last()) {
+        (Some(first), Some(last)) => &input.rest[first.start..last.end],
+        _ => "",
+    };
 
     if rest_trimmed.is_empty() {
         let base_place = if input.omit_opener_place {
@@ -958,28 +962,6 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
     }
 }
 
-fn trim_unescaped_trailing_whitespace(input: &str) -> &str {
-    let mut end = input.len();
-    while end > 0 {
-        let Some((idx, ch)) = input[..end].char_indices().next_back() else {
-            break;
-        };
-        if !ch.is_whitespace() {
-            break;
-        }
-        let backslashes = input[..idx]
-            .bytes()
-            .rev()
-            .take_while(|&b| b == b'\\')
-            .count();
-        if backslashes % 2 == 1 {
-            break;
-        }
-        end = idx;
-    }
-    &input[..end]
-}
-
 fn pending_block(pending: Pending) -> DraftBlock {
     let hint = match pending {
         Pending::Value(flag) => format!("finish {flag}"),
@@ -1045,187 +1027,30 @@ fn extras_for_also(extras: &[String], omit_channel: bool, omit_account: bool) ->
     kept
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ShellToken {
-    pub(super) start: usize,
-    pub(super) end: usize,
-    pub(super) text: String,
-    pub(super) unclosed: bool,
-}
-
-pub(super) fn split_shell_tokens(input: &str) -> Vec<ShellToken> {
-    enum State {
-        Unquoted,
-        SingleQuote,
-        DoubleQuote,
-        AnsiCQuote,
-    }
-
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut start: Option<usize> = None;
-    let mut end = 0;
-    let mut state = State::Unquoted;
-    let mut chars = input.char_indices().peekable();
-
-    while let Some((idx, ch)) = chars.next() {
-        match state {
-            State::Unquoted => match ch {
-                ' ' | '\t' | '\n' | '\r' => {
-                    if let Some(tok_start) = start.take() {
-                        tokens.push(ShellToken {
-                            start: tok_start,
-                            end,
-                            text: std::mem::take(&mut current),
-                            unclosed: false,
-                        });
-                    }
-                }
-                '\'' => {
-                    start.get_or_insert(idx);
-                    end = idx + 1;
-                    state = State::SingleQuote;
-                }
-                '"' => {
-                    start.get_or_insert(idx);
-                    end = idx + 1;
-                    state = State::DoubleQuote;
-                }
-                '$' if chars.peek().is_some_and(|&(_, next)| next == '\'') => {
-                    if let Some((quote_idx, _)) = chars.next() {
-                        start.get_or_insert(idx);
-                        end = quote_idx + 1;
-                        state = State::AnsiCQuote;
-                    }
-                }
-                '\\' => match chars.next() {
-                    Some((nl_idx, '\n')) => {
-                        if start.is_some() {
-                            end = nl_idx + 1;
-                        }
-                    }
-                    Some((esc_idx, escaped)) => {
-                        start.get_or_insert(idx);
-                        end = esc_idx + escaped.len_utf8();
-                        current.push(escaped);
-                    }
-                    None => {
-                        tokens.push(ShellToken {
-                            start: start.unwrap_or(idx),
-                            end: input.len(),
-                            text: current,
-                            unclosed: true,
-                        });
-                        return tokens;
-                    }
-                },
-                other => {
-                    start.get_or_insert(idx);
-                    end = idx + other.len_utf8();
-                    current.push(other);
-                }
-            },
-            State::SingleQuote => {
-                end = idx + ch.len_utf8();
-                if ch == '\'' {
-                    state = State::Unquoted;
-                } else {
-                    current.push(ch);
-                }
-            }
-            State::DoubleQuote => match ch {
-                '"' => {
-                    end = idx + 1;
-                    state = State::Unquoted;
-                }
-                '\\' => match chars.next() {
-                    Some((nl_idx, '\n')) => {
-                        end = nl_idx + 1;
-                    }
-                    Some((esc_idx, escaped @ ('"' | '\\' | '$' | '`'))) => {
-                        end = esc_idx + escaped.len_utf8();
-                        current.push(escaped);
-                    }
-                    Some((esc_idx, other)) => {
-                        end = esc_idx + other.len_utf8();
-                        current.push('\\');
-                        current.push(other);
-                    }
-                    None => break,
-                },
-                other => {
-                    end = idx + other.len_utf8();
-                    current.push(other);
-                }
-            },
-            State::AnsiCQuote => match ch {
-                '\'' => {
-                    end = idx + 1;
-                    state = State::Unquoted;
-                }
-                '\\' => match chars.next() {
-                    Some((esc_idx, escaped)) => {
-                        end = esc_idx + escaped.len_utf8();
-                        match escaped {
-                            'n' => current.push('\n'),
-                            'r' => current.push('\r'),
-                            't' => current.push('\t'),
-                            '\\' => current.push('\\'),
-                            '\'' => current.push('\''),
-                            '"' => current.push('"'),
-                            other => {
-                                current.push('\\');
-                                current.push(other);
-                            }
-                        }
-                    }
-                    None => break,
-                },
-                other => {
-                    end = idx + other.len_utf8();
-                    current.push(other);
-                }
-            },
-        }
-    }
-
-    if let Some(tok_start) = start {
-        let unclosed = !matches!(state, State::Unquoted);
-        tokens.push(ShellToken {
-            start: tok_start,
-            end: if unclosed { input.len() } else { end },
-            text: current,
-            unclosed,
-        });
-    }
-
-    tokens
-}
-
 pub(super) fn strip_long_flag_value(raw: &str, flag: &str) -> (String, bool) {
     let (filter, rest) = split_new_query(raw);
-    let tokens = split_shell_tokens(rest);
-    let mut kept: Vec<&str> = Vec::with_capacity(tokens.len());
+    let words = lex_spanned(rest).words;
+    let mut kept: Vec<&str> = Vec::with_capacity(words.len());
     let mut removed = false;
     let mut idx = 0;
-    while idx < tokens.len() {
-        let tok = &tokens[idx];
-        if tok.text == "--" {
-            for rem in &tokens[idx..] {
+    while idx < words.len() {
+        let tok = &words[idx];
+        if tok.word == "--" {
+            for rem in &words[idx..] {
                 kept.push(&rest[rem.start..rem.end]);
             }
             break;
         }
-        if matches!(tok.text.as_str(), "--prompt" | "-n" | "--name") && idx + 1 < tokens.len() {
+        if matches!(tok.word.as_str(), "--prompt" | "-n" | "--name") && idx + 1 < words.len() {
             kept.push(&rest[tok.start..tok.end]);
-            let val = &tokens[idx + 1];
+            let val = &words[idx + 1];
             kept.push(&rest[val.start..val.end]);
             idx += 2;
             continue;
         }
-        if tok.text == flag {
+        if tok.word == flag {
             removed = true;
-            if idx + 1 < tokens.len() && tokens[idx + 1].text != "--" {
+            if idx + 1 < words.len() && words[idx + 1].word != "--" {
                 idx += 2;
             } else {
                 idx += 1;
@@ -1233,7 +1058,7 @@ pub(super) fn strip_long_flag_value(raw: &str, flag: &str) -> (String, bool) {
             continue;
         }
         if tok
-            .text
+            .word
             .strip_prefix(flag)
             .is_some_and(|tail| tail.starts_with('='))
         {
@@ -1288,22 +1113,27 @@ fn recover_blocked_fields(
     rest_trimmed: &str,
     typed_fallback: Option<(ResolvedFields, QuerySlots)>,
 ) -> (ResolvedFields, QuerySlots) {
-    let tokens = split_shell_tokens(rest_trimmed);
+    let lexed = lex_spanned(rest_trimmed);
+    let words = &lexed.words;
+    let trailing_unclosed = matches!(
+        lexed.error,
+        Some(LexError::UnclosedQuote | LexError::TrailingBackslash)
+    );
     let (mut fields, query_slots, recovered_end) = if let Some((fields, slots)) = typed_fallback {
         (fields, slots, rest_trimmed.len())
     } else {
         let mut recovered = None;
         let mut attempts = 0usize;
-        for cut in (1..tokens.len()).rev() {
-            let boundary = &tokens[cut];
-            if cut + 1 != tokens.len() && !boundary.unclosed && !boundary.text.starts_with('-') {
+        for cut in (1..words.len()).rev() {
+            let boundary = &words[cut];
+            if cut + 1 != words.len() && !boundary.word.starts_with('-') {
                 continue;
             }
             if attempts >= 4 {
                 break;
             }
             attempts += 1;
-            let prefix_end = tokens[cut - 1].end;
+            let prefix_end = words[cut - 1].end;
             let prefix = &rest_trimmed[..prefix_end];
             let parse_input = format!("{} {prefix}", profile.name);
             let parsed = match input.parser {
@@ -1340,49 +1170,55 @@ fn recover_blocked_fields(
         recovered.unwrap_or_else(|| (ResolvedFields::from_row(row_key), QuerySlots::default(), 0))
     };
 
-    extract_text_flag_values(&tokens, recovered_end, &mut fields);
+    extract_text_flag_values(words, trailing_unclosed, recovered_end, &mut fields);
     (fields, query_slots)
 }
 
-fn extract_text_flag_values(tokens: &[ShellToken], min_start: usize, fields: &mut ResolvedFields) {
+fn extract_text_flag_values(
+    words: &[SpannedWord],
+    trailing_unclosed: bool,
+    min_start: usize,
+    fields: &mut ResolvedFields,
+) {
+    let is_unclosed = |idx: usize| trailing_unclosed && idx + 1 == words.len();
     let mut idx = 0;
-    while idx < tokens.len() {
-        let tok = &tokens[idx];
-        if tok.text == "--" {
+    while idx < words.len() {
+        let tok = &words[idx];
+        if tok.word == "--" {
             break;
         }
         if tok.start < min_start {
             idx += 1;
             continue;
         }
-        if tok.unclosed {
+        if is_unclosed(idx) {
             break;
         }
-        if matches!(tok.text.as_str(), "-n" | "--name") {
-            if let Some(val) = tokens.get(idx + 1)
-                && !val.unclosed
-                && val.text != "--"
+        if matches!(tok.word.as_str(), "-n" | "--name") {
+            if let Some(val) = words.get(idx + 1)
+                && !is_unclosed(idx + 1)
+                && val.word != "--"
             {
-                fields.name = Some(val.text.clone());
+                fields.name = Some(val.word.clone());
                 idx += 2;
                 continue;
             }
         } else if let Some(val) = tok
-            .text
+            .word
             .strip_prefix("--name=")
-            .or_else(|| tok.text.strip_prefix("-n="))
+            .or_else(|| tok.word.strip_prefix("-n="))
         {
             fields.name = Some(val.to_owned());
-        } else if tok.text == "--prompt" {
-            if let Some(val) = tokens.get(idx + 1)
-                && !val.unclosed
-                && val.text != "--"
+        } else if tok.word == "--prompt" {
+            if let Some(val) = words.get(idx + 1)
+                && !is_unclosed(idx + 1)
+                && val.word != "--"
             {
-                fields.prompt = Some(val.text.clone());
+                fields.prompt = Some(val.word.clone());
                 idx += 2;
                 continue;
             }
-        } else if let Some(val) = tok.text.strip_prefix("--prompt=") {
+        } else if let Some(val) = tok.word.strip_prefix("--prompt=") {
             fields.prompt = Some(val.to_owned());
         }
         idx += 1;
