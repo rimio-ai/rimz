@@ -4907,6 +4907,14 @@ mod team_draft {
                 "--model neon forge",
                 "--model is per agent; forge's seats keep their own models",
             ),
+            (
+                "forge --prompt hi",
+                "--prompt is not a team flag; pass a positional prompt after `forge` (for example `teams launch forge 'hi'`) to prompt the leader",
+            ),
+            (
+                "forge --prompt=hi",
+                "--prompt is not a team flag; pass a positional prompt after `forge` (for example `teams launch forge 'hi'`) to prompt the leader",
+            ),
         ];
 
         for &(query, expected) in cases {
@@ -4917,6 +4925,11 @@ mod team_draft {
         assert!(
             no_team.starts_with("--model is per agent;") && no_team.contains("models"),
             "no-team per-agent refusal: {no_team:?}"
+        );
+        let no_team_prompt = parse_team_error("--prompt hi");
+        assert_eq!(
+            no_team_prompt,
+            "--prompt is not a team flag; pass a positional prompt after the team name to prompt the leader"
         );
 
         let mut cli = <crate::cli::Cli as CommandFactory>::command();
@@ -4946,12 +4959,21 @@ mod team_draft {
                 continue;
             }
             let err = parse_team_error(&format!("forge {flag}"));
-            assert!(
-                err.starts_with(&format!(
-                    "{flag} is per agent; forge's seats keep their own "
-                )),
-                "every agent-only flag must refuse with per-agent wording: flag={flag} err={err:?}"
-            );
+            if flag == "--prompt" {
+                assert!(
+                    err.contains("positional prompt")
+                        && err.contains("leader")
+                        && !err.contains("keep their own"),
+                    "--prompt must point at the positional prompt for the leader: err={err:?}"
+                );
+            } else {
+                assert!(
+                    err.starts_with(&format!(
+                        "{flag} is per agent; forge's seats keep their own "
+                    )),
+                    "every agent-only flag must refuse with per-agent wording: flag={flag} err={err:?}"
+                );
+            }
             checked += 1;
         }
         assert!(
