@@ -766,7 +766,7 @@ On the right: commits ahead of and behind the trunk with zero counts left out, t
 | `≡ main` | pristine: a clean tree with no commits of its own, at the trunk's tip |
 | `⑂ main` | a plain branch |
 
-Pristine and merged headers show the marker alone. The trunk's own checkout shows no marker, only its commit and line figures. RimZ takes the trunk from `[sidebar] trunk`, then `main`, `master`, and the remote's default branch ([configuration](../guide/configuration.md#sidebar-rendering)).
+Pristine and merged headers show the marker alone. The trunk's own checkout shows no marker, only its commit and line figures. RimZ resolves the trunk per repository from `origin/HEAD`, then `main`, then `master`, preferring a local branch over `origin/<branch>`; set a repository's default branch with `git remote set-head origin <branch>`.
 
 The group that holds the selection is drawn as a lane: a dim `▎` down its left edge, `🮇` down its right, and a dotted seal across its header. Inside it the selected card has bright `▌` and `▐` spines over a recessed background, subagent entries included. Other groups have a blank gutter and a header without the seal. With no live selection, no group has a lane, spines, or a header seal. Previous selections can stay held open; other cards rest at their configured density. Expanded density still lists delegation entries; where a delegation header is shown, its override still controls the entries.
 
