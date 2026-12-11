@@ -14697,3 +14697,160 @@ fn prompt_history_off_switch_deletes_file_once_and_reads_nothing() {
         "second open with file already gone must show no notice"
     );
 }
+
+#[test]
+fn prompt_editor_external_editor_keys_and_outcome_table_with_fake_editor() {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut state = launch_state(setup(), None);
+    type_text(&mut state, "cod");
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut state, "initial draft");
+
+    assert_eq!(
+        state.handle_key(KeyCode::Char('g'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::OpenExternalEditor,
+        "Ctrl-g must request external editor"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Char('x'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::Continue,
+        "Ctrl-x alone must arm chord without opening editor"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Char('e'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::OpenExternalEditor,
+        "Ctrl-x Ctrl-e must request external editor"
+    );
+
+    assert_eq!(
+        state.handle_key(KeyCode::Char('x'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Home, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Char('e'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::Continue,
+        "after Ctrl-x is cancelled by another key, Ctrl-e must move to line end instead of opening editor"
+    );
+    assert_eq!(
+        state.prompt_editor().unwrap().area.cursor(),
+        "initial draft".len()
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().join("room");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let workspace_id = rimz::ids::WorkspaceId::from_project_root(&cwd);
+    let runtime = rimz::RuntimePaths::under(workspace_id, tmp.path()).unwrap();
+
+    let seen_path = tmp.path().join("seen.txt");
+    let seen_cwd = tmp.path().join("cwd.txt");
+    let ok_editor = tmp.path().join("fake-ed");
+    std::fs::write(
+        &ok_editor,
+        format!(
+            "#!/bin/sh\ncp \"$1\" '{}'\npwd > '{}'\nprintf 'line 1\\nline 2\\n\\nline 4\\nline 5\\n' > \"$1\"\n",
+            seen_path.display(),
+            seen_cwd.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&ok_editor, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let initial = state.prompt_editor_text().expect("editor text");
+    assert_eq!(initial, "initial draft");
+    let ok_outcome = rimz::utils::env::with_frame(
+        BTreeMap::from([("VISUAL".to_owned(), ok_editor.display().to_string())]),
+        cwd.clone(),
+        || rimz::tui::editor::edit_text(&initial, &cwd, &runtime),
+    );
+    state.apply_external_editor_outcome(ok_outcome);
+
+    assert_eq!(
+        std::fs::read_to_string(&seen_path).unwrap(),
+        "initial draft"
+    );
+    assert_eq!(
+        std::path::PathBuf::from(std::fs::read_to_string(&seen_cwd).unwrap().trim()),
+        cwd
+    );
+    assert!(!state.closed, "returning from editor must never launch");
+    let ed = state.prompt_editor().expect("focus stays in editor");
+    assert_eq!(ed.area.text(), "line 1\nline 2\n\nline 4\nline 5");
+    assert!(ed.touched);
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "prompt from fake-ed: 5 lines".to_owned(),
+        })
+    );
+    assert_eq!(
+        std::fs::read_dir(runtime.prompt_dir()).unwrap().count(),
+        0,
+        "temp file must be deleted after exit 0"
+    );
+
+    let fail_editor = tmp.path().join("fail-ed");
+    std::fs::write(
+        &fail_editor,
+        "#!/bin/sh\nprintf 'discarded\\n' > \"$1\"\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fail_editor, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let before_fail = state.prompt_editor_text().expect("editor text");
+    let fail_outcome = rimz::utils::env::with_frame(
+        BTreeMap::from([("VISUAL".to_owned(), fail_editor.display().to_string())]),
+        cwd.clone(),
+        || rimz::tui::editor::edit_text(&before_fail, &cwd, &runtime),
+    );
+    state.apply_external_editor_outcome(fail_outcome);
+    assert_eq!(
+        state.prompt_editor().unwrap().area.text(),
+        before_fail,
+        "non-zero exit must leave prompt unchanged"
+    );
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "fail-ed exited 1; the prompt is unchanged".to_owned(),
+        })
+    );
+    assert_eq!(
+        std::fs::read_dir(runtime.prompt_dir()).unwrap().count(),
+        0,
+        "temp file must be deleted after non-zero exit"
+    );
+
+    let missing_editor = tmp.path().join("missing-ed");
+    let err_outcome = rimz::utils::env::with_frame(
+        BTreeMap::from([("VISUAL".to_owned(), missing_editor.display().to_string())]),
+        cwd.clone(),
+        || rimz::tui::editor::edit_text(&before_fail, &cwd, &runtime),
+    );
+    state.apply_external_editor_outcome(err_outcome);
+    assert_eq!(
+        state.prompt_editor().unwrap().area.text(),
+        before_fail,
+        "spawn failure must leave prompt unchanged"
+    );
+    let err_notice = state.active_notice().expect("alarm notice on spawn error");
+    assert_eq!(err_notice.tone, NoticeTone::Alarm);
+    assert!(
+        err_notice.text.starts_with("could not start missing-ed: "),
+        "unexpected spawn error notice: {:?}",
+        err_notice.text
+    );
+    assert_eq!(
+        std::fs::read_dir(runtime.prompt_dir()).unwrap().count(),
+        0,
+        "temp file must be deleted after spawn failure"
+    );
+}

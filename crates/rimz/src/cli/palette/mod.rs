@@ -790,6 +790,29 @@ fn run_terminal(
         };
         match outcome {
             KeyOutcome::Continue => {}
+            KeyOutcome::OpenExternalEditor => {
+                if let Some(initial) = state.prompt_editor_text() {
+                    if let Some(active) = guard.as_mut() {
+                        active.suspend()?;
+                    }
+                    let edit_outcome = rimz::tui::editor::edit_text(
+                        &initial,
+                        &ctx.workspace.project_root,
+                        ctx.runtime(),
+                    );
+                    if let Some(active) = guard.as_mut() {
+                        active.resume()?;
+                    }
+                    execute!(
+                        io::stdout(),
+                        terminal::Clear(ClearType::All),
+                        cursor::MoveTo(0, 0)
+                    )?;
+                    terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+                    state.apply_external_editor_outcome(edit_outcome);
+                    driver.mark_dirty(true);
+                }
+            }
             KeyOutcome::Close => return Ok(()),
             KeyOutcome::AnswerLaunch(answer) => {
                 if let Some(running) = running_launch.as_mut() {
