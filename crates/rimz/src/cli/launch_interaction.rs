@@ -98,10 +98,7 @@ impl Interaction for CliInteraction {
         if !std::io::stdin().is_terminal() {
             return launcher::Unattended.unmanaged_checkout(name, cwd);
         }
-        super::confirm(&format!(
-            "Worktree `{name}` at {} is not RimZ-managed. Enter it without adopting it or enabling automatic cleanup?",
-            cwd.display()
-        ))
+        super::confirm(&launcher::checkout::unmanaged_checkout_prompt(name, cwd))
     }
     fn notice(&mut self, notice: Notice<'_>) -> Result<()> {
         match notice {

@@ -5,6 +5,13 @@ use crate::agents::AgentState;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
+pub fn unmanaged_checkout_prompt(name: &str, path: &Path) -> String {
+    format!(
+        "Worktree `{name}` at {} is not RimZ-managed. Enter it without adopting it or enabling automatic cleanup?",
+        path.display()
+    )
+}
+
 pub fn resolve_launch_checkout(
     workspace: &crate::ResolvedWorkspace,
     config: &crate::config::MachineConfig,
