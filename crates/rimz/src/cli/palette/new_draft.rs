@@ -244,6 +244,25 @@ struct PreviewShared {
 type PreviewRunner =
     Box<dyn FnMut(&PreviewRequest, Option<&SidebarSnapshot>) -> PreviewOutcome + Send>;
 
+fn resolve_effort_baseline(
+    draft: &LaunchDraft,
+    query: &str,
+    preview: &ResolutionPreview,
+    ctx: &PreviewContext<'_>,
+) -> Option<String> {
+    if draft.slots().effort.is_none() {
+        return preview.effort.clone();
+    }
+    let baseline_query = set_flag(query, Slot::Effort, None);
+    match LaunchDraft::parse(&baseline_query) {
+        DraftParse::Ready(baseline_draft) => baseline_draft
+            .preview(ctx)
+            .ok()
+            .and_then(|baseline| baseline.effort),
+        DraftParse::Pending(_) | DraftParse::Error(_) => None,
+    }
+}
+
 pub(super) struct PreviewWorker {
     shared: Arc<(Mutex<PreviewShared>, Condvar)>,
     runner: Option<PreviewRunner>,
@@ -293,18 +312,8 @@ impl PreviewWorker {
             };
             match draft.preview(&ctx) {
                 Ok(preview) => {
-                    let effort_baseline = if draft.slots().effort.is_some() {
-                        let baseline_query = set_flag(&req.query, Slot::Effort, None);
-                        match LaunchDraft::parse(&baseline_query) {
-                            DraftParse::Ready(baseline_draft) => baseline_draft
-                                .preview(&ctx)
-                                .ok()
-                                .and_then(|baseline| baseline.effort),
-                            DraftParse::Pending(_) | DraftParse::Error(_) => None,
-                        }
-                    } else {
-                        preview.effort.clone()
-                    };
+                    let effort_baseline =
+                        resolve_effort_baseline(&draft, &req.query, &preview, &ctx);
                     PreviewOutcome::resolved_with_baseline(preview, effort_baseline)
                 }
                 Err(PreviewError::Refused(msg)) => PreviewOutcome::Refused(msg),
