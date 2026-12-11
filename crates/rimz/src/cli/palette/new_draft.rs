@@ -11,6 +11,7 @@ use rimz::config::{
     HarnessTargetModel, MachineConfig,
 };
 use rimz::harness::plan::{CachedAccountStatus, WarningRow};
+use rimz::harness::prompt_compose::TEXT_PROMPT_LIMIT;
 use rimz::harness::spec::TuningSource;
 use rimz::launcher::placement::Placement;
 use rimz::store::snapshot::SidebarSnapshot;
@@ -35,7 +36,6 @@ use super::model::{Action, Effect, FooterCommand, PaletteState, SelectedNewRow, 
 use super::picker::FormField;
 use super::prompt_editor::{char_count_label, line_count_label};
 
-pub(super) const PROMPT_LIMIT_BYTES: usize = 120 * 1024;
 pub(super) const PREVIEW_FRESH_MAX_AGE: Duration = Duration::from_secs(30);
 pub(super) const REVALIDATION_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -1674,13 +1674,13 @@ fn validate_blocking(input: &ResolveInput<'_>, fields: &ResolvedFields) -> Optio
     }
 
     if let Some(prompt) = fields.prompt.as_deref()
-        && prompt.len() > PROMPT_LIMIT_BYTES
+        && prompt.len() > TEXT_PROMPT_LIMIT
     {
         return Some(DraftBlock::Error {
             notice: format!(
                 "the prompt is {} KB; the limit is {} KB",
                 prompt.len().div_ceil(1024),
-                PROMPT_LIMIT_BYTES / 1024
+                TEXT_PROMPT_LIMIT / 1024
             ),
             hint: "shorten the prompt",
         });
@@ -2880,7 +2880,7 @@ fn project_form_and_strip(
         None => (vec![FormSegment::muted("none")], None),
         Some(prompt) => {
             let line_count = prompt.split('\n').count();
-            if prompt.len() > PROMPT_LIMIT_BYTES {
+            if prompt.len() > TEXT_PROMPT_LIMIT {
                 let kb = prompt.len().div_ceil(1024);
                 (
                     vec![

@@ -12,7 +12,7 @@ use crate::disk::paths::RuntimePaths;
 use crate::harness::team_prompt::{BUILT_IN_CONSENSUS, BoardWrites, Consensus, TeamPrompt};
 use crate::ids::AgentKind;
 
-pub(super) const TEXT_PROMPT_LIMIT: usize = 120 * 1024;
+pub const TEXT_PROMPT_LIMIT: usize = 120 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SystemPromptSources {
