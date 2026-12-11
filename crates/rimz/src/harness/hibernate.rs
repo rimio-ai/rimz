@@ -2060,5 +2060,43 @@ pub(crate) fn scope_argv(workspace: &WorkspaceId, kind: &str, argv: &[String]) -
     wrapped
 }
 
+#[cfg(feature = "testkit")]
+#[doc(hidden)]
+pub mod testkit {
+    use super::*;
+
+    pub fn publish_admission(
+        admission: &Admission,
+        runtime: &crate::RuntimePaths,
+    ) -> Result<(), HibernateErr> {
+        admission.publish(runtime)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn hibernate_idle_agents(
+        snapshot: &crate::store::snapshot::SidebarSnapshot,
+        paths: &crate::StatePaths,
+        runtime: &crate::RuntimePaths,
+        config: &MachineConfig,
+        keep_warm: &SeatPolicy,
+        build_id: Option<&str>,
+        spawn: impl FnMut(&Path) -> bool,
+        wake: impl FnMut(&PaneId),
+    ) {
+        hibernate_idle_agents_with(
+            snapshot, paths, runtime, config, keep_warm, build_id, spawn, wake,
+        );
+    }
+
+    pub fn seed_structural_swap_verdicts<'a>(
+        runtime: &crate::RuntimePaths,
+        targets: impl IntoIterator<Item = (&'a AgentState, &'a PaneId, u32)>,
+        build_id: Option<&str>,
+        now: jiff::Timestamp,
+    ) {
+        execute::seed_structural_swap_verdicts(runtime, targets, build_id, now);
+    }
+}
+
 #[cfg(test)]
 mod tests;

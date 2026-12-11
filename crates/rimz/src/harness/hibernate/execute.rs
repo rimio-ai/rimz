@@ -1745,6 +1745,30 @@ fn clear_verdict_in(
     write_verdicts(runtime, verdicts);
 }
 
+#[cfg(feature = "testkit")]
+pub(super) fn seed_structural_swap_verdicts<'a>(
+    runtime: &crate::RuntimePaths,
+    targets: impl IntoIterator<Item = (&'a AgentState, &'a PaneId, u32)>,
+    build_id: Option<&str>,
+    now: jiff::Timestamp,
+) {
+    let mut verdicts = read_verdicts(runtime);
+    for (agent, pane_id, pane_pid) in targets {
+        let identity = StructuralIdentity::from_agent(agent, pane_id, pane_pid, build_id);
+        let record = verdicts
+            .0
+            .entry(verdict_key(&agent.kind, &agent.agent_id))
+            .or_default();
+        record.swap = Some(StageVerdict {
+            reason: "NoScope".to_owned(),
+            assisted_reason: Some("NoScope".to_owned()),
+            recorded_at: now,
+            class: VerdictClass::Structural { identity },
+        });
+    }
+    write_verdicts(runtime, &verdicts);
+}
+
 #[cfg(test)]
 pub(super) fn record_verdict_slot(
     runtime: &crate::RuntimePaths,
