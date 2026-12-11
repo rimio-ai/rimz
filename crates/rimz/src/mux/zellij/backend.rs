@@ -693,6 +693,18 @@ impl ZellijBackend {
         .map_err(output_error)
     }
 
+    fn return_focus(
+        &self,
+        session: &str,
+        workspace_id: &WorkspaceId,
+        restore: Option<&PaneId>,
+    ) -> Result<()> {
+        match restore {
+            Some(restore) => self.restore_attached_client_focus(session, workspace_id, restore),
+            None => self.go_to_lead_tab(session),
+        }
+    }
+
     fn move_new_tab_after(&self, session: &str, anchor: &PaneId) -> Result<()> {
         ensure_pane_backend(anchor, MuxName::Zellij)?;
         let panes: Vec<PaneTopologyPane> = self
@@ -745,6 +757,26 @@ impl ZellijBackend {
             }
         }
         Ok(())
+    }
+
+    fn new_layout_tab(
+        &self,
+        session: &str,
+        name: &str,
+        layout: &TempLayoutFile,
+        no_focus: bool,
+    ) -> Result<u64> {
+        let mut args = vec![
+            "new-tab".to_owned(),
+            "--layout".to_owned(),
+            layout.path().to_string_lossy().into_owned(),
+            "--name".to_owned(),
+            name.to_owned(),
+        ];
+        if no_focus {
+            args.push("--no-focus".to_owned());
+        }
+        self.run_new_tab_confirmed(session, &args, name)
     }
 
     fn run_new_tab_confirmed(&self, session: &str, args: &[String], tab_name: &str) -> Result<u64> {
@@ -1929,36 +1961,21 @@ impl MuxBackend for ZellijBackend {
         // the named tab is confirmed. Each pane carries its own `cwd`, so no
         // tab-level `--cwd` is needed.
         let layout = TempLayoutFile::new(render_background_view_layout(opts)?)?;
-        let mut args = vec![
-            "new-tab".to_owned(),
-            "--layout".to_owned(),
-            layout.path().to_string_lossy().into_owned(),
-            "--name".to_owned(),
-            opts.view.name.clone(),
-        ];
-        if no_focus {
-            args.push("--no-focus".to_owned());
-        }
-        let tab_id = self.run_new_tab_confirmed(session, &args, &opts.view.name)?;
+        let tab_id = self.new_layout_tab(session, &opts.view.name, &layout, no_focus)?;
         let runtime = self.runtime_paths_for_workspace(opts.sidebar.workspace_id.clone())?;
         self.record_new_tab(&runtime, session, tab_id, &opts.view.name)?;
         drop(layout);
-        if !no_focus {
-            let result = match &restore {
-                Some(restore) => {
-                    self.restore_attached_client_focus(session, &opts.sidebar.workspace_id, restore)
-                }
-                None => self.go_to_lead_tab(session),
-            };
-            if let Err(err) = result {
-                tracing::warn!(
-                    session = %session,
-                    view = %opts.view.name,
-                    tags.operation = "zellij.focus_tab",
-                    error = &err as &dyn std::error::Error,
-                    "could not return focus off the freshly-added background view",
-                );
-            }
+        if !no_focus
+            && let Err(err) =
+                self.return_focus(session, &opts.sidebar.workspace_id, restore.as_ref())
+        {
+            tracing::warn!(
+                session = %session,
+                view = %opts.view.name,
+                tags.operation = "zellij.focus_tab",
+                error = &err as &dyn std::error::Error,
+                "could not return focus off the freshly-added background view",
+            );
         }
         Ok(BackgroundViewLaunch::Launched)
     }
@@ -2064,17 +2081,8 @@ impl MuxBackend for ZellijBackend {
             .zellij_step(view_cols, width.max_percent)
             .0;
         let layout = TempLayoutFile::new(render_tab_layout(opts, sidebar_percent)?)?;
-        let mut args = vec![
-            "new-tab".to_owned(),
-            "--layout".to_owned(),
-            layout.path().to_string_lossy().into_owned(),
-            "--name".to_owned(),
-            opts.title.clone(),
-        ];
-        if no_focus {
-            args.push("--no-focus".to_owned());
-        }
-        let tab_id = self.run_new_tab_confirmed(&opts.sidebar.session_name, &args, &opts.title)?;
+        let tab_id =
+            self.new_layout_tab(&opts.sidebar.session_name, &opts.title, &layout, no_focus)?;
         self.record_new_tab(&runtime, &opts.sidebar.session_name, tab_id, &opts.title)?;
         drop(layout);
         if let Some(anchor) = opts.after.as_ref()
@@ -2088,23 +2096,20 @@ impl MuxBackend for ZellijBackend {
                 "could not place the new tab after its anchor; leaving it appended",
             );
         }
-        if !opts.focus && !no_focus {
-            let result = match &restore {
-                Some(restore) => self.restore_attached_client_focus(
-                    &opts.sidebar.session_name,
-                    &opts.sidebar.workspace_id,
-                    restore,
-                ),
-                None => self.go_to_lead_tab(&opts.sidebar.session_name),
-            };
-            if let Err(err) = result {
-                tracing::warn!(
-                    session = %opts.sidebar.session_name,
-                    tags.operation = "zellij.focus_tab",
-                    error = &err as &dyn std::error::Error,
-                    "could not return focus after opening an unfocused tab",
-                );
-            }
+        if !opts.focus
+            && !no_focus
+            && let Err(err) = self.return_focus(
+                &opts.sidebar.session_name,
+                &opts.sidebar.workspace_id,
+                restore.as_ref(),
+            )
+        {
+            tracing::warn!(
+                session = %opts.sidebar.session_name,
+                tags.operation = "zellij.focus_tab",
+                error = &err as &dyn std::error::Error,
+                "could not return focus after opening an unfocused tab",
+            );
         }
         Ok(())
     }
