@@ -1,5 +1,5 @@
 use super::*;
-use crate::ids::{SidebarInstanceId, WorkspaceId};
+use crate::ids::WorkspaceId;
 use crate::sidebar_pane::host::bind_wake_socket;
 use crate::wakeup::events::{SidebarEvent, SidebarEventEnvelope};
 
@@ -718,23 +718,11 @@ fn narrower_after_an_exact_pin_issues_a_resize() {
 #[test]
 fn width_target_pin_broadcasts_without_a_producer_fetch() {
     let (dir, runtime, _controller) = controller(MuxName::Tmux);
-    let instance = SidebarInstanceId::new();
-    let socket_path = runtime.sock_dir.join("width-target-test.sock");
+    let socket_path = runtime.sock_dir.join("host.1.wake.sock");
     let socket = bind_wake_socket(&socket_path).expect("bind host room socket");
     socket
         .set_read_timeout(Some(Duration::from_secs(1)))
         .expect("set socket timeout");
-    crate::wakeup::heartbeat::write_heartbeat(
-        &runtime,
-        runtime.workspace_id.clone(),
-        &instance,
-        MuxName::Tmux,
-        "rimz-test",
-        &socket_path,
-        None,
-        None,
-    )
-    .expect("write heartbeat");
 
     let permille = crate::mux::width_target::pin(
         &runtime,
@@ -937,20 +925,9 @@ fn width_key_burst_saves_and_broadcasts_only_the_last_target_once() {
     controller
         .convergence
         .seed_native_step(native_step(10, true));
-    let socket_path = runtime.sock_dir.join("burst.sock");
+    let socket_path = runtime.sock_dir.join("host.1.wake.sock");
     let socket = bind_wake_socket(&socket_path).unwrap();
     socket.set_nonblocking(true).unwrap();
-    crate::wakeup::heartbeat::write_heartbeat(
-        &runtime,
-        runtime.workspace_id.clone(),
-        &SidebarInstanceId::new(),
-        MuxName::Zellij,
-        "rimz-test",
-        &socket_path,
-        None,
-        None,
-    )
-    .unwrap();
     for _ in 0..30 {
         controller.adjust(50, WidthAdjust::Wider);
     }
@@ -1981,20 +1958,9 @@ fn peer_width_reload_clears_pending_drag_classification_mid_convergence() {
     let diag = DiagSink::disabled();
     controller.reload_target(&crate::config::ThemeConfig::default(), None, &diag);
 
-    let socket_path = runtime.sock_dir.join("peer-reload.sock");
+    let socket_path = runtime.sock_dir.join("host.1.wake.sock");
     let socket = bind_wake_socket(&socket_path).unwrap();
     socket.set_nonblocking(true).unwrap();
-    crate::wakeup::heartbeat::write_heartbeat(
-        &runtime,
-        runtime.workspace_id.clone(),
-        &SidebarInstanceId::new(),
-        MuxName::Zellij,
-        "rimz-test",
-        &socket_path,
-        None,
-        None,
-    )
-    .unwrap();
 
     // Drag to 83 cols, arming classification.
     controller.observe(83, SidebarWidthControlTrigger::ResizeFeedback, &diag);
@@ -3041,22 +3007,11 @@ fn width_reset_drops_a_pending_burst_writes_an_unpinned_target_and_broadcasts() 
     controller.adjust(50, WidthAdjust::Wider);
     controller.classification_deadline = Some(Instant::now() + FEEDBACK_TIMEOUT);
     controller.classification_resize_at_ms = Some(crate::utils::time::unix_now_ms());
-    let socket_path = runtime.sock_dir.join("reset.sock");
+    let socket_path = runtime.sock_dir.join("host.1.wake.sock");
     let socket = bind_wake_socket(&socket_path).unwrap();
     socket
         .set_read_timeout(Some(Duration::from_secs(1)))
         .unwrap();
-    crate::wakeup::heartbeat::write_heartbeat(
-        &runtime,
-        runtime.workspace_id.clone(),
-        &SidebarInstanceId::new(),
-        MuxName::Tmux,
-        "rimz-test",
-        &socket_path,
-        None,
-        None,
-    )
-    .unwrap();
 
     controller.reset();
 

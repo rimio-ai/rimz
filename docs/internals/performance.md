@@ -141,7 +141,7 @@ The choreography and write classes are [store.md → The write path](./store.md#
 | Drain cursor | Two cache-class publications per known same-boot frame; two durable publications for unstamped frames or an unknown drainer boot | Durable publications cost two fsyncs each; skips, earlier-boot drops and resets are cache-class, with one publication per consecutive earlier-boot run within a read. Emptying the queue retains one truncation fdatasync. The elected drainer applies frames serially in environment-scoped children |
 | Event-log durability | One group `fdatasync` per second per workspace (`LOG_SYNC_INTERVAL`) | Runs on the off-lock tail. Cursor and truncation barriers are additional |
 | Snapshot publish | Rename-only rewrites of the rollup cache and `latest.json`; the durable generation changes only at log-replacing boundaries | Single-flighted on the off-lock tail and debounced to once per `PUBLISH_INTERVAL` (1 s). Due sooner when the unpublished tail reaches `PUBLISH_BYTE_BUDGET` (64 KiB) or the log shrinks (`crates/rimz/src/store/writer/publish.rs::should_publish`) |
-| Wakeup fanout | One heartbeat directory scan plus one datagram per distinct room socket | The scan reads one heartbeat per live sidebar and checks freshness by mtime. Every attachment of a room host names the same socket, so the datagram count is the live room host count. The reads are page-cache hot and cost less than the fsync floor |
+| Wakeup fanout | One `sock/` directory scan plus one datagram per per-host room wake socket (`host.<digest>.wake.sock`) | Typed broadcasts send straight to bound host wake sockets without reading renderer heartbeats; stale sockets fail harmlessly in `send_to` and are unlinked by host shutdown, next bind, or GC. `reload_all` still scans fresh heartbeats |
 | Durable file write | Temp file plus two fsyncs (file, parent directory) | Trust grants, the workspace record, hook installs, and drain claims/applications without a known matching boot |
 
 ### Everything else
@@ -383,7 +383,7 @@ Evaluated and rejected, recorded so the next pass does not reopen them:
 
 - **Lock-free `O_APPEND` event appends.** Recovery assumes the lock makes the log single-writer, so only the trailing frame can tear. Concurrent appenders' dirty pages can write back out of order and leave a zeroed frame in the middle, which rebuild correctly treats as a hard error. Making that safe needs per-frame magic for resync, all to shave a lock hold that is already microseconds.
 - **Binary snapshot format.** The parse cache removes re-parsing on delta storms and the `RollupCursor` holds the parsed base in memory, so a binary checkpoint would speed up a parse that does not happen. JSON keeps `rimz sidebar snapshot --json` inspectable.
-- **Caching the wakeup heartbeat scan.** N is live sidebars, the reads are page-cache hot, and the fanout runs after the lock releases, below the write's fsync floor. A cache would have to live across processes and re-validate exactly what the TTL and re-stat already check.
+- **Caching the wakeup target scan.** Typed broadcasts scan `sock/` directly for per-host `host.<digest>.wake.sock` entries without opening heartbeat files, and `reload_all` runs only on reload. A cross-process target cache would save nothing over one tmpfs directory listing while having to track host birth and departure.
 
 ## Guarding it
 

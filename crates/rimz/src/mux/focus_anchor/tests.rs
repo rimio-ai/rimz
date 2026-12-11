@@ -1,5 +1,5 @@
 use super::*;
-use crate::ids::{MuxName, SidebarInstanceId, WorkspaceId};
+use crate::ids::{MuxName, WorkspaceId};
 use jiff::Timestamp;
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
@@ -237,23 +237,11 @@ fn freshness_includes_ttl_boundary() {
 fn request_broadcasts_focus_intent_before_dispatch() {
     let (_dir, runtime) = runtime();
     runtime.ensure_dirs().expect("runtime dirs");
-    let instance = SidebarInstanceId::new();
-    let socket_path = runtime.sock_dir.join("focus-intent-test.sock");
+    let socket_path = runtime.sock_dir.join("host.1.wake.sock");
     let socket = UnixDatagram::bind(&socket_path).expect("bind wakeup socket");
     socket
         .set_read_timeout(Some(Duration::from_secs(1)))
         .expect("set socket timeout");
-    crate::wakeup::heartbeat::write_heartbeat(
-        &runtime,
-        runtime.workspace_id.clone(),
-        &instance,
-        MuxName::Tmux,
-        "rimz-test",
-        &socket_path,
-        None,
-        None,
-    )
-    .expect("write heartbeat");
     let pane_id = PaneId::from_parts(MuxName::Tmux, "%1");
 
     let nonce = request_action_with_client_sample(

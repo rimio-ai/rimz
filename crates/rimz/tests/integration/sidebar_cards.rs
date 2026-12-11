@@ -118,8 +118,8 @@ fn renderer_wire(env: &Env) -> UnixDatagram {
 
 fn renderer_wire_for(env: &Env, mux: MuxName) -> UnixDatagram {
     let runtime = env.runtime_paths();
-    std::fs::create_dir_all(&runtime.heartbeat_dir).unwrap();
-    let path = runtime.sock_dir.join("event.marks.sock");
+    runtime.ensure_dirs().unwrap();
+    let path = runtime.sock_dir.join("host.marks.wake.sock");
     let _ = std::fs::remove_file(&path);
     let socket = UnixDatagram::bind(&path).unwrap();
     let heartbeat = SidebarHeartbeat::new(

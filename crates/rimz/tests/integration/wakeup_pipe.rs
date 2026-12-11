@@ -1,5 +1,5 @@
 //! Verifies the wakeup-walk contract: after a store write, the walk fans out a
-//! per-instance UDP datagram to every fresh sidebar — and does **not** shell out
+//! datagram to every bound host wake socket — and does **not** shell out
 //! to `zellij`. The broadcast `zellij pipe` it used to issue alongside the
 //! datagram had no consumer — the native pane wakes over the socket — so
 //! spawning a `zellij` subprocess per write per session was pure cost and was
@@ -15,8 +15,8 @@
 //! we cannot mutate process env from inside this test. Instead we run the
 //! whole store write through a `rimz hooks feed` subprocess and seed its
 //! env. The subprocess constructs its own `Store` rooted at the test's
-//! `XDG_STATE_HOME`/`XDG_RUNTIME_DIR` overrides, walks the heartbeats we
-//! planted there, and sends one wakeup datagram per fresh sidebar — never
+//! `XDG_STATE_HOME`/`XDG_RUNTIME_DIR` overrides, scans the bound host wake
+//! sockets in `sock_dir`, and sends one wakeup datagram per host — never
 //! shelling out to the trace shim.
 
 #![allow(clippy::print_stdout)]
@@ -28,8 +28,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use rimz::disk::paths::{RuntimePaths, StatePaths};
-use rimz::ids::{MuxName, SidebarInstanceId, WorkspaceId};
-use rimz::wakeup::heartbeat::SidebarHeartbeat;
+use rimz::ids::WorkspaceId;
 use tempfile::TempDir;
 
 use crate::common::ScrubSessionEnvExt;
@@ -48,12 +47,8 @@ fn wakeup_walk_sends_datagram_and_spawns_no_zellij_pipe() {
 
     run_wakeup_trigger(&rimz_bin, &trace_bin, &fixture);
 
-    // The datagram — the channel of record — reaches *both* fresh sidebars on the
-    // session: their heartbeats name two sockets, and the walk sends one datagram
-    // per distinct socket, which is what replaced the old per-session pipe dedup.
-    // Each payload is the typed `StoreDelta` event the renderer folds.
-    assert_store_delta(&fixture.recv_a, "sidebar.a", &fixture.workspace_id);
-    assert_store_delta(&fixture.recv_b, "sidebar.b", &fixture.workspace_id);
+    assert_store_delta(&fixture.recv_a, "host.a", &fixture.workspace_id);
+    assert_store_delta(&fixture.recv_b, "host.b", &fixture.workspace_id);
 
     // The walk must not shell out to `zellij`: the consumerless pipe broadcast
     // was removed, so the trace shim is never invoked. The push has returned, so
@@ -112,7 +107,7 @@ fn wakeup_fixture() -> Option<WakeupFixture> {
         crate::common::skip(crate::common::AF_UNIX_SANDBOXED);
         return None;
     }
-    let (recv_a, recv_b) = bind_wakeup_receivers(&runtime, &workspace_id);
+    let (recv_a, recv_b) = bind_wakeup_receivers(&runtime);
     Some(WakeupFixture {
         tempdir,
         project_root,
@@ -127,17 +122,14 @@ fn wakeup_fixture() -> Option<WakeupFixture> {
 
 fn bind_wakeup_receivers(
     runtime: &RuntimePaths,
-    workspace_id: &WorkspaceId,
 ) -> (
     std::os::unix::net::UnixDatagram,
     std::os::unix::net::UnixDatagram,
 ) {
-    let sock_a = runtime.sock_dir.join("event.a.sock");
+    let sock_a = runtime.sock_dir.join("host.a.wake.sock");
     let recv_a = bind_receiver(&sock_a, "sock_a");
-    let sock_b = runtime.sock_dir.join("event.b.sock");
+    let sock_b = runtime.sock_dir.join("host.b.wake.sock");
     let recv_b = bind_receiver(&sock_b, "sock_b");
-    write_sidebar_heartbeat(runtime, "sidebar.a.json", workspace_id, sock_a);
-    write_sidebar_heartbeat(runtime, "sidebar.b.json", workspace_id, sock_b);
     (recv_a, recv_b)
 }
 
@@ -147,26 +139,6 @@ fn bind_receiver(path: &Path, name: &str) -> std::os::unix::net::UnixDatagram {
     recv.set_read_timeout(Some(Duration::from_secs(2)))
         .expect("set read timeout");
     recv
-}
-
-fn write_sidebar_heartbeat(
-    runtime: &RuntimePaths,
-    filename: &str,
-    workspace_id: &WorkspaceId,
-    socket: PathBuf,
-) {
-    write_heartbeat(
-        runtime,
-        filename,
-        SidebarHeartbeat::new(
-            workspace_id.clone(),
-            SidebarInstanceId::new(),
-            MuxName::Zellij,
-            SESSION_NAME,
-            socket,
-            None,
-        ),
-    );
 }
 
 fn run_wakeup_trigger(rimz_bin: &Path, trace_bin: &Path, fixture: &WakeupFixture) {
@@ -226,14 +198,6 @@ fn assert_no_zellij_pipe_spawned(log_path: &Path) {
         lines.is_empty(),
         "the wakeup walk must not spawn a zellij pipe, but the trace shim logged: {lines:?}",
     );
-}
-
-fn write_heartbeat(runtime: &RuntimePaths, filename: &str, hb: SidebarHeartbeat) {
-    std::fs::write(
-        runtime.heartbeat_dir.join(filename),
-        serde_json::to_vec(&hb).expect("serialize heartbeat"),
-    )
-    .expect("write heartbeat");
 }
 
 fn trace_shim_path() -> PathBuf {

@@ -72,9 +72,9 @@ The shared wire and mux files:
 
 | Module | What it owns |
 | --- | --- |
-| [`wakeup/mod.rs`](../../../crates/rimz/src/wakeup/mod.rs) | Sender-side heartbeat freshness, envelope encoding, and nonblocking datagram fanout. |
+| [`wakeup/mod.rs`](../../../crates/rimz/src/wakeup/mod.rs) | Per-host wake-socket fanout, reload heartbeat freshness, envelope encoding, and nonblocking datagram sends. |
 | [`wakeup/events.rs`](../../../crates/rimz/src/wakeup/events.rs) | The versioned wakeup envelope and the event taxonomy. |
-| [`wakeup/heartbeat.rs`](../../../crates/rimz/src/wakeup/heartbeat.rs) | The per-renderer liveness file, its TTL, and the freshness scans launch gates and wakeup fanout read. |
+| [`wakeup/heartbeat.rs`](../../../crates/rimz/src/wakeup/heartbeat.rs) | The per-renderer liveness file, its TTL, and the freshness scans launch gates, reload, reconcile, and doctor read. |
 | [`mux/focus_anchor.rs`](../../../crates/rimz/src/mux/focus_anchor.rs) | The two-phase intent behind every RimZ-initiated focus action. |
 | [`mux/width_target.rs`](../../../crates/rimz/src/mux/width_target.rs) | The room-runtime sidebar share and whether a user action pinned it. |
 | [`mux/zellij/pane_topology.rs`](../../../crates/rimz/src/mux/zellij/pane_topology.rs) | The Zellij topology cache, its freshness window, and the desired-presence record. |

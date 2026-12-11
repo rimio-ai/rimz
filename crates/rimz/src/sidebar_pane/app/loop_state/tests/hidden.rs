@@ -1921,20 +1921,9 @@ fn hidden_tab_with_pending_drag_classification_drains_pull_answer_and_pins() {
     rig.terminal = Terminal::new(PaneBackend::captured(50, 24)).unwrap();
     write_zellij_width_topology(&rig, 50, 200, topo_ms);
 
-    let socket_path = rig.runtime.sock_dir.join("hidden-drag-pin.sock");
+    let socket_path = rig.runtime.sock_dir.join("host.1.wake.sock");
     let socket = crate::sidebar_pane::host::bind_wake_socket(&socket_path).unwrap();
     socket.set_nonblocking(true).unwrap();
-    crate::wakeup::heartbeat::write_heartbeat(
-        &rig.runtime,
-        rig.runtime.workspace_id.clone(),
-        &crate::ids::SidebarInstanceId::new(),
-        MuxName::Zellij,
-        "rimz-test",
-        &socket_path,
-        None,
-        None,
-    )
-    .unwrap();
 
     let own_pane = rig.state.pane.config.own_pane.clone();
     let work_pane = PaneId::from_parts(MuxName::Zellij, "terminal_2");
