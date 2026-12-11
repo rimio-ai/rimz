@@ -131,6 +131,7 @@ claude 2.1.345 element live_figures.latest_cache_write
 claude 2.1.345 element live_figures.latest_fresh_input
 claude 2.1.345 element live_figures.latest_output_tokens
 claude 2.1.345 element live_figures.live_session_cost
+claude 2.1.345 element live_figures.post_compaction_estimate
 claude 2.1.345 element live_figures.prompt_cache_countdown
 claude 2.1.345 element live_figures.session_cache_hit
 claude 2.1.345 element live_figures.session_elapsed_times
@@ -138,6 +139,7 @@ claude 2.1.345 element live_figures.session_lines_changed
 claude 2.1.345 element live_figures.session_token_totals
 claude 2.1.345 element state.card_before_first_prompt
 claude 2.1.345 element state.clean_session_exit
+claude 2.1.345 element state.compaction_finishes
 claude 2.1.345 element state.editing_phase
 claude 2.1.345 element state.fast_mode_live
 claude 2.1.345 element state.follows_fresh_clear
