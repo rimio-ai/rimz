@@ -11,7 +11,7 @@ use crate::agents::{
 use crate::disk::parse_cache::FileStamp;
 use crate::harness::park_notice::Continuation;
 use crate::harness::stall_notice::unnoticed_stall;
-use crate::ids::{SidebarInstanceId, WorkspaceId};
+use crate::ids::WorkspaceId;
 use crate::pane::RuntimeOwnerKind;
 use crate::sidebar::frame::assemble_frame;
 use crate::store::run::{RunRecord, RunStatus};
@@ -1526,21 +1526,10 @@ fn ended_wait_release_posts_store_delta_only_when_sidecar_changes() {
     let durable = kiro_durable_root(&pane, "kiro-wake", t0, stall);
     let mut rig = ProducerWaitRig::new(vec![pane]);
 
-    let sock_path = rig._dir.path().join("wake.sock");
+    rig.runtime.ensure_dirs().unwrap();
+    let sock_path = rig.runtime.sock_dir.join("host.1.wake.sock");
     let listener = UnixDatagram::bind(&sock_path).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let instance = SidebarInstanceId::new();
-    crate::wakeup::heartbeat::write_heartbeat(
-        &rig.runtime,
-        rig.workspace.clone(),
-        &instance,
-        rig.opts.mux,
-        &rig.opts.session_name,
-        &sock_path,
-        None,
-        None,
-    )
-    .unwrap();
 
     let drain = |sock: &UnixDatagram| -> Vec<SidebarEventEnvelope> {
         let mut events = Vec::new();

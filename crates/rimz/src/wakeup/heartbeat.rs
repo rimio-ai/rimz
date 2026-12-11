@@ -12,8 +12,8 @@ use crate::disk::atomic;
 use crate::disk::paths::RuntimePaths;
 use crate::ids::{MuxName, PaneId, SidebarInstanceId, WorkspaceId};
 
-/// Maximum age of a sidebar heartbeat before launch and wakeup
-/// fanout treat the instance as dead and skip it.
+/// Maximum age of a sidebar heartbeat before launch, reload, and reconcile
+/// treat the instance as dead and skip it.
 pub const SIDEBAR_HEARTBEAT_TTL: Duration = Duration::from_secs(5);
 
 // v6: unchanged claims renew by mtime; the record has no content-age field.
@@ -26,9 +26,8 @@ pub struct SidebarHeartbeat {
     pub workspace_id: WorkspaceId,
     pub instance_id: SidebarInstanceId,
     pub mux: MuxName,
-    /// Multiplexer session this sidebar is pinned to. Reload and reconcile
-    /// consumers use it to match the renderer to its live mux session; wakeup
-    /// fanout is workspace-wide and does not inspect it.
+    /// Multiplexer session this sidebar is pinned to. Reload, reconcile, and
+    /// doctor consumers use it to match the renderer to its live mux session.
     pub session_name: String,
     pub wakeup_socket: PathBuf,
     /// Normalized pane this renderer paints into (`<mux>:<raw>`). `rimz reload`
@@ -85,8 +84,8 @@ impl SidebarHeartbeat {
     }
 
     /// Whether `path` is a sidebar heartbeat file (`sidebar.<id>.json`). The
-    /// naming convention is owned here so the wakeup walk and the launch
-    /// freshness gate agree on which files are heartbeats.
+    /// naming convention is owned here so reload, reconcile, doctor, and launch
+    /// freshness gates agree on which files are heartbeats.
     pub fn is_heartbeat_file(path: &Path) -> bool {
         path.file_name()
             .and_then(|name| name.to_str())
