@@ -4,27 +4,32 @@ This page mirrors the Claude Code surfaces RimZ binds to: hook events with their
 
 Coverage is depth on what RimZ wires and breadth as an index. The hook events, statusline fields, and decision shapes the adapter parses or emits get full shapes; the rest of the upstream catalog is listed so a contributor wiring something new knows it exists.
 
-**Baseline.** Claude Code 2.1.296, the npm `latest` dist-tag, released 2026-10-09, checked 2026-10-12. Tag [`v2.1.296`](https://github.com/anthropics/claude-code/releases/tag/v2.1.296) resolves to public release-repository commit `2301018b1f61073c501a8e7a4813ef48c239163b`. The [npm release metadata](https://registry.npmjs.org/@anthropic-ai/claude-code/2.1.296) and GitHub release agree on the version. This refresh checks the release changelog, official docs, and embedded JavaScript in the [Linux x64 package](https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.296.tgz). Upstream does not publish the implementation as a source repository. Earlier binary observations and live captures retain their stated versions and dates.
+**Baseline.** Claude Code 2.1.345, released 2026-12-10, checked and captured 2026-12-11. Tag [`v2.1.345`](https://github.com/anthropics/claude-code/releases/tag/v2.1.345) resolves to public release-repository commit `5efafcb7de1a3075ecef3e21e3097e7e9831417a`. The [npm release metadata](https://registry.npmjs.org/@anthropic-ai/claude-code/2.1.345) and GitHub release agree on the version. On 2026-12-11 the npm dist-tags were `latest` 2.1.341, `stable` 2.1.332, and `next` 2.1.346, so 2.1.345 was a published version under no dist-tag. This refresh checks the release changelog at the tag, the official docs pages in the table below, string literals in the native 2.1.345 Linux x64 build, and live captures of 2.1.345 sessions taken on 2026-12-11. That build stores its strings in a table apart from its code, so a byte search shows that a literal is present and does not show where it is used. Upstream does not publish the implementation as a source repository. Earlier binary observations and live captures retain their stated versions and dates.
 
 ## Upstream sources
 
-`docs.claude.com/en/docs/claude-code/*` redirects to `code.claude.com/docs/en/*`; the `code.claude.com` form is canonical. Every page also serves raw markdown at the same URL with a `.md` suffix.
+`docs.claude.com/en/docs/claude-code/*` redirects to `code.claude.com/docs/en/*`; the `code.claude.com` form is canonical. Every page also serves raw markdown at the same URL with a `.md` suffix. The docs pages carry no version, so each row gives the date the page was read for this baseline.
 
-| Surface | Source |
-| --- | --- |
-| Hooks: configuration, matchers, input, output, exit codes, every event | <https://code.claude.com/docs/en/hooks> |
-| Statusline JSON | <https://code.claude.com/docs/en/statusline> |
-| CLI flags | <https://code.claude.com/docs/en/cli-reference>, <https://code.claude.com/docs/en/cli-usage> |
-| Settings keys | <https://code.claude.com/docs/en/settings-reference>, <https://code.claude.com/docs/en/managed-settings> |
-| Environment variables | <https://code.claude.com/docs/en/env-vars> |
-| Auto-compaction window | <https://code.claude.com/docs/en/model-config#set-the-auto-compact-window> |
-| Sessions, transcript location, project directory name | <https://code.claude.com/docs/en/sessions> |
-| Agent view | <https://code.claude.com/docs/en/agent-view> |
-| Remote Control | <https://code.claude.com/docs/en/remote-control> |
-| Credential storage | <https://code.claude.com/docs/en/authentication> |
-| Release history and version boundaries | <https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md> |
-| Released implementation | [2.1.296 Linux x64 package](https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.296.tgz) |
-| Earlier binary-only observations | [2.1.270 npm package](https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.270.tgz). Historical observations name their build inline. The auth JSON and Linux bridge schema below are rechecked at 2.1.296 |
+| Surface | Source | Read |
+| --- | --- | --- |
+| Hooks: configuration, matchers, input, output, exit codes, every event | <https://code.claude.com/docs/en/hooks> | 2026-12-11 |
+| Statusline JSON | <https://code.claude.com/docs/en/statusline> | 2026-12-11 |
+| CLI flags | <https://code.claude.com/docs/en/cli-reference>, <https://code.claude.com/docs/en/cli-usage> | 2026-12-11 |
+| Settings keys | <https://code.claude.com/docs/en/settings-reference>, <https://code.claude.com/docs/en/managed-settings> | 2026-12-11 |
+| Environment variables | <https://code.claude.com/docs/en/env-vars> | 2026-12-11 |
+| Auto-compaction window | <https://code.claude.com/docs/en/model-config#set-the-auto-compact-window> | 2026-12-11 |
+| Effort levels by model, and the plan-mode model | <https://code.claude.com/docs/en/model-config#adjust-effort-level>, <https://code.claude.com/docs/en/model-config#opusplan-model-setting> | 2026-12-12 |
+| Sessions, transcript location, project directory name | <https://code.claude.com/docs/en/sessions> | 2026-12-11 |
+| Agent view | <https://code.claude.com/docs/en/agent-view> | 2026-12-11 |
+| Remote Control | <https://code.claude.com/docs/en/remote-control> | 2026-12-11 |
+| Credential storage | <https://code.claude.com/docs/en/authentication> | 2026-12-11 |
+| Subagent tools and background launch | <https://code.claude.com/docs/en/sub-agents> | 2026-12-11 |
+| Side questions and prompt suggestions | <https://code.claude.com/docs/en/interactive-mode> | 2026-12-12 |
+| Built-in tools and commands | <https://code.claude.com/docs/en/tools-reference>, <https://code.claude.com/docs/en/commands> | 2026-12-11 |
+| Release history and version boundaries | <https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md> | 2026-12-11 |
+| Released implementation | [2.1.345 Linux x64 package](https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.345.tgz). Literals cited at 2.1.345 were read from the native Linux x64 build of that version on the capture host, whose `--version` prints `2.1.345 (Claude Code)` | 2026-12-11; the package URL was resolved, not unpacked |
+| Live captures | 98 capture cases of 2.1.345 terminal and `-p` sessions on one Linux host: hook payloads, statusline frames, transcripts, and screens. The page cites them as 2.1.345 captures | 2026-12-11; three cases on 2026-12-12, dated inline |
+| Earlier binary-only observations | [2.1.270 npm package](https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.270.tgz). Historical observations name their build inline. The Linux bridge schema below was rechecked at 2.1.296 and the auth status JSON at 2.1.345 | dated inline |
 
 ## Folder trust
 
@@ -33,6 +38,8 @@ Baseline for this section: Claude Code 2.1.285, as probed on 2026-09-30. Upstrea
 Interactive startup asks for folder trust before running project-controlled configuration. Acceptance is `projects["<absolute path>"].hasTrustDialogAccepted: true` in `${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json`. A `CLAUDE_CONFIG_DIR` probe wrote only under the selected directory. A Git repository uses its root, and a linked worktree uses the main checkout's root. Outside Git, acceptance for the start directory covers its subdirectories. Trust at `$HOME` is session-only and never persisted. Existing `false` entries do not count as acceptance.
 
 `claude -p` does not show this dialog. `--dangerously-skip-permissions` has a separate first-run permission prompt; it is not documented as skipping folder trust. A folder-trust grant enables project-controlled configuration under the upstream trust boundary, not merely removal of a cosmetic screen.
+
+In a 2.1.345 capture on 2026-12-11, a fresh configuration home whose settings name an `apiKeyHelper` showed the theme screen, the security notes, then the trust dialog for a folder holding `.claude/settings.json` hooks. The dialog named the folder, asked "Quick safety check: Is this a project you created or one you trust?", warned "This folder configures hooks that can run commands without asking, declared in .claude/settings.json", and offered `No, exit` (preselected) and `Yes, I trust this folder`. `.claude.json` held no `projects` key while the dialog was open or after `No, exit`, which printed "Claude Code didn't start because this folder isn't trusted." No hook fired and no transcript was written. A home with no login stopped at "Select login method" before any trust dialog.
 
 ## Hooks
 
@@ -73,7 +80,7 @@ Every handler also accepts these fields ([common fields](https://code.claude.com
 
 A hook process inherits Claude Code's environment minus the `OTEL_*` exporter variables. `CLAUDE_EFFORT` carries the effort level, `CLAUDE_CODE_REMOTE` is `true` in cloud sessions, and `CLAUDE_CODE_BRIDGE_SESSION_ID` holds the `session_…` ID while a Remote Control connection is active (2.1.199 and later).
 
-From 2.1.295, async handlers accept multiline JSON output. Background hook processes no longer inherit the background session's forced `FORCE_COLOR=3` ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21295)). From 2.1.296, hook output containing text resembling plugin hint tags passes through unchanged.
+From 2.1.295, async handlers accept multiline JSON output. Background hook processes no longer inherit the background session's forced `FORCE_COLOR=3` ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21295)). From 2.1.296, hook output containing text resembling plugin hint tags passes through unchanged.
 
 ### Common input
 
@@ -86,13 +93,15 @@ Every event receives these fields beside its event-specific ones ([common input 
 | `transcript_path` | the session transcript; written asynchronously, so it can lag the current turn |
 | `cwd` | working directory when the hook fires |
 | `scratchpad_dir` | the session scratchpad directory, absent when there is none; 2.1.257 and later |
-| `permission_mode` | `default`, `plan`, `acceptEdits`, `auto`, `dontAsk`, or `bypassPermissions`; Manual arrives as `default`; present on [`PermissionRequest`](https://code.claude.com/docs/en/hooks#permissionrequest-input) and updated on later events after a `Shift+Tab` mode switch, though not sent on every event |
-| `effort` | `{ "level": "low" \| "medium" \| "high" \| "xhigh" \| "max" }`, the level actually run; sent on tool-use-context events (`PreToolUse`, `PostToolUse`, `Stop`, `SubagentStop`) when the model supports effort. From 2.1.288, file-access `InstructionsLoaded` events also report effort |
+| `permission_mode` | `default`, `plan`, `acceptEdits`, `auto`, `dontAsk`, or `bypassPermissions`; Manual arrives as `default`; present on [`PermissionRequest`](https://code.claude.com/docs/en/hooks#permissionrequest-input) and updated on later events after a `Shift+Tab` mode switch, though not sent on every event. In 2.1.345 captures (2026-12-11) it arrived on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `Stop`, and `SubagentStop` only, and a fork subagent's events carried `bubble`, a value the docs do not list |
+| `effort` | `{ "level": "low" \| "medium" \| "high" \| "xhigh" \| "max" }`, the level actually run; sent on tool-use-context events (`PreToolUse`, `PostToolUse`, `Stop`, `SubagentStop`) when the model supports effort. From 2.1.288, file-access `InstructionsLoaded` events also report effort. In 2.1.345 captures (2026-12-11) every `PermissionRequest` and `StopFailure` payload carried it too |
 | `hook_event_name` | the event that fired |
 | `agent_id` | subagent ID; present only when the hook fires inside a subagent |
 | `agent_type` | agent name; present inside a subagent or when the session runs with `--agent`; a subagent's type wins |
 
-Only `SessionStart` can receive `model`, and it can be omitted, for example after `/clear`. `PreModelSwitch` and `PostModelSwitch` carry `from_model` and `to_model` instead, so they are the upstream way to follow mid-session model changes. A model ID can carry a `[1m]` suffix that selects the 1,000,000-token context window ([model configuration](https://code.claude.com/docs/en/model-config)).
+The docs name `SessionStart` as the one event that can receive `model`, and it can be omitted, for example after `/clear`. `PreModelSwitch` and `PostModelSwitch` carry `from_model` and `to_model` instead, so they are the upstream way to follow mid-session model changes. A model ID can carry a `[1m]` suffix that selects the 1,000,000-token context window ([model configuration](https://code.claude.com/docs/en/model-config)).
+
+Observed in 2.1.345 captures on 2026-12-11, not documented: every `PreToolUse`, `PermissionRequest`, `PostToolUse`, `Stop`, `SubagentStop`, and `StopFailure` payload carried `model` (the model ID as a string) and `context_window` (`{"context_window_size": 1000000}` in a Haiku 5.5 session), and no `UserPromptSubmit`, `Notification`, `SessionEnd`, `SubagentStart`, `PreCompact`, or `PostCompact` payload did. `SessionStart` carried `model` on 93 of 102 payloads: the nine without it were five `-p` startups, one `/clear`, and three `--resume` starts. No payload of any event carried a `turn_id`, so `prompt_id` is the only per-prompt key a hook receives. A `-p` run sent no statusline frame, and in four `-p` captures the first `assistant` line reached the transcript 4 to 17 ms before `Stop`, the first payload of the run with `context_window`.
 
 ### Output
 
@@ -138,7 +147,7 @@ Command and HTTP handlers accept `onFailure: "continue"` (default) or `"block"` 
 | Timeout | Blocks after canceling the handler |
 | Invalid JSON or output schema | Blocks. Plain command stdout remains valid. A nonempty HTTP body must be a JSON object |
 
-On `PermissionRequest`, failure denies the request. The field has no effect on `Stop`, `SubagentStop`, `TaskCompleted`, `TeammateIdle`, or background command handlers (`async` or `asyncRewake`). Independently of `onFailure`, matching or input-serialization failures block `PreToolUse` and `PermissionRequest` from 2.1.288 ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21288)).
+On `PermissionRequest`, failure denies the request. The field has no effect on `Stop`, `SubagentStop`, `TaskCompleted`, `TeammateIdle`, or background command handlers (`async` or `asyncRewake`). Independently of `onFailure`, matching or input-serialization failures block `PreToolUse` and `PermissionRequest` from 2.1.288 ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21288)).
 
 The [upstream failure-policy example](https://code.claude.com/docs/en/hooks#block-the-action-when-a-hook-fails) places the field on the command handler. This configuration requires Node.js and a policy script at the shown path:
 
@@ -179,7 +188,7 @@ Each event honors its own decision fields ([decision control](https://code.claud
 
 Prompt handlers evaluate `ok`, `reason`, and optional `impossible` ([response schema](https://code.claude.com/docs/en/hooks#response-schema)). On `PreToolUse`, `ok: false` denies the tool and normally ends the turn. `continueOnBlock: true` instead returns the reason as a tool error so Claude can adjust. On `Stop` and `SubagentStop`, `ok: false` continues the turn unless `impossible: true` allows it to end.
 
-Release 2.1.296 fixes managed `PreToolUse` handlers that refused calls without ending the turn when `continue: false` required it. It also fixes managed prompt blocks and managed `PostToolUse.updatedMCPToolOutput` propagation ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21296)).
+Release 2.1.296 fixes managed `PreToolUse` handlers that refused calls without ending the turn when `continue: false` required it. It also fixes managed prompt blocks and managed `PostToolUse.updatedMCPToolOutput` propagation ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21296)).
 
 ### Hooks RimZ wires
 
@@ -201,7 +210,7 @@ These lifecycle events carry the event-specific fields below, in addition to the
 | `PostCompact` | after compaction | `trigger` | `trigger`, `compact_summary` |
 | `SessionEnd` | the session ends | `reason` | `reason` (`clear` \| `resume` \| `logout` \| `prompt_input_exit` \| `other`) |
 
-`tool_response` is the tool's own result object, and its shape differs per tool. In a Claude Code 2.1.330 live capture on 2026-11-21, `ExitPlanMode` fired `PostToolUse` once the user approved the plan, with `tool_response` `{plan, isAgent, filePath}` (the plan text, a boolean, and the plan file's path) and an empty `tool_input`. `Read` of a text file returned `{type, file}`, the file object holding the content. `Write` of a new file returned `{type, filePath, content, structuredPatch, originalFile, userModified}`, with `originalFile` null and `structuredPatch` empty. `Read` and `Write` carry the whole file content in the response, and `Write` carries it in `tool_input.content` as well.
+`tool_response` is the tool's own result object, and its shape differs per tool. In a Claude Code 2.1.330 live capture on 2026-11-21, `ExitPlanMode` fired `PostToolUse` once the user approved the plan, with `tool_response` `{plan, isAgent, filePath}` (the plan text, a boolean, and the plan file's path) and an empty `tool_input`. `Read` of a text file returned `{type, file}`, the file object holding the content. `Write` of a new file returned `{type, filePath, content, structuredPatch, originalFile, userModified}`, with `originalFile` null and `structuredPatch` empty. `Read` and `Write` carry the whole file content in the response, and `Write` carries it in `tool_input.content` as well. In a 2.1.345 capture on 2026-12-11, the `PreToolUse` for `ExitPlanMode` carried `tool_input` `{plan, planFilePath}`, and an answered `AskUserQuestion` returned `tool_response` `{questions, answers, annotations}`.
 
 The event payloads carry these enumerations and nested shapes:
 
@@ -209,9 +218,9 @@ The event payloads carry these enumerations and nested shapes:
 | --- | --- |
 | `SessionStart` on `resume` or `fork` with at least one prior response (2.1.251 and later) | adds `seconds_since_last_response`, `context_tokens`, `prompt_cache_likely_expired`, `estimated_cache_write_usd` |
 | `Notification.notification_type` | `permission_prompt` (after about six seconds unanswered), `idle_prompt` (about 60 seconds after a response), `auth_success`, `elicitation_dialog`, `elicitation_url_dialog`, `elicitation_complete`, `elicitation_response`, `agent_needs_input` and `agent_completed` (2.1.198 and later), `quota_auto_resume_fired`, `quota_auto_resume_stale`, `quota_auto_resume_disabled` (2.1.234 and later) |
-| `Stop.background_tasks[]` | `id`, `type` (`shell`, `subagent`, `monitor`, `workflow`, `teammate`, `cloud session`, `MCP task`), `status`, `description`, plus `command` for shell, `agent_type` for subagent, `server` and `tool` for monitor and MCP task, `name` for workflow; strings capped at 1000 characters |
+| `Stop.background_tasks[]` | `id`, `type` (`shell`, `subagent`, `monitor`, `workflow`, `teammate`, `cloud session`, `MCP task`), `status`, `description`, plus `command` for shell and for a monitor that runs a command, `agent_type` for subagent, `server` and `tool` for monitor and MCP task, `name` for workflow; strings capped at 1000 characters. From 2.1.329 a Monitor's script is listed as `monitor`, not `shell` ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21329)). In 2.1.345 captures (2026-12-11) a script dispatched from the code-mode `REPL` tool was a `shell` entry with no `command` |
 | `Stop.session_crons[]` | `id`, `schedule`, `recurring`, `prompt` |
-| `StopFailure.error` | `rate_limit`, `overloaded`, `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`, `billing_error`, `invalid_request`, `model_not_found`, `server_error`, `max_output_tokens`, `cloud_credential_error` (2.1.267 and later), `unknown`. `rate_limit` covers spend caps and per-model caps ("You've reached your Fable limit") as well as rate windows |
+| `StopFailure.error` | `rate_limit`, `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`, `billing_error`, `invalid_request`, `model_not_found`, `server_error`, `max_output_tokens`, `cloud_credential_error` (2.1.267 and later), `unknown`. `rate_limit` covers spend caps and per-model caps ("You've reached your Fable limit") as well as rate windows. The docs page read on 2026-12-11 lists no `overloaded` value: an HTTP 529 overloaded response reports `server_error`. In 2.1.345 captures (2026-12-11) an unknown model reported `model_not_found`, a reply cut at `CLAUDE_CODE_MAX_OUTPUT_TOKENS` reported `max_output_tokens`, a rejected helper key reported `authentication_failed`, and a dropped connection reported `server_error` with the text "API Error: Connection dropped (ECONNRESET). Check the proxy set in HTTPS_PROXY, then try again."; none of the five payloads carried `error_details` |
 | `SessionEnd` timing | a 1.5-second budget, raised to the highest per-hook `timeout` up to 60 seconds, or set by `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS`; JSON output is discarded |
 
 The wired events take these decision fields beyond the [decision control](#decision-control) table:
@@ -234,13 +243,48 @@ A `PermissionRequest` allow and a `PreToolUse` allow that answers a user questio
 
 `PermissionRequest` hooks fire in `--print` mode from 2.1.268 on.
 
-Since 2.1.288, `idle_prompt` notifications wait while background agents are running. File-access `InstructionsLoaded` events include subagent identity ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21288)).
+Since 2.1.288, `idle_prompt` notifications wait while background agents are running. File-access `InstructionsLoaded` events include subagent identity ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21288)). From 2.1.339, a turn that ends with no text reports its own `last_assistant_message` to `Stop` instead of an earlier turn's reply ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21339)).
 
-From 2.1.290, `TeammateIdle` excludes a teammate's subagents and forks. In-process teammate Agent results put the agent ID in `agent_id` and the `name@team` address in `teammate_id` ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21290)).
+From 2.1.290, `TeammateIdle` excludes a teammate's subagents and forks. In-process teammate Agent results put the agent ID in `agent_id` and the `name@team` address in `teammate_id` ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21290)).
+
+### Observed event sequences
+
+Upstream documents each event, not the order events arrive in. The sequences below come from Claude Code 2.1.345 terminal sessions captured on 2026-12-11 with command hooks on the 13 events in the table above and on no other event. Delays are differences between hook receive times.
+
+- **Questions.** `AskUserQuestion` fired `PreToolUse`, then `PermissionRequest` with `tool_name` `AskUserQuestion` 60 to 140 ms later, then `Notification` `permission_prompt` ("Claude needs your permission") 6 s after that, while the dialog stayed open. `tool_input.questions[]` held `question`, `header`, `options[]` (`label`, `description`), and `multiSelect` for each question in the call. An answer in the pane fired `PostToolUse`, where `tool_response.answers` maps each question's text to the chosen label. A `Read` called in the same message as a question ran through its own `PreToolUse` and `PostToolUse` while the dialog was open.
+- **Permission and plan dialogs.** A permission dialog for `Bash`, `Write`, or `WebSearch` fired the same three events: `PreToolUse`, `PermissionRequest` within 250 ms, and the `Notification` about 6 s after that. `ExitPlanMode` did too, with the `Notification` message "Claude Code needs your approval for the plan". Approving a tool fired its `PostToolUse`. Escape on a permission, question, or plan dialog fired none of the hooked events.
+- **MCP elicitation.** A pre-allowed MCP tool that asked for input fired `PreToolUse`, then `Notification` `elicitation_dialog` ("Claude Code needs your input") 6 s later, and the elicitation raised no `PermissionRequest`. The answer fired `Notification` `elicitation_response` and the tool's `PostToolUse` in the same 10 ms.
+- **Compaction.** `/compact` fired `PreCompact` (`trigger` `manual`, `custom_instructions` `null`), then about 5 s later a `SubagentStop` with an empty `agent_type` whose `last_assistant_message` is the summary, `SessionStart` with `source` `compact`, and `PostCompact`. That `SessionStart` carried the `session_id` and `transcript_path` the session had before compaction and no field naming a predecessor session, and the 2.1.345 build holds no `compacted_from` literal.
+- **`/clear`, `/branch`, and `--resume`.** `/clear` fired `SessionEnd` (`reason` `clear`), then `SessionStart` (`source` `clear`) with a new `session_id`. `/branch` fired `SessionEnd` (`reason` `resume`) for the session it left, then `SessionStart` (`source` `fork`) with a new `session_id` in the same process, and the fork's transcript repeated the parent's assistant row under the same `message.id`. `claude --resume <id>` fired `SessionStart` (`source` `resume`) with the resumed `session_id`.
+- **`/rewind`.** Rewinding fired none of the hooked events, and the next prompt ran under the same `session_id`.
+- **`/btw`.** A side question fired one `SubagentStop` with an `agent_id`, an empty `agent_type`, and the answer as `last_assistant_message`, and no `SessionStart`, `UserPromptSubmit`, `SubagentStart`, or `Stop`. Asked at an idle prompt, it carried a `prompt_id` no other payload of the session had, and the next statusline frame carried a higher `cost.total_cost_usd` beside the same `context_window` token totals. Asked on 2026-12-12 while a `Bash` call of the main turn was running, it carried that turn's `prompt_id`, arrived 2.1 s after the call's `PreToolUse` and 18.1 s before its `PostToolUse`, and the turn ran on to its `Stop`. Neither session transcript gained a `user` or `assistant` line for the side question. The mid-turn transcript gained one `data-flow-records` line with it, and that session wrote two `model_call` lines with `source` `side_question` to `<session-id>/subagents/model-calls/calls.jsonl.record`. The docs say `/btw` works while Claude is processing a response, has no tool access, and keeps the question and answer out of the conversation history ([side questions](https://code.claude.com/docs/en/interactive-mode#side-questions-with-%2Fbtw)).
+- **Internal agents.** The docs say `SubagentStop` also fires when an internal agent finishes, such as a prompt suggestion or a `/btw` answer, with an empty `agent_type` unless the session runs as a named agent ([SubagentStop](https://code.claude.com/docs/en/hooks#subagentstop)). 71 of the 88 captured `SubagentStop` payloads had an empty `agent_type` and no `SubagentStart`. One usually arrived 1 to 3 s after a `Stop`, and a session launched with `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false` sent none.
+- **Mid-turn prompt.** A message sent while a `Bash` call was running fired `UserPromptSubmit` at once, 9 s before that call's `PostToolUse`.
+- **Tool hooks after `Stop`.** In the captures through 2026-12-12, 60 `PreToolUse`, `PermissionRequest`, and `PostToolUse` payloads arrived after a root `Stop` that carried their `prompt_id`. Each of those `Stop` payloads listed running work in `background_tasks[]`: 48 of the late payloads carried a subagent's `agent_id`, and 12 came from a code-mode script the root had dispatched and from the calls nested in it. None of the 91 root `Stop` payloads with an empty `background_tasks[]` was followed by a tool hook carrying its `prompt_id`.
+- **Interrupt.** Escape during a streaming reply fired none of the hooked events: no `Stop` followed, and the transcript gained a `user` line `[Request interrupted by user]`. The `Interrupt` event in the [full event catalog](#full-event-catalog) was not hooked.
+- **`/model`.** `/model sonnet` in a session with a cached conversation opened a "Switch model?" confirmation. Confirming printed "Set model to Sonnet 5.5 and saved as your default for new sessions", and later statusline frames carried `model.id` `claude-sonnet-5-5`. None of the hooked events fired.
+- **Plan mode.** A session launched with `--model haiku --permission-mode plan` ran on Sonnet: `SessionStart` carried `model` `claude-haiku-5-5`, and every later hook that names a model, all 8 statusline frames, and every assistant row of the transcript named `claude-sonnet-5-5`. The docs describe a Haiku session that upgrades to Sonnet in plan mode ([`opusplan` model setting](https://code.claude.com/docs/en/model-config#opusplan-model-setting)).
+- **Session end.** `/exit` fired `SessionEnd` with `reason` `prompt_input_exit`, and a `-p` run ended with `reason` `other`.
+
+### Subagents and background work
+
+Observed in the same 2.1.345 captures (2026-12-11), beside what the [subagents page](https://code.claude.com/docs/en/sub-agents) documents.
+
+- **Launch.** The docs make background the default for subagents. Each of the 18 captured `Agent` calls for a `general-purpose`, custom, or `fork` agent returned at once: its `PostToolUse` carried `tool_response` `{isAsync: true, status: "async_launched", agentId, description, resolvedModel, prompt, outputFile, canReadOutputFile, canContinueAgent}` with no `run_in_background` in `tool_input`, and `SubagentStart` arrived within 100 ms of it. A `fork` call's `tool_response` also held `builtInFork: true`. When the parent's turn ended while the child ran, its `Stop` listed the child in `background_tasks[]` as `{id, type: "subagent", status: "running", description, agent_type}`.
+- **Child events.** A child's `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PreCompact`, `PostCompact`, and compaction `SessionStart` carried the child's `agent_id` and `agent_type` with the root `session_id`. A child's `PermissionRequest`, like the root's, had no `tool_use_id`, and no `PermissionRequest` without the child's `agent_id` accompanied it. A fork child's events carried `permission_mode` `bubble`.
+- **End of a child.** `SubagentStop` carried `agent_id`, `agent_type`, `agent_transcript_path`, `last_assistant_message`, and the parent-scoped arrays, and no field reporting success or failure. 60 to 250 ms later the parent received a `UserPromptSubmit` whose `prompt` is a `<task-notification>` block holding `<task-id>`, `<tool-use-id>`, `<output-file>`, `<status>`, `<summary>`, `<note>`, `<result>`, and `<usage>` (`subagent_tokens`, `tool_uses`, `duration_ms`). `<status>` read `completed` in all 18 captured notifications, background shells included.
+- **Stopped and restarted children.** A child stopped from the pane (the capture sent `Ctrl+X Ctrl+K` twice) sent no `SubagentStop`: the parent received a `UserPromptSubmit` with the prompt `Background agent "<description>" was stopped by the user.` Escape in the parent pane did not stop a running child. A child whose background command finished after its `SubagentStop` fired `SubagentStart` again under the same `agent_id`, then a second `SubagentStop` and a second notification, the latter without `<tool-use-id>`.
+- **Child files.** Each child wrote `<session-id>/subagents/agent-<agent_id>.jsonl` beside the session transcript and a sidecar `agent-<agent_id>.meta.json` holding `agentType`, `isBuiltIn`, `launchedWithDefaults`, `description`, `toolUseId`, `spawnDepth`, `requestShape` (`background`), `requestNonInteractive`, `model`, `modelNotNamed`, and `pickedEffortModel`. An ended child's sidecar gained `finished: true` and a stopped child's `stoppedByUser: true`. A fork child's transcript repeated a parent assistant row under the same `message.id`, and a `general-purpose` child's shared none.
+- **Task state in mods.** A plugin mod's `$.agent.list()` returned each child with `id`, `description`, `type`, `status`, `kind` (`local_agent`), `taskStatus`, `label`, `startTime`, `cwd`, `model`, `contextWindowSize`, `tokenCount`, `tokenSamples`, `lastRequest` (`at`, `model`, `effort`, `cacheTtl`), `usage[]`, `cost.usd`, and `hasRow`. `status` read `running`, then `completed`, or `killed` for a child stopped from the pane. No failed child was captured.
+- **Child compaction.** A child reading large files under `--autocompact 100000` fired `PreCompact` (`trigger` `auto`) with its `agent_id`. In one capture each of the child's two compactions then fired a `SubagentStop` with an empty `agent_type` carrying the summary, `SessionStart` (`source` `compact`) with the child's `agent_id`, and `PostCompact` with the child's `agent_id` and `compact_summary`. In another the child's own `SubagentStop` followed its `PreCompact` 4 s later with no `PostCompact`.
+- **Built-in `web-fetch`.** The root session fetched a URL through the built-in `web-fetch` agent: `PreToolUse` for `Agent`, then the agent's `WebFetch` `PreToolUse`, `PermissionRequest`, and `PostToolUse` with `agent_type` `web-fetch`, then `PostToolUse` for `Agent` with `tool_response.status` `completed`, and no `SubagentStart` or `SubagentStop`. The docs run `SubagentStop` hooks for this agent from managed settings only ([SubagentStop](https://code.claude.com/docs/en/hooks#subagentstop)).
+- **Background shells.** `Bash` with `run_in_background` returned its `PostToolUse` at once, the turn's `Stop` listed `{id, type: "shell", status: "running", description, command}`, and the command's end raised a `<task-notification>` `UserPromptSubmit`.
+- **Code-mode scripts.** Under `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` a script dispatched from the `REPL` tool was listed in `background_tasks[]` as a `shell` entry with no `command`. Its nested `Bash` call fired its own `PreToolUse` and `PostToolUse`, and its end fired the `REPL` call's `PostToolUse` and then a `Stop`, with no `<task-notification>` prompt.
+- **Questions.** The docs remove `AskUserQuestion` from every subagent's tools and give a fork its parent's tool pool ([available tools](https://code.claude.com/docs/en/sub-agents#available-tools)). A `general-purpose` child told to call it searched with `ToolSearch` and ended with a message that it could not ask. A `fork` child told to call it, captured on 2026-12-12 under `CLAUDE_CODE_FORK_SUBAGENT=1`, asked 107 ms after its parent's `Stop` had listed it in `background_tasks[]`: `PreToolUse` carried the child's `agent_id`, `agent_type` `fork`, `permission_mode` `bubble`, a `tool_use_id`, and `tool_input.questions[]`, `PermissionRequest` followed 59 ms later with the child's `agent_id` and no `tool_use_id`, and `Notification` `permission_prompt` ("Claude needs your permission") arrived 6 s after that with no `agent_id`. The dialog opened in the parent's pane. The answer fired the child's `PostToolUse` with `tool_response.answers`, then the child's `SubagentStop` and the parent's `<task-notification>` prompt.
 
 ### Full event catalog
 
-Upstream ships these 33 settings-hook events ([event catalog](https://code.claude.com/docs/en/hooks#hook-events)). Plugins can register JavaScript function hooks through the [mod event API](https://code.claude.com/docs/en/plugins/mods/events).
+Upstream ships these 35 settings-hook events ([event catalog](https://code.claude.com/docs/en/hooks#hook-events)). Plugins can register JavaScript function hooks through the [mod event API](https://code.claude.com/docs/en/plugins/mods/events).
 
 | Event | Fires |
 | --- | --- |
@@ -249,6 +293,7 @@ Upstream ships these 33 settings-hook events ([event catalog](https://code.claud
 | `InstructionsLoaded` | a `CLAUDE.md` or rules file loads |
 | `UserPromptSubmit` | a prompt is submitted |
 | `UserPromptExpansion` | a typed command expands into a prompt |
+| `PreSkillShellCommand` | before a skill's or command's injected shell command runs; a hook can block the command (2.1.332 and later) |
 | `MessageDisplay` | assistant text is displayed; hooks can transform or hide it (2.1.152 and later) |
 | `PreToolUse` | before a tool call |
 | `PermissionRequest` | a permission prompt is about to show |
@@ -263,6 +308,7 @@ Upstream ships these 33 settings-hook events ([event catalog](https://code.claud
 | `TaskCompleted` | a task is marked completed |
 | `Stop` | the main agent finishes responding |
 | `StopFailure` | the turn ends on an API error |
+| `Interrupt` | an interrupt ends the main conversation's turn, such as `Esc`; input `source` (`user` \| `session` \| `system`), `reason` (`stop` \| `permission_denied` \| `rewind` \| `other`), and optional `via` (`terminal` \| `client`); output is ignored (2.1.335 and later) |
 | `TeammateIdle` | an agent-team teammate is about to idle |
 | `ConfigChange` | a configuration file changes mid-session |
 | `CwdChanged` | the working directory changes |
@@ -289,8 +335,9 @@ The release notes also record these JavaScript plugin-hook additions. These use 
 | `$.ui.selection()` | Returns the last fullscreen text selection, and its transcript row when confined to one row, from 2.1.288 |
 | `$.ui.notify` | Raises a native notification through the user's notification setting from 2.1.295 |
 | `$.tool.register` | `isDeferred: false` lists the tool schema upfront instead of behind tool search from 2.1.293 |
+| `session.load` | Fires for `/resume`, `/clear`, `/branch`, and `/rewind`, and a mod can veto it, from 2.1.333 |
 
-Complete schemas belong to the [mod event reference](https://code.claude.com/docs/en/plugins/mods/events). Sources: [2.1.288 through 2.1.295 release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21295). These entries index additions. They do not define complete plugin event schemas.
+Complete schemas belong to the [mod event reference](https://code.claude.com/docs/en/plugins/mods/events). Sources: [2.1.288 through 2.1.295 release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21295), [2.1.333 release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21333). These entries index additions. They do not define complete plugin event schemas.
 
 ## Statusline JSON
 
@@ -308,7 +355,7 @@ The `statusLine` setting takes these fields:
 | `refreshInterval` | also re-run every N seconds; minimum `1`; unset runs on events only |
 | `hideVimModeIndicator` | `true` suppresses the built-in `-- INSERT --` text |
 
-The command runs once when a session starts or resumes, then again when an assistant message arrives, `/compact` finishes, the permission mode changes, vim mode toggles, the `command` setting changes, a `refreshInterval` timer elapses, a rate-limit window reaches its `resets_at`, or a warm prompt cache reaches its `expires_at`. Updates are debounced at 300 ms, except a `command` change, which runs at once. A new update cancels a run still in flight. Output is captured rather than attached to the terminal, so Claude Code sets `COLUMNS` and `LINES` (2.1.153 and later). Gateway spend figures can trigger a separate usage request, as described below.
+The command runs once when a session starts or resumes, then again when an assistant message arrives, `/compact` finishes, the permission mode changes, vim mode toggles, the `command` setting changes, a `refreshInterval` timer elapses, a rate-limit window reaches its `resets_at`, or a warm prompt cache reaches its `expires_at`. Updates are debounced at 300 ms, except a `command` change, which runs at once. A new update cancels a run still in flight. Output is captured rather than attached to the terminal, so Claude Code sets `COLUMNS` and `LINES` (2.1.153 and later). Gateway spend figures can trigger a separate usage request, as described below. In 80 of 87 sessions captured at 2.1.345 on 2026-12-11, the first frame arrived before the `SessionStart` hook, by 3 to 33 ms in the five sessions measured.
 
 ### Schema
 
@@ -329,7 +376,7 @@ Illustrative statusline payload, based on the upstream schema and the binary-rea
     "git_worktree": "feature-xyz",
     "repo": { "host": "github.com", "owner": "anthropics", "name": "claude-code" }
   },
-  "version": "2.1.296",
+  "version": "2.1.345",
   "output_style": { "name": "default" },
   "cost": {
     "total_cost_usd": 0.01234,
@@ -404,6 +451,7 @@ Each field means the following ([available data](https://code.claude.com/docs/en
 | `session_name` | the `--name` or `/rename` name, otherwise the AI-generated title; the default display name, such as `my-app-3f`, does not populate it |
 | `prompt_id` | current user-prompt UUID, shared with hooks and OpenTelemetry; 2.1.196 and later |
 | `transcript_path` | session transcript path |
+| `scratchpad_dir` | session scratchpad directory, as in the hook input; on 554 of 574 frames captured at 2.1.345 (2026-12-11). The statusline docs omit it |
 | `cwd`, `workspace.current_dir` | working directory, same value |
 | `workspace.project_dir` | directory Claude Code launched in |
 | `workspace.added_dirs` | directories from `/add-dir` or `--add-dir`; `[]` when none |
@@ -418,7 +466,7 @@ Each field means the following ([available data](https://code.claude.com/docs/en
 | `context_window.total_input_tokens` | `input_tokens` + `cache_creation_input_tokens` + `cache_read_input_tokens` of the latest response; current window, not cumulative (2.1.132 and later) |
 | `context_window.total_output_tokens` | output tokens of the latest response |
 | `context_window.context_window_size` | model window in tokens. Read the reported value. Some models default to 1000000 without a `[1m]` suffix |
-| `context_window.used_percentage`, `remaining_percentage` | fill computed from input-side tokens only, against the model's full window |
+| `context_window.used_percentage`, `remaining_percentage` | `total_input_tokens` as a share of the auto-compact window, or of `context_window_size` when auto-compact is off. Before 2.1.336 the denominator was `context_window_size` ([context window fields](https://code.claude.com/docs/en/statusline#context-window-fields), [release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21336)). A 2.1.345 frame captured on 2026-12-11 reported 8 for 31,705 input tokens in a 1,000,000-token window, and a session launched with `--autocompact 100000` reported 35 for 35,348 |
 | `context_window.current_usage.{input_tokens,output_tokens,cache_creation_input_tokens,cache_read_input_tokens}` | per-component counts from the last API call |
 | `exceeds_200k_tokens` | whether the latest response's input, cache, and output tokens exceed a fixed 200k |
 | `prompt_cache` | main-conversation prompt-cache statistics, subagents excluded; 2.1.251 and later ([prompt cache fields](#prompt-cache-fields)) |
@@ -436,15 +484,15 @@ Each field means the following ([available data](https://code.claude.com/docs/en
 | `pr.kind` | `"mr"` for a GitLab merge request; absent for GitHub (2.1.234 and later) |
 | `worktree.{name,path,branch,original_cwd,original_branch}` | the active `--worktree` session; `branch` and `original_branch` are absent for hook-based worktrees |
 
-Since 2.1.287, Opus 4.7+ and Fable default to 1M on Bedrock, Vertex, Foundry, and Claude apps gateways. `CLAUDE_CODE_DISABLE_1M_CONTEXT=1` keeps 200K ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21287)).
+Since 2.1.287, Opus 4.7+ and Fable default to 1M on Bedrock, Vertex, Foundry, and Claude apps gateways. `CLAUDE_CODE_DISABLE_1M_CONTEXT=1` keeps 200K ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21287)).
 
 The statusline carries no model-scoped usage window.
 
 A [Claude apps gateway](https://code.claude.com/docs/en/claude-apps-gateway) is an organization-hosted service between Claude clients and model providers. Its deployed version must also support the dollar fields.
 
-Gateway dollar amounts refresh about every five minutes while requests run. They can lag the percentage ([spend limit fields](https://code.claude.com/docs/en/statusline#spend-limit-fields)). The docs say `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` suppresses them. The [2.1.295 release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21295) and 2.1.296 implementation retain the gateway spend request with that variable set. For this baseline, expect the request even with the variable set.
+Gateway dollar amounts refresh about every five minutes while requests run. They can lag the percentage ([spend limit fields](https://code.claude.com/docs/en/statusline#spend-limit-fields)). The docs say `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` suppresses them. The [2.1.295 release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21295) and 2.1.296 implementation retain the gateway spend request with that variable set. At 2.1.296, expect the request even with the variable set.
 
-Absent and null are distinct. `session_name`, `prompt_id`, `workspace.git_worktree`, `workspace.repo`, `effort`, `vim`, `agent`, `remote`, `pr`, `pr.review_state`, `pr.kind`, and `worktree` are absent until their data exists. `rate_limits` appears only for Pro and Max subscribers, or behind a gateway with a spend limit, after the first API response; each window can be absent on its own, and Claude Code drops a window once its `resets_at` passes. `prompt_cache` appears after the first main-conversation response. `context_window.current_usage` is `null` before the first API call and again after `/compact` until the next call; `used_percentage` and `remaining_percentage` can be `null` early in a session.
+Absent and null are distinct. `session_name`, `prompt_id`, `workspace.git_worktree`, `workspace.repo`, `effort`, `vim`, `agent`, `remote`, `pr`, `pr.review_state`, `pr.kind`, and `worktree` are absent until their data exists. `rate_limits` appears only for Pro and Max subscribers, or behind a gateway with a spend limit, after the first API response; each window can be absent on its own, and Claude Code drops a window once its `resets_at` passes. `prompt_cache` appears after the first main-conversation response. `context_window.current_usage` is `null` before the first API call and again after `/compact` until the next call; `used_percentage` and `remaining_percentage` can be `null` early in a session. The docs leave `effort` out when the model does not support the effort parameter. Every one of the 574 frames captured at 2.1.345 on 2026-12-11 carried `effort.level` and `thinking.enabled`, from the first frame of a session on, and `Alt+T` on a Haiku 5.5 session answered "Thinking can't be turned off for Haiku 5.5". A session on `claude-haiku-4-5`, a model the docs' effort table does not list ([adjust effort level](https://code.claude.com/docs/en/model-config#adjust-effort-level)), captured at 2.1.345 on 2026-12-12, carried `thinking.enabled` `true` and no `effort` key on each of its 5 frames, and its `Stop` hook carried no `effort`.
 
 Binary observation in Claude Code 2.1.304: statusline `rate_limits.five_hour` and `seven_day` come from per-process `anthropic-ratelimit-unified-*` response-header state, not the OAuth usage cache. An idle session replays its last values until a qualifying response refreshes them. The startup quota probe and quota auto-resume probe refresh that state outside a turn, as does title generation; `spend_limit` can also be enriched from `/api/oauth/usage`.
 
@@ -468,9 +516,9 @@ Timestamps are Unix epoch seconds ([prompt cache fields](https://code.claude.com
 
 ### `subagentStatusLine`
 
-`subagentStatusLine` is deprecated upstream in favor of mods (`ui.render` `AgentRow`, introduced in Claude Code 2.1.326). Upstream removed the setting in 2.1.323 ([CHANGELOG](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md) under `2.1.323`: "Removed the `subagentStatusLine` setting: subagent rows always use the default look, and settings files that still hold the key load as before"; issue `anthropics/claude-code#109494` reports that 2.1.323 does not run the command while 2.1.322 does). Upstream restored it as deprecated in 2.1.326 without a changelog entry (issue evidence: maintainer comment on `anthropics/claude-code#109446` confirming the 2.1.326 fix and a 2.1.326 user report quoting the startup warning `"subagentStatusLine is deprecated in favor of mods and will stop working in a future release"`). String inspection of the installed Claude Code 2.1.345 binary (`claude --version`) still finds that deprecation warning and execution strings (`"subagentStatusLine exited"`, `"subagentStatusLine emitted invalid schema"`, `"subagentStatusLine tick failed"`, `"Skipping subagentStatusLine execution ..."`), not verified by a live runtime probe; no changelog entry through 2.1.345 records another removal, so the upstream changelog drifts from the shipped binary. The live statusline and settings reference pages omit `subagentStatusLine`. RimZ does not install or read `subagentStatusLine` ([child enrichment and cost](../../internals/agents/adapter_claude.md#child-enrichment-and-cost)); restoring a user-configured `subagentStatusLine` that an earlier RimZ install wrapped keeps Claude's deprecation warning for that user setting.
+`subagentStatusLine` is deprecated upstream in favor of mods (`ui.render` `AgentRow`, introduced in Claude Code 2.1.326). Upstream removed the setting in 2.1.323 ([CHANGELOG](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md) under `2.1.323`: "Removed the `subagentStatusLine` setting: subagent rows always use the default look, and settings files that still hold the key load as before"; issue `anthropics/claude-code#109494` reports that 2.1.323 does not run the command while 2.1.322 does). Upstream restored it as deprecated in 2.1.326 without a changelog entry (issue evidence: maintainer comment on `anthropics/claude-code#109446` confirming the 2.1.326 fix and a 2.1.326 user report quoting the startup warning `"subagentStatusLine is deprecated in favor of mods and will stop working in a future release"`). String inspection of the installed Claude Code 2.1.345 binary (`claude --version`) still finds that deprecation warning and execution strings (`"subagentStatusLine exited"`, `"subagentStatusLine emitted invalid schema"`, `"subagentStatusLine tick failed"`, `"Skipping subagentStatusLine execution ..."`). Live captures on 2026-12-11 confirm both: a 2.1.345 session with the setting printed that warning at startup, and the command received frames while a subagent ran. No changelog entry through 2.1.345 records another removal, so the upstream changelog drifts from the shipped binary. The live statusline and settings reference pages omit `subagentStatusLine`. RimZ does not install or read `subagentStatusLine` ([child enrichment and cost](../../internals/agents/adapter_claude.md#child-enrichment-and-cost)); restoring a user-configured `subagentStatusLine` that an earlier RimZ install wrapped keeps Claude's deprecation warning for that user setting.
 
-Historical wire shape (checked at the 2.1.296 baseline): `subagentStatusLine` took `{ "type": "command", "command": "…" }` and rendered the body of each subagent row in the agent panel. It ran once per refresh tick with every visible row in one JSON object: the base hook fields, `columns` (usable row width), and `tasks[]`.
+Wire shape (checked at the 2.1.296 baseline, and matched by frames captured at 2.1.345 on 2026-12-11): `subagentStatusLine` took `{ "type": "command", "command": "…" }` and rendered the body of each subagent row in the agent panel. It ran once per refresh tick with every visible row in one JSON object: the base hook fields, `columns` (usable row width), and `tasks[]`. The 2.1.345 frames carried `session_id`, `transcript_path`, `cwd`, `scratchpad_dir`, `prompt_id`, `columns`, and `tasks[]` with every field below except `name` and `effort`.
 
 | Task field | Meaning |
 | --- | --- |
@@ -509,13 +557,13 @@ These flags shape a Claude Code launch ([CLI reference](https://code.claude.com/
 | `--print`, `-p` | run non-interactively. `--output-format stream-json` emits streaming events |
 | `--forward-subagent-text` | forward subagent text in stream-json output, including forked skills from 2.1.275 |
 
-Resumed headless sessions preserve cost and usage totals saved at exit from 2.1.277 ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21277)). Terminal `--continue` and `--resume <id>` restore plan mode from 2.1.290. The resume picker and `/resume` follow in 2.1.292.
+Resumed headless sessions preserve cost and usage totals saved at exit from 2.1.277 ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21277)). Terminal `--continue` and `--resume <id>` restore plan mode from 2.1.290. The resume picker and `/resume` follow in 2.1.292.
 
 With snapshot recording on, system-prompt flag text passed on a later `--resume` or `--continue` launch takes effect only after the conversation compacts or in a new conversation ([system prompt flags in resumed conversations](https://code.claude.com/docs/en/cli-usage#system-prompt-flags-in-resumed-conversations)). Before 2.1.265, any system-prompt flag turned recording off.
 
-Custom agent definitions accept `omitClaudeMd` from 2.1.271. It omits user, project, and local `CLAUDE.md` files while retaining managed policy files ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21271)).
+Custom agent definitions accept `omitClaudeMd` from 2.1.271. It omits user, project, and local `CLAUDE.md` files while retaining managed policy files ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21271)).
 
-Headless output has these versioned behaviors ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21287)):
+Headless output has these versioned behaviors ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21287)):
 
 | Output | Behavior |
 | --- | --- |
@@ -525,7 +573,7 @@ Headless output has these versioned behaviors ([release notes](https://github.co
 
 ### Per-launch permissions and auto mode
 
-When no permission mode is configured, interactive terminal and VS Code sessions start in auto mode from [2.1.283](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21283). Headless sessions on third-party providers or with telemetry disabled also default to auto mode from 2.1.285. `permissions.defaultMode` and `--permission-mode` override the default ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21285)).
+When no permission mode is configured, interactive terminal and VS Code sessions start in auto mode from [2.1.283](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21283). Headless sessions on third-party providers or with telemetry disabled also default to auto mode from 2.1.285. `permissions.defaultMode` and `--permission-mode` override the default ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21285)).
 
 The [CLI reference](https://code.claude.com/docs/en/cli-reference) accepts a JSON file or inline JSON through `--settings`. These settings support launch-local coordination permissions without permission hooks:
 
@@ -605,11 +653,11 @@ The window is set in three places, and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` wins ov
 | `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | a plain integer only; `500k` reads as `500` and clamps to 100K |
 | `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` | 1 to 100, the percentage of the window at which compaction fires; it can only lower the threshold |
 
-Subagent frontmatter and `--agents` definitions also accept `autoCompactWindow` from 2.1.296 ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21296)).
+Subagent frontmatter and `--agents` definitions also accept `autoCompactWindow` from 2.1.296 ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21296)).
 
 A subagent definition can only lower its inherited window. That field has no effect when the definition runs as the main-session agent.
 
-The valid range is 100K to 1M tokens, capped at the model's context window. The window is where compaction is allowed to fire, not an exact trigger count, and the statusline's `used_percentage` keeps measuring against the full model window.
+The valid range is 100K to 1M tokens, capped at the model's context window. The window is where compaction is allowed to fire, not an exact trigger count. From 2.1.336 the statusline's `used_percentage` measures against this window ([field reference](#field-reference)).
 
 ### Native idle compaction
 
@@ -636,11 +684,11 @@ Read from the installed Claude Code 2.1.329 binary on 2026-11-20 (the bundled Ja
 
 ### Fast mode
 
-`fastMode` is a Boolean [settings key](https://code.claude.com/docs/en/settings-reference): "a `fastMode: true` passed with `--settings` still counts for that session unless managed settings set this key" (read 2026-10-13). The [fast-mode page](https://code.claude.com/docs/en/fast-mode) documents the `-p` form; the interactive form is implied, not stated. Since only the last `--settings` takes effect, the key must ride in the same settings value as every other launch setting. A fast turn's usage carries `speed: "fast"`.
+`fastMode` is a Boolean [settings key](https://code.claude.com/docs/en/settings-reference): "a `fastMode: true` passed with `--settings` still counts for that session unless managed settings set this key" (read 2026-10-13). The [fast-mode page](https://code.claude.com/docs/en/fast-mode) documents the `-p` form; the interactive form is implied, not stated. Since only the last `--settings` takes effect, the key must ride in the same settings value as every other launch setting. A fast turn's usage carries `speed: "fast"`. From 2.1.345, `/fast` and startup tell subscribers that fast mode draws from usage credits ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21345)). In a 2.1.345 capture on 2026-12-11, `/fast` described fast mode as a mode for Opus 5.5, and turning it on in a Haiku session printed "Fast mode ON · model set to Opus 5.5" and moved the statusline to `model.id` `claude-opus-5-5` with `fast_mode` `true`. After two such frames `fast_mode` read `false` again, from a frame that arrived about a second after the next request was sent, and both assistant rows of the session reported `usage.speed` `standard`. So `fast_mode: true` on a frame does not show that a response ran at the fast tier.
 
 ### Tool shell
 
-The Bash tool picks its shell in this order ([environment variables](https://code.claude.com/docs/en/env-vars#variables)): `CLAUDE_CODE_SHELL` when it names a working bash or zsh, then `$SHELL` when it names bash or zsh, then the first working zsh, then bash, found on `PATH` or in standard install locations. An invalid override is ignored, and other shells are unsupported: "Other shells such as `fish` are not supported." `CLAUDE_CODE_SHELL` arrived in [2.0.65](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#2065). `CLAUDE_CODE_SHELL_PREFIX` is a different variable: it wraps commands, hooks, status-line commands, and stdio MCP startup, and does not select the shell.
+The Bash tool picks its shell in this order ([environment variables](https://code.claude.com/docs/en/env-vars#variables)): `CLAUDE_CODE_SHELL` when it names a working bash or zsh, then `$SHELL` when it names bash or zsh, then the first working zsh, then bash, found on `PATH` or in standard install locations. An invalid override is ignored, and other shells are unsupported: "Other shells such as `fish` are not supported." `CLAUDE_CODE_SHELL` arrived in [2.0.65](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#2065). `CLAUDE_CODE_SHELL_PREFIX` is a different variable: it wraps commands, hooks, status-line commands, and stdio MCP startup, and does not select the shell.
 
 ### Temp root
 
@@ -648,7 +696,7 @@ The Bash tool picks its shell in this order ([environment variables](https://cod
 
 ### Unattended launch environment
 
-These release additions affect headless startup, retries, or subagent selection ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md)):
+These release additions affect headless startup, retries, or subagent selection ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md)):
 
 | Variable | Behavior |
 | --- | --- |
@@ -660,11 +708,11 @@ These release additions affect headless startup, retries, or subagent selection 
 | `CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS` | Bounds unattended retry mode's wait for 429 and 529 errors from 2.1.295 |
 | `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL` | Selects one model for workflow agents, leaving other subagents unchanged, from 2.1.296 |
 
-MCP connections negotiate protocol version `2026-07-28` by default. This applies to direct HTTP connections from 2.1.274 and local stdio from 2.1.292. Claude.ai connectors on installs that fetch no flags follow in 2.1.295. `MCP_PROTOCOL_NEGOTIATION=legacy` opts out ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21295)). In 2.1.296, the default cap on upfront MCP tool descriptions and server instructions is 4,096 characters.
+MCP connections negotiate protocol version `2026-07-28` by default. This applies to direct HTTP connections from 2.1.274 and local stdio from 2.1.292. Claude.ai connectors on installs that fetch no flags follow in 2.1.295. `MCP_PROTOCOL_NEGOTIATION=legacy` opts out ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21295)). In 2.1.296, the default cap on upfront MCP tool descriptions and server instructions is 4,096 characters.
 
 ### Terminal activity protocol
 
-Claude Code supports Program Status Protocol (OSC 7501) from 2.1.295 ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21295)). Supporting terminals can show working, waiting, and completed activity. The 2.1.296 Linux encoder emits colon-separated `key=value` fields, including `state` and `app=claude-code`. Optional fields include `id`, blocked-state `kind`, `progress`, and base64-encoded `title` and `msg`. This is an encoder observation, not a complete protocol schema. The hook `terminalSequence` allowlist does not admit OSC 7501.
+Claude Code supports Program Status Protocol (OSC 7501) from 2.1.295 ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21295)). Supporting terminals can show working, waiting, and completed activity. The 2.1.296 Linux encoder emits colon-separated `key=value` fields, including `state` and `app=claude-code`. Optional fields include `id`, blocked-state `kind`, `progress`, and base64-encoded `title` and `msg`. This is an encoder observation, not a complete protocol schema. The hook `terminalSequence` allowlist does not admit OSC 7501.
 
 ### Pasted image paths
 
@@ -678,9 +726,9 @@ Not observed: the `/proc/<pid>/fd` targets of either process were unreadable fro
 
 ## Agent view
 
-`claude agents` opens agent view, one screen for every background session; `claude --bg`, `/background`, or `←` in a session sends a session to the background ([agent view](https://code.claude.com/docs/en/agent-view)). Agent view first shipped in 2.1.139. `--bg` cannot be combined with `-p`. Since 2.1.281, an untrusted directory requires interactive trust approval, or startup exits. Since 2.1.285, `--resume <id>` opens a running background session. An accompanying prompt becomes its next turn ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21285)).
+`claude agents` opens agent view, one screen for every background session; `claude --bg`, `/background`, or `←` in a session sends a session to the background ([agent view](https://code.claude.com/docs/en/agent-view)). Agent view first shipped in 2.1.139. `--bg` cannot be combined with `-p`. Since 2.1.281, an untrusted directory requires interactive trust approval, or startup exits. Since 2.1.285, `--resume <id>` opens a running background session. An accompanying prompt becomes its next turn ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21285)). A separate supervisor process runs background sessions, so they need no open terminal, and `claude agents --json` prints session state for scripts ([read session state from a script](https://code.claude.com/docs/en/agent-view#read-session-state-from-a-script), read 2026-12-11).
 
-`claude attach <name>` and `claude logs <name>` accept part of a session name in place of its ID from 2.1.290 ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21290)).
+`claude attach <name>` and `claude logs <name>` accept part of a session name in place of its ID from 2.1.290 ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21290)).
 
 The `disableAgentView` setting and `CLAUDE_CODE_DISABLE_AGENT_VIEW=1` turn off `claude agents`, `--bg`, `/background`, and the on-demand supervisor. Whichever one turns it off, the other cannot turn it back on ([`disableAgentView`](https://code.claude.com/docs/en/settings-reference#disableagentview)).
 
@@ -690,7 +738,7 @@ Remote Control lets claude.ai and the Claude app drive local sessions ([Remote C
 
 ### Server flags
 
-`claude remote-control` takes these flags after the subcommand. This table follows the 2.1.296 Linux argument parser and embedded help in the released package. Version boundaries come from the [release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md).
+`claude remote-control` takes these flags after the subcommand. This table follows the 2.1.296 Linux argument parser and embedded help in the released package. Version boundaries come from the [release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md).
 
 | Flag | Meaning |
 | --- | --- |
@@ -715,7 +763,7 @@ The 2.1.296 parser applies these restrictions:
 
 The embedded help describes a separate Chrome default for project-initiated sessions. That path is not verified here. The table describes ordinary server-spawned sessions.
 
-From 2.1.248, the subcommand accepts its own flags when a global flag or a wrapper-injected option precedes it ([changelog](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md)).
+From 2.1.248, the subcommand accepts its own flags when a global flag or a wrapper-injected option precedes it ([changelog](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md)).
 
 ### Requirements
 
@@ -724,7 +772,7 @@ Remote Control refuses to start when any of these holds ([requirements](https://
 | Condition | Boundary |
 | --- | --- |
 | no claude.ai Pro, Max, Team, or Enterprise login; on Team and Enterprise the admin toggle is off | always |
-| `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or `apiKeyHelper` is set, in the environment or a settings `env` block, even beside a claude.ai login | 2.1.139 and later ([changelog](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md)) |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or `apiKeyHelper` is set, in the environment or a settings `env` block, even beside a claude.ai login | 2.1.139 and later ([changelog](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md)) |
 | the login is a long-lived `claude setup-token` or `CLAUDE_CODE_OAUTH_TOKEN` token, which cannot establish Remote Control | always |
 | `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, or `CLAUDE_CODE_USE_FOUNDRY` routes the session | always |
 | `ANTHROPIC_BASE_URL` points anywhere but `api.anthropic.com` | 2.1.196 and later |
@@ -735,7 +783,7 @@ The 2.1.296 eligibility check still refuses when `CLAUDE_CODE_DISABLE_NONESSENTI
 
 `claude remote-control` asks for workspace trust on the terminal from 2.1.284. Earlier releases immediately refuse an untrusted directory.
 
-From 2.1.283, `DISABLE_TELEMETRY` and `DO_NOT_TRACK` no longer make Remote Control unavailable on paid plans ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21283)). From 2.1.286, an organization policy disabling Remote Control disconnects existing sessions with a notice.
+From 2.1.283, `DISABLE_TELEMETRY` and `DO_NOT_TRACK` no longer make Remote Control unavailable on paid plans ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21283)). From 2.1.286, an organization policy disabling Remote Control disconnects existing sessions with a notice.
 
 ### Settings and consent
 
@@ -750,7 +798,7 @@ Two settings govern Remote Control ([settings reference](https://code.claude.com
 
 ### Bridge pointer
 
-A Remote Control host records itself in `<config>/projects/<project>/bridge-pointer.json`, where `<project>` is the [project directory name](#project-storage-and-managed-pricing). The Linux schema is checked against the 2.1.296 package linked above. It has no public docs page:
+A Remote Control host records itself in `<config>/projects/<project>/bridge-pointer.json`, where `<project>` is the [project directory name](#project-storage-and-managed-pricing). The Linux schema is checked against the [2.1.296 Linux x64 package](https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.296.tgz). It has no public docs page:
 
 | Field | Type |
 | --- | --- |
@@ -797,7 +845,7 @@ The file lives at `/etc/claude-code/managed-settings.json` on Linux and WSL, `/L
 
 | Field | Rule |
 | --- | --- |
-| `multiplier` | greater than 0 and at most 10. Scales every computed cost, override rows included. Maximum raised from 1 in 2.1.271 ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21271)) |
+| `multiplier` | greater than 0 and at most 10. Scales every computed cost, override rows included. Maximum raised from 1 in 2.1.271 ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21271)) |
 | `overrides.<model>` | USD per million tokens; `input`, `output`, `cacheRead`, and `cacheWrite` all required, each 0 to 10000; `cacheWrite` covers five-minute and one-hour writes |
 | row rates | used as written, with no fast-mode or US-only-inference surcharge |
 | unparseable row or multiplier | dropped; the rest is kept |
@@ -820,12 +868,12 @@ The same report observed `organization.seat_tier = "team_standard"` on `GET http
 
 ## Auth surface
 
-`claude auth status` prints the login as JSON by default, or text with `--text`, and exits 0 when logged in and 1 when not ([CLI reference](https://code.claude.com/docs/en/cli-reference)). The docs publish no field list. The field list was checked against the 2.1.296 Linux package's JSON construction; token-source and identity mappings below follow the 2.1.310 bundle. What RimZ reads from them is [adapter_claude.md → Account and balance](../../internals/agents/adapter_claude.md#account-and-balance).
+`claude auth status` prints the login as JSON by default, or text with `--text`, and exits 0 when logged in and 1 when not ([CLI reference](https://code.claude.com/docs/en/cli-reference)). The docs publish no field list. The field list was checked against the 2.1.296 Linux package's JSON construction and against `claude auth status` output from 2.1.345 in an isolated configuration home on 2026-12-11; token-source and identity mappings below follow the 2.1.310 bundle. What RimZ reads from them is [adapter_claude.md → Account and balance](../../internals/agents/adapter_claude.md#account-and-balance).
 
 | Field | Meaning |
 | --- | --- |
 | `loggedIn` | whether a login is present |
-| `authMethod` | `claude.ai` for the legacy subscription credential, `api_key_helper` for `apiKeyHelper`, and `oauth_token` for a profile-store Console login or an environment/FD token. A stored API key reports `api_key` from 2.1.286 ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21286)); older keys report `apiKey` |
+| `authMethod` | `claude.ai` for the legacy subscription credential, `api_key_helper` for `apiKeyHelper`, and `oauth_token` for a profile-store Console login or an environment/FD token. A stored API key reports `api_key` from 2.1.286 ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21286)); older keys report `apiKey`. Signed-out output from 2.1.345 reports `none` |
 | `apiProvider` | API provider in use |
 | `subscriptionType` | plan tier, such as `max` or `pro` |
 | `email`, `orgId`, `orgName` | account identity |
@@ -834,8 +882,12 @@ The same report observed `organization.seat_tier = "team_standard"` on `GET http
 | `forcedLoginMethod` | present when a forced login method is configured |
 | `allowedProviders` | present when provider policy defines the allowed set |
 | `apiKeySource` | present when the client identifies an API-key source |
+| `loginExpiresAt` | the date a stored claude.ai sign-in ends, `null` without one; 2.1.318 and later ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21318)) |
+| `consoleProfileSignInOffered` | Boolean printed by 2.1.345 in signed-in and signed-out output; the docs do not describe it |
 
 Identity fields depend on the login. A `claude.ai` login includes `email`, `orgId`, `orgName`, and `subscriptionType`, each nullable. An `oauth_token` login, including a Console profile, prints none of those fields. A stored API key can include the three identity fields. A gateway login adds only `email`. Ordinary environment API-key logins omit those identity fields and `subscriptionType`.
+
+In an isolated configuration home at 2.1.345 on 2026-12-11, a signed-out `claude auth status` exited 1 and printed `loggedIn: false`, `authMethod: "none"`, `apiProvider: "firstParty"`, `analyticsDisabled`, `projectsDirectory`, `configDirectory`, `loginExpiresAt: null`, and `consoleProfileSignInOffered: true`. With `apiKeyHelper` set in that home's settings it exited 0 and printed the same fields with `loggedIn: true`, `authMethod: "api_key_helper"`, and `apiKeySource: "apiKeyHelper"`, and no identity field. From 2.1.318, `claude -p` JSON results carry the same date as `credential_expires_at`, and `claude -p` text output warns on stderr from 10 days before a stored claude.ai sign-in ends ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21318)).
 
 In the [2.1.310 bundle](https://www.npmjs.com/package/@anthropic-ai/claude-code/v/2.1.310), the token-source order is `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` (or a launcher-host in-memory token), the FD/CCR token file, `apiKeyHelper`, the shared Anthropic profile store, then the legacy `claude.ai` credential. Auth-status JSON does not distinguish the profile store from the environment/FD sources: all report `oauth_token`.
 
@@ -845,7 +897,7 @@ In the [2.1.310 bundle](https://www.npmjs.com/package/@anthropic-ai/claude-code/
 
 `projectsDirectory` can be null when project or local `env.CLAUDE_CONFIG_DIR` disagrees with the directory resolved by the process.
 
-`forceLoginMethod: "gateway"` and `forceLoginGatewayUrl` are honored in user settings without managed settings from 2.1.295 ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21295)). Managed `availableModelsMatch: "exact"` restricts an allowlist entry to its named model version from 2.1.283. Managed `deniedModels` blocks models even when `availableModels` permits them ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21283)).
+`forceLoginMethod: "gateway"` and `forceLoginGatewayUrl` are honored in user settings without managed settings from 2.1.295 ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21295)). Managed `availableModelsMatch: "exact"` restricts an allowlist entry to its named model version from 2.1.283. Managed `deniedModels` blocks models even when `availableModels` permits them ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21283)).
 
 ### Credentials
 
@@ -902,6 +954,8 @@ On 2026-10-31, a live profile returned `organization.plan_display_name = "Ultra"
 
 Live captures on 2026-11-01 with the `claude-cli/2.1.316 (external, cli)` User-Agent showed two shapes. An account without a 5h limit returned `five_hour: null`, a `seven_day` object, and `weekly_all` plus `weekly_scoped` rows in `limits[]`, without a `session` row. An active Pro account returned `five_hour` and `seven_day` objects, with a `session` row beside `weekly_all`. The 2.1.316 client's `/usage` renderers gate "Current session" on a present `five_hour` with non-null `utilization`, not on the `limits[]` session row. An idle Pro/Team/Max account was not observed: that its unstarted window is a present object such as `{ "utilization": 0, "resets_at": null }`, rather than null, remains an inference.
 
+The 2.1.345 build's schema text describes a row's `kind` as "The server's meter kind, e.g. 'session', 'weekly_all' or 'weekly_scoped'. Classify a row on this, never on a label." and its `group` as "The server's row group, e.g. 'session' or 'weekly'; rows render grouped under it, in the server's order." (string-table read on 2026-12-12). Those strings name no group beyond `session` and `weekly`.
+
 To capture a named account's response, set `account_name` to its RimZ login name. The bearer is `.claudeAiOauth.accessToken` in `~/.rimz/accounts/claude/<name>/.credentials.json`:
 
 ```sh
@@ -953,18 +1007,20 @@ Pane decodes `reset`, `already_used`, `not_limited`, `ineligible`, `unavailable`
 
 Anthropic publishes no schema for the transcript at `transcript_path`, so this section describes observed lines whose field names also appear in the 2.1.270 binary. How RimZ reads them is [adapter_claude.md → Context and transcript](../../internals/agents/adapter_claude.md#context-and-transcript).
 
-Each line is one JSON object with a `type`, such as `user`, `assistant`, or `system`, and a `timestamp`. An assistant line carries a `message` object with `model` and `usage` (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`). A `usage` can carry `iterations[]`; an iteration with `type: "advisor_message"` names its own `model` and usage and is a separately billed nested request. An Esc interrupt appends a `user` line whose text begins `[Request interrupted by user`.
+Each line is one JSON object with a `type`, such as `user`, `assistant`, or `system`, and a `timestamp`. An assistant line carries a `message` object with `model` and `usage` (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`). A `usage` can carry `iterations[]`; an iteration with `type: "advisor_message"` names its own `model` and usage and is a separately billed nested request. An Esc interrupt appends a `user` line whose text begins `[Request interrupted by user`. Transcripts written by 2.1.345 (114 files captured on 2026-12-11) also held rows of `type` `attachment`, `mode`, `permission-mode`, `session-owner`, `api-request`, `api-request-route`, `api-request-shape`, `api-request-blob`, `file-history-snapshot`, `file-history-delta`, `data-flow-records`, `atis-latch`, `last-prompt`, `ai-title`, `custom-title`, `agent-name`, `tools-used`, `cost-state`, `repl-mode`, `queue-operation`, `derived-from`, and `fork-context-ref`, and `system` rows of subtype `stop_hook_summary`, `turn_duration`, `compact_boundary`, `local_command`, and `agents_killed`. An `api-request` row's `querySource` read `repl_main_thread` in a terminal session and `sdk` under `-p`. A `compact_boundary` row's `compactMetadata` held `trigger`, `preTokens`, `postTokens`, `cumulativeDroppedTokens`, and `durationMs`. A `session-owner` row holds `accountUuid` and `organizationUuid`. An assistant line's `usage` also carried `speed`, and its `message.content[]` held `text`, `thinking`, and `tool_use` blocks. A `user` line carried each `tool_result`, with the tool's result object in a top-level `toolUseResult`: for an answered `AskUserQuestion`, `{questions, answers, annotations}`. Subagent transcripts and their sidecars are described under [subagents and background work](#subagents-and-background-work).
 
-`CLAUDE_CODE_TRANSCRIPT_LOCAL_GC` can rewrite a transcript. Release 2.1.296 fixes dropped messages containing U+2028 or U+2029. It skips a large-file rewrite when that would reclaim less than 10% of the file ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21296)). Do not assume an append-only file when that option is enabled.
+`CLAUDE_CODE_TRANSCRIPT_LOCAL_GC` can rewrite a transcript. Release 2.1.296 fixes dropped messages containing U+2028 or U+2029. It skips a large-file rewrite when that would reclaim less than 10% of the file ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21296)). Do not assume an append-only file when that option is enabled.
 
 ### Transcript death certificate
 
-A turn that dies on an API error leaves two lines, milliseconds apart: an `assistant` line flagged `isApiErrorMessage: true` whose text is the error, then a `system` line with subtype `turn_duration`. The assistant line also carries the same `error` value as `StopFailure.error` and the HTTP status as `apiErrorStatus`:
+A turn that dies on an API error leaves an `assistant` line flagged `isApiErrorMessage: true` whose text is the error. The line carries the same `error` value as `StopFailure.error` and, when the failure was an HTTP response, its status as `apiErrorStatus`. In this pair recorded on 2026-06-04, a `system` line with subtype `turn_duration` followed milliseconds later:
 
 ```jsonc
 {"type": "assistant", "isApiErrorMessage": true, "error": "rate_limit", "apiErrorStatus": 429, "timestamp": "2026-06-04T02:56:32.919Z", "message": {"content": [{"type": "text", "text": "You've reached your Fable limit. Run /usage-credits to continue or switch models with /model."}]}}
 {"type": "system", "subtype": "turn_duration", "timestamp": "2026-06-04T02:56:32.923Z"}
 ```
+
+In the five failed turns captured at 2.1.345 on 2026-12-11, no `turn_duration` line followed: `model_not_found` carried `apiErrorStatus` 404 and `authentication_failed` 401, while `max_output_tokens` and two `server_error` lines from a dropped connection carried none. Each flagged line had `message.model` `<synthetic>`, and the rows after it were `last-prompt`, `api-request-route`, and `cost-state`. Completed turns of terminal sessions wrote a `turn_duration` line, and `-p` runs wrote none.
 
 The same failure fires [`StopFailure`](#hooks-rimz-wires) when hooks are installed, and its `last_assistant_message` holds the same error text. The transcript lines remain the evidence for sessions whose hooks were installed after the failure. How RimZ classifies the label is [adapter_claude.md → Turn-death marker](../../internals/agents/adapter_claude.md#turn-death-marker).
 
@@ -991,6 +1047,141 @@ Only the flag marks the stop. Across about 320 denial lines in one machine's tra
 
 Read in the 2.1.325 binary's strings, not observed: a turn-ending deny aborts the turn with reason `permission-stop`, and a sibling call that then errors is written with `toolDenialEndsTurn: true`; every result of a call Claude decided is stamped with that call's own `permissionDecision` (`decision` `accept` or `reject`, the latter with `source.type` `user_abort` for an aborted call), an allowed sibling's included; results Claude synthesizes for unfinished sibling `tool_use`s carry `toolDenialKind: "interrupted"`, optionally flagged too. So the newest flagged line need not be the refusal, and a `permissionDecision` on a flagged line need not be the refusal's. Claude itself treats a flagged `user` line as the turn's end. Three host codes end a turn this way: `auto_mode_stop_no_verdict` (the server returned no usable verdict), `auto_mode_stop_no_check_in_session`, and `auto_mode_stop_no_result_for_calls`; the `reasonCode` and `toolDenialKind` of the last two are unobserved, and `reasonCode` strings are built at runtime, so no literal list exists. Other producers also end the turn (the denial limit, a refused streak). How RimZ reads the stop is [adapter_claude.md → Turn-ending denial marker](../../internals/agents/adapter_claude.md#turn-ending-denial-marker).
 
+The 2.1.345 build holds the literals `toolDenialEndsTurn`, `auto_mode_stop_no_verdict`, `auto_mode_stop_no_check_in_session`, and `auto_mode_stop_no_result_for_calls`. No turn-ending denial was captured at that version.
+
 ## Project skills
 
 Claude Code 2.1.332 (installed binary) does not read `<project>/.agents/skills`: project skills come only from `<project>/.claude/skills`, and `.agents/skills` appears only in the import code that copies skills into `.claude/skills`. Discovery covers the launch directory and each ancestor up to the Git root; a linked worktree with no `.claude/skills` of its own reads the main checkout's. A personal `~/.claude/skills` skill wins over a project skill of the same name, the first by name ([skills docs](https://code.claude.com/docs/en/skills): "personal over project"). The trust hold on project skills is Windows-only; on Linux and macOS no folder-trust decision gates them, and `-p` loads them untrusted.
+
+## Element sources
+
+One row per catalog observation element that applies to Claude Code, in catalog order ([Element sources](../../contributing/agent-adapters.md#element-sources) defines the columns). A row links the sections that document the upstream surface the element rests on, whether or not a sample of it is checked in, and names the element's catalog scenario. `no upstream surface` marks an element whose surface Claude Code 2.1.345 does not have, with the evidence beside it.
+
+| Element | Upstream surface | Scenario |
+| --- | --- | --- |
+| `state.card_before_first_prompt` | `SessionStart` with `source` `startup` ([Hooks RimZ wires](#hooks-rimz-wires)) and the first statusline frame ([Settings and triggers](#settings-and-triggers)) | `session_startup` |
+| `state.hand_started_session` | `SessionStart` and its `session_id` ([Hooks RimZ wires](#hooks-rimz-wires)) |  |
+| `state.resumed_session_attaches` | `SessionStart` with `source` `resume` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `resume_session` |
+| `state.daemon_session_tracked` | background sessions under the supervisor process ([Agent view](#agent-view)) |  |
+| `state.turn_starts` | `UserPromptSubmit` ([Hooks RimZ wires](#hooks-rimz-wires)) | `turn_starts` |
+| `state.prompt_shown` | `UserPromptSubmit` `prompt` ([Hooks RimZ wires](#hooks-rimz-wires)) | `turn_starts` |
+| `state.mid_turn_description_updates` | `UserPromptSubmit` during a tool call ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `mid_turn_steer` |
+| `state.turn_ends` | `Stop` ([Hooks RimZ wires](#hooks-rimz-wires)) | `turn_ends` |
+| `state.turn_error_label` | `StopFailure` `error` and `last_assistant_message` ([Hooks RimZ wires](#hooks-rimz-wires)), and the flagged assistant line ([Transcript death certificate](#transcript-death-certificate)) | `turn_error` |
+| `state.turn_limit_outcome` | `StopFailure` with `error` `max_output_tokens` ([Hooks RimZ wires](#hooks-rimz-wires)) | `turn_limit` |
+| `state.denial_vs_interrupt` | the interrupt line ([Transcript JSONL](#transcript-jsonl), [Observed event sequences](#observed-event-sequences)), the `Interrupt` event ([Full event catalog](#full-event-catalog)), and the denial flag ([Turn-ending tool denial](#turn-ending-tool-denial)) | `denial_vs_interrupt` |
+| `state.pre_tool_activity` | `PreToolUse` ([Hooks RimZ wires](#hooks-rimz-wires)) | `pre_tool_progress` |
+| `state.tool_call_counted` | `PostToolUse` `tool_name` ([Hooks RimZ wires](#hooks-rimz-wires)) | `tool_progress` |
+| `state.tool_loop_warning` | `PostToolUse` `tool_name` and `tool_input` ([Hooks RimZ wires](#hooks-rimz-wires)) | `tool_loop` |
+| `state.tool_effect_phase` | `PreToolUse` `tool_name` ([Hooks RimZ wires](#hooks-rimz-wires)) | `tool_progress` |
+| `state.manual_compact_starts` | `PreCompact` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `manual_compact` |
+| `state.compaction_finishes` | `PostCompact` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `manual_compact` |
+| `state.clean_session_exit` | `SessionEnd` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `clean_exit` |
+| `state.closed_daemon_reaped` | background session state from `claude agents --json` ([Agent view](#agent-view)) |  |
+| `state.hookless_turn_error` | the flagged assistant line ([Transcript death certificate](#transcript-death-certificate)) | `hookless_turn_error` |
+| `state.no_request_alert` | `UserPromptSubmit` ([Hooks RimZ wires](#hooks-rimz-wires)) and `api-request` rows ([Transcript JSONL](#transcript-jsonl)) | `no_request_alert` |
+| `state.follows_fresh_clear` | `SessionEnd` with `reason` `clear`, then `SessionStart` with `source` `clear` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `fresh_clear` |
+| `state.follows_same_pane_fork` | `SessionStart` with `source` `fork` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `same_pane_fork` |
+| `state.follows_compact_rotation` | no upstream surface: compaction keeps the `session_id` and `transcript_path` and names no predecessor session ([Observed event sequences](#observed-event-sequences)) |  |
+| `state.rewind_updates_card` | `/rewind` fires no hook and keeps the `session_id` ([Observed event sequences](#observed-event-sequences)) | `conversation_rewind` |
+| `state.model_live_switches` | `model.id` ([Field reference](#field-reference)) and `model` on tool and stop hooks ([Common input](#common-input)) | `model_switch` |
+| `state.reasoning_effort` | `effort.level` ([Field reference](#field-reference)) and `effort` ([Common input](#common-input)) | `turn_ends` |
+| `state.thinking_label` | `thinking.enabled` ([Field reference](#field-reference)) | `thinking_mode` |
+| `state.fast_mode_live` | `fast_mode` ([Field reference](#field-reference), [Fast mode](#fast-mode)) | `fast_mode_toggle` |
+| `state.session_title_description` | `session_name` ([Field reference](#field-reference)) | `session_title` |
+| `state.usage_limit_pauses` | `StopFailure` with `error` `rate_limit` ([Hooks RimZ wires](#hooks-rimz-wires), [Transcript death certificate](#transcript-death-certificate)) | `usage_limit_pause` |
+| `state.overload_pauses` | `StopFailure` with `error` `server_error` ([Hooks RimZ wires](#hooks-rimz-wires)) | `overload_pause` |
+| `state.late_tool_ignored` | no upstream surface: a tool hook names its turn by `prompt_id` ([Common input](#common-input), <https://code.claude.com/docs/en/hooks#common-input-fields>), and one follows that turn's `Stop` only when the `Stop` lists running work in `background_tasks[]`; none followed a `Stop` that listed no such work ([Observed event sequences](#observed-event-sequences)) |  |
+| `state.editing_phase` | `PreToolUse` `tool_name` ([Hooks RimZ wires](#hooks-rimz-wires)) | `tool_progress` |
+| `state.non_edit_progress` | `PreToolUse` and `PostToolUse` ([Hooks RimZ wires](#hooks-rimz-wires)) | `tool_progress` |
+| `state.hookless_review_settles` | no upstream surface: `/review` is an alias of `/code-review`, a command that runs as a turn of the session (<https://code.claude.com/docs/en/commands>), and a finished turn fires `Stop` (<https://code.claude.com/docs/en/hooks#stop>, [Hooks RimZ wires](#hooks-rimz-wires)) |  |
+| `state.manual_compact_releases` | `PostCompact` with `trigger` `manual` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `manual_compact` |
+| `state.safety_outage_pauses` | the turn-ending denial line ([Turn-ending tool denial](#turn-ending-tool-denial)) | `safety_outage_pause` |
+| `state.side_question_isolated` | the `SubagentStop` a `/btw` answer fires inside the running session ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `side_question` |
+| `live_figures.context_fill` | the input counts of `context_window.current_usage` and `context_window.context_window_size` ([Field reference](#field-reference)) | `context_fill` |
+| `live_figures.context_window_size` | `context_window.context_window_size` ([Field reference](#field-reference)) and `context_window` on tool and stop hooks ([Common input](#common-input)) | `context_fill` |
+| `live_figures.compaction_point_scale` | the window a launch sets with `--autocompact` ([Auto-compaction window](#auto-compaction-window)) and `context_window.context_window_size` ([Field reference](#field-reference)) | `context_fill` |
+| `live_figures.post_compaction_estimate` | `PostCompact` ([Hooks RimZ wires](#hooks-rimz-wires)), `current_usage` `null` after `/compact` ([Field reference](#field-reference)), and the `compact_boundary` row ([Transcript JSONL](#transcript-jsonl)) | `manual_compact` |
+| `live_figures.latest_fresh_input` | `context_window.current_usage.input_tokens` ([Field reference](#field-reference)) | `context_fill` |
+| `live_figures.latest_output_tokens` | `context_window.current_usage.output_tokens` ([Field reference](#field-reference)) | `context_fill` |
+| `live_figures.latest_cache_read` | `context_window.current_usage.cache_read_input_tokens` ([Field reference](#field-reference)) | `context_fill` |
+| `live_figures.latest_cache_write` | `context_window.current_usage.cache_creation_input_tokens` ([Field reference](#field-reference)) | `context_fill` |
+| `live_figures.session_token_totals` | assistant `usage` lines ([Transcript JSONL](#transcript-jsonl)) and `context_window` counts ([Field reference](#field-reference)) | `context_fill` |
+| `live_figures.session_cache_hit` | `prompt_cache.hit_ratio` ([Prompt cache fields](#prompt-cache-fields)) and assistant `usage` lines ([Transcript JSONL](#transcript-jsonl)) | `context_fill` |
+| `live_figures.prompt_cache_countdown` | `prompt_cache.ttl` and `expires_at` ([Prompt cache fields](#prompt-cache-fields)) | `context_fill` |
+| `live_figures.session_elapsed_times` | `cost.total_duration_ms` and `cost.total_api_duration_ms` ([Field reference](#field-reference)) | `context_fill` |
+| `live_figures.session_lines_changed` | `cost.total_lines_added` and `cost.total_lines_removed` ([Field reference](#field-reference)) | `tool_progress` |
+| `live_figures.live_session_cost` | `cost.total_cost_usd` ([Field reference](#field-reference)) | `context_fill` |
+| `live_figures.default_window_fill` | `message.usage` on an `assistant` line of a `-p` run, written before the run's first payload with `context_window` ([Common input](#common-input), [Transcript JSONL](#transcript-jsonl)) | `default_window_fill` |
+| `history.details_effort_tokens` | assistant `usage` lines ([Transcript JSONL](#transcript-jsonl)) | `context_fill` |
+| `history.replay_finds_transcript` | the transcript path ([Project storage and managed pricing](#project-storage-and-managed-pricing)) | `context_fill` |
+| `history.replay_readable_messages` | `user` and `assistant` lines ([Transcript JSONL](#transcript-jsonl)) | `tool_progress` |
+| `history.stats_outside_rimz` | the projects directory ([Project storage and managed pricing](#project-storage-and-managed-pricing)) | `outside_rimz_spend` |
+| `history.spend_project_origin` | the project directory name ([Project storage and managed pricing](#project-storage-and-managed-pricing)) | `spend_project_origin` |
+| `history.historical_input_output` | `usage.input_tokens` and `usage.output_tokens` ([Transcript JSONL](#transcript-jsonl)) | `context_fill` |
+| `history.historical_cache_reads` | `usage.cache_read_input_tokens` ([Transcript JSONL](#transcript-jsonl)) | `context_fill` |
+| `history.historical_cache_writes` | `usage.cache_creation_input_tokens` ([Transcript JSONL](#transcript-jsonl)) | `context_fill` |
+| `history.model_spend_dollars` | `message.model` and `usage` ([Transcript JSONL](#transcript-jsonl)), with managed rates ([Project storage and managed pricing](#project-storage-and-managed-pricing)) | `context_fill` |
+| `history.fast_mode_pricing` | `usage.speed` ([Fast mode](#fast-mode), [Transcript JSONL](#transcript-jsonl)) | `fast_mode_toggle` |
+| `history.spend_dedup` | rows a fork repeats under the same `message.id` ([Observed event sequences](#observed-event-sequences), [Transcript JSONL](#transcript-jsonl)) | `same_pane_fork` |
+| `history.subagent_historical_spend` | subagent transcripts ([Subagents and background work](#subagents-and-background-work), [Transcript JSONL](#transcript-jsonl)) | `native_subagent` |
+| `history.stats_tool_counts` | `tool_use` blocks of assistant lines ([Transcript JSONL](#transcript-jsonl)) | `tool_progress` |
+| `history.model_tokens_per_sec` | assistant `usage` and `timestamp` ([Transcript JSONL](#transcript-jsonl)) | `context_fill` |
+| `account.provider_login_id` | `email` and `orgId` ([Auth surface](#auth-surface)), and the profile ([OAuth profile endpoint](#oauth-profile-endpoint)) | `account_status` |
+| `account.subscription_plan` | `subscriptionType` ([Auth surface](#auth-surface), [Credentials](#credentials)), the profile ([OAuth profile endpoint](#oauth-profile-endpoint)), and the lineup ([Plans](#plans)) | `account_status` |
+| `account.billing_mode` | `authMethod` and `apiKeySource` ([Auth surface](#auth-surface)) | `billing_mode` |
+| `account.signed_out_status` | `loggedIn` and the exit code of `claude auth status` ([Auth surface](#auth-surface)) | `signed_out` |
+| `account.five_hour_window` | `rate_limits.five_hour` ([Field reference](#field-reference)) and `five_hour` ([OAuth usage endpoint](#oauth-usage-endpoint)) | `account_status` |
+| `account.weekly_window` | `rate_limits.seven_day` ([Field reference](#field-reference)) and `seven_day` ([OAuth usage endpoint](#oauth-usage-endpoint)) | `account_status` |
+| `account.other_duration_windows` | no upstream surface: the statusline's subscriber windows are `five_hour` and `seven_day` ([available data](https://code.claude.com/docs/en/statusline#available-data), [Field reference](#field-reference)), and the 2.1.345 build groups the usage endpoint's `limits[]` rows under `session` and `weekly` ([OAuth usage endpoint](#oauth-usage-endpoint)) |  |
+| `account.model_sub_limit` | `weekly_scoped` entries of `limits[]` ([OAuth usage endpoint](#oauth-usage-endpoint)) | `model_sub_limit` |
+| `account.extra_credits` | `extra_usage` ([OAuth usage endpoint](#oauth-usage-endpoint)) | `extra_credits` |
+| `account.gateway_spend_limit` | `rate_limits.spend_limit` ([Field reference](#field-reference)) | `gateway_spend_limit` |
+| `account.weekly_allowance_size` | `rateLimitTier` ([Credentials](#credentials)), the profile tier ([OAuth profile endpoint](#oauth-profile-endpoint)), and plan sizes ([Plans](#plans)) | `account_status` |
+| `account.lapsed_subscription` | the usage endpoint's HTTP 403 `oauth_not_allowed_for_organization`, captured against a lapsed account ([OAuth usage endpoint](#oauth-usage-endpoint)), and the `StopFailure.error` values `oauth_org_not_allowed` and `billing_error` ([Hooks RimZ wires](#hooks-rimz-wires), [Transcript death certificate](#transcript-death-certificate)) | `lapsed_subscription` |
+| `account.credential_change_isolation` | the stored login ([Credentials](#credentials)) and its identity ([Auth surface](#auth-surface)) | `credential_switch` |
+| `asks.waiting_clears` | `PostToolUse` after the answer ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `ask_answered` |
+| `asks.permission_waiting` | `PermissionRequest` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `permission_waiting` |
+| `asks.shell_permission_listed` | `PermissionRequest` for `Bash` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `permission_waiting` |
+| `asks.edit_permission_listed` | `PermissionRequest` for `Write` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `edit_permission` |
+| `asks.network_permission_listed` | `PermissionRequest` for `WebSearch` or `WebFetch` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences), [Subagents and background work](#subagents-and-background-work)) | `network_permission` |
+| `asks.plan_approval_waiting` | `PermissionRequest` for `ExitPlanMode` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `plan_approval` |
+| `asks.question_waiting` | `PreToolUse` and `PermissionRequest` for `AskUserQuestion` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `question_waiting` |
+| `asks.question_context_shown` | `tool_input.questions[]` ([Observed event sequences](#observed-event-sequences)) and the assistant line before the call ([Transcript JSONL](#transcript-jsonl)) | `question_waiting` |
+| `asks.question_options_shown` | `tool_input.questions[].options[]` ([Observed event sequences](#observed-event-sequences)) | `question_waiting` |
+| `asks.multi_select_marked` | `tool_input.questions[].multiSelect` ([Observed event sequences](#observed-event-sequences)) | `multi_question` |
+| `asks.extra_questions_count` | `tool_input.questions[]` ([Observed event sequences](#observed-event-sequences)) | `multi_question` |
+| `asks.queued_questions_listed` | no upstream surface: `AskUserQuestion` is the one question tool, and its dialog holds the call until it is answered (<https://code.claude.com/docs/en/tools-reference#askuserquestion-tool-behavior>, [Observed event sequences](#observed-event-sequences)) |  |
+| `asks.plain_reply_not_ask` | `Stop` ([Hooks RimZ wires](#hooks-rimz-wires)) | `turn_ends` |
+| `asks.unrelated_tool_keeps_ask` | `PostToolUse` `tool_use_id` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `unrelated_tool_wait` |
+| `asks.pane_answers_recorded` | `tool_response.answers` ([Observed event sequences](#observed-event-sequences)) and the `toolUseResult` of the result line ([Transcript JSONL](#transcript-jsonl)) | `ask_answered` |
+| `asks.error_retires_ask` | `StopFailure` ([Hooks RimZ wires](#hooks-rimz-wires)) | `error_retires_ask` |
+| `asks.parked_keeps_ask` | `Stop.background_tasks[]` ([Hooks RimZ wires](#hooks-rimz-wires), [Subagents and background work](#subagents-and-background-work)) | `parked_keeps_ask` |
+| `asks.resume_clears_stale_ask` | `SessionStart` with `source` `resume` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `resume_clears_ask` |
+| `asks.child_permission_attributed` | a child's `PermissionRequest` with its `agent_id` ([Subagents and background work](#subagents-and-background-work)) | `child_permission` |
+| `asks.child_question_ask_id` | a fork child's `PreToolUse` and `PermissionRequest` for `AskUserQuestion` with its `agent_id` ([Subagents and background work](#subagents-and-background-work)) | `child_question` |
+| `asks.untrusted_folder_guidance` | the trust dialog and `hasTrustDialogAccepted` ([Folder trust](#folder-trust)) | `untrusted_folder` |
+| `asks.detail_free_question_waits` | `Notification` with `notification_type` `elicitation_dialog` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `detail_free_question` |
+| `subagents.child_appears_at_start` | `SubagentStart` ([Hooks RimZ wires](#hooks-rimz-wires), [Subagents and background work](#subagents-and-background-work)) | `native_subagent` |
+| `subagents.child_settles_on_stop` | `SubagentStop` ([Hooks RimZ wires](#hooks-rimz-wires), [Subagents and background work](#subagents-and-background-work)) | `native_subagent` |
+| `subagents.interrupted_child_stops` | a stopped child's notification prompt and sidecar ([Subagents and background work](#subagents-and-background-work)) | `interrupted_subagent` |
+| `subagents.child_name_or_type` | `agent_type` ([Common input](#common-input), [Subagents and background work](#subagents-and-background-work)) | `native_subagent` |
+| `subagents.child_task_description` | `description` on the `Agent` call and the task ([Subagents and background work](#subagents-and-background-work)) | `native_subagent` |
+| `subagents.child_model` | `model` on a child's hooks ([Common input](#common-input)) and tasks ([Subagents and background work](#subagents-and-background-work)) | `native_subagent` |
+| `subagents.child_effort` | `effort` on a child's hooks ([Common input](#common-input)) and `lastRequest.effort` ([Subagents and background work](#subagents-and-background-work)) | `native_subagent` |
+| `subagents.child_own_tokens` | `tokenCount` on tasks and the child transcript ([Subagents and background work](#subagents-and-background-work)) | `native_subagent` |
+| `subagents.child_lifecycle_states` | child tool, permission, and compaction events, `SubagentStop`, and task `status` ([Subagents and background work](#subagents-and-background-work)) | `child_lifecycle_states` |
+| `subagents.child_stop_outcome` | task `status`, the notification `<status>`, and the sidecar flags ([Subagents and background work](#subagents-and-background-work)) | `child_stop_outcome` |
+| `subagents.child_tool_credit` | a child's `PreToolUse` and `PostToolUse` with its `agent_id` ([Common input](#common-input), [Subagents and background work](#subagents-and-background-work)) | `native_subagent` |
+| `subagents.child_compacting_isolated` | a child's `PreCompact` ([Subagents and background work](#subagents-and-background-work)) | `child_compaction` |
+| `subagents.replayed_turn_deduped` | rows a fork child repeats under the same `message.id` ([Subagents and background work](#subagents-and-background-work), [Transcript JSONL](#transcript-jsonl)) | `subagent_turn_dedup` |
+| `subagents.child_dollar_cost` | `cost.usd` on tasks ([Subagents and background work](#subagents-and-background-work)) | `native_subagent` |
+| `subagents.parent_parked_on_child` | `Stop.background_tasks[]` ([Hooks RimZ wires](#hooks-rimz-wires), [Subagents and background work](#subagents-and-background-work)) | `parent_parked_child` |
+| `subagents.parked_parent_settles` | the `<task-notification>` prompt and the next `Stop` ([Subagents and background work](#subagents-and-background-work)) | `parent_parked_child` |
+| `subagents.background_shells_listed` | `shell` entries of `Stop.background_tasks[]` ([Hooks RimZ wires](#hooks-rimz-wires), [Subagents and background work](#subagents-and-background-work)) | `background_shells` |
+| `subagents.background_shell_removed` | `Stop.background_tasks[]` and the `<task-notification>` prompt ([Hooks RimZ wires](#hooks-rimz-wires), [Subagents and background work](#subagents-and-background-work)) | `background_shells` |
+| `subagents.background_script_shown` | `PreToolUse` and `PostToolUse` for `REPL` and its nested calls ([Subagents and background work](#subagents-and-background-work)) | `background_script` |
+| `subagents.heading_count_and_cost` | `SubagentStart` and task `cost.usd` ([Subagents and background work](#subagents-and-background-work)) | `native_subagent` |
+| `subagents.child_compaction_count` | a child's `PostCompact` ([Subagents and background work](#subagents-and-background-work)) | `child_compaction` |
+| `subagents.child_clears_parent_wait` | no upstream surface: a subagent's permission prompt is addressed to the subagent, so no ask of the root session shares a key with a subagent's tool call ([Subagents and background work](#subagents-and-background-work)) |  |
+| `control.interrupt_confirmed` | the interrupt line ([Transcript JSONL](#transcript-jsonl), [Observed event sequences](#observed-event-sequences)) and the `Interrupt` event ([Full event catalog](#full-event-catalog)) | `denial_vs_interrupt` |

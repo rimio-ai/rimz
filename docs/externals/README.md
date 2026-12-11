@@ -14,7 +14,7 @@ Each page names its upstream sources and the version or commit it was last refre
 
 | Page | Upstream | Refreshed against | RimZ mapping |
 | --- | --- | --- | --- |
-| [claude-reference.md](./agent-adapter/claude-reference.md) | Claude Code | 2.1.296 (tag `v2.1.296`, 2026-10-09) | [adapter_claude.md](../internals/agents/adapter_claude.md) |
+| [claude-reference.md](./agent-adapter/claude-reference.md) | Claude Code | 2.1.345 (tag `v2.1.345`, 2026-12-10) | [adapter_claude.md](../internals/agents/adapter_claude.md) |
 | [codex-reference.md](./agent-adapter/codex-reference.md) | Codex | 0.177.1 (tag `rust-v0.177.1`, 2026-12-11) | [adapter_codex.md](../internals/agents/adapter_codex.md) |
 | [amp-reference.md](./agent-adapter/amp-reference.md) | Amp CLI | `@ampcode/cli` 0.0.1791849701-g1448da (2026-10-13) | [adapter_amp.md](../internals/agents/adapter_amp.md) |
 | [antigravity-reference.md](./agent-adapter/antigravity-reference.md) | Antigravity CLI | 1.5.29 (2026-12-11, installed binary and live captures; official docs and repository baseline: tag `1.5.14`, 2026-11-22; account and quota probes: 1.5.12 and 1.5.14) | [adapter_antigravity.md](../internals/agents/adapter_antigravity.md) |
