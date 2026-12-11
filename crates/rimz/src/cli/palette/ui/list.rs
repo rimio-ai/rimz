@@ -13,7 +13,7 @@ use crate::cli::palette::Mode;
 use crate::cli::palette::launch::{Profile, RecentDisplay, RecentRow};
 use crate::cli::palette::model::{
     Candidate, CommandGroup, Entry, ListMessageTone, MatchField, MatchHighlight, NewRowRef,
-    PaletteState,
+    NewSection, PaletteState,
 };
 use crate::cli::palette::picker::{ModelTag, PickerDisplayRow, PickerView};
 use crate::cli::palette::score::{
@@ -284,14 +284,10 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
         .filter_map(|entry| history_row(entry.new_row?))
         .any(|row| row.stats.is_some());
 
-    enum Section {
-        Recent,
-        Profiles,
-    }
-    let mut rows = Vec::with_capacity(entries.len() + 2);
-    let mut active_section: Option<(Section, usize)> = None;
+    let mut rows = Vec::with_capacity(entries.len() + 3);
+    let mut active_section: Option<(NewSection, usize)> = None;
     for (entry_idx, entry) in entries.iter().enumerate() {
-        let (section, row) = match entry.new_row {
+        let (fallback_section, row) = match entry.new_row {
             Some(row_ref @ (NewRowRef::Pin(_) | NewRowRef::Recent(_))) => {
                 let Some(row) = history_row(row_ref) else {
                     continue;
@@ -303,7 +299,7 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
                     continue;
                 };
                 (
-                    Section::Recent,
+                    NewSection::Recent,
                     ListRow::Recent {
                         entry_idx,
                         row,
@@ -320,7 +316,7 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
                     continue;
                 };
                 (
-                    Section::Profiles,
+                    NewSection::Profiles,
                     ListRow::Profile {
                         entry_idx,
                         profile,
@@ -331,20 +327,18 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
             }
             None => continue,
         };
-        let same_section = matches!(
-            (&active_section, &section),
-            (Some((Section::Recent, _)), Section::Recent)
-                | (Some((Section::Profiles, _)), Section::Profiles)
-        );
+        let section = entry.new_section.unwrap_or(fallback_section);
+        let same_section = active_section.is_some_and(|(active, _)| active == section);
         if !same_section {
             let header_idx = rows.len();
-            let label = match section {
-                Section::Recent => "RECENT",
-                Section::Profiles => "PROFILES",
+            let (label, count) = match section {
+                NewSection::BestMatch => ("BEST MATCH", None),
+                NewSection::Recent => ("RECENT", Some(0)),
+                NewSection::Profiles => ("PROFILES", Some(0)),
             };
             rows.push(ListRow::Header {
                 label: label.to_owned(),
-                count: Some(0),
+                count,
             });
             active_section = Some((section, header_idx));
         }

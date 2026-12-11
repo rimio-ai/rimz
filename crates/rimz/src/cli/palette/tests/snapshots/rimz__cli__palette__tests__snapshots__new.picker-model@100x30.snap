@@ -5,7 +5,7 @@ expression: buffer_text(&buffer)
   Agents  [+ New]  > Commands                                                             rimz-7552
  + brain --model neon › model: █                                                                 18
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
- MODEL for brainstormer                                   │ brainstormer · claude
+ MODEL for brainstormer                                   │ brainstormer · antigravity
  PRINCIPAL                                                │ Talks a fuzzy problem, hunch, or
    fable                                          claude  │ direction through with the user,
  SENIOR                                                   │ arguing its own view, until they can

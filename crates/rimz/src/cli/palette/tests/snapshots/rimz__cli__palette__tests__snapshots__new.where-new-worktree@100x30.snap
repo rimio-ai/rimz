@@ -5,7 +5,7 @@ expression: buffer_text(&buffer)
   Agents  [+ New]  > Commands                                                             rimz-7552
  + brain --model neon › where: █                                                                104
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
- WHERE                                                    │ brainstormer · claude
+ WHERE                                                    │ brainstormer · antigravity
  ✓ main               current checkout · root             │ Talks a fuzzy problem, hunch, or
 ▶  + new worktree     from trunk · type to name it        │ direction through with the user,
  AGENTS HERE                                           6  │ arguing its own view, until they can

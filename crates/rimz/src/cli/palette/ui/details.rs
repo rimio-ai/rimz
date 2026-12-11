@@ -101,6 +101,30 @@ impl PaneCursor {
         }
     }
 
+    fn wrapped_head(&mut self, buf: &mut Buffer, text: &str, style: Style, ellipsis_style: Style) {
+        let remaining = usize::from(self.bottom.saturating_sub(self.y));
+        if remaining == 0 {
+            return;
+        }
+        let lines = wrap_lines(text, self.inner_w);
+        if lines.len() <= remaining {
+            for line in lines {
+                self.text_line(buf, &line, style);
+            }
+            return;
+        }
+        for line in &lines[..remaining - 1] {
+            self.text_line(buf, line, style);
+        }
+        let cut = cut_to_width(lines[remaining - 1].chars(), self.inner_w.saturating_sub(1));
+        let segs = [
+            StyledSeg::plain(cut.trim_end(), style),
+            StyledSeg::plain("…", ellipsis_style),
+        ];
+        put_styled_segments(buf, self.x, self.y, self.inner_w, &segs, ellipsis_style);
+        self.y += 1;
+    }
+
     fn wrapped_tail(&mut self, buf: &mut Buffer, text: &str, style: Style, ellipsis_style: Style) {
         let remaining = usize::from(self.bottom.saturating_sub(self.y));
         if remaining == 0 {
@@ -114,7 +138,12 @@ impl PaneCursor {
             return;
         }
         if remaining == 1 {
-            if let Some(last) = lines.last() {
+            if self.inner_w <= 2 {
+                self.text_line(buf, "…", ellipsis_style);
+                return;
+            }
+            let narrowed = wrap_lines(text, self.inner_w - 2);
+            if let Some(last) = narrowed.last() {
                 let segs = [
                     StyledSeg::plain("… ", ellipsis_style),
                     StyledSeg::plain(last, style),
@@ -450,12 +479,15 @@ fn render_new_details(
         return;
     };
     let profile = selected.profile();
-    let kind_sec = (!profile.kind.is_empty()).then(|| {
-        let style = profile
-            .brand_key()
-            .map_or_else(|| theme.muted(), |key| theme.brand(key, false));
-        (profile.kind.as_str(), style)
-    });
+    let kind_sec = new_draft
+        .and_then(|draft| draft.summary.title_provider())
+        .or_else(|| {
+            (!profile.kind.is_empty()).then_some((profile.kind.as_str(), profile.brand_key()))
+        })
+        .map(|(text, brand_key)| {
+            let style = brand_key.map_or_else(|| theme.muted(), |key| theme.brand(key, false));
+            (text, style)
+        });
     let failure = state.launch_failure();
     let needs_answer = state.launch_needs_answer();
     cur.title(buf, &profile.name, kind_sec, theme);
@@ -491,7 +523,7 @@ fn render_new_details(
             None => "LAUNCH FAILED".to_owned(),
         };
         cur.text_line(buf, &header, theme.alarm_header());
-        cur.wrapped_tail(buf, &failure.detail, theme.body(), theme.muted());
+        cur.wrapped_head(buf, &failure.detail, theme.body(), theme.muted());
         return;
     }
 

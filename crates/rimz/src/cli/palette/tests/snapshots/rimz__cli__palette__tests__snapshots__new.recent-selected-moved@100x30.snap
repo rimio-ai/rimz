@@ -5,7 +5,7 @@ expression: buffer_text(&buffer)
   Agents  [+ New]  > Commands                                                             rimz-7552
  + █                                                                                             45
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
- RECENT                                                6  │ brainstormer · claude
+ RECENT                                                6  │ brainstormer · antigravity
  ★ coder · fable · high                 claude  ×31   1h  │ Talks a fuzzy problem, hunch, or
 ▶  brainstormer · neon · high      antigravity   ×9   2h  │ direction through with the user,
    brainstormer · opus · high           claude   ×6   1d  │ arguing its own view, until they can
