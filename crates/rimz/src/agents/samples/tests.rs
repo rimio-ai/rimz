@@ -1224,7 +1224,7 @@ fn checked_in_corpus_covers_target_adapters_and_core_scenarios() {
         .map(str::to_owned)
         .collect();
     for (adapter, expected_version) in [
-        ("claude", "2.1.296"),
+        ("claude", "2.1.345"),
         ("codex", "0.163.0"),
         ("antigravity", "1.5.29"),
     ] {

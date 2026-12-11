@@ -1286,7 +1286,7 @@ fn support_levels_classify_not_yet_usable_usable_and_full() {
         observation_by_id("asks.permission_waiting"),
         observation_by_id("asks.question_waiting"),
         observation_by_id("live_figures.context_fill"),
-        observation_by_id("state.no_request_alert"),
+        observation_by_id("state.closed_daemon_reaped"),
         observation_by_id("asks.auto_review_settles"),
     ];
     let full_report =
@@ -1294,7 +1294,7 @@ fn support_levels_classify_not_yet_usable_usable_and_full() {
     let claude_full = find_adapter(&full_report, "claude");
     assert_eq!(
         claude_full.summary.tested_version.as_deref(),
-        Some("2.1.296")
+        Some("2.1.345")
     );
     assert_eq!(claude_full.summary.level, SupportLevel::Full);
     assert!(claude_full.summary.missing.is_empty());
