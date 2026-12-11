@@ -502,43 +502,17 @@ fn recent_filters_by_inclusive_timestamp_and_skips_bad_lines() {
 }
 
 #[test]
-fn account_amendment_wire_format_round_trips_and_unknown_kinds_skip_cleanly() {
-    let moved = serde_json::json!({
-        "at": "2026-06-02T12:00:00Z", "assist": "account_amendment",
-        "kind": "claude", "agent_id": "launch_1", "label": "amber",
-        "profile": "lead", "from": "default", "to": "work"
-    });
-    let decoded: AssistRecord = serde_json::from_value(moved.clone()).expect("decode moved");
-    assert_eq!(serde_json::to_value(&decoded).unwrap(), moved);
-
-    let unresolved = serde_json::json!({
-        "at": "2026-06-02T12:00:01Z", "assist": "account_amendment",
-        "kind": "claude", "agent_id": "launch_2", "label": "cobalt",
-        "to": "default"
-    });
-    let decoded_unresolved: AssistRecord =
-        serde_json::from_value(unresolved.clone()).expect("decode unresolved");
-    assert!(matches!(
-        decoded_unresolved.assist,
-        Assist::AccountAmendment {
-            from: None,
-            profile: None,
-            ..
-        }
-    ));
-    assert_eq!(
-        serde_json::to_value(&decoded_unresolved).unwrap(),
-        unresolved
-    );
-
+fn recent_skips_legacy_account_amendment_and_unknown_assist_lines() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = log_path(dir.path());
     std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
     std::fs::write(
         &path,
         format!(
-            "{}\n{}\n{}\n",
+            "{}\n{}\n{}\n{}\n{}\n",
             serde_json::to_string(&redeem(10, "before")).expect("before"),
+            r#"{"at":"1970-01-01T00:00:12Z","assist":"account_amendment","kind":"claude","agent_id":"launch_1","label":"amber","profile":"lead","from":"default","to":"work"}"#,
+            r#"{"at":"1970-01-01T00:00:13Z","assist":"account_amendment","kind":"claude","agent_id":"launch_2","label":"cobalt","to":"default"}"#,
             r#"{"at":"1970-01-01T00:00:15Z","assist":"unknown_future_assist","kind":"claude","agent_id":"launch_9","to":"work"}"#,
             serde_json::to_string(&resumed(20)).expect("after"),
         ),

@@ -110,7 +110,6 @@ impl CheckOutcome {
 
 pub enum CheckEcho {
     Capture,
-    CaptureApart,
     Tee {
         file: File,
     },
@@ -385,7 +384,6 @@ pub(crate) fn run_command(
 ) -> Result<CheckOutcome> {
     let (prefix, file, cap, stdout_cap) = match echo {
         CheckEcho::Capture => (None, None, CHECK_OUTPUT_CAP, None),
-        CheckEcho::CaptureApart => (None, None, CHECK_OUTPUT_CAP, Some(CHECK_OUTPUT_CAP)),
         CheckEcho::Tee { file } => (None, Some(file), WAIT_TAIL_CAP, None),
         CheckEcho::TeeApart { file, stdout_cap } => {
             (None, Some(file), WAIT_TAIL_CAP, Some(stdout_cap))

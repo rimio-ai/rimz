@@ -17,7 +17,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{AgentState, AgentStatus};
-use crate::config::{AccountsConfig, MachineConfig, TaskEntry, ThrottleConfig};
+use crate::config::{MachineConfig, TaskEntry, ThrottleConfig};
 use crate::disk::atomic::AtomicErr;
 use crate::disk::lock::{LockErr, WorkspaceLock};
 use crate::disk::paths::{self, RuntimePaths, StatePaths};
@@ -199,18 +199,14 @@ impl Host for SystemHost {
             ),
             ("RIMZ_START_AGENTS".to_owned(), group.agents.to_string()),
             ("RIMZ_START_TASK".to_owned(), run.task.clone()),
-            (
-                "RIMZ_START_ORIGIN".to_owned(),
-                run.origin.as_str().to_owned(),
-            ),
         ]);
-        // check_groups and check_typed only call the host when the check is configured.
+        // check_groups only calls the host when the check is configured.
         let command = config.check.as_deref().expect("configured capacity check");
         crate::harness::check_run::run_command(
             &run.checkout,
             command,
             crate::harness::check_run::WatchDeadline::CapacityCheck(timeout),
-            crate::harness::check_run::CheckEcho::CaptureApart,
+            crate::harness::check_run::CheckEcho::Capture,
             &env,
             &mut None,
         )
@@ -299,30 +295,6 @@ fn open_room(workspace: &WorkspaceId) -> Result<Option<crate::store::Store>, Str
         .map(Some)
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum StartOrigin {
-    #[default]
-    Automated,
-    Typed,
-}
-
-impl StartOrigin {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Automated => "automated",
-            Self::Typed => "typed",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct AccountAmendment {
-    pub(crate) kind: AgentKind,
-    pub(crate) asked: Option<LoginName>,
-    pub(crate) answered: LoginName,
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct StartRequest<'a> {
     pub(crate) root: &'a Path,
@@ -331,12 +303,6 @@ pub(crate) struct StartRequest<'a> {
     pub(crate) task: &'a str,
     pub(crate) fire: Option<crate::ids::FireId>,
     pub(crate) automation_stamped: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct TypedCheck {
-    pub(crate) amendments: Vec<AccountAmendment>,
-    pub(crate) notices: Vec<String>,
 }
 
 /// The run asking for a turn.
@@ -357,7 +323,6 @@ struct Run {
     /// The start was given `capacity = "skip"`: it launches past every hold it meets and
     /// carries each one to its attempt.
     skip: bool,
-    origin: StartOrigin,
     automation_stamped: bool,
     fail_on_check_error: bool,
 }
@@ -380,13 +345,13 @@ struct StartGroup {
 
 #[derive(Debug)]
 enum Attempt {
-    Turn(Turn, Vec<AccountAmendment>),
+    Turn(Turn),
     Held(Hold),
 }
 
 /// What the machine's gate answers a script run's step start.
 pub(crate) enum StepGate {
-    Go(Turn, Vec<AccountAmendment>),
+    Go(Turn),
     Hold(String, Option<HoldKind>),
     /// A start that can never fit, in this sentence.
     Never(String),
@@ -402,7 +367,6 @@ pub(crate) fn admit_step(
     admit_step_in(
         &(Arc::new(SystemHost) as Arc<dyn Host>),
         &config.throttle,
-        &config.accounts,
         root,
         checkout,
         &groups,
@@ -413,7 +377,6 @@ pub(crate) fn admit_step(
 fn admit_step_in(
     host: &Arc<dyn Host>,
     config: &ThrottleConfig,
-    accounts: &AccountsConfig,
     root: &Path,
     checkout: &Path,
     groups: &[(AgentKind, Option<LoginName>, usize)],
@@ -429,12 +392,11 @@ fn admit_step_in(
         groups: start_groups(groups),
         gives_up_ms: None,
         skip,
-        origin: StartOrigin::Automated,
         automation_stamped: true,
         fail_on_check_error: false,
     };
-    match check_group_size(config, &run).and_then(|()| try_admit_in(host, config, accounts, &run)) {
-        Ok(Attempt::Turn(turn, amendments)) => StepGate::Go(turn, amendments),
+    match check_group_size(config, &run).and_then(|()| try_admit_in(host, config, &run)) {
+        Ok(Attempt::Turn(turn)) => StepGate::Go(turn),
         Ok(Attempt::Held(hold)) => StepGate::Hold(hold.text, Some(hold.kind)),
         Err(error @ ThrottleError::Oversized { .. }) => StepGate::Never(error.to_string()),
         Err(error) => StepGate::Hold(error.to_string(), None),
@@ -453,14 +415,13 @@ fn start_groups(groups: &[(AgentKind, Option<LoginName>, usize)]) -> Vec<StartGr
 }
 
 pub(crate) fn admit_blocking(
-    config: &MachineConfig,
+    config: &ThrottleConfig,
     request: &StartRequest<'_>,
     on_hold: impl FnMut(HoldKind, &str),
-) -> Result<(Turn, Vec<AccountAmendment>)> {
+) -> Result<Turn> {
     admit_blocking_in(
         &(Arc::new(SystemHost) as Arc<dyn Host>),
-        &config.throttle,
-        &config.accounts,
+        config,
         request,
         on_hold,
     )
@@ -469,10 +430,9 @@ pub(crate) fn admit_blocking(
 fn admit_blocking_in(
     host: &Arc<dyn Host>,
     config: &ThrottleConfig,
-    accounts: &AccountsConfig,
     request: &StartRequest<'_>,
     mut on_hold: impl FnMut(HoldKind, &str),
-) -> Result<(Turn, Vec<AccountAmendment>)> {
+) -> Result<Turn> {
     let wait = config.wait_timeout();
     let deadline_ms = host.now_ms().saturating_add(duration_ms(wait));
     let run = Run {
@@ -485,15 +445,14 @@ fn admit_blocking_in(
         groups: start_groups(request.groups),
         gives_up_ms: Some(deadline_ms),
         skip: false,
-        origin: StartOrigin::Automated,
         automation_stamped: request.automation_stamped,
         fail_on_check_error: true,
     };
     check_group_size(config, &run)?;
     let mut last_reported: Option<(HoldKind, String)> = None;
     loop {
-        match try_admit_in(host, config, accounts, &run)? {
-            Attempt::Turn(turn, amendments) => return Ok((turn, amendments)),
+        match try_admit_in(host, config, &run)? {
+            Attempt::Turn(turn) => return Ok(turn),
             Attempt::Held(hold) => {
                 let now = host.now_ms();
                 if now >= deadline_ms {
@@ -530,85 +489,7 @@ fn admit_blocking_in(
     }
 }
 
-pub(crate) fn check_typed(
-    config: &MachineConfig,
-    root: &Path,
-    checkout: &Path,
-    groups: &[(AgentKind, Option<LoginName>, usize)],
-) -> Result<TypedCheck> {
-    check_typed_in(
-        &SystemHost,
-        &config.throttle,
-        &config.accounts,
-        root,
-        checkout,
-        groups,
-    )
-}
-
-fn check_typed_in(
-    host: &dyn Host,
-    config: &ThrottleConfig,
-    accounts: &AccountsConfig,
-    root: &Path,
-    checkout: &Path,
-    groups: &[(AgentKind, Option<LoginName>, usize)],
-) -> Result<TypedCheck> {
-    if config.check.is_none() || groups.is_empty() {
-        return Ok(TypedCheck::default());
-    }
-    let run = Run {
-        task: String::new(),
-        fire: None,
-        root: root.to_owned(),
-        checkout: checkout.to_owned(),
-        disk: checkout.to_owned(),
-        workspace: WorkspaceId::from_project_root(root),
-        groups: start_groups(groups),
-        gives_up_ms: None,
-        skip: false,
-        origin: StartOrigin::Typed,
-        automation_stamped: false,
-        fail_on_check_error: true,
-    };
-    let timeout = config.check_timeout();
-    let mut result = TypedCheck::default();
-    let mut errors = Vec::new();
-    for group in &run.groups {
-        let checked = host.check(config, &run, group, timeout);
-        let verdict = check_answer(checked, timeout, group, accounts);
-        let label = group_label(group);
-        match verdict.answer {
-            CheckAnswer::Room => {
-                if let Some(amendment) = verdict.amendment {
-                    result.amendments.push(amendment);
-                }
-            }
-            CheckAnswer::NoRoom => {
-                result.notices.push(format!("{label}: {}", verdict.detail));
-            }
-            CheckAnswer::Error => {
-                errors.push(format!(
-                    "capacity check failing: {label} {}",
-                    verdict.detail
-                ));
-            }
-        }
-    }
-    if !errors.is_empty() {
-        return Err(ThrottleError::CheckFailed {
-            detail: errors.join("; "),
-        });
-    }
-    Ok(result)
-}
-
-fn try_admit_in(
-    host: &Arc<dyn Host>,
-    config: &ThrottleConfig,
-    accounts: &AccountsConfig,
-    run: &Run,
-) -> Result<Attempt> {
+fn try_admit_in(host: &Arc<dyn Host>, config: &ThrottleConfig, run: &Run) -> Result<Attempt> {
     // A skipped start meets an unreadable reading in its pass, which records it.
     if !run.skip
         && let Some(problem) = unreadable(host.as_ref(), config)
@@ -632,19 +513,19 @@ fn try_admit_in(
         Turn::new(host, path)
     };
     if run.skip {
-        return Ok(Attempt::Turn(turn, Vec::new()));
+        return Ok(Attempt::Turn(turn));
     }
-    match check_groups(host.as_ref(), config, accounts, run)? {
+    match check_groups(host.as_ref(), config, run)? {
         CheckGroups::Held(hold) => Ok(Attempt::Held(hold)),
         // A check cut at the give-up instant answered nothing, so it grants no turn.
-        CheckGroups::Allowed(_) if run.gives_up_ms.is_some_and(|until| host.now_ms() >= until) => {
+        CheckGroups::Allowed if run.gives_up_ms.is_some_and(|until| host.now_ms() >= until) => {
             Ok(Attempt::Held(Hold {
                 kind: HoldKind::Capacity,
                 text: "wait deadline reached".to_owned(),
                 kinds: run.kinds(),
             }))
         }
-        CheckGroups::Allowed(amendments) => {
+        CheckGroups::Allowed => {
             if config.check.is_some() {
                 let _lock =
                     WorkspaceLock::acquire_with_timeout(&host.queue_lock(), admission_lock_wait())?;
@@ -661,7 +542,7 @@ fn try_admit_in(
                     return Ok(Attempt::Held(hold));
                 }
             }
-            Ok(Attempt::Turn(turn, amendments))
+            Ok(Attempt::Turn(turn))
         }
     }
 }
@@ -711,8 +592,6 @@ struct Verdict {
     task: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fire: Option<crate::ids::FireId>,
-    #[serde(default)]
-    origin: StartOrigin,
     at_ms: u64,
     outcome: CheckAnswer,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -726,7 +605,6 @@ impl Verdict {
             && self.account == group.account
             && self.task == run.task
             && self.fire == run.fire
-            && self.origin == run.origin
     }
 
     fn is_non_timeout_error(&self) -> bool {
@@ -743,7 +621,7 @@ fn read_verdicts(host: &dyn Host) -> Vec<Verdict> {
 
 #[derive(Debug)]
 enum CheckGroups {
-    Allowed(Vec<AccountAmendment>),
+    Allowed,
     Held(Hold),
 }
 
@@ -754,14 +632,9 @@ fn group_label(group: &StartGroup) -> String {
     }
 }
 
-fn check_groups(
-    host: &dyn Host,
-    config: &ThrottleConfig,
-    accounts: &AccountsConfig,
-    run: &Run,
-) -> Result<CheckGroups> {
+fn check_groups(host: &dyn Host, config: &ThrottleConfig, run: &Run) -> Result<CheckGroups> {
     if config.check.is_none() {
-        return Ok(CheckGroups::Allowed(Vec::new()));
+        return Ok(CheckGroups::Allowed);
     }
     let mut held = Hold {
         kind: HoldKind::Capacity,
@@ -770,7 +643,6 @@ fn check_groups(
     };
     let mut check_errors = Vec::new();
     let mut details = Vec::new();
-    let mut amendments = Vec::new();
     for group in &run.groups {
         let cached = {
             let _lock =
@@ -785,8 +657,8 @@ fn check_groups(
                         .is_some_and(|age| age < CHECK_REUSE_MS)
             })
         };
-        let (verdict, amendment) = match cached {
-            Some(verdict) => (verdict, None),
+        let verdict = match cached {
+            Some(verdict) => verdict,
             None => {
                 let at_ms = host.now_ms();
                 let timeout = run.gives_up_ms.map_or(config.check_timeout(), |until| {
@@ -795,20 +667,19 @@ fn check_groups(
                         .min(Duration::from_millis(until.saturating_sub(at_ms)))
                 });
                 if timeout.is_zero() {
-                    return Ok(CheckGroups::Allowed(Vec::new()));
+                    return Ok(CheckGroups::Allowed);
                 }
                 let checked = host.check(config, run, group, timeout);
                 if run.gives_up_ms.is_some_and(|until| host.now_ms() >= until) {
-                    return Ok(CheckGroups::Allowed(Vec::new()));
+                    return Ok(CheckGroups::Allowed);
                 }
-                let answered = check_answer(checked, timeout, group, accounts);
+                let answered = check_answer(checked, timeout);
                 let label = group_label(group);
                 let verdict = Verdict {
                     kind: group.kind.clone(),
                     account: group.account.clone(),
                     task: run.task.clone(),
                     fire: run.fire.clone(),
-                    origin: run.origin,
                     at_ms,
                     outcome: answered.answer,
                     timed_out: answered.timed_out,
@@ -836,13 +707,10 @@ fn check_groups(
                 ) {
                     tracing::warn!(%error, "failed to cache the capacity check");
                 }
-                (verdict, answered.amendment)
+                verdict
             }
         };
         if verdict.outcome == CheckAnswer::Room {
-            if let Some(amendment) = amendment {
-                amendments.push(amendment);
-            }
             continue;
         }
         if verdict.outcome == CheckAnswer::Error {
@@ -870,7 +738,7 @@ fn check_groups(
             .join("; ");
         return Ok(CheckGroups::Held(held));
     }
-    Ok(CheckGroups::Allowed(amendments))
+    Ok(CheckGroups::Allowed)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -878,14 +746,11 @@ struct CheckVerdict {
     answer: CheckAnswer,
     timed_out: bool,
     detail: String,
-    amendment: Option<AccountAmendment>,
 }
 
 fn check_answer(
     checked: std::result::Result<crate::harness::check_run::CheckOutcome, String>,
     timeout: Duration,
-    group: &StartGroup,
-    accounts: &AccountsConfig,
 ) -> CheckVerdict {
     let checked = match checked {
         Ok(checked) => checked,
@@ -894,7 +759,6 @@ fn check_answer(
                 answer: CheckAnswer::Error,
                 timed_out: false,
                 detail: error,
-                amendment: None,
             };
         }
     };
@@ -906,23 +770,10 @@ fn check_answer(
     } else {
         match checked.code() {
             Some(0) => {
-                return match parse_check_stdout(
-                    checked.stdout().unwrap_or_default(),
-                    group,
-                    accounts,
-                ) {
-                    Ok(amendment) => CheckVerdict {
-                        answer: CheckAnswer::Room,
-                        timed_out: false,
-                        detail: "capacity".to_owned(),
-                        amendment,
-                    },
-                    Err(detail) => CheckVerdict {
-                        answer: CheckAnswer::Error,
-                        timed_out: false,
-                        detail,
-                        amendment: None,
-                    },
+                return CheckVerdict {
+                    answer: CheckAnswer::Room,
+                    timed_out: false,
+                    detail: "capacity".to_owned(),
                 };
             }
             Some(75) => {
@@ -930,7 +781,6 @@ fn check_answer(
                     answer: CheckAnswer::NoRoom,
                     timed_out: false,
                     detail: "no capacity (your check)".to_owned(),
-                    amendment: None,
                 };
             }
             Some(code) => format!("exit {code}"),
@@ -946,40 +796,7 @@ fn check_answer(
         answer: CheckAnswer::Error,
         timed_out,
         detail,
-        amendment: None,
     }
-}
-
-fn parse_check_stdout(
-    stdout: &str,
-    group: &StartGroup,
-    accounts: &AccountsConfig,
-) -> std::result::Result<Option<AccountAmendment>, String> {
-    let mut answered: Option<LoginName> = None;
-    for line in stdout.lines() {
-        if line.is_empty() {
-            continue;
-        }
-        let Some(raw) = line.strip_prefix("account=") else {
-            return Err(format!(
-                "unexpected stdout line {line:?}; expected `account=<name>`"
-            ));
-        };
-        if answered.is_some() {
-            return Err("repeated `account` line on stdout".to_owned());
-        }
-        let account = raw
-            .parse::<LoginName>()
-            .map_err(|error| format!("stdout: {error}"))?;
-        crate::agents::session_login(&group.kind, Some(&account), accounts)
-            .map_err(|error| error.to_string())?;
-        answered = Some(account);
-    }
-    Ok(answered.map(|answered| AccountAmendment {
-        kind: group.kind.clone(),
-        asked: group.account.clone(),
-        answered,
-    }))
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -1581,7 +1398,6 @@ pub fn readings(
         groups: Vec::new(),
         gives_up_ms: None,
         skip: false,
-        origin: StartOrigin::Automated,
         automation_stamped: true,
         fail_on_check_error: false,
     };

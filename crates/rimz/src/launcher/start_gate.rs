@@ -4,9 +4,11 @@ use anyhow::Result;
 
 use super::{Interaction, Notice, Starter};
 use crate::agents::{AgentState, RoomLoginErr, RoomLoginSet};
-use crate::config::{AccountsConfig, MachineConfig, WorktreeConfig, effective::LaunchAgents};
-use crate::harness::spec::{AgentCell, LayoutSpec};
-use crate::harness::throttle::{AccountAmendment, StartRequest, Turn, admit_blocking, check_typed};
+use crate::config::{
+    AccountsConfig, MachineConfig, ThrottleConfig, WorktreeConfig, effective::LaunchAgents,
+};
+use crate::harness::spec::LayoutSpec;
+use crate::harness::throttle::{StartRequest, Turn, admit_blocking};
 use crate::ids::{AgentKind, FireId, LaneName, LoginName};
 use crate::store::writer::LaunchLogin;
 
@@ -36,12 +38,8 @@ pub(super) fn classify_start(
     }
 }
 
-pub(super) fn should_forecast(class: StartClass, machine: &MachineConfig) -> bool {
-    match class {
-        StartClass::Automated => true,
-        StartClass::Typed => machine.throttle.check.is_some(),
-        StartClass::WorkflowStep => false,
-    }
+pub(super) fn should_forecast(class: StartClass) -> bool {
+    matches!(class, StartClass::Automated)
 }
 
 pub(super) struct ForecastSeat {
@@ -211,7 +209,7 @@ pub(super) fn gate_task_and_fire(
 }
 
 pub(super) struct GateContext<'a> {
-    pub(super) machine: &'a MachineConfig,
+    pub(super) throttle: &'a ThrottleConfig,
     pub(super) root: &'a Path,
     pub(super) checkout: &'a Path,
     pub(super) task: &'a str,
@@ -219,28 +217,17 @@ pub(super) struct GateContext<'a> {
     pub(super) automation_stamped: bool,
 }
 
-pub(super) struct GateDecision {
-    pub(super) turn: Option<Turn>,
-    pub(super) amendments: Vec<AccountAmendment>,
-}
-
 pub(super) fn run_gate(
     class: StartClass,
     ctx: &GateContext<'_>,
     groups: &[StartGroupSpec],
     interaction: &mut dyn Interaction,
-) -> Result<GateDecision> {
+) -> Result<Option<Turn>> {
     if groups.is_empty() {
-        return Ok(GateDecision {
-            turn: None,
-            amendments: Vec::new(),
-        });
+        return Ok(None);
     }
     match class {
-        StartClass::WorkflowStep => Ok(GateDecision {
-            turn: None,
-            amendments: Vec::new(),
-        }),
+        StartClass::WorkflowStep | StartClass::Typed => Ok(None),
         StartClass::Automated => {
             let request = StartRequest {
                 root: ctx.root,
@@ -250,70 +237,14 @@ pub(super) fn run_gate(
                 fire: ctx.fire.clone(),
                 automation_stamped: ctx.automation_stamped,
             };
-            let (turn, amendments) = admit_blocking(ctx.machine, &request, |_kind, reason| {
+            let turn = admit_blocking(ctx.throttle, &request, |_kind, reason| {
                 let _ = interaction.notice(Notice::Warning(&format!(
                     "rimz: waiting to start: {reason}"
                 )));
             })?;
-            Ok(GateDecision {
-                turn: Some(turn),
-                amendments,
-            })
-        }
-        StartClass::Typed => {
-            let checked = check_typed(ctx.machine, ctx.root, ctx.checkout, groups)?;
-            for notice in checked.notices {
-                interaction.notice(Notice::Warning(&format!(
-                    "rimz: capacity check reported no capacity ({notice}); launching anyway"
-                )))?;
-            }
-            Ok(GateDecision {
-                turn: None,
-                amendments: checked.amendments,
-            })
+            Ok(Some(turn))
         }
     }
-}
-
-pub(super) fn apply_amendment(cell: &mut AgentCell, amendment: &AccountAmendment) {
-    cell.launch.login = Some(amendment.answered.clone());
-    if amendment.asked.as_ref() != Some(&amendment.answered) {
-        cell.launch.account_amendment = Some(crate::agents::AccountAmendmentStamp {
-            from: amendment.asked.clone(),
-        });
-    }
-}
-
-pub(super) fn notify_applied_amendments(
-    layout: &LayoutSpec,
-    interaction: &mut dyn Interaction,
-) -> Result<()> {
-    let mut moves: Vec<(&AgentKind, Option<&LoginName>, LoginName)> = Vec::new();
-    for cell in layout.agent_cells() {
-        let Some(stamp) = cell.launch.account_amendment.as_ref() else {
-            continue;
-        };
-        let to = cell.launch.login.clone().unwrap_or_default();
-        if !moves.iter().any(|(kind, from, dest)| {
-            *kind == &cell.kind && *from == stamp.from.as_ref() && dest == &to
-        }) {
-            moves.push((&cell.kind, stamp.from.as_ref(), to));
-        }
-    }
-    if moves.is_empty() {
-        return Ok(());
-    }
-    let changes = moves
-        .into_iter()
-        .map(|(kind, from, to)| match from {
-            Some(from) => format!("{kind} account {from} → {to}"),
-            None => format!("{kind} account (unresolved) → {to}"),
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
-    interaction.notice(Notice::Warning(&format!(
-        "rimz: start check moved {changes}"
-    )))
 }
 
 #[cfg(test)]

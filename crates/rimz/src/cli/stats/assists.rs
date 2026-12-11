@@ -39,7 +39,6 @@ pub(super) struct AssistRollup {
     pub(super) judge_declines: usize,
     pub(super) model_aliases: usize,
     pub(super) tier_fallbacks: usize,
-    pub(super) account_amendments: usize,
     pub(super) redeems: usize,
     pub(super) resets: usize,
     pub(super) manual_redeems: usize,
@@ -232,18 +231,6 @@ pub(super) enum AssistEvent {
         profile: String,
         #[serde(flatten)]
         stamp: rimz::agents::TierStamp,
-    },
-    AccountAmendment {
-        at: Timestamp,
-        kind: AgentKind,
-        agent_id: AgentSessionId,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        label: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        profile: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        from: Option<rimz::ids::LoginName>,
-        to: rimz::ids::LoginName,
     },
     #[serde(rename = "auto_redeem")]
     Redeem {
@@ -521,7 +508,6 @@ impl AssistStats {
                 AssistEvent::JudgeDecline { .. } => rollup.judge_declines += 1,
                 AssistEvent::ModelAlias { .. } => rollup.model_aliases += 1,
                 AssistEvent::TierFallback { .. } => rollup.tier_fallbacks += 1,
-                AssistEvent::AccountAmendment { .. } => rollup.account_amendments += 1,
                 AssistEvent::Redeem {
                     outcome, reason, ..
                 } => {
@@ -659,7 +645,6 @@ impl AssistEvent {
             | Self::EmptyDirGrant { .. }
             | Self::UntrustedCwdFallback { .. }
             | Self::TierFallback { .. }
-            | Self::AccountAmendment { .. }
             | Self::Compact { .. }
             | Self::Resume { .. } => true,
         };
@@ -690,7 +675,6 @@ impl AssistEvent {
             Self::ResidentLaunch { .. } => "resident_launches",
             Self::ModelAlias { .. } => "model_aliases",
             Self::TierFallback { .. } => "tier_fallbacks",
-            Self::AccountAmendment { .. } => "account_amendments",
             Self::Redeem {
                 reason: RedeemReason::Manual,
                 ..
@@ -981,22 +965,6 @@ impl AssistEvent {
                     skipped,
                     unbuildable,
                 },
-            },
-            Assist::AccountAmendment {
-                kind,
-                agent_id,
-                label,
-                profile,
-                from,
-                to,
-            } => Self::AccountAmendment {
-                at: record.at,
-                kind,
-                agent_id,
-                label,
-                profile,
-                from,
-                to,
             },
             Assist::AutoRedeem {
                 kind,
@@ -1343,8 +1311,7 @@ impl AssistEvent {
             | Self::Resume { at, .. }
             | Self::Gc { at, .. }
             | Self::TmpEvict { at, .. }
-            | Self::TierFallback { at, .. }
-            | Self::AccountAmendment { at, .. } => *at,
+            | Self::TierFallback { at, .. } => *at,
         }
     }
 }
@@ -1505,7 +1472,6 @@ enum RepeatKey<'a> {
     IdleStop(u64, Option<&'a str>),
     Flip(Option<&'a str>, &'a str, u64),
     Tier(&'a str, &'a str),
-    AccountAmendment(Option<&'a str>, &'a str),
     Molt(&'a AgentSessionId),
     Stall(&'a str, bool),
     TeamStall(&'a str, &'a str, bool),
@@ -1538,7 +1504,6 @@ impl AssistEvent {
             | Self::IdleStopWithdrawn { kind, agent_id, .. }
             | Self::Hibernate { kind, agent_id, .. }
             | Self::TierFallback { kind, agent_id, .. }
-            | Self::AccountAmendment { kind, agent_id, .. }
             | Self::Molt { kind, agent_id, .. }
             | Self::StallNotice { kind, agent_id, .. }
             | Self::StallNudge { kind, agent_id, .. }
@@ -1617,10 +1582,6 @@ impl AssistEvent {
                 ..
             } => RepeatKey::Flip(from.as_deref(), to, *threshold),
             Self::TierFallback { profile, stamp, .. } => RepeatKey::Tier(profile, &stamp.model),
-            Self::AccountAmendment { from, to, .. } => RepeatKey::AccountAmendment(
-                from.as_ref().map(rimz::ids::LoginName::as_str),
-                to.as_str(),
-            ),
             Self::Molt { successor_id, .. } => RepeatKey::Molt(successor_id),
             Self::StallNotice {
                 parent, delivered, ..
@@ -1879,12 +1840,6 @@ pub(super) fn category_entries(
         "Tier fallback:",
         "tier_fallbacks",
         rollup.tier_fallbacks,
-        None,
-    );
-    row(
-        "Account amendment:",
-        "account_amendments",
-        rollup.account_amendments,
         None,
     );
     row(
@@ -2185,28 +2140,6 @@ fn row_benefit_line(
                 .map(|pass| format!("{} → {} ({})", pass.model, stamp.model, pass.reason))
                 .unwrap_or_else(|| stamp.model.clone());
             format!("{time} ↘ {profile}: {first}")
-        }
-        AssistEvent::AccountAmendment {
-            kind,
-            label,
-            profile,
-            from,
-            to,
-            ..
-        } => {
-            let subject = label
-                .as_deref()
-                .or(profile.as_deref())
-                .unwrap_or(kind.as_str());
-            let subject = if subject == kind.as_str() {
-                subject.to_owned()
-            } else {
-                format!("{subject} ({kind})")
-            };
-            match from {
-                Some(from) => format!("{time} {subject} account {from} → {to}"),
-                None => format!("{time} {subject} account (unresolved) → {to}"),
-            }
         }
         AssistEvent::Redeem {
             kind,
@@ -2671,22 +2604,6 @@ fn forensic_row_line(event: &AssistEvent, zone: &jiff::tz::TimeZone, benefit: &s
             format!("{at} {benefit} · cwd {}", cwd.display())
         }
         AssistEvent::TierFallback { agent_id, .. } => format!("{at} {benefit} · agent {agent_id}"),
-        AssistEvent::AccountAmendment {
-            agent_id,
-            label,
-            profile,
-            ..
-        } => {
-            let profile = if label.is_some() {
-                profile
-                    .as_deref()
-                    .map(|profile| format!(" · profile {profile}"))
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
-            format!("{at} {benefit}{profile} · agent {agent_id}")
-        }
         AssistEvent::Redeem {
             request_id,
             credits,

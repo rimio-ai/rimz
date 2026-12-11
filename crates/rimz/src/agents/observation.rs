@@ -143,12 +143,6 @@ impl LaunchRecord {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountAmendmentStamp {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from: Option<crate::ids::LoginName>,
-}
-
 /// The model selected by the launch walk, independent of later hook observations.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TierStamp {
@@ -357,8 +351,6 @@ pub struct LaunchParams {
     pub record: Option<Box<LaunchRecord>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<Box<TierStamp>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account_amendment: Option<AccountAmendmentStamp>,
     /// Parent launch id for a pane-backed `rimz subagents` child.
     ///
     /// Fall back to the parent session id when no launch id exists.
