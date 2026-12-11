@@ -1,6 +1,5 @@
 ---
 source: crates/rimz/src/cli/palette/tests/snapshots.rs
-assertion_line: 62
 expression: buffer_text(&buffer)
 ---
   Agents  [+ New]  > Commands                                                             rimz-7552
@@ -32,4 +31,4 @@ expression: buffer_text(&buffer)
 
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- $ rimz agents explain brainstormer                                                        esc back
+ $ rimz agents explain brainstormer --model astra                                          esc back
