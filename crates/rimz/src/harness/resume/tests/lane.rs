@@ -2467,3 +2467,97 @@ fn lane_resume_refuses_home_fallback_when_repo_cohort_team_is_held_or_removed() 
         gone_plan.recovery.warnings
     );
 }
+
+#[test]
+fn lane_resume_explains_missing_home_team_without_blaming_broken_repo_team() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/teams")).unwrap();
+    std::fs::write(
+        home.path().join("agents/reviewer.md"),
+        "---\ndescription: Home reviewer\nharness: claude\n---\nHome reviewer.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".rimz/teams/crew.md"),
+        "---\ndescription: Broken repo crew\nleader: lead\nstages: [RepoStage]\nroles:\n  - role: lead\n    profile: repo_ghost\n    owns: [RepoStage]\n  - role: helper\n    profile: reviewer\n---\nBroken repo crew.\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let machine =
+        crate::config::MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path())
+            .unwrap();
+    let cwd = project.path().to_string_lossy().into_owned();
+
+    let mut home_lead = agent("claude", "home-lead", &cwd, 1);
+    home_lead.profile = Some("crew.lead".into());
+    home_lead.team = Some("crew".into());
+    home_lead.role = Some("lead".into());
+    home_lead.lane = Some(checkout_lane(&cwd));
+    home_lead.record = Some(Box::default());
+    let home_agents = [home_lead];
+    let home_cfg =
+        LaneRestoreConfig::load_with_roots(&machine, project.path(), home.path(), |_, _, _| None)
+            .expect("lane restore config");
+    let home_action = LaneCase::new(LaneResumeSelector::Current, &home_agents)
+        .current_root(&cwd)
+        .restore(move || Ok(home_cfg))
+        .run()
+        .expect("plan missing home team resume");
+    let LaneResumeAction::RestoreClosed {
+        plan: home_plan, ..
+    } = home_action
+    else {
+        panic!("expected RestoreClosed, got {home_action:?}");
+    };
+    assert!(
+        home_plan
+            .recovery
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("no definition for team `crew`")),
+        "missing home team should report no definition, got: {:?}",
+        home_plan.recovery.warnings
+    );
+    assert!(
+        home_plan
+            .recovery
+            .warnings
+            .iter()
+            .all(|warning| !warning.contains("repo_ghost")),
+        "missing home team must not blame broken repo team, got: {:?}",
+        home_plan.recovery.warnings
+    );
+
+    let mut repo_lead = agent("claude", "repo-lead", &cwd, 2);
+    repo_lead.profile = Some("~crew.lead".into());
+    repo_lead.team = Some("crew".into());
+    repo_lead.role = Some("lead".into());
+    repo_lead.lane = Some(checkout_lane(&cwd));
+    repo_lead.record = Some(Box::default());
+    let repo_agents = [repo_lead];
+    let repo_cfg =
+        LaneRestoreConfig::load_with_roots(&machine, project.path(), home.path(), |_, _, _| None)
+            .expect("lane restore config");
+    let repo_action = LaneCase::new(LaneResumeSelector::Current, &repo_agents)
+        .current_root(&cwd)
+        .restore(move || Ok(repo_cfg))
+        .run()
+        .expect("plan broken repo team resume");
+    let LaneResumeAction::RestoreClosed {
+        plan: repo_plan, ..
+    } = repo_action
+    else {
+        panic!("expected RestoreClosed, got {repo_action:?}");
+    };
+    assert!(
+        repo_plan
+            .recovery
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("repo_ghost")),
+        "broken repo team cohort should report repo failure, got: {:?}",
+        repo_plan.recovery.warnings
+    );
+}
