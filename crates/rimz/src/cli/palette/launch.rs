@@ -661,6 +661,7 @@ pub(super) fn resolve_recent_efforts(
     let Ok(effective) = rimz::config::effective::load(machine, project_root) else {
         return HashMap::new();
     };
+    let now = jiff::Timestamp::now();
     let mut out = HashMap::new();
     for key in keys {
         let harness = key.harness().and_then(find_runtime);
@@ -690,6 +691,7 @@ pub(super) fn resolve_recent_efforts(
             false,
             room,
             rimz::harness::plan::EmbeddedAdmission::None,
+            now,
         ) {
             let mut cells = finalized.resolved.layout.agent_cells();
             if let (Some(cell), None) = (cells.next(), cells.next()) {

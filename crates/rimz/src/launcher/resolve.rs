@@ -31,46 +31,9 @@ pub struct FinalizedLaunch {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "shared launch inputs keep typed overrides and optional room context explicit"
-)]
-pub fn resolve_finalized_layout(
-    snapshot: Option<&SidebarSnapshot>,
-    machine_config: &MachineConfig,
-    effective: &LaunchAgents,
-    scope: ProfileScope,
-    spec: Option<&str>,
-    prompt: Option<&str>,
-    overrides: &LaunchOverrides,
-    budget: Option<BudgetSpec>,
-    max_turns: Option<u32>,
-    lane: Option<&LaneName>,
-    enforce_name_cardinality: bool,
-    room: Option<(&crate::RuntimePaths, &crate::StatePaths)>,
-    embedded: EmbeddedAdmission<'_>,
-) -> Result<FinalizedLaunch> {
-    resolve_finalized_layout_at(
-        snapshot,
-        machine_config,
-        effective,
-        scope,
-        spec,
-        prompt,
-        overrides,
-        budget,
-        max_turns,
-        lane,
-        enforce_name_cardinality,
-        room,
-        embedded,
-        jiff::Timestamp::now(),
-    )
-}
-
-#[expect(
-    clippy::too_many_arguments,
     reason = "shared launch inputs keep typed overrides, optional room context, and clock explicit"
 )]
-pub fn resolve_finalized_layout_at(
+pub fn resolve_finalized_layout(
     snapshot: Option<&SidebarSnapshot>,
     machine_config: &MachineConfig,
     effective: &LaunchAgents,

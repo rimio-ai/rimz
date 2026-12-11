@@ -2471,6 +2471,7 @@ mod launch_options {
             args.launch.name.is_some(),
             None,
             rimz::harness::plan::EmbeddedAdmission::None,
+            jiff::Timestamp::now(),
         )?;
         Ok((finalized.resolved, finalized.preset))
     }
@@ -2540,6 +2541,7 @@ mod launch_options {
                 false,
                 None,
                 rimz::harness::plan::EmbeddedAdmission::None,
+                jiff::Timestamp::now(),
             )
             .expect("finalized layout");
             let cell = finalized.resolved.layout.agent_cells().next().unwrap();
@@ -2745,6 +2747,7 @@ mod launch_options {
             args.launch.name.is_some(),
             None,
             rimz::harness::plan::EmbeddedAdmission::None,
+            jiff::Timestamp::now(),
         )
         .expect_err("name cardinality wins");
         assert_eq!(

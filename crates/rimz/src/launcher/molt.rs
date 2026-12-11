@@ -692,6 +692,7 @@ fn replacement_posture(
         true,
         room,
         embedded,
+        jiff::Timestamp::now(),
     )?;
     for warning in &finalized.warnings {
         report(warning.to_string())?;

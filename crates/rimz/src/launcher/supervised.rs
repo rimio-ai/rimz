@@ -448,6 +448,7 @@ fn prepare(
             args.launch.name.is_some(),
             Some((store.runtime_paths(), store.paths())),
             embedded,
+            jiff::Timestamp::now(),
         )?;
         for warning in &finalized.warnings {
             interaction.notice(Notice::LaunchWarning(warning))?;
