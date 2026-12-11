@@ -1,5 +1,3 @@
-//! tmux room options and sidebar-pane classification.
-
 use std::collections::BTreeSet;
 use std::num::NonZeroU16;
 use std::path::Path;
@@ -19,8 +17,6 @@ pub(super) const RIMZ_TAB_BASE_OPTION: &str = "@rimz_tab_base";
 pub(super) const RIMZ_TAB_FOUNDERS_OPTION: &str = "@rimz_tab_founders";
 
 pub(super) fn stack_hook_commands() -> Vec<Vec<String>> {
-    // The inner pane loop reads the active pane's stack in the same window,
-    // so moving focus in one stack never clears another stack's open flag.
     let same_stack = "#{==:#{@rimz_stack},#{P:#{?pane_active,#{@rimz_stack},}}}";
     let focus = format!(
         "if-shell -F '#{{&&:#{{@rimz_stack}},#{{!=:#{{pane_floating_flag}},1}}}}' {{ \
@@ -42,8 +38,6 @@ pub(super) fn stack_hook_commands() -> Vec<Vec<String>> {
 }
 
 pub(super) fn spawn_command_is_sidebar_serve(spawn: &str) -> bool {
-    // tmux quotes a single shell-command argument as a whole. Decode that
-    // layer so a hook-born sidebar is chrome before it publishes its title.
     shlex::split(spawn)
         .and_then(|argv| match argv.as_slice() {
             [command] => shlex::split(command),
@@ -55,8 +49,6 @@ pub(super) fn spawn_command_is_sidebar_serve(spawn: &str) -> bool {
         })
 }
 
-/// Fresh tmux birth path: repurpose the session's pristine first pane as the
-/// sidebar, then create the work shell to its right at its final width.
 pub(super) fn birth_split_commands(
     sidebar_pane: &str,
     sidebar_cols: NonZeroU16,
@@ -87,15 +79,11 @@ pub(super) fn birth_split_commands(
     vec![respawn, split]
 }
 
-/// The session-scoped hook that docks the sidebar into every tmux window opened
-/// after birth. Shared by launch and reconcile so the template cannot drift.
 pub(super) fn after_new_window_hook_set_cmd(opts: &SidebarPaneOptions) -> Vec<String> {
     let serve = sidebar_serve_argv(MuxName::Tmux, opts).join(" ");
     let split = format!(
         "split-window -h -b -d -c '#{{session_path}}' -l '#{{{SIDEBAR_WIDTH_OPTION}}}' '{serve}'"
     );
-    // The hook body is one tmux command string rather than argv, so an argument
-    // carrying a space or a `#{…}` reference is quoted on the way in.
     let mut hook_commands: Vec<String> = tmux_window_options(&opts.config.tmux, &opts.config.theme)
         .into_iter()
         .map(|(key, value)| {
@@ -110,11 +98,6 @@ pub(super) fn after_new_window_hook_set_cmd(opts: &SidebarPaneOptions) -> Vec<St
         })
         .collect();
     hook_commands.push(split);
-    // A plain default-shell tab has an empty `pane_start_command`: tmux births
-    // it full width, then the sidebar split above shrinks it after zsh can draw
-    // a prompt and surface PROMPT_SP's `%` marker. Respawn only that plain work
-    // pane as a fresh shell at the post-split width. Explicit-command windows
-    // keep their process and layout.
     let shell = crate::proc::user_shell_program();
     hook_commands.push(format!(
         "if-shell -F '#{{pane_start_command}}' '' 'respawn-pane -k \"{shell}\"'"
@@ -128,9 +111,6 @@ pub(super) fn after_new_window_hook_set_cmd(opts: &SidebarPaneOptions) -> Vec<St
     ]
 }
 
-/// Set the live absolute-column target consumed by the `after-new-window`
-/// hook. Keeping the mutable width in a session option lets renderer target
-/// recording refresh future births without reconstructing its command.
 pub(super) fn sidebar_width_option_set_cmd(
     session: &str,
     cols: std::num::NonZeroU16,
@@ -144,19 +124,12 @@ pub(super) fn sidebar_width_option_set_cmd(
     ]
 }
 
-/// The same write for a session that may already carry a recorded width: `-o`
-/// refuses to replace a set option, and `-q` silences that refusal so the
-/// commands batched after it still run.
 pub(super) fn sidebar_width_option_seed_cmd(session: &str, cols: NonZeroU16) -> Vec<String> {
     let mut argv = sidebar_width_option_set_cmd(session, cols);
     argv.insert(1, "-oq".to_owned());
     argv
 }
 
-/// One-shot hook for pristine tmux birth. The first real client attach respawns
-/// the birth work shell so its first prompt lands after the attach resize
-/// settles, then removes the hook. Control-mode clients only carry presence
-/// wakeups, so they leave the one-shot armed for the user's first pty attach.
 pub(super) fn birth_shell_cleanup_hook_set_cmd(session: &str, work_pane: &str) -> Vec<String> {
     let body = format!(
         "if-shell -F '#{{client_control_mode}}' '' \
@@ -218,15 +191,11 @@ fn tmux_server_options(config: &TmuxConfig) -> Vec<(&'static str, String)> {
         opts.push(("escape-time", config.escape_time_ms.to_string()));
     }
     if config.extended_keys {
-        // tmux accepts `ESC[27;1u` as Escape but leaks Ghostty's bare
-        // `ESC[27u`; name that sequence so the root binding can normalize it.
         opts.push(("user-keys[240]", "\u{1b}[27u".to_owned()));
     }
     opts
 }
 
-/// Idempotent `terminal-features` writes plus repair commands for entries
-/// leaked by RimZ's former append path.
 fn tmux_terminal_features_commands(
     config: &TmuxConfig,
     current: &[(u32, String)],
@@ -245,8 +214,6 @@ fn tmux_terminal_features_commands(
             ]
         })
         .collect();
-    // Fixed high indices keep repeated writes idempotent and clear of the
-    // user's entries, matching the `user-keys[240]` convention above.
     commands.push(vec![
         "set-option".to_owned(),
         "-s".to_owned(),
@@ -299,8 +266,6 @@ fn tmux_extended_key_bindings(config: &TmuxConfig) -> Vec<Vec<String>> {
             ]
         })
         .collect();
-    // Copy mode leaves User240 unbound, so tmux falls back to this root binding,
-    // and a key-named `send-keys Escape` runs the mode table's own Escape binding.
     bindings.push(vec![
         "bind-key".to_owned(),
         "-n".to_owned(),
@@ -377,12 +342,6 @@ fn pane_border_format(theme: &ThemeConfig) -> String {
     .concat()
 }
 
-/// Every owned window key; `None` restores inheritance from the global option.
-/// One `set-window-option` argv for an owned window key: the value, or `-u` to
-/// hand the key back to the user's `~/.tmux.conf`. A `target` is spelled only by
-/// a caller addressing a window by id; the `after-new-window` hook runs inside
-/// the window it configures. Apply and hook render through this one function so
-/// a key needing a different flag cannot be fixed in one and missed in the other.
 pub(super) fn window_option_argv(
     key: &str,
     value: Option<&str>,

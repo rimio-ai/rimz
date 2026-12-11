@@ -1,5 +1,3 @@
-//! tmux [`MuxBackend`](crate::mux::MuxBackend) trait implementation.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
@@ -58,19 +56,12 @@ fn warn_stack_join(target: &str, error: &MuxErr) {
 }
 
 pub(super) fn session_birth_env(opts: &SessionOptions) -> BTreeMap<String, String> {
-    // The runtime domain goes in first so the pin and any caller override
-    // win on conflict: a pane inherits concrete HOME/XDG values naming the
-    // same store and mux endpoint this client resolved.
     let mut env = crate::disk::paths::runtime_domain_env();
     env.extend(crate::workspace::pin_env(
         &opts.workspace_id,
         &opts.project_root,
     ));
     env.extend(opts.extra_env.clone());
-    // tmux strips COLORTERM and births panes under `tmux-256color`, whose
-    // terminfo carries no RGB cap, so apps inside the room — the sidebar and
-    // the user's own TUIs — downgrade to 256-color. Restore it for the room
-    // when the launching terminal advertises 24-bit color.
     if opts.truecolor {
         env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
     }
@@ -106,13 +97,10 @@ fn run_session_command(spec: CommandSpec) -> Result<std::process::Output> {
         return Ok(output);
     }
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    // Classify before generic command errors redact the private socket path.
     server_is_absent(&stderr)?;
     Err(spec.command_error(stderr))
 }
 
-/// A named session that is gone, or a server that is absent, lists as
-/// `SessionNotFound`, as Zellij reports it; a denied socket stays an error.
 fn list_session_panes(
     spec: CommandSpec,
     session: &str,
@@ -177,14 +165,10 @@ impl TmuxBackend {
                 && !crate::pane::command_is_sidebar_chrome(command)
                 && !spawn_command_is_sidebar_serve(spawn);
         }
-        // A sidebar closes when its last sibling vanishes. Rebirth before any
-        // sweep when only chrome is live, rather than expose a sidebar-only gap.
         if !has_live_work {
             return Ok(false);
         }
         for pane in dead {
-            // Recheck death at the kill and keep the last pane: losing a live
-            // sibling during the sweep must not destroy the session's last window.
             self.cmd()
                 .args([
                     "if-shell",
@@ -279,8 +263,6 @@ impl TmuxBackend {
             }
         }
         if stack.is_some() && beside.is_none() {
-            // Neutralize restore before making room: the split's layout hook
-            // must not squeeze the unmarked newcomer before its open decision.
             let mut commands = members
                 .iter()
                 .map(|pane| {
@@ -293,7 +275,6 @@ impl TmuxBackend {
                     ]
                 })
                 .collect::<Vec<_>>();
-            // Unmarked targets and lone survivors may have a foreign vertical ancestor.
             if members.len() > 1 {
                 commands.push(vec![
                     "resize-pane".into(),
@@ -306,8 +287,6 @@ impl TmuxBackend {
             self.batch(&commands)
                 .map_err(CompanionAppendErr::BeforeSpawn)?;
         }
-        // `-d` keeps focus on the splitting pane; omit it to land in the new
-        // pane (the focused launch path). `-b` inserts before the target.
         let (flag, before_target) = if let Some((_, direction)) = &beside {
             ("-h", *direction == SplitDirection::Left)
         } else {
@@ -321,8 +300,6 @@ impl TmuxBackend {
                 | SplitPlacement::Stacked => ("-v", false),
             }
         };
-        // Splits insert into both native orders immediately beside their anchor
-        // leaf (before the first member for `Left`, after the last otherwise).
         let split_target = if beside.is_some() {
             if before_target {
                 members.first()
@@ -354,7 +331,6 @@ impl TmuxBackend {
             spec = spec.args(["-e".to_owned(), format!("{key}={value}")]);
         }
         if let Some(cwd) = opts.cwd {
-            // tmux expands formats in `-c`, so `##` keeps a `#` in the path literal.
             spec = spec.args(["-c".to_owned(), cwd.replace('#', "##")]);
         }
         if let Some(command) = opts.command {
@@ -395,8 +371,6 @@ impl TmuxBackend {
             } else {
                 Ok(members)
             };
-            // The pane already runs its command: an Err here would send the
-            // caller to a fallback placement and orphan it.
             let marked = members.and_then(|mut members| {
                 let resize_open = members.len() > 1 || flag == "-v";
                 members.push(pane_id.clone());
@@ -433,12 +407,6 @@ impl TmuxBackend {
         opts: &SessionOptions,
         env: &BTreeMap<String, String>,
     ) -> CommandSpec {
-        // `new-session -d` births detached; an already-live room answers
-        // `duplicate session` (exit 1), which is the goal state and treated as
-        // success by `ensure_session`. `-A` is unusable here: on a live session it switches
-        // to the attach path, which ignores `-d`/`-e`/`-x`/`-y` and needs a
-        // terminal on stdin — `CommandSpec` nulls stdin, so it exits 1 with
-        // `open terminal failed` (docs/externals/mux-adapter/tmux-reference.md).
         let mut spec = self.cmd().without_mux_context().args([
             "new-session".to_owned(),
             "-d".to_owned(),
@@ -450,16 +418,9 @@ impl TmuxBackend {
         for key in crate::mux::REMOTE_CLIENT_ENV {
             spec = spec.env_remove(key);
         }
-        // The birth env lands in the session environment at birth (`-e`),
-        // so the first window's panes already inherit it — `set-environment`
-        // in `ensure_session` would only reach panes created after it runs.
         for (key, value) in env {
             spec = spec.args(["-e".to_owned(), format!("{key}={value}")]);
         }
-        // Birth the detached session at the launching terminal's geometry
-        // (instead of tmux's 80×24 default), so a fixed-column sidebar split
-        // is already correct before the client attaches. The duplicate path
-        // skips creation entirely, so a re-ensure never resizes a live room.
         if let Some((cols, rows)) = opts.detected_size {
             spec = spec.args([
                 "-x".to_owned(),
@@ -471,8 +432,6 @@ impl TmuxBackend {
         spec
     }
 
-    /// Resize exactly-one-sidebar windows from one geometry snapshot, scoped
-    /// to the panes structural reconcile kept or mounted.
     fn converge_live_sidebar_geometries(
         &self,
         opts: &WidthSyncOptions,
@@ -503,7 +462,6 @@ impl TmuxBackend {
             }
             let view_cols = u16::try_from(geometry.window_width).unwrap_or(u16::MAX);
             let target = u64::from(opts.target.cols(Some(view_cols)).get());
-            // tmux's absolute resize converges to the exact requested width.
             if !sidebar_width_off_spec(geometry.pane_width, target, 1) {
                 continue;
             }
@@ -531,8 +489,6 @@ impl TmuxBackend {
         resized
     }
 
-    /// The session's panes grouped by window for the sidebar planner, with
-    /// `live` sampled once after the listing.
     fn sidebar_views(
         &self,
         session_name: &str,
@@ -587,9 +543,6 @@ impl MuxBackend for TmuxBackend {
             .arg(request.cwd.to_string_lossy())
             .arg(&request.program)
             .args(&request.args);
-        // Like attach, this client lives as long as the interactive job. Its
-        // exit status belongs to that job unless tmux itself wrote a refusal:
-        // the job's own stderr goes to the popup, never to this client.
         let output = spec
             .to_command()
             .stdin(std::process::Stdio::null())
@@ -682,9 +635,6 @@ impl MuxBackend for TmuxBackend {
 
     fn ensure_session(&self, opts: &SessionOptions) -> Result<()> {
         self.ensure_endpoint_ready()?;
-        // Repair a pre-fix server before new-session forks its first pane.
-        // This command cannot start a server; absent or stale sockets are
-        // expected on a true birth, but other repair failures must surface.
         match run_session_command(self.global_mux_context_removal_command()) {
             Ok(_) => {}
             Err(MuxErr::Command { stderr, .. }) if server_is_absent(&stderr)? => {}
@@ -692,8 +642,6 @@ impl MuxBackend for TmuxBackend {
         }
         let env = session_birth_env(opts);
         let born = match self.new_session_command(opts, &env).run() {
-            // Only a session this call created proves anything about the
-            // server's cwd: a live room's pane may have been `cd`-ed since.
             Ok(_) => {
                 self.verify_birth_cwd(&opts.session_name, &opts.cwd)?;
                 true
@@ -706,10 +654,6 @@ impl MuxBackend for TmuxBackend {
             Err(err) => return Err(err),
         };
         run_session_command(self.global_mux_context_removal_command())?;
-        // The duplicate path never saw `-e`, so the birth env is re-asserted
-        // idempotently: future panes of a pre-stamp room inherit it; existing
-        // panes keep the env they were born with and their participants fall
-        // back to the static ladder.
         for (key, value) in &env {
             if !born
                 && opts.birth_env_keys.contains(&key.as_str())
@@ -741,7 +685,6 @@ impl MuxBackend for TmuxBackend {
     }
 
     fn attach_readonly_command(&self, name: &str) -> CommandSpec {
-        // Client flags on `attach -f` arrived in 3.2, below the 3.5 floor.
         self.cmd()
             .args(["attach", "-t", name, "-r", "-f", "ignore-size"])
     }
@@ -754,8 +697,6 @@ impl MuxBackend for TmuxBackend {
     }
 
     fn kill_session(&self, name: &str) -> Result<()> {
-        // A session that is already gone (or no server at all) is the goal
-        // state, so the "can't find session" / "no server" errors are success.
         match run_session_command(self.cmd().args(["kill-session", "-t", name])) {
             Ok(_) => Ok(()),
             Err(MuxErr::Command { stderr, .. })
@@ -769,8 +710,6 @@ impl MuxBackend for TmuxBackend {
     }
 
     fn list_sessions_within(&self, timeout: Duration) -> Result<Vec<String>> {
-        // Only a missing server is an empty list. A denied connect says
-        // nothing about whether the room is live.
         let spec = self.cmd().args(["list-sessions", "-F", "#{session_name}"]);
         let output = spec.output_raw_with_timeout(timeout)?;
         if !output.status.success() {
@@ -865,13 +804,8 @@ impl MuxBackend for TmuxBackend {
     }
 
     fn focus_pane(&self, pane: &PaneId, session: Option<&str>) -> Result<()> {
-        // tmux pane ids are server-global, so no session target is needed.
         let _ = session;
         ensure_pane_backend(pane, MuxName::Tmux)?;
-        // `select-pane` sets a hidden window's active pane without switching
-        // to it. Then `select-window` shows it with the right pane already
-        // active, so the presence watch never sees its stale active pane.
-        // A pane id resolves as a window target to the window holding it.
         self.batch(&[
             vec![
                 "select-pane".to_owned(),
@@ -982,8 +916,6 @@ impl MuxBackend for TmuxBackend {
             std::process::id(),
             NEXT_BUFFER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         );
-        // Explicit markers bracket even when the application has not enabled
-        // paste mode (unlike `-p`); `-r` preserves our CR-normalized bytes.
         let mut paste = vec![
             "paste-buffer".to_owned(),
             "-d".to_owned(),
@@ -993,7 +925,6 @@ impl MuxBackend for TmuxBackend {
             "-t".to_owned(),
             pane.raw().to_owned(),
         ];
-        // tmux 3.7 added control-byte sanitization; older releases paste raw.
         if super::parse_version(&self.version()?).is_some_and(|version| version >= (3, 7, 0)) {
             paste.push("-S".to_owned());
         }
@@ -1021,28 +952,7 @@ impl MuxBackend for TmuxBackend {
         opts: &SidebarPaneOptions,
         _background_views: &[DaemonView],
     ) -> Result<()> {
-        // tmux can reorder windows freely, so leading background views
-        // (`dashboard`) move to position 0 via `open_background_view`
-        // (`swap-window`) rather than a birth layout; `background_views` is
-        // Zellij's birth hint and ignored here.
-        // Fresh tmux births repurpose the first pane as the sidebar and split
-        // the work shell to the right at final width. Reattach/recovery keeps
-        // the long-standing non-destructive split:
-        //   tmux split-window -d -h -c '#{session_path}' -l <cols> -b -t <session> 'rimz sidebar
-        // serve ...' `-d` keeps focus on the existing pane; `-b` places the new pane
-        // before the target so the sidebar sits on the left. Workspace identity
-        // is passed directly to the spawned renderer command.
-        // The initial split uses the resolved room target. The renderer
-        // refreshes the hook's session option as the shared target or view changes.
         let command = sidebar_serve_argv(MuxName::Tmux, opts);
-        // Cross-backend parity (DESIGN.md): a Zellij session's layout doubles
-        // as its tab template, so every new tab is born with the same
-        // sidebar+terminal split. tmux has no tab template, so we install a
-        // session-scoped `after-new-window` hook that replays window options and
-        // re-runs the same left split in each new window. `-b -d` keep the
-        // sidebar left and focus on the new window's terminal. The split reads
-        // an absolute-column session option so syncs can refresh future births
-        // without reconstructing the renderer command.
         let birth_cols = opts
             .target
             .cols(opts.detected_view_size.map(|(cols, _)| cols));
@@ -1064,15 +974,7 @@ impl MuxBackend for TmuxBackend {
                 );
                 commands.push(set_width);
                 commands.push(set_hook);
-                // One client invocation respawns the pristine pane as sidebar,
-                // splits the focused work shell at its final width, and
-                // installs the hook for later windows.
                 self.batch(&commands)?;
-                // The birth work shell draws its first prompt while the session
-                // is still detached. If the attaching client lands at a
-                // different width, tmux can resize during that draw and leave
-                // zsh's PROMPT_EOL_MARK visible. Respawn the work pane once
-                // after the first real attach, at the settled client width.
                 if let Some(work_pane) = self.birth_work_pane(&opts.session_name, &sidebar_pane)
                     && let Err(err) = self
                         .cmd()
@@ -1113,11 +1015,7 @@ impl MuxBackend for TmuxBackend {
         ];
         split.extend(command.iter().cloned());
 
-        // One client invocation births the sidebar and installs the hook.
         self.batch(&[split, set_width, set_hook])?;
-        // With the `after-new-window` hook installed, re-seed the reborn
-        // session's prior agents: each becomes its own window, born
-        // `sidebar | agent` as the hook docks the sidebar on its left.
         self.seed_resume_windows(opts);
         Ok(())
     }
@@ -1128,8 +1026,6 @@ impl MuxBackend for TmuxBackend {
         live: &dyn SidebarLivenessSource,
         scope: ReconcileScope,
     ) -> Result<SidebarRecovery> {
-        // Bare reload's pass converges no sidebar it did not add, so it
-        // neither normalizes a detached session nor converges surviving widths.
         let converges_existing = scope != ReconcileScope::MountMissing;
         let view_cols = match self.widest_client_size(&opts.session_name) {
             Some((cols, _)) => Some(cols),
@@ -1139,10 +1035,6 @@ impl MuxBackend for TmuxBackend {
             }),
             None => None,
         };
-        // Every hook install leaves the width option set, or the hook's split
-        // parses an empty size and fails the `new-window` that fired it. Without
-        // an honest view width, seed only an absent option so a recorded width
-        // survives.
         let width_cmd = match view_cols {
             Some(view_cols) => sidebar_width_option_set_cmd(
                 &opts.session_name,
@@ -1160,14 +1052,6 @@ impl MuxBackend for TmuxBackend {
                 "sidebar reconcile: re-asserting the after-new-window hook failed",
             );
         }
-        // tmux re-adds a sidebar in place with the same left split the initial
-        // window got — `-d` keeps the user's focus, `-l <cols>` sets the width —
-        // and drops a stray sidebar with `kill-pane -t`; no move/resize/refocus
-        // dance and no session teardown is needed. `split-window` mounts fine on
-        // a detached session, so tmux never defers an add the way the Zellij
-        // backend must (its detached screen thread drops the mount). Surviving panes
-        // outside the cross-backend stop band snap to their per-window targets
-        // after the close/add phases.
         let (views, live) = self.sidebar_views(&opts.session_name, live)?;
         let plan = super::super::plan_reconcile(&views, &live, scope);
         let planned_closes = plan.close_panes();
@@ -1265,7 +1149,6 @@ impl MuxBackend for TmuxBackend {
 
     fn open_background_view(&self, opts: &BackgroundViewOptions) -> Result<BackgroundViewLaunch> {
         let session = &opts.sidebar.session_name;
-        // A failed name lookup propagates rather than risk a duplicate window.
         let lookup = self.session_window_lookup(session, &opts.view.name)?;
         let existing_window = lookup.matching;
         if let Some(window) = existing_window.as_deref() {
@@ -1289,18 +1172,9 @@ impl MuxBackend for TmuxBackend {
                 return Ok(BackgroundViewLaunch::AlreadyRunning);
             }
         }
-        // `-d` opens the window without pulling the user's focus to it; `-P -F`
-        // prints the window and first pane ids so extra panes split side by
-        // side without disturbing the sidebar. The session's `after-new-window`
-        // hook (installed by `open_sidebar`) docks the global sidebar on its
-        // left, so the window is born `sidebar | pane_0 | pane_1 | ...`.
-        // The window pin covers every pane in the view, including later splits.
         let Some((first_pane, rest_panes)) = opts.view.panes.split_first() else {
             return Err(output_error("background view has no panes"));
         };
-        // Anchor non-leading views (`rimzd`) after the session's last window so
-        // `new-window -a` appends at `max_index + 1` even when index 0 is free
-        // (for example with `renumber-windows off` after closing `dashboard`).
         let anchor_window = (!opts.view.lead)
             .then_some(lookup.last.as_deref())
             .flatten();
@@ -1313,10 +1187,8 @@ impl MuxBackend for TmuxBackend {
             &BTreeMap::new(),
         )?;
         self.pin_background_window(&opened.window_id);
-        if let Some(window) = existing_window {
-            // Birth first and guard the last window at the kill, in case the
-            // replacement's command has already exited and closed its window.
-            if let Err(err) = self
+        if let Some(window) = existing_window
+            && let Err(err) = self
                 .cmd()
                 .args([
                     "if-shell",
@@ -1327,14 +1199,13 @@ impl MuxBackend for TmuxBackend {
                     &format!("kill-window -t {window}"),
                 ])
                 .run()
-            {
-                tracing::warn!(
-                    window,
-                    tags.operation = "tmux.daemon_view.replace",
-                    error = &err as &dyn std::error::Error,
-                    "could not remove the dead daemon window after replacement",
-                );
-            }
+        {
+            tracing::warn!(
+                window,
+                tags.operation = "tmux.daemon_view.replace",
+                error = &err as &dyn std::error::Error,
+                "could not remove the dead daemon window after replacement",
+            );
         }
         let first_pane_id = opened.first_pane;
         self.append_equal_host_columns(
@@ -1371,7 +1242,6 @@ impl MuxBackend for TmuxBackend {
         if tabs.is_empty() {
             return Vec::new();
         }
-        // Seeding is synchronous on tmux, so one listing is the outcome.
         let listing = match self.list_panes(PaneListOptions {
             session_name: Some(session.to_owned()),
             ..PaneListOptions::default()
@@ -1381,7 +1251,6 @@ impl MuxBackend for TmuxBackend {
                 return vec![Err(ResumeTabUnconfirmed::Unlisted(err.to_string())); tabs.len()];
             }
         };
-        // A user's `remain-on-exit` keeps the pane of an agent that exited.
         let dead = match self
             .cmd()
             .args([
@@ -1402,9 +1271,6 @@ impl MuxBackend for TmuxBackend {
             }
         };
         let config = crate::config::MachineConfig::load_lenient();
-        // Count only RimZ-owned windows (`@rimz_tab_base` set) so a pristine
-        // birth's unowned automatic shell window cannot falsely confirm a
-        // same-named planned resume tab.
         let owned_windows: HashSet<&str> = listing
             .views
             .iter()
@@ -1443,7 +1309,6 @@ impl MuxBackend for TmuxBackend {
         let planned = tabs
             .iter()
             .map(|tab| ResumeTabShape {
-                // The listing format writes a window name's commas as `_`.
                 name: tmux_window_name(&tab.label).replace(',', "_"),
                 panes: tab.pane_count(),
             })
@@ -1467,20 +1332,11 @@ impl MuxBackend for TmuxBackend {
             self.set_pane_rimz_title(&first_pane, name);
         }
 
-        // A tab opened from a narrow pane (for example a half-width floating
-        // pane) is born at that pane's width, so the hook-docked sidebar and
-        // the even column splits below would otherwise be laid out against the
-        // narrow birth. Shown later on the full-width client, tmux rescales the
-        // window proportionally and inflates the fixed-width sidebar past its
-        // cap. Resize the window up to the widest attached client and re-assert
-        // the sidebar before the splits so the columns land at full width.
         let normalized = self.normalize_tab_birth_width(&window_id, &first_pane, &opts.sidebar);
 
         let split_result =
             self.split_layout_columns(&first_pane, &opts.sidebar.cwd, &opts.panes, &opts.env);
         if normalized {
-            // `resize-window` pins `window-size=manual`; undo it so the tab
-            // tracks client size again like every other tab.
             self.restore_window_autosize(&window_id);
         }
         let founders = split_result?;
@@ -1538,7 +1394,6 @@ impl MuxBackend for TmuxBackend {
 
     fn close_tab_of_pane(&self, _session: &str, pane: &PaneId) -> Result<()> {
         ensure_pane_backend(pane, MuxName::Tmux)?;
-        // A pane id as the window target names the window holding that pane.
         self.cmd()
             .args(["kill-window", "-t", pane.raw()])
             .run()
@@ -1689,8 +1544,6 @@ impl TmuxBackend {
             .legacy();
         let applied = "rimz-stack-layout-applied";
         let guard = "@rimz_stack_layout_guard";
-        // Legacy select-layout rebinds by order, not the ids in its string.
-        // Check the observed post-split tree in the same queue as the rewrite.
         let unchanged = format!("#{{==:#{{window_layout}},#{{{guard}}}}}");
         let apply = format!(
             "select-layout -t {target} '{layout}' ; display-message -p -t {target} '{applied}'"
@@ -1740,12 +1593,6 @@ impl TmuxBackend {
         Ok(())
     }
 
-    /// Birth a tab's layout inside `first_pane`: every column first, as one
-    /// sized `-h` run while each target is still full height, then each
-    /// column's rows as a sized `-v` run inside it. Splitting rows first would
-    /// leave the next column nested inside column 0's top row, inheriting its
-    /// height; sizing both runs in cells leaves tiled rectangles even at
-    /// creation. Stacked columns then collapse around their open member.
     pub(super) fn split_layout_columns(
         &self,
         first_pane: &str,
@@ -1756,8 +1603,6 @@ impl TmuxBackend {
         let Some((first_column, rest_columns)) = panes.columns.split_first() else {
             return Ok(vec![first_pane.to_owned()]);
         };
-        // Split every column open before the first tmux command runs, so an
-        // empty column errors out of an untouched window.
         let mut column_rows = vec![first_column.split_leading("tmux")?.1];
         let mut column_tops = Vec::with_capacity(rest_columns.len());
         for column in rest_columns {
@@ -1789,7 +1634,6 @@ impl TmuxBackend {
                 self.mark_stack(members, anchor, open, false, true)?;
             }
         }
-        // Every split ran with `-d`, so the leading pane is already active.
         let focus_position = panes.focus_position();
         if focus_position > 0 {
             self.cmd()
@@ -1879,9 +1723,6 @@ impl TmuxBackend {
         })
     }
 
-    /// The pristine birth work pane is the one initial-window pane that is not
-    /// the sidebar. Called immediately after `birth_split_commands`, before
-    /// resume windows can move focus or add panes.
     fn birth_work_pane(&self, session: &str, sidebar_pane: &str) -> Option<String> {
         self.session_pane_ids(session)
             .ok()?

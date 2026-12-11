@@ -1,5 +1,3 @@
-//! tmux command-output parsers.
-
 use crate::ids::{MuxClientId, MuxName, PaneId};
 use crate::mux::tab_name::{TabOwnerRecord, ViewNaming};
 use crate::mux::{ClientPresence, ClientView, Result};
@@ -8,13 +6,6 @@ use crate::pane::{ClientPaneView, PaneRef, RoomMode, SIDEBAR_CHROME_TITLE};
 use super::options::spawn_command_is_sidebar_serve;
 use super::output_error;
 
-/// Parse one comma-separated `list-panes -F` row into a pane and its view naming. Returns
-/// `None` for a row missing the three load-bearing leading columns (session,
-/// window, pane id) — a degraded answer the caller skips rather than surfaces.
-///
-/// Trailing columns are read with `.get(i)`, so a short row (an older tmux, or a
-/// mid-tick race that truncated the line) yields `None`/default for the missing
-/// field rather than erroring the whole read.
 pub(super) fn parse_pane_line(line: &str) -> Option<(PaneRef, ViewNaming, Option<u32>)> {
     let cols: Vec<_> = line.split(',').collect();
     if cols.len() < 3 {
@@ -34,8 +25,6 @@ pub(super) fn parse_pane_line(line: &str) -> Option<(PaneRef, ViewNaming, Option
             view_kind: Some(crate::mux::view_kind(MuxName::Tmux)),
             view_name: trimmed_nonempty(6),
             title: trimmed_nonempty(7),
-            // Added in tmux 3.7. On the supported 3.5/3.6 releases an unknown
-            // format expands empty, so the optional trailing column stays false.
             is_floating: cols.get(8).is_some_and(|value| value.trim() == "1"),
             command: if cols
                 .get(7)
@@ -54,9 +43,6 @@ pub(super) fn parse_pane_line(line: &str) -> Option<(PaneRef, ViewNaming, Option
             pane_pid: cols
                 .get(5)
                 .and_then(|value| value.trim().parse::<u32>().ok()),
-            // tmux has no per-pane process-start format variable; the sidebar
-            // producer derives the stamp from `pane_pid` via `/proc`
-            // (`sidebar::produce::panes::stamp_pane_process_starts`).
             pane_process_start: None,
             hosted_agent_kind: None,
             hosted_agent_process_start: None,
@@ -251,8 +237,6 @@ mod tests {
 
     #[test]
     fn parse_pane_line_handles_full_short_and_invalid_rows() {
-        // session, window_id, pane_id, command, cwd, pid, window_name,
-        // pinned launch name or pane_title, pane_floating_flag, pane_start_command.
         let row = "rimz-qe,@1,%3,rimz,/home/u/qe,4242,qe,rimz loop watch,0,rimz loop watch";
         let (pane, naming, _) = parse_pane_line(row).expect("full row parses");
         assert_eq!(naming, ViewNaming::default());
@@ -278,8 +262,6 @@ mod tests {
             .expect("floating row parses");
         assert!(floating.is_floating);
 
-        // A truncated row that still carries the three load-bearing columns
-        // parses; the absent optional fields read as `None`/default.
         let (short, naming, _) = parse_pane_line("rimz-qe,@1,%3").expect("leading columns parse");
         assert_eq!(naming, ViewNaming::default());
         assert_eq!(short.pane_id.raw(), "%3");

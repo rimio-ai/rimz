@@ -27,7 +27,6 @@ impl TmuxBackend {
     }
 }
 
-/// The value of one `show-options` row, `<name> <value>`.
 fn option<'a>(options: &'a [Vec<String>], key: &str) -> Option<&'a str> {
     options
         .iter()
@@ -189,9 +188,6 @@ fn keymap_commands(
     commands.into_iter().map(|command| vec![command]).collect()
 }
 
-/// tmux checks `prefix` and `prefix2` before any key table, so a root key RimZ
-/// binds that equals one would never fire. Turn that option off, recording its
-/// value once behind `marker`, and restore it once no root key collides.
 fn prefix_option_commands(
     name: &str,
     marker: &str,
@@ -217,13 +213,9 @@ fn prefix_option_commands(
     }
 }
 
-/// True in a RimZ sidebar pane: the format twin of the listing's title-or-spawn-command
-/// classification (`options::spawn_command_is_sidebar_serve`). Split, close and swap
-/// bodies test it so a key pressed on the sidebar never acts on it.
 const ON_SIDEBAR: &str =
     "#{||:#{==:#{pane_title},rimz-sidebar},#{m:* sidebar serve*,#{pane_start_command}}}";
 
-/// The pressed pane, as a command's `--from-pane`.
 const FROM_PANE: &str = " '--from-pane' 'tmux:#{pane_id}'";
 
 fn action_command(action: &KeyAction, rimz_bin: &Path, prefix: Option<KeyChord>) -> Vec<String> {
@@ -243,9 +235,6 @@ fn action_command(action: &KeyAction, rimz_bin: &Path, prefix: Option<KeyChord>)
         ),
         KeyActionName::PaneFocus(direction) => words(&["select-pane", direction_flag(direction)]),
         KeyActionName::PaneFocusNext => words(&["select-pane", "-t", ":.+"]),
-        // Native style resolves no prefix and binds no `pane.send_prefix`. A pane in a mode
-        // gets nothing: `send-keys` there runs the mode table's bind of the key, which in a
-        // copy table is the prefix bind itself.
         KeyActionName::PaneSendPrefix => {
             let send: Vec<String> = std::iter::once("send-keys".to_owned())
                 .chain(prefix.and_then(|prefix| keys(prefix).into_iter().next()))
@@ -329,12 +318,9 @@ fn direction_flag(direction: KeyDirection) -> &'static str {
     }
 }
 
-/// `run-shell -b` of `rimz --mux tmux <args>`, followed by `context`: shell words left
-/// unescaped so the pressing client's formats expand in them.
 fn run_command(rimz_bin: &Path, args: &[String], session: bool, context: &str) -> Vec<String> {
     let mut command = shell_argv(rimz_bin, args);
     if !session {
-        // tmux 3.5 expands command formats, but not run-shell's -c argument.
         command = format!("cd -- #{{q:session_path}} && {command}");
     }
     command.push_str(context);

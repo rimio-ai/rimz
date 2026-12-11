@@ -1,8 +1,4 @@
-//! tmux control-mode presence watcher.
-
 use std::io::{BufRead as _, Write as _};
-
-// ── Control-mode presence stream ──────────────────────────────────────────────
 
 const SUBSCRIPTION_COMMAND: &str = concat!(
     "refresh-client -B \"rimz-presence:%*:#{pane_id}",
@@ -23,7 +19,6 @@ const SEED_COMMAND: &str = concat!(
 );
 type LayoutGeometry = (u64, Vec<TmuxLayoutPane>);
 
-/// A tmux control-mode line carrying pane-presence information.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ControlLine {
     WindowAdded,
@@ -50,9 +45,6 @@ pub enum ControlLine {
     LayoutChange {
         window: String,
         window_width: u64,
-        /// Tiled panes, except in a zoomed window, where tmux writes no floating
-        /// suffix and floating panes appear as leaves; floating panes arrive
-        /// through the subscription.
         panes: Vec<TmuxLayoutPane>,
     },
     WindowPaneChanged {
@@ -76,34 +68,14 @@ pub struct TmuxLayoutPane {
     pub width: u64,
 }
 
-/// A live tmux control-mode presence stream — the tmux fast path for pane
-/// topology and command/focus overlays (docs/internals/multiplexers.md).
-/// Attaches a writable, size-excluded (`ignore-size`), output-suppressed
-/// (`no-output`) control client to one session, registers one `refresh-client -B`
-/// subscription, and surfaces typed presence changes. Writable keeps tmux
-/// 3.7 `send-keys` usable when this watch is the sole attached client in a
-/// headless session; safety lives in the stdin allowlist, which writes only the
-/// subscription and pane-seed commands. Poll stays truth — a dropped stream
-/// loses only latency, never correctness, and the consumer respawns it.
 pub struct PresenceWatch {
     child: std::process::Child,
     lines: std::io::Lines<std::io::BufReader<std::process::ChildStdout>>,
-    /// Held open for the stream's lifetime: a control client exits on stdin
-    /// EOF, which doubles as the no-leak guarantee — if this process dies, the
-    /// pipe closes and tmux reaps the client.
     _stdin: std::process::ChildStdin,
     session: String,
 }
 
 impl PresenceWatch {
-    /// Attach a writable control client to `session` on `socket`, excluding it
-    /// from size negotiation and pane output. `$TMUX` is dropped from the
-    /// child's env so the nested attach is deliberate rather than refused.
-    ///
-    /// The socket is explicit rather than inherited: the watch always follows
-    /// a named managed session, so resolving the endpoint from the ambient
-    /// `$TMUX` would point it at the wrong server whenever the sidebar runs
-    /// outside a managed pane.
     pub fn attach(socket: &std::path::Path, session: &str) -> std::io::Result<Self> {
         let mut cmd = crate::child_process::command("tmux");
         cmd.arg("-S").arg(socket).arg("-u");
@@ -158,9 +130,6 @@ impl PresenceWatch {
         })
     }
 
-    /// Block until the next presence-relevant control line. `None` when the
-    /// stream ends — the client was detached, the server exited, or the pipe
-    /// broke — after which the watch is spent and the caller re-attaches.
     pub fn next_line(&mut self) -> Option<ControlLine> {
         loop {
             let line = self.lines.next()?.ok()?;
@@ -179,17 +148,11 @@ impl PresenceWatch {
 
 impl Drop for PresenceWatch {
     fn drop(&mut self) {
-        // Best-effort: the stdin pipe closing already detaches the client;
-        // the kill only hurries a wedged one along.
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
 
-/// Classify one tmux control-mode line. Reply blocks, pane output, and
-/// identity-free focus noise are ignored; a window's active-pane notification
-/// is forwarded for current-window focus projection, and topology notifications that
-/// lack identity stay as a producer-verification nudge.
 fn classify_control_line(line: &str) -> Option<ControlLine> {
     if line.starts_with("rimz-presence-seed:") {
         return parse_seed(line);
@@ -443,7 +406,6 @@ mod tests {
                 width: 99,
             },
         ];
-        // Captured from tmux 3.7c with two floating panes, `%2` and `%3`.
         assert_eq!(
             classify_control_line(
                 "%layout-change @0 0bcf,200x50,0,0{100x50,0,0,0,99x50,101,0,1,40x10,4,2,2,30x8,8,4,3}<30x8,8,4,3,40x10,4,2,2> \

@@ -1,5 +1,3 @@
-//! Pure tmux layout trees: legacy and JSON reads, legacy writes, and stack lifting.
-
 use serde::Deserialize;
 
 use crate::mux::SplitDirection;
@@ -64,8 +62,6 @@ impl Layout {
         };
         let root = reader.cell(0)?;
         let mut floating = Vec::new();
-        // tmux 3.7 duplicates floats in the root and a trailing suffix; only
-        // the suffix marks them. A zoomed layout has no floating suffix.
         if reader.peek() == Some(b'<') {
             reader.pos += 1;
             loop {
@@ -193,8 +189,6 @@ impl Layout {
         last: &str,
         newcomer: &str,
     ) -> Result<(), Refusal> {
-        // A window shrink can move only the open last member, and a legacy
-        // select-layout would resize the window back to the read's size.
         if (self.root.width, self.root.height) != (before.root.width, before.root.height)
             || !self
                 .leaves()
@@ -587,7 +581,6 @@ impl LegacyReader<'_> {
 mod tests {
     use super::*;
 
-    // Legacy: tmux 3.5a, 3.7c, and a 3.8 control client. JSON: an ordinary 3.8 client.
     const LEGACY: &str = "7a93,160x60,0,0{80x60,0,0,0,79x60,81,0[79x30,81,0,1,79x29,81,31,2]}";
     const JSON: &str = r#"{"V":2,"L":{"t":"h","w":160,"h":60,"x":0,"y":0,"c":[{"t":"p","w":80,"h":60,"x":0,"y":0,"a":true,"i":0,"I":"%0"},{"t":"v","w":79,"h":60,"x":81,"y":0,"c":[{"t":"p","w":79,"h":30,"x":81,"y":0,"i":1,"I":"%1"},{"t":"p","w":79,"h":29,"x":81,"y":31,"i":2,"I":"%2"}]}]}}"#;
 
@@ -682,7 +675,6 @@ mod tests {
 
     #[test]
     fn reads_37c_floating_suffix_and_excludes_its_duplicate_leaves() {
-        // The same capture used by the presence consumer's regression.
         let parsed = Layout::parse(
             "0bcf,200x50,0,0{100x50,0,0,0,99x50,101,0,1,40x10,4,2,2,30x8,8,4,3}<30x8,8,4,3,40x10,4,2,2>",
         );
@@ -958,7 +950,6 @@ mod tests {
             layout.check_split_order(&after, &before, "%2", "%4", false),
             Err(Refusal::Newcomer)
         );
-        // Before-anchor split places the newcomer immediately ahead of the first member.
         let mut left_layout = fixture(false);
         let Content::Columns(columns) = &mut left_layout.root.content else {
             unreachable!()
