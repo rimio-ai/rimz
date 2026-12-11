@@ -217,6 +217,13 @@ fn split_direction(direction: SplitDirection) -> &'static str {
     }
 }
 
+fn zellij_action_target(pane: &PaneId) -> Result<String> {
+    ensure_pane_backend(pane, MuxName::Zellij)?;
+    Ok(ZellijPaneId::try_from(pane)
+        .map_err(output_error)?
+        .action_target())
+}
+
 pub(super) fn confirm_tab_action(mut probe: impl FnMut() -> Result<bool>) -> Result<bool> {
     for attempt in 0..super::FOCUS_RESTORE_ATTEMPTS {
         if probe()? {
@@ -242,12 +249,16 @@ impl ZellijBackend {
         command
     }
 
-    /// False when the version is unknown or does not parse.
-    fn version_at_least(&self, floor: (u32, u32, u32)) -> bool {
+    fn parsed_version(&self) -> Option<(u32, u32, u32)> {
         self.version()
             .ok()
             .as_deref()
             .and_then(super::parse_version)
+    }
+
+    /// False when the version is unknown or does not parse.
+    fn version_at_least(&self, floor: (u32, u32, u32)) -> bool {
+        self.parsed_version()
             .is_some_and(|version| version >= floor)
     }
 
@@ -1107,10 +1118,7 @@ impl MuxBackend for ZellijBackend {
 
     fn attach_may_drop_early(&self) -> bool {
         // Zellij #5630 retires client ids instead of reusing a recently removed one.
-        self.version()
-            .ok()
-            .as_deref()
-            .and_then(super::parse_version)
+        self.parsed_version()
             .is_some_and(|version| version < (0, 46, 0))
     }
 
@@ -1424,10 +1432,7 @@ impl MuxBackend for ZellijBackend {
     }
 
     fn focus_pane(&self, pane: &PaneId, session: Option<&str>) -> Result<()> {
-        ensure_pane_backend(pane, MuxName::Zellij)?;
-        let target = ZellijPaneId::try_from(pane)
-            .map_err(output_error)?
-            .action_target();
+        let target = zellij_action_target(pane)?;
         // `focus-pane-id <raw>` first ships in Zellij 0.44.1, one reason the
         // floor sits above 0.44.0.
         let session = self.resolve_session(session)?;
@@ -1444,12 +1449,8 @@ impl MuxBackend for ZellijBackend {
     ) -> Result<()> {
         ensure_pane_backend(pane, MuxName::Zellij)?;
         ensure_pane_backend(source, MuxName::Zellij)?;
-        let target = ZellijPaneId::try_from(pane)
-            .map_err(output_error)?
-            .action_target();
-        let source = ZellijPaneId::try_from(source)
-            .map_err(output_error)?
-            .action_target();
+        let target = zellij_action_target(pane)?;
+        let source = zellij_action_target(source)?;
         self.focus_pane_via_presence_pipe(session, runtime, &target, &source)
     }
 
@@ -1457,9 +1458,7 @@ impl MuxBackend for ZellijBackend {
         ensure_pane_backend(pane, MuxName::Zellij)?;
         let session =
             session.ok_or_else(|| output_error("fullscreen toggle requires a session name"))?;
-        let target = ZellijPaneId::try_from(pane)
-            .map_err(output_error)?
-            .action_target();
+        let target = zellij_action_target(pane)?;
         // One server action: a presence pipe reaches every plugin copy, and each
         // unmuted copy would toggle the pane again.
         self.zellij_action(session)
@@ -1479,9 +1478,7 @@ impl MuxBackend for ZellijBackend {
         if current_cols == target_cols {
             return Ok(());
         }
-        let target = ZellijPaneId::try_from(pane)
-            .map_err(output_error)?
-            .action_target();
+        let target = zellij_action_target(pane)?;
         self.resize_sidebar_step(
             session,
             &target,
@@ -1513,10 +1510,7 @@ impl MuxBackend for ZellijBackend {
         lines: Option<u16>,
         ansi: bool,
     ) -> Result<PaneCapture> {
-        ensure_pane_backend(pane, MuxName::Zellij)?;
-        let target = ZellijPaneId::try_from(pane)
-            .map_err(output_error)?
-            .action_target();
+        let target = zellij_action_target(pane)?;
         let mut spec = self.zellij_action(session).arg("dump-screen");
         if ansi {
             spec = spec.arg("-a");
@@ -1550,10 +1544,7 @@ impl MuxBackend for ZellijBackend {
     }
 
     fn send_keys(&self, pane: &PaneId, session: &str, text: &str) -> Result<()> {
-        ensure_pane_backend(pane, MuxName::Zellij)?;
-        let target = ZellijPaneId::try_from(pane)
-            .map_err(output_error)?
-            .action_target();
+        let target = zellij_action_target(pane)?;
         self.zellij_action(session)
             .args(["write-chars", "--pane-id", &target, "--", text])
             .run()
@@ -1561,10 +1552,7 @@ impl MuxBackend for ZellijBackend {
     }
 
     fn send_key(&self, pane: &PaneId, session: &str, key: NamedKey) -> Result<()> {
-        ensure_pane_backend(pane, MuxName::Zellij)?;
-        let target = ZellijPaneId::try_from(pane)
-            .map_err(output_error)?
-            .action_target();
+        let target = zellij_action_target(pane)?;
         let bytes = key.write_bytes().iter().map(u8::to_string);
         self.zellij_action(session)
             .args(["write", "--pane-id", &target])
@@ -1574,11 +1562,8 @@ impl MuxBackend for ZellijBackend {
     }
 
     fn paste_text(&self, pane: &PaneId, session: &str, text: &str) -> Result<()> {
-        ensure_pane_backend(pane, MuxName::Zellij)?;
+        let target = zellij_action_target(pane)?;
         let payload = paste_payload(text);
-        let target = ZellijPaneId::try_from(pane)
-            .map_err(output_error)?
-            .action_target();
         // Chunk the complete byte stream so small pastes remain one command.
         let bytes = BRACKET_PASTE_OPEN
             .bytes()
