@@ -686,12 +686,8 @@ fn extra_flag_value<'a>(extras: &'a [String], flag: &str) -> Option<&'a str> {
 fn place_conflicts_with_extras(place: &Place, extras: &[String]) -> bool {
     match place {
         Place::Root => false,
-        Place::Tree(_) => has_extra_flag(extras, "--channel") || has_extra_flag(extras, "--resume"),
-        Place::Cwd(_) => {
-            has_extra_flag(extras, "--existing")
-                || has_extra_flag(extras, "--continue")
-                || has_extra_flag(extras, "--resume")
-        }
+        Place::Tree(_) => has_extra_flag(extras, "--channel"),
+        Place::Cwd(_) => has_extra_flag(extras, "--existing"),
     }
 }
 
