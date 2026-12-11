@@ -363,7 +363,7 @@ fn strip_leading_word<'a>(input: &'a str, word: &str) -> Option<&'a str> {
         .then(|| rest.trim_start())
 }
 
-fn strip_launch_prefix(raw: &str) -> &str {
+pub(super) fn strip_launch_prefix(raw: &str) -> &str {
     let trimmed = raw.trim_start();
     let Some(after_rimz) = strip_leading_word(trimmed, "rimz") else {
         return trimmed;
@@ -447,6 +447,10 @@ pub(super) fn fast_flag(fast: bool) -> &'static str {
 
 pub(super) fn open_tab_label(bg: bool) -> &'static str {
     if bg { "new tab, stay here" } else { "new tab" }
+}
+
+pub(super) fn team_open_label(bg: bool) -> &'static str {
+    if bg { "stay here" } else { "new tab" }
 }
 
 pub(super) struct ModeDisplay {
@@ -759,7 +763,6 @@ pub(super) struct Team {
 }
 
 impl Team {
-    #[cfg(test)]
     pub(super) fn leader_role(&self) -> Option<&str> {
         self.leader.as_deref().or_else(|| {
             self.seats
