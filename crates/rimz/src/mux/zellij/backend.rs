@@ -300,12 +300,12 @@ impl ZellijBackend {
         .is_ok_and(|view| view.presence.human_clients == 0)
     }
 
-    fn listed_view_panes(
+    fn companion_append_target(
         &self,
         session: &str,
         anchor: &PaneId,
         timeout: Duration,
-    ) -> Result<Option<Vec<RawListedPane>>> {
+    ) -> Result<Option<PaneId>> {
         ensure_pane_backend(anchor, MuxName::Zellij)?;
         let listed = self.raw_listed_panes(session, timeout)?;
         let native = ZellijPaneId::try_from(anchor).ok();
@@ -322,52 +322,8 @@ impl ZellijBackend {
         else {
             return Ok(None);
         };
-        Ok(Some(
-            listed
-                .into_iter()
-                .filter(|pane| pane.tab_id == Some(tab))
-                .collect(),
-        ))
-    }
-
-    fn pane_rectangle(pane: &RawListedPane) -> Option<PaneRect> {
-        let (Some(x), Some(y), Some(cols), Some(rows)) =
-            (pane.pane_x, pane.pane_y, pane.pane_columns, pane.pane_rows)
-        else {
-            return None;
-        };
-        if cols == 0 || rows == 0 {
-            return None;
-        }
-        x.checked_add(cols)?;
-        y.checked_add(rows)?;
-        Some(PaneRect {
-            pane_id: PaneId::from_parts(
-                MuxName::Zellij,
-                format!(
-                    "{}_{id}",
-                    if pane.is_plugin { "plugin" } else { "terminal" },
-                    id = pane.id,
-                ),
-            ),
-            x,
-            y,
-            cols,
-            rows,
-        })
-    }
-
-    fn companion_append_target(
-        &self,
-        session: &str,
-        anchor: &PaneId,
-        timeout: Duration,
-    ) -> Result<Option<PaneId>> {
-        let Some(listed) = self.listed_view_panes(session, anchor, timeout)? else {
-            return Ok(None);
-        };
         let mut work = Vec::new();
-        for pane in listed {
+        for pane in listed.into_iter().filter(|pane| pane.tab_id == Some(tab)) {
             if pane.is_fullscreen || pane.is_suppressed {
                 return Ok(None);
             }
@@ -377,13 +333,29 @@ impl ZellijBackend {
             {
                 continue;
             }
-            let Some(rect) = Self::pane_rectangle(&pane) else {
+            let (Some(x), Some(y), Some(cols), Some(rows)) =
+                (pane.pane_x, pane.pane_y, pane.pane_columns, pane.pane_rows)
+            else {
                 return Ok(None);
             };
+            if cols == 0
+                || rows == 0
+                || x.checked_add(cols).is_none()
+                || y.checked_add(rows).is_none()
+            {
+                return Ok(None);
+            }
             let content_rows = pane
                 .pane_content_rows
                 .map(u64::from)
-                .unwrap_or_else(|| rect.rows.saturating_sub(2));
+                .unwrap_or_else(|| rows.saturating_sub(2));
+            let rect = PaneRect {
+                pane_id: PaneId::from(ZellijPaneId::Terminal(pane.id)),
+                x,
+                y,
+                cols,
+                rows,
+            };
             work.push((rect, content_rows));
         }
         let Some((tallest, content_rows)) = work.iter().max_by_key(|(rect, _)| rect.rows) else {
@@ -442,17 +414,8 @@ impl ZellijBackend {
         }
     }
 
-    pub(super) fn tab_id_for_pane(&self, session_name: &str, pane: &PaneId) -> Result<u64> {
-        self.tab_id_for_pane_within(session_name, pane, super::super::COMMAND_TIMEOUT)
-    }
-
-    fn tab_id_for_pane_within(
-        &self,
-        session_name: &str,
-        pane: &PaneId,
-        timeout: Duration,
-    ) -> Result<u64> {
-        self.tab_for_pane_within(session_name, pane, timeout)
+    fn tab_id_for_pane(&self, session_name: &str, pane: &PaneId) -> Result<u64> {
+        self.tab_for_pane_within(session_name, pane, super::super::COMMAND_TIMEOUT)
             .map(|(tab_id, _, _)| tab_id)
     }
 
@@ -557,10 +520,7 @@ impl ZellijBackend {
     }
 
     fn live_session_health(&self, name: &str) -> SessionHealth {
-        self.live_session_health_within(name, self.health_probe_timeout())
-    }
-
-    fn live_session_health_within(&self, name: &str, budget: Duration) -> SessionHealth {
+        let budget = self.health_probe_timeout();
         let deadline = Instant::now() + budget;
         let mut remaining = budget;
         let last_error = loop {
