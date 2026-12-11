@@ -385,7 +385,7 @@ fn launches_past_the_parallel_cap_wait_their_turn_lowest_number_first() {
 fn a_room_hold_waits_and_fails_capacity_at_give_up_and_skip_capacity_passes_it() {
     let h = Harness::new();
     h.fake
-        .set_admit(Admit::Hold("5h headroom is 3%".to_owned(), None));
+        .set_admit(Admit::Hold("5h headroom is 3%".to_owned()));
     let mut input = h.input(script(&format!(
         "try {{ {AGENT} }} catch (e) {{ return [e.cause, e.reason] }}"
     )));
@@ -407,7 +407,7 @@ fn a_room_hold_waits_and_fails_capacity_at_give_up_and_skip_capacity_passes_it()
 
     let h = Harness::new();
     h.fake
-        .set_admit(Admit::Hold("5h headroom is 3%".to_owned(), None));
+        .set_admit(Admit::Hold("5h headroom is 3%".to_owned()));
     h.start(script(
         "return await workflow({ script: \"export default async function () { return (await agent({ profile: 'opus', prompt: 'p' })).report }\", skip_capacity: true })",
     ));
@@ -415,6 +415,187 @@ fn a_room_hold_waits_and_fails_capacity_at_give_up_and_skip_capacity_passes_it()
         (h.fake.live().len(), h.fake.calls("admit")),
         (1, 1),
         "skip_capacity of the enclosing call passes the room's hold, and still takes its turn"
+    );
+}
+
+#[test]
+fn a_held_launch_keeps_attempt_launches_and_journal_clean_honours_give_up_and_forwards_skip() {
+    use crate::ids::HoldKind;
+
+    let h = Harness::new();
+    let held_at = h.fake.now();
+    h.fake.set_launch_hold(Some(Launched::Held {
+        reason: "capacity check failing: claude exit 1".to_owned(),
+        kind: Some(HoldKind::CheckFailed),
+    }));
+    h.start(script(AGENT));
+    assert_eq!(
+        h.work(1),
+        Work::Held {
+            since: held_at,
+            hold: Hold::Room {
+                reason: "capacity check failing: claude exit 1".to_owned(),
+                kind: Some(HoldKind::CheckFailed),
+            },
+        },
+        "first held launch must park step with hold kind and timestamp"
+    );
+    assert_eq!(h.record().open[&1].attempt, 0);
+    assert_eq!(h.record().launches, 0);
+    assert_eq!(
+        h.journal()
+            .into_iter()
+            .filter(|event| matches!(event, Event::Start { .. }))
+            .collect::<Vec<_>>(),
+        Vec::<Event>::new(),
+        "held launch must append no Event::Start"
+    );
+
+    h.fake.later(jiff::SignedDuration::from_mins(1));
+    h.advance();
+    assert_eq!(
+        h.work(1),
+        Work::Held {
+            since: held_at,
+            hold: Hold::Room {
+                reason: "capacity check failing: claude exit 1".to_owned(),
+                kind: Some(HoldKind::CheckFailed),
+            },
+        },
+        "repeated identical hold must preserve since, attempt, and launches"
+    );
+    assert_eq!(h.record().open[&1].attempt, 0);
+    assert_eq!(h.record().launches, 0);
+    assert_eq!(
+        h.journal()
+            .into_iter()
+            .filter(|event| matches!(event, Event::Start { .. }))
+            .collect::<Vec<_>>(),
+        Vec::<Event>::new(),
+        "repeated held launch must still append no Event::Start"
+    );
+    let held = |record: &crate::store::workflow_run::Record| {
+        matches!(
+            record.open.get(&1).map(|step| &step.work),
+            Some(Work::Held { .. })
+        )
+    };
+    assert_eq!(
+        h.fake
+            .shown()
+            .iter()
+            .filter(|(before, after)| !held(before) && held(after))
+            .count(),
+        1,
+        "a hold that stays must show the room one hold edge"
+    );
+
+    h.fake.set_launch_hold(None);
+    h.advance();
+    assert!(
+        matches!(h.work(1), Work::Launch { .. }),
+        "step must launch once hold clears: {:?}",
+        h.work(1)
+    );
+    assert_eq!(h.record().open[&1].attempt, 1);
+    assert_eq!(h.record().launches, 1);
+    assert_eq!(h.fake.live()[0].pin.attempt, 1);
+    assert_eq!(
+        h.journal()
+            .into_iter()
+            .filter(|event| matches!(event, Event::Start { .. }))
+            .collect::<Vec<_>>(),
+        vec![Event::Start {
+            step: 1,
+            attempt: 1,
+        }]
+    );
+
+    let h = Harness::new();
+    h.fake.set_launch_hold(Some(Launched::Held {
+        reason: "2 of 2 agents open".to_owned(),
+        kind: Some(HoldKind::MachineCap),
+    }));
+    let mut input = h.input(script(&format!(
+        "try {{ {AGENT} }} catch (e) {{ return [e.cause, e.reason] }}"
+    )));
+    input.give_up = Some("1h".to_owned());
+    let status = h.start_with(input).unwrap();
+    assert!(matches!(
+        h.work(1),
+        Work::Held {
+            hold: Hold::Room {
+                kind: Some(HoldKind::MachineCap),
+                ..
+            },
+            ..
+        }
+    ));
+    assert_eq!(status.next, h.record().give_up);
+    h.fake.later(jiff::SignedDuration::from_hours(2));
+    h.advance();
+    assert_eq!(
+        h.done(),
+        json!([
+            "capacity",
+            "the room held the launch past its give_up: 2 of 2 agents open"
+        ])
+    );
+    assert_eq!(h.record().launches, 0);
+    assert_eq!(h.lines()[0].attempts, Some(0));
+    assert_eq!(
+        h.journal()
+            .into_iter()
+            .filter(|event| matches!(event, Event::Start { .. }))
+            .collect::<Vec<_>>(),
+        Vec::<Event>::new()
+    );
+
+    let h = Harness::new();
+    h.fake.set_launch_hold(Some(Launched::Held {
+        reason: "2 of 2 agents open".to_owned(),
+        kind: Some(HoldKind::MachineCap),
+    }));
+    h.start(script(
+        "return await workflow({ script: \"export default async function () { return (await agent({ profile: 'opus', prompt: 'p' })).report }\", skip_capacity: true })",
+    ));
+    assert_eq!(h.fake.live().len(), 1);
+    assert_eq!(h.fake.launch_skips(), vec![true]);
+
+    let h = Harness::new();
+    h.fake.crash_at("launch", 1, false);
+    assert!(h.start(script(AGENT)).is_none());
+    assert!(matches!(h.work(1), Work::Starting { .. }));
+    assert_eq!(h.record().open[&1].attempt, 1);
+    assert_eq!(h.record().launches, 1);
+    assert_eq!(
+        h.journal()
+            .into_iter()
+            .filter(|event| matches!(event, Event::Start { .. }))
+            .collect::<Vec<_>>(),
+        Vec::<Event>::new()
+    );
+    h.fake.reborn();
+    h.advance();
+    assert!(matches!(h.work(1), Work::Launch { .. }));
+    assert_eq!(h.record().open[&1].attempt, 2);
+    assert_eq!(h.record().launches, 2);
+    assert_eq!(h.fake.live()[0].pin.attempt, 2);
+    assert_eq!(
+        h.journal()
+            .into_iter()
+            .filter(|event| matches!(event, Event::Start { .. }))
+            .collect::<Vec<_>>(),
+        vec![
+            Event::Start {
+                step: 1,
+                attempt: 1,
+            },
+            Event::Start {
+                step: 1,
+                attempt: 2,
+            },
+        ]
     );
 }
 
@@ -562,10 +743,8 @@ fn a_done_teams_seats_are_stopped_before_the_next_launch() {
 #[test]
 fn the_room_admits_each_launch_by_its_call() {
     let h = Harness::new();
-    h.fake.set_admit_for(
-        "a",
-        Admit::Hold("profile a has no headroom".to_owned(), None),
-    );
+    h.fake
+        .set_admit_for("a", Admit::Hold("profile a has no headroom".to_owned()));
     h.start(script(
         "const a = agent({ profile: 'a', prompt: 'p' })\n\
          const b = agent({ profile: 'b', prompt: 'p' })\n\
@@ -822,7 +1001,7 @@ fn step_under_old_shape_open_workflow_call_fails_invalid_without_launching_or_bo
         "await agent({ profile: 'child-agent', prompt: 'p' })\nreturn 'done'",
     );
     h.fake.install("child", &child);
-    h.fake.set_admit(Admit::Hold("busy".to_owned(), None));
+    h.fake.set_admit(Admit::Hold("busy".to_owned()));
     h.start(script("return await workflow({ name: 'child' })"));
     let admits_before = h.fake.admit_owners().len();
     assert!(admits_before >= 1);

@@ -1087,7 +1087,6 @@ fn agent_cell(kind: &str) -> crate::harness::spec::AgentCell {
 fn supervised_request(prompt: &str, subagent: bool) -> SupervisedRunRequest {
     SupervisedRunRequest {
         spec: "codex".to_owned(),
-        throttle_turn: None,
         call: None,
         team_seat_alone: false,
         prompt: prompt.to_owned(),

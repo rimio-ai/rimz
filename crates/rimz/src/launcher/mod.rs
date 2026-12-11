@@ -76,6 +76,8 @@ pub struct LayoutRequest {
     /// The installed workflow whose embedded definitions this launch may resolve, set for an
     /// `agent` step owned by an installed workflow.
     pub(crate) embedded_workflow: Option<String>,
+    skip_capacity: bool,
+    workflow_base: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -625,12 +627,11 @@ pub fn prepare_layout(
                 .and_then(|run| run.loop_fire.as_ref())
         }),
         launch_caller,
-        fire_env.as_ref(),
+        fire_env
+            .as_ref()
+            .filter(|_| !matches!(args.starter, Starter::Workflow)),
     );
-    let mut throttle_turn = args
-        .leader_run
-        .as_ref()
-        .and_then(|leader| leader.throttle_turn.clone());
+    let mut throttle_turn = None;
     if args.launch.selection == Selection::Fresh {
         let start_class = start_gate::classify_start(
             args.starter,
@@ -682,7 +683,7 @@ pub fn prepare_layout(
                     explicit_worktree_name.as_deref(),
                 )?;
                 let checkout = start_gate::existing_checkout(
-                    cwd.as_deref(),
+                    cwd.as_deref().or(args.workflow_base.as_deref()),
                     workspace,
                     &machine_config.agents.worktree,
                     explicit_worktree_name.as_deref(),
@@ -696,6 +697,7 @@ pub fn prepare_layout(
                         task: &gate_task,
                         fire: gate_fire,
                         automation_stamped: automation.is_some(),
+                        skip_capacity: args.skip_capacity,
                     },
                     &forecast.groups,
                     interaction,
@@ -1393,11 +1395,7 @@ fn settle_layout(
         recovery: crate::room::AttendedRecovery::RequireExplicitReset,
         entry,
         soft_name: false,
-        throttle_turn: throttle_turn.or_else(|| {
-            args.leader_run
-                .as_ref()
-                .and_then(|leader| leader.throttle_turn.clone())
-        }),
+        throttle_turn,
         fallback_assist: None,
         history,
         call: args.launch.call.clone(),

@@ -2,7 +2,6 @@
 //! carries out its acts through the shared launcher, the tree stop, and the detached helper
 //! spawn. `harness::workflow_run` decides; this room prints nothing and asks no one.
 
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -13,7 +12,7 @@ use super::start_gate;
 use super::stop::{self, StopRoom};
 use super::{LaunchOutcome, Preparation, Unattended};
 use crate::harness::block::{self, BlockName, Caller};
-use crate::harness::throttle::{StepGate, Turn};
+use crate::harness::throttle::ThrottleError;
 use crate::harness::workflow_run::{
     Admit, LaunchEnding, Launched, Look, Pin, Room, Seen, StepFacts,
 };
@@ -177,7 +176,6 @@ fn window_condition(clause: &str) -> String {
 pub(crate) struct WorkflowRoom {
     state: StatePaths,
     run: WorkflowRunId,
-    admitted: RefCell<Option<Turn>>,
 }
 
 /// The room a call acts in, opened for that call.
@@ -191,7 +189,6 @@ impl WorkflowRoom {
         Self {
             state: state.clone(),
             run: run.clone(),
-            admitted: RefCell::new(None),
         }
     }
 
@@ -240,6 +237,7 @@ impl WorkflowRoom {
         object: &Value,
         base: &Path,
         pin: &Pin,
+        skip: bool,
         owner: Option<&str>,
     ) -> std::result::Result<super::LayoutRequest, String> {
         let machine = crate::config::MachineConfig::load_lenient();
@@ -267,7 +265,6 @@ impl WorkflowRoom {
             .mux;
         let cwd = launch.cwd.clone();
         let automation = self.step_stamp(block, object)?;
-        let throttle_turn = self.admitted.borrow_mut().take();
         Ok(super::LayoutRequest {
             context: super::LaunchContext {
                 workspace: ctx.workspace,
@@ -308,13 +305,14 @@ impl WorkflowRoom {
                 loop_on: fire.as_ref().and_then(|fire| fire.on),
                 loop_booked_by: fire.map(|fire| fire.booked_by).unwrap_or_default(),
                 workflow_step: Some(pin.clone()),
-                throttle_turn,
                 reader: None,
                 response_receipt: false,
                 launched_at: None,
                 completion: super::RunCompletion::Detached,
             }),
             embedded_workflow: owner.map(str::to_owned),
+            skip_capacity: skip,
+            workflow_base: Some(base.to_path_buf()),
         })
     }
 
@@ -325,9 +323,10 @@ impl WorkflowRoom {
         object: &Value,
         base: &Path,
         pin: &Pin,
+        skip: bool,
         owner: Option<&str>,
     ) -> std::result::Result<super::LayoutRequest, String> {
-        self.build_open_request(block, object, base, pin, owner)
+        self.build_open_request(block, object, base, pin, skip, owner)
     }
 
     /// A launch of an agent or team call as the script passed it: `Err` before anything opened.
@@ -337,20 +336,34 @@ impl WorkflowRoom {
         object: &Value,
         base: &Path,
         pin: &Pin,
+        skip: bool,
         owner: Option<&str>,
     ) -> std::result::Result<Launched, String> {
-        let request = self.build_open_request(block, object, base, pin, owner)?;
+        let request = self.build_open_request(block, object, base, pin, skip, owner)?;
         let mut interaction = Unattended;
-        let prepared =
-            super::prepare_layout(request, &mut interaction).map_err(|error| {
-                match error
+        let prepared = match super::prepare_layout(request, &mut interaction) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                if let Some(ThrottleError::Held { hold, kind }) = error
                     .chain()
-                    .find_map(|cause| cause.downcast_ref::<super::trust::TrustRefusal>())
+                    .find_map(|cause| cause.downcast_ref::<ThrottleError>())
                 {
-                    Some(refusal) => refusal.detail(),
-                    None => format!("{error:#}"),
+                    return Ok(Launched::Held {
+                        reason: hold.clone(),
+                        kind: *kind,
+                    });
                 }
-            })?;
+                return Err(
+                    match error
+                        .chain()
+                        .find_map(|cause| cause.downcast_ref::<super::trust::TrustRefusal>())
+                    {
+                        Some(refusal) => refusal.detail(),
+                        None => format!("{error:#}"),
+                    },
+                );
+            }
+        };
         let outcome = match prepared {
             Preparation::Prepared(prepared) => match super::execute(*prepared, &mut interaction) {
                 Ok(outcome) => outcome,
@@ -600,28 +613,9 @@ impl Room for WorkflowRoom {
         let runtime = RuntimePaths::for_state(&self.state).ok();
         let windows = crate::harness::when::WindowReadings::new(runtime.as_ref(), Timestamp::now());
         match short_headroom(&seats, base, &windows) {
-            Ok(Some(hold)) if !skip => return Admit::Hold(hold, None),
-            Err(refusal) if !skip => return Admit::Refuse(refusal),
-            _ => {}
-        }
-        let groups = start_gate::group_forecast(
-            seats.iter().map(|seat| (&seat.kind, seat.account.as_ref())),
-        );
-        let root = match self.project_root() {
-            Ok(root) => root,
-            Err(_) if skip => return Admit::Go,
-            Err(error) => return Admit::Hold(format!("{error:#}"), None),
-        };
-        self.admitted.borrow_mut().take();
-        match crate::harness::throttle::admit_step(&root, base, groups, skip) {
-            StepGate::Go(turn) => {
-                *self.admitted.borrow_mut() = Some(turn);
-                Admit::Go
-            }
-            // A step that skips capacity launches whatever the gate answers.
-            _ if skip => Admit::Go,
-            StepGate::Hold(reason, kind) => Admit::Hold(reason, kind),
-            StepGate::Never(reason) => Admit::Refuse(reason),
+            Ok(Some(hold)) if !skip => Admit::Hold(hold),
+            Err(refusal) if !skip => Admit::Refuse(refusal),
+            _ => Admit::Go,
         }
     }
 
@@ -631,9 +625,10 @@ impl Room for WorkflowRoom {
         object: &Value,
         base: &Path,
         pin: &Pin,
+        skip: bool,
         owner: Option<&str>,
     ) -> Launched {
-        self.open(block, object, base, pin, owner)
+        self.open(block, object, base, pin, skip, owner)
             .unwrap_or_else(Launched::Refused)
     }
 
@@ -1012,20 +1007,35 @@ fn assists(
     settled: &[u64],
 ) -> Vec<crate::harness::assist_log::Assist> {
     use crate::harness::assist_log::Assist;
-    let quiet =
-        |record: &Record| matches!(record.starter, Starter::Task { .. }) && record.launches == 0;
+    let starting_launches = |record: &Record| {
+        let count = record
+            .open
+            .values()
+            .filter(|step| {
+                (step.block == BlockName::Agent.as_str() || step.block == BlockName::Team.as_str())
+                    && matches!(step.work, crate::store::workflow_run::Work::Starting { .. })
+            })
+            .count();
+        u32::try_from(count).unwrap_or(u32::MAX)
+    };
+    let quiet = |record: &Record| {
+        matches!(record.starter, Starter::Task { .. })
+            && record.launches <= starting_launches(record)
+    };
+    let after_quiet = quiet(after);
     let ends_undone = before.ended.is_none()
         && after
             .ended
             .as_ref()
             .is_some_and(|ended| !matches!(ended.ending, Ending::Done { .. }));
-    if quiet(after) && !ends_undone {
+    if after_quiet && !ends_undone {
         return Vec::new();
     }
+    let before_quiet = quiet(before);
     let workflow = after.origin.label();
     let mut assists = Vec::new();
     if let Starter::Task { task, .. } = &after.starter
-        && quiet(before)
+        && before_quiet
     {
         assists.push(Assist::WorkflowStart {
             run: after.id.clone(),
@@ -1038,7 +1048,7 @@ fn assists(
     for step in before
         .open
         .values()
-        .filter(|step| !quiet(before) && settled.contains(&step.number))
+        .filter(|step| !after_quiet && settled.contains(&step.number))
     {
         let (handle, run_id) = match &step.work {
             crate::store::workflow_run::Work::Launch { launches, handle } => (

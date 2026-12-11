@@ -17,10 +17,7 @@ use crate::store::workflow_run::{Process, Record, StepAgent, StepSeat, TimeoutSn
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Admit {
     Go,
-    /// Not now, for this reason: the profile's headroom, the machine's caps; with the kind of
-    /// the machine gate's hold when that gate held it.
-    Hold(String, Option<crate::ids::HoldKind>),
-    /// Never, in this sentence.
+    Hold(String),
     Refuse(String),
 }
 
@@ -31,6 +28,10 @@ pub(crate) enum Launched {
     Started {
         launches: Vec<String>,
         handle: Option<String>,
+    },
+    Held {
+        reason: String,
+        kind: Option<crate::ids::HoldKind>,
     },
     /// Nothing was launched, for this reason.
     Refused(String),
@@ -87,12 +88,6 @@ pub(crate) trait Room {
     /// This process.
     fn me(&self) -> Process;
     fn alive(&self, process: &Process) -> bool;
-    /// Whether the room would launch the agent or team step that `object` calls, as the script
-    /// passed it, into `base` now: the call's profile or team decides its headroom, the machine's
-    /// caps hold every launch, and a call the room can never launch is refused. A step that skips
-    /// capacity (`skip`) is admitted, and still takes its turn at the machine's gate, so its
-    /// launch restarts the machine stamp. `owner` is the installed workflow name that owns the
-    /// step, or `None` when none does.
     fn admit(
         &self,
         block: BlockName,
@@ -112,6 +107,7 @@ pub(crate) trait Room {
         object: &Value,
         base: &Path,
         pin: &Pin,
+        skip: bool,
         owner: Option<&str>,
     ) -> Launched;
     /// Every launch under a pin of `run`: each that carries the pin, and each seat of a team

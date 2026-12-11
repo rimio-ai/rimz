@@ -8,7 +8,7 @@ use crate::config::{
     AccountsConfig, MachineConfig, ThrottleConfig, WorktreeConfig, effective::LaunchAgents,
 };
 use crate::harness::spec::LayoutSpec;
-use crate::harness::throttle::{StartRequest, Turn, admit_blocking};
+use crate::harness::throttle::{StartRequest, Turn, admit_blocking, admit_once};
 use crate::ids::{AgentKind, FireId, LaneName, LoginName};
 use crate::store::writer::LaunchLogin;
 
@@ -39,12 +39,12 @@ pub(super) fn classify_start(
 }
 
 pub(super) fn should_forecast(class: StartClass) -> bool {
-    matches!(class, StartClass::Automated)
+    matches!(class, StartClass::Automated | StartClass::WorkflowStep)
 }
 
-pub(super) struct ForecastSeat {
-    pub(super) kind: AgentKind,
-    pub(super) account: Option<LoginName>,
+struct ForecastSeat {
+    kind: AgentKind,
+    account: Option<LoginName>,
 }
 
 pub(super) type StartGroupSpec = (AgentKind, Option<LoginName>, usize);
@@ -71,7 +71,7 @@ pub(super) fn forecast_account(
     }
 }
 
-pub(super) fn forecast_layout_seats(
+fn forecast_layout_seats(
     layout: &LayoutSpec,
     state: &crate::StatePaths,
     project_root: &Path,
@@ -154,7 +154,7 @@ pub(super) fn forecast_layout_groups(
     })
 }
 
-pub(super) fn group_forecast<'a>(
+fn group_forecast<'a>(
     seats: impl IntoIterator<Item = (&'a AgentKind, Option<&'a LoginName>)>,
 ) -> Vec<StartGroupSpec> {
     let mut groups: Vec<StartGroupSpec> = Vec::new();
@@ -215,6 +215,7 @@ pub(super) struct GateContext<'a> {
     pub(super) task: &'a str,
     pub(super) fire: Option<FireId>,
     pub(super) automation_stamped: bool,
+    pub(super) skip_capacity: bool,
 }
 
 pub(super) fn run_gate(
@@ -226,17 +227,18 @@ pub(super) fn run_gate(
     if groups.is_empty() {
         return Ok(None);
     }
+    let request = StartRequest {
+        root: ctx.root,
+        checkout: ctx.checkout,
+        groups,
+        task: ctx.task,
+        fire: ctx.fire.clone(),
+        automation_stamped: ctx.automation_stamped,
+    };
     match class {
-        StartClass::WorkflowStep | StartClass::Typed => Ok(None),
+        StartClass::Typed => Ok(None),
+        StartClass::WorkflowStep => Ok(admit_once(ctx.throttle, &request, ctx.skip_capacity)?),
         StartClass::Automated => {
-            let request = StartRequest {
-                root: ctx.root,
-                checkout: ctx.checkout,
-                groups,
-                task: ctx.task,
-                fire: ctx.fire.clone(),
-                automation_stamped: ctx.automation_stamped,
-            };
             let turn = admit_blocking(ctx.throttle, &request, |_kind, reason| {
                 let _ = interaction.notice(Notice::Warning(&format!(
                     "rimz: waiting to start: {reason}"

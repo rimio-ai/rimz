@@ -127,7 +127,6 @@ impl Fixture {
             loop_on: None,
             workflow_step: None,
             reminder_section: None,
-            throttle_turn: None,
             reader: None,
             response_receipt: false,
             launched_at: None,
@@ -483,6 +482,8 @@ fn a_session_leader_on_a_team_of_tiered_seats_is_resident() {
                 automation: None,
                 leader_run: None,
                 embedded_workflow: None,
+                skip_capacity: false,
+                workflow_base: None,
             };
             crate::launcher::resident_leader(
                 &request,

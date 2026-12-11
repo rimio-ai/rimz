@@ -854,8 +854,6 @@ allowed-dependencies = [
     "harness::owed",
     # A limit failure stores the sentence park_notice composes beside its typed cause.
     "harness::park_notice",
-    # A loop spawn request carries its start-throttle turn to the launch commit.
-    "harness::throttle",
     # The wake spawns the pass on the argv the run engine owns.
     "harness::workflow_run",
     "ids",
@@ -1064,7 +1062,7 @@ surface-budget = 1
 
 [[module]]
 path = "crates/rimz/src/harness/throttle"
-# Neutral home-wide start throttle that loop fires and workflow starts both admit through.
+# Neutral home-wide start throttle that automated starts admit through.
 allowed-dependencies = [
     "address",
     "agents",

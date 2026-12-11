@@ -38,7 +38,6 @@ pub(super) fn prepare_run_layout(
     supervised
         .reminder_section
         .clone_from(&leader.reminder_section);
-    supervised.throttle_turn.clone_from(&leader.throttle_turn);
     supervised.subagent = leader.subagent;
     supervised.force_new_tab = true;
     supervised.report = request.launch.report;
@@ -322,7 +321,7 @@ fn prepare(
         })
         .transpose()?
         .flatten();
-    let mut throttle_turn = request.throttle_turn.clone();
+    let mut throttle_turn = None;
     let mut gated = false;
     if !is_resume {
         let start_class = start_gate::classify_start(
@@ -372,14 +371,21 @@ fn prepare(
                 request.loop_task.as_deref(),
                 request.loop_fire.as_ref(),
                 caller.as_ref(),
-                fire_env.as_ref(),
+                fire_env
+                    .as_ref()
+                    .filter(|_| !matches!(starter, Starter::Workflow)),
             );
             let checkout = start_gate::existing_checkout(
-                cwd.as_deref(),
+                cwd.as_deref().or(run_layout
+                    .as_ref()
+                    .and_then(|(args, _)| args.workflow_base.as_deref())),
                 &workspace,
                 &machine_config.agents.worktree,
                 worktree_name.as_deref(),
             )?;
+            let skip_capacity = run_layout
+                .as_ref()
+                .is_some_and(|(args, _)| args.skip_capacity);
             if let Some(turn) = start_gate::run_gate(
                 start_class,
                 &start_gate::GateContext {
@@ -389,6 +395,7 @@ fn prepare(
                     task: &gate_task,
                     fire: gate_fire,
                     automation_stamped: automation.is_some(),
+                    skip_capacity,
                 },
                 &groups,
                 interaction,
@@ -1017,7 +1024,6 @@ fn prepare(
             loop_on: request.loop_on,
             workflow_step: request.workflow_step.clone(),
             reminder_section: request.reminder_section.clone(),
-            throttle_turn: throttle_turn.clone(),
             reader,
             response_receipt: agent_launched,
             launched_at: None,

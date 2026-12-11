@@ -370,6 +370,53 @@ fn a_publish_records_a_step_assist_only_for_the_calls_it_answered() {
     assert_eq!(steps(&canceled, &[]), Vec::<u64>::new());
 }
 
+#[test]
+fn task_started_run_emits_workflow_start_on_the_launch_outcome_not_the_starting_publish() {
+    use crate::harness::assist_log::Assist;
+    use crate::store::workflow_run::{Process, Starter, Work};
+
+    let mut base =
+        Record::sample(WorkflowRunId::new(), Path::new("/repo")).with_step(1, "agent", Work::Due);
+    base.open.get_mut(&1).unwrap().block = "agent".to_owned();
+    base.starter = Starter::Task {
+        task: "nightly".to_owned(),
+        fire: crate::ids::FireId::new(&crate::ids::TaskId::new()),
+        evidence: None,
+        facts: Value::Null,
+        manual: false,
+        booked_by: Vec::new(),
+        on: None,
+    };
+
+    let mut starting = base.clone();
+    starting.launches = 1;
+    starting.open.get_mut(&1).unwrap().attempt = 1;
+    starting.open.get_mut(&1).unwrap().work = Work::Starting {
+        starter: Process {
+            pid: 1,
+            start: None,
+        },
+    };
+    assert!(
+        assists(&base, &starting, &[]).is_empty(),
+        "starting publish must not emit WorkflowStart before launch outcome: {:?}",
+        assists(&base, &starting, &[])
+    );
+
+    let mut launched = starting.clone();
+    launched.open.get_mut(&1).unwrap().work = Work::Launch {
+        launches: vec!["L1".to_owned()],
+        handle: Some("@a".to_owned()),
+    };
+    let on_launch = assists(&starting, &launched, &[]);
+    assert_eq!(
+        on_launch.len(),
+        1,
+        "leaving Starting into Launch must emit one WorkflowStart: {on_launch:?}"
+    );
+    assert!(matches!(on_launch[0], Assist::WorkflowStart { .. }));
+}
+
 fn load_embedded_workflow_fixture(
     home: &Path,
 ) -> (
@@ -2397,7 +2444,7 @@ fn home_workflow_team_call_isolates_from_repo_while_repo_workflow_prefers_repo()
         attempt: 1,
     };
     let home_req = room
-        .build_open_request_for_test(BlockName::Team, &call, &project, &pin, Some("ship"))
+        .build_open_request_for_test(BlockName::Team, &call, &project, &pin, false, Some("ship"))
         .unwrap();
     assert_eq!(home_req.embedded_workflow.as_deref(), Some("ship"));
     let home_resolved = crate::harness::plan::resolve_launch(
@@ -2426,7 +2473,14 @@ fn home_workflow_team_call_isolates_from_repo_while_repo_workflow_prefers_repo()
     ));
 
     let repo_req = room
-        .build_open_request_for_test(BlockName::Team, &call, &project, &pin, Some("repo_ship"))
+        .build_open_request_for_test(
+            BlockName::Team,
+            &call,
+            &project,
+            &pin,
+            false,
+            Some("repo_ship"),
+        )
         .unwrap();
     assert_eq!(repo_req.embedded_workflow.as_deref(), Some("repo_ship"));
     let repo_resolved = crate::harness::plan::resolve_launch(

@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::room::{Admit, Ending, Launched, Look, Pin, Room, Seen, StepFacts};
 use crate::harness::block::BlockName;
 use crate::ids::WorkflowRunId;
-use crate::store::workflow_run::{Process, StepAgent, StepSeat, TimeoutSnapshot};
+use crate::store::workflow_run::{Process, Record, StepAgent, StepSeat, TimeoutSnapshot};
 
 /// Fake processes are numbered from here, past any real process id.
 pub(super) const FAKE_PID: u32 = 10_000_000;
@@ -66,6 +66,9 @@ struct Inner {
     admit_owners: Vec<(String, Option<String>)>,
     admit_dirs: Vec<(String, PathBuf)>,
     launch_answer: Option<Launched>,
+    launch_hold: Option<Launched>,
+    launch_skips: Vec<bool>,
+    shown: Vec<(Record, Record)>,
     hosts: Vec<(Pin, Process)>,
     looks: BTreeMap<String, Look>,
     look_dirs: Vec<(String, PathBuf)>,
@@ -107,6 +110,9 @@ impl Fake {
                 admit_owners: Vec::new(),
                 admit_dirs: Vec::new(),
                 launch_answer: None,
+                launch_hold: None,
+                launch_skips: Vec::new(),
+                shown: Vec::new(),
                 hosts: Vec::new(),
                 looks: BTreeMap::new(),
                 look_dirs: Vec::new(),
@@ -267,6 +273,18 @@ impl Fake {
 
     pub fn answer_next_launch(&self, launched: Launched) {
         self.inner.borrow_mut().launch_answer = Some(launched);
+    }
+
+    pub fn set_launch_hold(&self, held: Option<Launched>) {
+        self.inner.borrow_mut().launch_hold = held;
+    }
+
+    pub fn shown(&self) -> Vec<(Record, Record)> {
+        self.inner.borrow().shown.clone()
+    }
+
+    pub fn launch_skips(&self) -> Vec<bool> {
+        self.inner.borrow().launch_skips.clone()
     }
 
     pub fn launched(&self) -> Vec<Launch> {
@@ -492,6 +510,13 @@ impl Room for Fake {
         zone
     }
 
+    fn published(&self, before: &Record, after: &Record, _settled: &[u64]) {
+        self.inner
+            .borrow_mut()
+            .shown
+            .push((before.clone(), after.clone()));
+    }
+
     fn me(&self) -> Process {
         Process {
             pid: self.inner.borrow().me,
@@ -545,13 +570,16 @@ impl Room for Fake {
         object: &Value,
         checkout: &Path,
         pin: &Pin,
+        skip: bool,
         owner: Option<&str>,
     ) -> Launched {
         self.at("launch", false);
         let answer = {
             let mut inner = self.inner.borrow_mut();
-            match inner.launch_answer.take() {
-                Some(answer @ Launched::Refused(_)) => answer,
+            inner.launch_skips.push(skip);
+            let held = inner.launch_hold.clone().filter(|_| !skip);
+            match held.or_else(|| inner.launch_answer.take()) {
+                Some(answer @ (Launched::Refused(_) | Launched::Held { .. })) => answer,
                 answer => {
                     let seats = if block == BlockName::Team { 2 } else { 1 };
                     let start = inner.launches.len();

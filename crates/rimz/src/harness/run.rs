@@ -252,8 +252,6 @@ pub struct SupervisedRunRequest {
     /// The account the launch runs under; a subagent on the room default
     /// inherits its same-kind parent's.
     pub login: crate::store::writer::LaunchLogin,
-    /// The loop throttle turn this launch holds; the launch commit reports it.
-    pub throttle_turn: Option<crate::harness::throttle::Turn>,
     /// What an `agent` call asks of the launch beyond opening it.
     pub call: Option<crate::harness::call::CallSpec>,
     /// Run a team seat alone, outside any team run, as `rimz agents <team.role> --stay false`
@@ -321,7 +319,6 @@ impl SupervisedRunRequest {
             passthrough: Vec::new(),
             managed_launch,
             login: crate::store::writer::LaunchLogin::RoomDefault,
-            throttle_turn: None,
             call: None,
             team_seat_alone: false,
         }

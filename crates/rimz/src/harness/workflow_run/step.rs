@@ -466,6 +466,11 @@ fn expire(run: &Run<'_>) -> Result<bool> {
                 let log = super::command::output_log(&run.paths, step.number);
                 failure.output = Some(log.display().to_string());
             }
+            if matches!(step.work, Work::Starting { .. })
+                && matches!(block, Some(BlockName::Agent | BlockName::Team))
+            {
+                record_start(change, step.number, step.attempt, now);
+            }
             change.owe(&step.work);
             change.settle_with(
                 step.number,
@@ -578,6 +583,11 @@ fn observe(run: &Run<'_>, record: &Record, lost: &BTreeSet<u64>, seen: &[Seen]) 
         let mut wrote = false;
         for (step, decision) in decisions {
             if on_disk.open.get(&step.number) == Some(&step) {
+                if matches!(step.work, Work::Starting { .. })
+                    && matches!(block_of(&step), Some(BlockName::Agent | BlockName::Team))
+                {
+                    record_start(change, step.number, step.attempt, now);
+                }
                 decide(change, &step, decision, now);
                 wrote = true;
             }
@@ -973,12 +983,7 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
     };
     match run.room.admit(block, &step.object, &base, skip, owner) {
         Admit::Go => {}
-        Admit::Hold(reason, _) if give_up.is_some_and(|at| at <= now) => {
-            let reason = format!("the room held the launch past its give_up: {reason}");
-            let settled = failed(&failure(step, Cause::Capacity, reason));
-            return settle_unchanged(run, step, settled, now);
-        }
-        Admit::Hold(reason, kind) => return hold(run, step, Hold::Room { reason, kind }, now),
+        Admit::Hold(reason) => return room_hold(run, step, reason, None, give_up, now),
         Admit::Refuse(reason) => {
             let settled = failed(&failure(step, Cause::Invalid, reason));
             return settle_unchanged(run, step, settled, now);
@@ -998,7 +1003,7 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
         if on_disk.ended.is_some() || on_disk.open.get(&number) != Some(step) || !fits || stopping {
             return None;
         }
-        starting(change, number, attempt, &me, now);
+        starting(change, number, attempt, &me);
         change.next.launches += 1;
         Some(())
     })?;
@@ -1020,10 +1025,27 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
                 .get(&number)
                 .is_some_and(|open| open.attempt == attempt && open.work == starting)
     };
-    match run.room.launch(block, &step.object, &base, &pin, owner) {
+    match run
+        .room
+        .launch(block, &step.object, &base, &pin, skip, owner)
+    {
+        Launched::Held { reason, kind } => {
+            let restored = run.publish(|on_disk, change| {
+                mine(on_disk).then(|| {
+                    change.unseen = true;
+                    change.next.launches = change.next.launches.saturating_sub(1);
+                    change.next.open.insert(number, step.clone());
+                })
+            })?;
+            if restored.is_none() {
+                return Ok(true);
+            }
+            return room_hold(run, step, reason, kind, give_up, run.room.now());
+        }
         Launched::Started { launches, handle } => {
             let kept = run.publish(|on_disk, change| {
                 mine(on_disk).then(|| {
+                    record_start(change, number, attempt, now);
                     decide(
                         change,
                         &on_disk.open[&number],
@@ -1044,6 +1066,7 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
         Launched::Refused(reason) => {
             run.publish(|on_disk, change| {
                 mine(on_disk).then(|| {
+                    record_start(change, number, attempt, now);
                     let open = &on_disk.open[&number];
                     change.settle(number, failed(&failure(open, Cause::Invalid, reason)), now);
                 })
@@ -1057,6 +1080,7 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
                     // Nothing shows what the launch did, so this live starter hands it back.
                     run.publish(|on_disk, change| {
                         mine(on_disk).then(|| {
+                            record_start(change, number, attempt, now);
                             let open = &on_disk.open[&number];
                             decide(change, open, restart(open, on_disk.files), now);
                         })
@@ -1073,6 +1097,7 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
                     if !mine(on_disk) {
                         return None;
                     }
+                    record_start(change, number, attempt, now);
                     decide(change, &on_disk.open[&number], decision, now);
                     Some(())
                 })?;
@@ -1112,6 +1137,22 @@ fn holding(record: &Record) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
+fn room_hold(
+    run: &Run<'_>,
+    step: &OpenStep,
+    reason: String,
+    kind: Option<crate::ids::HoldKind>,
+    give_up: Option<Timestamp>,
+    now: Timestamp,
+) -> Result<bool> {
+    if give_up.is_some_and(|at| at <= now) {
+        let reason = format!("the room held the launch past its give_up: {reason}");
+        let settled = failed(&failure(step, Cause::Capacity, reason));
+        return settle_unchanged(run, step, settled, now);
+    }
+    hold(run, step, Hold::Room { reason, kind }, now)
+}
+
 /// Hold `step` by `hold`, publishing only a change.
 fn hold(run: &Run<'_>, step: &OpenStep, hold: Hold, now: Timestamp) -> Result<bool> {
     if matches!(&step.work, Work::Held { hold: current, .. } if *current == hold) {
@@ -1128,15 +1169,18 @@ fn hold(run: &Run<'_>, step: &OpenStep, hold: Hold, now: Timestamp) -> Result<bo
     Ok(published.is_some())
 }
 
-fn starting(change: &mut Change, number: u64, attempt: u32, me: &Process, now: Timestamp) {
+fn starting(change: &mut Change, number: u64, attempt: u32, me: &Process) {
     if let Some(open) = change.next.open.get_mut(&number) {
         open.attempt = attempt;
         open.work = Work::Starting {
             starter: me.clone(),
         };
     }
+}
+
+fn record_start(change: &mut Change, number: u64, attempt: u32, at: Timestamp) {
     change.entries.push(Entry {
-        at: now,
+        at,
         event: Event::Start {
             step: number,
             attempt,
@@ -1155,8 +1199,10 @@ fn start_command(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool
     let me = run.room.me();
     let attempt = step.attempt + 1;
     let started = run.publish(|on_disk, change| {
-        (on_disk.ended.is_none() && on_disk.open.get(&number) == Some(step))
-            .then(|| starting(change, number, attempt, &me, now))
+        (on_disk.ended.is_none() && on_disk.open.get(&number) == Some(step)).then(|| {
+            starting(change, number, attempt, &me);
+            record_start(change, number, attempt, now);
+        })
     })?;
     if started.is_none() {
         return Ok(true);
