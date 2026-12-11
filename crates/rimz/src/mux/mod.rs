@@ -565,13 +565,23 @@ fn pane_env_key(mux: MuxName) -> &'static str {
     }
 }
 
+fn pane_id_from_env(
+    mux: MuxName,
+    mut lookup: impl FnMut(&str) -> Option<String>,
+) -> Option<PaneId> {
+    let raw = lookup(pane_env_key(mux)).filter(|raw| !raw.is_empty())?;
+    Some(pane_from_env_value(mux, &raw))
+}
+
+fn ambient_pane_id_from(mut lookup: impl FnMut(&str) -> Option<String>) -> Option<PaneId> {
+    pane_id_from_env(MuxName::Zellij, &mut lookup)
+        .or_else(|| pane_id_from_env(MuxName::Tmux, &mut lookup))
+}
+
 /// This process's normalized pane id, read from the multiplexer's per-pane env
 /// var via `pane_from_env_value`. `None` outside a pane.
 pub fn own_pane_id(mux: MuxName) -> Option<PaneId> {
-    let raw = crate::utils::env::var(pane_env_key(mux))
-        .ok()
-        .filter(|raw| !raw.is_empty())?;
-    Some(pane_from_env_value(mux, &raw))
+    pane_id_from_env(mux, |key| crate::utils::env::var(key).ok())
 }
 
 /// This process's normalized pane id probed from whichever multiplexer's
@@ -580,7 +590,7 @@ pub fn own_pane_id(mux: MuxName) -> Option<PaneId> {
 /// hooks and script asks share; `None` outside any mux pane (CI, cron, a
 /// detached shell).
 pub fn ambient_pane_id() -> Option<PaneId> {
-    own_pane_id(MuxName::Zellij).or_else(|| own_pane_id(MuxName::Tmux))
+    ambient_pane_id_from(|key| crate::utils::env::var(key).ok())
 }
 
 #[derive(Clone, Debug)]

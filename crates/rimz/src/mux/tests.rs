@@ -467,3 +467,100 @@ fn bwrap_private_pid_namespace_cannot_prove_host_session_and_preserves_host_pid_
     assert_eq!(after.host_pid_ns.as_deref(), Some(host_ns));
     assert_eq!(after.rimz_build.as_deref(), Some("build-bwrap"));
 }
+
+#[test]
+fn unique_live_focus_prefers_rows_and_ignores_dead_ids() {
+    use crate::ids::MuxClientId;
+    use std::collections::HashSet;
+
+    let live_a = PaneId::from_parts(MuxName::Tmux, "%1");
+    let dead_b = PaneId::from_parts(MuxName::Tmux, "%2");
+    let live_c = PaneId::from_parts(MuxName::Tmux, "%3");
+    let live = HashSet::from([live_a.clone(), live_c.clone()]);
+    let row = |client: &str, pane: &PaneId| ClientPaneView {
+        client_id: MuxClientId::Tmux(client.to_owned()),
+        pane_id: pane.clone(),
+    };
+
+    assert_eq!(
+        ClientView::unique_live_focus(
+            &[row("c1", &live_a), row("c2", &dead_b)],
+            std::slice::from_ref(&live_a),
+            &live,
+        ),
+        None
+    );
+    assert_eq!(
+        ClientView::unique_live_focus(&[], &[dead_b.clone(), live_a.clone()], &live),
+        Some(live_a.clone())
+    );
+    assert_eq!(
+        ClientView::unique_live_focus(
+            &[row("c1", &live_a), row("c2", &live_a)],
+            std::slice::from_ref(&live_c),
+            &live,
+        ),
+        Some(live_a.clone())
+    );
+    assert_eq!(
+        ClientView::unique_live_focus(&[row("c1", &live_a), row("c2", &live_c)], &[], &live),
+        None
+    );
+}
+
+#[test]
+fn zellij_pane_env_beats_tmux_pane_env() {
+    let lookup = |pairs: &[(&str, &str)]| {
+        let map: BTreeMap<&str, &str> = pairs.iter().copied().collect();
+        ambient_pane_id_from(|key| map.get(key).map(|value| (*value).to_owned()))
+    };
+
+    assert_eq!(
+        lookup(&[("ZELLIJ_PANE_ID", "7"), ("TMUX_PANE", "%3")]),
+        Some(PaneId::from_parts(MuxName::Zellij, "terminal_7"))
+    );
+    assert_eq!(
+        lookup(&[("ZELLIJ_PANE_ID", ""), ("TMUX_PANE", "%3")]),
+        Some(PaneId::from_parts(MuxName::Tmux, "%3"))
+    );
+    assert_eq!(
+        lookup(&[("TMUX_PANE", "%3")]),
+        Some(PaneId::from_parts(MuxName::Tmux, "%3"))
+    );
+    assert_eq!(lookup(&[("ZELLIJ_PANE_ID", ""), ("TMUX_PANE", "")]), None);
+    assert_eq!(lookup(&[]), None);
+}
+
+#[test]
+fn focus_index_past_the_last_pane_falls_to_the_leading_pane() {
+    let pane = |cmd: &str| PaneCmd {
+        argv: vec![cmd.to_owned()],
+        name: None,
+    };
+    let layout = |focused_pane| LayoutPanes {
+        columns: vec![
+            LayoutColumn {
+                panes: vec![pane("a"), pane("b")],
+                stacked: false,
+            },
+            LayoutColumn {
+                panes: vec![pane("c")],
+                stacked: false,
+            },
+        ],
+        focused_pane,
+    };
+
+    assert_eq!(layout(0).focus_position(), 0);
+    assert_eq!(layout(2).focus_position(), 2);
+    assert_eq!(layout(3).focus_position(), 0);
+    assert_eq!(layout(9).focus_position(), 0);
+    assert_eq!(
+        LayoutPanes {
+            columns: Vec::new(),
+            focused_pane: 0,
+        }
+        .focus_position(),
+        0
+    );
+}
