@@ -14,7 +14,7 @@ Behaviour is documented per topic under `docs/internals/harness/`: [fleet.md](..
 ## The sidebar import graph
 
 - **Invariant.** The store-write gate in `cargo xtask invariants` searches every harness file the sidebar's production code imports, directly or through other harness files. A file joins that set by being imported, not by a list, so a new import from a sidebar-reached file can fail the gate in a file the change never edited.
-- A sidebar-reached file keeps its evaluation side read-only: it selects, decides, and paces, and a detached helper outside the graph does the durable mutation (an assist record included), the provider transport, and the stop. Its only writes are runtime caches through `disk::atomic::write_temp_then_rename_cache`, and its reads take no lock and run no migration.
+- A sidebar-reached file keeps its evaluation side read-only: it selects, decides, and paces, and a detached helper outside the graph does the durable mutation (an assist record included), the provider transport, and the stop. Its only writes are runtime caches through `disk::atomic::write_temp_then_rename_cache`, and its reads take no blocking lock and run no migration (a non-blocking `WorkspaceLock::try_acquire` probe dropped immediately, such as `locks/hibernate-batch.lock`, is permitted for single-flight helper election).
 
 ## Host-fired helpers
 
