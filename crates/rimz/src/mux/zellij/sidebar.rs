@@ -1,5 +1,3 @@
-//! Zellij sidebar birth, in-place recovery, and geometry convergence.
-
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -31,11 +29,6 @@ use crate::utils::time::unix_now_ms;
 const ADD_DOCK_ATTEMPTS: u32 = 2;
 const DOCK_VERIFY_SETTLE: Duration = Duration::from_millis(100);
 const CLIENT_PROBE_SETTLE: Duration = Duration::from_millis(100);
-// A single `focus-pane-id` can lag during session birth. Re-issue and confirm
-// against the attached client view within a bounded window.
-// Confirmation must outlast Zellij's background-create bootstrap-client linger.
-// A false negative only defers one recoverable add pass; a false positive can
-// leak an unmounted sidebar serve pair.
 const CLIENT_CONFIRM_WINDOW: Duration = Duration::from_millis(750);
 const GEOMETRY_REPAIR_SETTLE: Duration = Duration::from_millis(500);
 
@@ -57,8 +50,6 @@ enum MountOutcome {
 }
 
 fn sidebar_pane(panes: &[PaneTopologyPane], tab_id: u64, raw_id: u64) -> Option<&PaneTopologyPane> {
-    // Plugin panes share the integer id space (`plugin_1` beside
-    // `terminal_1`), so the terminal filter is load-bearing here.
     panes
         .iter()
         .find(|pane| pane.is_terminal() && pane.stable_tab_id == Some(tab_id) && pane.id == raw_id)
@@ -84,27 +75,12 @@ impl ZellijBackend {
         for key in crate::mux::REMOTE_CLIENT_ENV {
             spec = spec.env_remove(key);
         }
-        // The identity pin rides the spawning client's environment: the
-        // per-session server is forked from this command, and every pane is
-        // forked from the server, so panes — and the agents and in-pane hook
-        // children inside them — inherit the room's workspace transitively.
-        // A daemon-routed hook child (Codex's per-user app-server) inherits
-        // the daemon's env instead and recovers the pin from the in-pane
-        // agent process (`resolve_daemon_participant_with_pin_recovery`). Zellij has
-        // no post-birth `set-environment`, so birth is the one stamping
-        // point; a pre-pin server keeps its env and its participants fall
-        // back to the static ladder.
         for (key, value) in crate::workspace::pin_env(&opts.workspace_id, &opts.project_root) {
             spec = spec.env(key, value);
         }
         for (key, value) in &opts.extra_env {
             spec = spec.env(key, value);
         }
-        // Zellij fixes each pane's TERM at server birth from this process's
-        // environment and never re-asserts it. A non-PTY birth carries no TERM,
-        // so ncurses apps in the room see the compiled default `unknown` and
-        // shell line editing breaks. Stamp the xterm.js-compatible baseline
-        // when the birth env has none; a real terminal's TERM rides through.
         if let Some(term) = birth_term(crate::utils::env::var("TERM").ok().as_deref()) {
             spec = spec.env("TERM", term);
         }
@@ -112,35 +88,13 @@ impl ZellijBackend {
         spec
     }
 
-    /// Create the background session from a layout that puts the sidebar chrome
-    /// pane on the left and focuses the user's terminal on the right. The
-    /// layout carries the new-tab template, so new tabs are born with a sidebar
-    /// too. The sidebar pane is `close_on_exit`, so when its own process exits
-    /// the pane closes — see the self-close loop in `sidebar_pane::app`.
-    ///
-    /// Zellij parses `--default-layout` asynchronously, after the
-    /// `--create-background` client returns, and drops CLI actions silently
-    /// until `FirstClientConnected` initializes server session state. We
-    /// therefore hold the temp layout file through a bounded wait for the
-    /// sidebar pane to materialize before running post-birth queries and tab
-    /// mutations, then let it drop.
     pub(super) fn create_session_with_sidebar(
         &self,
         opts: &SidebarPaneOptions,
         background_views: &[DaemonView],
     ) -> Result<()> {
-        // Resumed agents only come back as command panes the birth layout
-        // spells out. Through 0.45.x leading background tabs (`dashboard`) are
-        // born first because detached birth honors `tab focus=true`; on 0.46+
-        // the focused tab is born first (`tab_id = 0`) and each leading view is
-        // moved left to position 0 while detached. Non-leading background views
-        // (`rimzd`) trail the birth tabs on every version. The same birth
-        // layout handles a plain room as `&[], &[]`, so every session carries
-        // the same new-tab template and sidebar/work split, with a bar unless
-        // disabled.
         let presence = self.birth_presence_options(opts)?;
         self.seed_presence_permissions(&presence);
-        // Allocate the path first so resolution observes the exact birth spec.
         let layout = TempLayoutFile::new(String::new())?;
         let spec = self.background_session_command(opts, layout.path());
         let mut plugins =
@@ -173,8 +127,6 @@ impl ZellijBackend {
             }
 
             let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-            // A racing `rimz` may have created the session first; treat that as
-            // success rather than re-injecting.
             if stderr_reports_session_exists(&stderr) {
                 return Ok(false);
             }
@@ -211,9 +163,6 @@ impl ZellijBackend {
             if created {
                 record_birth_state()?;
                 if deferred_presence {
-                    // Record desired presence identity as soon as the layout
-                    // spawns so no later fallback or concurrent caller pipes a
-                    // duplicate over the parked `load_plugins` entry.
                     self.ensure_birth_presence_plugin(&presence, true)?;
                 }
             }
@@ -297,9 +246,6 @@ impl ZellijBackend {
         layout_loaded_presence: bool,
     ) -> Result<()> {
         if layout_loaded_presence && self.unloads_plugins_without_clients() {
-            // Zellij 0.46+ parks background `load_plugins` entries until the
-            // first client attaches. Piping `--plugin` before attach cannot
-            // deduplicate against unloaded metadata and spawns a second copy.
             self.seed_presence_permissions(presence);
             self.record_presence_desired(presence);
             return Ok(());
@@ -315,10 +261,6 @@ impl ZellijBackend {
         Ok(())
     }
 
-    /// Mount a sidebar in a stable tab. A replacement can split a docked old
-    /// sidebar, leaving its geometry alone until the executor closes the old
-    /// panes. On 0.45+, a plain add anchors on a lone live work pane, then runs
-    /// the same bounded dock and width convergence as other plain adds.
     pub(super) fn add_sidebar_to_tab(
         &self,
         opts: &SidebarPaneOptions,
@@ -387,8 +329,6 @@ impl ZellijBackend {
                     .then_some(candidate)
                 })
             };
-            // Action clients can cross-talk responses: discover the mount even
-            // when the command misreports failure, and never close a hint alone.
             let (hint, spawn_err) =
                 match self.new_sidebar_pane(opts, tab_id, anchor.map(|pane| pane.id)) {
                     Ok(hint) => (hint, None),
@@ -453,8 +393,6 @@ impl ZellijBackend {
                 let _ = self.cleanup_failed_add(opts, previous);
             }
             if !replacing.is_empty() && anchor.is_some() {
-                // Its old neighbour still owns the left edge. Verify geometry
-                // only after the executor closes that neighbour.
                 return Ok(AddedSidebar {
                     pane,
                     dock: DockOutcome::Misdocked,
@@ -502,8 +440,6 @@ impl ZellijBackend {
         }))
     }
 
-    /// Poll native geometry for a newly mounted sidebar in the stable target
-    /// tab, and inside the anchor's column band for an anchored split.
     fn wait_for_mounted_sidebar(
         &self,
         opts: &SidebarPaneOptions,
@@ -566,8 +502,6 @@ impl ZellijBackend {
                 }
             }
         }
-        // A targeted split can leave its PTY unplaced. Its hint licenses only
-        // a serve-pair kill, not a pane close; an existing hint is cross-talk.
         if let Some(id) = hint
             .and_then(ZellijPaneId::terminal_id)
             .filter(|id| !before.contains(id))
@@ -582,8 +516,6 @@ impl ZellijBackend {
         listing.map(|_| ())
     }
 
-    /// Move a pane to its tab's left column — the dock position the layout
-    /// gives a sidebar at birth.
     fn dock_left(&self, session: &str, pane_id: &str) -> Result<()> {
         self.zellij_action(session)
             .args([
@@ -596,9 +528,6 @@ impl ZellijBackend {
             .map(|_| ())
     }
 
-    /// Read native geometry without a cached-roster fallback. Width judgment
-    /// uses exactly the live client-view snapshot's stable tabs, never a latch
-    /// carried over from the presence cache or the renderer's equal-width rule.
     pub(super) fn structural_geometry_listing(
         &self,
         session: &str,
@@ -627,12 +556,6 @@ impl ZellijBackend {
         Ok(listing)
     }
 
-    /// Move a `FocusedFirst`-born leading background tab (`dashboard`) left to
-    /// visual position 0 while detached so it leads visually without moving
-    /// `global_last_active_tab_id` off the focused tab (`tab_id = 0`).
-    ///
-    /// Called only by the creator of the session: `move-tab left` on a tab
-    /// already at position 0 wraps around to the far right in Zellij.
     fn lead_with_daemon_tab(&self, session: &str, view_name: &str) {
         let config = crate::config::MachineConfig::load_lenient();
         let theme = &config.theme;
@@ -715,8 +638,6 @@ impl ZellijBackend {
         }
     }
 
-    /// Seed the attached client's initial tab with its deterministic work pane.
-    /// Hidden tabs have no focus state and need no birth-time normalization.
     fn finalize_birth_focus(&self, session: &str, workspace_id: &WorkspaceId) {
         let Ok(view) = self.client_view(crate::mux::ClientFocusOptions {
             session_name: Some(session.to_owned()),
@@ -763,10 +684,6 @@ impl ZellijBackend {
         );
     }
 
-    /// Repair a kept sidebar in place. Moves must reduce live x, and the tiled
-    /// pane count bounds them. A narrow nested row can be stacked into the right
-    /// column. Width is judged only after a verified dock, on a tab viewed now.
-    /// Returns whether any repair action succeeded; live read failures propagate.
     pub(super) fn converge_sidebar_geometry(
         &self,
         opts: &SidebarPaneOptions,
@@ -920,8 +837,6 @@ impl ZellijBackend {
         )
     }
 
-    /// Existing user layouts stack only the narrow one-column repair shape.
-    /// An add can stack every work pane because it introduced the nested shape.
     fn stack_nested_work_panes(
         &self,
         opts: &SidebarPaneOptions,
@@ -976,10 +891,6 @@ impl ZellijBackend {
         }
     }
 
-    /// Undo a failed add for a pane that a fresh listing already proved is a
-    /// newly-created sidebar in the target tab: close it, then kill the spawned
-    /// serve pair attributed to that pane, returning the close's result. A
-    /// stdout-only `new-pane` hint never reaches this path.
     pub(super) fn cleanup_failed_add(&self, opts: &SidebarPaneOptions, raw_id: u64) -> Result<()> {
         let pane = PaneId::from(ZellijPaneId::Terminal(raw_id));
         let closed = self.close_pane(&opts.session_name, &pane);
@@ -1000,10 +911,6 @@ impl ZellijBackend {
         closed
     }
 
-    /// Whether `session` has a persistent attached client. A real
-    /// attach holds one client id across the confirmation window. Zellij's
-    /// transient bootstrap/action clients churn or drain within it, so an
-    /// unstable or empty roster reads detached and the add defers.
     pub(super) fn session_has_attached_client(&self, session: &str) -> bool {
         Self::confirm_attached_client(|| {
             self.client_view(crate::mux::ClientFocusOptions {
@@ -1040,11 +947,6 @@ impl ZellijBackend {
         stable_client_present(&probes)
     }
 
-    /// Clients of `session` focused on a terminal pane. A failed `list-clients`
-    /// (a dead session, no header on any retry) reads as no client, which suits
-    /// a caller that only skips its work then. A caller that must tell a dead
-    /// session from a clientless one calls `client_view` and tests
-    /// `terminal_client_ids`, as `show_view` does.
     pub(super) fn focused_terminal_client_ids(&self, session: &str) -> BTreeSet<u32> {
         self.client_view(crate::mux::ClientFocusOptions {
             session_name: Some(session.to_owned()),
@@ -1054,13 +956,6 @@ impl ZellijBackend {
         .unwrap_or_default()
     }
 
-    /// Spawn the layout's sidebar command. An anchor splits a docked sidebar
-    /// or lone work pane unfocused on 0.45+. Other adds leave placement
-    /// unspecified: 0.44.3 directional placement with `--tab-id` can leave its
-    /// PTY unmounted; 0.45+ multi-pane adds rely on stacking repair, and a lone
-    /// anchored miss retries as a plain tab-targeted add.
-    /// Returns the created pane id Zellij prints (for example, `terminal_58`) as
-    /// a hint only: concurrent action clients can cross-talk.
     fn new_sidebar_pane(
         &self,
         opts: &SidebarPaneOptions,
@@ -1094,9 +989,6 @@ impl ZellijBackend {
         Ok(parse_new_pane_id(&String::from_utf8_lossy(&output.stdout)))
     }
 
-    /// Converge one currently viewed sidebar to its bounded step, with live
-    /// geometry feedback between resize steps. Hidden tabs belong to renderers.
-    /// Returns whether a resize succeeded.
     pub(super) fn converge_sidebar_widths_stepwise(
         &self,
         opts: &WidthSyncOptions,
@@ -1141,8 +1033,6 @@ impl ZellijBackend {
             if !sidebar_width_off_spec(cols, target_cols, zellij_resize_stop_step_cols(view_cols)) {
                 break;
             }
-            // Defensive only: reverse once if a future backend delta exceeds
-            // the ceiling stop estimate.
             let regressed = last_cols
                 .is_some_and(|last_cols| width_step_regressed(last_cols, cols, target_cols));
             let grow = cols < target_cols;
@@ -1157,8 +1047,6 @@ impl ZellijBackend {
                         }
                     });
             if no_progress {
-                // Allow one settle and a second native read before treating
-                // an unchanged width as pinned at a backend minimum.
                 if !settled_once_on_unchanged_width {
                     settled_once_on_unchanged_width = true;
                     std::thread::sleep(MOUNT_POLL_STEP);
@@ -1180,8 +1068,6 @@ impl ZellijBackend {
             {
                 if transient_retries < TRANSIENT_MAX_RETRIES {
                     transient_retries += 1;
-                    // A failed CLI may still have reached the server. Read
-                    // native geometry before choosing the next step.
                     last_cols = None;
                     last_step_grow = None;
                     continue;
@@ -1212,18 +1098,6 @@ impl ZellijBackend {
             .map(|_| ())
     }
 
-    /// Block until Zellij has materialized the layout's sidebar pane alongside a
-    /// second live terminal, so the caller's temp layout file stays on disk
-    /// until Zellij has demonstrably parsed it and server actions stop dropping
-    /// empty replies before `FirstClientConnected`. Returns `true` once that
-    /// signal appears, `false` if the [`SIDEBAR_LAYOUT_TIMEOUT`] ceiling
-    /// elapses first. Reads the server's pane list, independent of the
-    /// presence-plugin cache.
-    ///
-    /// The predicate gates on *our* sidebar chrome pane (a default/fallback
-    /// birth carries none) counted with the same `is_live_terminal` filter the
-    /// roster applies, so "materialized" means the server listed the two live
-    /// panes — no held/exited pane slips the gate.
     pub(super) fn wait_for_sidebar_layout(&self, session_name: &str) -> bool {
         self.wait_for_sidebar_layout_within(session_name, SIDEBAR_LAYOUT_TIMEOUT)
     }
@@ -1259,9 +1133,6 @@ impl ZellijBackend {
         false
     }
 
-    /// Whether `session` already holds a tab named `tab_name`. A RimZ background
-    /// view is idempotent on its name, so a relaunch into a session carrying it
-    /// is skipped.
     pub(super) fn session_has_named_tab(&self, session: &str, tab_name: &str) -> Result<bool> {
         let config = crate::config::MachineConfig::load_lenient();
         let theme = &config.theme;

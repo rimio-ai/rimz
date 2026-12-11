@@ -874,8 +874,6 @@ fn session_layout_focused_first_places_leading_dashboard_at_position_one_and_dae
         )]),
     ];
 
-    // No resumed channels: working tab takes tab_id 0, dashboard takes position 1
-    // (for one move-tab left), and trailing rimzd sits after working.
     let work_first =
         render_session_layout(&sidebar, &views, &[], None, BirthTabOrder::FocusedFirst)
             .expect("render focused-first layout with dashboard and daemons");
@@ -890,8 +888,6 @@ fn session_layout_focused_first_places_leading_dashboard_at_position_one_and_dae
         "expected [work, dashboard, rimzd] before move-tab:\n{work_first}",
     );
 
-    // With resumed channels: focused resume[0] takes tab_id 0, dashboard sits at
-    // position 1 so one move-tab left yields [dashboard, #feature, #root, work, rimzd].
     let resume = vec![
         resume_tab(
             "#feature",
@@ -924,7 +920,6 @@ fn session_layout_focused_first_places_leading_dashboard_at_position_one_and_dae
         "expected [#feature, dashboard, #root, work, rimzd]:\n{resume_first}",
     );
 
-    // Without background views, FocusedFirst is identical to DaemonFirst.
     let no_daemon_focused =
         render_session_layout(&sidebar, &[], &resume, None, BirthTabOrder::FocusedFirst).unwrap();
     let no_daemon_default =

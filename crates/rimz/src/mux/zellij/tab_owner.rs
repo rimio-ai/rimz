@@ -1,5 +1,3 @@
-//! Session-scoped tab-name ownership in the room runtime cache.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::time::Duration;
@@ -165,8 +163,6 @@ mod tests {
         const CONTENTION_TEST_LOCK_WAIT: Duration = crate::disk::lock::LOCK_TIMEOUT;
         let dir = tempfile::tempdir().unwrap();
         let runtime = runtime(dir.path());
-        // The last of 16 writers queues behind every other hold, so production's tab-chrome
-        // bound would time this test against load; the property is that no record is lost.
         std::thread::scope(|scope| {
             for id in 0..16 {
                 let runtime = &runtime;

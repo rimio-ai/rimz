@@ -1,5 +1,3 @@
-//! Read-only resolution of the background plugins a birth layout must preserve.
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -9,9 +7,7 @@ use crate::mux::CommandSpec;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum DefaultBackgroundPlugins {
-    /// Zellij 0.44.2 through 0.45.x built-in default: `zellij:link`.
     Link,
-    /// Zellij 0.46.0+ built-in default: `"zellij:bars" { role "link"; }`.
     BarsLink,
 }
 

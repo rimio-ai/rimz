@@ -29,7 +29,6 @@ fn resolves_config_precedence_defaults_verbatim_and_unknown_lists() {
             env.get(key).cloned()
         })
     };
-    // An existing first directory with no file stops the search.
     let initial = lookup(&env);
     assert!(
         initial.is_some(),

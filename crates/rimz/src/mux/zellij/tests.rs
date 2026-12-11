@@ -219,7 +219,6 @@ exit 0
         ))
     };
 
-    // 1. Detached 0.46.1: returns Current immediately without dumping or waiting.
     let room = TestRoom::new();
     let (temp, shim) = make_shim("0.46.1", "");
     let started = std::time::Instant::now();
@@ -244,7 +243,6 @@ exit 0
         "detached 0.46 probe must not broadcast dump_topology:\n{log}"
     );
 
-    // 2. Attached 0.46.1: still probes and reports Silent when no publication lands.
     let room = TestRoom::new();
     let (attached_temp, attached_shim) = make_shim("0.46.1", "printf '2 terminal_5 zsh\\n'");
     let attached =
@@ -258,7 +256,6 @@ exit 0
         "{attached_log}"
     );
 
-    // 3. Detached 0.45.1: pre-0.46 keeps probing (plugins stay loaded without clients).
     let room = TestRoom::new();
     let (legacy_temp, legacy_shim) = make_shim("0.45.1", "");
     let legacy =
@@ -288,11 +285,8 @@ fn socket_listing_fixture(reply: &str) -> (tempfile::TempDir, ZellijBackend, Pat
     let (temp, shim) = support::zellij_shim(&format!(
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$(dirname \"$0\")/zellij.log\"\n{reply}\n"
     ));
-    // Put the runtime dir in a subdirectory: the shim lives at `temp/zellij`,
-    // where `$XDG_CACHE_HOME/zellij` would otherwise land.
     let mut backend =
         ZellijBackend::with_program_and_runtime_for_test(&shim, runtime_dir_beside_shim(&temp));
-    // The fixture must never create an entry under an inherited socket root.
     backend.socket_dir = Some(temp.path().join("sock"));
     let socket = socket::spec_socket_path(&backend.cmd(), "room");
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
@@ -350,8 +344,6 @@ fn listing_permission_denied_names_the_child_socket_directory() {
 #[cfg(unix)]
 #[test]
 fn delete_session_does_not_hide_socket_denial() {
-    // Upstream `delete-session --force` ignores a denied connect and still
-    // removes the resurrection cache, so the probe must run before it.
     for reply in [
         "printf 'Session room not found\\n' >&2; exit 1",
         "printf 'Session: \"room\" successfully deleted.\\n'",
@@ -516,9 +508,6 @@ fn seed_backend_session_index(backend: &ZellijBackend, entries: &[(&str, Option<
 #[cfg(unix)]
 #[test]
 fn listing_deduplicates_046_id_socket_maps_unlisted_id_and_skips_lock_files() {
-    // Reproduces the bug report: `zellij list-sessions` reports `probe-room`,
-    // while `contract_version_1/` holds its 12-hex ID socket `ee17a3f16811`
-    // and lock file `.ee17a3f16811.lock`.
     let (temp, mut backend, name_socket) =
         socket_listing_fixture("printf 'probe-room [Created 2m ago]\\n'");
     seed_backend_session_index(&backend, &[("probe-room", Some("ee17a3f16811"))]);
@@ -534,8 +523,6 @@ fn listing_deduplicates_046_id_socket_maps_unlisted_id_and_skips_lock_files() {
         "a listed session must not be duplicated by its 0.46 ID socket"
     );
 
-    // An unlisted accepting 0.46 socket is reported under its indexed name,
-    // while an unindexed socket keeps its basename (0.45 behaviour).
     let (_temp2, mut backend2, name_socket2) =
         socket_listing_fixture("printf 'No active zellij sessions found.\\n' >&2; exit 1");
     seed_backend_session_index(&backend2, &[("probe-room", Some("ee17a3f16811"))]);
@@ -561,7 +548,6 @@ fn liveness_and_delete_probe_046_session_id_socket() {
     let id_socket = name_socket.with_file_name("ee17a3f16811");
     let _listener = std::os::unix::net::UnixListener::bind(&id_socket).unwrap();
 
-    // `spec_socket_path` resolves the indexed ID; an unknown session falls back to its name.
     let spec = backend.cmd();
     assert_eq!(socket::spec_socket_path(&spec, "probe-room"), id_socket);
     assert_eq!(
@@ -569,7 +555,6 @@ fn liveness_and_delete_probe_046_session_id_socket() {
         name_socket.with_file_name("unknown-room")
     );
 
-    // Accepting ID socket proves liveness without running `list-sessions`.
     backend.socket_connect = Some(|_| Ok(()));
     assert_eq!(
         backend.session_liveness("probe-room").unwrap(),
@@ -580,7 +565,6 @@ fn liveness_and_delete_probe_046_session_id_socket() {
         0
     );
 
-    // Denied ID socket fails both liveness and delete before running `delete-session`.
     backend.socket_connect = Some(denied_connect);
     assert!(matches!(
         backend.session_liveness("probe-room"),
@@ -599,7 +583,6 @@ fn liveness_and_delete_probe_046_session_id_socket() {
 #[cfg(unix)]
 #[test]
 fn refused_live_session_tracks_046_id_socket_and_ignores_lock_files() {
-    // `--session probe-room` with an indexed ID socket reruns until the action lands.
     let (temp, backend) = counting_action_shim(&format!(
         "if [ \"$n\" -lt 3 ]; then {REFUSE}; fi; printf 'done\\n'"
     ));
@@ -614,8 +597,6 @@ fn refused_live_session_tracks_046_id_socket_and_ignores_lock_files() {
     assert_eq!(output.stdout, b"done\n");
     assert_eq!(action_runs(&temp), 3);
 
-    // Without `--session`, a leftover `.<id>.lock` regular file is NOT a live socket
-    // and must not trigger pre-dispatch refusal reruns; an actual socket still does.
     let (temp_lock, backend_lock) = counting_action_shim(REFUSE);
     let sock_dir = temp_lock.path().join("sock/contract_version_1");
     std::fs::create_dir_all(&sock_dir).unwrap();
@@ -1861,7 +1842,6 @@ fn list_panes_joins_ownership_by_stable_id_on_cached_and_native_paths() {
     let panes = r#"[{"id":7,"tab_id":42,"tab_position":3,"stable_tab_id":42,"tab_name":"debugger"},{"id":8,"tab_id":43,"tab_position":4,"tab_name":"legacy"}]"#;
     let (_temp, shim) = support::pane_roster_shim(panes);
     let backend = room.backend(&shim);
-    // The legacy pane lacks the new identity in the cache, but the native row has it.
     let cached = panes
         .replace("\"tab_id\":42,", "")
         .replace("\"tab_id\":43,", "");
@@ -2711,7 +2691,6 @@ exit 0
     );
 }
 
-/// Every logged line but a version probe is `--session <session> action …`.
 #[cfg(unix)]
 fn assert_actions_name(log: &str, session: &str) {
     let prefix = format!("--session {session} action ");
@@ -2724,8 +2703,6 @@ fn assert_actions_name(log: &str, session: &str) {
     }
 }
 
-/// A shim that answers the version probe with `version` and logs every other
-/// argv, with one client on `terminal_9` and panes 7 and 9 to list.
 #[cfg(unix)]
 fn versioned_action_shim(version: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     zellij_shim(&format!(
@@ -2974,7 +2951,6 @@ exit 0
 #[cfg(unix)]
 #[test]
 fn wait_for_sidebar_layout_bounds_empty_replies_and_fails_fast_on_absence() {
-    // Non-transient absence exits immediately without polling `list-panes`.
     let room = TestRoom::new();
     let (absent_temp, absent_shim) = zellij_shim(
         r#"#!/bin/sh
@@ -2993,7 +2969,6 @@ exit 0
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(command_count(&shim_log(&absent_temp), LIST_PANES), 0);
 
-    // Persistent empty `list-panes` replies on a live session stop at the bound.
     let (empty_temp, empty_shim) = zellij_shim(
         r#"#!/bin/sh
 dir=$(dirname "$0")
@@ -3578,7 +3553,6 @@ fn reconcile_rejects_a_terminal_without_a_stable_tab_id() {
 #[cfg(unix)]
 #[test]
 fn reconcile_sidebars_defers_detached_adds_and_geometry_repairs() {
-    // fa15860b2: detached geometry repairs defer alongside missing-sidebar adds.
     let (report, log) = detached_reconcile_with_off_spec_sidebar(true);
     assert_eq!(
         report,
@@ -3612,8 +3586,6 @@ fn detached_geometry_only_deferral_counts_no_deferred_add() {
     );
 }
 
-/// Reconcile a detached room whose tab 0 holds an off-spec sidebar, and with
-/// `sidebarless_tab` a second tab that has none.
 #[cfg(unix)]
 fn detached_reconcile_with_off_spec_sidebar(
     sidebarless_tab: bool,
@@ -5339,8 +5311,6 @@ fn open_tab_retries_a_foreign_list_reply() {
 #[cfg(unix)]
 #[test]
 fn open_tab_finds_a_new_tab_on_a_reused_id() {
-    // Zellij numbers a new tab after the highest live id, so closing the
-    // last tab mid-call hands its id to the new one.
     assert_open_tab_reply("", false, &[("old", 7)], &[("work", 7)], Some(7));
 }
 
@@ -5519,7 +5489,6 @@ esac
     assert!(!log.contains("action close-tab --tab-id 2"), "{log}");
 }
 
-/// The tab close names the stable id of the tab holding the pane, never its position.
 #[cfg(unix)]
 #[test]
 fn tab_of_a_pane_is_closed_by_its_stable_id() {
@@ -5885,7 +5854,6 @@ exit 0
         )
     };
 
-    // 0.46.1 with zero attached clients: falls back to authoritative list-panes without dumping.
     let room = TestRoom::new();
     let (temp, shim) = zellij_shim(&shim_body("0.46.1", ""));
     let backend = room.backend(&shim);
@@ -5907,7 +5875,6 @@ exit 0
         "detached 0.46+ fallback should not send a futile topology dump pipe:\n{log}"
     );
 
-    // 0.45.1 with zero attached clients keeps the plugin dump/wait contract.
     let room = TestRoom::new();
     let (temp, shim) = zellij_shim(&shim_body("0.45.1", ""));
     let backend = room.backend(&shim);
@@ -5927,7 +5894,6 @@ exit 0
     );
     assert!(shim_log(&temp).contains("rimz:dump_topology"));
 
-    // 0.46.1 with an attached client still requires the presence plugin and fails fast if silent.
     let room = TestRoom::new();
     let (temp, shim) = zellij_shim(&shim_body("0.46.1", "printf '2 terminal_1 sh\\n'"));
     let backend = room.backend(&shim);
@@ -5973,8 +5939,6 @@ exit 0
         ))
     };
 
-    // 0.46.1 detached birth: birth layout already embeds load_plugins, so neither birth nor a
-    // matching detached re-entry pipes a duplicate instance; attaching restores piping.
     let room = TestRoom::new();
     let (temp, shim) = make_shim("0.46.1", "");
     let backend = room.backend(&shim);
@@ -6009,7 +5973,6 @@ exit 0
         "0.46.1 detached re-entry with matching desired identity must not pipe a duplicate:\n{log}"
     );
 
-    // 0.46.1 plain detached session with no prior presence-desired.json still pipes once.
     let plain_room = TestRoom::new();
     let (plain_temp, plain_shim) = make_shim("0.46.1", "");
     let plain_backend = plain_room.backend(&plain_shim);
@@ -6033,7 +5996,6 @@ exit 0
         "plain detached session without birth desired identity must still pipe once"
     );
 
-    // 0.46.1 with an attached client still pipes even when desired identity matches.
     let (attached_temp, attached_shim) = make_shim("0.46.1", "printf '2 terminal_1 sh\\n'");
     let attached_backend = room.backend(&attached_shim);
     attached_backend
@@ -6047,7 +6009,6 @@ exit 0
         "attached 0.46.1 re-entry must still pipe to the live instance"
     );
 
-    // 0.45.1 detached birth preserves the pre-0.46 boot pipe.
     let legacy_room = TestRoom::new();
     let (legacy_temp, legacy_shim) = make_shim("0.45.1", "");
     legacy_room
@@ -6092,9 +6053,6 @@ exit 1
     let stale_clients_ms =
         now_ms.saturating_sub(super::CLIENT_SCOPED_CACHED_CLIENTS_FRESH.as_millis() as u64 + 1_000);
 
-    // 1. 0.46.1 with non-empty clients older than CLIENT_SCOPED_CACHED_CLIENTS_FRESH: keep the
-    //    cached pane roster, drop client_view and session_focus so the producer samples live
-    //    list-clients and detects full detach.
     let room = TestRoom::new();
     room.write_cache(
         stale_clients_ms,
@@ -6121,7 +6079,6 @@ exit 1
     );
     assert!(listing.session_focus.is_none());
 
-    // 2. 0.46.1 with fresh non-empty clients keeps client_view with zero subprocesses.
     let room = TestRoom::new();
     room.write_cache(
         now_ms,
@@ -6154,8 +6111,6 @@ exit 1
         shim_log(&fresh_temp)
     );
 
-    // 3. 0.46.1 with older empty clients revalidates through list-clients and, when that probe
-    //    fails, retains the zero-client view.
     let room = TestRoom::new();
     room.write_cache(
         stale_clients_ms,
@@ -6187,7 +6142,6 @@ exit 1
         1
     );
 
-    // 4. 0.45.1 keeps older non-empty clients intact (plugin survives detach there).
     let room = TestRoom::new();
     room.write_cache(
         stale_clients_ms,
@@ -6259,9 +6213,6 @@ exit 0
         now_ms.saturating_sub(super::CLIENT_SCOPED_CACHED_CLIENTS_FRESH.as_millis() as u64 + 1_000);
     let live_panes_json = r#"[{"id":7,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"zsh","pane_columns":60,"pane_x":0},{"id":8,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"detached-new","pane_columns":60,"pane_x":60}]"#;
 
-    // 1. Detached 0.46.1 with a fresh cache (> 3 s, well inside 150 s) holding an older roster
-    //    returns the authoritative listing regardless of whether the cache held non-empty clients,
-    //    empty clients, or none.
     for (label, cached_clients) in [
         ("non-empty clients", Some(non_empty_clients.clone())),
         ("empty clients", Some(empty_clients)),
@@ -6316,9 +6267,6 @@ exit 0
         );
     }
 
-    // 2. Attached 0.46.1 with a cache > 3 s old revalidates once with list-clients, keeps the
-    //    cached pane roster without running list-panes, and carries the live client view so
-    //    downstream does not run list-clients a second time.
     let room = TestRoom::new();
     room.write_cache(
         revalidation_ms,
@@ -6359,7 +6307,6 @@ exit 0
         "attached 0.46 read must keep cached panes:\n{attached_log}"
     );
 
-    // 3. Detached 0.45.1 keeps the cached roster with zero subprocesses beyond version.
     let room = TestRoom::new();
     room.write_cache(
         revalidation_ms,
@@ -6474,10 +6421,6 @@ fn birth_waits_through_empty_listings_before_recording_owners_and_leading_daemon
 
     for (version, is_046) in [("0.45.1", false), ("0.46.1", true)] {
         let room = TestRoom::new();
-        // Simulate Zellij 0.46's pre-FirstClientConnected window: the first 7
-        // `list-panes` probes (past `TRANSIENT_EMPTY_ATTEMPTS = 5`) exit 0 with
-        // empty stdout, probe 8 returns `[]` before ApplyLayout finishes, and
-        // probe 9+ returns the materialized layout panes.
         let (temp, shim) = zellij_shim(&format!(
             r#"#!/bin/sh
 dir=$(dirname "$0")
@@ -6610,8 +6553,6 @@ exit 0
         ))
     };
 
-    // 1. Both 0.45.1 and 0.46.1 clear a previous incarnation's pane-topology.json and
-    //    presence-desired.json at birth (normal load_plugins path).
     for (version, is_046) in [("0.45.1", false), ("0.46.1", true)] {
         let room = TestRoom::new();
         room.write_cache(
@@ -6670,10 +6611,6 @@ exit 0
         }
     }
 
-    // 2. 0.46.1 rebirth when background_plugins::resolve returns None (explicit missing
-    //    ZELLIJ_CONFIG_FILE, so birth layout carries no load_plugins): clearing the previous
-    //    incarnation's matching presence-desired.json makes the boot-pipe fallback fire once, and a
-    //    follow-up ensure defers.
     let room = TestRoom::new();
     let (temp, shim) = make_shim("0.46.1");
     let backend = room.backend(&shim);
@@ -6696,7 +6633,6 @@ exit 0
         &crate::config::MachineConfig::default(),
         &sidebar.project_root,
     );
-    // Pre-seed a matching desired identity and dead topology from the crashed room.
     backend.record_presence_desired(&presence_opts);
     room.write_cache(
         unix_now_ms(),
@@ -6831,8 +6767,6 @@ fn zellij_client_options_never_enable_xor_booleans() {
     }
 }
 
-/// A shim that counts its `action` runs in `runs` and answers each with
-/// `answer`, a shell fragment that may read the count as `$n`.
 #[cfg(unix)]
 fn counting_action_shim(answer: &str) -> (tempfile::TempDir, ZellijBackend) {
     let (temp, shim) = zellij_shim(&format!(
@@ -6843,7 +6777,6 @@ echo "$n" > "$dir/runs"
 {answer}
 "#
     ));
-    // The shim is `zellij` in the temp dir, where the socket base would land.
     let backend =
         ZellijBackend::with_program_and_runtime_for_test(&shim, runtime_dir_beside_shim(&temp));
     (temp, backend)
@@ -6858,8 +6791,6 @@ fn action_runs(temp: &tempfile::TempDir) -> u32 {
         .expect("numeric run count")
 }
 
-/// Pin `spec`'s socket directory inside the fixture, so no socket entry lands
-/// in a `ZELLIJ_SOCKET_DIR` the test process inherited.
 #[cfg(unix)]
 fn pinned(temp: &tempfile::TempDir, spec: CommandSpec) -> CommandSpec {
     spec.env(
@@ -6868,7 +6799,6 @@ fn pinned(temp: &tempfile::TempDir, spec: CommandSpec) -> CommandSpec {
     )
 }
 
-/// Put a socket-dir entry for `session` where a pinned command looks.
 #[cfg(unix)]
 fn leave_session_socket(temp: &tempfile::TempDir, session: &str) {
     let socket = socket::spec_socket_path(&pinned(temp, CommandSpec::new("zellij")), session);
@@ -6887,7 +6817,6 @@ fn a_spec_socket_path_follows_the_commands_own_environment() {
         socket::spec_socket_path(&set, "room"),
         Path::new("/s/contract_version_1/room")
     );
-    // A removed key is unset in the child whatever this process exports.
     let removed = spec.env_remove("ZELLIJ_SOCKET_DIR");
     let xdg_home = if cfg!(target_os = "linux") {
         "/x/zellij/contract_version_1/room"
@@ -6963,7 +6892,6 @@ fn a_refusal_that_never_clears_stops_at_its_bound() {
 #[cfg(unix)]
 #[test]
 fn an_absent_session_and_an_unrelated_failure_are_answered_once() {
-    // No socket: the session is gone, and its refusal is the answer.
     let (temp, backend) = counting_action_shim(REFUSE);
     let err = pinned(&temp, backend.zellij_action("rimz-test"))
         .arg("new-pane")
@@ -6975,7 +6903,6 @@ fn an_absent_session_and_an_unrelated_failure_are_answered_once() {
     );
     assert_eq!(action_runs(&temp), 1);
 
-    // Another session's socket does not vouch for the named one.
     leave_session_socket(&temp, "rimz-other");
     pinned(&temp, backend.zellij_action("rimz-test"))
         .arg("new-pane")
@@ -6983,7 +6910,6 @@ fn an_absent_session_and_an_unrelated_failure_are_answered_once() {
         .expect_err("absent session beside a live one");
     assert_eq!(action_runs(&temp), 2);
 
-    // A live session's own failure may follow a dispatched action.
     let (temp, backend) = counting_action_shim("printf 'pane not found\\n' >&2; exit 1");
     leave_session_socket(&temp, "rimz-test");
     pinned(&temp, backend.zellij_action("rimz-test"))
@@ -6992,7 +6918,6 @@ fn an_absent_session_and_an_unrelated_failure_are_answered_once() {
         .expect_err("unrelated failure");
     assert_eq!(action_runs(&temp), 1);
 
-    // The banner on a successful exit is the caller's to classify.
     let (temp, backend) = counting_action_shim("printf 'There is no active session!\\n' >&2");
     leave_session_socket(&temp, "rimz-test");
     pinned(&temp, backend.zellij_action("rimz-test"))
@@ -7029,8 +6954,6 @@ fn planned_resume_tab(label: &str, panes: usize) -> crate::mux::ResumeTab {
 fn resume_confirmation_counts_work_panes_per_live_tab() {
     use crate::mux::{ResumeTabShape, ResumeTabUnconfirmed, confirm_resume_tab_shapes};
 
-    // `#seeded` holds two agents beside its sidebar, a plugin, a float, and an
-    // exited pane; `#thin` holds one agent and wears a status glyph.
     let theme = crate::config::ThemeConfig::default();
     let glyph = format!(
         " {}",
@@ -7073,7 +6996,6 @@ fn resume_confirmation_counts_work_panes_per_live_tab() {
     assert_eq!(
         confirm_resume_tab_shapes(&planned, &live),
         [
-            // Two planned namesakes against one live tab confirm neither.
             Err(ResumeTabUnconfirmed::IncompleteNamesakes {
                 opened: 1,
                 planned: 2
@@ -7096,7 +7018,6 @@ fn resume_confirmation_counts_work_panes_per_live_tab() {
 fn resume_confirmation_waits_for_panes_and_fails_every_tab_on_a_dead_listing() {
     use crate::mux::ResumeTabUnconfirmed;
 
-    // The tab lists with one pane first, then with both.
     let (temp, shim) = zellij_shim(
         r##"#!/bin/sh
 dir=$(dirname "$0"); printf '%s\n' "$*" >> "$dir/zellij.log"

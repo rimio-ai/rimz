@@ -200,18 +200,10 @@ fn current_clients_override_conflicting_legacy_focus() {
     );
 }
 
-/// The topology cache is a wire format shared with the
-/// `rimz-presence-zellij` wasm plugin, which keeps its own deployment
-/// lifetime: a running older plugin writes payloads this host must read, and
-/// a newer plugin writes fields an older host must tolerate. Each row parses
-/// a payload, re-serializes it, and checks every pointer survives the trip —
-/// `None` meaning the key must not be emitted at all.
 #[test]
 fn topology_wire_format_survives_plugin_generation_skew() {
     use serde_json::{Value, json};
 
-    /// Pointers into the re-serialized payload, each with the value it must
-    /// carry — `None` when the key must not be emitted at all.
     type Pointers<'a> = &'a [(&'a str, Option<Value>)];
 
     let cases: &[(&str, &str, Pointers)] = &[
@@ -304,8 +296,6 @@ fn topology_wire_format_survives_plugin_generation_skew() {
 
 #[test]
 fn client_view_derives_presence_from_distinct_views() {
-    // Neither `human_clients` nor `viewed_panes` is published, so both
-    // derive from `views` — and the repeated client_id counts once.
     let cache: PaneTopologyCache = serde_json::from_str(
         r#"{"session_name":"rimz-test","produced_at_ms":42,"clients":{"views":[
             {"client_id":3,"pane_id":{"kind":"terminal","id":7}},
@@ -438,9 +428,6 @@ fn cached_client_view_joins_attached_clients_and_rejects_withheld_or_stale_cache
     write_pane_topology_cache(&runtime, &cache).unwrap();
     assert!(backend.cached_client_view(&runtime, "rimz-test").is_none());
 
-    // Clients-only deserialization skips `panes`: even malformed pane
-    // entries still produce `(produced_at_ms, ClientView)` and count one
-    // topology cache read.
     crate::disk::atomic::write_temp_then_rename_cache(
         &pane_topology_cache_path(&runtime),
         &serde_json::json!({

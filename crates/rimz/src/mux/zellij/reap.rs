@@ -1,10 +1,3 @@
-//! Pre-attach retirement of orphaned Zellij clients from one remote lineage.
-//!
-//! Zellij 0.44 can reuse a client id before stale queued removals for the old
-//! client have drained. A replacement remote attach therefore retires its
-//! same-device predecessor and waits for `list-clients` to observe the removal
-//! before registering the new client.
-
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::time::{Duration, Instant};
@@ -18,7 +11,6 @@ const PROCESS_POLL_STEP: Duration = Duration::from_millis(50);
 const CLIENT_POLL_STEP: Duration = Duration::from_millis(100);
 const CLIENT_QUERY_TIMEOUT: Duration = Duration::from_millis(250);
 
-/// Evidence collected while retiring same-lineage predecessor clients.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReapOutcome {
     pub killed_pids: Vec<u32>,
@@ -29,10 +21,6 @@ pub struct ReapOutcome {
     pub errors: Vec<String>,
 }
 
-/// Retire every same-lineage `zellij attach <session> options ...` process and
-/// wait until the server's human-client count proves their removals drained.
-/// Failures stay in the returned evidence so the attach seam can proceed while
-/// recording the degraded cleanup.
 pub fn reap_lineage_clients(
     engine: &dyn MuxBackend,
     session_name: &str,

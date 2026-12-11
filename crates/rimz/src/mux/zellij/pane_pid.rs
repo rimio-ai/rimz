@@ -1,11 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// Resolves Zellij pane references to tmux-style pane root pids.
-///
-/// Zellij reports no pane pid. The resolver matches a pane's foreground
-/// command against the session server's process forest, then walks up to the
-/// direct child of the session's `zellij --server <socket>` process.
 pub struct ZellijPaneResolver<'a> {
     procs: &'a [crate::proc::ProcInfo],
     server_pid: u32,
@@ -15,10 +10,6 @@ pub struct ZellijPaneResolver<'a> {
 }
 
 impl<'a> ZellijPaneResolver<'a> {
-    /// `None` when the session's `zellij --server <socket>` process is not in
-    /// `procs`. Pure over its inputs: callers supply any non-display
-    /// `server_socket_name` (such as Zellij 0.46+'s session ID from
-    /// [`MuxBackend::server_socket_name`](crate::mux::MuxBackend::server_socket_name)).
     pub fn new(
         procs: &'a [crate::proc::ProcInfo],
         children: &HashMap<u32, Vec<u32>>,
@@ -38,14 +29,10 @@ impl<'a> ZellijPaneResolver<'a> {
         })
     }
 
-    /// Pre-mark a root pid taken by another pane.
     pub fn claim(&mut self, root: u32) {
         self.claimed.insert(root);
     }
 
-    /// Resolves a pane's root pid from its foreground cmdline and reported cwd.
-    ///
-    /// The winner is marked claimed. `None` means no match or ambiguity.
     pub fn resolve(
         &mut self,
         command: &str,
@@ -103,10 +90,6 @@ fn unique_candidate_roots(candidates: &[(u32, u32)]) -> Vec<u32> {
     roots
 }
 
-/// The pid of the session's Zellij server: the same-uid process whose cmdline
-/// is `zellij --server <socket>` with the socket's file name equal to the
-/// session name or its 0.46+ session ID. The uid gate keeps a same-named
-/// session of another user from being walked.
 pub(in crate::mux) fn zellij_server_pid(
     procs: &[crate::proc::ProcInfo],
     session_name: &str,
@@ -122,9 +105,6 @@ pub(in crate::mux) fn zellij_server_pid(
         .map(|p| p.pid)
 }
 
-/// Whether a cmdline runs the Zellij server for `session_name` —
-/// `<path>/zellij --server <socket>` with `basename(socket)` equal to
-/// `session_name` or its 0.46+ `session_id`.
 fn cmdline_is_session_server(cmdline: &str, session_name: &str, session_id: Option<&str>) -> bool {
     let mut tokens = cmdline.split_whitespace();
     let is_zellij = tokens
@@ -146,8 +126,6 @@ fn cmdline_is_session_server(cmdline: &str, session_name: &str, session_id: Opti
     socket_name == session_name || session_id.is_some_and(|id| !id.is_empty() && socket_name == id)
 }
 
-/// Every descendant of `root` in the ppid→children map — the session server's
-/// process forest, one tree per pane.
 fn descendants(children: &HashMap<u32, Vec<u32>>, root: u32) -> HashSet<u32> {
     let mut out = HashSet::new();
     let mut stack = vec![root];
@@ -161,9 +139,6 @@ fn descendants(children: &HashMap<u32, Vec<u32>>, root: u32) -> HashSet<u32> {
     out
 }
 
-/// Walk `pid` up its parent chain to the direct child of `server_pid` — the
-/// pane root. The `None` arm covers a chain that leaves the table mid-walk,
-/// e.g. a process that exited between reads.
 fn walk_to_server_child(
     parent_of: &HashMap<u32, u32>,
     server_pid: u32,
