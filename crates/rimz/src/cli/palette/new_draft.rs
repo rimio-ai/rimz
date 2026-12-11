@@ -750,7 +750,12 @@ fn build_ready_view(
     cmd_line: String,
 ) -> NewDraftView {
     let block = validate_blocking(input, fields);
-    let preview_outcome = input.preview_cache.get(&cmd_line);
+    let preview_query = if fields.effort.is_some() {
+        set_flag(&cmd_line, Slot::Effort, None)
+    } else {
+        cmd_line
+    };
+    let preview_outcome = input.preview_cache.get(&preview_query);
     let projected = project_form_and_strip(input, profile, fields, preview_outcome, query_slots);
 
     if let Some(block) = block {
@@ -780,8 +785,10 @@ fn build_ready_view(
     let pin_key = fields
         .combination_key(&profile.name)
         .map(|key| canonicalize_pin_key(&key, profile, &input.setup.catalog));
-    let preview_needed = (projected.needs_preview && preview_outcome.is_none())
-        .then_some(PreviewRequest { query: cmd_line });
+    let preview_needed =
+        (projected.needs_preview && preview_outcome.is_none()).then_some(PreviewRequest {
+            query: preview_query,
+        });
 
     NewDraftView {
         form: projected.form,
@@ -1024,6 +1031,7 @@ fn project_effort(
                 })));
 
     let status = described_model.map_or(EffortAuthority::Unchecked, |d| d.effort.status);
+    let mut needs_preview = false;
     let baseline = if status == EffortAuthority::None {
         None
     } else if !overrides_model && let Some(row_eff) = row_key.and_then(|key| key.effort()) {
@@ -1031,6 +1039,7 @@ fn project_effort(
     } else if model_is_profiles_own && !profile.effort.is_empty() {
         Some(profile.effort.clone())
     } else {
+        needs_preview = true;
         match preview_outcome {
             Some(PreviewOutcome::Resolved(opt)) => opt.clone(),
             Some(PreviewOutcome::Failed) | None => None,
@@ -1047,7 +1056,6 @@ fn project_effort(
         })
     };
 
-    let mut needs_preview = false;
     let (segments, mark, strip_value) = if status == EffortAuthority::None {
         (
             vec![FormSegment::muted("takes no effort")],

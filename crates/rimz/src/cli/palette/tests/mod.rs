@@ -6425,6 +6425,84 @@ fn effort_pick_writes_flag_until_preview_baseline_is_known() {
 }
 
 #[test]
+fn switched_model_keeps_effort_default_baseline_under_explicit_effort() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+
+    let mut cached = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut cached, "brain --model neon");
+    let req = cached
+        .preview_request_needed()
+        .expect("switched model requests preview");
+    assert_eq!(req.query, "rimz agents launch brainstormer --model neon");
+    cached.apply_preview_result(req.query, PreviewOutcome::Resolved(Some("high".to_owned())));
+
+    cached.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    cached.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut cached, "low");
+    cached.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(cached.query, "+brain --model neon --effort low");
+    assert_eq!(
+        cached.preview_request_needed(),
+        None,
+        "explicit --effort must reuse the cached effort-free preview baseline"
+    );
+
+    cached.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    cached.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let cached_buf =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut cached, 100, 30, true));
+    assert!(
+        cached_buf.contains("high      default"),
+        "effort picker must keep default tag when --effort is explicit:\n{cached_buf}"
+    );
+    press_text(&mut cached, "high");
+    cached.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(cached.query, "+brain --model neon");
+
+    let mut typed = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut typed, "brain --model neon --effort low");
+    let typed_req = typed
+        .preview_request_needed()
+        .expect("explicit --effort on a switched model must request the baseline preview");
+    assert_eq!(
+        typed_req.query,
+        "rimz agents launch brainstormer --model neon"
+    );
+    typed.apply_preview_result(
+        typed_req.query,
+        PreviewOutcome::Resolved(Some("high".to_owned())),
+    );
+    assert_eq!(typed.preview_request_needed(), None);
+
+    typed.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    typed.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let typed_buf =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut typed, 100, 30, true));
+    assert!(
+        typed_buf.contains("high      default"),
+        "effort picker must tag settled baseline after hand-typed --effort:\n{typed_buf}"
+    );
+    press_text(&mut typed, "high");
+    typed.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(typed.query, "+brain --model neon");
+
+    let mut own = picker_test_state(opener, FoldedHistory::default());
+    press_text(&mut own, "brain --effort low");
+    assert_eq!(
+        own.preview_request_needed(),
+        None,
+        "own-model profile with known profile effort needs no preview"
+    );
+    own.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    own.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let own_buf = fixtures::buffer_text(&fixtures::render_state_buffer(&mut own, 100, 30, true));
+    assert!(
+        own_buf.contains("high      default"),
+        "own-model profile must keep profile effort default tag:\n{own_buf}"
+    );
+}
+
+#[test]
 fn empty_profile_effort_requests_preview_on_own_model() {
     use rimz::config::tiers::ModelTier;
 
