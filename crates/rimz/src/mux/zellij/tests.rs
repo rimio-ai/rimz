@@ -4509,7 +4509,7 @@ exit 0
         },
     };
     let resized = backend
-        .converge_sidebar_widths_stepwise(&width, 1, 8, None, &HashSet::from([1]))
+        .converge_sidebar_widths_stepwise(&width, 1, 8, &HashSet::from([1]))
         .expect("live width repair");
     assert!(resized, "{name}: expected resize");
     let log = shim_log(&temp);
@@ -4624,7 +4624,7 @@ exit 0
     };
 
     let resized = backend
-        .converge_sidebar_widths_stepwise(&width, 1, 8, None, &HashSet::from([1]))
+        .converge_sidebar_widths_stepwise(&width, 1, 8, &HashSet::from([1]))
         .expect("live width repair");
     assert_eq!(
         resized,
@@ -4727,7 +4727,7 @@ exit 0
     };
     assert!(
         backend
-            .converge_sidebar_widths_stepwise(&width, 1, 8, None, &HashSet::from([1]))
+            .converge_sidebar_widths_stepwise(&width, 1, 8, &HashSet::from([1]))
             .expect("live width repair")
     );
     let log = shim_log(&temp);

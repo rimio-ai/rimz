@@ -587,7 +587,7 @@ impl ZellijBackend {
 
     /// Move a pane to its tab's left column — the dock position the layout
     /// gives a sidebar at birth.
-    pub(super) fn dock_left(&self, session: &str, pane_id: &str) -> Result<()> {
+    fn dock_left(&self, session: &str, pane_id: &str) -> Result<()> {
         self.zellij_action(session)
             .args([
                 "move-pane".to_owned(),
@@ -879,28 +879,8 @@ impl ZellijBackend {
             target: opts.target,
             max_percent: opts.max_percent,
         };
-        changed |= self.converge_sidebar_width(&sync, tab_id, raw_id, viewed_tabs)?;
+        changed |= self.converge_sidebar_widths_stepwise(&sync, tab_id, raw_id, viewed_tabs)?;
         Ok(changed)
-    }
-
-    /// Converge one sidebar to its currently viewed tab's bounded step target.
-    /// Returns whether a resize action succeeded.
-    pub(super) fn converge_sidebar_width(
-        &self,
-        opts: &WidthSyncOptions,
-        tab_id: u64,
-        raw_id: u64,
-        viewed_tabs: &HashSet<u64>,
-    ) -> Result<bool> {
-        let listing =
-            self.structural_geometry_listing(&opts.session_name, &opts.workspace_id, viewed_tabs)?;
-        self.converge_sidebar_widths_stepwise(
-            opts,
-            tab_id,
-            raw_id,
-            Some(&listing.panes),
-            viewed_tabs,
-        )
     }
 
     pub(super) fn sidebar_dock_outcome(
@@ -1087,7 +1067,7 @@ impl ZellijBackend {
     /// anchored miss retries as a plain tab-targeted add.
     /// Returns the created pane id Zellij prints (for example, `terminal_58`) as
     /// a hint only: concurrent action clients can cross-talk.
-    pub(super) fn new_sidebar_pane(
+    fn new_sidebar_pane(
         &self,
         opts: &SidebarPaneOptions,
         tab_id: u64,
@@ -1128,12 +1108,10 @@ impl ZellijBackend {
         opts: &WidthSyncOptions,
         tab_id: u64,
         raw_id: u64,
-        initial: Option<&[PaneTopologyPane]>,
         viewed_tabs: &HashSet<u64>,
     ) -> Result<bool> {
         const RESIZE_MAX_STEPS: u32 = 64;
         const TRANSIENT_MAX_RETRIES: u8 = 2;
-        let mut initial = initial;
         let mut last_cols: Option<u64> = None;
         let mut last_step_grow = None;
         let mut no_progress_retry = false;
@@ -1145,25 +1123,15 @@ impl ZellijBackend {
             if reverse_spent {
                 break;
             }
-            let owned_panes;
-            let panes = if let Some(panes) = initial.take() {
-                panes
-            } else {
-                owned_panes = self
-                    .structural_geometry_listing(
-                        &opts.session_name,
-                        &opts.workspace_id,
-                        viewed_tabs,
-                    )?
-                    .panes;
-                &owned_panes
-            };
-            let Some(sidebar) = sidebar_pane(panes, tab_id, raw_id) else {
+            let panes = self
+                .structural_geometry_listing(&opts.session_name, &opts.workspace_id, viewed_tabs)?
+                .panes;
+            let Some(sidebar) = sidebar_pane(&panes, tab_id, raw_id) else {
                 break;
             };
             let Some((cols, view_cols)) = sidebar
                 .pane_columns
-                .zip(tab_view_cols(panes, sidebar.tab_position))
+                .zip(tab_view_cols(&panes, sidebar.tab_position))
             else {
                 break;
             };
