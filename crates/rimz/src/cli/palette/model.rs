@@ -1001,6 +1001,10 @@ impl PaletteState {
             .and_then(|draft| draft.preview_needed)
     }
 
+    pub(super) fn pending_pin_queries(&self) -> impl Iterator<Item = &str> {
+        self.pending_pin_efforts.values().map(String::as_str)
+    }
+
     pub(super) fn apply_preview_result(&mut self, query: String, outcome: PreviewOutcome) -> bool {
         let mut changed =
             self.preview_results.insert(query.clone(), outcome.clone()) != Some(outcome.clone());
@@ -2074,6 +2078,9 @@ impl PaletteState {
             } else {
                 setup.history.recents.remove(idx);
             }
+        }
+        for key in &keys {
+            self.pending_pin_efforts.remove(key);
         }
         let updated_len = self.entries().len();
         self.selected = self.selected.min(updated_len.saturating_sub(1));
