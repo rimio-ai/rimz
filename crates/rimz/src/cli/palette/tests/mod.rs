@@ -3888,6 +3888,157 @@ fn ctrl_s_pins_typed_combination_on_profile_row_and_ignores_blocked_draft() {
 }
 
 #[test]
+fn ctrl_s_settles_pinned_effort_when_pending_preview_arrives() {
+    const CASE_ENV: &str = "RIMZ_TEST_PALETTE_PENDING_PIN_EFFORT_CASE";
+    let test_name =
+        std::any::type_name_of_val(&ctrl_s_settles_pinned_effort_when_pending_preview_arrives)
+            .split_once("::")
+            .expect("crate prefix")
+            .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let hydrogen = Profile {
+        name: "hydrogen".to_owned(),
+        kind: "antigravity".to_owned(),
+        brand_kind: Some("antigravity".to_owned()),
+        model: "gemini-4-hydrogen".to_owned(),
+        tier: None,
+        effort: "xhigh".to_owned(),
+        fast: false,
+        description: "Hydrogen".to_owned(),
+    };
+    let mut s = setup();
+    s.profiles = vec![hydrogen];
+    s.history = FoldedHistory::default();
+    let mut state = launch_state(s, None);
+
+    type_text(&mut state, "hydrogen --model neon");
+    let req_neon = state
+        .preview_request_needed()
+        .expect("switched model must request effort preview");
+    let key_neon = CombinationKey::new(CombinationFields {
+        profile: "hydrogen".to_owned(),
+        model: Some("neon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+
+    state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
+    assert!(
+        state
+            .launch_setup()
+            .unwrap()
+            .history
+            .pins
+            .iter()
+            .any(|row| row.key == key_neon)
+    );
+
+    assert!(state.apply_preview_result(
+        req_neon.query,
+        PreviewOutcome::Resolved(Some("xhigh".to_owned()))
+    ));
+    assert_eq!(
+        state
+            .launch_setup()
+            .unwrap()
+            .resolved_efforts
+            .get(&key_neon)
+            .map(String::as_str),
+        Some("xhigh"),
+        "settling a pending preview must populate resolved_efforts for the pinned key"
+    );
+    let pin_entry = state
+        .entries()
+        .into_iter()
+        .find(|entry| matches!(entry.new_row, Some(NewRowRef::Pin(_))))
+        .expect("pinned row");
+    assert_eq!(
+        pin_entry
+            .recent_display
+            .as_ref()
+            .map(|display| display.effort.as_str()),
+        Some("xhigh")
+    );
+
+    state.set_query("+hydrogen --model carbon".to_owned());
+    let req_carbon = state
+        .preview_request_needed()
+        .expect("carbon preview request");
+    let key_carbon = CombinationKey::new(CombinationFields {
+        profile: "hydrogen".to_owned(),
+        model: Some("carbon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
+    assert!(state.apply_preview_result(req_carbon.query, PreviewOutcome::Resolved(None)));
+    assert_eq!(
+        state
+            .launch_setup()
+            .unwrap()
+            .resolved_efforts
+            .get(&key_carbon)
+            .map(String::as_str),
+        Some(""),
+        "Resolved(None) must record empty settled effort so catalog default is not shown"
+    );
+
+    state.set_query("+hydrogen --model opus".to_owned());
+    let req_opus = state
+        .preview_request_needed()
+        .expect("opus preview request");
+    let key_opus = CombinationKey::new(CombinationFields {
+        profile: "hydrogen".to_owned(),
+        model: Some("opus".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
+    assert!(state.apply_preview_result(req_opus.query, PreviewOutcome::Failed));
+    assert!(
+        !state
+            .launch_setup()
+            .unwrap()
+            .resolved_efforts
+            .contains_key(&key_opus),
+        "Failed preview must not poison resolved_efforts"
+    );
+
+    state.set_query("+hydrogen --model sonnet".to_owned());
+    let req_sonnet = state
+        .preview_request_needed()
+        .expect("sonnet preview request");
+    let key_sonnet = CombinationKey::new(CombinationFields {
+        profile: "hydrogen".to_owned(),
+        model: Some("sonnet".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
+    state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
+    let _ = state.apply_preview_result(
+        req_sonnet.query,
+        PreviewOutcome::Resolved(Some("medium".to_owned())),
+    );
+    assert!(
+        !state
+            .launch_setup()
+            .unwrap()
+            .resolved_efforts
+            .contains_key(&key_sonnet),
+        "unpinning before preview settles must drop pending effort tracking"
+    );
+}
+
+#[test]
 fn seed_new_worktree_places_cursor_before_flags_so_typing_filters_in_front() {
     let mut state = PaletteState::new(Mode::New, Some(pane(1)), "room");
     state.seed_new_worktree();

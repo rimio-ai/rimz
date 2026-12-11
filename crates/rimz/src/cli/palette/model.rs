@@ -805,6 +805,7 @@ pub(super) struct PaletteState {
     repeat_args: Option<Vec<String>>,
     draft_parser: Option<DraftParser>,
     preview_results: HashMap<String, PreviewOutcome>,
+    pending_pin_efforts: HashMap<rimz::config::CombinationKey, String>,
 }
 
 impl PaletteState {
@@ -831,6 +832,7 @@ impl PaletteState {
             repeat_args: None,
             draft_parser: None,
             preview_results: HashMap::new(),
+            pending_pin_efforts: HashMap::new(),
         }
     }
 
@@ -1000,7 +1002,26 @@ impl PaletteState {
     }
 
     pub(super) fn apply_preview_result(&mut self, query: String, outcome: PreviewOutcome) -> bool {
-        self.preview_results.insert(query, outcome.clone()) != Some(outcome)
+        let mut changed =
+            self.preview_results.insert(query.clone(), outcome.clone()) != Some(outcome.clone());
+        let matched: Vec<rimz::config::CombinationKey> = self
+            .pending_pin_efforts
+            .iter()
+            .filter_map(|(key, pending_query)| (*pending_query == query).then_some(key.clone()))
+            .collect();
+        for pin_key in matched {
+            self.pending_pin_efforts.remove(&pin_key);
+            if let PreviewOutcome::Resolved(effort) = &outcome
+                && let Some(setup) = self.launch.ready_mut()
+                && setup.history.pins.iter().any(|row| row.key == pin_key)
+            {
+                let value = effort.clone().unwrap_or_default();
+                if setup.resolved_efforts.insert(pin_key, value.clone()) != Some(value) {
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     pub(super) fn set_launch_state(&mut self, launch: LaunchDataState) {
@@ -1906,6 +1927,9 @@ impl PaletteState {
                     setup.history.sort_recents();
                 }
             }
+            for key in &keys {
+                self.pending_pin_efforts.remove(key);
+            }
             let updated = self.entries();
             self.selected = updated
                 .iter()
@@ -1939,6 +1963,7 @@ impl PaletteState {
             });
             return;
         }
+        let mut pending_pin_query = None;
         if let Some(setup) = self.launch.ready_mut() {
             let promoted_effort = promote_recent
                 .and_then(|rec_idx| setup.history.recents.get(rec_idx))
@@ -1949,6 +1974,11 @@ impl PaletteState {
                     .resolved_efforts
                     .entry(pin_key.clone())
                     .or_insert(effort);
+            } else if pin_key.effort().is_none()
+                && !setup.resolved_efforts.contains_key(&pin_key)
+                && let Some(req) = draft.preview_needed
+            {
+                pending_pin_query = Some((pin_key.clone(), req.query));
             }
             let row = if let Some(rec_idx) = promote_recent {
                 let mut existing = setup.history.recents.remove(rec_idx);
@@ -1967,6 +1997,9 @@ impl PaletteState {
                 }
             };
             setup.history.pins.push(row);
+        }
+        if let Some((key, query)) = pending_pin_query {
+            self.pending_pin_efforts.insert(key, query);
         }
         let updated = self.entries();
         self.selected = updated
