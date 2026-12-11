@@ -4909,11 +4909,11 @@ mod team_draft {
             ),
             (
                 "forge --prompt hi",
-                "--prompt is not a team flag; pass a positional prompt after `forge` (for example `teams launch forge 'hi'`) to prompt the leader",
+                "--prompt is not a team flag; put the leader's prompt after `forge`",
             ),
             (
                 "forge --prompt=hi",
-                "--prompt is not a team flag; pass a positional prompt after `forge` (for example `teams launch forge 'hi'`) to prompt the leader",
+                "--prompt is not a team flag; put the leader's prompt after `forge`",
             ),
         ];
 
@@ -4929,7 +4929,7 @@ mod team_draft {
         let no_team_prompt = parse_team_error("--prompt hi");
         assert_eq!(
             no_team_prompt,
-            "--prompt is not a team flag; pass a positional prompt after the team name to prompt the leader"
+            "--prompt is not a team flag; put the leader's prompt after the team name"
         );
 
         let mut cli = <crate::cli::Cli as CommandFactory>::command();
@@ -4960,11 +4960,9 @@ mod team_draft {
             }
             let err = parse_team_error(&format!("forge {flag}"));
             if flag == "--prompt" {
-                assert!(
-                    err.contains("positional prompt")
-                        && err.contains("leader")
-                        && !err.contains("keep their own"),
-                    "--prompt must point at the positional prompt for the leader: err={err:?}"
+                assert_eq!(
+                    err,
+                    "--prompt is not a team flag; put the leader's prompt after `forge`"
                 );
             } else {
                 assert!(
