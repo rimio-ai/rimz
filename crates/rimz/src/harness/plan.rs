@@ -2462,6 +2462,7 @@ pub(super) fn finalize_agent_cell(
         cell.args
             .extend(adapter.spec().launch.permission_args(mode));
         cell.launch.mode = Some(mode);
+        cell.tuning.mode = permission_mode_flag(mode).map(TuningSource::Flag);
     }
     let mut overridden = Vec::new();
     if !options.preset.is_empty() {
@@ -2493,6 +2494,7 @@ pub(super) fn finalize_agent_cell(
         {
             cell.launch.model = Some(model.clone());
             cell.launch.tier = None;
+            cell.tuning.model = Some(TuningSource::Flag("--model"));
             overridden.push(crate::agents::PresetField::Model);
         }
         if let Some(effort) = options
@@ -2643,6 +2645,14 @@ pub(super) fn normalize_cell_preset(
     let refused = launch.drop_refused_effort(&mut preset, model);
     let (mut preset, normalized) = launch.normalize_preset(preset);
     let mut skipped: Vec<_> = refused.into_iter().chain(normalized).collect();
+    if matches!(
+        cell.tuning.model,
+        Some(TuningSource::Flag("--model" | "--tier"))
+    ) && !matches!(cell.tuning.effort, Some(TuningSource::Flag("--effort")))
+        && let Some(clamped) = launch.clamp_effort_to_range(&mut preset, model)
+    {
+        skipped.push(clamped);
+    }
     if adapter.spec().launch.model_session_step
         && cell.launch.model.as_deref().is_none_or(str::is_empty)
         && let Some(effort) = preset.effort.take()
@@ -2667,6 +2677,15 @@ pub(super) fn normalize_cell_preset(
         record.fast = cell.launch.fast;
     }
     skipped
+}
+
+fn permission_mode_flag(mode: PermissionMode) -> Option<&'static str> {
+    match mode {
+        PermissionMode::Ask => Some("--ask"),
+        PermissionMode::AutoApprove => Some("--auto-approve"),
+        PermissionMode::Yolo => Some("--yolo"),
+        PermissionMode::Auto | PermissionMode::Plan => None,
+    }
 }
 
 /// Re-render the one effort arg RimZ rendered when the effort settled since, for the model the

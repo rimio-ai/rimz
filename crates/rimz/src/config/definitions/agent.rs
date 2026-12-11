@@ -21,6 +21,8 @@ use super::{
 /// that wrote its lists.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TuningWriters {
+    pub model: Option<String>,
+    pub mode: Option<String>,
     pub effort: Option<String>,
     pub fast: Option<String>,
     pub code_mode: Option<String>,
@@ -31,6 +33,8 @@ pub(crate) struct TuningWriters {
 impl TuningWriters {
     fn from_frontmatter(fm: &AgentFrontmatter, name: &str, path: &Path) -> Self {
         Self {
+            model: (fm.model.is_some() || fm.tier.is_some()).then(|| name.to_owned()),
+            mode: fm.mode.map(|_| name.to_owned()),
             effort: fm.effort.as_ref().map(|_| name.to_owned()),
             fast: fm.fast.map(|_| name.to_owned()),
             code_mode: fm.code_mode.map(|_| name.to_owned()),
@@ -41,6 +45,8 @@ impl TuningWriters {
 
     fn inherit(&mut self, parent: &Self) {
         for (dst, src) in [
+            (&mut self.model, &parent.model),
+            (&mut self.mode, &parent.mode),
             (&mut self.effort, &parent.effort),
             (&mut self.fast, &parent.fast),
             (&mut self.code_mode, &parent.code_mode),

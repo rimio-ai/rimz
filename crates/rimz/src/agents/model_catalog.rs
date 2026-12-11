@@ -855,13 +855,7 @@ fn effort_for_model(
 
     match launch.presets.effort {
         Some(StaticPresetMatcher::ValueFlag { values, .. }) => {
-            let slice = match launch
-                .effort_ceiling(Some(lookup))
-                .and_then(|cap| values.iter().position(|level| *level == cap))
-            {
-                Some(idx) => &values[..=idx],
-                None => values,
-            };
+            let slice = launch.effort_range(Some(lookup)).unwrap_or(values);
             let max_runs_as = launch.max_effort_runs_as(Some(lookup)).map(str::to_owned);
             ModelEffort {
                 status: EffortAuthority::Authoritative,

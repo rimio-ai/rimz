@@ -268,6 +268,8 @@ impl std::fmt::Display for TuningSource {
 /// The source of each tuning value a cell plans; a value the cell leaves unset has none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TuningSources {
+    pub model: Option<TuningSource>,
+    pub mode: Option<TuningSource>,
     pub effort: Option<TuningSource>,
     pub fast: Option<TuningSource>,
     pub code_mode: Option<TuningSource>,
@@ -376,10 +378,34 @@ impl ResolvedProfile {
         if self.allowed_tools.is_none() {
             self.allowed_tools.clone_from(&layer.allowed_tools);
         }
-        self.launch.mode = self.launch.mode.or(layer.mode);
-        if self.launch.model.is_none() {
+        let base_source = || {
+            let kind = self.kind.clone();
+            Some(if layer.built_in_base {
+                TuningSource::BuiltInKindBase(kind)
+            } else {
+                TuningSource::KindBase(kind)
+            })
+        };
+        let layer_source = |writer: Option<&String>| {
+            if !written {
+                base_source()
+            } else if writers.is_some() {
+                match writer {
+                    Some(writer) => Some(TuningSource::Profile(writer.clone())),
+                    None => base_source(),
+                }
+            } else {
+                Some(TuningSource::Profile(name.to_owned()))
+            }
+        };
+        if self.launch.mode.is_none() && layer.mode.is_some() {
+            self.launch.mode = layer.mode;
+            self.sources.mode = layer_source(writers.and_then(|w| w.mode.as_ref()));
+        }
+        if self.launch.model.is_none() && layer.model.is_some() {
             self.launch.model.clone_from(&layer.model);
             self.launch.tier.clone_from(&layer.tier_stamp);
+            self.sources.model = layer_source(writers.and_then(|w| w.model.as_ref()));
         }
         if written && self.launch.effort.is_none() && layer.effort.is_some() {
             self.launch.effort.clone_from(&layer.effort);
@@ -489,14 +515,16 @@ impl ResolvedProfile {
 
     fn apply_role(&mut self, binding: &RoleBinding) {
         self.clear_kind_defaults();
+        let role = || Some(TuningSource::Role(binding.role.clone()));
         if binding.model.is_some() {
             self.launch.tier = None;
+            self.sources.model = role();
         }
         if let Some(mode) = binding.mode {
             self.launch.mode = Some(mode);
+            self.sources.mode = role();
         }
         self.apply_role_fast(binding);
-        let role = || Some(TuningSource::Role(binding.role.clone()));
         if binding.effort.is_some() {
             self.launch.effort.clone_from(&binding.effort);
             self.sources.effort = role();
@@ -2010,9 +2038,13 @@ struct LaunchChain<'a> {
     kind: String,
     variant: Option<&'static crate::agents::Variant>,
     original_kind: String,
-    /// The model and tier stamp the engine module chose, over whatever a layer writes; no model
-    /// when a resumed launch recorded none.
-    engine: Option<(Option<String>, Option<crate::agents::TierStamp>)>,
+    /// The model, tier stamp, and provenance the engine module chose, over whatever a layer
+    /// writes; no model when a resumed launch recorded none.
+    engine: Option<(
+        Option<String>,
+        Option<crate::agents::TierStamp>,
+        Option<TuningSource>,
+    )>,
 }
 
 impl LaunchChain<'_> {
@@ -2317,7 +2349,18 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
         )
         .map_err(|error| engine_refusal(error, label, session, None))?;
         if !matches!(engine.model, crate::config::engine::Model::FromBase) {
-            chain.engine = Some((engine.model.named().map(str::to_owned), engine.tier));
+            let model_source = if req.selection.tier_flag().is_some() {
+                Some(TuningSource::Flag("--tier"))
+            } else if req.selection.model_flag().is_some() {
+                Some(TuningSource::Flag("--model"))
+            } else {
+                Some(TuningSource::Recorded)
+            };
+            chain.engine = Some((
+                engine.model.named().map(str::to_owned),
+                engine.tier,
+                model_source,
+            ));
         }
         (engine.kind, engine.variant, built)
     } else if !rechooses(&req, &l) {
@@ -2390,7 +2433,38 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
         let (engine, built) =
             picked.map_err(|error| engine_refusal(error, label, &tried, selection.model_flag()))?;
         if let Some(model) = engine.model.named() {
-            chain.engine = Some((Some(model.to_owned()), engine.tier.clone()));
+            let model_source = if selection.tier_flag().is_some() {
+                Some(TuningSource::Flag("--tier"))
+            } else if selection.model_flag().is_some() {
+                Some(TuningSource::Flag("--model"))
+            } else if l.def.is_some_and(|def| def.inherits_model())
+                || l.root.is_some_and(|root| root.inherit_model)
+            {
+                let writer = built
+                    .layers
+                    .first()
+                    .and_then(|entry| entry.profile.definition.as_ref())
+                    .and_then(|def| def.writers().model.clone());
+                writer
+                    .or_else(|| req.name.map(str::to_owned))
+                    .map(TuningSource::Profile)
+            } else if let Some(binding) = req.role.filter(|binding| binding.model.is_some()) {
+                Some(TuningSource::Role(binding.role.clone()))
+            } else if l.def.is_some_and(|def| def.written_tier().is_some())
+                || l.side().model.is_some()
+            {
+                let writer = built
+                    .layers
+                    .first()
+                    .and_then(|entry| entry.profile.definition.as_ref())
+                    .and_then(|def| def.writers().model.clone());
+                writer
+                    .or_else(|| req.name.map(str::to_owned))
+                    .map(TuningSource::Profile)
+            } else {
+                None
+            };
+            chain.engine = Some((Some(model.to_owned()), engine.tier.clone(), model_source));
         }
         (engine.kind, engine.variant, built)
     };
@@ -2466,9 +2540,12 @@ fn resolve_chain(
             chain.engine.is_some(),
         );
     }
-    if let Some((model, stamp)) = chain.engine {
+    if let Some((model, stamp, model_source)) = chain.engine {
         resolved.launch.model = model;
         resolved.launch.tier = stamp.map(Box::new);
+        if resolved.launch.model.is_some() {
+            resolved.sources.model = model_source;
+        }
     }
     resolved.layers = chain.names;
     resolved.fill_kind_defaults();
@@ -2934,6 +3011,10 @@ fn render_profile_args(
 }
 
 fn profile_preset(resolved: &ResolvedProfile) -> crate::agents::LaunchPreset {
+    let launch = crate::agents::find_definition(&resolved.kind)
+        .expect("resolved profile terminal kind is known")
+        .spec()
+        .launch;
     let preset = crate::agents::LaunchPreset {
         model: resolved.launch.model.clone(),
         effort: resolved.launch.effort.clone(),
@@ -2941,12 +3022,15 @@ fn profile_preset(resolved: &ResolvedProfile) -> crate::agents::LaunchPreset {
         fast: resolved.fast.and_then(crate::agents::Toggle::enabled),
         ..Default::default()
     };
-    crate::agents::find_definition(&resolved.kind)
-        .expect("resolved profile terminal kind is known")
-        .spec()
-        .launch
-        .normalize_preset(preset)
-        .0
+    let (mut preset, _) = launch.normalize_preset(preset);
+    if matches!(
+        resolved.sources.model,
+        Some(TuningSource::Flag("--model" | "--tier"))
+    ) {
+        let model = preset.model.clone();
+        launch.clamp_effort_to_range(&mut preset, model.as_deref());
+    }
+    preset
 }
 
 fn command_cell(name: &str, raw: &str) -> Result<Cell> {
@@ -2972,12 +3056,13 @@ fn virtual_agent_cell(
         return Ok(None);
     };
     let (resolved, profile_name) = virtual_base(kind_name, profiles, selection)?;
-    let Some(resolved) = resolved else {
+    let Some(mut resolved) = resolved else {
         return Ok(None);
     };
     let Some(posture) = supported_virtual_agent_args(&resolved.kind, mode) else {
         return Ok(None);
     };
+    resolved.sources.mode = Some(TuningSource::Target(raw.to_owned()));
     Ok(Some(virtual_cell_from(
         resolved,
         profile_name,
@@ -3085,6 +3170,7 @@ fn fast_suffix_cell(
     let Some(posture) = supported_virtual_agent_args(&resolved.kind, mode) else {
         return Ok(None);
     };
+    resolved.sources.mode = Some(TuningSource::Target(raw.to_owned()));
     Ok(Some(virtual_cell_from(
         resolved,
         profile_name,
