@@ -756,7 +756,7 @@ pub enum LayoutErr {
     #[error("team profile `{definition}` sets empty-dir; teams share the worktree")]
     TeamEmptyDir { definition: String },
     #[error(
-        "invalid role name `{name}` in team `{team}`; roles cannot be empty or contain whitespace, `,`, `+`, `/`, `:`, or `#`; stage owners must also omit control characters and parentheses"
+        "invalid role name `{name}` in team `{team}`; roles cannot be empty or contain whitespace, `,`, `+`, `/`, `(`, `)`, `:`, or `#`; stage owners must also omit control characters"
     )]
     InvalidRoleName { team: String, name: String },
     #[error("duplicate role `{role}` in team `{team}`")]
@@ -844,7 +844,7 @@ pub enum LayoutErr {
         reason: &'static str,
     },
     #[error(
-        "invalid inline role name `{name}`; roles cannot be empty or contain whitespace, `,`, `+`, `/`, `:`, or `#`"
+        "invalid inline role name `{name}`; roles cannot be empty or contain whitespace, `,`, `+`, `/`, `(`, `)`, `:`, or `#`"
     )]
     InvalidInlineRole { name: String },
     #[error(
@@ -3178,11 +3178,7 @@ fn validate_profile_names(profiles: &ProfilesConfig) -> Result<()> {
                 reason: "a solo profile has no board; remove `while` and use `max` only".into(),
             });
         }
-        if name.is_empty()
-            || name
-                .chars()
-                .any(|ch| ch.is_whitespace() || matches!(ch, ',' | '+' | '/' | '(' | ')'))
-        {
+        if invalid_profile_name(name) {
             return Err(LayoutErr::InvalidProfileName { name: name.clone() });
         }
         if petname::RESERVED_AGENT_WORDS.contains(&name.as_str())
@@ -3295,9 +3291,7 @@ pub(super) fn validate_team_stages(name: &str, team: &Team) -> Result<()> {
     let mut owners = BTreeMap::new();
     for role in &team.roles {
         if !role.owns.is_empty()
-            && (invalid_role_name(&role.role)
-                || role.role.contains(['(', ')'])
-                || role.role.chars().any(char::is_control))
+            && (invalid_role_name(&role.role) || role.role.chars().any(char::is_control))
         {
             return Err(LayoutErr::InvalidRoleName {
                 team: name.to_owned(),
@@ -3599,11 +3593,15 @@ fn dedup_first(layers: &mut Vec<String>) {
     layers.retain(|layer| seen.insert(layer.clone()));
 }
 
-fn invalid_role_name(name: &str) -> bool {
+fn invalid_profile_name(name: &str) -> bool {
     name.is_empty()
-        || name.chars().any(|ch| {
-            ch.is_whitespace() || ch == ',' || ch == '+' || ch == '/' || ch == ':' || ch == '#'
-        })
+        || name
+            .chars()
+            .any(|ch| ch.is_whitespace() || matches!(ch, ',' | '+' | '/' | '(' | ')'))
+}
+
+pub(crate) fn invalid_role_name(name: &str) -> bool {
+    invalid_profile_name(name) || name.contains([':', '#'])
 }
 
 fn valid_cells(profiles: &ProfilesConfig) -> String {

@@ -8300,3 +8300,134 @@ fn repo_profile_claim_is_cross_namespace_at_both_doorways_and_catalog() {
         Some("scout")
     );
 }
+
+#[test]
+fn repo_team_invalid_role_handle_fails_only_its_team_and_keeps_home_launches_working() {
+    use crate::harness::plan::EmbeddedAdmission;
+
+    for (label, handle) in [("parens", "qa(test)"), ("plus", "qa+test")] {
+        let project = tempdir().unwrap();
+        let config = tempdir().unwrap();
+        seed_definition_home(config.path());
+        write_test_file(
+            config.path(),
+            "agents/home-worker.md",
+            "---\ndescription: Home worker\nharness: claude\n---\nHome body.\n",
+        );
+        write_test_file(
+            config.path(),
+            "teams/home_bad.md",
+            &format!(
+                "---\nstages: [Build]\nroles:\n  - profile: home-worker\n    role: lead\n    owns: [Build]\n  - profile: home-worker\n    role: \"{handle}\"\n---\nPipeline for @lead.\n"
+            ),
+        );
+        write_test_file(
+            project.path(),
+            ".rimz/teams/crew.md",
+            &format!(
+                "---\nstages: [Build]\nroles:\n  - profile: home-worker\n    role: lead\n    owns: [Build]\n  - profile: home-worker\n    role: \"{handle}\"\n---\nPipeline for @lead.\n"
+            ),
+        );
+        let (machine, effective) = load_trusted_project(config.path(), project.path(), "", "");
+        assert!(
+            !effective.teams.0.contains_key("crew"),
+            "{label}: repo team with invalid role handle must fail"
+        );
+        assert!(
+            !effective.machine_teams.0.contains_key("home_bad"),
+            "{label}: home team with invalid role handle must fail"
+        );
+        assert!(
+            !effective
+                .profiles
+                .0
+                .keys()
+                .any(|key| key.starts_with("~crew.") || key.starts_with("home_bad.")),
+            "{label}: invalid team seats must not enter profiles: {:?}",
+            effective.profiles.0.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            effective
+                .project_definition_errors()
+                .iter()
+                .any(|err| err.path.ends_with("crew.md") && err.message.contains("invalid role")),
+            "{label}: expected repo team error, got {:?}",
+            effective.project_definition_errors()
+        );
+        let resolved = crate::harness::plan::resolve_launch(
+            &effective,
+            ProfileScope::Agents,
+            &machine.agents.commands,
+            Some("home-worker"),
+            &crate::config::Selection::default(),
+            EmbeddedAdmission::None,
+        )
+        .unwrap_or_else(|err| panic!("{label}: home launch must succeed: {err}"));
+        assert_eq!(
+            resolved
+                .layout
+                .agent_cells()
+                .next()
+                .and_then(|cell| cell.launch.profile.as_deref()),
+            Some("home-worker")
+        );
+    }
+}
+
+#[test]
+fn repo_team_dotted_role_handle_fails_while_home_team_dotted_handle_loads() {
+    use crate::harness::plan::EmbeddedAdmission;
+
+    let project = tempdir().unwrap();
+    let config = tempdir().unwrap();
+    seed_definition_home(config.path());
+    write_test_file(
+        config.path(),
+        "agents/home-worker.md",
+        "---\ndescription: Home worker\nharness: claude\n---\nHome body.\n",
+    );
+    write_test_file(
+        config.path(),
+        "teams/home_dot.md",
+        "---\nstages: [Build]\nroles:\n  - profile: home-worker\n    role: qa.eu\n    owns: [Build]\n---\nPipeline.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/crew.md",
+        "---\nstages: [Build]\nroles:\n  - profile: home-worker\n    role: qa.eu\n    owns: [Build]\n---\nPipeline.\n",
+    );
+    let (machine, effective) = load_trusted_project(config.path(), project.path(), "", "");
+    assert!(
+        !effective.teams.0.contains_key("crew"),
+        "repo team with dotted role handle must fail"
+    );
+    assert!(
+        !effective.profiles.0.contains_key("~crew.qa.eu"),
+        "dotted repo seat must not enter effective profiles"
+    );
+    assert!(
+        effective
+            .project_definition_errors()
+            .iter()
+            .any(|err| err.path.ends_with("crew.md") && err.message.contains("qa.eu")),
+        "expected repo team error mentioning qa.eu, got {:?}",
+        effective.project_definition_errors()
+    );
+    assert!(
+        effective.machine_teams.0.contains_key("home_dot"),
+        "home team with dotted role handle must keep loading as on trunk"
+    );
+    assert!(
+        effective.profiles.0.contains_key("home_dot.qa.eu"),
+        "home team dotted seat must remain present"
+    );
+    crate::harness::plan::resolve_launch(
+        &effective,
+        ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("home-worker"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
+    )
+    .expect("home agent must still launch");
+}
