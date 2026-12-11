@@ -39,7 +39,9 @@ use super::picker::{
     apply_text_field_to_query, build_picker_view,
 };
 use super::plan::{ExplainChildOutcome, PlanTarget, PlanViewState};
-use super::prompt_editor::{PromptEditorState, line_count_label};
+use super::prompt_editor::{
+    PromptEditorState, PromptHistoryState, line_count_label, matching_history_indices,
+};
 #[cfg(test)]
 pub(super) use super::score::fuzzy_score;
 use super::score::{
@@ -1064,13 +1066,17 @@ pub(super) enum BodyTakeover {
     LaunchAsk(Box<LaunchAskState>),
     LaunchRefused(Box<LaunchRefusedState>),
     PromptEditor(Box<PromptEditorState>),
+    PromptHistory(Box<PromptHistoryState>),
 }
 
 impl BodyTakeover {
     pub(super) const fn is_full_width(&self) -> bool {
         match self {
             Self::Plan(_) => true,
-            Self::LaunchAsk(_) | Self::LaunchRefused(_) | Self::PromptEditor(_) => false,
+            Self::LaunchAsk(_)
+            | Self::LaunchRefused(_)
+            | Self::PromptEditor(_)
+            | Self::PromptHistory(_) => false,
         }
     }
 }
@@ -1207,6 +1213,7 @@ pub(super) struct PaletteState {
     pub(super) input_mode: InputMode,
     pub(super) notice: Option<Notice>,
     history_load_notice: Option<String>,
+    prompt_history_deleted_notice: Option<String>,
     pub(super) closed: bool,
     pub(super) field: Option<ActiveField>,
     takeover: Option<BodyTakeover>,
@@ -1243,6 +1250,7 @@ impl PaletteState {
             input_mode: InputMode::Typing,
             notice: None,
             history_load_notice: None,
+            prompt_history_deleted_notice: None,
             closed: false,
             field: None,
             takeover: None,
@@ -1327,8 +1335,32 @@ impl PaletteState {
         }
     }
 
+    pub(super) fn prompt_history(&self) -> Option<&PromptHistoryState> {
+        match self.takeover.as_ref() {
+            Some(BodyTakeover::PromptHistory(history)) => Some(history),
+            _ => None,
+        }
+    }
+
+    pub(super) fn prompt_history_mut(&mut self) -> Option<&mut PromptHistoryState> {
+        match self.takeover.as_mut() {
+            Some(BodyTakeover::PromptHistory(history)) => Some(history),
+            _ => None,
+        }
+    }
+
+    pub(super) fn selected_prompt_history_entry(
+        &self,
+    ) -> Option<&rimz::prompt_history::PromptEntry> {
+        let history = self.prompt_history()?;
+        let setup = self.launch.ready()?;
+        let matches = matching_history_indices(&setup.prompt_history, &history.filter);
+        let idx = *matches.get(history.selected.min(matches.len().saturating_sub(1)))?;
+        setup.prompt_history.get(idx)
+    }
+
     pub(super) fn active_form_field(&self) -> Option<FormField> {
-        if self.prompt_editor().is_some() {
+        if self.prompt_editor().is_some() || self.prompt_history().is_some() {
             Some(FormField::Prompt)
         } else {
             self.field.as_ref().map(|f| f.kind)
@@ -1733,6 +1765,7 @@ impl PaletteState {
         });
         self.notice = None;
         self.history_load_notice = None;
+        self.prompt_history_deleted_notice = None;
         self.closed = false;
     }
 
@@ -1740,6 +1773,7 @@ impl PaletteState {
         self.new_warning_ack = None;
         if self.notice.take().is_none() && in_new {
             self.history_load_notice = None;
+            self.prompt_history_deleted_notice = None;
         }
     }
 
@@ -1773,6 +1807,7 @@ impl PaletteState {
                     text: LaunchAskState::ABORTED_NOTICE.to_owned(),
                 });
                 self.history_load_notice = None;
+                self.prompt_history_deleted_notice = None;
                 self.closed = false;
             }
             LaunchChildOutcome::Refused { refusal, .. } => {
@@ -1782,6 +1817,7 @@ impl PaletteState {
                 )));
                 self.notice = None;
                 self.history_load_notice = None;
+                self.prompt_history_deleted_notice = None;
                 self.closed = false;
             }
             LaunchChildOutcome::Failed { exit_code, stderr } => {
@@ -1800,6 +1836,7 @@ impl PaletteState {
                 });
                 self.notice = None;
                 self.history_load_notice = None;
+                self.prompt_history_deleted_notice = None;
                 self.closed = false;
             }
             LaunchChildOutcome::SpawnError(err) => {
@@ -1817,6 +1854,7 @@ impl PaletteState {
                 });
                 self.notice = None;
                 self.history_load_notice = None;
+                self.prompt_history_deleted_notice = None;
                 self.closed = false;
             }
         }
@@ -1931,8 +1969,13 @@ impl PaletteState {
         let load_notice = launch
             .ready()
             .and_then(|setup| setup.history.load_notice.clone());
+        let deleted_notice = launch
+            .ready()
+            .filter(|setup| setup.prompt_history_deleted_notice)
+            .map(|_| "prompt history is off; deleted prompts.jsonl".to_owned());
         self.launch = launch;
         self.history_load_notice = load_notice;
+        self.prompt_history_deleted_notice = deleted_notice;
         self.preview_trigger = PreviewTrigger::ListSelection;
         if self.mode() == Mode::New {
             self.selected = if matches!(self.launch, LaunchDataState::Ready(_))
@@ -1945,7 +1988,7 @@ impl PaletteState {
             self.scroll = 0;
             if !matches!(self.launch, LaunchDataState::Ready(_)) {
                 self.field = None;
-                if self.prompt_editor().is_some() {
+                if self.prompt_editor().is_some() || self.prompt_history().is_some() {
                     self.takeover = None;
                 }
             }
@@ -2158,6 +2201,30 @@ impl PaletteState {
             };
             return (Some(preview), None);
         }
+        if self.prompt_history().is_some() {
+            if let Some(entry) = self.selected_prompt_history_entry() {
+                let preview_raw = apply_text_field_to_query(raw, FormField::Prompt, &entry.text);
+                let (_, preview_rest) = split_new_query(&preview_raw);
+                let preview = self.resolve_draft_for_row(
+                    setup,
+                    &selected,
+                    &opener_place,
+                    preview_rest,
+                    Some(FormField::Prompt),
+                    false,
+                );
+                return (Some(preview), None);
+            }
+            let base = self.resolve_draft_for_row(
+                setup,
+                &selected,
+                &opener_place,
+                rest,
+                Some(FormField::Prompt),
+                base_omit,
+            );
+            return (Some(base), None);
+        }
         let active = self.field.as_ref();
         let base = self.resolve_draft_for_row(
             setup,
@@ -2288,6 +2355,7 @@ impl PaletteState {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn handle_key(
         &mut self,
         code: KeyCode,
@@ -2317,8 +2385,19 @@ impl PaletteState {
             editor.area.insert_paste(raw);
             editor.touched = true;
             editor.history_index = None;
+            editor.unsent_draft.clear();
             self.preview_trigger = PreviewTrigger::QueryIdle;
             self.clear_transient_notice(true);
+            return;
+        }
+        if let Some(history) = self.prompt_history_mut() {
+            let flat = flatten_single_line_paste(raw);
+            if !flat.is_empty() {
+                history.filter.push_str(&flat);
+                history.selected = 0;
+                history.scroll = 0;
+                self.clear_transient_notice(true);
+            }
             return;
         }
         if let Some(active) = self.field.as_mut() {
@@ -2446,6 +2525,18 @@ impl PaletteState {
         }
         if matches!(self.takeover, Some(BodyTakeover::PromptEditor(_))) {
             return self.handle_prompt_editor_key(code, modifiers, in_burst);
+        }
+        if matches!(self.takeover, Some(BodyTakeover::PromptHistory(_))) {
+            if is_bare_enter && in_burst {
+                if let Some(history) = self.prompt_history_mut() {
+                    history.filter.push(' ');
+                    history.selected = 0;
+                    history.scroll = 0;
+                }
+                self.clear_transient_notice(true);
+                return KeyOutcome::Continue;
+            }
+            return self.handle_prompt_history_key(code, modifiers, page_size);
         }
         if self.field.is_some() {
             if is_bare_enter && in_burst {
@@ -2827,6 +2918,25 @@ impl PaletteState {
                 KeyOutcome::Continue
             };
         }
+        if matches!(
+            (code, modifiers),
+            (KeyCode::Char('r'), mods) if mods.contains(KeyModifiers::CONTROL)
+        ) {
+            if self
+                .launch_setup()
+                .is_some_and(|setup| setup.prompt_history_enabled)
+                && let Some(BodyTakeover::PromptEditor(editor)) = self.takeover.take()
+            {
+                self.takeover = Some(BodyTakeover::PromptHistory(Box::new(PromptHistoryState {
+                    editor: *editor,
+                    filter: String::new(),
+                    selected: 0,
+                    scroll: 0,
+                })));
+                self.clear_transient_notice(true);
+            }
+            return KeyOutcome::Continue;
+        }
         match (code, modifiers) {
             (KeyCode::Esc, _) => {
                 self.commit_prompt_editor();
@@ -2852,6 +2962,7 @@ impl PaletteState {
                         editor.area.insert_newline();
                         editor.touched = true;
                         editor.history_index = None;
+                        editor.unsent_draft.clear();
                     }
                     self.preview_trigger = PreviewTrigger::QueryIdle;
                     if let Some(capture) = self.burst_capture.as_mut()
@@ -2894,22 +3005,226 @@ impl PaletteState {
             }
             None => return KeyOutcome::Continue,
         };
-        if outcome == TextAreaOutcome::Edited {
-            if let Some(editor) = self.prompt_editor_mut() {
-                editor.touched = true;
-                editor.history_index = None;
+        match outcome {
+            TextAreaOutcome::Edited => {
+                if let Some(editor) = self.prompt_editor_mut() {
+                    editor.touched = true;
+                    editor.history_index = None;
+                    editor.unsent_draft.clear();
+                }
+                self.preview_trigger = PreviewTrigger::QueryIdle;
+                let keep_paste_notice = in_burst
+                    && self
+                        .burst_capture
+                        .as_ref()
+                        .is_some_and(|capture| capture.started_from_list);
+                if !keep_paste_notice {
+                    self.clear_transient_notice(true);
+                }
             }
-            self.preview_trigger = PreviewTrigger::QueryIdle;
-            let keep_paste_notice = in_burst
-                && self
-                    .burst_capture
-                    .as_ref()
-                    .is_some_and(|capture| capture.started_from_list);
-            if !keep_paste_notice {
-                self.clear_transient_notice(true);
-            }
+            TextAreaOutcome::TopBoundary => self.walk_prompt_history(true),
+            TextAreaOutcome::BottomBoundary => self.walk_prompt_history(false),
+            TextAreaOutcome::Moved | TextAreaOutcome::Ignored => {}
         }
         KeyOutcome::Continue
+    }
+
+    fn walk_prompt_history(&mut self, older: bool) {
+        let Some(setup) = self.launch.ready() else {
+            return;
+        };
+        if !setup.prompt_history_enabled || setup.prompt_history.is_empty() {
+            return;
+        }
+        let history_len = setup.prompt_history.len();
+        let current_idx = self.prompt_editor().and_then(|e| e.history_index);
+        let next = if older {
+            match current_idx {
+                None => Some((Some(0), setup.prompt_history[0].text.clone(), true)),
+                Some(idx) if idx + 1 < history_len => Some((
+                    Some(idx + 1),
+                    setup.prompt_history[idx + 1].text.clone(),
+                    false,
+                )),
+                Some(_) => None,
+            }
+        } else {
+            match current_idx {
+                None => None,
+                Some(0) => {
+                    let draft = self
+                        .prompt_editor()
+                        .map(|e| e.unsent_draft.clone())
+                        .unwrap_or_default();
+                    Some((None, draft, false))
+                }
+                Some(idx) => Some((
+                    Some(idx - 1),
+                    setup.prompt_history[idx - 1].text.clone(),
+                    false,
+                )),
+            }
+        };
+        let Some((next_idx, next_text, save_draft)) = next else {
+            return;
+        };
+        if let Some(editor) = self.prompt_editor_mut() {
+            if save_draft {
+                editor.unsent_draft = editor.area.text().to_owned();
+            }
+            editor.history_index = next_idx;
+            if next_idx.is_none() {
+                editor.unsent_draft.clear();
+            }
+            editor.area.set_text(next_text);
+            editor.touched = true;
+        }
+        self.preview_trigger = PreviewTrigger::QueryIdle;
+        self.clear_transient_notice(true);
+    }
+
+    fn handle_prompt_history_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        page_size: usize,
+    ) -> KeyOutcome {
+        match (code, modifiers) {
+            (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => KeyOutcome::Close,
+            (KeyCode::Esc, _) => {
+                if let Some(BodyTakeover::PromptHistory(hist)) = self.takeover.take() {
+                    self.takeover = Some(BodyTakeover::PromptEditor(Box::new(hist.editor)));
+                }
+                self.clear_transient_notice(true);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Up, _) => {
+                self.move_prompt_history_selection(-1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Down, _) => {
+                self.move_prompt_history_selection(1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('p' | 'k'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.move_prompt_history_selection(-1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('n' | 'j'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.move_prompt_history_selection(1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::PageUp, _) => {
+                self.move_prompt_history_selection(-(page_size.max(1) as isize));
+                KeyOutcome::Continue
+            }
+            (KeyCode::PageDown, _) => {
+                self.move_prompt_history_selection(page_size.max(1) as isize);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Enter, _) => {
+                let Some(text) = self
+                    .selected_prompt_history_entry()
+                    .map(|entry| entry.text.clone())
+                else {
+                    return KeyOutcome::Continue;
+                };
+                if let Some(BodyTakeover::PromptHistory(mut hist)) = self.takeover.take() {
+                    hist.editor.area.set_text(text);
+                    hist.editor.touched = true;
+                    hist.editor.history_index = None;
+                    hist.editor.unsent_draft.clear();
+                    self.takeover = Some(BodyTakeover::PromptEditor(Box::new(hist.editor)));
+                    self.preview_trigger = PreviewTrigger::QueryIdle;
+                    self.clear_transient_notice(true);
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('x'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.forget_selected_prompt_history();
+                KeyOutcome::Continue
+            }
+            (KeyCode::Backspace, _) => {
+                if let Some(history) = self.prompt_history_mut()
+                    && history.filter.pop().is_some()
+                {
+                    history.selected = 0;
+                    history.scroll = 0;
+                }
+                self.clear_transient_notice(true);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('u'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                if let Some(history) = self.prompt_history_mut()
+                    && !history.filter.is_empty()
+                {
+                    history.filter.clear();
+                    history.selected = 0;
+                    history.scroll = 0;
+                }
+                self.clear_transient_notice(true);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char(ch), mods)
+                if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                if let Some(history) = self.prompt_history_mut() {
+                    history.filter.push(ch);
+                    history.selected = 0;
+                    history.scroll = 0;
+                }
+                self.clear_transient_notice(true);
+                KeyOutcome::Continue
+            }
+            _ => KeyOutcome::Continue,
+        }
+    }
+
+    fn move_prompt_history_selection(&mut self, delta: isize) {
+        let match_count = match (self.prompt_history(), self.launch.ready()) {
+            (Some(history), Some(setup)) => {
+                matching_history_indices(&setup.prompt_history, &history.filter).len()
+            }
+            _ => 0,
+        };
+        if match_count == 0 {
+            return;
+        }
+        if let Some(history) = self.prompt_history_mut() {
+            history.selected = history
+                .selected
+                .saturating_add_signed(delta)
+                .min(match_count - 1);
+        }
+    }
+
+    fn forget_selected_prompt_history(&mut self) {
+        let Some(text) = self
+            .selected_prompt_history_entry()
+            .map(|entry| entry.text.clone())
+        else {
+            return;
+        };
+        if let Err(err) = rimz::prompt_history::forget(&text) {
+            self.notice = Some(Notice {
+                tone: NoticeTone::Alarm,
+                text: format!("could not forget prompt: {err}"),
+            });
+            return;
+        }
+        if let Some(setup) = self.launch.ready_mut() {
+            setup.prompt_history.retain(|entry| entry.text != text);
+        }
+        let remaining = match (self.prompt_history(), self.launch.ready()) {
+            (Some(history), Some(setup)) => {
+                matching_history_indices(&setup.prompt_history, &history.filter).len()
+            }
+            _ => 0,
+        };
+        if let Some(history) = self.prompt_history_mut() {
+            history.selected = history.selected.min(remaining.saturating_sub(1));
+        }
+        self.clear_transient_notice(true);
     }
 
     fn move_picker_selection(&mut self, delta: isize) {
@@ -2993,6 +3308,7 @@ impl PaletteState {
             text: LaunchAskState::ABORTED_NOTICE.to_owned(),
         });
         self.history_load_notice = None;
+        self.prompt_history_deleted_notice = None;
         KeyOutcome::AnswerLaunch(false)
     }
 
@@ -3738,6 +4054,15 @@ impl PaletteState {
             });
         }
         if self.mode() == Mode::New
+            && matches!(self.launch_exec, LaunchExecState::Idle)
+            && let Some(text) = &self.prompt_history_deleted_notice
+        {
+            return Some(Notice {
+                tone: NoticeTone::Muted,
+                text: text.clone(),
+            });
+        }
+        if self.mode() == Mode::New
             && let Some(warning) = draft.and_then(|view| view.warning.as_ref())
         {
             return Some(Notice {
@@ -3963,6 +4288,13 @@ impl PaletteState {
                 text: plan.target.explain_command_line(),
                 prompt: None,
                 enabled: !plan.is_error(),
+            };
+        }
+        if self.prompt_history().is_some() && self.selected_prompt_history_entry().is_none() {
+            return FooterCommand {
+                text: "nothing to run".to_owned(),
+                prompt: None,
+                enabled: false,
             };
         }
         if self.mode() == Mode::New {
@@ -4242,7 +4574,7 @@ impl PaletteState {
         let old_mode = self.mode();
         let prev_result_row = self.has_launch_result().then(|| self.selected_entry_id());
         self.field = None;
-        if self.prompt_editor().is_some() {
+        if self.prompt_editor().is_some() || self.prompt_history().is_some() {
             self.takeover = None;
         }
         self.cursor = query.len();

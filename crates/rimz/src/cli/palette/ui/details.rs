@@ -304,6 +304,10 @@ pub(super) fn render_details_pane(
     let Some(mut cur) = PaneCursor::new(area) else {
         return;
     };
+    if state.prompt_history().is_some() {
+        render_prompt_history_details(buf, &mut cur, state, theme);
+        return;
+    }
     if view.picker_view.is_none()
         && (view.list_message.is_some()
             || (state.mode() == Mode::New && state.launch_state().is_loading()))
@@ -324,6 +328,60 @@ pub(super) fn render_details_pane(
             theme,
         ),
     }
+}
+
+fn render_prompt_history_details(
+    buf: &mut Buffer,
+    cur: &mut PaneCursor,
+    state: &PaletteState,
+    theme: &PaletteTheme,
+) {
+    let Some(setup) = state.launch_setup() else {
+        return;
+    };
+    let Some(entry) = state.selected_prompt_history_entry() else {
+        return;
+    };
+    let line_count = entry.text.split('\n').count();
+    let header = format!(
+        "→ {} · {} · {}",
+        entry.to,
+        rimz::theme::fmt::rel_age(entry.at, setup.now),
+        crate::cli::palette::prompt_editor::line_count_label(line_count),
+    );
+    cur.text_line(buf, &header, theme.muted());
+    cur.rule(buf, theme);
+    let remaining = usize::from(cur.bottom.saturating_sub(cur.y));
+    if remaining == 0 {
+        return;
+    }
+    let mut visual_lines = Vec::new();
+    for paragraph in entry.text.split('\n') {
+        if paragraph.is_empty() {
+            visual_lines.push(String::new());
+        } else {
+            visual_lines.extend(wrap_lines(paragraph, cur.inner_w));
+        }
+    }
+    if visual_lines.len() <= remaining {
+        for line in visual_lines {
+            cur.text_line(buf, &line, theme.body());
+        }
+        return;
+    }
+    for line in &visual_lines[..remaining - 1] {
+        cur.text_line(buf, line, theme.body());
+    }
+    let cut = cut_to_width(
+        visual_lines[remaining - 1].chars(),
+        cur.inner_w.saturating_sub(1),
+    );
+    let segs = [
+        StyledSeg::plain(cut.trim_end(), theme.body()),
+        StyledSeg::plain("…", theme.muted()),
+    ];
+    put_styled_segments(buf, cur.x, cur.y, cur.inner_w, &segs, theme.muted());
+    cur.y += 1;
 }
 
 fn render_agent_details(
@@ -803,6 +861,28 @@ pub(super) fn render_strip(
     view: &FrameView<'_>,
     theme: &PaletteTheme,
 ) {
+    if state.prompt_history().is_some() {
+        if let Some(entry) = state.selected_prompt_history_entry()
+            && let Some(setup) = state.launch_setup()
+        {
+            let lines = entry.text.split('\n').count();
+            let summary = format!(
+                "→ {} · {} · {}",
+                entry.to,
+                rimz::theme::fmt::rel_age(entry.at, setup.now),
+                crate::cli::palette::prompt_editor::line_count_label(lines),
+            );
+            put_truncated(
+                buf,
+                area.x + 1,
+                area.y,
+                usize::from(area.width.saturating_sub(1)),
+                &summary,
+                theme.muted(),
+            );
+        }
+        return;
+    }
     if view.picker_view.is_none()
         && (view.list_message.is_some()
             || (state.mode() == Mode::New && state.launch_state().is_loading()))

@@ -270,6 +270,54 @@ fn record_last_launch_if_succeeded(path: &Path, args: &[String], outcome: &Launc
     }
 }
 
+fn extract_prompt_and_target(args: &[String]) -> Option<(String, String)> {
+    let [cmd, sub, target, rest @ ..] = args else {
+        return None;
+    };
+    if cmd != "agents" || sub != "launch" || target.is_empty() {
+        return None;
+    }
+    let mut prompt: Option<&str> = None;
+    let mut idx = 0;
+    while idx < rest.len() {
+        let arg = rest[idx].as_str();
+        if arg == "--" {
+            break;
+        }
+        if arg == "--prompt" {
+            if let Some(value) = rest.get(idx + 1) {
+                prompt = Some(value.as_str());
+                idx += 2;
+                continue;
+            }
+            break;
+        }
+        if let Some(value) = arg.strip_prefix("--prompt=") {
+            prompt = Some(value);
+        }
+        idx += 1;
+    }
+    let prompt = prompt.filter(|text| !text.is_empty())?;
+    Some((target.clone(), prompt.to_owned()))
+}
+
+fn record_prompt_history_if_succeeded(
+    args: &[String],
+    outcome: &LaunchChildOutcome,
+    enabled: bool,
+    now: Timestamp,
+) {
+    if !enabled || !matches!(outcome, LaunchChildOutcome::Success) {
+        return;
+    }
+    let Some((target, prompt)) = extract_prompt_and_target(args) else {
+        return;
+    };
+    if let Err(error) = rimz::prompt_history::record(&prompt, &target, now) {
+        tracing::warn!(%error, "cannot record palette prompt history");
+    }
+}
+
 pub(super) fn run(args: PaletteArgs, globals: &GlobalFlags) -> Result<()> {
     check_new_worktree(args.mode, args.new_worktree)?;
     require_terminal(
@@ -484,6 +532,20 @@ impl LoopDriver {
                     *running_launch = None;
                     if should_record {
                         record_last_launch_if_succeeded(last_launch, &launched_args, &outcome);
+                        let prompt_history_enabled = state.launch_setup().map_or_else(
+                            || {
+                                MachineConfig::load_settings_lenient()
+                                    .palette
+                                    .prompt_history
+                            },
+                            |setup| setup.prompt_history_enabled,
+                        );
+                        record_prompt_history_if_succeeded(
+                            &launched_args,
+                            &outcome,
+                            prompt_history_enabled,
+                            Timestamp::now(),
+                        );
                     }
                     if !(was_declining && matches!(outcome, LaunchChildOutcome::Declined)) {
                         self.apply_launch_outcome(state, outcome);
@@ -953,6 +1015,12 @@ fn launch_setup(
                 })
                 .collect()
         });
+    let (prompt_history, prompt_history_deleted_notice) = if machine.palette.prompt_history {
+        (rimz::prompt_history::load().unwrap_or_default(), false)
+    } else {
+        let deleted = matches!(rimz::prompt_history::delete(), Ok(true));
+        (Vec::new(), deleted)
+    };
     let editor_name = rimz::tui::editor::display_name();
     let use_zellij_editor_chord =
         mux == MuxName::Zellij && machine.room.style == rimz::config::RoomStyle::Native;
@@ -964,8 +1032,8 @@ fn launch_setup(
         history,
         resolved_efforts,
         prompt_history_enabled: machine.palette.prompt_history,
-        prompt_history: Vec::new(),
-        prompt_history_deleted_notice: false,
+        prompt_history,
+        prompt_history_deleted_notice,
         editor_name,
         use_zellij_editor_chord,
         now,

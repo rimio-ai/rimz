@@ -1,11 +1,13 @@
+use jiff::Timestamp;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
+use rimz::prompt_history::PromptEntry;
 use rimz::tui::text_area::{TextArea, TextAreaStyle};
 use unicode_width::UnicodeWidthStr;
 
-use super::model::InputMode;
-use super::ui::{PaletteTheme, put_char, put_str, put_truncated};
+use super::model::{InputMode, PaletteState};
+use super::ui::{PaletteTheme, put_char, put_str, put_truncated, render_scroll_gutter};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PromptEditorState {
@@ -16,6 +18,26 @@ pub(super) struct PromptEditorState {
     pub(super) unsent_draft: String,
     pub(super) pending_ctrl_x: bool,
     pub(super) last_wrap_width: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PromptHistoryState {
+    pub(super) editor: PromptEditorState,
+    pub(super) filter: String,
+    pub(super) selected: usize,
+    pub(super) scroll: usize,
+}
+
+pub(super) fn matching_history_indices(entries: &[PromptEntry], filter: &str) -> Vec<usize> {
+    if filter.is_empty() {
+        return (0..entries.len()).collect();
+    }
+    let needle = filter.to_lowercase();
+    entries
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, entry)| entry.text.to_lowercase().contains(&needle).then_some(idx))
+        .collect()
 }
 
 impl PromptEditorState {
@@ -161,4 +183,121 @@ pub(super) fn render_prompt_editor(
             put_truncated(buf, hint_x, y, hint_w, line, theme.muted());
         }
     }
+}
+
+pub(super) fn render_prompt_history(
+    buf: &mut Buffer,
+    area: Rect,
+    history: &mut PromptHistoryState,
+    entries: &[PromptEntry],
+    now: Timestamp,
+    theme: &PaletteTheme,
+) {
+    if area.height == 0 || area.width < 4 {
+        return;
+    }
+
+    let matches = matching_history_indices(entries, &history.filter);
+    let count_text = (!matches.is_empty()).then(|| matches.len().to_string());
+    let count_w = count_text.as_deref().map_or(0, UnicodeWidthStr::width);
+    let label_max =
+        usize::from(area.width).saturating_sub(2 + usize::from(count_text.is_some()) + count_w);
+    put_truncated(
+        buf,
+        area.x + 1,
+        area.y,
+        label_max,
+        "PROMPT HISTORY",
+        theme.header(),
+    );
+    if let Some(count) = count_text.as_deref()
+        && usize::from(area.width) > count_w + 3
+    {
+        let rx = area.right().saturating_sub(2 + count_w as u16);
+        put_str(buf, rx, area.y, area.right() - 1, count, theme.faint());
+    }
+
+    let rows_h = usize::from(area.height.saturating_sub(1));
+    if rows_h == 0 {
+        return;
+    }
+    if matches.is_empty() {
+        let message = if entries.is_empty() {
+            "no earlier prompts"
+        } else {
+            "no matching prompt"
+        };
+        put_truncated(
+            buf,
+            area.x + 2,
+            area.y + 1,
+            usize::from(area.width).saturating_sub(3),
+            message,
+            theme.muted(),
+        );
+        return;
+    }
+
+    history.selected = history.selected.min(matches.len() - 1);
+    history.scroll = PaletteState::clamped_scroll(
+        history.scroll,
+        matches.len(),
+        Some(history.selected),
+        rows_h,
+    );
+
+    let content_x = area.x + 3;
+    let gutter_x = area.right() - 1;
+    let right_end = gutter_x.saturating_sub(1);
+    let content_w = usize::from(right_end.saturating_sub(content_x));
+
+    for (vis_idx, &entry_idx) in matches.iter().skip(history.scroll).take(rows_h).enumerate() {
+        let abs_idx = history.scroll + vis_idx;
+        let selected = abs_idx == history.selected;
+        let y = area.y + 1 + vis_idx as u16;
+        if selected {
+            let sel_bg = theme.selection_bg();
+            for x in area.x..gutter_x {
+                buf[(x, y)].set_symbol(" ").set_style(sel_bg);
+            }
+            put_char(buf, area.x, y, '▶', theme.selection_primary());
+        }
+        let primary_style = if selected {
+            theme.selection_primary()
+        } else {
+            theme.body()
+        };
+        let muted_style = if selected {
+            theme.on_selection(theme.muted())
+        } else {
+            theme.muted()
+        };
+        let entry = &entries[entry_idx];
+        let age = rimz::theme::fmt::age_short(entry.at, now);
+        let right_text = format!("→ {}  {age}", entry.to);
+        let right_w = UnicodeWidthStr::width(right_text.as_str());
+        let left_w = if content_w > right_w + 6 {
+            let rx = right_end - right_w as u16;
+            put_str(buf, rx, y, right_end, &right_text, muted_style);
+            content_w - right_w - 2
+        } else {
+            content_w
+        };
+        let first_line = entry.text.split('\n').next().unwrap_or("");
+        if entry.text.contains('\n') && UnicodeWidthStr::width(first_line) < left_w {
+            let preview = format!("{first_line}…");
+            put_truncated(buf, content_x, y, left_w, &preview, primary_style);
+        } else {
+            put_truncated(buf, content_x, y, left_w, first_line, primary_style);
+        }
+    }
+
+    let list_rect = Rect::new(area.x, area.y + 1, area.width, rows_h as u16);
+    render_scroll_gutter(
+        buf,
+        list_rect,
+        history.scroll > 0,
+        history.scroll + rows_h < matches.len(),
+        theme,
+    );
 }
