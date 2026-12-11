@@ -327,7 +327,7 @@ claude       2.1.296  Usable           3/39          6/15     0/14     1/14  8/2
 codex        0.163.0  Usable           3/39          8/15     4/14     1/14  7/27       0/22     8/10   17/20
 amp          none     not yet Usable   0/39          0/15     0/14     0/14  0/27       0/22     0/10    4/20
 ...
-antigravity  1.5.25   Usable           4/38          4/15     4/14     0/14  5/25       0/22     6/10   12/20
+antigravity  1.5.29   Usable          17/38          5/15     8/14     0/14  8/25      11/22     7/10   12/20
 ...
 
 MISSING FOR USABLE
