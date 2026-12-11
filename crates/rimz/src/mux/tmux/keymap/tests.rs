@@ -227,7 +227,6 @@ fn sticky_modes_reenter_only_after_a_motion_and_prefix_stays_one_shot() {
     }
 }
 
-/// tmux's own parse of one nested command string.
 fn parsed(command: &str) -> Vec<String> {
     shlex::split(command).unwrap()
 }
@@ -664,16 +663,12 @@ fn copy_key_marker_unbinds_on_next_apply_and_native_leaves_copy_tables_untouched
             .collect()
     };
 
-    // A server that only ever saw `@rimz_keys`: native style unbinds nothing from the copy
-    // tables, binds nothing there, and writes no copy marker.
     let native_upgrade = commands_with("", &[("@rimz_keys", "M-x M-p"), ("mode-keys", "emacs")]);
     assert_eq!(copy_unbinds(&native_upgrade), Vec::<Vec<String>>::new());
     assert_eq!(table_binds(&native_upgrade, "copy-mode"), vec![]);
     assert_eq!(table_binds(&native_upgrade, "copy-mode-vi"), vec![]);
     assert_eq!(server_option(&native_upgrade, "@rimz_copy_keys"), None);
 
-    // The next rimz apply unbinds the recorded `@rimz_copy_keys` from both copy tables before
-    // it binds the new set.
     let rimz_reapply = commands_with(
         "[room]\nstyle='rimz'\n[keys.bind.normal]\n'Alt+x'='none'\n",
         &[
@@ -706,8 +701,6 @@ fn copy_key_marker_unbinds_on_next_apply_and_native_leaves_copy_tables_untouched
         "unbound normal key must not re-enter copy-mode-vi"
     );
 
-    // Switching from rimz to native unbinds `@rimz_copy_keys` from both copy tables,
-    // binds nothing into them, and unsets `@rimz_copy_keys`.
     let to_native = commands_with(
         "",
         &[

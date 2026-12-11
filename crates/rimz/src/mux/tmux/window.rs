@@ -1,5 +1,3 @@
-//! tmux window, pane, and tab-layout command helpers.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -20,13 +18,9 @@ use super::parse::parse_new_window_ids;
 use super::status::swap_window_commands;
 use super::{TmuxBackend, join_commands, output_error};
 
-/// Window options that carry a compare-and-set rename's two names into one
-/// tmux command list; see [`TmuxBackend::window_name_guarded_command`].
 const RENAME_OBSERVED_OPTION: &str = "@rimz_rename_observed";
 const RENAME_TARGET_OPTION: &str = "@rimz_rename_target";
 
-// A host's ignore-size control client must not turn a detached room into a
-// client-sized one. Client loops retain the target session's format context.
 const SIZING_CLIENT: &str = "#{!=:#{L:#{?#{&&:#{==:#{client_session},#{session_name}},#{==:#{m:*ignore-size*,#{client_flags}},0}},1,}},}";
 const WINDOW_GEOMETRY: &str = "#{window_id} #{window_active} #{window_width} #{window_height} #{window_stack_index} #{window-size}";
 
@@ -107,29 +101,19 @@ pub(super) fn even_column_heights(total_height: u64, pane_count: usize) -> Vec<u
         .collect()
 }
 
-/// The `-l` sizes for a run of `pane_count - 1` splits that each target the
-/// pane the previous split created, so the run leaves `pane_count` even panes
-/// (one cell of rounding) across `total`. Split `k` hands the new pane every
-/// cell the panes after it still need, separators included.
 pub(super) fn even_split_sizes(total: u64, pane_count: usize) -> Vec<u64> {
     if pane_count < 2 {
         return Vec::new();
     }
-    // An extent too small for its panes stays tmux's business: it clamps an
-    // oversize `-l` and errors only once no space is left. Clamping `total`
-    // here only keeps `even_column_heights`'s debug assertion satisfied.
     let cells = even_column_heights(total.max(pane_count as u64), pane_count);
     (1..pane_count)
         .map(|index| cells[index..].iter().sum::<u64>() + (pane_count - 1 - index) as u64)
         .collect()
 }
 
-/// The axis a run of layout splits divides.
 #[derive(Clone, Copy)]
 pub(super) enum SplitAxis {
-    /// Side-by-side columns, dividing the anchor's width.
     Columns,
-    /// Stacked rows, dividing the anchor's height.
     Rows,
 }
 
@@ -149,9 +133,6 @@ impl SplitAxis {
     }
 }
 
-/// The sanitized stored name encoded for a tmux name argument. tmux expands
-/// formats such as `#h` in `new-window -n` and `rename-window`; `##` writes one
-/// literal hash without changing the name read back from tmux.
 pub(super) fn window_name_arg(raw: &str) -> String {
     tmux_window_name(raw).replace('#', "##")
 }
@@ -323,8 +304,6 @@ impl TmuxBackend {
             }
             _ => return Err(geometry_error()),
         };
-        // Selection, sizing clients, and geometry may change after the read.
-        // Recheck at the mutation; equal-size resizes would unzoom the window.
         let differs = format!(
             "#{{||:#{{!=:#{{window_width}},{}}},#{{!=:#{{window_height}},{}}}}}",
             target.cols, target.rows
@@ -411,8 +390,6 @@ impl TmuxBackend {
         Ok(companion_stack_target(&listed))
     }
 
-    /// Attach a RimZ-owned display identity to one pane. Pane user options are
-    /// not writable through terminal escape sequences, unlike `pane_title`.
     pub(super) fn set_pane_rimz_title(&self, pane_id: &str, name: &crate::pane::PaneTitle) {
         if let Err(err) = self.set_pane_rimz_title_command(pane_id, name).run() {
             tracing::warn!(
@@ -502,8 +479,6 @@ impl TmuxBackend {
         .collect()
     }
 
-    /// Hand the window back to inherited naming and clear its title pins,
-    /// including every pane's copies, in one command list.
     pub(super) fn release_window_command(
         &self,
         anchor: &PaneId,
@@ -559,12 +534,6 @@ impl TmuxBackend {
         ]))
     }
 
-    /// Wrap `command`, a rename of `anchor`'s window to `name`, so it applies
-    /// only while the window is still named `observed`. tmux runs one
-    /// invocation's command list without another client's commands in between,
-    /// so the check and the rename are one step. Both names travel as window
-    /// options and the rename reads its name through a format, so neither is
-    /// parsed as tmux command syntax; record values are quoted separately.
     pub(super) fn window_name_guarded_command(
         &self,
         anchor: &PaneId,
@@ -630,8 +599,6 @@ impl TmuxBackend {
         ]))
     }
 
-    /// Open one detached named window and validate the ids printed by the same
-    /// tmux client invocation.
     pub(super) fn open_named_window(
         &self,
         session: &str,
@@ -658,9 +625,6 @@ impl TmuxBackend {
         self.open_named_window_after(session, name, cwd, argv, anchor_window.as_deref(), env)
     }
 
-    /// Open one detached named window, placing it immediately after
-    /// `anchor_window` (`new-window -a -t <anchor_window>`) when provided so a
-    /// non-leading trailing window never drops into a vacated lower slot.
     pub(super) fn open_named_window_after(
         &self,
         session: &str,
@@ -690,8 +654,6 @@ impl TmuxBackend {
         for (key, value) in env {
             args.extend(["-e".to_owned(), format!("{key}={value}")]);
         }
-        // The final name is visible only after ownership exists. A detached
-        // new-window does not make the new window the command list's target.
         let output = self
             .cmd()
             .args(args)
@@ -750,9 +712,6 @@ impl TmuxBackend {
         )))
     }
 
-    /// Close a single pane by id (`kill-pane -t %N`), terminating its process.
-    /// Reconcile uses this to drop a duplicate or unresponsive sidebar pane
-    /// without touching the rest of the window.
     pub(super) fn kill_pane(&self, pane: &PaneId) -> Result<()> {
         ensure_pane_backend(pane, MuxName::Tmux)?;
         self.cmd()
@@ -765,14 +724,6 @@ impl TmuxBackend {
             .map(|_| ())
     }
 
-    /// Split a left sidebar into a specific window in place. When the leftmost
-    /// pane already spans the full window height, target that pane so the
-    /// sidebar is carved from it alone and the work columns keep their widths.
-    /// The `-f` fallback spans the full window edge for split-column left edges,
-    /// where tmux can only create a full-height sidebar by redistributing the
-    /// remaining width proportionally across the work panes. `-b` places the
-    /// pane before/left, `-l <size>` fixes its width, and `-d` keeps the
-    /// caller's focus.
     pub(super) fn add_sidebar_to_window(
         &self,
         opts: &SidebarPaneOptions,
@@ -824,7 +775,6 @@ impl TmuxBackend {
         Ok(PaneId::from_parts(MuxName::Tmux, raw))
     }
 
-    /// The live column width of `window_id`, when tmux can report it.
     pub(super) fn window_width(&self, window_id: &str) -> Option<u64> {
         let output = self
             .cmd()
@@ -834,10 +784,6 @@ impl TmuxBackend {
         String::from_utf8_lossy(&output.stdout).trim().parse().ok()
     }
 
-    /// Align only the detached session's default-size and non-manual current
-    /// window with the attaching terminal, minus its status rows. Write only
-    /// differences, preserve the local window-size, and leave hidden windows
-    /// to the sweep. Best-effort; reconcile's width convergence follows it.
     pub(super) fn normalize_detached_geometry(&self, session: &str, cols: u16, rows: u16) {
         let output = match self
             .batch_spec(&[
@@ -923,8 +869,6 @@ impl TmuxBackend {
         }
     }
 
-    /// Every pane's current width and containing-window width in `session`,
-    /// collected with one tmux client invocation for sidebar reconciliation.
     pub(super) fn session_pane_geometries(&self, session: &str) -> Result<Vec<TmuxPaneGeometry>> {
         let output = self.session_pane_geometries_command(session).run()?;
         Ok(String::from_utf8_lossy(&output.stdout)
@@ -944,13 +888,6 @@ impl TmuxBackend {
         ])
     }
 
-    /// Resize a freshly-born tab up to the widest attached client and
-    /// re-assert the hook-docked sidebar to its live target, so agent column
-    /// splits land even at full width. Returns whether it resized the window;
-    /// the caller must then restore autosizing after placing the splits.
-    ///
-    /// No-ops when the tab is already at least the widest client's width or
-    /// when no sized client is attached.
     pub(super) fn normalize_tab_birth_width(
         &self,
         window_id: &str,
@@ -981,9 +918,6 @@ impl TmuxBackend {
             return false;
         }
 
-        // The after-new-window hook docks the sidebar with `-b`, which makes
-        // it the left-edge pane. Before agent column splits, the only other
-        // pane is the first agent; if that is leftmost, no hook ran.
         if let Some(sidebar_pane) = self.leftmost_pane(window_id)
             && sidebar_pane != first_pane
         {
@@ -1005,9 +939,6 @@ impl TmuxBackend {
         true
     }
 
-    /// Undo the `window-size manual` pin that `resize-window` sets in
-    /// [`Self::normalize_tab_birth_width`], so the tab tracks client size
-    /// again.
     pub(super) fn restore_window_autosize(&self, window_id: &str) {
         let _ = self
             .cmd()
@@ -1021,9 +952,6 @@ impl TmuxBackend {
             .run();
     }
 
-    /// The `(cols, rows)` of the widest attached client of `session` that
-    /// counts toward window sizing. Control-mode `ignore-size` clients are
-    /// skipped because they are observers, not display surfaces.
     pub(super) fn widest_client_size(&self, session: &str) -> Option<(u64, u64)> {
         let output = self
             .cmd()
@@ -1048,10 +976,6 @@ impl TmuxBackend {
             .max_by_key(|(width, _)| *width)
     }
 
-    /// The pane area a popup on `client` opens over: per axis the smaller of
-    /// the client and its current window, since tmux releases differ on which
-    /// of the two bounds a popup. One bounded attempt; `None` when the read
-    /// fails or the client's row does not hold four positive sizes.
     pub(super) fn popup_area(&self, client: &str) -> Option<PopupArea> {
         let output = self
             .cmd()
@@ -1075,7 +999,6 @@ impl TmuxBackend {
             })
     }
 
-    /// The id of the pane at the window's left edge.
     fn leftmost_pane(&self, window_id: &str) -> Option<String> {
         let output = self
             .cmd()
@@ -1093,7 +1016,6 @@ impl TmuxBackend {
             .find_map(|line| line.strip_prefix("1 ").map(|id| id.trim().to_owned()))
     }
 
-    /// The window's leftmost pane when it spans the full window height.
     fn leftmost_full_height_pane(&self, window_id: &str) -> Option<String> {
         let output = self
             .cmd()
@@ -1118,9 +1040,6 @@ impl TmuxBackend {
             })
     }
 
-    /// The id of the window named `name` (ignoring RimZ's status glyph suffix)
-    /// and the id of the session's highest-indexed window, read in one
-    /// `list-windows` invocation.
     pub(super) fn session_window_lookup(
         &self,
         session: &str,
@@ -1146,11 +1065,6 @@ impl TmuxBackend {
         ))
     }
 
-    /// Names of RimZ-owned windows (`@rimz_tab_base` set) in `session` — one
-    /// `list-windows` probe so seeding ignores the unowned automatic shell
-    /// window a pristine birth starts with. `@rimz_tab_base` is a RimZ-private
-    /// window option written only with `set-option -w`, so reading it in the
-    /// format cannot be shadowed by a pane-local value.
     fn owned_window_names(&self, session: &str) -> Result<Vec<String>> {
         let format = format!("#{{!=:#{{{RIMZ_TAB_BASE_OPTION}}},}}\t#{{window_name}}");
         let output = self
@@ -1166,12 +1080,6 @@ impl TmuxBackend {
             .collect())
     }
 
-    /// Force the named window to the session's first slot. tmux tracks the
-    /// current window by winlink slot, not stable window id, so swapping into the
-    /// base slot can otherwise pull focus to the daemon view. Capture the active
-    /// window id before the swap and restore it after; ids survive `swap-window`.
-    /// Best-effort: a reorder or focus hiccup never sinks an otherwise-launched
-    /// view.
     pub(super) fn lead_window(&self, session: &str, name: &str) {
         let name = tmux_window_name(name);
         let base = self.base_index();
@@ -1220,23 +1128,10 @@ impl TmuxBackend {
         }
     }
 
-    /// Re-seed the reborn session's planned resume tabs, one window per tab,
-    /// born `sidebar | agents…` via the `after-new-window` hook. Each planned
-    /// tab claims at most one pre-existing RimZ-owned window (`@rimz_tab_base`
-    /// set) of its sanitized name from the entry probe, so an unowned birth
-    /// shell window never suppresses a same-named tab, same-named tabs in one
-    /// plan each open a window, and a whole-plan replay opens none. The first
-    /// opened window (the freshest tab in the plan) is selected so attach lands
-    /// on it, mirroring the Zellij layout's focus. Best-effort: a failed window
-    /// is logged and skipped without suppressing later namesakes, and
-    /// `confirm_resume_tabs` reports it.
     pub(super) fn seed_resume_windows(&self, opts: &SidebarPaneOptions) {
         if opts.resume_tabs.is_empty() {
             return;
         }
-        // One `list-windows` probe covers every tab's claim count. A failed
-        // probe leaves every resume tab out rather than risking duplicates on
-        // replay.
         let existing = match self.owned_window_names(&opts.session_name) {
             Ok(names) => names,
             Err(err) => {
@@ -1271,7 +1166,7 @@ impl TmuxBackend {
                 && *remaining > 0
             {
                 *remaining -= 1;
-                continue; // claimed by a window already open at probe time
+                continue;
             }
             match self.open_named_window(
                 &opts.session_name,
@@ -1288,10 +1183,6 @@ impl TmuxBackend {
                     if focus_window.is_none() {
                         focus_window = Some(opened.window_id.clone());
                     }
-                    // Leave tmux's window layout alone after the hook docks the
-                    // sidebar: `select-layout` retiles every pane in the window,
-                    // including the managed left sidebar. Additional agents split
-                    // the active work area and preserve the sidebar's fixed width.
                     if let Err(err) = self
                         .split_layout_columns(&opened.first_pane, &tab.cwd, &tab.layout, &tab.env)
                         .and_then(|founders| {
@@ -1354,11 +1245,6 @@ impl TmuxBackend {
         Ok(pane_id)
     }
 
-    /// Split `panes` off `anchor` along `axis`, each split chained onto the
-    /// pane the previous one created and sized in cells, so the anchor's
-    /// extent ends up evenly divided at creation with no resize pass. Returns
-    /// the new pane ids in `panes` order, which is also their on-screen order:
-    /// tmux inserts each new pane immediately after its target.
     pub(super) fn split_even_run(
         &self,
         axis: SplitAxis,
@@ -1387,7 +1273,6 @@ impl TmuxBackend {
         Ok(created)
     }
 
-    /// The pane's live extent along `axis`, in cells.
     fn pane_extent(&self, axis: SplitAxis, pane: &str) -> Result<u64> {
         let output = self
             .cmd()
@@ -1567,7 +1452,6 @@ fn parse_detached_geometry(output: &str) -> Option<DetachedGeometry<'_>> {
 }
 
 fn parse_window_geometry(line: &str) -> Option<WindowGeometry> {
-    // Jump reads need no history; sweep reads append each pane's history and screen mode.
     let (line, reflow_lines) = match line.split_once('|') {
         None => (line, 0),
         Some((line, history)) => {

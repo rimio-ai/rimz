@@ -1,14 +1,3 @@
-//! tmux `MuxBackend` implementation.
-//!
-//! Every command runs `tmux -S <socket> -u <verb> ...` against one RimZ-owned
-//! server per runtime domain ([`managed_server_socket_path`]), holding one
-//! session per workspace. The socket is always set, so no command can reach
-//! the user's default server; integration tests point it at a private path
-//! with [`TmuxBackend::with_socket`].
-//!
-//! Caveats live in `docs/internals/multiplexers.md` under "tmux backend
-//! caveats" — namely that the managed sidebar pane is the channel of record.
-
 mod backend;
 mod keymap;
 mod layout;
@@ -109,15 +98,8 @@ fn parse_script_output(
     Ok(output)
 }
 
-/// Minimum tmux version that supports the room options RimZ applies across all
-/// supported hosts: `extended-keys-format` (3.5) and `allow-passthrough` (3.3).
 pub const MIN_TMUX_VERSION: (u32, u32, u32) = (3, 5, 0);
 
-/// The tmux server socket RimZ addresses by default:
-/// `${TMUX_TMPDIR:-/tmp}/tmux-<uid>/default`.
-///
-/// Reports the default socket the local backend uses; a `-S` override
-/// (test-only today) is not reflected.
 fn default_server_socket_path() -> PathBuf {
     let tmpdir = crate::utils::env::var_os("TMUX_TMPDIR")
         .filter(|value| !value.is_empty())
@@ -145,40 +127,18 @@ fn default_server_socket_path_from(tmpdir: &Path, uid: u32) -> PathBuf {
     tmpdir.join(format!("tmux-{uid}")).join("default")
 }
 
-/// The one RimZ-owned tmux server endpoint for this runtime domain.
-///
-/// Every managed tmux command addresses this socket, so any caller
-/// reconstructs the same endpoint without a workspace or [`RuntimePaths`]
-/// argument. One server holds one session per workspace, which keeps `%pane`
-/// ids unambiguous across RimZ and keeps server-global options and root key
-/// bindings off the user's own tmux server.
-///
-/// Deriving it from the resolved runtime root also gives sandboxes and tests
-/// their own server for free: a disposable `XDG_RUNTIME_DIR` yields a
-/// different socket and therefore a different daemon.
-///
-/// [`RuntimePaths`]: crate::disk::paths::RuntimePaths
 pub fn managed_server_socket_path() -> PathBuf {
     crate::disk::paths::runtime_rimz_root()
         .join("tmux")
         .join("server")
 }
 
-/// The managed endpoint for an explicit runtime domain. Socket identity and
-/// the environment stamped into managed sessions derive from this one root, so
-/// a server's sessions can never disagree with the socket addressing them.
 pub fn managed_server_socket_path_under(runtime_root: &Path) -> PathBuf {
     crate::disk::paths::runtime_rimz_root_under(runtime_root)
         .join("tmux")
         .join("server")
 }
 
-/// A RimZ session left on the user's default tmux server by a release that
-/// predates the managed endpoint.
-///
-/// It shares this room's store while its panes are unreachable from the
-/// managed server, so it is reported before birth or attach with the exact
-/// command that retires it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LegacySessionConflict {
     pub session: String,
@@ -186,8 +146,6 @@ pub struct LegacySessionConflict {
 }
 
 impl LegacySessionConflict {
-    /// The one command that resolves this conflict. Scoped to the session, so
-    /// unrelated sessions on the default server survive.
     pub fn recovery_command(&self) -> String {
         format!(
             "tmux -S {} kill-session -t {}",
@@ -197,11 +155,6 @@ impl LegacySessionConflict {
     }
 }
 
-/// Look for `session` on the legacy default server, read-only.
-///
-/// `has-session` against an absent server exits non-zero without starting one,
-/// so probing cannot resurrect a default daemon on a host that has none. Only
-/// an exact name match counts as a conflict: RimZ owns nothing else there.
 pub fn legacy_session_conflict(session: &str) -> Option<LegacySessionConflict> {
     let socket = default_server_socket_path();
     if socket == managed_server_socket_path() {
@@ -217,9 +170,6 @@ pub fn legacy_session_conflict(session: &str) -> Option<LegacySessionConflict> {
     })
 }
 
-/// `tmux -S <socket> -u` run from a cwd that cannot vanish, with any inherited
-/// `$TMUX` cleared and the user's `TMPDIR` restored. The one place a managed
-/// tmux argv is built.
 pub(crate) fn tmux_cmd(socket: &Path) -> CommandSpec {
     let program = crate::utils::env::which_cached("tmux")
         .to_string_lossy()
@@ -233,23 +183,15 @@ pub(crate) fn tmux_cmd(socket: &Path) -> CommandSpec {
         .restore_process_user_tmpdir()
 }
 
-/// Base command addressing the managed server, for the readers outside the
-/// backend — doctor, pane bandwidth, the pixel probe, uninstall.
-///
-/// Use this rather than `CommandSpec::new("tmux")`: a bare argv reaches the
-/// user's default server, where RimZ owns nothing. `cargo xtask invariants`
-/// enforces this.
 pub fn managed_cmd() -> CommandSpec {
     tmux_cmd(&managed_server_socket_path())
 }
 
-/// Extract the server socket from tmux's `socket,pid,index` environment value.
 pub(super) fn socket_path_from_tmux_var(value: &str) -> Option<PathBuf> {
     let socket = value.split(',').next()?.trim();
     (!socket.is_empty()).then(|| PathBuf::from(socket))
 }
 
-/// Bundle reported by `rimz doctor` when the active backend is tmux.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TmuxCapabilities {
     pub binary_version: String,
@@ -258,7 +200,6 @@ pub struct TmuxCapabilities {
     pub popup_supported: bool,
 }
 
-/// Probe the installed tmux. Cheap: one `tmux -V` call.
 pub fn capabilities() -> Result<TmuxCapabilities> {
     let raw = TmuxBackend::default().version()?;
     let parsed = parse_version(&raw);
@@ -271,8 +212,6 @@ pub fn capabilities() -> Result<TmuxCapabilities> {
     })
 }
 
-/// Parse `"tmux 3.5a"` (and tolerant of leading/trailing whitespace and the
-/// alphabetic patch-letter suffix tmux uses for point releases).
 pub(crate) fn parse_version(raw: &str) -> Option<(u32, u32, u32)> {
     let trimmed = raw.trim();
     let after_prefix = trimmed.strip_prefix("tmux ").unwrap_or(trimmed);
@@ -287,19 +226,8 @@ pub(crate) fn parse_version(raw: &str) -> Option<(u32, u32, u32)> {
     Some((major, minor, patch))
 }
 
-/// Working directory for every managed tmux client.
-///
-/// A tmux server inherits its cwd from the client that births it. Since tmux
-/// 3.7, `spawn.c` honours a pane's `-c` only when `getcwd()` on the server
-/// succeeds, so a deleted server cwd strands every later pane there. Earlier
-/// releases honour `-c` regardless of the server's cwd.
-///
-/// `/` cannot be deleted or unmounted, so birth and rebirth always start from
-/// a readable cwd. The Zellij plugin host forks from `/` for the same reason.
 const MANAGED_SERVER_CWD: &str = "/";
 
-// tmux 3.6 builds with systemd can spend about a second in `StartTransientUnit`
-// before the child chdirs, so give a mismatching cwd seconds to converge.
 const BIRTH_CWD_POLL_TIMEOUT: Duration = Duration::from_secs(3);
 const BIRTH_CWD_POLL_STEP: Duration = Duration::from_millis(25);
 
@@ -308,16 +236,12 @@ const TRAILING_FREEFORM_OPTION: &str = "pane-border-format";
 
 #[derive(Debug)]
 pub struct TmuxBackend {
-    /// The tmux server socket every command addresses. Always set: the managed
-    /// endpoint by default, a private path under test.
     socket: PathBuf,
-    /// Memoized `tmux -V` stdout ([`MuxBackend::version`]).
     version: std::sync::OnceLock<String>,
     #[cfg(test)]
     pub(crate) program: Option<PathBuf>,
 }
 
-/// The freshness a sidebar geometry request needs, in Unix milliseconds.
 #[derive(Clone, Copy, Debug)]
 pub enum WidthRequest {
     Backstop { deadline_ms: u64, max_age: Duration },
@@ -338,7 +262,6 @@ impl WidthRequest {
     }
 }
 
-/// One session-wide width attempt, shared under the room plane's geometry mutex.
 #[derive(Debug, Default)]
 pub struct WidthMemo {
     backend: TmuxBackend,
@@ -351,8 +274,6 @@ struct WidthSample {
     widths: Result<HashMap<crate::PaneId, u16>>,
 }
 
-/// tmux per-keypress sidebar resize step, in columns. Zellij has no CLI
-/// column amount — its step is Zellij's own ~5%-of-view increment.
 const SIDEBAR_RESIZE_STEP_COLS: u16 = 2;
 
 impl WidthMemo {
@@ -371,7 +292,6 @@ impl WidthMemo {
     ) -> Result<super::WidthStep> {
         super::ensure_pane_backend(pane, crate::MuxName::Tmux)?;
         let now_ms = crate::utils::time::unix_now_ms();
-        // A fixed event floor must not pin a failed baseline probe forever.
         if self.sample.as_ref().is_none_or(|sample| {
             sample.started_at_ms > now_ms
                 || !request.accepts(sample.started_at_ms)
@@ -428,20 +348,6 @@ impl TmuxBackend {
         }
     }
 
-    /// Base `CommandSpec`: `tmux -S <socket> -u`, run from a cwd that cannot
-    /// vanish and without an inherited `$TMUX`.
-    ///
-    /// Clearing `$TMUX` keeps an ambient session from capturing a managed
-    /// command — [`CommandSpec::env`] adds to the inherited environment, so a
-    /// `rimz` invoked from inside some other tmux would otherwise leak that
-    /// endpoint into commands meant for the managed one.
-    ///
-    /// Creates nothing. tmux answers a read identically whether the socket's
-    /// directory is absent or merely empty (`error connecting to <path> (No
-    /// such file or directory)`), so only birth needs that directory, and
-    /// [`Self::ensure_endpoint_ready`] prepares it there. Keeping it out of
-    /// here is what lets a read-only caller — `rimz doctor` above all — probe
-    /// tmux without touching the runtime tree.
     fn cmd(&self) -> CommandSpec {
         let spec = tmux_cmd(&self.socket);
         #[cfg(test)]
@@ -455,10 +361,6 @@ impl TmuxBackend {
         spec
     }
 
-    /// Publish the provider kind used by RimZ-owned border labels.
-    ///
-    /// The agent launch waits on this cosmetic write, so a wedged server costs
-    /// it at most `PANE_KIND_TIMEOUT`.
     pub fn set_pane_kind(&self, pane: &crate::PaneId, kind: &crate::ids::AgentKind) -> Result<()> {
         super::ensure_pane_backend(pane, crate::MuxName::Tmux)?;
         self.cmd()
@@ -474,11 +376,6 @@ impl TmuxBackend {
         Ok(())
     }
 
-    /// Fail fast when the managed endpoint cannot be addressed.
-    ///
-    /// Birth is the one entry point that needs the socket directory, so it owns
-    /// the precondition and reports the real reason here instead of letting
-    /// tmux fail obscurely later.
     fn ensure_endpoint_ready(&self) -> Result<()> {
         let Some(parent) = self.socket.parent() else {
             return Ok(());
@@ -489,25 +386,10 @@ impl TmuxBackend {
                 parent.display()
             ))
         })?;
-        // tmux previously opted out of an AF_UNIX budget check because its own
-        // socket directory is short and RimZ did not choose the path. RimZ owns
-        // this path now, so a long runtime root can overflow the limit.
         crate::sock::validate_socket_path(&self.socket).map_err(output_error)?;
         Ok(())
     }
 
-    /// Prove the server honoured `-c` for a session this call just created.
-    ///
-    /// Since tmux 3.7, the pane's `chdir` only happens while `getcwd()` on the
-    /// server succeeds, so a deleted server cwd silently strands every later
-    /// pane there. Before 3.7, the pane honours `-c` after the fork regardless
-    /// of the server's cwd, so an early read can show the server's own directory.
-    /// Re-read non-empty mismatches until the path matches, reads empty, or the
-    /// bound passes; a stranding server never converges.
-    ///
-    /// Reading the birth pane back tests placement directly and portably:
-    /// inspecting the daemon's live cwd is unavailable on some hosts and only a
-    /// proxy for what actually matters.
     fn verify_birth_cwd(&self, session: &str, requested: &Path) -> Result<()> {
         self.verify_birth_cwd_within(session, requested, BIRTH_CWD_POLL_TIMEOUT)
     }
@@ -532,16 +414,12 @@ impl TmuxBackend {
                 ])
                 .output_raw_with_timeout(super::command::LIST_SESSIONS_TIMEOUT)?;
             let actual = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-            // An unreadable answer is unknown, not unsafe: birth already succeeded,
-            // and refusing on a probe that could not speak would strand hosts whose
-            // tmux reports nothing here.
             if actual.is_empty() || Path::new(&actual) == requested {
                 return Ok(());
             }
             if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 break actual;
             }
-            // A slow first read must not spend the convergence window.
             deadline.get_or_insert_with(|| Instant::now() + timeout);
             std::thread::sleep(BIRTH_CWD_POLL_STEP);
         };
@@ -553,7 +431,6 @@ impl TmuxBackend {
         })
     }
 
-    /// Run several tmux commands in one client invocation.
     fn batch(&self, commands: &[Vec<String>]) -> Result<()> {
         if commands.is_empty() {
             return Ok(());
@@ -561,9 +438,6 @@ impl TmuxBackend {
         self.batch_spec(commands).run().map(|_| ())
     }
 
-    /// Run independent command groups over stdin. Markers retain each line's
-    /// output and completion even when another line fails. Err means no line
-    /// began, or validation, spawn, transport, or the command deadline failed.
     fn run_script(&self, lines: &[Vec<Vec<String>>]) -> Result<ScriptOutput> {
         if lines.is_empty() {
             return Ok(ScriptOutput::default());
@@ -617,7 +491,6 @@ impl TmuxBackend {
         spec
     }
 
-    /// The session's first window index (`base-index`, default 0).
     fn base_index(&self) -> String {
         self.cmd()
             .args(["show-options", "-gv", "base-index"])
@@ -628,7 +501,6 @@ impl TmuxBackend {
             .unwrap_or_else(|| "0".to_owned())
     }
 
-    /// Apply RimZ's tmux room options.
     pub fn apply_room_options(&self, session: &str, config: &MultiplexerConfig) -> Result<()> {
         let terminal_features = self
             .cmd()
@@ -645,14 +517,9 @@ impl TmuxBackend {
         Ok(())
     }
 
-    /// Compare window-scoped options in two reads, then script only differing
-    /// keys, one independent line per window. A vanished window costs its line;
-    /// room open fails only when windows were listed and none matched or applied.
     fn apply_window_options(&self, session: &str, config: &MultiplexerConfig) -> Result<()> {
         let mut options = tmux_window_options(&config.tmux, &config.theme);
-        // Keep the free-form format last in the script's option values.
         options.sort_by_key(|(key, _)| *key == TRAILING_FREEFORM_OPTION);
-        // Formats resolve pane-capable options through the active pane first.
         let (pane_keys, window_keys): (Vec<_>, Vec<_>) =
             options.iter().map(|(key, _)| *key).partition(|key| {
                 matches!(

@@ -1,5 +1,3 @@
-//! Status modes, the cached compact tab strip, and its refresh hooks.
-
 use super::{ScriptOutput, TmuxBackend, join_commands, output_error, parse_version, quote_word};
 use crate::config::MuxStatusBar;
 use crate::mux::Result;
@@ -80,9 +78,6 @@ fn refresh_body(session: Option<&str>) -> String {
     join_commands(&refresh_commands(session))
 }
 
-/// `compact` and `off` take `status` and `status-format` over, so they clear
-/// both. `on` clears them only while the session carries the mode marker:
-/// without it they hold the user's own values (a typed `set status off`).
 fn status_commands(
     session: &str,
     mode: MuxStatusBar,

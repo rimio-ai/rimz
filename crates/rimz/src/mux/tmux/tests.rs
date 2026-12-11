@@ -684,9 +684,6 @@ fn session_options() -> crate::mux::SessionOptions {
     }
 }
 
-/// Argv past the `-S <socket> -u` prefix every managed command carries, so a verb
-/// assertion stays about the verb. [`managed_endpoint_prefixes_every_command`]
-/// owns the prefix itself.
 fn verb_args(spec: &CommandSpec) -> &[String] {
     assert_eq!(
         &spec.args[..1],
@@ -711,9 +708,6 @@ fn managed_endpoint_prefixes_every_command() {
         ["-S", "/run/user/1000/rimz/tmux/server", "-u"],
         "commands address the RimZ-owned server with a UTF-8 client",
     );
-    // A server inherits its cwd from the client that births it. Since tmux 3.7,
-    // `-c` needs the server's `getcwd()` to succeed, so a deleted cwd strands
-    // panes. Earlier releases honour `-c` regardless.
     assert_eq!(spec.cwd.as_deref(), Some(Path::new("/")));
     assert!(
         spec.env_remove.contains("TMUX"),
@@ -1606,15 +1600,11 @@ fn readonly_attach_blocks_input_and_ignores_viewer_size() {
 
 #[test]
 fn the_managed_endpoint_needs_no_workspace_to_reconstruct() {
-    // Any caller rebuilds the same endpoint from the runtime domain alone —
-    // this is what keeps `backend_for(MuxName)` free of a workspace argument.
     let runtime_root = Path::new("/run/user/1000");
     assert_eq!(
         managed_server_socket_path_under(runtime_root),
         PathBuf::from("/run/user/1000/rimz/tmux/server"),
     );
-    // A disposable runtime root yields a private server, which is what gives
-    // sandboxes and tests their isolation for free.
     assert_ne!(
         managed_server_socket_path_under(Path::new("/tmp/rimz-sandbox/runtime")),
         managed_server_socket_path_under(runtime_root),
@@ -1628,8 +1618,6 @@ fn legacy_conflict_recovery_is_scoped_to_the_one_session() {
         socket: PathBuf::from("/tmp/tmux-1000/default"),
     };
 
-    // Session-scoped on purpose: `kill-server` here would destroy the user's
-    // own unrelated sessions, which RimZ does not own.
     assert_eq!(
         conflict.recovery_command(),
         "tmux -S /tmp/tmux-1000/default kill-session -t rimz-project-a1b2c3",
@@ -1685,16 +1673,10 @@ fn even_column_heights_reserve_separators_and_distribute_remainder_last() {
 
 #[test]
 fn even_split_sizes_hand_each_split_the_cells_its_remaining_panes_need() {
-    // A chain of splits leaves panes of `even_column_heights`, separators
-    // included: 3 columns over 181 cells are 59/60/60, 2 rows over 66 are
-    // 32/33, and a run with nothing to split needs no size.
     assert_eq!(window::even_split_sizes(181, 3), [121, 60]);
     assert_eq!(window::even_split_sizes(66, 2), [33]);
     assert_eq!(window::even_split_sizes(50, 3), [33, 16]);
     assert!(window::even_split_sizes(50, 1).is_empty());
-    // An extent too small for its panes still returns sizes instead of
-    // tripping `even_column_heights`'s debug assertion; tmux clamps a split it
-    // cannot fit and errors only once no space is left.
     assert_eq!(window::even_split_sizes(1, 3), [2, 1]);
 }
 
@@ -1708,8 +1690,6 @@ fn version_parser_and_floor_hold() {
 
     assert!((3, 5, 0) >= MIN_TMUX_VERSION);
     assert!((3, 6, 0) >= MIN_TMUX_VERSION);
-    // 3.4 lacks `extended-keys-format`, which the room options still set
-    // across all supported hosts — below the floor.
     assert!((3, 4, 0) < MIN_TMUX_VERSION);
     assert!((3, 2, 0) < MIN_TMUX_VERSION);
 }
@@ -1718,9 +1698,6 @@ fn version_parser_and_floor_hold() {
 fn window_name_neutralizes_tmux_target_separators() {
     use crate::mux::tab_name::tmux_window_name;
 
-    // tmux parses `:` as session:window and `.` as window.pane in a target
-    // spec, so `new-window -n` rejects a name carrying either. The run-pane
-    // title and channel labels are human text that can carry both.
     assert_eq!(tmux_window_name("run: codex"), "run- codex");
     assert_eq!(tmux_window_name("feat: split.ci"), "feat- split-ci");
     assert_eq!(tmux_window_name("plain-name"), "plain-name");
@@ -1743,8 +1720,6 @@ fn open_tab_rejects_an_empty_layout() {
         LayoutColumn, LayoutPanes, MuxBackend, MuxErr, PaneCmd, SidebarPaneOptions, TabOptions,
     };
 
-    // Pointed at a socket no server owns: the empty-layout guards return before
-    // any tmux command runs, so this never forks tmux and needs no live server.
     let backend = TmuxBackend::with_socket("/nonexistent/rimz-open-tab.sock");
     let sidebar = SidebarPaneOptions {
         runtime: crate::disk::paths::RuntimePaths::under(
@@ -1862,8 +1837,6 @@ fn version_serves_the_memoized_probe() {
         .version
         .set("tmux 9.9".to_owned())
         .expect("a fresh instance has not probed yet");
-    // The cache is consulted before any probe: the seeded value comes back
-    // verbatim — no `tmux -V` fork, no overwrite by a real binary.
     assert_eq!(backend.version().expect("cached version"), "tmux 9.9");
 }
 
@@ -2087,7 +2060,6 @@ fn sidebar_geometry_probe_parser_requires_five_typed_fields() {
     assert_eq!(parse_tmux_pane_geometry("%3 @1 72 240 0 extra"), None);
 }
 
-/// The tab close kills the window holding the pane, addressed by the pane itself.
 #[cfg(unix)]
 #[test]
 fn tab_of_a_pane_is_closed_by_killing_its_window() {
