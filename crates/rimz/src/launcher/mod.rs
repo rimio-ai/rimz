@@ -3,6 +3,7 @@
 pub mod agent_join;
 pub mod agent_pane;
 pub mod answer;
+pub mod answer_channel;
 pub mod checkout;
 pub mod child_resume;
 pub mod context;
@@ -35,6 +36,7 @@ pub use supervised::{
 pub mod resolve;
 pub mod trust;
 pub mod worktree_entry;
+pub use worktree_entry::EntryRefusal;
 
 #[cfg(test)]
 use crate as rimz_api;
@@ -187,6 +189,10 @@ pub enum LaunchOutcome {
         reason: String,
     },
     Opened(Box<OpenedLayout>),
+}
+
+impl LaunchOutcome {
+    pub const DECLINED_EXIT_CODE: u8 = 4;
 }
 
 pub struct OpenedLayout {

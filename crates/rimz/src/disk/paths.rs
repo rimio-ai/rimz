@@ -1698,6 +1698,10 @@ pub(crate) fn launch_history_lock_under(home: &Path) -> PathBuf {
     launch_history_dir_under(home).join("combinations.lock")
 }
 
+pub fn prompt_history_path_under(home: &Path) -> PathBuf {
+    launch_history_dir_under(home).join("prompts.jsonl")
+}
+
 pub(crate) fn loop_launch_logs_dir() -> PathBuf {
     loops_dir().join("launches")
 }

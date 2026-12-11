@@ -7,12 +7,76 @@ use crate::worktree::{LandedVerdict, WorktreeMarker};
 use anyhow::{Context, Result};
 use std::path::Path;
 
-/// A launch refused to enter an existing managed worktree holding work without `--existing`.
-#[derive(Debug, thiserror::Error)]
-#[error("{message}")]
-pub(crate) struct EntryRefusal {
-    pub(crate) message: String,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntryRefusal {
+    name: String,
+    facts: Vec<String>,
+    existing: Vec<String>,
+    resume: Option<Vec<String>>,
 }
+
+impl EntryRefusal {
+    pub fn new(
+        name: impl Into<String>,
+        facts: Vec<String>,
+        existing: Vec<String>,
+        resume: Option<Vec<String>>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            facts,
+            existing,
+            resume,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn facts(&self) -> &[String] {
+        &self.facts
+    }
+
+    pub fn existing(&self) -> &[String] {
+        &self.existing
+    }
+
+    pub fn resume(&self) -> Option<&[String]> {
+        self.resume.as_deref()
+    }
+}
+
+impl std::fmt::Display for EntryRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let resume = self
+            .resume
+            .as_deref()
+            .map(|argv| {
+                format!(
+                    "resume with `{}`, or ",
+                    shell_command(argv.iter().map(String::as_str))
+                )
+            })
+            .unwrap_or_default();
+        let existing = shell_command(self.existing.iter().map(String::as_str));
+        write!(
+            f,
+            "worktree `{}` has work in progress; {resume}launch fresh with `{existing}`",
+            self.name
+        )?;
+        for (index, line) in self.facts.iter().enumerate() {
+            if index == 0 {
+                write!(f, "\n{line}")?;
+            } else {
+                write!(f, "\n  {line}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for EntryRefusal {}
 
 #[derive(Clone, Copy)]
 pub enum PrintInput {
@@ -60,13 +124,16 @@ pub(super) fn enter_marked(
     if !holds_work(&facts, marker, path) {
         return launch_fresh(name, &subject, interaction);
     }
-    let (resume, command) = match refusal {
+    let (resume, existing) = match refusal {
         RefusalCommands::ExistingOnly {
             command: Some(command),
-        } => (None, command.to_owned()),
+        } => (
+            None,
+            shlex::split(command).unwrap_or_else(|| vec![command.to_owned()]),
+        ),
         RefusalCommands::ExistingOnly { command: None } => (
             None,
-            relaunch_commands(
+            relaunch_command_argv(
                 name,
                 spec,
                 team,
@@ -78,7 +145,7 @@ pub(super) fn enter_marked(
             )
             .1,
         ),
-        RefusalCommands::Cohort { channel } => relaunch_commands(
+        RefusalCommands::Cohort { channel } => relaunch_command_argv(
             name,
             spec,
             team,
@@ -89,7 +156,7 @@ pub(super) fn enter_marked(
             report,
         ),
     };
-    refuse(name, &facts, resume.as_deref(), &command)
+    refuse(name, &facts, resume, existing)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -148,7 +215,7 @@ fn holds_work(facts: &WorktreeEntry, marker: &WorktreeMarker, path: &Path) -> bo
             && !crate::worktree::head_is_published(path, marker))
 }
 
-fn facts_block(name: &str, facts: &WorktreeEntry) -> String {
+fn facts_lines(name: &str, facts: &WorktreeEntry) -> Vec<String> {
     let now = jiff::Timestamp::now();
     let activity = facts
         .last_activity
@@ -167,11 +234,17 @@ fn facts_block(name: &str, facts: &WorktreeEntry) -> String {
         (LandedVerdict::Unlanded, _, _) => "not landed".to_owned(),
         (LandedVerdict::Unknown, _, _) => "landed: unknown".to_owned(),
     };
-    format!(
-        "worktree `{name}`: created {}\n  last agent activity: {activity}\n  {} uncommitted file(s); {landed}",
-        rel_age(facts.created_at, now),
-        facts.status.changed_files
-    )
+    vec![
+        format!(
+            "worktree `{name}`: created {}",
+            rel_age(facts.created_at, now)
+        ),
+        format!("last agent activity: {activity}"),
+        format!(
+            "{} uncommitted file(s); {landed}",
+            facts.status.changed_files
+        ),
+    ]
 }
 
 pub(super) fn cohort_subject(spec_display: &str, team: Option<&str>) -> String {
@@ -187,14 +260,8 @@ fn launch_fresh(name: &str, subject: &str, interaction: &mut dyn Interaction) ->
     )))
 }
 
-/// The two commands a work-in-progress refusal offers in place of the refused launch: the cohort
-/// resume, absent for a subagent profile, and the same launch with `--existing`.
-///
-/// Both are rebuilt from these arguments, never from the caller's argv, so a launch flag this
-/// signature does not take is absent from the suggestion. A flag added to `rimz agents` or
-/// `rimz teams` is passed here and carried, or left out on purpose with the reason beside it.
 #[allow(clippy::too_many_arguments)]
-pub fn relaunch_commands(
+fn relaunch_command_argv(
     name: &str,
     spec_display: &str,
     team: Option<&str>,
@@ -203,13 +270,12 @@ pub fn relaunch_commands(
     print_input: Option<PrintInput>,
     subagent_profile: bool,
     report: Option<bool>,
-) -> (Option<String>, String) {
+) -> (Option<Vec<String>>, Vec<String>) {
     let whole_team = team.filter(|team| crate::harness::plan::names_team(spec_display, Some(team)));
     let target = whole_team.map(|team| format!("{team}#{name}"));
     let resume_target = whole_team
         .zip(channel)
         .map(|(team, channel)| format!("{team}#{channel}"));
-    // Placed before `--existing` so a positional prompt can never be parsed as `--report`'s value.
     let report_flag = report.map(|report| if report { "--report" } else { "--report=false" });
     let (mut resume, mut existing) = match target.as_deref() {
         Some(target) => {
@@ -267,25 +333,45 @@ pub fn relaunch_commands(
     }
     // A cohort resume restores from `agents/`, so a subagent profile has none.
     (
-        (!subagent_profile).then(|| shell_command(resume)),
-        shell_command(existing),
+        (!subagent_profile).then(|| resume.into_iter().map(str::to_owned).collect()),
+        existing.into_iter().map(str::to_owned).collect(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn relaunch_commands(
+    name: &str,
+    spec_display: &str,
+    team: Option<&str>,
+    channel: Option<&str>,
+    prompt: Option<&str>,
+    print_input: Option<PrintInput>,
+    subagent_profile: bool,
+    report: Option<bool>,
+) -> (Option<String>, String) {
+    let (resume, existing) = relaunch_command_argv(
+        name,
+        spec_display,
+        team,
+        channel,
+        prompt,
+        print_input,
+        subagent_profile,
+        report,
+    );
+    (
+        resume.map(|argv| shell_command(argv.iter().map(String::as_str))),
+        shell_command(existing.iter().map(String::as_str)),
     )
 }
 
 fn refuse<T>(
     name: &str,
     facts: &WorktreeEntry,
-    resume_command: Option<&str>,
-    existing_command: &str,
+    resume: Option<Vec<String>>,
+    existing: Vec<String>,
 ) -> Result<T> {
-    let resume = resume_command
-        .map(|command| format!("resume with `{command}`, or "))
-        .unwrap_or_default();
-    let message = format!(
-        "worktree `{name}` has work in progress; {resume}launch fresh with `{existing_command}`\n{}",
-        facts_block(name, facts)
-    );
-    Err(EntryRefusal { message }.into())
+    Err(EntryRefusal::new(name, facts_lines(name, facts), existing, resume).into())
 }
 
 fn alive_snapshot(
@@ -408,29 +494,48 @@ mod tests {
                 },
                 last_activity,
             };
+        let argv = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect();
         let dirty = refuse::<()>(
             "demo",
             &entry(2, LandedVerdict::Landed, Some("main"), Some(0), None),
             None,
-            "rimz agents claude -w demo --existing",
+            argv(&["rimz", "agents", "claude", "-w", "demo", "--existing"]),
         )
         .unwrap_err();
         let unlanded = refuse::<()>(
             "demo",
             &entry(0, LandedVerdict::Unlanded, Some("main"), Some(3), Some(now)),
-            Some("rimz teams resume 'forge#demo'"),
-            "rimz teams 'forge#demo' --existing",
+            Some(argv(&["rimz", "teams", "resume", "forge#demo"])),
+            argv(&["rimz", "teams", "forge#demo", "--existing"]),
         )
         .unwrap_err();
         let unknown = refuse::<()>(
             "demo",
             &entry(0, LandedVerdict::Unknown, None, None, None),
             None,
-            "rimz agents claude -w demo --existing",
+            argv(&["rimz", "agents", "claude", "-w", "demo", "--existing"]),
         )
         .unwrap_err();
-        assert!(dirty.downcast_ref::<EntryRefusal>().is_some());
-        assert!(unlanded.downcast_ref::<EntryRefusal>().is_some());
+        let dirty_refusal = dirty.downcast_ref::<EntryRefusal>().unwrap();
+        assert_eq!(dirty_refusal.name(), "demo");
+        assert_eq!(dirty_refusal.facts().len(), 3);
+        assert_eq!(
+            dirty_refusal.existing(),
+            &["rimz", "agents", "claude", "-w", "demo", "--existing"]
+        );
+        assert_eq!(dirty_refusal.resume(), None);
+        let unlanded_refusal = unlanded.downcast_ref::<EntryRefusal>().unwrap();
+        assert_eq!(
+            unlanded_refusal.resume(),
+            Some(
+                &[
+                    "rimz".to_owned(),
+                    "teams".to_owned(),
+                    "resume".to_owned(),
+                    "forge#demo".to_owned()
+                ][..]
+            )
+        );
         assert!(unknown.downcast_ref::<EntryRefusal>().is_some());
         let (dirty, unlanded, unknown) =
             (dirty.to_string(), unlanded.to_string(), unknown.to_string());

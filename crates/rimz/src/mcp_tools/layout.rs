@@ -566,9 +566,19 @@ mod tests {
     #[test]
     fn only_a_worktree_entry_refusal_gets_a_hint_in_the_called_tools_terms() {
         let entry_refusal = || {
-            anyhow::Error::from(crate::launcher::worktree_entry::EntryRefusal {
-                message: "worktree `pr-1` has work in progress".to_owned(),
-            })
+            anyhow::Error::from(crate::launcher::worktree_entry::EntryRefusal::new(
+                "pr-1",
+                Vec::new(),
+                vec![
+                    "rimz".to_owned(),
+                    "agents".to_owned(),
+                    "claude".to_owned(),
+                    "-w".to_owned(),
+                    "pr-1".to_owned(),
+                    "--existing".to_owned(),
+                ],
+                None,
+            ))
         };
         assert_eq!(
             with_worktree_entry_hint(entry_refusal(), TaskKind::Agent).hint,
