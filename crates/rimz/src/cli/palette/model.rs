@@ -2,7 +2,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
@@ -23,6 +23,10 @@ use crate::cli::agents_cmd::draft::{
 };
 
 use super::Mode;
+use super::actions::{
+    CardActionInvoke, CardActionsState, CardCohort, CardPlace, TeamSeatLoadOutcome,
+    classify_card_place, extract_card_cohort,
+};
 use super::launch::{
     LaunchDataState, LaunchSetup, Place, PlaceOption, Profile, RecentDisplay, RecentRow,
     canonicalize_pin_key, opener_place, place_flag_text, recent_display, recent_entry_id,
@@ -35,7 +39,7 @@ use super::new_draft::{
     first_unseen_warning, format_revalidation_warning, resolve_new_draft,
 };
 use super::picker::{
-    ActiveField, FormField, PickerContext, PickerView, apply_choice_to_query,
+    ActiveField, FormField, PickerChoice, PickerContext, PickerView, apply_choice_to_query,
     apply_text_field_to_query, build_picker_view,
 };
 use super::plan::{ExplainChildOutcome, PlanTarget, PlanViewState};
@@ -67,6 +71,8 @@ pub(super) struct Candidate {
     pub(super) group_key: String,
     /// The checkout the card's agent runs in, which a launch from its pane starts beside.
     pub(super) checkout: Option<PathBuf>,
+    pub(super) place: CardPlace,
+    pub(super) cohort: Option<CardCohort>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -522,22 +528,38 @@ impl<'a> Roster<'a> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn candidates(snapshot: &SidebarSnapshot) -> Vec<Candidate> {
+    candidates_with_root(snapshot, None)
+}
+
+pub(super) fn candidates_with_root(
+    snapshot: &SidebarSnapshot,
+    fallback_root: Option<&Path>,
+) -> Vec<Candidate> {
     let roster = Roster {
         snapshot,
         peers: addressable_agents(snapshot),
     };
+    let cohorts = rimz::address::team_cohorts(snapshot.agents.iter());
     let mut cards = Vec::new();
     for group in snapshot.worktree_groups.iter() {
         for row in group.rows.iter() {
             if let Some(pane) = &row.pane {
-                cards.push(row_card(&roster, group, row, &pane.pane_id));
+                cards.push(row_card(
+                    &roster,
+                    fallback_root,
+                    group,
+                    row,
+                    &pane.pane_id,
+                    &cohorts,
+                ));
             }
             for child in row.sub_agents() {
                 if child.pane.is_none() && (child.provider_native || !child.reopenable) {
                     continue;
                 }
-                cards.push(child_card(&roster, group, row, child));
+                cards.push(child_card(&roster, fallback_root, group, row, child));
             }
         }
     }
@@ -546,9 +568,11 @@ pub(super) fn candidates(snapshot: &SidebarSnapshot) -> Vec<Candidate> {
 
 fn row_card(
     roster: &Roster<'_>,
+    fallback_root: Option<&Path>,
     group: &SidebarWorktreeGroup,
     row: &SidebarRow,
     pane: &PaneId,
+    cohorts: &[rimz::address::TeamCohort<'_>],
 ) -> Candidate {
     let card = row.as_agent();
     let status = card.map_or_else(
@@ -570,18 +594,29 @@ fn row_card(
             row.as_process()
                 .and_then(|card| card.command_detail.as_deref())
         });
+    let agent_state = roster.agent(&row.id);
     let Identity {
         target,
         label,
         name,
         agent,
         compact,
-    } = roster.identity(
-        roster.agent(&row.id),
-        Some(pane),
-        &row.id,
-        row.display_name(),
+    } = roster.identity(agent_state, Some(pane), &row.id, row.display_name());
+    let checkout = row
+        .lane_path()
+        .or_else(|| agent_state.and_then(AgentState::lane_path))
+        .map(PathBuf::from);
+    let lane = agent_state
+        .and_then(|state| state.lane.as_ref())
+        .or(row.lane.as_ref());
+    let place = classify_card_place(
+        roster.snapshot,
+        fallback_root,
+        Some(group),
+        lane,
+        checkout.as_deref(),
     );
+    let cohort = extract_card_cohort(agent_state, row, cohorts);
     Candidate {
         id: row.id.clone(),
         pane: Some(pane.clone()),
@@ -599,7 +634,9 @@ fn row_card(
         branch: row.worktree_branch.clone().unwrap_or_default(),
         pr: group.pr_number,
         group_key: group.key.clone(),
-        checkout: row.lane_path().map(PathBuf::from),
+        checkout,
+        place,
+        cohort,
     }
 }
 
@@ -608,6 +645,7 @@ fn row_card(
 /// key, or for trunk by its root marker, since another checkout's label may equal a lane.
 fn child_card(
     roster: &Roster<'_>,
+    fallback_root: Option<&Path>,
     group: &SidebarWorktreeGroup,
     row: &SidebarRow,
     child: &SidebarSubAgent,
@@ -643,6 +681,18 @@ fn child_card(
         agent,
         compact,
     } = roster.identity(state, child.pane.as_ref(), &child.id, &child.name);
+    let checkout = state
+        .and_then(AgentState::lane_path)
+        .or(row.lane_path())
+        .map(PathBuf::from);
+    let lane = state.and_then(|s| s.lane.as_ref()).or(row.lane.as_ref());
+    let place = classify_card_place(
+        roster.snapshot,
+        fallback_root,
+        home,
+        lane,
+        checkout.as_deref(),
+    );
     Candidate {
         id: child.id.clone(),
         pane: child.pane.clone(),
@@ -664,10 +714,9 @@ fn child_card(
         pr: home.and_then(|home| home.pr_number),
         group_key: home.map_or_else(|| format!("lane:{worktree}"), |home| home.key.clone()),
         worktree,
-        checkout: state
-            .and_then(AgentState::lane_path)
-            .or(row.lane_path())
-            .map(PathBuf::from),
+        checkout,
+        place,
+        cohort: None,
     }
 }
 
@@ -1068,6 +1117,7 @@ pub(super) enum BodyTakeover {
     LaunchRefused(Box<LaunchRefusedState>),
     PromptEditor(Box<PromptEditorState>),
     PromptHistory(Box<PromptHistoryState>),
+    CardActions(Box<CardActionsState>),
 }
 
 impl BodyTakeover {
@@ -1077,7 +1127,8 @@ impl BodyTakeover {
             Self::LaunchAsk(_)
             | Self::LaunchRefused(_)
             | Self::PromptEditor(_)
-            | Self::PromptHistory(_) => false,
+            | Self::PromptHistory(_)
+            | Self::CardActions(_) => false,
         }
     }
 }
@@ -1228,6 +1279,7 @@ pub(super) struct PaletteState {
     revalidation: Option<RevalidationState>,
     new_warning_ack: Option<NewWarningAck>,
     repeat_args: Option<Vec<String>>,
+    seeded_room_checkout: bool,
     draft_parser: Option<DraftParser>,
     preview: PreviewState,
     preview_trigger: PreviewTrigger,
@@ -1265,6 +1317,7 @@ impl PaletteState {
             revalidation: None,
             new_warning_ack: None,
             repeat_args: None,
+            seeded_room_checkout: false,
             draft_parser: None,
             preview: PreviewState::default(),
             preview_trigger: PreviewTrigger::ListSelection,
@@ -1348,6 +1401,33 @@ impl PaletteState {
             Some(BodyTakeover::PromptHistory(history)) => Some(history),
             _ => None,
         }
+    }
+
+    pub(super) fn card_actions(&self) -> Option<&CardActionsState> {
+        match self.takeover.as_ref() {
+            Some(BodyTakeover::CardActions(actions)) => Some(actions),
+            _ => None,
+        }
+    }
+
+    fn card_actions_mut(&mut self) -> Option<&mut CardActionsState> {
+        match self.takeover.as_mut() {
+            Some(BodyTakeover::CardActions(actions)) => Some(actions),
+            _ => None,
+        }
+    }
+
+    pub(super) fn pending_team_seat_load(&self) -> Option<&str> {
+        self.card_actions().and_then(CardActionsState::pending_team)
+    }
+
+    pub(super) fn apply_team_seat_load(
+        &mut self,
+        team: &str,
+        outcome: TeamSeatLoadOutcome,
+    ) -> bool {
+        self.card_actions_mut()
+            .is_some_and(|actions| actions.apply_load(team, outcome))
     }
 
     pub(super) fn selected_prompt_history_entry(
@@ -1824,18 +1904,27 @@ impl PaletteState {
             LaunchChildOutcome::Failed { exit_code, stderr } => {
                 self.takeover = None;
                 let summary = extract_failure_notice(exit_code, &stderr);
-                let detail = reorder_failure_stderr(&stderr);
-                let detail = if detail.is_empty() {
-                    summary.clone()
+                let notice_text = format!("launch failed: {summary}");
+                if self.mode() == Mode::New {
+                    let detail = reorder_failure_stderr(&stderr);
+                    let detail = if detail.is_empty() {
+                        summary.clone()
+                    } else {
+                        detail
+                    };
+                    self.launch_exec = LaunchExecState::Failed(LaunchFailure {
+                        exit_code,
+                        notice: notice_text,
+                        detail,
+                    });
+                    self.notice = None;
                 } else {
-                    detail
-                };
-                self.launch_exec = LaunchExecState::Failed(LaunchFailure {
-                    exit_code,
-                    notice: format!("launch failed: {summary}"),
-                    detail,
-                });
-                self.notice = None;
+                    self.launch_exec = LaunchExecState::Idle;
+                    self.notice = Some(Notice {
+                        tone: NoticeTone::Alarm,
+                        text: notice_text,
+                    });
+                }
                 self.history_load_notice = None;
                 self.prompt_history_deleted_notice = None;
                 self.closed = false;
@@ -1848,12 +1937,21 @@ impl PaletteState {
                 } else {
                     trimmed
                 };
-                self.launch_exec = LaunchExecState::Failed(LaunchFailure {
-                    exit_code: None,
-                    notice: format!("launch failed: {msg}"),
-                    detail: msg.to_owned(),
-                });
-                self.notice = None;
+                let notice_text = format!("launch failed: {msg}");
+                if self.mode() == Mode::New {
+                    self.launch_exec = LaunchExecState::Failed(LaunchFailure {
+                        exit_code: None,
+                        notice: notice_text,
+                        detail: msg.to_owned(),
+                    });
+                    self.notice = None;
+                } else {
+                    self.launch_exec = LaunchExecState::Idle;
+                    self.notice = Some(Notice {
+                        tone: NoticeTone::Alarm,
+                        text: notice_text,
+                    });
+                }
                 self.history_load_notice = None;
                 self.prompt_history_deleted_notice = None;
                 self.closed = false;
@@ -2000,7 +2098,7 @@ impl PaletteState {
     }
 
     fn omit_opener_place(&self) -> bool {
-        self.repeat_args.is_some()
+        self.repeat_args.is_some() || self.seeded_room_checkout
     }
 
     fn resolve_draft_for_row(
@@ -2212,7 +2310,7 @@ impl PaletteState {
                     &opener_place,
                     preview_rest,
                     Some(FormField::Prompt),
-                    false,
+                    base_omit,
                 );
                 return (Some(preview), None);
             }
@@ -2258,7 +2356,13 @@ impl PaletteState {
             raw.to_owned()
         };
         let (_, preview_rest) = split_new_query(&preview_raw);
-        let preview_omit = base_omit && !active.touched;
+        let preview_omit = base_omit
+            && !active.touched
+            && !(active.kind == FormField::Where
+                && !matches!(
+                    picker.selected_choice(),
+                    Some(PickerChoice::WhereRoot) | None
+                ));
         let mut preview = if preview_rest.trim_end() == rest.trim_end() && preview_omit == base_omit
         {
             base
@@ -2377,6 +2481,7 @@ impl PaletteState {
                     BodyTakeover::Plan(_)
                         | BodyTakeover::LaunchAsk(_)
                         | BodyTakeover::LaunchRefused(_)
+                        | BodyTakeover::CardActions(_)
                 )
             )
         {
@@ -2525,6 +2630,12 @@ impl PaletteState {
             }
             return self.handle_refused_key(code, modifiers);
         }
+        if matches!(self.takeover, Some(BodyTakeover::CardActions(_))) {
+            if is_bare_enter && in_burst {
+                return KeyOutcome::Continue;
+            }
+            return self.handle_card_actions_key(code, modifiers);
+        }
         if matches!(self.takeover, Some(BodyTakeover::PromptEditor(_))) {
             return self.handle_prompt_editor_key(code, modifiers, in_burst);
         }
@@ -2571,6 +2682,8 @@ impl PaletteState {
             (KeyCode::Tab, _) => {
                 if self.mode() == Mode::New {
                     self.open_field(FormField::Model, self.input_mode, self.input_mode);
+                } else if self.mode() == Mode::Cards {
+                    self.open_card_actions();
                 }
                 KeyOutcome::Continue
             }
@@ -2837,6 +2950,9 @@ impl PaletteState {
         else {
             return false;
         };
+        if active.kind == FormField::Where {
+            self.seeded_room_checkout = false;
+        }
         self.commit_raw_query(updated_raw, removal_notice);
         self.preview_trigger = PreviewTrigger::Immediate;
         true
@@ -3491,7 +3607,24 @@ impl PaletteState {
                             summary: LaunchingSummary::for_resume(target, place),
                         }))
                     }
-                    RefusalOption::RetryFresh { name, .. } => {
+                    RefusalOption::RetryFresh {
+                        name,
+                        fallback_args,
+                    } => {
+                        if self.mode() != Mode::New {
+                            if fallback_args.is_empty() {
+                                return KeyOutcome::Continue;
+                            }
+                            self.close_takeover();
+                            let target = fallback_args
+                                .get(2)
+                                .cloned()
+                                .unwrap_or_else(|| name.clone());
+                            return KeyOutcome::ResumeLaunch(Box::new(PendingLaunch {
+                                args: fallback_args,
+                                summary: LaunchingSummary::for_continue(target, name),
+                            }));
+                        }
                         if self.launch.is_loading() {
                             return KeyOutcome::Continue;
                         }
@@ -3509,6 +3642,111 @@ impl PaletteState {
             }
             _ => KeyOutcome::Continue,
         }
+    }
+
+    fn open_card_actions(&mut self) {
+        if self.mode() != Mode::Cards {
+            return;
+        }
+        let entries = self.entries();
+        let Some(entry) = entries.get(self.selected) else {
+            return;
+        };
+        let Some(card) = self.card_by_id(&entry.id).cloned() else {
+            return;
+        };
+        self.notice = None;
+        self.takeover = Some(BodyTakeover::CardActions(Box::new(CardActionsState::open(
+            card,
+            self.input_mode,
+        ))));
+    }
+
+    fn handle_card_actions_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> KeyOutcome {
+        match (code, modifiers) {
+            (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => KeyOutcome::Close,
+            (KeyCode::Esc, _) => {
+                if let Some(BodyTakeover::CardActions(actions)) = self.takeover.take() {
+                    self.input_mode = actions.return_input_mode;
+                }
+                self.notice = None;
+                KeyOutcome::Continue
+            }
+            (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
+                if let Some(actions) = self.card_actions_mut() {
+                    actions.selected = actions.selected.saturating_sub(1);
+                }
+                self.notice = None;
+                KeyOutcome::Continue
+            }
+            (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
+                if let Some(actions) = self.card_actions_mut() {
+                    actions.selected = (actions.selected + 1).min(actions.row_count() - 1);
+                }
+                self.notice = None;
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('p' | 'k'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                if let Some(actions) = self.card_actions_mut() {
+                    actions.selected = actions.selected.saturating_sub(1);
+                }
+                self.notice = None;
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('n' | 'j'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                if let Some(actions) = self.card_actions_mut() {
+                    actions.selected = (actions.selected + 1).min(actions.row_count() - 1);
+                }
+                self.notice = None;
+                KeyOutcome::Continue
+            }
+            (KeyCode::Enter, _) => {
+                let Some(invoke) = self.card_actions().map(CardActionsState::invoke_selected)
+                else {
+                    return KeyOutcome::Continue;
+                };
+                match invoke {
+                    CardActionInvoke::SeedNew(place) => {
+                        self.seed_new_from_card(&place);
+                        KeyOutcome::Continue
+                    }
+                    CardActionInvoke::ContinueTeam(pending) => {
+                        self.close_takeover();
+                        self.notice = None;
+                        KeyOutcome::ResumeLaunch(Box::new(pending))
+                    }
+                    CardActionInvoke::Muted(text) => {
+                        self.notice = Some(Notice {
+                            tone: NoticeTone::Alarm,
+                            text,
+                        });
+                        KeyOutcome::Continue
+                    }
+                }
+            }
+            _ => KeyOutcome::Continue,
+        }
+    }
+
+    fn seed_new_from_card(&mut self, place: &CardPlace) {
+        let Some(query) = place.new_query_seed() else {
+            return;
+        };
+        self.takeover = None;
+        self.field = None;
+        self.revalidation = None;
+        self.new_warning_ack = None;
+        self.launch_exec = LaunchExecState::Idle;
+        self.repeat_args = None;
+        self.seeded_room_checkout = place.is_room_checkout();
+        self.notice = None;
+        self.query = query;
+        self.cursor = 1;
+        self.selected = 0;
+        self.scroll = 0;
+        self.input_scroll = 0;
+        self.input_mode = InputMode::Typing;
+        self.preview_trigger = PreviewTrigger::QueryIdle;
     }
 
     fn handle_plan_key(
@@ -4316,11 +4554,13 @@ impl PaletteState {
                 name,
                 fallback_args,
             }) => {
-                if let (Some(setup), Some(selected), Some(opener_place)) = (
-                    self.launch.ready(),
-                    self.selected_new_row(entries),
-                    self.opener_place_option(),
-                ) {
+                if self.mode() == Mode::New
+                    && let (Some(setup), Some(selected), Some(opener_place)) = (
+                        self.launch.ready(),
+                        self.selected_new_row(entries),
+                        self.opener_place_option(),
+                    )
+                {
                     let raw = self.query.strip_prefix('+').unwrap_or("");
                     let retry_raw = add_existing_to_query(raw, name);
                     let (_, retry_rest) = split_new_query(&retry_raw);
@@ -4355,6 +4595,9 @@ impl PaletteState {
         }
         if let Some(refused) = self.launch_refused() {
             return self.refused_footer_command(refused, entries);
+        }
+        if let Some(actions) = self.card_actions() {
+            return actions.footer_command();
         }
         if let Some(plan) = self.plan_view()
             && !plan.is_loading()
@@ -4459,6 +4702,9 @@ impl PaletteState {
         self.preview_trigger = PreviewTrigger::QueryIdle;
         self.clear_transient_notice(old_mode == Mode::New);
         self.repeat_args = None;
+        if new_mode != Mode::New {
+            self.seeded_room_checkout = false;
+        }
         self.clear_launch_result_if_row_changed(prev_result_row);
     }
 
@@ -4660,6 +4906,7 @@ impl PaletteState {
         self.preview_trigger = PreviewTrigger::QueryIdle;
         self.clear_transient_notice(old_mode == Mode::New);
         self.repeat_args = None;
+        self.seeded_room_checkout = false;
         self.clear_launch_result_if_row_changed(prev_result_row);
     }
 
@@ -4703,6 +4950,13 @@ impl PaletteState {
             .iter()
             .position(|entry| Some(&entry.id) == selected.as_ref())
             .unwrap_or(0);
+        if let Some(BodyTakeover::CardActions(actions)) = self.takeover.as_mut() {
+            let refreshed_id = same_card(&previous, &self.cards, &actions.card.id)
+                .unwrap_or_else(|| actions.card.id.clone());
+            if let Some(updated) = self.cards.iter().find(|card| card.id == refreshed_id) {
+                actions.card = updated.clone();
+            }
+        }
         if self.is_direct_esc_close() {
             self.input_mode = InputMode::Typing;
         }

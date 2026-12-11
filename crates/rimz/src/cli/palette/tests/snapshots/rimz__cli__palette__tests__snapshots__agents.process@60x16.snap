@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  process · #root · idle
- $ rimz pane focus tmux:%16       ⏎ go to pane  esc for j/k
+ $ rimz pane focus tmux:%16         ⏎ go to pane  ⇥ actions

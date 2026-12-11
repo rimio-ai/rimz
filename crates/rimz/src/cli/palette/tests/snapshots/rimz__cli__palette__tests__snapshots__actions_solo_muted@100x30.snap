@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                                                             rimz-7552
+ @witty-lens › actions█                                                                           2
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ ACTIONS for @witty-lens                                  │ Continue its cohort
+   New agent here                   main · room checkout  │ @witty-lens is not a team seat; there
+▶  Continue its cohort                   not a team seat  │ is no team cohort to continue.
+                                                          │ ───────────────────────────────────────
+                                                          │   where   main  room checkout
+                                                          │   team    none
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+ ✗ @witty-lens is not a team seat; nothing to continue
+ nothing to run                                                                            esc back

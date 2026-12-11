@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                     rimz-7552
+ @coder › actions█                                        2
+ ACTIONS for @coder
+▶  New agent here                 palette-seams · worktree
+   Continue forge#palette-seams          2 of 3 seats live
+
+
+
+
+
+
+
+
+
+ forge#palette-seams · reviewer closed
+ opens New in palette-seams                ⏎ open  esc back

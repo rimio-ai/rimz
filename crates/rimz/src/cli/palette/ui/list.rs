@@ -10,6 +10,7 @@ use super::{
     put_truncated, wrap_lines,
 };
 use crate::cli::palette::Mode;
+use crate::cli::palette::actions::CardActionsState;
 use crate::cli::palette::launch::{Profile, RecentDisplay, RecentRow};
 use crate::cli::palette::model::{
     Candidate, CommandGroup, Entry, LaunchAskState, LaunchRefusedState, ListMessageTone,
@@ -1368,6 +1369,68 @@ enum LaunchTakeoverRow {
         label: String,
         right_tag: Option<&'static str>,
     },
+}
+
+pub(super) fn render_card_actions(
+    buf: &mut Buffer,
+    area: Rect,
+    actions: &CardActionsState,
+    theme: &PaletteTheme,
+) {
+    if area.height == 0 || area.width < 4 {
+        return;
+    }
+    let header = format!("ACTIONS for {}", actions.card.label);
+    paint_header_row(buf, area, area.y, &header, None, theme);
+
+    let rows = actions.rows();
+    for (idx, row) in rows.iter().enumerate() {
+        let y = area.y + 1 + idx as u16;
+        if y >= area.bottom() {
+            break;
+        }
+        let selected = idx == actions.selected;
+        if selected {
+            paint_selection_band(buf, area, y, theme);
+        }
+        let primary_style = if row.muted {
+            if selected {
+                theme.on_selection(theme.muted())
+            } else {
+                theme.muted()
+            }
+        } else if selected {
+            theme.selection_primary()
+        } else {
+            theme.body()
+        };
+        let muted_style = if selected {
+            theme.on_selection(theme.muted())
+        } else {
+            theme.muted()
+        };
+        let content_x = area.x + 3;
+        let right_x = area.right().saturating_sub(2);
+        let row_w = usize::from(right_x.saturating_sub(content_x));
+        let right_w = UnicodeWidthStr::width(row.right.as_str());
+        let show_right = !row.right.is_empty() && row_w >= right_w + 10;
+        let label_w = if show_right {
+            row_w.saturating_sub(right_w + 2)
+        } else {
+            row_w
+        };
+        put_truncated(buf, content_x, y, label_w, &row.label, primary_style);
+        if show_right {
+            put_str(
+                buf,
+                right_x.saturating_sub(right_w as u16),
+                y,
+                area.right() - 1,
+                &row.right,
+                muted_style,
+            );
+        }
+    }
 }
 
 pub(super) fn render_launch_ask(

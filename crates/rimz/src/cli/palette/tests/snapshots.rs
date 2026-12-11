@@ -45,11 +45,11 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 105);
+    assert_eq!(FIXTURES.len(), 111);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 105);
+    assert_eq!(unique.len(), 111);
     let total_renders: usize = FIXTURES.iter().map(|f| f.sizes.len()).sum();
-    assert_eq!(total_renders, 152);
+    assert_eq!(total_renders, 163);
 }
 
 #[test]
@@ -858,6 +858,69 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
                 .expect("editor_over_cap must mark prompt row over limit");
             let cap_mark_x = find_substring_x(&ed_cap, cap_row_y, "✗");
             assert_eq!(ed_cap[(cap_mark_x, cap_row_y)].fg, alarm);
+        }
+    }
+
+    for no_color in [false, true] {
+        let new_here = render_fixture_buffer(fixture("actions_new_here"), FixtureSize::L, no_color);
+        let cont = render_fixture_buffer(fixture("actions_continue"), FixtureSize::L, no_color);
+        let solo_l = render_fixture_buffer(fixture("actions_solo_muted"), FixtureSize::L, no_color);
+        let solo_s = render_fixture_buffer(fixture("actions_solo_muted"), FixtureSize::S, no_color);
+        let all_live =
+            render_fixture_buffer(fixture("actions_all_live_muted"), FixtureSize::L, no_color);
+        let not_wt = render_fixture_buffer(
+            fixture("actions_lane_not_worktree"),
+            FixtureSize::L,
+            no_color,
+        );
+        if no_color {
+            assert_all_reset(&new_here);
+            assert_all_reset(&cont);
+            assert_all_reset(&solo_l);
+            assert_all_reset(&solo_s);
+            assert_all_reset(&all_live);
+            assert_all_reset(&not_wt);
+        } else {
+            let hdr_x = find_substring_x(&new_here, 3, "ACTIONS for @coder");
+            assert!(new_here[(hdr_x, 3)].modifier.contains(Modifier::BOLD));
+            assert_eq!(new_here[(hdr_x, 3)].fg, muted);
+            let new_row_x = find_substring_x(&new_here, 4, "New agent here");
+            assert_eq!(new_here[(0, 4)].symbol(), "▶");
+            assert_eq!(new_here[(new_row_x, 4)].fg, selection);
+            assert_eq!(new_here[(new_row_x, 4)].bg, selection_bg);
+            let new_footer_x = find_substring_x(&new_here, 29, "opens New in palette-seams");
+            assert_eq!(new_here[(new_footer_x, 29)].fg, muted);
+
+            let cont_footer_x =
+                find_substring_x(&cont, 29, "$ rimz teams launch forge -w palette-seams");
+            assert_eq!(cont[(cont_footer_x, 29)].fg, accent);
+
+            let solo_row_x = find_substring_x(&solo_l, 5, "Continue its cohort");
+            assert_eq!(solo_l[(0, 5)].symbol(), "▶");
+            assert_eq!(solo_l[(solo_row_x, 5)].fg, muted);
+            assert_eq!(solo_l[(solo_row_x, 5)].bg, selection_bg);
+            let solo_notice_l = find_substring_x(&solo_l, 28, "✗");
+            assert_eq!(solo_l[(solo_notice_l, 28)].fg, alarm);
+            let solo_footer_l = find_substring_x(&solo_l, 29, "nothing to run");
+            assert_eq!(solo_l[(solo_footer_l, 29)].fg, muted);
+            let solo_notice_s = find_substring_x(&solo_s, 14, "✗");
+            assert_eq!(solo_s[(solo_notice_s, 14)].fg, alarm);
+
+            let all_live_x = find_substring_x(&all_live, 5, "Continue forge#palette-seams");
+            assert_eq!(all_live[(all_live_x, 5)].fg, muted);
+            assert_eq!(all_live[(all_live_x, 5)].bg, selection_bg);
+            let all_live_notice = find_substring_x(&all_live, 28, "✗");
+            assert_eq!(all_live[(all_live_notice, 28)].fg, alarm);
+            let all_live_footer = find_substring_x(&all_live, 29, "nothing to run");
+            assert_eq!(all_live[(all_live_footer, 29)].fg, muted);
+
+            let not_wt_x = find_substring_x(&not_wt, 5, "Continue forge#forge");
+            assert_eq!(not_wt[(not_wt_x, 5)].fg, muted);
+            assert_eq!(not_wt[(not_wt_x, 5)].bg, selection_bg);
+            let not_wt_notice = find_substring_x(&not_wt, 28, "✗");
+            assert_eq!(not_wt[(not_wt_notice, 28)].fg, alarm);
+            let not_wt_footer = find_substring_x(&not_wt, 29, "nothing to run");
+            assert_eq!(not_wt[(not_wt_footer, 29)].fg, muted);
         }
     }
 }

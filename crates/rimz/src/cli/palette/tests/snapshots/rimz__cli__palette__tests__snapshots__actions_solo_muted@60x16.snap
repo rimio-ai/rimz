@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                     rimz-7552
+ @witty-lens › actions█                                   2
+ ACTIONS for @witty-lens
+   New agent here                     main · room checkout
+▶  Continue its cohort                     not a team seat
+
+
+
+
+
+
+
+
+
+ ✗ @witty-lens is not a team seat; nothing to continue
+ nothing to run                                    esc back

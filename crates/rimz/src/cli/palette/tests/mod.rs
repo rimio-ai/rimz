@@ -16,6 +16,7 @@ use rimz::store::snapshot::{
     SidebarWorktreeGroup,
 };
 
+use super::actions::*;
 use super::launch::*;
 use super::model::*;
 use super::new_draft::PreviewOutcome;
@@ -146,6 +147,8 @@ fn cards() -> Vec<Candidate> {
             pr: Some(42),
             group_key: "feature".to_owned(),
             checkout: None,
+            place: CardPlace::Unknown,
+            cohort: None,
         })
         .collect()
 }
@@ -1784,14 +1787,24 @@ fn key_state_machine_filters_in_typing_and_navigates_with_jk_slash_ctrl_u_and_pa
     assert_eq!(state.selected, 4);
     state.handle_key(KeyCode::PageUp, KeyModifiers::NONE, 4);
     assert_eq!(state.selected, 0);
-    for (code, mods) in [
-        (KeyCode::Tab, KeyModifiers::NONE),
-        (KeyCode::BackTab, KeyModifiers::SHIFT),
-    ] {
-        assert_eq!(state.handle_key(code, mods, 4), KeyOutcome::Continue);
-        assert_eq!(state.selected, 0);
-        assert_eq!(state.query, "");
-    }
+    assert_eq!(
+        state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 4),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.selected, 0);
+    assert_eq!(state.query, "");
+    assert_eq!(
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 4),
+        KeyOutcome::Continue
+    );
+    assert!(state.card_actions().is_some());
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 4),
+        KeyOutcome::Continue
+    );
+    assert!(state.card_actions().is_none());
+    assert_eq!(state.selected, 0);
+    assert_eq!(state.query, "");
 
     // Esc enters Navigating; plain j/k and Ctrl-j/k move, `/` returns to Typing without inserting,
     // other printables return to Typing and insert, Backspace returns to Typing and erases.
@@ -2384,7 +2397,7 @@ fn navigating_footer_puts_esc_consequence_first_across_populated_and_empty_state
     assert_eq!(cards_state.input_mode, InputMode::Navigating);
     assert!(
         footer_row(&mut cards_state, 100, 30)
-            .ends_with("  esc close  ⏎ go to pane  / type  j k move "),
+            .ends_with("  esc close  ⏎ go to pane  ⇥ actions  / type  j k move "),
         "populated Agents navigating must put esc close first: {:?}",
         footer_row(&mut cards_state, 100, 30)
     );
@@ -5094,7 +5107,19 @@ fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteS
             } else {
                 format!("channel:{wt}")
             },
-            checkout: Some(checkout),
+            checkout: Some(checkout.clone()),
+            place: if root {
+                CardPlace::RoomCheckout {
+                    name: "main".to_owned(),
+                    path: checkout,
+                }
+            } else {
+                CardPlace::Worktree {
+                    name: wt.to_owned(),
+                    path: checkout,
+                }
+            },
+            cohort: None,
         }
     };
     state.refresh(
@@ -5813,6 +5838,11 @@ fn repeat_launch_selects_matching_row_when_data_lands() {
             pr: None,
             group_key: "channel:engine-dedup".to_owned(),
             checkout: Some(PathBuf::from("/workspace/worktrees/engine-dedup")),
+            place: CardPlace::Worktree {
+                name: "engine-dedup".to_owned(),
+                path: PathBuf::from("/workspace/worktrees/engine-dedup"),
+            },
+            cohort: None,
         }],
         true,
     );
@@ -5913,6 +5943,10 @@ fn repeat_retry_keeps_channel_record_verbatim_from_unmanaged_opener() {
             pr: None,
             group_key: "/tmp/other".to_owned(),
             checkout: Some(PathBuf::from("/tmp/other")),
+            place: CardPlace::OtherCheckout {
+                path: PathBuf::from("/tmp/other"),
+            },
+            cohort: None,
         }],
         true,
     );
@@ -6027,6 +6061,11 @@ fn repeat_retry_keeps_root_record_when_opener_card_lands_after_prepare_repeat() 
         pr: None,
         group_key: "channel:engine-dedup".to_owned(),
         checkout: Some(PathBuf::from("/workspace/worktrees/engine-dedup")),
+        place: CardPlace::Worktree {
+            name: "engine-dedup".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/engine-dedup"),
+        },
+        cohort: None,
     };
 
     let recorded_plain: Vec<String> = ["agents", "launch", "brainstormer"]
@@ -6177,6 +6216,11 @@ fn repeat_pin_drops_on_query_edit_and_row_move_returning_to_normal_resolution() 
                 pr: None,
                 group_key: "channel:engine-dedup".to_owned(),
                 checkout: Some(PathBuf::from("/workspace/worktrees/engine-dedup")),
+                place: CardPlace::Worktree {
+                    name: "engine-dedup".to_owned(),
+                    path: PathBuf::from("/workspace/worktrees/engine-dedup"),
+                },
+                cohort: None,
             }],
             true,
         );
@@ -6998,7 +7042,19 @@ fn root_lane_cards_and_reserved_root_name_follow_trunk_rename() {
             } else {
                 format!("channel:{worktree}")
             },
-            checkout,
+            checkout: checkout.clone(),
+            place: match checkout {
+                None => CardPlace::Unknown,
+                Some(path) if worktree == rimz::ids::LaneName::TRUNK => CardPlace::RoomCheckout {
+                    name: "main".to_owned(),
+                    path,
+                },
+                Some(path) => CardPlace::Worktree {
+                    name: worktree.to_owned(),
+                    path,
+                },
+            },
+            cohort: None,
         };
 
     let mut with_named_trees = setup();
@@ -9103,6 +9159,11 @@ fn idle_poll_ticks_skip_redraw_while_state_changes_and_events_redraw() {
         pr: None,
         group_key: "root".to_owned(),
         checkout: Some(PathBuf::from("/workspace/main")),
+        place: CardPlace::RoomCheckout {
+            name: "main".to_owned(),
+            path: PathBuf::from("/workspace/main"),
+        },
+        cohort: None,
     }];
     let changed = state.refresh(same_cards.clone(), true);
     assert!(changed);
@@ -10480,6 +10541,11 @@ fn picker_choices_across_row_kinds_and_draft_states_parse_ready_and_preview_ok()
                 pr: None,
                 group_key: "channel:account-facts".to_owned(),
                 checkout: Some(root.path().join("wt-account-facts")),
+                place: CardPlace::Worktree {
+                    name: "account-facts".to_owned(),
+                    path: root.path().join("wt-account-facts"),
+                },
+                cohort: None,
             }],
             true,
         );
@@ -14888,5 +14954,831 @@ fn prompt_edits_keep_preview_key_stable() {
         !after.query.contains("--prompt"),
         "preview request query must omit --prompt: {:?}",
         after.query
+    );
+}
+
+fn actions_test_card(
+    id: &str,
+    pane_num: u32,
+    label: &str,
+    worktree: &str,
+    place: CardPlace,
+    cohort: Option<CardCohort>,
+) -> Candidate {
+    let checkout = match &place {
+        CardPlace::Unknown => None,
+        CardPlace::RoomCheckout { path, .. }
+        | CardPlace::Worktree { path, .. }
+        | CardPlace::OtherCheckout { path } => Some(path.clone()),
+    };
+    Candidate {
+        id: id.to_owned(),
+        pane: Some(pane(pane_num)),
+        target: format!("{label}#{worktree}"),
+        agent: true,
+        compact: true,
+        label: label.to_owned(),
+        name: String::new(),
+        kind: "claude".to_owned(),
+        status: "running".to_owned(),
+        description: "work on palette".to_owned(),
+        worktree: worktree.to_owned(),
+        branch: worktree.to_owned(),
+        pr: None,
+        group_key: format!("channel:{worktree}"),
+        checkout,
+        place,
+        cohort,
+    }
+}
+
+#[test]
+fn actions_tab_opens_for_card_and_esc_preserves_selection() {
+    let cards = vec![
+        actions_test_card(
+            "c1",
+            1,
+            "@first",
+            "root",
+            CardPlace::RoomCheckout {
+                name: "main".to_owned(),
+                path: PathBuf::from("/workspace/main"),
+            },
+            None,
+        ),
+        actions_test_card(
+            "c2",
+            2,
+            "@coder",
+            "palette-seams",
+            CardPlace::Worktree {
+                name: "palette-seams".to_owned(),
+                path: PathBuf::from("/workspace/worktrees/palette-seams"),
+            },
+            Some(CardCohort {
+                team: "forge".to_owned(),
+                lane: Some("palette-seams".to_owned()),
+                live_roles: vec!["coder".to_owned(), "scout".to_owned()],
+                live_ordinals: vec![0, 1],
+                live_count: 2,
+            }),
+        ),
+    ];
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh(cards.clone(), true);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(state.selected, 1);
+
+    let footer_typing = footer_row(&mut state, 100, 30);
+    assert!(
+        footer_typing.contains("⇥ actions"),
+        "Agents typing footer must advertise ⇥ actions: {footer_typing:?}"
+    );
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let actions = state
+        .card_actions()
+        .expect("Tab in Agents mode must open CardActions");
+    assert_eq!(actions.card.label, "@coder");
+    assert_eq!(actions.selected, 0);
+
+    let frame_text =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        frame_text.contains("@coder › actions"),
+        "input line must show breadcrumb:\n{frame_text}"
+    );
+    assert!(
+        frame_text.contains("ACTIONS for @coder"),
+        "list header must name card:\n{frame_text}"
+    );
+    assert!(
+        frame_text.contains("checking seats…"),
+        "before team load completes, Continue row must show checking seats…:\n{frame_text}"
+    );
+
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert!(state.card_actions().is_none(), "Esc must close CardActions");
+    assert_eq!(state.mode(), Mode::Cards);
+    assert_eq!(state.selected, 1, "Esc must keep card selection unchanged");
+
+    let mut worktrees = PaletteState::new(Mode::Worktrees, None, "rimz-7552");
+    worktrees.refresh(cards, true);
+    worktrees.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(
+        worktrees.card_actions().is_none(),
+        "Tab in Worktrees mode must not open CardActions"
+    );
+
+    let mut empty = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    empty.refresh(Vec::new(), true);
+    empty.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(
+        empty.card_actions().is_none(),
+        "Tab with no matching card must not open CardActions"
+    );
+}
+
+#[test]
+fn actions_new_agent_here_seeds_each_checkout_form_with_cursor_before_seed() {
+    let mut s = setup();
+    s.root = PathBuf::from("/workspace/main");
+    s.trees = Some(vec![Tree {
+        name: "palette-seams".to_owned(),
+        path: PathBuf::from("/workspace/worktrees/palette-seams"),
+        branch: "palette-seams".to_owned(),
+    }]);
+
+    let worktree_card = actions_test_card(
+        "c-wt",
+        1,
+        "@coder",
+        "palette-seams",
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+        },
+        None,
+    );
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552").with_launch(s.clone());
+    state.refresh(vec![worktree_card], true);
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.mode(), Mode::New);
+    assert!(state.card_actions().is_none());
+    assert_eq!(state.query, "+ -w palette-seams");
+    assert_eq!(state.cursor, 1);
+    type_text(&mut state, "cod");
+    assert_eq!(
+        state.query, "+cod -w palette-seams",
+        "typing after seeding must filter profiles before the seeded flag"
+    );
+
+    let other_card = actions_test_card(
+        "c-other",
+        2,
+        "@ext",
+        "other-repo",
+        CardPlace::OtherCheckout {
+            path: PathBuf::from("/tmp/other repo"),
+        },
+        None,
+    );
+    let mut other_state = PaletteState::new(Mode::Cards, None, "rimz-7552").with_launch(s.clone());
+    other_state.refresh(vec![other_card], true);
+    other_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    other_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(other_state.mode(), Mode::New);
+    assert_eq!(other_state.query, "+ --cwd '/tmp/other repo'");
+    assert_eq!(other_state.cursor, 1);
+
+    let opener_wt = actions_test_card(
+        "c-opener",
+        3,
+        "@opener",
+        "palette-seams",
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+        },
+        None,
+    );
+    let root_card = actions_test_card(
+        "c-root",
+        4,
+        "@witty-lens",
+        "root",
+        CardPlace::RoomCheckout {
+            name: "main".to_owned(),
+            path: PathBuf::from("/workspace/main"),
+        },
+        None,
+    );
+    let mut root_state = PaletteState::new(Mode::Cards, Some(pane(3)), "rimz-7552").with_launch(s);
+    root_state.refresh(vec![opener_wt, root_card], true);
+    root_state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    root_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    root_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(root_state.mode(), Mode::New);
+    assert_eq!(root_state.query, "+");
+    assert_eq!(root_state.cursor, 1);
+    let action = root_state
+        .selected_action()
+        .expect("seeded room checkout must yield a launch action");
+    assert!(
+        !action.args.iter().any(|arg| arg == "-w"),
+        "seeding New from a room-checkout card while opened in a worktree must launch in room checkout, not opener worktree: {:?}",
+        action.args
+    );
+}
+
+#[test]
+fn actions_muted_rows_show_verbatim_notices_and_run_nothing() {
+    let cases: Vec<(&str, Candidate, Option<TeamSeatLoadOutcome>, usize, &str)> = vec![
+        (
+            "solo",
+            actions_test_card(
+                "c1",
+                1,
+                "@witty-lens",
+                "root",
+                CardPlace::RoomCheckout {
+                    name: "main".to_owned(),
+                    path: PathBuf::from("/workspace/main"),
+                },
+                None,
+            ),
+            None,
+            1,
+            "@witty-lens is not a team seat; nothing to continue",
+        ),
+        (
+            "all-live",
+            actions_test_card(
+                "c2",
+                2,
+                "@coder",
+                "palette-seams",
+                CardPlace::Worktree {
+                    name: "palette-seams".to_owned(),
+                    path: PathBuf::from("/workspace/worktrees/palette-seams"),
+                },
+                Some(CardCohort {
+                    team: "forge".to_owned(),
+                    lane: Some("palette-seams".to_owned()),
+                    live_roles: vec![
+                        "coder".to_owned(),
+                        "scout".to_owned(),
+                        "reviewer".to_owned(),
+                    ],
+                    live_ordinals: vec![0, 1, 2],
+                    live_count: 3,
+                }),
+            ),
+            Some(TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec![
+                "coder".to_owned(),
+                "scout".to_owned(),
+                "reviewer".to_owned(),
+            ]))),
+            1,
+            "every forge#palette-seams seat is live; nothing to reopen",
+        ),
+        (
+            "lane-not-worktree",
+            actions_test_card(
+                "c3",
+                3,
+                "@coder",
+                "forge",
+                CardPlace::RoomCheckout {
+                    name: "main".to_owned(),
+                    path: PathBuf::from("/workspace/main"),
+                },
+                Some(CardCohort {
+                    team: "forge".to_owned(),
+                    lane: Some("forge".to_owned()),
+                    live_roles: vec!["coder".to_owned()],
+                    live_ordinals: vec![0],
+                    live_count: 1,
+                }),
+            ),
+            Some(TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec![
+                "coder".to_owned(),
+                "scout".to_owned(),
+                "reviewer".to_owned(),
+            ]))),
+            1,
+            "forge#forge runs in the room checkout; rimz teams resume 'forge#forge' reopens it",
+        ),
+        (
+            "checkout-not-published",
+            actions_test_card("c4", 4, "@x", "external", CardPlace::Unknown, None),
+            None,
+            0,
+            "@x's checkout is not known; launch from New",
+        ),
+    ];
+
+    for (label, card, seat_load, row_idx, expected_notice) in cases {
+        let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+        state.refresh(vec![card], true);
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        if let Some(outcome) = seat_load {
+            assert!(
+                state.apply_team_seat_load("forge", outcome),
+                "{label}: team seat load must update actions state"
+            );
+        }
+        if row_idx == 1 {
+            state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+        }
+        let footer = state.footer_display();
+        assert_eq!(footer.text, "nothing to run", "{label}: muted row footer");
+        assert!(
+            !footer.enabled,
+            "{label}: muted row footer must be disabled"
+        );
+        assert_eq!(
+            state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+            KeyOutcome::Continue,
+            "{label}: Enter on muted row must run nothing"
+        );
+        assert!(
+            state.card_actions().is_some(),
+            "{label}: Enter on muted row must stay in CardActions"
+        );
+        let notice = state
+            .active_notice()
+            .unwrap_or_else(|| panic!("{label}: expected alarm notice"));
+        assert_eq!(notice.tone, NoticeTone::Alarm, "{label}: notice tone");
+        assert_eq!(notice.text, expected_notice, "{label}: verbatim notice");
+    }
+}
+
+#[test]
+fn actions_continue_builds_exact_argv_and_leaves_repeat_record_untouched() {
+    let card = actions_test_card(
+        "c2",
+        2,
+        "@coder",
+        "palette-seams",
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+        },
+        Some(CardCohort {
+            team: "forge".to_owned(),
+            lane: Some("palette-seams".to_owned()),
+            live_roles: vec!["coder".to_owned(), "scout".to_owned()],
+            live_ordinals: vec![0, 1],
+            live_count: 2,
+        }),
+    );
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh(vec![card], true);
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue,
+        "Continue must not launch while seats are still loading"
+    );
+
+    assert!(state.apply_team_seat_load(
+        "forge",
+        TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec![
+            "coder".to_owned(),
+            "scout".to_owned(),
+            "reviewer".to_owned(),
+        ]))
+    ));
+    let footer = state.footer_display();
+    assert_eq!(footer.text, "$ rimz teams launch forge -w palette-seams");
+    assert!(footer.enabled);
+
+    let outcome = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let KeyOutcome::ResumeLaunch(pending) = outcome else {
+        panic!("expected ResumeLaunch for Continue, got {outcome:?}");
+    };
+    assert_eq!(
+        pending.args,
+        vec!["teams", "launch", "forge", "-w", "palette-seams"]
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let last_launch = tmp.path().join("last-launch.json");
+    let prior = vec!["agents".to_owned(), "launch".to_owned(), "coder".to_owned()];
+    record_last_launch_if_succeeded(&last_launch, &prior, &LaunchChildOutcome::Success);
+
+    state.begin_launch(pending.summary);
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args(["-c", "exit 0"]);
+    let mut running =
+        Some(RunningLaunch::spawn_command_with_record(cmd, pending.args, false).unwrap());
+    let mut driver = LoopDriver::new(false, std::time::Instant::now());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while running.is_some() && std::time::Instant::now() < deadline {
+        driver.poll_launch(&mut running, &last_launch, &mut state);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(running.is_none());
+    assert!(state.closed, "successful Continue must close palette");
+    assert_eq!(
+        read_last_launch(&last_launch).unwrap(),
+        prior,
+        "Continue must leave the repeat record untouched"
+    );
+}
+
+#[test]
+fn actions_continue_handles_failure_decline_and_refusal_in_cards_mode() {
+    let card = actions_test_card(
+        "c2",
+        2,
+        "@coder",
+        "palette-seams",
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+        },
+        Some(CardCohort {
+            team: "forge".to_owned(),
+            lane: Some("palette-seams".to_owned()),
+            live_roles: vec!["coder".to_owned()],
+            live_ordinals: vec![0],
+            live_count: 1,
+        }),
+    );
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh(vec![card], true);
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.apply_team_seat_load(
+        "forge",
+        TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec![
+            "coder".to_owned(),
+            "reviewer".to_owned(),
+        ])),
+    );
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let KeyOutcome::ResumeLaunch(pending) =
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("expected ResumeLaunch");
+    };
+    state.begin_launch(pending.summary);
+    state.finish_launch(LaunchChildOutcome::Failed {
+        exit_code: Some(1),
+        stderr: "error: worktree locked\n".to_owned(),
+    });
+    assert!(!state.closed);
+    let fail_notice = state
+        .active_notice()
+        .expect("failed Continue in Cards mode must surface alarm notice");
+    assert_eq!(fail_notice.tone, NoticeTone::Alarm);
+    assert!(
+        fail_notice.text.contains("worktree locked"),
+        "unexpected failure notice: {:?}",
+        fail_notice.text
+    );
+
+    let refusal = rimz::launcher::answer_channel::LaunchRefusal::WorkInProgress {
+        name: "palette-seams".to_owned(),
+        facts: vec!["1 uncommitted file(s)".to_owned()],
+        existing: vec![
+            "teams".to_owned(),
+            "launch".to_owned(),
+            "forge".to_owned(),
+            "-w".to_owned(),
+            "palette-seams".to_owned(),
+            "--existing".to_owned(),
+        ],
+        resume: None,
+    };
+    state.finish_launch(LaunchChildOutcome::Refused {
+        refusal,
+        stderr: String::new(),
+    });
+    assert!(state.launch_refused().is_some());
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let retry_outcome = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let KeyOutcome::ResumeLaunch(retry) = retry_outcome else {
+        panic!(
+            "retry on Continue refusal in Cards mode must run existing argv without switching query, got {retry_outcome:?}"
+        );
+    };
+    assert_eq!(
+        retry.args,
+        vec![
+            "teams",
+            "launch",
+            "forge",
+            "-w",
+            "palette-seams",
+            "--existing"
+        ]
+    );
+    assert_eq!(state.mode(), Mode::Cards);
+}
+
+#[test]
+fn actions_candidates_extracts_places_and_team_cohorts_from_snapshot() {
+    let root = PathBuf::from("/repo/main");
+    let wt = PathBuf::from("/repo-worktrees/palette-seams");
+    let other = PathBuf::from("/elsewhere/scratch");
+
+    let make_agent = |id: &str,
+                      name: &str,
+                      path: &Path,
+                      lane_json: serde_json::Value,
+                      team: Option<&str>,
+                      role: Option<&str>| {
+        let mut a = rimz::testkit::agent_state("claude", id, jiff::Timestamp::UNIX_EPOCH);
+        a.name = Some(name.to_owned());
+        a.worktree_path = Some(path.display().to_string());
+        a.checkout = Some(path.display().to_string());
+        a.lane = Some(serde_json::from_value(lane_json).unwrap());
+        a.team = team.map(str::to_owned);
+        a.role = role.map(str::to_owned);
+        a
+    };
+
+    let wt_lane = serde_json::json!({
+        "home": "worktree",
+        "path": wt.display().to_string(),
+    });
+    let trunk_team_lane = serde_json::json!({
+        "home": "trunk",
+        "path": root.display().to_string(),
+        "name": "forge",
+    });
+    let trunk_lane = serde_json::json!({
+        "home": "trunk",
+        "path": root.display().to_string(),
+    });
+    let other_lane = serde_json::json!({
+        "home": "foreign",
+        "path": other.display().to_string(),
+    });
+
+    let coder_agent = make_agent(
+        "coder-1",
+        "coder",
+        &wt,
+        wt_lane.clone(),
+        Some("forge"),
+        Some("coder"),
+    );
+    let scout_agent = make_agent(
+        "scout-1",
+        "scout",
+        &wt,
+        wt_lane,
+        Some("forge"),
+        Some("scout"),
+    );
+    let trunk_team_agent = make_agent(
+        "trunk-coder",
+        "coder",
+        &root,
+        trunk_team_lane,
+        Some("forge"),
+        Some("coder"),
+    );
+    let solo_agent = make_agent("solo-1", "witty-lens", &root, trunk_lane, None, None);
+    let other_agent = make_agent("other-1", "ext", &other, other_lane, None, None);
+
+    let mut no_checkout_row = row(5, Some("ghost"));
+    no_checkout_row.id = "ghost-1".to_owned();
+    no_checkout_row.worktree_path = None;
+    no_checkout_row.checkout = None;
+    no_checkout_row.channel = None;
+
+    let make_row = |id: &str,
+                    p: u32,
+                    handle: &str,
+                    path: &Path,
+                    lane: Option<rimz::ids::Lane>,
+                    team: Option<&str>| {
+        let mut r = row(p, Some(handle));
+        r.id = id.to_owned();
+        r.worktree_path = Some(path.display().to_string());
+        r.checkout = Some(path.display().to_string());
+        r.lane = lane;
+        if let Some(agent_card) = r.as_agent_mut() {
+            agent_card.team = team.map(str::to_owned);
+        }
+        r
+    };
+
+    let make_group = |key: &str,
+                      label: &str,
+                      kind: &str,
+                      place: Option<(&Path, bool)>,
+                      team: Option<&str>,
+                      root_lane: bool,
+                      rows: Vec<SidebarRow>|
+     -> SidebarWorktreeGroup {
+        serde_json::from_value(serde_json::json!({
+            "key": key,
+            "label": label,
+            "kind": kind,
+            "place": place.map(|(p, f)| serde_json::json!({ "path": p, "foreign": f })),
+            "team": team,
+            "root_lane": root_lane,
+            "rows": rows,
+            "status_counts": [],
+        }))
+        .unwrap()
+    };
+
+    let wt_group = make_group(
+        "channel:palette-seams",
+        "palette-seams",
+        "channel",
+        Some((&wt, false)),
+        Some("forge"),
+        false,
+        vec![
+            make_row(
+                "coder-1",
+                1,
+                "coder",
+                &wt,
+                coder_agent.lane.clone(),
+                Some("forge"),
+            ),
+            make_row(
+                "scout-1",
+                2,
+                "scout",
+                &wt,
+                scout_agent.lane.clone(),
+                Some("forge"),
+            ),
+        ],
+    );
+    let trunk_team_group = make_group(
+        "channel:forge",
+        "forge",
+        "channel",
+        Some((&root, false)),
+        Some("forge"),
+        false,
+        vec![make_row(
+            "trunk-coder",
+            3,
+            "coder",
+            &root,
+            trunk_team_agent.lane.clone(),
+            Some("forge"),
+        )],
+    );
+    let root_group = make_group(
+        &root.display().to_string(),
+        "root",
+        "worktree",
+        Some((&root, false)),
+        None,
+        true,
+        vec![make_row(
+            "solo-1",
+            4,
+            "witty-lens",
+            &root,
+            solo_agent.lane.clone(),
+            None,
+        )],
+    );
+    let ext_group = make_group(
+        "external",
+        "external",
+        "external",
+        None,
+        None,
+        false,
+        vec![
+            make_row("other-1", 6, "ext", &other, other_agent.lane.clone(), None),
+            no_checkout_row,
+        ],
+    );
+
+    let mut snap = SidebarSnapshot::build_with_agents(
+        rimz::ids::WorkspaceId::from_project_root(&root),
+        vec![
+            coder_agent,
+            scout_agent,
+            trunk_team_agent,
+            solo_agent,
+            other_agent,
+        ],
+        jiff::Timestamp::UNIX_EPOCH,
+    )
+    .with_project_root(Some(root.clone()))
+    .with_worktree_roots(
+        vec![root.clone(), wt.clone()],
+        std::collections::BTreeMap::from([(wt.clone(), "palette-seams".to_owned())]),
+    );
+    snap.worktree_groups = vec![wt_group, trunk_team_group, root_group, ext_group].into();
+
+    let extracted = candidates(&snap);
+    let by_id = |id: &str| {
+        extracted
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap_or_else(|| panic!("missing candidate {id}"))
+    };
+
+    let coder = by_id("coder-1");
+    assert_eq!(
+        coder.place,
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: wt.clone(),
+        }
+    );
+    let cohort = coder.cohort.as_ref().expect("coder must have team cohort");
+    assert_eq!(cohort.team, "forge");
+    assert_eq!(cohort.lane.as_deref(), Some("palette-seams"));
+    assert_eq!(cohort.live_roles, vec!["coder", "scout"]);
+
+    let trunk_coder = by_id("trunk-coder");
+    assert_eq!(
+        trunk_coder.place,
+        CardPlace::RoomCheckout {
+            name: "main".to_owned(),
+            path: root.clone(),
+        }
+    );
+    let trunk_cohort = trunk_coder
+        .cohort
+        .as_ref()
+        .expect("trunk team seat must have cohort");
+    assert_eq!(trunk_cohort.team, "forge");
+    assert_eq!(trunk_cohort.lane.as_deref(), Some("forge"));
+
+    assert_eq!(
+        by_id("solo-1").place,
+        CardPlace::RoomCheckout {
+            name: "main".to_owned(),
+            path: root,
+        }
+    );
+    assert!(by_id("solo-1").cohort.is_none());
+
+    assert_eq!(
+        by_id("other-1").place,
+        CardPlace::OtherCheckout { path: other }
+    );
+    assert_eq!(by_id("ghost-1").place, CardPlace::Unknown);
+}
+
+#[test]
+fn actions_load_team_seats_reads_machine_and_trusted_project_teams_only() {
+    const CASE_ENV: &str = "RIMZ_TEST_ACTIONS_LOAD_TEAM_SEATS";
+    let test_name = concat!(
+        module_path!(),
+        "::actions_load_team_seats_reads_machine_and_trusted_project_teams_only"
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    let home = rimz::disk::paths::rimz_home();
+    std::fs::create_dir_all(home.join("agents")).unwrap();
+    std::fs::create_dir_all(home.join("teams")).unwrap();
+    std::fs::write(
+        home.join("agents/dev.md"),
+        "---\ndescription: Dev\nharness: claude\n---\nDev.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("teams/forge.md"),
+        "---\ndescription: Machine forge\nlayout: 'coder/scout,reviewer'\nleader: coder\nstages: [Build]\nroles:\n  - role: coder\n    profile: dev\n    owns: [Build]\n  - role: scout\n    profile: dev\n  - role: reviewer\n    profile: dev\n---\nMachine forge.\n",
+    )
+    .unwrap();
+
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/teams")).unwrap();
+    std::fs::write(
+        project.path().join(".rimz/teams/local_team.md"),
+        "---\ndescription: Project team\nlayout: 'lead,checker'\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: dev\n    owns: [Build]\n  - role: checker\n    profile: dev\n---\nProject team.\n",
+    )
+    .unwrap();
+
+    assert_eq!(
+        actions::load_team_seats(project.path(), "forge"),
+        TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec![
+            "coder".to_owned(),
+            "scout".to_owned(),
+            "reviewer".to_owned(),
+        ]))
+    );
+    assert_eq!(
+        actions::load_team_seats(project.path(), "local_team"),
+        TeamSeatLoadOutcome::NotDefined,
+        "untrusted project team must not load or grant trust"
+    );
+    assert_eq!(
+        rimz::trust::status(project.path()).unwrap().state,
+        rimz::trust::TrustState::Untrusted
+    );
+
+    rimz::trust::grant(project.path()).unwrap();
+    assert_eq!(
+        actions::load_team_seats(project.path(), "local_team"),
+        TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec![
+            "lead".to_owned(),
+            "checker".to_owned(),
+        ]))
     );
 }

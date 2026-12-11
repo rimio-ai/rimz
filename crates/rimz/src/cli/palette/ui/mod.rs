@@ -290,6 +290,8 @@ pub(super) fn render(
         list::render_launch_ask(buf, layout.list_area, ask, theme);
     } else if let Some(refused) = state.launch_refused_mut() {
         list::render_launch_refused(buf, layout.list_area, refused, theme);
+    } else if let Some(actions) = state.card_actions() {
+        list::render_card_actions(buf, layout.list_area, actions, theme);
     } else if state.prompt_editor().is_some() {
         let profile_name = state
             .selected_new_row(view.entries)
@@ -449,6 +451,28 @@ fn render_input(
     theme: &PaletteTheme,
 ) {
     let y = area.y + 1;
+    if let Some(actions) = state.card_actions() {
+        let count_text = actions.row_count().to_string();
+        let count_w = UnicodeWidthStr::width(count_text.as_str());
+        let right_x = area.right().saturating_sub((count_w + 1) as u16);
+        put_str(buf, right_x, y, area.right(), &count_text, theme.muted());
+        let left_limit = right_x.saturating_sub(1);
+        let x = render_query_breadcrumb(
+            buf,
+            area.x + 1,
+            y,
+            left_limit,
+            "",
+            &actions.card.label,
+            "actions",
+            1,
+            theme,
+        );
+        if x < left_limit {
+            put_char(buf, x, y, '█', theme.body());
+        }
+        return;
+    }
     if state.plan_view().is_some() {
         let left_limit = area.right().saturating_sub(1);
         let query_body = state.query.strip_prefix('+').unwrap_or("").trim();
@@ -985,6 +1009,12 @@ fn footer_hints(
             .map_or("back", RefusalOption::enter_verb);
         return vec![hint("⏎", verb), hint("esc", "back")];
     }
+    if let Some(actions) = state.card_actions() {
+        return match actions.selected_footer_hint() {
+            Some(verb) => vec![hint("⏎", verb), hint("esc", "back")],
+            None => vec![hint("esc", "back")],
+        };
+    }
     if let Some(plan) = state.plan_view() {
         if plan.is_error() {
             return vec![hint("esc", "back")];
@@ -1197,12 +1227,15 @@ fn footer_hints(
         Mode::New => hint("⏎", "launch"),
     };
     if state.input_mode == InputMode::Navigating {
-        vec![
-            hint("esc", "close"),
-            enter,
-            hint("/", "type"),
-            hint("j k", "move"),
-        ]
+        let mut hints = vec![hint("esc", "close"), enter];
+        if state.mode() == Mode::Cards {
+            hints.push(hint("⇥", "actions"));
+        }
+        hints.push(hint("/", "type"));
+        hints.push(hint("j k", "move"));
+        hints
+    } else if state.mode() == Mode::Cards {
+        vec![enter, hint("⇥", "actions"), hint("esc", "for j/k")]
     } else {
         vec![enter, hint("esc", "for j/k")]
     }

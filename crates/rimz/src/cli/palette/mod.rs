@@ -1,5 +1,6 @@
 //! Search the room's published cards and run explicit RimZ commands.
 
+mod actions;
 mod launch;
 mod model;
 mod new_draft;
@@ -47,10 +48,11 @@ use crate::cli::agents_cmd::draft::{DraftParse, DraftPlace, LaunchDraft, Slot, s
 
 use super::usage::UsageError;
 use super::{Ctx, GlobalFlags};
+use actions::TeamSeatLoader;
 use launch::{FoldedHistory, LaunchDataState, LaunchSetup, Place, place_flag_text, same_path};
 use model::{
     Action, ChildOutcome, Effect, KeyOutcome, LaunchChildOutcome, PaletteState,
-    RevalidationDecision, RevalidationTick, candidates, command_line,
+    RevalidationDecision, RevalidationTick, candidates_with_root, command_line,
 };
 use new_draft::{LaunchingSummary, PreviewEnv, PreviewRequest, PreviewWorker, has_extra_flag};
 use plan::{ExplainChildOutcome, RunningExplain};
@@ -649,6 +651,7 @@ fn run_terminal(
     let mut reader =
         PublishedSnapshotReader::new(ctx.runtime().clone(), &ctx.workspace.session_name, None);
     let mut launch_loader = LaunchLoader::new();
+    let mut team_seat_loader = TeamSeatLoader::new();
     let mut preview_worker = PreviewWorker::new();
     let mut next_refresh = Instant::now();
     if repeat {
@@ -695,6 +698,17 @@ fn run_terminal(
             ));
         }
         driver.mark_dirty(launch_loader.poll(now, &mut state, Some(&mut preview_worker)));
+        match state.pending_team_seat_load() {
+            Some(team) => {
+                team_seat_loader.ensure_started(ctx.workspace.project_root.clone(), team);
+            }
+            None => {
+                team_seat_loader.cancel();
+            }
+        }
+        if let Some((team, outcome)) = team_seat_loader.poll() {
+            driver.mark_dirty(state.apply_team_seat_load(&team, outcome));
+        }
         if state.plan_view().is_none() {
             running_explain = None;
         } else if let Some(explain) = running_explain.as_mut() {
@@ -766,7 +780,10 @@ fn run_terminal(
         let poll_now = Instant::now();
         let mut timeout = loop_poll_timeout(
             &launch_loader,
-            running_launch.is_some() || running_explain.is_some() || state.is_checking(),
+            running_launch.is_some()
+                || running_explain.is_some()
+                || state.is_checking()
+                || team_seat_loader.is_busy(),
             preview_worker.is_busy(),
         );
         if !state.is_launching() {
@@ -920,7 +937,10 @@ fn refresh(
     }
     match reader.read_with_config(ctx.store.paths(), MachineConfig::load_settings_lenient()) {
         Ok(snapshot) => {
-            let changed = state.refresh(candidates(&snapshot), true);
+            let changed = state.refresh(
+                candidates_with_root(&snapshot, Some(&ctx.workspace.project_root)),
+                true,
+            );
             (changed, Some(Arc::new(snapshot)))
         }
         Err(error) => (
