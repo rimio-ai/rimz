@@ -277,6 +277,10 @@ pub struct TuningSources {
     pub auto_compact: Option<TuningSource>,
 }
 
+fn profile_source(name: &str) -> TuningSource {
+    TuningSource::Profile(crate::config::public_profile_name(name).to_owned())
+}
+
 impl TuningSources {
     pub(super) fn should_clamp_effort(&self) -> bool {
         self.model_switched
@@ -364,10 +368,7 @@ impl ResolvedProfile {
         let written = !layer.kind_base;
         let writers = layer.definition.as_ref().map(|def| def.writers());
         let source = |writer: Option<&String>| {
-            Some(TuningSource::Profile(
-                crate::config::public_profile_name(writer.map(String::as_str).unwrap_or(name))
-                    .to_owned(),
-            ))
+            Some(profile_source(writer.map(String::as_str).unwrap_or(name)))
         };
         self.variant = self.variant.or(layer.variant);
         self.kind_defaults |= layer.kind_defaults;
@@ -400,11 +401,11 @@ impl ResolvedProfile {
                 base_source()
             } else if writers.is_some() {
                 match writer {
-                    Some(writer) => Some(TuningSource::Profile(writer.clone())),
+                    Some(writer) => Some(profile_source(writer)),
                     None => base_source(),
                 }
             } else {
-                Some(TuningSource::Profile(name.to_owned()))
+                Some(profile_source(name))
             }
         };
         if self.launch.mode.is_none() && layer.mode.is_some() {
@@ -2466,9 +2467,7 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
                     .first()
                     .and_then(|entry| entry.profile.definition.as_ref())
                     .and_then(|def| def.writers().model.clone());
-                writer
-                    .or_else(|| req.name.map(str::to_owned))
-                    .map(TuningSource::Profile)
+                writer.as_deref().or(req.name).map(profile_source)
             } else {
                 None
             };
