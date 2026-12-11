@@ -160,6 +160,14 @@ pub fn adopt_inherited_fd(inherited: std::os::fd::RawFd) -> io::Result<std::os::
 }
 
 #[cfg(unix)]
+pub(crate) fn adopt_inherited_fd_if(
+    inherited: std::os::fd::RawFd,
+    accept: impl FnOnce(&std::os::fd::OwnedFd) -> bool,
+) -> io::Result<Option<std::os::fd::OwnedFd>> {
+    adopt_inherited_fd_matching(inherited, std::os::unix::net::UnixStream::pair, accept)
+}
+
+#[cfg(unix)]
 fn adopt_inherited_fd_with(
     inherited: std::os::fd::RawFd,
     make_pair: impl FnOnce() -> io::Result<(
@@ -167,6 +175,19 @@ fn adopt_inherited_fd_with(
         std::os::unix::net::UnixStream,
     )>,
 ) -> io::Result<std::os::fd::OwnedFd> {
+    adopt_inherited_fd_matching(inherited, make_pair, |_| true)?
+        .ok_or_else(|| io::Error::other("inherited fd was not accepted"))
+}
+
+#[cfg(unix)]
+fn adopt_inherited_fd_matching(
+    inherited: std::os::fd::RawFd,
+    make_pair: impl FnOnce() -> io::Result<(
+        std::os::unix::net::UnixStream,
+        std::os::unix::net::UnixStream,
+    )>,
+    accept: impl FnOnce(&std::os::fd::OwnedFd) -> bool,
+) -> io::Result<Option<std::os::fd::OwnedFd>> {
     use std::mem::MaybeUninit;
     use std::os::fd::AsRawFd as _;
 
@@ -203,8 +224,11 @@ fn adopt_inherited_fd_with(
         .ok_or_else(|| io::Error::other("inherited fd was not received"))?;
     #[cfg(not(target_os = "linux"))]
     rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
+    if !accept(&fd) {
+        return Ok(None);
+    }
     let _ = nix::unistd::close(inherited);
-    Ok(fd)
+    Ok(Some(fd))
 }
 
 /// A child whose exit can wake an event-driven supervisor.
@@ -535,6 +559,7 @@ pub(crate) const USER_TMPDIR_ENV: &str = "RIMZ_USER_TMPDIR";
 /// space-separated, so the restore can drop them beside `TMPDIR` without
 /// naming any provider.
 pub(crate) const TEMP_ROOT_KEYS_ENV: &str = "RIMZ_TEMP_ROOT_KEYS";
+pub(crate) const LAUNCH_ANSWERS_ENV: &str = "RIMZ_LAUNCH_ANSWERS";
 
 /// The user's temp environment for a child spawned from an agent's tree.
 #[derive(Debug, PartialEq, Eq)]

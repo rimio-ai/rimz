@@ -288,7 +288,10 @@ pub fn build_host_env(
             !matches!(
                 key.to_str(),
                 Some(
-                    Isolation::SCOPED_HOST_PATHS_ENV | HOST_RELAY_ENV | Isolation::HOST_MNT_NS_ENV
+                    Isolation::SCOPED_HOST_PATHS_ENV
+                        | HOST_RELAY_ENV
+                        | Isolation::HOST_MNT_NS_ENV
+                        | crate::child_process::LAUNCH_ANSWERS_ENV
                 )
             )
         })
@@ -1239,6 +1242,41 @@ mod tests {
             built.get("RIMZ_AGENT_NAME").map(String::as_str),
             Some("scout")
         );
+    }
+
+    #[test]
+    fn build_host_env_drops_launch_answers_env() {
+        let context = WrapperContext {
+            v: WRAPPER_EDGE_VERSION,
+            caller_view: CallerView {
+                temp_unit_dir: Some(PathBuf::from("/state/tmp/parent")),
+                host_bound_paths: Vec::new(),
+            },
+            wrapper_temp_env: BTreeMap::new(),
+            wrapper_identity_env: BTreeMap::from([(
+                "RIMZ_AGENT_KIND".to_owned(),
+                "claude".to_owned(),
+            )]),
+            agent_handle: Some("scout".to_owned()),
+        };
+        let client_env = vec![
+            (OsString::from("RIMZ_LAUNCH_ANSWERS"), OsString::from("3")),
+            (OsString::from("KEEP_ME"), OsString::from("yes")),
+        ];
+        let built: BTreeMap<String, String> = build_host_env(&client_env, &context)
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        assert!(
+            !built.contains_key("RIMZ_LAUNCH_ANSWERS"),
+            "build_host_env must drop RIMZ_LAUNCH_ANSWERS: {built:?}"
+        );
+        assert_eq!(built.get("KEEP_ME").map(String::as_str), Some("yes"));
     }
 
     #[cfg(unix)]
