@@ -72,7 +72,7 @@ Some keys fail the read outright because they describe machine state or a retire
 | Refused | Checked by | When | Message names |
 | --- | --- | --- | --- |
 | a `[layout]` table, including `[[layout.initial_panes]]` and `[layout.tmux]` | `trust::check_project_config_removed_tables` | every trust read | `placement` under `[agents]` in `~/.rimz/config.toml`, and teams in `<agents_home>/teams/<name>.md` |
-| a retired `[agents]` key: `git-reminder` or `max-launch-depth` | the same check, through `config::retired_project_agents_key` | every trust read | the key's replacement |
+| a retired `[agents]` key: `git-reminder` or `max-launch-depth` | the same check, through `config::retired_agents_key` | every trust read | the key's replacement |
 | `[tiers]`, `[models]` | `config::effective::load_with_roots` | any state with config | the move to `~/.rimz/config.toml` |
 | `[lsp]` memory policy: `reserve-percent`, `reserve-min`, `idle-timeout`, `recycle-factor`, `recycle-min` | `config::effective::load_with_roots` | any state with config | the move to `~/.rimz/config.toml` ([language servers](../lsp.md#configuration)) |
 | project task fields that make machine-local claims | `reject_project_task_state_fields` in `crates/rimz/src/config/effective.rs` | every project task load | [loops.md § Where tasks live](./loops.md#where-tasks-live) owns the list |

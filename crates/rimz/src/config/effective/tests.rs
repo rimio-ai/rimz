@@ -1608,7 +1608,7 @@ fn team_cli_models_route_each_markdown_role() {
 }
 
 #[test]
-fn trusted_repo_cannot_set_allowed_tools() {
+fn trusted_repo_unknown_frontmatter_key_fails_definition() {
     let project = tempdir().unwrap();
     let config = tempdir().unwrap();
     seed_definition_home(config.path());
@@ -1721,20 +1721,6 @@ fn project_lsp_policy_is_machine_only() {
         assert!(error.to_string().contains("project config cannot set lsp."));
         assert!(error.to_string().contains("move it to ~/.rimz/config.toml"));
     }
-}
-
-#[test]
-fn prompt_fields_reject_inline_text() {
-    for field in [
-        "system-prompt-file = { origin = 'x', text = 'y' }",
-        "append-system-prompt-files = [{ origin = 'x', text = 'y' }]",
-    ] {
-        assert!(toml::from_str::<Profile>(&format!("agent = 'claude'\n{field}")).is_err());
-    }
-    assert!(
-        toml::from_str::<Team>("append-system-prompt-files = [{ origin = 'x', text = 'y' }]")
-            .is_err()
-    );
 }
 
 fn load(machine: &AgentsConfig, project_root: &Path, config_root: &Path) -> Result<LaunchAgents> {

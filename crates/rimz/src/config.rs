@@ -95,7 +95,7 @@ pub use agents::{
 };
 pub(crate) use agents::{
     ProfileKey, ProfileReferrer, profile_key_claimed, qualify_profile_spec, repo_profile_key,
-    resolve_profile_name, retired_project_agents_key, split_profile_key,
+    resolve_profile_name, retired_agents_key, split_profile_key,
 };
 use animation::validate_glyph_cells;
 pub(crate) use animation::{
@@ -1970,7 +1970,7 @@ fn check_removed_core_keys(path: &Path, text: &str) -> Result<()> {
             ));
         }
     }
-    if let Some(detail) = agents::retired_project_agents_key(&doc) {
+    if let Some(detail) = agents::retired_agents_key(&doc) {
         return Err(ConfigErr::RemovedKey {
             path: path.to_path_buf(),
             detail,
