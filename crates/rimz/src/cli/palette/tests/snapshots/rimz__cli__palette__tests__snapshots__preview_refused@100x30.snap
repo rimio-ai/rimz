@@ -30,5 +30,5 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
                                                           │
- ✗ `astra` is a Codex model, and harness `claude` cannot run it; pass a Claude `model` or drop `har…
+ ✗ `astra` is a Codex model, and harness `claude` cannot run it; pass a Claude `--model` or `--tier…
  $ rimz agents launch debugger --model astra --harness claude             fix the flag  esc for j/k
