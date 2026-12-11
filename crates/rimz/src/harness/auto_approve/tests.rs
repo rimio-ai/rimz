@@ -247,7 +247,11 @@ fn approver_restarts_delay_on_client_focus_at_or_after_open_and_yields_no_claim(
     let focus1 = since + Duration::from_secs(90);
     approver.saw(&pane, focus1.as_millisecond() as u64);
     approver.run(&snapshot, &state, &runtime, young);
-    assert_eq!(take(&spawned), [], "focus yields no immediate Seen claim");
+    assert_eq!(
+        take(&spawned),
+        [],
+        "focus restarts the clock without spawning a claim"
+    );
     assert!(
         !state.auto_approve_claims.exists(),
         "focus must not create a claim record"
