@@ -137,6 +137,7 @@ fn explicit_account_keeps_the_tier_provider_and_stamps_every_agent_cell() {
             false,
             Some((&runtime, &state)),
             crate::harness::plan::EmbeddedAdmission::None,
+            jiff::Timestamp::now(),
         )
         .unwrap();
         let cells = finalized.resolved.layout.agent_cells().collect::<Vec<_>>();
@@ -181,6 +182,7 @@ fn explicit_account_refuses_mixed_providers_but_stamps_one_provider() {
             false,
             None,
             crate::harness::plan::EmbeddedAdmission::None,
+            jiff::Timestamp::now(),
         )
     };
     let reason = resolve("claude,codex+term").unwrap_err().to_string();
@@ -1424,6 +1426,7 @@ fn one_chain_rule_and_tier_fallback_through_direct_entry() {
         true,
         None,
         crate::harness::plan::EmbeddedAdmission::None,
+        jiff::Timestamp::now(),
     )
     .expect_err("reviewer --harness codex without --model must refuse");
     assert!(
@@ -1457,6 +1460,7 @@ fn one_chain_rule_and_tier_fallback_through_direct_entry() {
         true,
         None,
         crate::harness::plan::EmbeddedAdmission::None,
+        jiff::Timestamp::now(),
     )
     .expect("reviewer --harness codex --model sol");
     let direct = resolve::resolve_finalized_layout(
@@ -1473,6 +1477,7 @@ fn one_chain_rule_and_tier_fallback_through_direct_entry() {
         true,
         None,
         crate::harness::plan::EmbeddedAdmission::None,
+        jiff::Timestamp::now(),
     )
     .expect("reviewer_direct_sol");
     let flag_cell = via_flag.resolved.layout.agent_cells().next().unwrap();
@@ -1519,6 +1524,7 @@ fn one_chain_rule_and_tier_fallback_through_direct_entry() {
         true,
         None,
         crate::harness::plan::EmbeddedAdmission::None,
+        jiff::Timestamp::now(),
     )
     .expect("advisor --subagent-profile --harness codex --model astra");
     let sub_cell = sub_flag.resolved.layout.agent_cells().next().unwrap();
@@ -1551,6 +1557,7 @@ fn one_chain_rule_and_tier_fallback_through_direct_entry() {
         true,
         None,
         crate::harness::plan::EmbeddedAdmission::None,
+        jiff::Timestamp::now(),
     )
     .expect("finder --subagent-profile --model neon");
     let finder_cell = finder_neon.resolved.layout.agent_cells().next().unwrap();
@@ -1668,6 +1675,7 @@ fn bare_kind_with_harness_and_routing_keeps_profile_lines_and_tuning_sources() {
         true,
         None,
         crate::harness::plan::EmbeddedAdmission::None,
+        jiff::Timestamp::now(),
     )
     .expect("claude --harness codex --tier senior");
     let cell = bare_tier.resolved.layout.agent_cells().next().unwrap();
@@ -1727,6 +1735,7 @@ fn bare_kind_with_harness_and_routing_keeps_profile_lines_and_tuning_sources() {
             true,
             None,
             crate::harness::plan::EmbeddedAdmission::None,
+            jiff::Timestamp::now(),
         )
         .expect(label);
         let cell = finalized.resolved.layout.agent_cells().next().unwrap();
@@ -1762,6 +1771,7 @@ fn bare_kind_with_harness_and_routing_keeps_profile_lines_and_tuning_sources() {
         true,
         None,
         crate::harness::plan::EmbeddedAdmission::None,
+        jiff::Timestamp::now(),
     )
     .expect("tl --harness codex --model sol");
     let tl_cell = tl_under_codex.resolved.layout.agent_cells().next().unwrap();
@@ -1790,6 +1800,7 @@ fn bare_kind_with_harness_and_routing_keeps_profile_lines_and_tuning_sources() {
         true,
         None,
         crate::harness::plan::EmbeddedAdmission::None,
+        jiff::Timestamp::now(),
     )
     .expect("tsub --subagent-profile --harness codex --model sol");
     let tsub_cell = tsub_under_codex
@@ -1853,6 +1864,7 @@ fn bare_kind_with_harness_and_routing_keeps_profile_lines_and_tuning_sources() {
             false,
             None,
             crate::harness::plan::EmbeddedAdmission::None,
+            jiff::Timestamp::now(),
         )
         .expect(label);
         let cells: Vec<_> = finalized.resolved.layout.agent_cells().collect();
@@ -2018,6 +2030,7 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
             false,
             None,
             crate::harness::plan::EmbeddedAdmission::None,
+            jiff::Timestamp::now(),
         )
         .expect_err(&format!("{spec} --harness codex must refuse"))
         .to_string();
@@ -2045,6 +2058,7 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
         false,
         None,
         crate::harness::plan::EmbeddedAdmission::None,
+        jiff::Timestamp::now(),
     )
     .expect_err("toml_squad_native --harness codex alone must refuse")
     .to_string();
@@ -2074,6 +2088,7 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
         false,
         None,
         crate::harness::plan::EmbeddedAdmission::None,
+        jiff::Timestamp::now(),
     )
     .expect("toml_squad_native --harness codex --model sol");
     let f1_native_cell = f1_native.resolved.layout.agent_cells().next().unwrap();
@@ -2145,6 +2160,7 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
             false,
             None,
             crate::harness::plan::EmbeddedAdmission::None,
+            jiff::Timestamp::now(),
         )
         .unwrap_or_else(|err| panic!("{label}: {err}"));
         let cell = finalized.resolved.layout.agent_cells().next().unwrap();
@@ -2268,6 +2284,7 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
         false,
         None,
         crate::harness::plan::EmbeddedAdmission::None,
+        jiff::Timestamp::now(),
     )
     .expect("claude --harness opencode-mini --tier junior");
     let f8_cell = f8_match.resolved.layout.agent_cells().next().unwrap();
@@ -2536,6 +2553,7 @@ fn launch_and_replay_engine_matrix_matches_one_chain_rule() {
             false,
             None,
             crate::harness::plan::EmbeddedAdmission::None,
+            jiff::Timestamp::now(),
         )
         .unwrap_or_else(|err| panic!("fresh {label}: {err}"));
         let cell = finalized.resolved.layout.agent_cells().next().unwrap();
@@ -2973,6 +2991,7 @@ fn lane_bare_role_resolves_against_home_cohort_when_repo_shadows_team() {
         false,
         None,
         crate::harness::plan::EmbeddedAdmission::None,
+        jiff::Timestamp::now(),
     )
     .expect("bare role of home cohort must resolve against home team");
     let cell = finalized
@@ -3073,6 +3092,7 @@ fn machine_referrer_prompt_matching_repo_team_does_not_trip_spec_typo_check() {
             false,
             None,
             admission,
+            jiff::Timestamp::now(),
         )
         .expect("machine referrer prompt matching repo-only team must not trip spec typo check");
     }
@@ -3091,6 +3111,7 @@ fn machine_referrer_prompt_matching_repo_team_does_not_trip_spec_typo_check() {
         false,
         None,
         crate::harness::plan::EmbeddedAdmission::None,
+        jiff::Timestamp::now(),
     )
     .expect_err("doorway prompt matching repo team should still trip spec typo check")
     .to_string();
@@ -3193,6 +3214,7 @@ fn resolve_finalized_layout_effort_clamp_warns_once_and_preserves_explicit_effor
             false,
             None,
             crate::harness::plan::EmbeddedAdmission::None,
+            jiff::Timestamp::now(),
         )
         .unwrap()
     };

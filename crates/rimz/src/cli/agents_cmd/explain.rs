@@ -139,6 +139,7 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
             false,
             Some((&runtime, &state)),
             embedded,
+            jiff::Timestamp::now(),
         )?;
         warnings.extend(finalized.warnings.iter().map(ToString::to_string));
         let resolved = finalized.resolved;

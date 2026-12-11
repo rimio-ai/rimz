@@ -406,6 +406,7 @@ fn launch(
                 false,
                 None,
                 crate::harness::plan::EmbeddedAdmission::None,
+                jiff::Timestamp::now(),
             )?;
             let cells: Vec<&Cell> = finalized
                 .resolved

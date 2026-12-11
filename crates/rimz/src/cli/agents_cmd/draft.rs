@@ -776,7 +776,7 @@ fn preview_single_agent(
     enforce_name_cardinality: bool,
     worktree_name: Option<&str>,
 ) -> std::result::Result<ResolutionPreview, PreviewError> {
-    let finalized = launch_resolve::resolve_finalized_layout_at(
+    let finalized = launch_resolve::resolve_finalized_layout(
         ctx.snapshot,
         ctx.machine,
         ctx.effective,
@@ -815,7 +815,7 @@ fn preview_single_agent(
         if rimz::harness::plan::normalized_preset_value(overrides.effort.as_deref()).is_some() {
             let mut baseline_overrides = overrides.clone();
             baseline_overrides.effort = None;
-            launch_resolve::resolve_finalized_layout_at(
+            launch_resolve::resolve_finalized_layout(
                 ctx.snapshot,
                 ctx.machine,
                 ctx.effective,
