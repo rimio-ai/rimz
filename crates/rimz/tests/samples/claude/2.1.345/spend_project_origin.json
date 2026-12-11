@@ -1,0 +1,547 @@
+{
+  "adapter": "claude",
+  "version": "2.1.345",
+  "scenario": "spend_project_origin",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #schema, #field-reference, #transcript-jsonl); captured 2026-12-11 from Claude Code 2.1.345, a print-mode run (claude -p) on model claude-haiku-5-5 (--model haiku); two one-turn runs under one login: the first in the sample workspace with the hooks installed, the second in another directory with no settings file. Print mode sends no statusline frame; both transcripts are staged under their own projects/ directory. Holds every installed hook event of the capture in receive order. Transcript rows keep the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
+  "clock_epoch": "2026-12-11T16:27:50Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 680,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000026001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000026001.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "SessionStart",
+          "source": "startup"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1700,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000026001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000026001.jsonl",
+          "cwd": "/workspace/sample",
+          "prompt_id": "00000000-0000-4000-8000-000000026003",
+          "permission_mode": "default",
+          "hook_event_name": "UserPromptSubmit",
+          "prompt": "Reply with the single word one."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1841,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000026001.jsonl",
+        "rows": [
+          {
+            "parentUuid": null,
+            "isSidechain": false,
+            "promptId": "00000000-0000-4000-8000-000000026003",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": "Reply with the single word one."
+            },
+            "uuid": "00000000-0000-4000-8000-000000026004",
+            "timestamp": "2026-12-11T16:27:51.693Z",
+            "permissionMode": "default",
+            "promptSource": "sdk",
+            "sentAtMs": 1797006471664,
+            "rowSource": "local",
+            "turnOrigin": "sdk",
+            "turnPromptId": "00000000-0000-4000-8000-000000026003",
+            "turnPosition": {
+              "promptIndex": 0,
+              "turnIndex": 1
+            },
+            "userType": "external",
+            "entrypoint": "sdk-cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000026001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "type": "api-request",
+            "sessionId": "00000000-0000-4000-8000-000000026001",
+            "id": "00000000-0000-4000-8000-000000026005",
+            "timestamp": "2026-12-11T16:27:51.766Z",
+            "version": "2.1.345",
+            "querySource": "sdk",
+            "shapeHash": "0000000000000000000000000000000000000000000000000000000000000006",
+            "params": {
+              "model": "claude-haiku-5-5",
+              "betas": [
+                "oauth-2025-04-20",
+                "interleaved-thinking-2025-05-14",
+                "context-management-2025-06-27",
+                "prompt-caching-scope-2026-01-05",
+                "claude-code-20250219",
+                "per-turn-control-2026-07-01",
+                "mid-conversation-tool-changes-2026-07-01",
+                "inline-tools-2026-09-15",
+                "advisor-tool-2026-03-01",
+                "thinking-token-count-2026-05-13",
+                "advanced-tool-use-2025-11-20",
+                "mid-conversation-system-clear-at-2026-08-21",
+                "effort-2025-11-24",
+                "thinking-binding-controls-2026-08-01",
+                "extended-cache-ttl-2025-04-11",
+                "cache-diagnosis-2026-04-07",
+                "message-threads-2026-12-01"
+              ],
+              "max_tokens": 128000,
+              "thinking": {
+                "type": "adaptive",
+                "display": "omitted"
+              },
+              "context_management": {
+                "edits": [
+                  {
+                    "type": "clear_thinking_20251015",
+                    "keep": "all"
+                  }
+                ]
+              },
+              "output_config": {
+                "effort": "medium"
+              }
+            },
+            "thread": {
+              "type": "create"
+            },
+            "echoWireToolInputs": true,
+            "keep": 0,
+            "tail": [
+              "0000000000000000000000000000000000000000000000000000000000000007",
+              "0000000000000000000000000000000000000000000000000000000000000008"
+            ],
+            "cacheControl": [
+              {
+                "path": [
+                  "system",
+                  1
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h",
+                  "scope": "global"
+                }
+              },
+              {
+                "path": [
+                  "system",
+                  2
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              },
+              {
+                "path": [
+                  "messages",
+                  1,
+                  "content",
+                  0
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              }
+            ],
+            "requestDigest": "0000000000000000000000000000000000000000000000000000000000000009"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2966,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000026001.jsonl",
+        "rows": [
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000026010",
+            "isSidechain": false,
+            "message": {
+              "model": "claude-haiku-5-5",
+              "id": "msg_sample_0011",
+              "type": "message",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "one"
+                }
+              ],
+              "container": null,
+              "stop_reason": "end_turn",
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 2,
+                "cache_creation_input_tokens": 7776,
+                "cache_read_input_tokens": 11923,
+                "output_tokens": 3,
+                "output_tokens_details": {
+                  "thinking_tokens": 0
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 7776,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "global",
+                "iterations": [
+                  {
+                    "input_tokens": 2,
+                    "output_tokens": 3,
+                    "cache_read_input_tokens": 11923,
+                    "cache_creation_input_tokens": 7776,
+                    "cache_creation": {
+                      "ephemeral_5m_input_tokens": 0,
+                      "ephemeral_1h_input_tokens": 7776
+                    },
+                    "type": "message"
+                  }
+                ],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "input_transformations": [],
+              "diagnostics": null,
+              "context_management": null
+            },
+            "apiBlockIndex": 0,
+            "requestId": "req_sample_0012",
+            "requestRef": "00000000-0000-4000-8000-000000026005",
+            "requestedModel": "claude-haiku-5-5",
+            "promptCacheRequested": "1h",
+            "type": "assistant",
+            "uuid": "00000000-0000-4000-8000-000000026013",
+            "timestamp": "2026-12-11T16:27:52.944Z",
+            "advisorModel": "claude-opus-5-5",
+            "effort": "medium",
+            "perTurnEffort": "medium",
+            "madeBy": "model",
+            "userType": "external",
+            "entrypoint": "sdk-cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000026001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2970,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000026001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000026001.jsonl",
+          "cwd": "/workspace/sample",
+          "prompt_id": "00000000-0000-4000-8000-000000026003",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "Stop",
+          "stop_hook_active": false,
+          "last_assistant_message": "one",
+          "background_tasks": [],
+          "session_crons": []
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2972,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-elsewhere/00000000-0000-4000-8000-000000026002.jsonl",
+        "rows": [
+          {
+            "parentUuid": null,
+            "isSidechain": false,
+            "promptId": "00000000-0000-4000-8000-000000026014",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": "Reply with the single word two."
+            },
+            "uuid": "00000000-0000-4000-8000-000000026015",
+            "timestamp": "2026-12-11T16:27:52.865Z",
+            "permissionMode": "default",
+            "promptSource": "sdk",
+            "sentAtMs": 1797006471330,
+            "rowSource": "local",
+            "turnOrigin": "sdk",
+            "turnPromptId": "00000000-0000-4000-8000-000000026014",
+            "turnPosition": {
+              "promptIndex": 0,
+              "turnIndex": 1
+            },
+            "userType": "external",
+            "entrypoint": "sdk-cli",
+            "cwd": "/workspace/elsewhere",
+            "sessionId": "00000000-0000-4000-8000-000000026002",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "type": "api-request",
+            "sessionId": "00000000-0000-4000-8000-000000026002",
+            "id": "00000000-0000-4000-8000-000000026016",
+            "timestamp": "2026-12-11T16:27:52.896Z",
+            "version": "2.1.345",
+            "querySource": "sdk",
+            "shapeHash": "0000000000000000000000000000000000000000000000000000000000000017",
+            "params": {
+              "model": "claude-haiku-5-5",
+              "betas": [
+                "oauth-2025-04-20",
+                "interleaved-thinking-2025-05-14",
+                "context-management-2025-06-27",
+                "prompt-caching-scope-2026-01-05",
+                "claude-code-20250219",
+                "per-turn-control-2026-07-01",
+                "mid-conversation-tool-changes-2026-07-01",
+                "inline-tools-2026-09-15",
+                "advisor-tool-2026-03-01",
+                "thinking-token-count-2026-05-13",
+                "advanced-tool-use-2025-11-20",
+                "mid-conversation-system-clear-at-2026-08-21",
+                "effort-2025-11-24",
+                "thinking-binding-controls-2026-08-01",
+                "extended-cache-ttl-2025-04-11",
+                "cache-diagnosis-2026-04-07",
+                "message-threads-2026-12-01"
+              ],
+              "max_tokens": 128000,
+              "thinking": {
+                "type": "adaptive",
+                "display": "omitted"
+              },
+              "context_management": {
+                "edits": [
+                  {
+                    "type": "clear_thinking_20251015",
+                    "keep": "all"
+                  }
+                ]
+              },
+              "output_config": {
+                "effort": "medium"
+              }
+            },
+            "thread": {
+              "type": "create"
+            },
+            "echoWireToolInputs": true,
+            "keep": 0,
+            "tail": [
+              "0000000000000000000000000000000000000000000000000000000000000018",
+              "0000000000000000000000000000000000000000000000000000000000000019"
+            ],
+            "cacheControl": [
+              {
+                "path": [
+                  "system",
+                  1
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h",
+                  "scope": "global"
+                }
+              },
+              {
+                "path": [
+                  "system",
+                  2
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              },
+              {
+                "path": [
+                  "messages",
+                  1,
+                  "content",
+                  3
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              }
+            ],
+            "requestDigest": "0000000000000000000000000000000000000000000000000000000000000020"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3033,
+      "channel": {
+        "type": "hook",
+        "event": "SessionEnd",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000026001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000026001.jsonl",
+          "cwd": "/workspace/sample",
+          "prompt_id": "00000000-0000-4000-8000-000000026003",
+          "hook_event_name": "SessionEnd",
+          "reason": "other"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4470,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-elsewhere/00000000-0000-4000-8000-000000026002.jsonl",
+        "rows": [
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000026021",
+            "isSidechain": false,
+            "message": {
+              "model": "claude-haiku-5-5",
+              "id": "msg_sample_0022",
+              "type": "message",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "two"
+                }
+              ],
+              "container": null,
+              "stop_reason": "end_turn",
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 2,
+                "cache_creation_input_tokens": 9771,
+                "cache_read_input_tokens": 11923,
+                "output_tokens": 3,
+                "output_tokens_details": {
+                  "thinking_tokens": 0
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 9771,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "global",
+                "iterations": [
+                  {
+                    "input_tokens": 2,
+                    "output_tokens": 3,
+                    "cache_read_input_tokens": 11923,
+                    "cache_creation_input_tokens": 9771,
+                    "cache_creation": {
+                      "ephemeral_5m_input_tokens": 0,
+                      "ephemeral_1h_input_tokens": 9771
+                    },
+                    "type": "message"
+                  }
+                ],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "input_transformations": [],
+              "diagnostics": null,
+              "context_management": null
+            },
+            "apiBlockIndex": 0,
+            "requestId": "req_sample_0023",
+            "requestRef": "00000000-0000-4000-8000-000000026016",
+            "requestedModel": "claude-haiku-5-5",
+            "promptCacheRequested": "1h",
+            "type": "assistant",
+            "uuid": "00000000-0000-4000-8000-000000026024",
+            "timestamp": "2026-12-11T16:27:54.454Z",
+            "advisorModel": "claude-opus-5-5",
+            "effort": "medium",
+            "perTurnEffort": "medium",
+            "madeBy": "model",
+            "userType": "external",
+            "entrypoint": "sdk-cli",
+            "cwd": "/workspace/elsewhere",
+            "sessionId": "00000000-0000-4000-8000-000000026002",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          }
+        ]
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "history_stats": {
+        "sessions": 2,
+        "input": 17551,
+        "output": 6,
+        "cache_write": 17547,
+        "cache_read": 23846,
+        "cache_hit_pct": 58,
+        "usd_micros": 3751,
+        "cache_write_usd_micros": 3509
+      },
+      "history_workspace_stats": {
+        "sessions": 1,
+        "input": 7778,
+        "output": 3,
+        "cache_write": 7776,
+        "cache_read": 11923,
+        "cache_hit_pct": 61,
+        "usd_micros": 1676,
+        "cache_write_usd_micros": 1555
+      }
+    }
+  ]
+}

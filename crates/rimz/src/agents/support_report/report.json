@@ -2541,7 +2541,7 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 20,
+          "supplied": 24,
           "applicable": 39
         },
         "live_figures": {
@@ -2549,7 +2549,7 @@
           "applicable": 15
         },
         "history": {
-          "supplied": 9,
+          "supplied": 12,
           "applicable": 14
         },
         "account": {
@@ -2748,6 +2748,11 @@
               "unmet": []
             },
             {
+              "scenario": "conversation_rewind",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "fresh_clear",
               "provenance": "captured",
               "unmet": []
@@ -2768,7 +2773,22 @@
               "unmet": []
             },
             {
+              "scenario": "no_request_alert",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "outside_rimz_spend",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "permission_waiting",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "pre_tool_progress",
               "provenance": "captured",
               "unmet": []
             },
@@ -2783,12 +2803,22 @@
               "unmet": []
             },
             {
+              "scenario": "same_pane_fork",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "session_startup",
               "provenance": "captured",
               "unmet": []
             },
             {
               "scenario": "session_title",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "spend_project_origin",
               "provenance": "captured",
               "unmet": []
             },
@@ -2879,7 +2909,9 @@
               "state": "untested"
             },
             "state.pre_tool_activity": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "pre_tool_progress",
+              "provenance": "captured"
             },
             "state.tool_call_counted": {
               "state": "observed",
@@ -2917,7 +2949,9 @@
               "state": "untested"
             },
             "state.no_request_alert": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "no_request_alert",
+              "provenance": "captured"
             },
             "state.follows_fresh_clear": {
               "state": "observed",
@@ -2925,13 +2959,17 @@
               "provenance": "captured"
             },
             "state.follows_same_pane_fork": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "same_pane_fork",
+              "provenance": "captured"
             },
             "state.follows_compact_rotation": {
               "state": "untested"
             },
             "state.rewind_updates_card": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "conversation_rewind",
+              "provenance": "captured"
             },
             "state.model_live_switches": {
               "state": "observed",
@@ -3072,10 +3110,14 @@
               "provenance": "captured"
             },
             "history.stats_outside_rimz": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "outside_rimz_spend",
+              "provenance": "captured"
             },
             "history.spend_project_origin": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "spend_project_origin",
+              "provenance": "captured"
             },
             "history.historical_input_output": {
               "state": "observed",
@@ -3101,7 +3143,9 @@
               "state": "untested"
             },
             "history.spend_dedup": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "same_pane_fork",
+              "provenance": "captured"
             },
             "history.subagent_historical_spend": {
               "state": "untested"
