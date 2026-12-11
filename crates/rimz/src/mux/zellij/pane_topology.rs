@@ -655,7 +655,7 @@ pub(crate) fn write_presence_desired(
     crate::disk::atomic::write_temp_then_rename_cache(&presence_desired_path(runtime), desired)
 }
 
-fn remove_if_present(path: &std::path::Path) -> std::io::Result<()> {
+pub(super) fn remove_if_present(path: &std::path::Path) -> std::io::Result<()> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -696,16 +696,20 @@ pub fn write_pane_topology_cache(
     crate::disk::atomic::write_temp_then_rename_cache(&pane_topology_cache_path(runtime), cache)
 }
 
+fn read_topology_json<T: serde::de::DeserializeOwned>(runtime: &RuntimePaths) -> Option<T> {
+    #[cfg(test)]
+    READS.with(|reads| reads.set(reads.get() + 1));
+    let bytes = std::fs::read(pane_topology_cache_path(runtime)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 /// Read a same-session topology cache regardless of freshness. `None` means
 /// absent, unreadable, or for another session.
 pub fn read_pane_topology_cache(
     runtime: &RuntimePaths,
     session: &str,
 ) -> Option<PaneTopologyCache> {
-    #[cfg(test)]
-    READS.with(|reads| reads.set(reads.get() + 1));
-    let bytes = std::fs::read(pane_topology_cache_path(runtime)).ok()?;
-    let cache: PaneTopologyCache = serde_json::from_slice(&bytes).ok()?;
+    let cache: PaneTopologyCache = read_topology_json(runtime)?;
     (cache.session_name == session).then_some(cache)
 }
 
@@ -733,10 +737,7 @@ pub(super) fn read_fresh_cached_client_view(
     session: &str,
     now_ms: u64,
 ) -> Option<(u64, ClientView)> {
-    #[cfg(test)]
-    READS.with(|reads| reads.set(reads.get() + 1));
-    let bytes = std::fs::read(pane_topology_cache_path(runtime)).ok()?;
-    let cache: PaneTopologyClientsOnly = serde_json::from_slice(&bytes).ok()?;
+    let cache: PaneTopologyClientsOnly = read_topology_json(runtime)?;
     if cache.session_name != session
         || cache.clients_withheld
         || !produced_at_is_fresh(cache.produced_at_ms, now_ms, None)
@@ -766,10 +767,7 @@ pub(super) fn read_fresh_cached_writer_build(
     session: &str,
     now_ms: u64,
 ) -> Option<String> {
-    #[cfg(test)]
-    READS.with(|reads| reads.set(reads.get() + 1));
-    let bytes = std::fs::read(pane_topology_cache_path(runtime)).ok()?;
-    let cache: PaneTopologyWriterOnly = serde_json::from_slice(&bytes).ok()?;
+    let cache: PaneTopologyWriterOnly = read_topology_json(runtime)?;
     if cache.session_name != session || !produced_at_is_fresh(cache.produced_at_ms, now_ms, None) {
         return None;
     }
