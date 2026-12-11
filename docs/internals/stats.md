@@ -230,7 +230,7 @@ The rollup counts only assists that took effect. In the held dashboard and in `-
 | empty-dir grant | always: the provider-file write succeeded, independently of later launch preflights |
 | untrusted cwd fallback | the child launched in its private directory (preparation and refused launches do not count) |
 | spend rebuild | always: the helper writes a record only after at least one replacement append |
-| molt, idle-stop withdrawal, judge decline, workflow transitions, resident launch, model alias, tier fallback, account amendment, compact command, room resume | always: each counts as recorded |
+| molt, idle-stop withdrawal, judge decline, workflow transitions, resident launch, model alias, tier fallback, compact command, room resume | always: each counts as recorded |
 
 `crates/rimz/src/cli/stats/assists.rs::category_entries` takes a `CategoryMode`: Dashboard omits held-attempt detail, counts Auto-compact requests as `compacts + held["compacts"]`, and hides zero-count categories. Timeline keeps effective counts and held detail. Both modes group counts by thousands and describe Auto-continue's duration as `(after 5.1h parked)`, not time saved. These are text projections, not changes to the rollup or timeline predicate.
 

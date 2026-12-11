@@ -84,7 +84,7 @@ A launch refuses before it writes a run record or opens a pane when:
 - the child's definition [fails to load](../definitions.md#validation-and-failures), such as a `skills:` entry whose SKILL.md its author marks user-only for the child's provider (the error names the definition file, the skill, and the marker);
 - the [supervised-run requirements](./agents.md#supervised-runs--p) fail: the agent lacks a wired turn-lifecycle completion signal (RimZ's hooks for the agent are not installed and trusted, or, for a [plugin](../agent-plugins.md), `session_start`, `turn_start`, and `turn_end` are not declared in `emits`), the child's directory is the home directory (pass `--cwd <DIR>`, or launch the parent from a project directory), or the child's checkout would show a folder-trust screen (an inherited undecided project for Claude, Codex, Qoder, Antigravity, or Grok, or a Codex folder saved as untrusted);
 - the room's daily cap or provider account's day or month cap has no headroom, or a fresh Qwen run's account has an exhausted quota window. This refusal exits `125` ([What a cap blocks](./budget.md#what-a-cap-blocks));
-- the machine [start throttle](../../guide/configuration.md#agent-start-limits) refuses the fresh child launch (every subagent launch is automated and waits up to `[throttle] wait-timeout` before creating a run record or pane; an accepted `[throttle] check` `account=<name>` amendment overrides the inherited account and disables tier fallback).
+- the machine [start throttle](../../guide/configuration.md#agent-start-limits) refuses the fresh child launch (every subagent launch is automated and waits up to `[throttle] wait-timeout` before creating a run record or pane).
 
 | Exit | Meaning |
 | --- | --- |
