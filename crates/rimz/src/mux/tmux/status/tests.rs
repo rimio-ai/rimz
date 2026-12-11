@@ -161,3 +161,23 @@ fn swap_refresh_is_in_the_command_list_and_targets_the_session() {
     assert!(commands[1][5].contains("'-t' 'room' '@rimz_tab_strip'"));
     assert!(commands[1][5].contains("window_end_flag"));
 }
+
+#[test]
+fn compact_hook_bodies_never_read_hook_session() {
+    for after_swap in [false, true] {
+        let hooks: Vec<_> = status_commands(
+            "room",
+            MuxStatusBar::Compact,
+            "on",
+            &std::array::from_fn(|_| None),
+            after_swap,
+        )
+        .into_iter()
+        .filter(|command| command[0] == "set-hook")
+        .collect();
+        assert!(!hooks.is_empty());
+        for command in hooks {
+            assert!(!command[3].contains("hook_session"), "{command:?}");
+        }
+    }
+}
