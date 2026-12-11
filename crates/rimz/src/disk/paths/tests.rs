@@ -1633,6 +1633,10 @@ fn launch_history_paths() {
         home.path().join("launch-history/combinations.json")
     );
     assert_eq!(
+        team_launch_history_path_under(home.path()),
+        home.path().join("launch-history/teams.json")
+    );
+    assert_eq!(
         launch_history_lock_under(home.path()),
         home.path().join("launch-history/combinations.lock")
     );

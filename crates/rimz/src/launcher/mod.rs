@@ -448,10 +448,7 @@ struct PreparedLayout {
     placement: Placement,
     resume_scope: Option<ResumeScope>,
     reported_warnings: Vec<crate::harness::plan::LaunchFinalizeWarning>,
-    history: Option<(
-        crate::config::CombinationKey,
-        crate::launch_history::LaunchOrigin,
-    )>,
+    history: Option<history::HistoryCandidate>,
     throttle_turn: Option<crate::harness::throttle::Turn>,
 }
 
@@ -1398,7 +1395,7 @@ fn settle_layout(
         soft_name: false,
         throttle_turn,
         fallback_assist: None,
-        history,
+        history: if joining_live_cohort { None } else { history },
         call: args.launch.call.clone(),
     })))
 }

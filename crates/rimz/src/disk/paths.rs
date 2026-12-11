@@ -1694,6 +1694,10 @@ pub fn launch_history_path_under(home: &Path) -> PathBuf {
     launch_history_dir_under(home).join("combinations.json")
 }
 
+pub fn team_launch_history_path_under(home: &Path) -> PathBuf {
+    launch_history_dir_under(home).join("teams.json")
+}
+
 pub(crate) fn launch_history_lock_under(home: &Path) -> PathBuf {
     launch_history_dir_under(home).join("combinations.lock")
 }

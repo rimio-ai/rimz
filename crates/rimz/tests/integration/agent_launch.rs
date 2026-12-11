@@ -18781,3 +18781,245 @@ fn agents_launch_records_shell_and_palette_history_and_skips_agent_callers() {
         "agent-caller launch must not increment origin counts: {after_agent}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn teams_launch_records_shell_and_palette_history_and_skips_agent_and_live_continue() {
+    let env = Env::new();
+    assert!(init_launch_repo(&env.project_root));
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n",
+    )
+    .unwrap();
+    let workspace = env.resolve_workspace(&env.project_root);
+    env.store().record_workspace(&workspace).unwrap();
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: claude\ntools: []",
+        "",
+    );
+    crate::common::write_definition(
+        &env,
+        "teams",
+        "duo",
+        "layout: lead, helper\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build]}\n  - {role: helper, profile: worker}",
+        "Work together.",
+    );
+    let bin = env.home_root.join("fake-claude-bin");
+    crate::common::write_path_shim(&bin, "claude", "exit 0");
+
+    let caller_obs = AgentLifecycleObservation {
+        agent_name: Some("caller".to_owned()),
+        pane_id: Some(rimz::ids::PaneId::parse("zellij:terminal_3").unwrap()),
+        runtime_owner: Some(rimz::pane::RuntimeOwner::new(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            "caller-sess",
+            env.agent_owner_pid(),
+            None,
+        )),
+        worktree_path: Some(env.project_root.display().to_string()),
+        ..AgentLifecycleObservation::new(Some("caller-sess".into()), LifecycleSignal::Registered)
+    };
+    env.store()
+        .append_event(&EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            "claude",
+            "SessionStart",
+            &caller_obs,
+        ))
+        .unwrap();
+
+    let teams_history_path = rimz::disk::paths::team_launch_history_path_under(&env.rimz_home());
+    let combos_history_path = rimz::disk::paths::launch_history_path_under(&env.rimz_home());
+    assert!(!teams_history_path.exists());
+    assert!(!combos_history_path.exists());
+
+    let run_cmd = |args: &[&str], extra_env: &[(&str, &str)], panes: &[u64], log_name: &str| {
+        let panes_json = serde_json::Value::Array(
+            panes
+                .iter()
+                .map(|id| {
+                    serde_json::json!({
+                        "id": id,
+                        "is_plugin": false,
+                        "tab_id": 1,
+                        "title": "claude",
+                        "pane_command": "claude",
+                    })
+                })
+                .collect(),
+        )
+        .to_string();
+        let mut command = env.rimz();
+        command
+            .current_dir(&env.project_root)
+            .args(["--mux", "zellij"])
+            .args(args)
+            .env("PATH", path_with_front(&bin))
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.1")
+            .env("RIMZ_TEST_ZELLIJ_LOG", env.home_root.join(log_name))
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", panes_json)
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            );
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        let out = command.bounded_output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{log_name}: launch failed\nstdout={stdout}\nstderr={stderr}"
+        );
+    };
+    let starting_launches = || {
+        env.store()
+            .read_events()
+            .unwrap()
+            .into_iter()
+            .filter(|event| {
+                matches!(
+                    event.kind(),
+                    EventKind::AgentLaunch(payload) if payload.state == AgentLaunchState::Starting
+                )
+            })
+            .count()
+    };
+    let read_teams_history = || -> serde_json::Value {
+        let raw = std::fs::read_to_string(&teams_history_path).unwrap_or_else(|err| {
+            panic!("reading {}: {err}", teams_history_path.display());
+        });
+        serde_json::from_str(&raw).unwrap_or_else(|err| panic!("decoding {raw}: {err}"))
+    };
+
+    run_cmd(
+        &["teams", "launch", "duo", "-w", "alpha"],
+        &[],
+        &[1],
+        "shell-team.log",
+    );
+    assert_eq!(starting_launches(), 2);
+    assert!(!combos_history_path.exists());
+    let after_shell = read_teams_history();
+    assert_eq!(after_shell["version"], 1, "{after_shell}");
+    assert_eq!(
+        after_shell["teams"].as_array().map(Vec::len),
+        Some(1),
+        "{after_shell}"
+    );
+    assert_eq!(after_shell["teams"][0]["team"], "duo", "{after_shell}");
+    assert_eq!(after_shell["teams"][0]["count"], 1, "{after_shell}");
+    assert_eq!(
+        after_shell["teams"][0]["by_origin"],
+        serde_json::json!({ "palette": 0, "shell": 1 }),
+        "{after_shell}"
+    );
+
+    run_cmd(
+        &["teams", "launch", "duo", "-w", "beta"],
+        &[(rimz::launch_history::PALETTE_LAUNCH_ENV, "1")],
+        &[1],
+        "palette-team.log",
+    );
+    assert_eq!(starting_launches(), 4);
+    let after_palette = read_teams_history();
+    assert_eq!(after_palette["teams"][0]["count"], 2, "{after_palette}");
+    assert_eq!(
+        after_palette["teams"][0]["by_origin"],
+        serde_json::json!({ "palette": 1, "shell": 1 }),
+        "{after_palette}"
+    );
+
+    let alpha_worktree = canonical(
+        &rimz::worktree::worktree_path(&env.project_root, &Default::default(), "alpha").unwrap(),
+    );
+    let alpha_lane = rimz::worktree::own_lane(&env.project_root, &alpha_worktree);
+    for (session_id, role, pane) in [
+        ("alpha-lead", "lead", "zellij:terminal_10"),
+        ("alpha-helper", "helper", "zellij:terminal_11"),
+    ] {
+        let obs = AgentLifecycleObservation {
+            pane_id: Some(rimz::ids::PaneId::parse(pane).unwrap()),
+            runtime_owner: Some(rimz::pane::RuntimeOwner::new(
+                rimz::pane::RuntimeOwnerKind::Agent,
+                session_id,
+                env.agent_owner_pid(),
+                None,
+            )),
+            worktree_path: Some(alpha_worktree.display().to_string()),
+            launch: LaunchParams {
+                lane: Some(alpha_lane.clone()),
+                team: Some("duo".to_owned()),
+                role: Some(role.to_owned()),
+                ..Default::default()
+            },
+            ..AgentLifecycleObservation::new(Some(session_id.into()), LifecycleSignal::Registered)
+        };
+        env.store()
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                "claude",
+                "SessionStart",
+                &obs,
+            ))
+            .unwrap();
+    }
+
+    run_cmd(
+        &["teams", "launch", "duo", "-w", "alpha"],
+        &[],
+        &[1, 10, 11],
+        "relaunch-live-team.log",
+    );
+    assert_eq!(starting_launches(), 4);
+    let after_live_relaunch = read_teams_history();
+    assert_eq!(
+        after_live_relaunch["teams"][0]["count"], 2,
+        "reconciling a live cohort must not record: {after_live_relaunch}"
+    );
+
+    run_cmd(
+        &["teams", "launch", "duo", "-w", "gamma"],
+        &[
+            ("RIMZ_AGENT_ID", "caller-sess"),
+            ("RIMZ_AGENT_KIND", "claude"),
+        ],
+        &[1, 10, 11],
+        "agent-caller-team.log",
+    );
+    assert_eq!(starting_launches(), 6);
+    let after_agent = read_teams_history();
+    assert_eq!(
+        after_agent["teams"][0]["count"], 2,
+        "agent-caller team launch must not record: {after_agent}"
+    );
+    assert_eq!(
+        after_agent["teams"][0]["by_origin"],
+        serde_json::json!({ "palette": 1, "shell": 1 }),
+        "{after_agent}"
+    );
+
+    run_cmd(
+        &["agents", "duo.lead", "-w", "delta"],
+        &[],
+        &[1, 10, 11],
+        "single-role.log",
+    );
+    assert_eq!(starting_launches(), 7);
+    let after_role = read_teams_history();
+    assert_eq!(after_role["teams"][0]["count"], 2, "{after_role}");
+    assert!(
+        !combos_history_path.exists(),
+        "single team role must not record in combinations.json"
+    );
+}

@@ -1000,3 +1000,378 @@ fn existing_record_with_unregistered_harness_still_loads() {
     assert_eq!(v.recents[0].key.harness(), Some("removed-plugin"));
     assert_eq!(v.recents[0].stats.count, 2);
 }
+
+#[test]
+fn team_history_missing_reads_empty_and_newer_corrupt_invalid_unreadable_refuse() {
+    let home = tempfile::tempdir().unwrap();
+    let now = ts("2026-12-09T10:00:00Z");
+
+    let empty = view_teams_under(home.path(), now, |_| true).unwrap();
+    assert!(empty.is_empty());
+    let record_path = paths::team_launch_history_path_under(home.path());
+    assert!(!record_path.exists());
+
+    for bad in ["", "   ", " forge", "forge "] {
+        assert!(
+            matches!(
+                record_team_under(home.path(), bad, LaunchOrigin::Shell, now),
+                Err(LaunchHistoryErr::Invalid { .. })
+            ),
+            "bad team name {bad:?}"
+        );
+    }
+    assert!(!record_path.exists());
+
+    std::fs::create_dir_all(record_path.parent().unwrap()).unwrap();
+
+    let newer_body = r#"{"version":2,"teams":[{"future":true}]}"#;
+    std::fs::write(&record_path, newer_body).unwrap();
+    assert!(matches!(
+        view_teams_under(home.path(), now, |_| true),
+        Err(LaunchHistoryErr::Newer {
+            found: 2,
+            supported: 1,
+            ..
+        })
+    ));
+    assert!(matches!(
+        record_team_under(home.path(), "forge", LaunchOrigin::Shell, now),
+        Err(LaunchHistoryErr::Newer {
+            found: 2,
+            supported: 1,
+            ..
+        })
+    ));
+    assert_eq!(std::fs::read_to_string(&record_path).unwrap(), newer_body);
+
+    std::fs::write(&record_path, r#"{"version":0,"teams":[]}"#).unwrap();
+    assert!(matches!(
+        view_teams_under(home.path(), now, |_| true),
+        Err(LaunchHistoryErr::Invalid { .. })
+    ));
+    assert!(matches!(
+        record_team_under(home.path(), "forge", LaunchOrigin::Shell, now),
+        Err(LaunchHistoryErr::Invalid { .. })
+    ));
+
+    std::fs::write(&record_path, "{broken json").unwrap();
+    assert!(matches!(
+        view_teams_under(home.path(), now, |_| true),
+        Err(LaunchHistoryErr::Decode { .. })
+    ));
+    assert!(matches!(
+        record_team_under(home.path(), "forge", LaunchOrigin::Shell, now),
+        Err(LaunchHistoryErr::Decode { .. })
+    ));
+
+    for invalid_doc in [
+        r#"{"version":1,"teams":[{"team":"","count":1,"by_origin":{"palette":1,"shell":0},"first_used":"2026-12-09T10:00:00Z","last_used":"2026-12-09T10:00:00Z","score":1.0,"score_at":"2026-12-09T10:00:00Z"}]}"#,
+        r#"{"version":1,"teams":[{"team":" forge ","count":1,"by_origin":{"palette":1,"shell":0},"first_used":"2026-12-09T10:00:00Z","last_used":"2026-12-09T10:00:00Z","score":1.0,"score_at":"2026-12-09T10:00:00Z"}]}"#,
+        r#"{"version":1,"teams":[{"team":"forge","count":1,"by_origin":{"palette":1,"shell":0},"first_used":"2026-12-09T10:00:00Z","last_used":"2026-12-09T10:00:00Z","score":-1.0,"score_at":"2026-12-09T10:00:00Z"}]}"#,
+        r#"{"version":1,"teams":[{"team":"forge","count":1,"by_origin":{"palette":1,"shell":0},"first_used":"2026-12-09T10:00:00Z","last_used":"2026-12-09T10:00:00Z","score":1.0,"score_at":"2026-12-09T10:00:00Z"},{"team":"forge","count":2,"by_origin":{"palette":0,"shell":2},"first_used":"2026-12-09T10:00:00Z","last_used":"2026-12-09T10:00:00Z","score":2.0,"score_at":"2026-12-09T10:00:00Z"}]}"#,
+    ] {
+        std::fs::write(&record_path, invalid_doc).unwrap();
+        assert!(
+            matches!(
+                view_teams_under(home.path(), now, |_| true),
+                Err(LaunchHistoryErr::Invalid { .. })
+            ),
+            "invalid doc must refuse: {invalid_doc}"
+        );
+    }
+
+    std::fs::remove_file(&record_path).unwrap();
+    std::fs::create_dir(&record_path).unwrap();
+    assert!(matches!(
+        view_teams_under(home.path(), now, |_| true),
+        Err(LaunchHistoryErr::Read { .. })
+    ));
+    assert!(matches!(
+        record_team_under(home.path(), "forge", LaunchOrigin::Palette, now),
+        Err(LaunchHistoryErr::Read { .. })
+    ));
+}
+
+#[test]
+fn team_history_persists_v1_schema_beside_combinations_without_touching_combinations() {
+    let home = tempfile::tempdir().unwrap();
+    let t1 = ts("2026-11-02T09:14:00Z");
+    let t2 = ts("2026-12-09T10:02:00Z");
+
+    record_team_under(home.path(), "forge", LaunchOrigin::Palette, t1).unwrap();
+    record_team_under(home.path(), "forge", LaunchOrigin::Shell, t2).unwrap();
+
+    let teams_path = paths::team_launch_history_path_under(home.path());
+    let combos_path = paths::launch_history_path_under(home.path());
+    assert!(teams_path.exists());
+    assert!(!combos_path.exists());
+    assert_eq!(teams_path.parent(), combos_path.parent());
+
+    let raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&teams_path).unwrap()).unwrap();
+    let root_keys: BTreeSet<&str> = raw
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(root_keys, BTreeSet::from(["teams", "version"]));
+    assert_eq!(raw["version"], 1);
+
+    let rows = raw["teams"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = rows[0].as_object().unwrap();
+    let row_keys: BTreeSet<&str> = row.keys().map(String::as_str).collect();
+    assert_eq!(
+        row_keys,
+        BTreeSet::from([
+            "by_origin",
+            "count",
+            "first_used",
+            "last_used",
+            "score",
+            "score_at",
+            "team",
+        ])
+    );
+    assert_eq!(row["team"], "forge");
+    assert_eq!(row["count"], 2);
+    assert_eq!(
+        row["by_origin"],
+        serde_json::json!({"palette": 1, "shell": 1})
+    );
+    assert_eq!(row["first_used"], "2026-11-02T09:14:00Z");
+    assert_eq!(row["last_used"], "2026-12-09T10:02:00Z");
+    assert_eq!(row["score_at"], "2026-12-09T10:02:00Z");
+
+    let teams_bytes_before = std::fs::read(&teams_path).unwrap();
+    record_under(home.path(), &key("coder"), LaunchOrigin::Shell, t2).unwrap();
+    let combos_raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&combos_path).unwrap()).unwrap();
+    let combos_root_keys: BTreeSet<&str> = combos_raw
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        combos_root_keys,
+        BTreeSet::from(["combinations", "version"])
+    );
+    assert_eq!(std::fs::read(&teams_path).unwrap(), teams_bytes_before);
+}
+
+#[test]
+fn team_history_frecency_decay_backward_clock_ranking_filter_and_cap_200() {
+    let home = tempfile::tempdir().unwrap();
+    let day0 = ts("2026-11-01T00:00:00Z");
+    let day7 = ts("2026-11-08T00:00:00Z");
+    let day14 = ts("2026-11-15T00:00:00Z");
+
+    record_team_under(home.path(), "forge", LaunchOrigin::Palette, day0).unwrap();
+    let v0 = view_teams_under(home.path(), day0, |_| true).unwrap();
+    assert!((v0[0].stats.current_score - 1.0).abs() < 1e-12);
+
+    let v7 = view_teams_under(home.path(), day7, |_| true).unwrap();
+    assert!((v7[0].stats.current_score - 0.5).abs() < 1e-12);
+
+    record_team_under(home.path(), "forge", LaunchOrigin::Shell, day7).unwrap();
+    let v7_after = view_teams_under(home.path(), day7, |_| true).unwrap();
+    assert_eq!(v7_after[0].stats.count, 2);
+    assert_eq!(
+        v7_after[0].stats.by_origin,
+        OriginCounts {
+            palette: 1,
+            shell: 1,
+        }
+    );
+    assert_eq!(v7_after[0].stats.first_used, day0);
+    assert_eq!(v7_after[0].stats.last_used, day7);
+    assert!((v7_after[0].stats.current_score - 1.5).abs() < 1e-12);
+
+    let v14 = view_teams_under(home.path(), day14, |_| true).unwrap();
+    assert!((v14[0].stats.current_score - 0.75).abs() < 1e-12);
+
+    let earlier = ts("2026-11-07T00:00:00Z");
+    let v_skew = view_teams_under(home.path(), earlier, |_| true).unwrap();
+    assert!((v_skew[0].stats.current_score - 1.5).abs() < 1e-12);
+
+    let home_bw = tempfile::tempdir().unwrap();
+    let t = ts("2026-11-15T00:00:00Z");
+    let t_minus_14d = ts("2026-11-01T00:00:00Z");
+    let t_plus_7d = ts("2026-11-22T00:00:00Z");
+    for _ in 0..4 {
+        record_team_under(home_bw.path(), "forge", LaunchOrigin::Shell, t).unwrap();
+    }
+    record_team_under(home_bw.path(), "forge", LaunchOrigin::Palette, t_minus_14d).unwrap();
+    let bw_at_t = view_teams_under(home_bw.path(), t, |_| true).unwrap();
+    assert!((bw_at_t[0].stats.current_score - 4.25).abs() < 1e-12);
+    assert_eq!(bw_at_t[0].stats.first_used, t_minus_14d);
+    assert_eq!(bw_at_t[0].stats.last_used, t);
+    let bw_plus_7d = view_teams_under(home_bw.path(), t_plus_7d, |_| true).unwrap();
+    assert!((bw_plus_7d[0].stats.current_score - 2.125).abs() < 1e-12);
+
+    let home_rank = tempfile::tempdir().unwrap();
+    for _ in 0..3 {
+        record_team_under(home_rank.path(), "top", LaunchOrigin::Palette, day14).unwrap();
+    }
+    record_team_under(home_rank.path(), "newer-half", LaunchOrigin::Shell, day7).unwrap();
+    record_team_under(home_rank.path(), "older-half", LaunchOrigin::Shell, day0).unwrap();
+    record_team_under(home_rank.path(), "older-half", LaunchOrigin::Shell, day0).unwrap();
+    record_team_under(home_rank.path(), "zeta", LaunchOrigin::Shell, day14).unwrap();
+    record_team_under(home_rank.path(), "alpha", LaunchOrigin::Shell, day14).unwrap();
+    record_team_under(
+        home_rank.path(),
+        "hidden-team",
+        LaunchOrigin::Palette,
+        day14,
+    )
+    .unwrap();
+
+    let rank_path = paths::team_launch_history_path_under(home_rank.path());
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&rank_path).unwrap()).unwrap();
+    let arr = doc["teams"].as_array_mut().unwrap();
+    arr.push(serde_json::json!({
+        "team": "count-two",
+        "count": 2,
+        "by_origin": { "palette": 1, "shell": 1 },
+        "first_used": "2026-10-01T00:00:00Z",
+        "last_used": "2026-11-15T00:00:00Z",
+        "score": 1.0,
+        "score_at": "2026-11-15T00:00:00Z"
+    }));
+    arr.push(serde_json::json!({
+        "team": "count-five",
+        "count": 5,
+        "by_origin": { "palette": 3, "shell": 2 },
+        "first_used": "2026-10-01T00:00:00Z",
+        "last_used": "2026-11-15T00:00:00Z",
+        "score": 1.0,
+        "score_at": "2026-11-15T00:00:00Z"
+    }));
+    std::fs::write(&rank_path, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+
+    let filtered = view_teams_under(home_rank.path(), day14, |name| name != "hidden-team").unwrap();
+    let order: Vec<&str> = filtered.iter().map(|entry| entry.team.as_str()).collect();
+    assert_eq!(
+        order,
+        vec![
+            "top",
+            "count-five",
+            "count-two",
+            "alpha",
+            "zeta",
+            "newer-half",
+            "older-half",
+        ]
+    );
+    let restored = view_teams_under(home_rank.path(), day14, |_| true).unwrap();
+    assert!(restored.iter().any(|entry| entry.team == "hidden-team"));
+
+    let home_cap = tempfile::tempdir().unwrap();
+    let base = ts("2026-10-01T00:00:00Z");
+    let t_day = base.checked_add(Span::new().hours(24)).unwrap();
+    let mut rows = Vec::with_capacity(200);
+    for idx in 0..200 {
+        let at = t_day.checked_add(Span::new().seconds(idx as i64)).unwrap();
+        rows.push(serde_json::json!({
+            "team": format!("strong-{idx:03}"),
+            "count": 5,
+            "by_origin": { "palette": 5, "shell": 0 },
+            "first_used": at,
+            "last_used": at,
+            "score": 5.0,
+            "score_at": at,
+        }));
+    }
+    let cap_path = paths::team_launch_history_path_under(home_cap.path());
+    std::fs::create_dir_all(cap_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &cap_path,
+        serde_json::to_vec(&serde_json::json!({ "version": 1, "teams": rows })).unwrap(),
+    )
+    .unwrap();
+    let t_fresh = t_day.checked_add(Span::new().seconds(500)).unwrap();
+    record_team_under(home_cap.path(), "fresh-team", LaunchOrigin::Shell, t_fresh).unwrap();
+    let cap_view = view_teams_under(home_cap.path(), t_fresh, |_| true).unwrap();
+    assert_eq!(cap_view.len(), 200);
+    assert!(cap_view.iter().any(|entry| entry.team == "fresh-team"));
+    assert!(!cap_view.iter().any(|entry| entry.team == "strong-000"));
+}
+
+#[test]
+fn team_history_shares_history_lock_with_one_second_timeout_and_concurrent_serialization() {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let home = tempfile::tempdir().unwrap();
+    let now = ts("2026-12-09T10:00:00Z");
+    let lock_path = paths::launch_history_lock_under(home.path());
+
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let holder_lock = lock_path.clone();
+    let holder = std::thread::spawn(move || {
+        let guard = crate::disk::lock::WorkspaceLock::acquire(&holder_lock).unwrap();
+        ready_tx.send(()).unwrap();
+        let _ = release_rx.recv_timeout(Duration::from_secs(4));
+        drop(guard);
+    });
+    ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    let started = Instant::now();
+    let err = record_team_under(home.path(), "forge", LaunchOrigin::Shell, now);
+    let elapsed = started.elapsed();
+    let _ = release_tx.send(());
+    holder.join().unwrap();
+
+    assert!(
+        matches!(
+            &err,
+            Err(LaunchHistoryErr::Lock {
+                source: crate::disk::lock::LockErr::Timeout { waited, .. },
+                ..
+            }) if *waited >= Duration::from_secs(1)
+        ),
+        "expected >=1s lock timeout, got {err:?} after {elapsed:?}"
+    );
+    assert!(!paths::team_launch_history_path_under(home.path()).exists());
+
+    let workers = 8usize;
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(workers));
+    let mut handles = Vec::with_capacity(workers);
+    for idx in 0..workers {
+        let home_path = home.path().to_path_buf();
+        let barrier = barrier.clone();
+        handles.push(std::thread::spawn(move || {
+            let unique = format!("team-{idx}");
+            let origin = if idx % 2 == 0 {
+                LaunchOrigin::Palette
+            } else {
+                LaunchOrigin::Shell
+            };
+            barrier.wait();
+            record_team_under(&home_path, "shared", origin, now).unwrap();
+            record_team_under(&home_path, &unique, origin, now).unwrap();
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("worker joined");
+    }
+
+    let teams = view_teams_under(home.path(), now, |_| true).unwrap();
+    assert_eq!(teams.len(), workers + 1);
+    let shared = teams
+        .iter()
+        .find(|entry| entry.team == "shared")
+        .expect("shared team entry");
+    assert_eq!(shared.stats.count, workers as u64);
+    assert_eq!(
+        shared.stats.by_origin,
+        OriginCounts {
+            palette: (workers / 2) as u64,
+            shell: (workers / 2) as u64,
+        }
+    );
+}
