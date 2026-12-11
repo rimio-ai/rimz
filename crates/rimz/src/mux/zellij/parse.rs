@@ -1,13 +1,9 @@
-//! Zellij command-output and layout parsing helpers.
-
 use std::collections::BTreeSet;
 
 use crate::ids::{MuxClientId, MuxName, PaneId};
 use crate::mux::{ClientPresence, ClientView, MuxErr, SessionLiveness};
 use crate::pane::ClientPaneView;
 
-/// JSON list replies are arrays. A non-array reply can belong to another action
-/// client and is worth retrying; array element errors belong to the parser.
 pub(super) fn is_transient_list_reply(stdout: &[u8]) -> bool {
     !matches!(
         serde_json::from_slice::<serde_json::Value>(stdout),
@@ -15,11 +11,6 @@ pub(super) fn is_transient_list_reply(stdout: &[u8]) -> bool {
     )
 }
 
-/// Whether `action`-client output is Zellij's "this session is not addressable"
-/// answer. When the named session is absent, exited (resurrectable), or still
-/// registering, `zellij --session <name> action ...` prints a `Session '<name>'
-/// not found...` banner and still exits 0. Callers check this before classifying
-/// transient list replies, surfacing a typed mux error rather than retrying.
 pub(super) fn is_session_not_found(stream: &[u8]) -> bool {
     let text = String::from_utf8_lossy(stream);
     let Some(first) = text.lines().next() else {
@@ -41,10 +32,6 @@ pub(super) fn is_no_active_sessions(stream: &[u8]) -> bool {
     clean == "No active zellij sessions found." || clean == "There is no active session!"
 }
 
-/// Fold zellij's nonzero-exit "Session '<name>' not found" answer into the
-/// typed error. Some versions print the banner on exit 0 (callers' post-run
-/// stream checks catch those); newer versions exit nonzero, which arrives as
-/// `MuxErr::Command` with the banner on stderr.
 pub(super) fn classify_session_not_found(err: MuxErr, session: &str) -> MuxErr {
     match err {
         MuxErr::Command { ref stderr, .. } if is_session_not_found(stderr.as_bytes()) => {
@@ -56,10 +43,6 @@ pub(super) fn classify_session_not_found(err: MuxErr, session: &str) -> MuxErr {
     }
 }
 
-/// Parse one `list-sessions` line for `name`. Lines look like
-/// `name [Created 6m ago]` (live) or
-/// `name [Created 6m ago] (EXITED - attach to resurrect)`. `strip_ansi` guards
-/// against a colorized line even though `--no-formatting` should preclude one.
 pub(super) fn session_state_from_line(line: &str, name: &str) -> Option<SessionLiveness> {
     let clean = strip_ansi(line);
     if clean.split_whitespace().next()? != name {
@@ -82,13 +65,6 @@ pub(super) fn live_session_name_from_line(line: &str) -> Option<String> {
     .then(|| name.to_owned())
 }
 
-/// Defensive ANSI strip for `list-sessions` output. Zellij ships a colored
-/// banner in newer versions; the parser only cares about the bare name.
-///
-/// Handles the CSI subset (`ESC [ params final`) Zellij emits. The
-/// introducer `[` lives at 0x5b which overlaps the final-byte range
-/// (0x40..=0x7e), so we must consume the introducer first and only then
-/// scan for the final byte.
 fn strip_ansi(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut chars = line.chars();
@@ -101,8 +77,6 @@ fn strip_ansi(line: &str) -> String {
                     }
                 }
             }
-            // Non-CSI escape (single byte after ESC) or end-of-string: nothing
-            // to skip; the next iteration resumes the scan.
         } else {
             out.push(c);
         }
@@ -284,7 +258,6 @@ mod tests {
     fn transient_empty_detects_blank_list_panes_output() {
         assert!(is_transient_list_reply(b""));
         assert!(is_transient_list_reply(b"  \n\t"));
-        // A real, parseable answer — even an empty pane set — is not transient.
         assert!(!is_transient_list_reply(b"[]"));
         assert!(!is_transient_list_reply(b"[{\"id\":0}]"));
     }
@@ -387,7 +360,6 @@ mod tests {
             ),
             Some(SessionLiveness::Exited),
         );
-        // A colorized line (no `--no-formatting`) still parses via `strip_ansi`.
         assert_eq!(
             session_state_from_line(
                 "\x1b[32;1mrimz-query-engine\x1b[m [Created ago] (\x1b[31;1mEXITED\x1b[m - resurrect)",
@@ -395,7 +367,6 @@ mod tests {
             ),
             Some(SessionLiveness::Exited),
         );
-        // A different session's line is not a match.
         assert_eq!(
             session_state_from_line("other [Created 6m ago]", "rimz-query-engine"),
             None,

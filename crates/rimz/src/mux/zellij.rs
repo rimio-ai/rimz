@@ -1,16 +1,3 @@
-//! Zellij `MuxBackend` implementation.
-//!
-//! Every action runs as `zellij --session <name> action <verb> ...`, built by
-//! `ZellijBackend::zellij_action`. A caller that holds no session name gets
-//! the one its own pane sits in (`ZELLIJ_SESSION_NAME`), and outside a pane
-//! the action fails with `MuxErr::NoSessionToAddress` before Zellij is
-//! spawned: an unnamed action among several live sessions exits 0 and does
-//! nothing.
-//!
-//! The backend covers session lifecycle, pane I/O, focus, sidebar and tab
-//! layout, presence, and recovery. Backend caveats live in
-//! `docs/internals/multiplexers.md` under "Zellij backend caveats".
-
 mod backend;
 mod background_plugins;
 mod keymap;
@@ -70,61 +57,28 @@ fn output_error(reason: impl std::fmt::Display) -> MuxErr {
     }
 }
 
-/// Minimum Zellij version RimZ supports overall and reports as the doctor
-/// floor. Focus jumps (`action focus-pane-id`) and tab-targeted sidebar adds
-/// (`new-pane --tab-id`) first ship in 0.44.1, and the presence plugin's only
-/// foreground-command source, the `CommandChanged` event, first ships in 0.44.2.
 pub const MIN_ZELLIJ_VERSION: (u32, u32, u32) = (0, 44, 2);
 
-/// Zellij 0.45's non-focusing pane spawn preserves a background target
-/// without moving any attached client.
 const MIN_NO_FOCUS_ZELLIJ_VERSION: (u32, u32, u32) = (0, 45, 0);
 
-/// Zellij 0.46 names session sockets and `session_info` cache folders by a
-/// 12-character random session ID rather than the display name.
 const MIN_SESSION_ID_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
 
-/// Zellij 0.46 replaced the built-in `zellij:link` background plugin default
-/// with `"zellij:bars" { role "link"; }`.
 const MIN_BARS_LINK_PLUGIN_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
 
-/// Zellij 0.46 skips adding the disconnected `--create-background` client to
-/// `active_tab_ids` during layout application, so `tab focus=true` on a
-/// non-leading tab never updates `global_last_active_tab_id` (which stays 0).
-/// Birthing the focused tab first gives it `tab_id = 0`, after which RimZ moves
-/// the leading background tab (`dashboard`) left to position 0 while detached.
 const MIN_DETACHED_TAB_ZERO_FOCUS_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
 
-/// Zellij 0.46 parks background `load_plugins` entries until the first client
-/// attaches and unloads non-shared plugin instances when the last client
-/// detaches, retaining `plugin_metadata` to reload them for the next client.
 const MIN_CLIENT_SCOPED_PLUGINS_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
 
-/// Maximum age of a pushed topology cache that `ZellijBackend::cached_topology`
-/// trusts without revalidating clients on Zellij 0.46+. Because Zellij unloads
-/// non-shared plugins on full detach before any empty `ListClients` or detached
-/// pane update can publish, caches older than this window run one live
-/// `list-clients` check: zero clients fall back to `authoritative_pane_listing`,
-/// attached rooms keep cached panes and pass the live client view through, and
-/// a failed probe drops stale non-empty pushed clients instead of stalling for
-/// `PRESENCE_STAMP_FRESH`.
 const CLIENT_SCOPED_CACHED_CLIENTS_FRESH: Duration = Duration::from_secs(3);
 
-/// Total budget for the pre-attach responsiveness verdict.
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// Bound decimal-byte argv expansion for each paste write.
 const ZELLIJ_WRITE_CHUNK: usize = 8 * 1024;
 
-/// Per-call bound for reload's best-effort convergence pane/layout reads.
 pub(crate) const RECONCILE_LIST_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Pause between failed native responsiveness probes.
 const HEALTH_PROBE_RETRY_DELAY: Duration = Duration::from_millis(250);
 
-/// Runtime pre-attach responsiveness budget. Test builds may set
-/// `RIMZ_TEST_ZELLIJ_HEALTH_PROBE_MS` to shorten fake-shim wait paths; a
-/// release build never reads it.
 fn health_probe_timeout() -> Duration {
     #[cfg(any(test, feature = "testkit"))]
     if let Some(ms) = env::var_os("RIMZ_TEST_ZELLIJ_HEALTH_PROBE_MS")
@@ -135,26 +89,16 @@ fn health_probe_timeout() -> Duration {
     HEALTH_PROBE_TIMEOUT
 }
 
-/// Poll cadence while waiting for the presence plugin to publish a requested
-/// topology payload.
 const TOPOLOGY_CACHE_POLL_STEP: Duration = Duration::from_millis(50);
 
-/// Maximum reload wait for a newly loaded presence-plugin generation to prove
-/// it is publishing before stale instances are retired.
 const PRESENCE_RETIRE_PROOF_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A list or screen-dump action can lose its reply during busy session ticks
-/// and exit successfully with empty stdout.
 const TRANSIENT_EMPTY_ATTEMPTS: u32 = 5;
 const TRANSIENT_EMPTY_RETRY_DELAY: Duration = Duration::from_millis(50);
 
-/// Reruns of a command Zellij's client refused before dispatch while the
-/// session's socket is still on disk (`socket::refused_live_session`). The
-/// busy window that causes the refusal passes in tens of milliseconds.
 const PREDISPATCH_REFUSAL_RERUNS: u32 = 5;
 const PREDISPATCH_REFUSAL_DELAY: Duration = Duration::from_millis(100);
 
-/// Zellij has no per-pane env flag or layout property. An empty map leaves the command unchanged.
 fn env_prefixed(env: &BTreeMap<String, String>, command: Vec<String>) -> Vec<String> {
     if env.is_empty() {
         return command;
@@ -174,58 +118,31 @@ fn pane_short_name(argv: &[String]) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-/// Zellij can accept a transient action client and still drop a `new-tab`
-/// mutation under load. Confirm the tab name appears, then retry only while it
-/// remains absent.
 const NEW_TAB_ATTEMPTS: u32 = 3;
 const NEW_TAB_CONFIRM_WINDOW: Duration = Duration::from_millis(750);
 const NEW_TAB_CONFIRM_STEP: Duration = Duration::from_millis(50);
-/// Zellij can publish a `new-tab --layout --name` name before its screen worker
-/// has parsed the layout file and mounted panes. Keep the temp layout file
-/// alive until the tab reports at least one selectable tiled pane.
 const NEW_TAB_MATERIALIZE_WINDOW: Duration = Duration::from_secs(10);
 const NEW_TAB_MATERIALIZE_STEP: Duration = Duration::from_millis(50);
-/// A freshly opened tab can report materialized before its screen worker
-/// accepts the return action. Retry command acceptance without treating the
-/// unchanged client sample as an acknowledgement.
 const FOCUS_RESTORE_ATTEMPTS: u32 = 5;
 const FOCUS_RESTORE_RETRY_DELAY: Duration = Duration::from_millis(50);
 
-/// Pipe name the presence-plugin launch sends its boot message down.
 const PRESENCE_BOOT_PIPE: &str = "rimz_presence_boot";
 
-/// Pipe name that asks the presence plugin for an immediate topology cache
-/// publish. Keep in sync with `crates/rimz-presence-zellij/src/wire.rs`.
 const PRESENCE_TOPOLOGY_PIPE: &str = "rimz:dump_topology";
 
-/// Pipe name that tells stale presence-plugin instances to close themselves.
-/// Keep in sync with `crates/rimz-presence-zellij/src/wire.rs`.
 const PRESENCE_RETIRE_PIPE: &str = "rimz:retire";
 
-/// Pipe name that focuses a target pane only for clients viewing a source
-/// sidebar pane. Keep in sync with `crates/rimz-presence-zellij/src/wire.rs`.
 const PRESENCE_FOCUS_PANE_PIPE: &str = "rimz:focus_pane";
 
-/// Deadline for the presence-plugin boot pipe.
 const PRESENCE_PIPE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Deadline for one `attach --create-background` birth client. Longer than
-/// `COMMAND_TIMEOUT` because the client forks and boots a server from a cold
-/// binary rather than answering from a live one; it normally returns in under
-/// a second. On the bound the client is killed and `rimz start` refuses with
-/// the command and this bound.
 const SESSION_BIRTH_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Ceiling on how long `create_session_with_sidebar` holds the temp layout file
-/// on disk while waiting for Zellij to parse it.
 const SIDEBAR_LAYOUT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Ceiling on how long an in-place sidebar add waits for its `new-pane` to
-/// mount.
 const MOUNT_POLL_TIMEOUT: Duration = Duration::from_secs(2);
 const MOUNT_POLL_STEP: Duration = Duration::from_millis(150);
 
-/// Bundle reported by `rimz doctor` when the active backend is Zellij.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ZellijCapabilities {
     pub binary_version: String,
@@ -233,7 +150,6 @@ pub struct ZellijCapabilities {
     pub meets_min_version: bool,
 }
 
-/// Probe the installed Zellij. Cheap: one `zellij --version` call.
 pub fn capabilities() -> Result<ZellijCapabilities> {
     let raw = ZellijBackend::default().version()?;
     let parsed = parse_version(&raw);
@@ -251,14 +167,10 @@ pub fn log_file() -> PathBuf {
         .join("zellij.log")
 }
 
-/// List the RimZ presence-plugin pane ids loaded in a live Zellij session.
 pub fn live_presence_plugin_ids(session_name: &str) -> Result<Vec<u32>> {
     ZellijBackend::default().live_presence_plugin_ids(session_name)
 }
 
-/// Parse `"zellij 0.41.2"` (and tolerant of leading/trailing whitespace).
-/// Returns None when the shape is unexpected so `doctor` can render the raw
-/// string verbatim.
 fn parse_version(raw: &str) -> Option<(u32, u32, u32)> {
     let trimmed = raw.trim();
     let after_prefix = trimmed.strip_prefix("zellij ").unwrap_or(trimmed);
@@ -272,8 +184,6 @@ fn parse_version(raw: &str) -> Option<(u32, u32, u32)> {
     Some((major, minor, patch))
 }
 
-/// One absolute session-scoped Zellij option. Opaque outside the crate: callers
-/// resolve a list through [`zellij_session_options`] and hand it back whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ZellijSessionOption {
     key: &'static str,
@@ -291,7 +201,6 @@ impl ZellijSessionOption {
     }
 }
 
-/// Values supported by RimZ's resolved session options.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ZellijOptionValue {
     Bool(bool),
@@ -302,8 +211,6 @@ enum ZellijOptionValue {
 impl ZellijOptionValue {
     fn kdl(self) -> String {
         match self {
-            // Every word is a bare ASCII enum spelling (`quit`, `primary`), so
-            // Rust's own string quoting is already the KDL spelling.
             Self::Word(value) => format!("{value:?}"),
             _ => self.plugin_configuration(),
         }
@@ -318,17 +225,9 @@ impl ZellijOptionValue {
     }
 }
 
-/// Resolve the option list shared by birth layouts and live reconfiguration.
-///
-/// The order is fixed, and is the order the birth layout tail and the plugin
-/// identity hash carry. The reconfigure payload does not keep it: the plugin
-/// reads its load configuration from a `BTreeMap`, so the keys reach Zellij in
-/// key order there. Nothing depends on it, since the keys are distinct and the
-/// merge is per key.
 pub fn zellij_session_options(config: &ZellijConfig) -> Vec<ZellijSessionOption> {
     use ZellijOptionValue::{Bool, Int, Word};
 
-    // mouse_mode is read in each client's process, so no session channel can set it.
     let mut options = vec![
         ZellijSessionOption {
             key: "auto_layout",
@@ -342,8 +241,6 @@ pub fn zellij_session_options(config: &ZellijConfig) -> Vec<ZellijSessionOption>
             key: "stacked_pane_list",
             value: Bool(false),
         },
-        // Disables scrollback viewport serialization during Screen::get_layout_metadata
-        // (including list-clients), which Zellij only applies at session birth.
         ZellijSessionOption {
             key: "serialize_pane_viewport",
             value: Bool(false),
@@ -434,7 +331,6 @@ pub fn zellij_session_options(config: &ZellijConfig) -> Vec<ZellijSessionOption>
     options
 }
 
-/// Options consumed by the attaching client, not the session.
 fn zellij_client_options_args(config: &ZellijConfig) -> Vec<String> {
     let mut args = vec!["--default-mode".to_owned(), "locked".to_owned()];
     for option in zellij_client_options(config) {
@@ -448,9 +344,6 @@ fn zellij_client_options_args(config: &ZellijConfig) -> Vec<String> {
 
 pub(super) fn zellij_client_options(config: &ZellijConfig) -> Vec<ZellijSessionOption> {
     let mut options = Vec::new();
-    // Zellij 0.45.1 merges twice: plain merge in Setup::from_cli_args, then
-    // Options::merge_from_cli in start_client. Any explicit XOR boolean
-    // collapses to false, so false is expressible by flag and true is not.
     if config.mouse_mode == Some(false) {
         options.push(ZellijSessionOption {
             key: "mouse_mode",
@@ -472,22 +365,14 @@ pub struct ZellijBackend {
     socket_connect: Option<fn(&Path) -> std::io::Result<()>>,
     #[cfg(test)]
     socket_dir: Option<PathBuf>,
-    /// Test-only root for Zellij's socket, state, config, cache, home, and log
-    /// env pins. Production inherits the process environment.
     runtime_dir: Option<PathBuf>,
-    /// Memoized `zellij --version` stdout ([`MuxBackend::version`]).
     version: std::sync::OnceLock<String>,
-    /// Test-only command override that avoids process-global env mutation.
     #[cfg(test)]
     program: Option<PathBuf>,
-    /// Test-only responsiveness budget override.
     #[cfg(test)]
     health_probe_timeout: Option<Duration>,
-    /// Test-only birth-client deadline override.
     #[cfg(test)]
     birth_timeout: Option<Duration>,
-    /// Test-only stand-in for the caller's `ZELLIJ_SESSION_NAME`, which a
-    /// test never reads from the process environment.
     #[cfg(test)]
     ambient_session: Option<String>,
 }
@@ -526,10 +411,6 @@ impl ZellijBackend {
         self
     }
 
-    /// Pin every Zellij command this backend runs to `dir` as the full XDG,
-    /// HOME, and TMPDIR surface, and pin `SHELL=/bin/sh` with `ENV` removed, so
-    /// a test's server, sessions, sockets, permission grants, cache, logs, and
-    /// default shell panes never touch the user's or inherit the host shell.
     #[cfg(any(test, feature = "testkit"))]
     pub fn with_runtime_dir(dir: impl Into<PathBuf>) -> Self {
         Self {
@@ -564,8 +445,6 @@ impl ZellijBackend {
         self
     }
 
-    /// Base `CommandSpec` for every Zellij invocation — the single chokepoint,
-    /// with the user's `TMPDIR` restored and the pre-dispatch refusal rerun.
     fn cmd(&self) -> CommandSpec {
         #[cfg(test)]
         let program = self
@@ -603,7 +482,6 @@ impl ZellijBackend {
         spec
     }
 
-    /// `zellij --session <name> action <verb> …`.
     fn zellij_action(&self, session: &str) -> CommandSpec {
         self.cmd().args(["--session", session, "action"])
     }
@@ -620,18 +498,6 @@ impl ZellijBackend {
         self.go_to_tab(session, index)
     }
 
-    /// Move client focus to the leading tab, when there is a client to move.
-    ///
-    /// Zellij resolves `go-to-tab` against a client's active tab, so the action
-    /// needs an attached terminal client to land on. A session with none has no
-    /// focus to place: zellij answers the request by logging `active tab not
-    /// found` as a server ERROR, once per call. Probing first keeps that noise
-    /// out of the log a reader is scanning for real faults, and the tab this
-    /// call would have chosen is the one a fresh attach opens on anyway.
-    ///
-    /// The probe considers clients focused on a terminal pane. A client parked
-    /// on a zellij plugin UI therefore reads detached and keeps the focus it
-    /// chose, which costs a courtesy the user is not watching for.
     fn go_to_lead_tab(&self, session: &str) -> Result<()> {
         if self.focused_terminal_client_ids(session).is_empty() {
             return Ok(());

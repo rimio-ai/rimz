@@ -892,9 +892,6 @@ fn new_pane_stdout_parses_only_a_bare_terminal_id() {
         parse_new_pane_id(" terminal_58\n"),
         Some(ZellijPaneId::Terminal(58)),
     );
-    // Cross-talked responses from concurrent action clients: an empty
-    // body, another command's JSON, a plugin id, or trailing garbage are
-    // all hints we must refuse — never errors, never pane ids.
     assert_eq!(parse_new_pane_id(""), None);
     assert_eq!(
         parse_new_pane_id("[{\"id\": 3, \"is_plugin\": false}]"),

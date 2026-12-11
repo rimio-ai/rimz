@@ -100,8 +100,6 @@ use super::super::tests::support::presence_opts;
 #[cfg(unix)]
 use super::super::tests::support::{failing_roster_shim, logging_shim, pane_roster_shim, shim_log};
 
-/// A writer record carrying this host's build and config identity — what the
-/// presence retire path accepts as proof that a replacement plugin is live.
 fn current_writer(plugin_id: u32, loaded_at_ms: u64) -> TopologyWriter {
     let opts = presence_opts("rimz-test", "/home/user/.cargo/bin/rimz");
     TopologyWriter {
@@ -113,10 +111,6 @@ fn current_writer(plugin_id: u32, loaded_at_ms: u64) -> TopologyWriter {
     }
 }
 
-/// A roster covering every discrimination [`is_presence_plugin_pane`] must make:
-/// the `file:` URL title Zellij gives a pipe-launched plugin, a stale
-/// differently-titled instance, a foreign plugin, and a *terminal* pane whose
-/// title merely looks like the plugin's.
 #[cfg(unix)]
 const MIXED_PLUGIN_ROSTER: &str = r#"[{"id":2,"is_plugin":true,"title":"file:/tmp/rimz-presence-zellij.wasm"},{"id":3,"is_plugin":true,"title":"rimz-presence-zellij stale"},{"id":4,"is_plugin":true,"title":"status-bar"},{"id":5,"is_plugin":false,"title":"rimz-presence-zellij"}]"#;
 
@@ -218,9 +212,6 @@ fn seed_presence_permissions_is_noop_when_complete() {
     assert_eq!(document.to_string(), once);
 }
 
-/// Drive one convergence against [`MIXED_PLUGIN_ROSTER`], optionally seeding the
-/// topology cache with `writer` as the replacement's proof, and return the argv
-/// log.
 #[cfg(unix)]
 fn presence_convergence_log(writer: Option<TopologyWriter>) -> String {
     use crate::disk::paths::RuntimePaths;
@@ -265,8 +256,6 @@ fn embedded_presence_plugin_is_present() {
 #[cfg(unix)]
 #[test]
 fn live_presence_plugin_ids_list_only_matching_plugin_panes() {
-    // A duplicate id and an out-of-order id prove the sort and dedup; the
-    // foreign plugin and the lookalike terminal pane prove the filter.
     let (_temp, shim) = pane_roster_shim(
         r#"[{"id":9,"is_plugin":true,"title":"foreign-plugin"},{"id":3,"is_plugin":true,"title":"file:/tmp/rimz-presence-zellij.wasm"},{"id":2,"is_plugin":true,"title":"rimz-presence-zellij stale"},{"id":4,"is_plugin":false,"title":"rimz-presence-zellij"},{"id":3,"is_plugin":true,"title":"rimz-presence-zellij"}]"#,
     );
@@ -458,9 +447,6 @@ exit 0
         ))
     };
 
-    // 1. Clientless 0.46.1 with matching desired identity and no topology cache (e.g. reload on a
-    //    freshly born or long-detached room): neither upgrade nor explicit convergence may send a
-    //    `--plugin` pipe.
     let (temp, shim) = make_shim("0.46.1", "", "[]");
     let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
     let opts = presence_opts("rimz-test", "/home/user/.cargo/bin/rimz");
@@ -482,9 +468,6 @@ exit 0
         "clientless 0.46 matching reload/convergence must not pipe a duplicate plugin:\n{log}",
     );
 
-    // 2. Clientless 0.46.1 right after detach: topology cache is still fresh with the current
-    //    writer, while live_presence_plugin_ids is empty because 0.46 unloaded the plugin into
-    //    plugin_metadata. Upgrade must treat it as Current without piping a duplicate boot.
     let (temp, shim) = make_shim("0.46.1", "", "[]");
     let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
     let runtime = RuntimePaths::under(opts.workspace_id.clone(), temp.path()).unwrap();
@@ -516,8 +499,6 @@ exit 0
         );
     }
 
-    // 3. Clientless 0.46.1 with absent desired identity (upgrade to a new build while detached):
-    //    pipes boot once and skips the redundant `--plugin` dump.
     let (temp, shim) = make_shim("0.46.1", "", "[]");
     let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
     let runtime = RuntimePaths::under(opts.workspace_id.clone(), temp.path()).unwrap();
@@ -539,7 +520,6 @@ exit 0
         "detached 0.46 upgrade must not send a second --plugin dump pipe:\n{log}",
     );
 
-    // 4. Attached 0.46.1 and clientless 0.45.1 both keep the full boot + dump convergence path.
     for (version, clients) in [("0.46.1", "printf '2 terminal_1 sh\\n'"), ("0.45.1", "")] {
         let (temp, shim) = make_shim(version, clients, "[]");
         let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
@@ -690,9 +670,6 @@ fn presence_convergence_retires_after_replacement_writer_is_proven() {
     );
 }
 
-/// Retire is gated on a *proven* replacement: a writer whose generation is at or
-/// past the convergence floor and whose build and config identities match this
-/// host. Each row fails exactly one leg of that proof.
 #[cfg(unix)]
 #[test]
 fn presence_convergence_retires_only_on_a_proven_replacement_writer() {
@@ -922,8 +899,6 @@ exit 0
         )
     };
 
-    // 1. No prior desired record: a non-timeout pipe error removes the premature record so the next
-    //    detached 0.46 call retries instead of deferring.
     let (temp, shim) = make_fail_once_shim();
     let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
     let opts = presence_opts("rimz-test", "/home/user/.cargo/bin/rimz");
@@ -952,8 +927,6 @@ exit 0
     let desired = read_presence_desired(&runtime).expect("retry records desired identity");
     assert_eq!(desired.build, presence_plugin_build());
 
-    // 2. Prior desired record from an older identity: a non-timeout pipe error restores the prior
-    //    record verbatim so the next detached call retries.
     let (temp, shim) = make_fail_once_shim();
     let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
     let runtime = RuntimePaths::under(opts.workspace_id.clone(), temp.path()).unwrap();
@@ -1006,13 +979,11 @@ fn focus_pane_from_broadcasts_focus_pipe_with_raw_ids_and_rejects_build_skew() {
     let source = PaneId::from_parts(crate::MuxName::Zellij, "terminal_2");
     let expected_line = r#"--session rimz-test pipe --name rimz:focus_pane -- {"target":"terminal_7","source":"terminal_2"}"#;
 
-    // 1. No topology cache yet: sends the name-only focus pipe without CLI fallback.
     backend
         .focus_pane_from(&target, &source, "rimz-test", &runtime)
         .expect("missing topology sends focus pipe");
     assert_eq!(shim_log(&temp).trim(), expected_line);
 
-    // 2. Fresh topology naming this host's plugin build: sends the focus pipe.
     let _ = std::fs::remove_file(temp.path().join("zellij.log"));
     let now = unix_now_ms();
     let mut cache = PaneTopologyCache {
@@ -1030,8 +1001,6 @@ fn focus_pane_from_broadcasts_focus_pipe_with_raw_ids_and_rejects_build_skew() {
         .expect("matching writer build sends focus pipe");
     assert_eq!(shim_log(&temp).trim(), expected_line);
 
-    // 3. Fresh topology naming another build (even with clients_withheld): refuses without spawning
-    //    Zellij and tells the user to run `rimz reload`.
     for clients_withheld in [false, true] {
         let _ = std::fs::remove_file(temp.path().join("zellij.log"));
         cache.produced_at_ms = unix_now_ms();
@@ -1066,8 +1035,6 @@ fn focus_pane_from_broadcasts_focus_pipe_with_raw_ids_and_rejects_build_skew() {
         );
     }
 
-    // 4. Stale topology, another session's topology, or a writer without a build digest: no fresh
-    //    writer build is known, so send anyway.
     let stale_ms =
         unix_now_ms().saturating_sub(crate::mux::PRESENCE_STAMP_FRESH.as_millis() as u64 + 10_000);
     for (label, session_name, produced_at_ms, build) in [
@@ -1098,7 +1065,6 @@ fn focus_pane_from_broadcasts_focus_pipe_with_raw_ids_and_rejects_build_skew() {
         assert_eq!(shim_log(&temp).trim(), expected_line, "{label}");
     }
 
-    // 5. Wrong backend on either pane refuses before spawning.
     let _ = std::fs::remove_file(temp.path().join("zellij.log"));
     let tmux_pane = PaneId::from_parts(crate::MuxName::Tmux, "%1");
     assert!(matches!(

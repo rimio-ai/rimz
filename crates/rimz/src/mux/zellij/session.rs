@@ -1,5 +1,3 @@
-//! Zellij session discovery, topology-cache reads, and serialized-session cache cleanup.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -29,8 +27,6 @@ struct TopologyDumpAttempt {
     sent_at: Instant,
 }
 
-// Backends are reconstructed per read. Share attempts across them, evicting
-// entries after the recovery interval so departed rooms retain no state.
 static TOPOLOGY_DUMP_ATTEMPTS: Mutex<Vec<TopologyDumpAttempt>> = Mutex::new(Vec::new());
 
 fn detached_writer_dump_due(
@@ -107,11 +103,6 @@ pub(super) fn session_listing(spec: &CommandSpec, timeout: Duration) -> Result<S
     }
 }
 
-/// Remove Zellij's serialized-session cache for `name` (and its 0.46+
-/// `session_id`, when distinct) under `zellij_cache_dir`, across every
-/// `contract_version_*` child so it survives a Zellij contract bump.
-/// Returns the paths removed; a missing cache removes nothing. Pure over its
-/// `zellij_cache_dir` argument so it is testable against a tempdir.
 pub(super) fn purge_zellij_session_cache_in(
     zellij_cache_dir: &Path,
     name: &str,
@@ -126,9 +117,6 @@ pub(super) fn purge_zellij_session_cache_in(
     removed
 }
 
-/// Zellij's serialized-session cache paths for `name` (and its 0.46+
-/// `session_id`, when distinct) under `zellij_cache_dir`, across every
-/// `contract_version_*` child.
 pub(super) fn zellij_session_cache_paths_in(
     zellij_cache_dir: &Path,
     name: &str,
@@ -158,8 +146,6 @@ pub(super) fn zellij_session_cache_paths_in(
     paths
 }
 
-/// Remove a file or directory, returning whether anything was removed. A path
-/// that does not exist is not an error (the goal state is "gone").
 fn remove_path(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
@@ -173,11 +159,6 @@ fn remove_path(path: &Path) -> bool {
 }
 
 impl ZellijBackend {
-    /// Compare a new plugin publication with a preceding live pane roster.
-    ///
-    /// On Zellij 0.46+, non-shared plugins stay unloaded while no client is
-    /// attached, so a healthy detached room cannot answer a dump pipe; treat it
-    /// as [`PresenceProbe::Current`] without waiting on the probe timeout.
     pub(crate) fn probe_presence(
         &self,
         runtime: &RuntimePaths,
@@ -315,14 +296,6 @@ impl ZellijBackend {
         if let Some(mut cache) =
             Self::fresh_cached_topology(runtime, &session, now_ms, min_topology_produced_at_ms)
         {
-            // Zellij 0.46+ unloads non-shared plugins as soon as the last
-            // client detaches, before the plugin can publish an empty client
-            // list or any pane changes made while detached. Revalidate caches
-            // older than `CLIENT_SCOPED_CACHED_CLIENTS_FRESH` once through
-            // `list-clients`: if no client is attached, read the authoritative
-            // pane roster; if clients are attached, keep the cached panes and
-            // pass the live client view through so callers do not repeat
-            // `list-clients`.
             let revalidated_clients = if now_ms.saturating_sub(cache.produced_at_ms)
                 > super::CLIENT_SCOPED_CACHED_CLIENTS_FRESH.as_millis() as u64
                 && self.unloads_plugins_without_clients()
@@ -369,8 +342,6 @@ impl ZellijBackend {
             return Err(MuxErr::SessionNotFound { session });
         }
         let client_scoped_plugins = self.unloads_plugins_without_clients();
-        // Zellij 0.46+ runs no plugin while no client is attached, so a dump
-        // can never answer there: read the panes from Zellij itself.
         let clientless_listing = || {
             if !client_scoped_plugins {
                 return None;
@@ -400,7 +371,6 @@ impl ZellijBackend {
         if let Some(cache) = Self::wait_for_fresh_topology(runtime, &session, floor_ms, timeout) {
             return Ok((cache, false, None));
         }
-        // The last client may have detached during the wait.
         if let Some(listing) = clientless_listing() {
             return listing;
         }
@@ -441,9 +411,6 @@ impl ZellijBackend {
         })
     }
 
-    /// The session an action addresses: the one the caller names, else the
-    /// one the caller's own pane sits in. Every action that may arrive without
-    /// a name resolves it here before any `zellij` process is spawned.
     pub(super) fn resolve_session(&self, session: Option<&str>) -> Result<String> {
         if let Some(session) = session.filter(|session| !session.is_empty()) {
             return Ok(session.to_owned());
@@ -538,16 +505,11 @@ impl ZellijBackend {
         }
     }
 
-    /// Lossy birth-path classification. A probe failure leaves the existing
-    /// fail-open birth behaviour intact by reading as absence.
     pub(super) fn session_state(&self, name: &str) -> SessionLiveness {
         self.session_state_checked(name)
             .unwrap_or(SessionLiveness::Absent)
     }
 
-    /// An accepting socket or full backlog proves `name` live without a CLI
-    /// probe. Otherwise classify it from `zellij list-sessions`, preserving
-    /// command failures and denied socket connects.
     pub(super) fn session_state_checked(&self, name: &str) -> Result<SessionLiveness> {
         let spec = self.cmd().args(["list-sessions", "--no-formatting"]);
         if self.check_socket_connect(super::socket::spec_socket_path(&spec, name))? {
@@ -561,13 +523,6 @@ impl ZellijBackend {
         Ok(state)
     }
 
-    /// Force-delete a session (exited or live) so the next create births a clean
-    /// one from the layout rather than resurrecting a stale serialized layout or
-    /// attaching to a sidebar-less leftover. `--force` also kills a live session.
-    /// A session that vanished between the liveness check and here is already in
-    /// the state we want, so "not found" is success. Zellij's delete ignores a
-    /// denied connect and still removes the resurrection cache, so the socket
-    /// is probed first.
     pub(super) fn delete_session(&self, name: &str) -> Result<()> {
         let spec = self.cmd().args(["delete-session", name, "--force"]);
         self.check_socket_connect(super::socket::spec_socket_path(&spec, name))?;
@@ -593,7 +548,6 @@ mod tests {
     fn cache_purge_removes_every_contract_version_and_ignores_absent() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
-        // Two contract versions hold this session; a third dir is unrelated.
         for version in ["contract_version_1", "contract_version_2"] {
             let entry = root.join("zellij").join(version).join("session_info");
             fs::create_dir_all(&entry).expect("mkdir");
@@ -615,9 +569,7 @@ mod tests {
                 .exists()
         );
 
-        // A second run finds nothing to remove and does not error.
         assert!(purge_zellij_session_cache_in(&root.join("zellij"), SESSION, None).is_empty());
-        // An absent cache root is a no-op.
         assert!(purge_zellij_session_cache_in(&root.join("missing"), SESSION, None).is_empty());
     }
 
@@ -644,7 +596,6 @@ mod tests {
         expected.sort();
         assert_eq!(paths, expected);
 
-        // When session_id equals the session name (legacy NULL-id row), never duplicate.
         assert_eq!(
             zellij_session_cache_paths_in(&zellij_cache, SESSION, Some(SESSION)),
             vec![legacy_entry.clone()]

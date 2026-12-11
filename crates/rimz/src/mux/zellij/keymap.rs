@@ -52,7 +52,6 @@ pub(super) fn encode(keymap: &RoomKeymap, session: &str, root: &Path) -> String 
                 json!({"key": key_label(key), "steps": steps})
             })
             .collect();
-        // `KeyMode::Normal` sorts first, so the whole normal layer is collected by now.
         if rimz && mode != KeyMode::Normal {
             binds.extend(
                 global_binds
@@ -103,8 +102,6 @@ fn changes_mode(action: &KeyAction) -> bool {
     matches!(action, KeyAction::Named(name) if name.changes_mode())
 }
 
-/// Prefix mode is one-shot; pane, tab, resize, and move stay entered only after
-/// a motion. A mode action names its own next mode.
 fn returns_to_normal(mode: KeyMode, action: &KeyAction) -> bool {
     let changes_mode = changes_mode(action);
     let motion = matches!(action, KeyAction::Named(name) if name.is_motion());
@@ -139,8 +136,6 @@ fn key_label(key: KeyChord) -> String {
     }
 }
 
-/// The bytes a terminal sends for the prefix chord, which `parse_prefix` limits
-/// to `Alt` or `Ctrl` with one ASCII graphic character.
 fn chord_bytes(chord: KeyChord) -> Vec<u8> {
     match chord {
         KeyChord::Ctrl(key) => vec![(key.to_ascii_lowercase() as u8) & 0x1f],
@@ -283,8 +278,6 @@ fn scroll_modes() -> Vec<Value> {
     ]
 }
 
-/// Zellij's stock scroll, enter-search, and search keys, with every exit landing
-/// in locked, RimZ's home mode.
 fn native_scroll_modes() -> Vec<Value> {
     let exit = || json!([{"action":["ScrollToBottom"]},{"mode":"locked"}]);
     let bind = |key: &str, steps: Value| json!({"key":key,"steps":steps});

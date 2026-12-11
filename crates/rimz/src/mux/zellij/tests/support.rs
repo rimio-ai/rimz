@@ -1,10 +1,3 @@
-//! Shared fixtures for the Zellij backend unit tests.
-//!
-//! The shims stand in for the `zellij` binary: each writes every argv it
-//! receives to `zellij.log` beside itself, so a test asserts on the commands the
-//! backend issued. [`pane_roster_shim`] covers the common case where the only
-//! interesting answer is one `list-panes --all --json` payload.
-
 use std::path::PathBuf;
 
 use tempfile::TempDir;
@@ -12,7 +5,6 @@ use tempfile::TempDir;
 use crate::ids::WorkspaceId;
 use crate::mux::PresencePluginOptions;
 
-/// Write `script` as an executable `zellij` beside a fresh temp dir.
 #[cfg(unix)]
 pub(crate) fn zellij_shim(script: &str) -> (TempDir, PathBuf) {
     use std::io::Write;
@@ -28,9 +20,6 @@ pub(crate) fn zellij_shim(script: &str) -> (TempDir, PathBuf) {
     (temp, shim)
 }
 
-/// A shim that logs every argv, reports a supported version, and runs
-/// `list_panes` for `action list-panes --all --json`. Screen dumps are blank;
-/// every other verb exits 0.
 #[cfg(unix)]
 fn shim_answering_list_panes(list_panes: &str) -> (TempDir, PathBuf) {
     zellij_shim(&format!(
@@ -49,19 +38,16 @@ exit 0
     ))
 }
 
-/// A shim whose pane roster is `panes` — a JSON array literal.
 #[cfg(unix)]
 pub(crate) fn pane_roster_shim(panes: &str) -> (TempDir, PathBuf) {
     shim_answering_list_panes(&format!("    printf '%s\\n' '{panes}'; exit 0"))
 }
 
-/// A shim whose pane listing fails, so callers exercise their degrade path.
 #[cfg(unix)]
 pub(crate) fn failing_roster_shim() -> (TempDir, PathBuf) {
     shim_answering_list_panes("    exit 1")
 }
 
-/// A shim that records argv and returns blank dumps, for flows that never list panes.
 #[cfg(unix)]
 pub(crate) fn logging_shim() -> (TempDir, PathBuf) {
     shim_answering_list_panes("    exit 0")

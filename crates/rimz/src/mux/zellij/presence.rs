@@ -1,9 +1,3 @@
-//! Zellij presence-plugin materialization, identity, and pipe helpers.
-//!
-//! The embedded wasm digest and build-stable room configuration travel into
-//! each plugin generation and return in topology, letting reload skip the
-//! replace-and-retire path only when a fresh writer proves both identities.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -41,7 +35,6 @@ const PRESENCE_PLUGIN_BASE_PERMISSIONS: [&str; 6] = [
 static PRESENCE_PLUGIN_BUILD: LazyLock<String> =
     LazyLock::new(|| crate::build_id::of_bytes(EMBEDDED_PRESENCE_PLUGIN));
 
-/// Outcome of upgrading the session's presence plugin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PresenceUpgrade {
     Current,
@@ -49,21 +42,10 @@ pub(crate) enum PresenceUpgrade {
     Upgraded,
 }
 
-/// Digest of the embedded wasm generation this host loads.
 pub fn presence_plugin_build() -> &'static str {
     &PRESENCE_PLUGIN_BUILD
 }
 
-/// Locate the presence-plugin wasm without writing: the
-/// `RIMZ_PRESENCE_PLUGIN` override, else an already-materialized embedded
-/// plugin under the RimZ home's `data/plugins/`, else a development fallback
-/// beside the running executable. Owner flows call
-/// [`ensure_presence_plugin_artifact`] to create/update the shared artifact.
-///
-/// Canonical, because Zellij keys the user's one-time permission grant on the
-/// exact path string it is handed: one real artifact must read as one string
-/// however rimz was invoked (symlinked bin dir, relative exe), or the user is
-/// re-prompted per spelling.
 pub fn presence_plugin_path() -> Option<PathBuf> {
     if let Some(path) = env::var_os("RIMZ_PRESENCE_PLUGIN") {
         return PathBuf::from(path)
@@ -82,10 +64,6 @@ pub fn presence_plugin_path() -> Option<PathBuf> {
         .filter(|path| path.is_file())
 }
 
-/// Materialize the embedded presence-plugin artifact for room-owner flows and
-/// return the canonical load path. Generic topology reads broadcast by pipe name
-/// without finding or materializing an artifact, so a cache refresh works even
-/// after the loaded copies' wasm file is removed.
 pub fn ensure_presence_plugin_artifact() -> Option<PathBuf> {
     if let Some(path) = env::var_os("RIMZ_PRESENCE_PLUGIN") {
         return PathBuf::from(path)
@@ -137,11 +115,6 @@ fn materialize_presence_plugin_bytes(
     Ok(Some(path))
 }
 
-/// The `key=value,key=value` configuration the plugin reads at load. The
-/// parse is Zellij's — split on `,` then `=` — so a `rimz` path containing
-/// either separator cannot be expressed; `rimz_bin` is omitted and the plugin
-/// falls back to `rimz` on the host PATH. Workspace ids are `ws_` + hex by
-/// construction, always expressible.
 struct PresencePluginIdentity {
     pairs: Vec<(String, String)>,
     configuration: String,
@@ -171,16 +144,12 @@ fn presence_plugin_identity(opts: &super::super::PresencePluginOptions) -> Prese
         "keymap".to_owned(),
         super::keymap::encode(&opts.keymap, &opts.session_name, &opts.project_root),
     ));
-    // Resolved values are bools, digits, or bare enum words: no ',' or '=' by construction.
     for option in &opts.session_options {
         pairs.push((
             format!("opt_{}", option.key),
             option.value.plugin_configuration(),
         ));
     }
-    // Pipe-launched identities are background plugins. Changing this marker
-    // forces one global re-convergence, repairing identities previously
-    // created through the tab-scoped action fallback.
     pairs.push(("launch_scope".to_owned(), "background".to_owned()));
     pairs.push((
         "plugin_build".to_owned(),
@@ -266,13 +235,8 @@ fn restore_presence_desired(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PresenceEnsure {
-    /// Piped into a session that executes plugins immediately (attached, or pre-0.46).
     Piped,
-    /// Piped once into a clientless 0.46+ session whose desired identity did not
-    /// match; a second `--plugin` pipe (`dump`) would park a duplicate copy.
     PipedDetached,
-    /// Skipped piping on a clientless 0.46+ session whose desired identity
-    /// already matched the parked plugin metadata.
     DeferredDetached,
 }
 
@@ -336,7 +300,6 @@ impl ZellijBackend {
         })
     }
 
-    /// Explicit convergence for reload and live-session callers.
     #[cfg(feature = "testkit")]
     #[doc(hidden)]
     pub fn converge_presence_plugin_for(
@@ -360,10 +323,6 @@ impl ZellijBackend {
         let floor_ms = unix_now_ms();
         let ensured = self.ensure_presence_plugin_outcome(opts)?;
         if ensured != PresenceEnsure::Piped {
-            // While clientless on 0.46+, plugins stay parked/unloaded: a second
-            // `--plugin` pipe (`dump`) queues another parked copy instead of
-            // waking the existing one, and no plugin runs to prove replacement
-            // until a client attaches.
             return Ok(ensured);
         }
         match self.pipe_to_presence_plugin(opts, PRESENCE_TOPOLOGY_PIPE, "dump") {
@@ -437,19 +396,11 @@ impl ZellijBackend {
             && self
                 .session_has_no_attached_clients(&opts.session_name, super::super::COMMAND_TIMEOUT);
         if already_desired && detached_046 {
-            // Zellij 0.46+ parks background plugins before first attach and
-            // unloads them once detached while retaining `plugin_metadata` for
-            // the next client. Piping `--plugin` while detached cannot
-            // deduplicate against unloaded metadata and spawns another copy.
             self.seed_presence_permissions(opts);
             return Ok(PresenceEnsure::DeferredDetached);
         }
         match self.pipe_to_presence_plugin(opts, PRESENCE_BOOT_PIPE, "load") {
             Ok(()) => {}
-            // The held-CLI kill: the launch is delivered, the plugin is
-            // waiting on the user's one-time permission answer (or the
-            // session has no client yet to surface it). Expected, not an
-            // error — pokes start once the grant lands.
             Err(MuxErr::Timeout { .. }) => {
                 tracing::debug!(
                     session = %opts.session_name,
@@ -468,11 +419,7 @@ impl ZellijBackend {
         })
     }
 
-    /// Ask existing presence-plugin instances to publish topology. Readers
-    /// broadcast by name and degrade when none runs; only owner flows launch.
     pub(super) fn dump_topology_for(&self, session_name: &str) -> Result<()> {
-        // Generic readers reach whichever presence-plugin instances already
-        // serve the session and degrade if none do; owner flows launch them.
         match self.broadcast_presence_pipe(session_name, PRESENCE_TOPOLOGY_PIPE, "dump") {
             Ok(()) | Err(MuxErr::Timeout { .. }) => Ok(()),
             Err(err) => Err(err),
@@ -516,9 +463,6 @@ impl ZellijBackend {
         self.retire_accepted_presence_plugin_for(opts, &writer);
     }
 
-    /// Reconcile stale loaded ids around a fresh, identity-matching writer
-    /// without reloading that accepted writer. The live roster closes the gap
-    /// between "the writer is current" and "only the writer is loaded".
     fn cleanup_current_presence_plugin_for(
         &self,
         opts: &super::super::PresencePluginOptions,
@@ -533,9 +477,6 @@ impl ZellijBackend {
             && self
                 .session_has_no_attached_clients(&opts.session_name, super::super::COMMAND_TIMEOUT)
         {
-            // Zellij 0.46+ unloads plugins on full detach while keeping
-            // `plugin_metadata` for the next attach. Piping `--plugin` here
-            // would park a duplicate beside the unloaded instance.
             return Ok(PresenceUpgrade::Current);
         }
         self.retire_accepted_presence_plugin_for(opts, writer);
@@ -673,11 +614,6 @@ impl ZellijBackend {
         payload: &str,
     ) -> Result<()> {
         self.seed_presence_permissions(opts);
-        // The owner pipe remains the birth safety net and the load route for
-        // re-entry and convergence: it launches a missing identity without an
-        // attached client and otherwise routes to the live instance. Skip-cache
-        // defeats Zellij's path-keyed compiled-module cache when owner flows
-        // replace the wasm bytes at the canonical artifact path.
         let url = format!("file:{}", opts.wasm.display());
         let identity = presence_plugin_identity(opts);
         self.zellij_action(&opts.session_name)
@@ -736,9 +672,6 @@ fn wait_for_presence_replacement(
 
 fn seed_presence_permissions_in(cache_root: &Path, opts: &super::super::PresencePluginOptions) {
     let path = cache_root.join("zellij").join("permissions.kdl");
-    // Zellij 0.44.3 keys the permission cache on the plugin path string, not
-    // the `file:` URL accepted by `zellij pipe --plugin`; the live integration
-    // test seeds this bare path and proves the grant is honored.
     let key = opts.wasm.display().to_string();
     let Some(mut document) = read_presence_permissions_document(&path) else {
         return;

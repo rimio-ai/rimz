@@ -1,12 +1,3 @@
-//! Read-only access to Zellij 0.46's SQLite session index.
-//!
-//! Since Zellij 0.46.0 a session's IPC socket and `session_info` cache folder
-//! are named by a random 12-character hex session ID rather than the display
-//! name, with the name ↔ ID mapping stored in SQLite under Zellij's platform
-//! cache directory. Every read here is best-effort and read-only: a missing,
-//! unreadable, corrupt, or pre-ID index yields "no mapping" (pre-0.46
-//! behaviour where the ID is the session name).
-
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
@@ -18,16 +9,12 @@ use sha2::{Digest, Sha256};
 use super::socket::{child_env_path, env_path};
 use crate::mux::command::CommandSpec;
 
-/// Length in bytes of a generated Zellij 0.46+ session ID (6 random bytes as
-/// lowercase hex), matching `zellij_utils::consts::SESSION_ID_LENGTH`.
 pub(super) const SESSION_ID_LENGTH: usize = 12;
 
 pub(super) const CONTRACT_DIR: &str = "contract_version_1";
 const SESSION_INDEX_FILE_NAME: &str = "session_index.sqlite";
 const BUSY_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// Index file name inside `<zellij_cache_dir>/contract_version_1/`, matching
-/// upstream `zellij-utils/src/session_index.rs::index_file_name`.
 fn index_file_name(sock_dir_override: Option<&Path>) -> String {
     let Some(sock_dir) = sock_dir_override else {
         return SESSION_INDEX_FILE_NAME.to_owned();
@@ -37,8 +24,6 @@ fn index_file_name(sock_dir_override: Option<&Path>) -> String {
     format!("session_index-{hash}.sqlite")
 }
 
-/// Zellij's cache directory matching
-/// `directories::ProjectDirs::from("org", "Zellij Contributors", "Zellij").cache_dir()`.
 fn zellij_cache_dir_for(
     xdg_cache_home: Option<&Path>,
     home: Option<&Path>,
@@ -53,7 +38,6 @@ fn zellij_cache_dir_for(
         .or_else(|| home.map(|home| home.join(".cache").join("zellij")))
 }
 
-/// Zellij's cache directory for the child environment `spec` spawns.
 pub(super) fn zellij_cache_dir_for_spec(spec: &CommandSpec) -> Option<PathBuf> {
     zellij_cache_dir_for_spec_with(spec, &env_path)
 }
@@ -71,7 +55,6 @@ fn zellij_cache_dir_for_spec_with(
     )
 }
 
-/// Path of the SQLite session index that the Zellij child `spec` spawns opens.
 #[cfg(test)]
 pub(super) fn index_path_for_spec(spec: &CommandSpec) -> Option<PathBuf> {
     index_path_for_spec_with(spec, &env_path)
@@ -89,8 +72,6 @@ fn index_path_for_spec_with(
 }
 
 fn open_readonly(path: &Path) -> Option<Connection> {
-    // Open read-only without `immutable=1` so SQLite merges committed frames
-    // from Zellij's active WAL file. Never creates a missing database.
     let conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -100,8 +81,6 @@ fn open_readonly(path: &Path) -> Option<Connection> {
     Some(conn)
 }
 
-/// Reject malformed index rows before any path join under `contract_version_1`
-/// or `session_info`: only a single normal path component is accepted.
 fn is_single_normal_component(id: &str) -> bool {
     if id.is_empty() || id.chars().any(std::path::is_separator) || id.contains('\0') {
         return false;
@@ -206,8 +185,6 @@ mod tests {
         let other_bench_dir = Path::new("/tmp/bench/s-2/contract_version_1");
 
         assert_eq!(index_file_name(None), "session_index.sqlite");
-        // Verified against `printf '/tmp/bench/s-1/contract_version_1' | sha256sum`
-        // and upstream `zellij-utils/src/session_index.rs::index_file_name`.
         assert_eq!(
             index_file_name(Some(bench_dir)),
             "session_index-0d08f72bf7e0.sqlite"
@@ -270,8 +247,6 @@ mod tests {
             &[("probe-room", Some("ee17a3f16811")), ("legacy-room", None)],
         );
 
-        // Keep an open WAL writer that commits a third row without checkpointing,
-        // ensuring our read-only reader sees committed WAL frames.
         let writer = Connection::open(&path).expect("open writer");
         writer
             .execute(

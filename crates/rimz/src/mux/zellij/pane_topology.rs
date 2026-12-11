@@ -1,16 +1,3 @@
-//! Zellij topology and per-client input and mode caches published by the presence plugin through
-//! `rimz sidebar wake`.
-//!
-//! The cache is Zellij's pushed pane projection, not proof of absence: it
-//! carries the topology fields RimZ needs for pane projection, the
-//! attached-client view when the plugin has sampled it, plus the
-//! plugin-retained live foreground command.
-//! `terminal_command` remains the pane's spawn command; `pane_command` is the
-//! foreground display command.
-//! `pane_cwd` follows Zellij's cwd events and `pane_pid` identifies each pane's
-//! root process; targeted `/proc` reads supply cwd and resource enrichment.
-//! Input records retain only each client's last action time, independently of topology writers.
-
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 
@@ -198,10 +185,6 @@ pub struct PaneTopologyCache {
 }
 
 impl PaneTopologyCache {
-    /// Read a non-authoritative [`PaneListing`] directly from a fresh
-    /// `lanes/pane-topology.json` without waiting on a dump or running an
-    /// authoritative mux pane query. Returns `None` when the cache is absent,
-    /// stale, or belongs to another session.
     pub(crate) fn fresh_pane_listing(
         runtime: &RuntimePaths,
         session: &str,
@@ -441,8 +424,6 @@ pub struct TopologyClientView {
     pub pane_id: ZellijPaneId,
 }
 
-/// One native Zellij pane identity. Terminal and plugin ordinals occupy
-/// separate namespaces even when their numeric values match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "id", rename_all = "snake_case")]
 pub enum ZellijPaneId {
@@ -462,7 +443,6 @@ impl ZellijPaneId {
         Self::try_from(pane).ok().and_then(Self::terminal_id)
     }
 
-    /// Native target syntax accepted by Zellij actions.
     pub(super) fn action_target(self) -> String {
         match self {
             Self::Terminal(id) => format!("terminal_{id}"),
@@ -580,52 +560,34 @@ impl PaneTopologyPane {
         }
     }
 
-    /// A tiled terminal pane for geometry and sidebar reconcile: not plugin
-    /// chrome, not suppressed, and not a floating overlay. Held and exited panes
-    /// still occupy layout cells until Zellij closes them.
     pub(super) fn is_terminal(&self) -> bool {
         !self.is_plugin && !self.is_suppressed && !self.is_floating
     }
 
-    /// A live terminal pane that belongs in the listing feed. Floating panes are
-    /// included because agent discovery follows visible terminals, while
-    /// geometry and reconcile use [`Self::is_terminal`] to exclude overlays.
     pub(super) fn is_listed_pane(&self) -> bool {
         !self.is_plugin && !self.is_suppressed && !self.is_held && !self.exited
     }
 
-    /// A terminal pane Zellij reads and writes by id: held and exited panes
-    /// count, plugin and suppressed panes do not. Pane I/O targets this set,
-    /// since Zellij takes a write or capture on a plugin id, or on a pane
-    /// another pane replaced in place, exits 0, and does nothing. A room pins
-    /// `stacked_pane_list false`, so replacement is its one source of a
-    /// suppressed pane.
     pub(super) fn holds_terminal(&self) -> bool {
         !self.is_plugin && !self.is_suppressed
     }
 
-    /// A live tiled terminal pane. Command fields may still be absent for an
-    /// implicit shell; the producer repairs raced-null fields when possible.
     pub(crate) fn is_live_terminal(&self) -> bool {
         self.is_listed_pane() && !self.is_floating
     }
 
-    /// The live foreground command last observed by the presence plugin.
     pub(super) fn foreground_command(&self) -> Option<&str> {
         self.pane_command
             .as_deref()
             .filter(|value| !value.is_empty())
     }
 
-    /// The launch command Zellij received when the pane was spawned.
     pub(super) fn spawn_command(&self) -> Option<&str> {
         self.terminal_command
             .as_deref()
             .filter(|command| !command.is_empty())
     }
 
-    /// The display command for pane projection. Title-identified sidebar
-    /// chrome wins because Zellij can omit its command fields.
     pub(super) fn display_command(&self) -> Option<String> {
         if !self.is_plugin && self.title.as_deref() == Some(SIDEBAR_CHROME_TITLE) {
             return Some(SIDEBAR_CHROME_TITLE.to_owned());
@@ -634,8 +596,6 @@ impl PaneTopologyPane {
     }
 }
 
-/// The plugin identity owner flows most recently asked Zellij to run. The
-/// topology writer gate uses it to converge overlapping build generations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresenceDesired {
     pub build: String,
@@ -671,8 +631,6 @@ pub(super) fn remove_presence_desired(runtime: &RuntimePaths) -> std::io::Result
     remove_if_present(&presence_desired_path(runtime))
 }
 
-/// Remove a previous incarnation's topology cache and desired-presence record
-/// before a freshly created Zellij session reads or writes either file.
 pub(super) fn clear_birth_presence_state(runtime: &RuntimePaths) -> crate::mux::Result<()> {
     let _guard = crate::disk::lock::WorkspaceLock::acquire_with_timeout(
         &runtime.topology_writer_lock(),
@@ -684,15 +642,10 @@ pub(super) fn clear_birth_presence_state(runtime: &RuntimePaths) -> crate::mux::
     Ok(())
 }
 
-/// Path of the Zellij presence-plugin topology cache, beside the producer's
-/// `snapshot.json` pane frame. The topology cache is Zellij's pane roster; the
-/// normal producer frame still carries the rendered view-model.
 pub(crate) fn pane_topology_cache_path(runtime: &RuntimePaths) -> PathBuf {
     runtime.lane_path("pane-topology.json")
 }
 
-/// Publish the plugin-provided pane topology. Cache-class: rename atomic, no
-/// fsync, rebuilt by the next presence event or by the CLI fallback.
 pub fn write_pane_topology_cache(
     runtime: &RuntimePaths,
     cache: &PaneTopologyCache,
@@ -707,8 +660,6 @@ fn read_topology_json<T: serde::de::DeserializeOwned>(runtime: &RuntimePaths) ->
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Read a same-session topology cache regardless of freshness. `None` means
-/// absent, unreadable, or for another session.
 pub fn read_pane_topology_cache(
     runtime: &RuntimePaths,
     session: &str,
@@ -733,9 +684,6 @@ fn produced_at_is_fresh(produced_at_ms: u64, now_ms: u64, min_produced_at_ms: Op
     fresh && new_enough
 }
 
-/// Read only the pushed client view and `produced_at_ms` from
-/// `pane-topology.json`, skipping pane-roster deserialization, and join
-/// per-client input and mode records when fresh and not withheld.
 pub(super) fn read_fresh_cached_client_view(
     runtime: &RuntimePaths,
     session: &str,
@@ -762,10 +710,6 @@ struct PaneTopologyWriterOnly {
     writer: Option<TopologyWriter>,
 }
 
-/// Read only the pushed writer build from a fresh same-session
-/// `pane-topology.json`, skipping pane-roster deserialization and ignoring
-/// `clients_withheld`. Returns `None` when absent, stale, another session,
-/// or when the writer carries no build digest.
 pub(super) fn read_fresh_cached_writer_build(
     runtime: &RuntimePaths,
     session: &str,
@@ -778,13 +722,6 @@ pub(super) fn read_fresh_cached_writer_build(
     cache.writer?.build
 }
 
-/// Whether a same-session plugin topology payload is young enough to use as
-/// Zellij's roster. The window matches the presence liveness window so one
-/// normal keepalive jitter does not fail a read. Normal verification pulls use
-/// no topology floor: the wake that asks for verification has already written
-/// the topology payload it carries. The optional floor requires a topology at
-/// least as new as the observation the caller reacts to; structural reconcile
-/// reads the live pane list instead.
 pub fn pane_topology_cache_is_fresh(
     cache: &PaneTopologyCache,
     now_ms: u64,

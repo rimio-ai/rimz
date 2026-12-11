@@ -393,11 +393,6 @@ fn native_scrollback_installs_zellij_stock_keys_exiting_to_locked() {
     );
 }
 
-/// Each bundled keymap's wire is checked in, so the presence plugin's own
-/// tests can prove its renderer keeps every bind. After a deliberate change,
-/// rewrite them with `RIMZ_KEYMAP_FIXTURES=update cargo nextest run -p rimz
-/// --lib --all-features -E 'test(=<this test>)'`; `cargo xtask test` strips
-/// the variable.
 #[test]
 fn bundled_keymap_wires_match_their_plugin_fixtures() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/zellij-keymaps");
@@ -580,7 +575,6 @@ fn global_chords_propagate_to_sticky_modes_with_mode_precedence_and_locked_prefi
     let locked_j = steps(&wire, "locked", "Alt j");
     let mut errors = Vec::new();
     for mode in ["tmux", "pane", "tab", "resize", "move"] {
-        // Non-colliding normal actions carry a leading locked step and reuse locked's step.
         let want_x = json!([{"mode": "locked"}, locked_x[0]]);
         let got_x = key_occurrences(&wire, mode, "Alt x");
         if got_x != vec![want_x.clone()] {
@@ -591,14 +585,11 @@ fn global_chords_propagate_to_sticky_modes_with_mode_precedence_and_locked_prefi
         if got_t != vec![want_t.clone()] {
             errors.push(format!("{mode} Alt t: got {got_t:?}, want [{want_t}]"));
         }
-        // Mode-switching normal actions carry no leading locked step.
         let want_m = json!([{"mode": "move"}]);
         let got_m = key_occurrences(&wire, mode, "Alt m");
         if got_m != vec![want_m.clone()] {
             errors.push(format!("{mode} Alt m: got {got_m:?}, want [{want_m}]"));
         }
-        // Sticky mode precedence: `tmux` binds `Alt p` itself (`palette.commands`); other sticky
-        // modes inherit `Alt p` -> `mode.prefix` with no leading locked step.
         let got_p = key_occurrences(&wire, mode, "Alt p");
         let want_p = if mode == "tmux" {
             json!([{"palette": "commands"}, {"mode": "locked"}])
@@ -608,7 +599,6 @@ fn global_chords_propagate_to_sticky_modes_with_mode_precedence_and_locked_prefi
         if got_p != vec![want_p.clone()] {
             errors.push(format!("{mode} Alt p: got {got_p:?}, want [{want_p}]"));
         }
-        // Sticky mode precedence on a user collision in `pane`.
         let got_j = key_occurrences(&wire, mode, "Alt j");
         let want_j = if mode == "pane" {
             json!([{"action": ["MoveFocus", "Down"]}])
@@ -625,7 +615,6 @@ fn global_chords_propagate_to_sticky_modes_with_mode_precedence_and_locked_prefi
 #[test]
 fn global_chords_win_in_scroll_trio_with_scroll_to_bottom_exit_and_no_duplicates() {
     let mut errors = Vec::new();
-    // Bundled collision: `tmux` keymap prefix `Ctrl+b` replaces native scroll/search `Ctrl b`.
     let tmux = wire("[room]\nstyle='rimz'\n[keys]\nkeymap='tmux'\n");
     let tmux_j = steps(&tmux, "locked", "Alt j");
     for mode in ["scroll", "entersearch", "search"] {
@@ -642,7 +631,6 @@ fn global_chords_win_in_scroll_trio_with_scroll_to_bottom_exit_and_no_duplicates
             errors.push(format!("tmux {mode} Alt j: got {got_j:?}, want [{want_j}]"));
         }
     }
-    // Non-colliding native scroll key stays intact.
     for mode in ["scroll", "search"] {
         let got_f = key_occurrences(&tmux, mode, "Ctrl f");
         let want_f = json!([{"action": ["PageScrollDown"]}]);
@@ -653,8 +641,6 @@ fn global_chords_win_in_scroll_trio_with_scroll_to_bottom_exit_and_no_duplicates
         }
     }
 
-    // Vi scrollback collision (`Ctrl+d`), a removed normal key (`Alt+x = "none"`), and a mode
-    // bind (`Alt+m`).
     let vi = wire(concat!(
         "[room]\nstyle='rimz'\n",
         "[keys.bind.normal]\n",
@@ -680,7 +666,6 @@ fn global_chords_win_in_scroll_trio_with_scroll_to_bottom_exit_and_no_duplicates
         }
     }
 
-    // Entersearch collision (`Ctrl+c` under native scrollback).
     let native_c = wire(concat!(
         "[room]\nstyle='rimz'\n",
         "[keys]\nkeymap='tmux'\n",
@@ -742,8 +727,6 @@ fn every_bundled_keymap_binds_each_normal_key_once_per_mode_and_reuses_its_step(
                     }
                 }
             }
-            // A propagated bind ends with the locked bind's own step, so it shares that
-            // step's `commands` entry instead of adding one per mode.
             for mode in ["scroll", "entersearch", "search"] {
                 for locked in mode_binds(&wire, "locked") {
                     let key = locked["key"].as_str().unwrap();

@@ -1,5 +1,3 @@
-//! Zellij [`MuxBackend`](crate::mux::MuxBackend) trait implementation.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -44,12 +42,10 @@ use serde::Deserialize;
 pub(super) struct RawTab {
     pub(super) name: String,
     pub(super) tab_id: u64,
-    /// The tab's current index, from 0; `go-to-tab` counts from 1.
     #[serde(default)]
     pub(super) position: Option<u64>,
     #[serde(default)]
     selectable_tiled_panes_count: u64,
-    /// Some client is viewing this tab.
     #[serde(default)]
     active: bool,
     #[serde(default)]
@@ -73,11 +69,8 @@ pub(super) struct RawListedPane {
     is_suppressed: bool,
     #[serde(default)]
     is_floating: bool,
-    /// Stable Zellij tab id accepted by `new-pane --tab-id`.
     #[serde(default)]
     tab_id: Option<u64>,
-    /// Current on-screen tab position. Every supported Zellij emits it; a
-    /// listing without it falls back to `tab_id`.
     #[serde(default)]
     tab_position: Option<u64>,
     #[serde(default)]
@@ -98,8 +91,6 @@ pub(super) struct RawListedPane {
     pub(super) title: Option<String>,
     #[serde(default)]
     terminal_command: Option<String>,
-    /// Live foreground command, falling back to the pane shell, that Zellij
-    /// reads from the pane's pty for every listing.
     #[serde(default)]
     pane_command: Option<String>,
     #[serde(default)]
@@ -210,8 +201,6 @@ pub(super) fn deadline_remaining(deadline: Instant) -> Option<Duration> {
 
 fn split_direction(direction: SplitDirection) -> &'static str {
     match direction {
-        // Zellij 0.45-0.46 has no left-of-anchor split: `--direction left`
-        // still places the new pane right of the anchor.
         SplitDirection::Left | SplitDirection::Right => "right",
         SplitDirection::Down => "down",
     }
@@ -256,7 +245,6 @@ impl ZellijBackend {
             .and_then(super::parse_version)
     }
 
-    /// False when the version is unknown or does not parse.
     fn version_at_least(&self, floor: (u32, u32, u32)) -> bool {
         self.parsed_version()
             .is_some_and(|version| version >= floor)
@@ -419,8 +407,6 @@ impl ZellijBackend {
             .map(|(tab_id, _, _)| tab_id)
     }
 
-    /// The stable id and current name of the tab holding `pane`, from one
-    /// listing.
     fn tab_for_pane_within(
         &self,
         session_name: &str,
@@ -494,7 +480,6 @@ impl ZellijBackend {
                 remaining = deadline_remaining(deadline).ok_or_else(timeout_error)?;
             }
             let output = spec.run_with_timeout(remaining).map_err(|err| match err {
-                // A rerun runs on what is left of the budget; the caller reads its own bound.
                 MuxErr::Timeout { program, args, .. } => MuxErr::Timeout {
                     program,
                     args,
@@ -756,8 +741,6 @@ impl ZellijBackend {
         let theme = &config.theme;
         let named =
             |tab: &RawTab| crate::theme::strip_status_glyph_suffix(&tab.name, theme) == tab_name;
-        // Zellij numbers a new tab after the highest live id, so a tab closed
-        // mid-call can hand its id over: an id held under another name is new.
         let before = tabs
             .iter()
             .filter(|tab| named(tab))
@@ -850,11 +833,6 @@ impl ZellijBackend {
         opts: &SidebarPaneOptions,
         background_views: &[DaemonView],
     ) -> Result<()> {
-        // Wait for the birth layout's resume tabs to materialize before reading
-        // their live panes and recording owners. Ownership follows the tab's
-        // name, not pending-recovery confirmation, so every live tab named by a
-        // planned resume label gets its owner even when a namesake group is
-        // short.
         let _ = self.confirm_resume_tabs(&opts.session_name, &opts.resume_tabs);
         let labels = opts
             .resume_tabs
@@ -891,7 +869,6 @@ impl ZellijBackend {
     }
 
     fn close_unconfirmed_tab(&self, session: &str, tab: u64) {
-        // Only a new named tab proven by topology reaches cleanup.
         if let Err(error) = self
             .zellij_action(session)
             .args(["close-tab", "--tab-id", &tab.to_string()])
@@ -945,11 +922,6 @@ impl ZellijBackend {
         )
     }
 
-    /// The viewport a CLI floating pane opens over: the one every viewed tab
-    /// shares, since the pane lands in the last-active client's tab and the
-    /// listing cannot say which that is. One bounded attempt, not the retrying
-    /// [`Self::list_tabs`]; `None` when no tab is viewed, the viewed tabs
-    /// disagree, a size is zero, or the read fails.
     fn popup_area(&self, session: &str) -> Option<PopupArea> {
         let output = self
             .zellij_action(session)
@@ -966,8 +938,6 @@ impl ZellijBackend {
     }
 }
 
-/// Each live tab's name and its work panes: the terminal panes still running,
-/// besides the sidebar and floating overlays.
 pub(super) fn live_tab_shapes(
     panes: &[RawListedPane],
     theme: &crate::config::ThemeConfig,
@@ -1075,7 +1045,6 @@ impl MuxBackend for ZellijBackend {
     }
 
     fn attach_may_drop_early(&self) -> bool {
-        // Zellij #5630 retires client ids instead of reusing a recently removed one.
         self.parsed_version()
             .is_some_and(|version| version < (0, 46, 0))
     }
@@ -1088,13 +1057,10 @@ impl MuxBackend for ZellijBackend {
     }
 
     fn attach_readonly_command(&self, name: &str) -> CommandSpec {
-        // Zellij has no read-only attach; broadcast ttyd drops all client input.
         self.attach_existing_command(name)
     }
 
     fn detach(&self, _name: &str) -> Result<()> {
-        // Zellij detaches a client of the caller's own session, whatever room
-        // `_name` is: naming another session would detach someone else's.
         let session = self.resolve_session(None)?;
         self.zellij_action(&session).arg("detach").run().map(|_| ())
     }
@@ -1106,10 +1072,6 @@ impl MuxBackend for ZellijBackend {
     fn list_sessions_within(&self, timeout: std::time::Duration) -> Result<Vec<String>> {
         let spec = self.cmd().arg("list-sessions");
         let listing = super::session::session_listing(&spec, timeout)?;
-        // Output lines look like `name [Created Ns ago]` for live sessions, or
-        // `name [Created Ns ago] (EXITED - attach to resurrect)` for stopped
-        // sessions. `list_sessions` is the live-session set used by `rimz list`
-        // and `rimz reload`, so filter resurrectable corpses out here.
         let mut sessions = listing
             .lines()
             .filter_map(live_session_name_from_line)
@@ -1228,11 +1190,7 @@ impl MuxBackend for ZellijBackend {
 
     fn split_pane(&self, opts: SplitPaneOptions) -> Result<Option<PaneId>> {
         let target = opts.target;
-        // Resolved once, before anything is spawned: the split and both of its
-        // focus helpers address this one session.
         let session = self.resolve_session(target.session_name())?;
-        // Workspace-scoped focus restoration belongs to a target that names
-        // the room; the caller's own session may be another room's.
         let focus_workspace = target
             .session_name()
             .and(opts.env.get(crate::workspace::ENV_WORKSPACE_ID))
@@ -1275,15 +1233,6 @@ impl MuxBackend for ZellijBackend {
                 spec = spec.args(["--direction", split_direction(direction)]);
             }
         }
-        // The CLI pane context anchors a spawn only under `--no-focus`: a
-        // focus-taking directional spawn splits the last-active client's
-        // focused pane, whatever `ZELLIJ_PANE_ID` and `--tab-id` name. On
-        // 0.45+ a directional session-pane split is therefore always spawned
-        // unfocused, and a focus-taking one jumps to the pane it made. On 0.44
-        // an anchored stack uses `--near-current-pane` and lets
-        // `ZELLIJ_PANE_ID` imply the tab; directional spawns silently no-op
-        // with that flag and keep resolving a stable tab id, which places a
-        // focus-taking one beside the client's focused pane in that tab.
         if let (
             SplitTarget::SessionPane {
                 session_name,
@@ -1318,9 +1267,6 @@ impl MuxBackend for ZellijBackend {
             spec = spec.args(["--cwd".to_owned(), cwd]);
         }
         if let Some(command) = opts.command {
-            // Zellij's `new-pane` has no env flag, so inject the requested vars
-            // through an `env KEY=VALUE …` prefix — the cross-backend match for
-            // tmux's native `-e` (see the backend env-injection parity tests).
             let command = env_prefixed(&opts.env, command);
             if let Some((program, args)) = command.split_first() {
                 spec = spec
@@ -1332,10 +1278,6 @@ impl MuxBackend for ZellijBackend {
         let created = super::raw_pane::parse_new_pane_id(&String::from_utf8_lossy(&spawned.stdout))
             .map(PaneId::from);
         if focus_spawned {
-            // The pane is running, so a lost jump never fails the split. The
-            // jump is bare: a focus intent naming a pane no renderer has
-            // observed yet is invalidated, and a renderer that clears it
-            // before dispatch cancels the jump.
             match &created {
                 Some(created) => {
                     if let Err(err) = self.focus_pane(created, Some(&session)) {
@@ -1391,8 +1333,6 @@ impl MuxBackend for ZellijBackend {
 
     fn focus_pane(&self, pane: &PaneId, session: Option<&str>) -> Result<()> {
         let target = zellij_action_target(pane)?;
-        // `focus-pane-id <raw>` first ships in Zellij 0.44.1, one reason the
-        // floor sits above 0.44.0.
         let session = self.resolve_session(session)?;
         let spec = self.zellij_action(&session).arg("focus-pane-id");
         spec.arg(target).run().map(|_| ())
@@ -1417,8 +1357,6 @@ impl MuxBackend for ZellijBackend {
         let session =
             session.ok_or_else(|| output_error("fullscreen toggle requires a session name"))?;
         let target = zellij_action_target(pane)?;
-        // One server action: a presence pipe reaches every plugin copy, and each
-        // unmuted copy would toggle the pane again.
         self.zellij_action(session)
             .args(["toggle-fullscreen", "--pane-id", &target])
             .run()
@@ -1474,9 +1412,6 @@ impl MuxBackend for ZellijBackend {
             spec = spec.arg("-a");
         }
         if lines.is_some() {
-            // The `-f`/`--full` flag dumps the entire scrollback. Zellij does
-            // not expose a "last N lines" cap at the CLI level, so any non-None
-            // request maps onto "include scrollback" before the shared tail cut.
             spec = spec.arg("-f");
         }
         spec = spec.args(["-p".to_owned(), target]);
@@ -1522,7 +1457,6 @@ impl MuxBackend for ZellijBackend {
     fn paste_text(&self, pane: &PaneId, session: &str, text: &str) -> Result<()> {
         let target = zellij_action_target(pane)?;
         let payload = paste_payload(text);
-        // Chunk the complete byte stream so small pastes remain one command.
         let bytes = BRACKET_PASTE_OPEN
             .bytes()
             .chain(payload.bytes())
@@ -1551,18 +1485,6 @@ impl MuxBackend for ZellijBackend {
         opts: &SidebarPaneOptions,
         background_views: &[DaemonView],
     ) -> Result<()> {
-        // Zellij places a left pane only at session birth, so the sidebar is
-        // injected only by (re)creating the session from a layout. Leading
-        // background views (`dashboard`) lead the session (born first through
-        // 0.45.x, or born after the focused tab and moved left to position 0
-        // while detached on 0.46+); trailing views (`rimzd`) sit after the
-        // birth tabs:
-        //   - Absent: first birth.
-        //   - Exited: `attach` would resurrect a stale serialized layout (wrong geometry, suspended
-        //     command panes), so delete and rebirth.
-        //   - Live: launch reaches this only when an in-place add into a tab without a sidebar
-        //     deferred because no client is attached, and a detached screen drops that mount. A
-        //     sidebar-less rimz session is non-functional, so rebirth it.
         match self.session_state(&opts.session_name) {
             SessionLiveness::Absent => self.create_session_with_sidebar(opts, background_views),
             SessionLiveness::Exited => {
@@ -1599,9 +1521,7 @@ impl MuxBackend for ZellijBackend {
 
     fn probe_session_health(&self, name: &str) -> Result<SessionHealth> {
         Ok(match self.session_state(name) {
-            // Nothing to attach to — a fresh birth will produce a clean room.
             SessionLiveness::Absent => SessionHealth::Healthy,
-            // Even a plain `attach` would resurrect a serialized, suspended layout.
             SessionLiveness::Exited => SessionHealth::Stuck,
             SessionLiveness::Live => self.live_session_health(name),
         })
@@ -1613,18 +1533,9 @@ impl MuxBackend for ZellijBackend {
         background_views: &[DaemonView],
     ) -> Result<SessionHealth> {
         let state = self.session_state(&opts.session_name);
-        // A stale topology cache is not evidence that a live room is stuck, but
-        // a direct native listing must answer before attach. Its payload is not
-        // used as topology truth here.
         if matches!(state, SessionLiveness::Live) {
             return Ok(self.live_session_health(&opts.session_name));
         }
-        // Absent → first birth; Exited → delete and rebirth from the layout so
-        // the room comes up clean and RUNNING (with serialization off, a rebirth
-        // can never resurrect). A rebirth that still fails to talk to Zellij
-        // reads as Stuck so the caller runs or reports the reset path; a
-        // command that outlived its deadline is refused instead, since a reset
-        // would drive more commands at the same wedged binary.
         let rebirth = || -> Result<()> {
             if !matches!(state, SessionLiveness::Absent) {
                 self.delete_session(&opts.session_name)?;
@@ -1651,9 +1562,6 @@ impl MuxBackend for ZellijBackend {
     }
 
     fn purge_resurrection_cache(&self, name: &str) -> Vec<PathBuf> {
-        // `delete-session --force` already drops the serialized session, but a
-        // crashed server can leave the cache behind with no live session to
-        // delete, so reset removes it directly as well.
         let spec = self.cmd();
         let Some(cache_dir) = super::session_index::zellij_cache_dir_for_spec(&spec) else {
             return Vec::new();
@@ -1702,7 +1610,6 @@ impl MuxBackend for ZellijBackend {
         let restoration = client_restoration_target(&panes, &client_view);
         let plan = super::super::plan_reconcile(&views, &live, scope);
         let planned_closes = plan.close_panes();
-        // Bare reload's pass repairs no geometry of a sidebar it did not add.
         let off_spec = if scope == ReconcileScope::MountMissing {
             Vec::new()
         } else {
@@ -1713,8 +1620,6 @@ impl MuxBackend for ZellijBackend {
         }
 
         let mut report = SidebarRecovery::default();
-        // A detached screen can drop the mount while leaving its serve pair
-        // alive. Closes remain safe, but adds and geometry actions must defer.
         let detached = (plan.has_adds() || !off_spec.is_empty())
             && !self.session_has_attached_client(&opts.session_name);
         if !detached {
@@ -1749,8 +1654,6 @@ impl MuxBackend for ZellijBackend {
                 }
                 if !replacing.is_empty() {
                     replacements.push((tab_id, added.pane.clone(), replacing.to_vec()));
-                    // The new pane cannot own the dock until its old neighbour
-                    // closes. Account for its final geometry after execution.
                     return Ok(ReconcileAddOutcome::Verified(added.pane));
                 }
                 Ok(match added.dock {
@@ -1852,8 +1755,6 @@ impl MuxBackend for ZellijBackend {
         if plan.is_empty() {
             return Ok(report);
         }
-        // Closing the pane a client views moves its focus, which may land on
-        // the surviving sidebar; return it to the tab's work pane afterwards.
         let restoration = client_restoration_target(&listing.panes, &listing.client_view);
         if let Some(failure) = execute_close_plan(plan, &mut report, |pane| {
             self.close_pane(session_name, pane)
@@ -1887,14 +1788,9 @@ impl MuxBackend for ZellijBackend {
 
     fn open_background_view(&self, opts: &BackgroundViewOptions) -> Result<BackgroundViewLaunch> {
         let session = &opts.sidebar.session_name;
-        // Idempotent on the tab name. The lead position is owned by session birth
-        // ([`Self::open_sidebar`] with a `daemon`): `rimz start` births the session
-        // with this tab already leading, so the common case is a no-op here. A
-        // failed query propagates rather than risk a duplicate launch.
         if self.session_has_named_tab(session, &opts.view.name)? {
             return Ok(BackgroundViewLaunch::AlreadyRunning);
         }
-        // Without an attached client, a late tab's layout panes never materialize.
         if !self.session_has_attached_client(session) {
             return Ok(BackgroundViewLaunch::Deferred);
         }
@@ -1902,15 +1798,6 @@ impl MuxBackend for ZellijBackend {
         let restore = (!no_focus)
             .then(|| self.focus_restore_target(session, Some(&opts.sidebar.workspace_id)))
             .flatten();
-        // Late add: the session was born without this background view (e.g. a
-        // host became available after first start, or the user reopened a
-        // closed dashboard). Late adds append like any new tab — leading is a
-        // birth-time property on Zellij. `--layout` gives the tab its
-        // `sidebar | pane_0 | pane_1 | ...` shape directly (bypassing the tab
-        // template, so the sidebar is spelled out). Zellij can drop transient
-        // `new-tab` mutations under load, so keep the temp layout alive until
-        // the named tab is confirmed. Each pane carries its own `cwd`, so no
-        // tab-level `--cwd` is needed.
         let layout = TempLayoutFile::new(render_background_view_layout(opts)?)?;
         let tab_id = self.new_layout_tab(session, &opts.view.name, &layout, no_focus)?;
         let runtime = self.runtime_paths_for_workspace(opts.sidebar.workspace_id.clone())?;
@@ -1947,8 +1834,6 @@ impl MuxBackend for ZellijBackend {
                 panes: tab.pane_count(),
             })
             .collect::<Vec<_>>();
-        // Zellij applies a session layout asynchronously, so a tab may list
-        // before its panes do.
         let deadline = Instant::now() + super::NEW_TAB_MATERIALIZE_WINDOW;
         let mut last_observed = None;
         while let Some(remaining) = deadline_remaining(deadline) {
@@ -2001,8 +1886,6 @@ impl MuxBackend for ZellijBackend {
     }
 
     fn open_tab(&self, opts: &TabOptions) -> Result<()> {
-        // Before 0.45, new-tab always takes focus. Restore the single client
-        // view afterward, or fall back to the lead tab when it cannot resolve.
         let no_focus = !opts.focus && self.supports_no_focus();
         let restore = (!opts.focus && !no_focus)
             .then(|| {
@@ -2201,8 +2084,6 @@ pub(super) fn moves_to_place_after(anchor_position: u64, tab_count: u64) -> u64 
         .saturating_sub(anchor_position.saturating_add(1))
 }
 
-/// One authoritative listing for the sidebar planner: the client view read
-/// before it, and `live` sampled once after it.
 struct SidebarListing {
     client_view: ClientView,
     panes: Vec<PaneTopologyPane>,
