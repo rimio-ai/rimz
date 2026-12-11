@@ -6014,6 +6014,22 @@ fn repeat_pin_drops_on_query_edit_and_row_move_returning_to_normal_resolution() 
         ]),
         "cancelling picker without editing must keep repeat pin"
     );
+
+    let mut confirmed = make_late_tree_repeat();
+    let query_before = confirmed.query.clone();
+    confirmed.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    confirmed.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(confirmed.query, query_before);
+    assert_eq!(
+        confirmed.selected_action().map(|a| a.args),
+        Some(vec![
+            "agents".to_owned(),
+            "launch".to_owned(),
+            "brainstormer".to_owned(),
+        ]),
+        "confirming a picker choice that leaves the query unchanged must keep repeat pin"
+    );
+
     edited.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 10);
     press_text(&mut edited, " --bg");
     assert_eq!(

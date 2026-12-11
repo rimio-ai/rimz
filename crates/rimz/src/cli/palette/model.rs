@@ -1472,6 +1472,10 @@ impl PaletteState {
 
     fn commit_raw_query(&mut self, updated_raw: String, removal_notice: Option<Notice>) {
         let new_query = format!("+{updated_raw}");
+        if new_query == self.query {
+            self.notice = removal_notice;
+            return;
+        }
         let mut new_cursor = self.cursor.min(new_query.len());
         while new_cursor > 0 && !new_query.is_char_boundary(new_cursor) {
             new_cursor -= 1;
