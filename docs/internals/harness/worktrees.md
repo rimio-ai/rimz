@@ -136,11 +136,11 @@ Head resolution picks one of four strategies:
 | Condition | Strategy | Branch | Pushes |
 | --- | --- | --- | --- |
 | `--branch` given, or the name was branch-style | Review-only | The requested branch, at the exact PR head commit | Not configured |
-| `origin` has no supported forge CLI, or `gh`/`tea` is not installed | Review-only | Derived from the worktree name | Not configured, and the reason is reported |
+| `origin` has no supported forge CLI, or `gh`/`gt` is not installed | Review-only | Derived from the worktree name | Not configured, and the reason is reported |
 | The forge CLI reports a same-repository head | Same-repository | The PR head branch | Upstream is `origin/<branch>`, the PR's own branch |
 | The forge CLI reports a fork head | Fork | The head branch, or `<owner>/<branch>` when that name is taken | `branch.<b>.remote` is the fork URL, `branch.<b>.merge` the head ref |
 
-The forge module owns the head query: `ForgeCli::pr_head_args` builds the `gh pr view` or `tea api` call, and `decode_pr_head` parses it. The same-repository decision uses the CLI's cross-repository verdict when it has one, and otherwise compares the head repository with the `origin` slug, case-insensitively.
+The forge module owns the head query: `crates/rimz/src/forge.rs::ForgeCli::pr_head_args` builds the `gh pr view` or `gt api` call (passing `-R <origin URL> --no-input` from `crates/rimz/src/forge.rs::RemoteRepo::origin_url`, which strips HTTP(S) userinfo while keeping SSH URLs verbatim; see [gt-reference.md](../../externals/forge/gt-reference.md)), and `crates/rimz/src/forge.rs::ForgeCli::decode_pr_head` parses it. The same-repository decision uses the CLI's cross-repository verdict when it has one, and otherwise compares the head repository with the `origin` slug, case-insensitively.
 
 Review-only and fork checkouts fetch the forge's PR ref (`Forge::pr_refspec`) into a per-process temporary ref, `refs/rimz/pr/<N>-<pid>-<nonce>`, resolve its object id, and delete the ref through a `Drop` guard. Shared `FETCH_HEAD` never decides the checkout, so concurrent PR checkouts cannot cross-contaminate. A same-repository checkout fetches `refs/heads/<branch>` into `origin/<branch>` instead. Every network call is bounded: `PR_HEAD_COMMAND_TIMEOUT` (10 seconds) for the forge CLI query and `PR_FETCH_TIMEOUT` (120 seconds) for a fetch, which runs with `GIT_TERMINAL_PROMPT=0` so a credential prompt fails instead of hanging a launch.
 
