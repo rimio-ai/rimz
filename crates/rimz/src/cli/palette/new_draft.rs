@@ -442,6 +442,7 @@ pub(super) struct DraftSummary {
     pub(super) effective_model_label: String,
     pub(super) described_model: Option<ModelEntry>,
     pub(super) effective_provider: String,
+    pub(super) effective_brand_key: Option<String>,
     pub(super) harness: Option<String>,
     pub(super) effort_status: EffortAuthority,
     pub(super) effort: Option<String>,
@@ -458,6 +459,15 @@ pub(super) struct DraftSummary {
     pub(super) prompt: Option<String>,
     pub(super) has_explicit_tier: bool,
     pub(super) query_slots: QuerySlots,
+}
+
+impl DraftSummary {
+    pub(super) fn title_provider(&self) -> Option<(&str, Option<&str>)> {
+        (!self.effective_provider.is_empty()).then_some((
+            self.effective_provider.as_str(),
+            self.effective_brand_key.as_deref(),
+        ))
+    }
 }
 
 pub(super) struct NewDraftView {
@@ -1572,6 +1582,7 @@ fn project_form_and_strip(
         effective_model_label: model_label,
         described_model,
         effective_provider,
+        effective_brand_key: brand_key,
         harness: fields.harness.clone(),
         effort_status: effort.status,
         effort: fields.effort.clone(),

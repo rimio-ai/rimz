@@ -5,7 +5,7 @@ expression: buffer_text(&buffer)
   Agents  [+ New]  > Commands                                                             rimz-7552
  + brain -w stage-file█                                                                           3
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
- RECENT                                                2  │ brainstormer · claude
+ RECENT                                                2  │ brainstormer · antigravity
 ▶  brainstormer · neon · high      antigravity   ×9   2h  │ ───────────────────────────────────────
    brainstormer · opus · high           claude   ×6   1d  │   model   neon  → antigravity    ← opus
  PROFILES                                              1  │   effort  high
@@ -17,16 +17,16 @@ expression: buffer_text(&buffer)
                                                           │   prompt  none
                                                           │ ───────────────────────────────────────
                                                           │ LAUNCH FAILED · exit 1
-                                                          │ rimz: warning: worktree `stage-file`
-                                                          │ has uncommitted changes
-                                                          │ 2 modified files in
-                                                          │ /workspace/rimz-worktrees/stage-file
                                                           │ error: worktree `stage-file` has work
                                                           │ in progress; launch fresh with `rimz
                                                           │ agents brainstormer -w stage-file
                                                           │ --existing`
                                                           │ worktree `stage-file`: created 2h ago
                                                           │ last agent activity: 15m ago
+                                                          │ rimz: warning: worktree `stage-file`
+                                                          │ has uncommitted changes
+                                                          │ 2 modified files in
+                                                          │ /workspace/rimz-worktrees/stage-file
                                                           │
                                                           │
                                                           │

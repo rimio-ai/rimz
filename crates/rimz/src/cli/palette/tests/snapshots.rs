@@ -263,6 +263,9 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             let prov_x = find_substring_x(&recents, 5, "antigravity");
             assert_eq!(recents[(prov_x, 5)].fg, agy_brand);
 
+            let title_x = find_substring_x(&moved, 3, "antigravity");
+            assert_eq!(moved[(title_x, 3)].fg, agy_brand);
+
             let mark_y = (0..moved.area.height)
                 .find(|&row| row_text(&moved, row).contains("← opus"))
                 .expect("details pane must show ← opus");

@@ -7101,13 +7101,23 @@ fn launch_result_blocks_keep_tail_and_mark_top_cut_when_overflowing() {
             .iter()
             .position(|(_, _, text)| text == "LAUNCH FAILED · exit 1")
             .expect("LAUNCH FAILED header");
-        let (cut_y, start_x, ref cut_text) = lines[hdr_pos + 1];
-        assert_eq!(
-            cut_text, "…",
-            "overflowing LAUNCH FAILED block must mark top cut with one `…` line: {lines:?}"
+        let first_line = &lines[hdr_pos + 1].2;
+        assert!(
+            first_line.starts_with("error: agent name `worker`"),
+            "LAUNCH FAILED block must list error lines first: {lines:?}"
         );
+        let (cut_y, start_x, ref cut_text) = *lines
+            .iter()
+            .rev()
+            .find(|(_, _, text)| !text.is_empty())
+            .expect("last non-empty line in LAUNCH FAILED block");
+        assert!(
+            cut_text.ends_with('…'),
+            "overflowing LAUNCH FAILED block must cut at the end with `…`: {lines:?}"
+        );
+        let ell_x = start_x + (cut_text.chars().count().saturating_sub(1)) as u16;
         let expected_fg = if no_color { Color::Reset } else { muted };
-        assert_eq!(buf[(start_x, cut_y)].fg, expected_fg);
+        assert_eq!(buf[(ell_x, cut_y)].fg, expected_fg);
 
         let block: String = lines[hdr_pos + 1..]
             .iter()
@@ -7116,12 +7126,13 @@ fn launch_result_blocks_keep_tail_and_mark_top_cut_when_overflowing() {
             .join(" ");
         assert!(
             block.contains("agent name `worker` is already in use")
-                && block.contains("pick another name"),
-            "LAUNCH FAILED block must keep the error at the end:\n{block}"
+                && block.contains("pick another name")
+                && block.contains("notice line 01"),
+            "LAUNCH FAILED block must show error first followed by leading warnings:\n{block}"
         );
         assert!(
-            !block.contains("notice line 01"),
-            "leading warning head must be elided:\n{block}"
+            !block.contains("notice line 16"),
+            "trailing warning tail must be elided:\n{block}"
         );
     }
 
@@ -7134,10 +7145,41 @@ fn launch_result_blocks_keep_tail_and_mark_top_cut_when_overflowing() {
     );
 
     let tight_buf = fixtures::render_state_buffer(&mut failed, 80, 18, true);
-    let tight_text = fixtures::buffer_text(&tight_buf);
+    let tight_lines = detail_lines(&tight_buf);
+    let tight_hdr = tight_lines
+        .iter()
+        .position(|(_, _, text)| text == "LAUNCH FAILED · exit 1")
+        .expect("1-line LAUNCH FAILED header");
+    let tight_line = &tight_lines[tight_hdr + 1].2;
     assert!(
-        tight_text.contains("… ") && tight_text.contains("-n <name>"),
-        "1-line LAUNCH FAILED block must still show cut marker and tail:\n{tight_text}"
+        tight_line.starts_with("error: agent name") && tight_line.ends_with('…'),
+        "1-line LAUNCH FAILED block must keep error head and end-cut marker: {tight_line:?}"
+    );
+
+    let tight_needs_stderr =
+        "error: worktree `old-spike` is not RimZ-managed; confirm before entering\n";
+    let mut tight_needs = launch_state(setup(), Some("/project"));
+    let summary = tight_needs.current_launch_summary().unwrap();
+    tight_needs.begin_launch(summary);
+    tight_needs.finish_launch(LaunchChildOutcome::from_exit(
+        Some(i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE)),
+        tight_needs_stderr.to_owned(),
+    ));
+    let tight_needs_buf = fixtures::render_state_buffer(&mut tight_needs, 80, 18, true);
+    let tight_needs_lines = detail_lines(&tight_needs_buf);
+    let tight_needs_hdr = tight_needs_lines
+        .iter()
+        .position(|(_, _, text)| text == "NEEDS AN ANSWER")
+        .expect("1-line NEEDS AN ANSWER header");
+    let tight_needs_line = &tight_needs_lines[tight_needs_hdr + 1].2;
+    assert!(
+        tight_needs_line.starts_with("… ") && tight_needs_line.ends_with("answer."),
+        "1-line wrapped_tail must not clip sentence end: {tight_needs_line:?}"
+    );
+    assert_eq!(
+        tight_needs_line.matches('…').count(),
+        1,
+        "1-line wrapped_tail must not append a trailing ellipsis: {tight_needs_line:?}"
     );
 
     let long_clause = (1..=18)
@@ -10069,5 +10111,162 @@ fn resolve_recent_efforts_uses_room_availability_for_tier_fallback() {
         setup.resolved_efforts.get(&key).map(String::as_str),
         Some(expected_effort),
         "resolve_recent_efforts must resolve with the room so recents match launcher effort"
+    );
+}
+
+#[test]
+fn details_title_shows_effective_provider_when_model_switches_and_keeps_profile_row_kind() {
+    use rimz::theme::{Palette, resolve_provider_brand};
+
+    let config = ThemeConfig::default();
+    let palette = Palette::resolve(&config, config.effective_theme_mode().depth(true));
+    let agy_brand = crate::cli::render::tui_color(
+        resolve_provider_brand("antigravity", &config.providers).tone(&palette),
+    );
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain --model neon");
+    let buf = fixtures::render_state_buffer(&mut state, 100, 30, false);
+    let text = fixtures::buffer_text(&buf);
+    let title_row = text.lines().nth(3).expect("details title row");
+    assert!(
+        title_row.contains("brainstormer · antigravity"),
+        "details title must show effective provider antigravity: {title_row:?}"
+    );
+    assert!(
+        text.contains("brainstormer") && text.contains("claude · opus · high"),
+        "PROFILES row must keep profile's own kind:\n{text}"
+    );
+    let agy_x = title_row
+        .find("antigravity")
+        .map(|byte| title_row[..byte].chars().count() as u16)
+        .expect("antigravity in title row");
+    assert_eq!(buf[(agy_x, 3)].fg, agy_brand);
+}
+
+#[test]
+fn exact_profile_match_leads_under_best_match_header_without_repeating_group_headers() {
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let coder_key = CombinationKey::for_profile("coder").unwrap();
+    let coder_slim_key = CombinationKey::for_profile("coder-slim").unwrap();
+    let brain_neon_key = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("neon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let history = FoldedHistory {
+        pins: vec![RecentRow {
+            key: coder_key.clone(),
+            member_keys: vec![coder_key],
+            pinned: true,
+            stats: None,
+        }],
+        recents: vec![
+            RecentRow {
+                key: coder_slim_key.clone(),
+                member_keys: vec![coder_slim_key],
+                pinned: false,
+                stats: None,
+            },
+            RecentRow {
+                key: brain_neon_key.clone(),
+                member_keys: vec![brain_neon_key],
+                pinned: false,
+                stats: None,
+            },
+        ],
+        config_path: "~/.rimz/config.toml".to_owned(),
+        load_notice: None,
+    };
+
+    let with_coder_profiles = |history: FoldedHistory| {
+        let mut state = picker_test_state(None, history);
+        let mut setup = state.launch_setup().expect("setup").clone();
+        setup.profiles.push(Profile {
+            name: "coder".to_owned(),
+            kind: "claude".to_owned(),
+            brand_kind: Some("claude".to_owned()),
+            model: "fable".to_owned(),
+            tier: None,
+            effort: "high".to_owned(),
+            fast: false,
+            description: "Coder".to_owned(),
+        });
+        setup.profiles.push(Profile {
+            name: "coder-slim".to_owned(),
+            kind: "antigravity".to_owned(),
+            brand_kind: Some("antigravity".to_owned()),
+            model: "neon".to_owned(),
+            tier: None,
+            effort: "xhigh".to_owned(),
+            fast: false,
+            description: "Coder slim".to_owned(),
+        });
+        setup.profiles.sort_by(|a, b| a.name.cmp(&b.name));
+        state.set_launch_state(LaunchDataState::Ready(Box::new(setup)));
+        state
+    };
+
+    let mut coder_state = with_coder_profiles(history.clone());
+    press_text(&mut coder_state, "coder");
+    let coder_text = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut coder_state,
+        100,
+        30,
+        true,
+    ));
+    let left_col: Vec<String> = coder_text
+        .lines()
+        .skip(3)
+        .take(12)
+        .map(|line| line.split('│').next().unwrap_or(line).trim_end().to_owned())
+        .collect();
+    assert_eq!(
+        left_col[0].trim(),
+        "BEST MATCH",
+        "exact block header has no count: {left_col:?}"
+    );
+    assert!(left_col[1].contains("coder"), "{left_col:?}");
+    assert!(left_col[2].contains("coder"), "{left_col:?}");
+    assert!(
+        left_col[3].trim_start().starts_with("RECENT") && left_col[3].trim_end().ends_with('1'),
+        "{left_col:?}"
+    );
+    assert!(left_col[4].contains("coder-slim"), "{left_col:?}");
+    assert!(
+        left_col[5].trim_start().starts_with("PROFILES") && left_col[5].trim_end().ends_with('1'),
+        "{left_col:?}"
+    );
+    assert!(left_col[6].contains("coder-slim"), "{left_col:?}");
+    assert_eq!(
+        left_col
+            .iter()
+            .filter(|l| l.trim_start().starts_with("RECENT"))
+            .count(),
+        1,
+        "RECENT header must appear once: {left_col:?}"
+    );
+    assert_eq!(
+        left_col
+            .iter()
+            .filter(|l| l.trim_start().starts_with("PROFILES"))
+            .count(),
+        1,
+        "PROFILES header must appear once: {left_col:?}"
+    );
+
+    let mut prefix_state = with_coder_profiles(history);
+    press_text(&mut prefix_state, "brain");
+    let prefix_text = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut prefix_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        !prefix_text.contains("BEST MATCH"),
+        "non-exact prefix filter must not show BEST MATCH:\n{prefix_text}"
     );
 }

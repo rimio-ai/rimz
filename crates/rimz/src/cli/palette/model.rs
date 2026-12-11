@@ -175,6 +175,13 @@ impl MatchHighlight {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NewSection {
+    BestMatch,
+    Recent,
+    Profiles,
+}
+
 pub(super) struct Entry {
     pub(super) id: String,
     pub(super) label: String,
@@ -184,6 +191,7 @@ pub(super) struct Entry {
     pub(super) kind: Option<String>,
     pub(super) group: Option<CommandGroup>,
     pub(super) new_row: Option<NewRowRef>,
+    pub(super) new_section: Option<NewSection>,
     pub(super) recent_display: Option<RecentDisplay>,
     pub(super) highlight: Option<MatchHighlight>,
     pub(super) action: Option<Action>,
@@ -302,6 +310,25 @@ pub(super) fn extract_failure_notice(exit_code: Option<i32>, stderr: &str) -> St
         Some(code) => format!("exit {code}"),
         None => "terminated by signal".to_owned(),
     }
+}
+
+fn reorder_failure_stderr(stderr: &str) -> String {
+    let mut error_lines = Vec::new();
+    let mut other_lines = Vec::new();
+    let mut in_error = false;
+    for line in stderr.trim().lines() {
+        if line.starts_with("error:") {
+            in_error = true;
+            error_lines.push(line);
+        } else if in_error && line.starts_with("  ") {
+            error_lines.push(line);
+        } else {
+            in_error = false;
+            other_lines.push(line);
+        }
+    }
+    error_lines.extend(other_lines);
+    error_lines.join("\n")
 }
 
 /// The snapshot's addressable agents, which every card looks its identity up in.
@@ -550,6 +577,7 @@ fn command(
         kind: None,
         group: Some(group),
         new_row: None,
+        new_section: None,
         recent_display: None,
         highlight: None,
         action: Some(action),
@@ -705,6 +733,7 @@ fn card_entry(card: &Candidate, highlight: Option<MatchHighlight>) -> Entry {
         kind: (!card.kind.is_empty()).then(|| card.kind.clone()),
         group: None,
         new_row: None,
+        new_section: None,
         recent_display: None,
         highlight,
         action: Some(if card.pane.is_some() {
@@ -928,11 +957,11 @@ impl PaletteState {
             }
             LaunchChildOutcome::Failed { exit_code, stderr } => {
                 let summary = extract_failure_notice(exit_code, &stderr);
-                let detail_raw = stderr.trim();
-                let detail = if detail_raw.is_empty() {
+                let detail = reorder_failure_stderr(&stderr);
+                let detail = if detail.is_empty() {
                     summary.clone()
                 } else {
-                    detail_raw.to_owned()
+                    detail
                 };
                 self.launch_exec = LaunchExecState::Failed(LaunchFailure {
                     exit_code,
@@ -2445,6 +2474,7 @@ impl PaletteState {
         let (filter, _rest) = split_new_query(raw_query);
 
         let recent_entry = |row_ref: NewRowRef,
+                            section: NewSection,
                             row: &RecentRow,
                             profile: &Profile,
                             display: RecentDisplay,
@@ -2457,24 +2487,28 @@ impl PaletteState {
             kind: display.brand_key.clone(),
             group: None,
             new_row: Some(row_ref),
+            new_section: Some(section),
             recent_display: Some(display),
             highlight,
             action: None,
         };
-        let profile_entry =
-            |idx: usize, profile: &Profile, highlight: Option<MatchHighlight>| Entry {
-                id: format!("profile:{}", profile.name),
-                label: profile.name.clone(),
-                meta: profile.display_model(&setup.catalog).into_owned(),
-                #[cfg(test)]
-                detail: profile.description.clone(),
-                kind: (!profile.kind.is_empty()).then(|| profile.kind.clone()),
-                group: None,
-                new_row: Some(NewRowRef::Profile(idx)),
-                recent_display: None,
-                highlight,
-                action: None,
-            };
+        let profile_entry = |idx: usize,
+                             section: NewSection,
+                             profile: &Profile,
+                             highlight: Option<MatchHighlight>| Entry {
+            id: format!("profile:{}", profile.name),
+            label: profile.name.clone(),
+            meta: profile.display_model(&setup.catalog).into_owned(),
+            #[cfg(test)]
+            detail: profile.description.clone(),
+            kind: (!profile.kind.is_empty()).then(|| profile.kind.clone()),
+            group: None,
+            new_row: Some(NewRowRef::Profile(idx)),
+            new_section: Some(section),
+            recent_display: None,
+            highlight,
+            action: None,
+        };
 
         let mut entries = Vec::new();
         let all_recents = setup
@@ -2498,10 +2532,17 @@ impl PaletteState {
                     continue;
                 };
                 let display = setup.recent_display(&row.key, profile);
-                entries.push(recent_entry(row_ref, row, profile, display, None));
+                entries.push(recent_entry(
+                    row_ref,
+                    NewSection::Recent,
+                    row,
+                    profile,
+                    display,
+                    None,
+                ));
             }
             for (idx, profile) in setup.profiles.iter().enumerate() {
-                entries.push(profile_entry(idx, profile, None));
+                entries.push(profile_entry(idx, NewSection::Profiles, profile, None));
             }
             return entries;
         }
@@ -2520,6 +2561,11 @@ impl PaletteState {
                 let display = setup.recent_display(&row.key, profile);
                 let matched = score_recent(filter, row, profile, &display, &setup.catalog)?;
                 let exact = profile.name.eq_ignore_ascii_case(filter);
+                let section = if exact {
+                    NewSection::BestMatch
+                } else {
+                    NewSection::Recent
+                };
                 let rank = matched.rank();
                 let highlight = MatchHighlight::from_indices(
                     MatchField::Recent(matched.field),
@@ -2528,7 +2574,7 @@ impl PaletteState {
                 Some((
                     exact,
                     rank,
-                    recent_entry(row_ref, row, profile, display, highlight),
+                    recent_entry(row_ref, section, row, profile, display, highlight),
                 ))
             })
             .partition(|(exact, _, _)| *exact);
@@ -2542,12 +2588,17 @@ impl PaletteState {
             .filter_map(|(idx, profile)| {
                 let matched = score_profile(filter, profile, &setup.catalog)?;
                 let exact = profile.name.eq_ignore_ascii_case(filter);
+                let section = if exact {
+                    NewSection::BestMatch
+                } else {
+                    NewSection::Profiles
+                };
                 let rank = matched.rank();
                 let highlight = MatchHighlight::from_indices(
                     MatchField::Profile(matched.field),
                     matched.matched.indices,
                 );
-                Some((exact, rank, profile_entry(idx, profile, highlight)))
+                Some((exact, rank, profile_entry(idx, section, profile, highlight)))
             })
             .partition(|(exact, _, _)| *exact);
         exact_profiles.sort_by_key(|(_, rank, _)| Reverse(*rank));

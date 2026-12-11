@@ -5,11 +5,11 @@ expression: buffer_text(&buffer)
   Agents  [+ New]  > Commands                                                             rimz-7552
  + brainstormer --model neon -w stage-file█                                                       3
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
- RECENT                                                2  │ brainstormer · claude
+ BEST MATCH                                               │ brainstormer · antigravity
 ▶  brainstormer · neon · high      antigravity   ×9   2h  │ ───────────────────────────────────────
    brainstormer · opus · high           claude   ×6   1d  │   model   neon  → antigravity    ← opus
- PROFILES                                              1  │   effort  high
-   brainstormer    claude · opus · high                   │   where   stage-file  worktree   ← main
+   brainstormer    claude · opus · high                   │   effort  high
+                                                          │   where   stage-file  worktree   ← main
                                                           │   open    new tab
                                                           │   mode    profile default
                                                           │   fast    not on antigravity
@@ -17,16 +17,16 @@ expression: buffer_text(&buffer)
                                                           │   prompt  none
                                                           │ ───────────────────────────────────────
                                                           │ LAUNCH FAILED · exit 1
-                                                          │ rimz: warning: worktree `stage-file`
-                                                          │ has uncommitted changes
-                                                          │ 2 modified files in
-                                                          │ /workspace/rimz-worktrees/stage-file
                                                           │ error: worktree `stage-file` has work
                                                           │ in progress; launch fresh with `rimz
                                                           │ agents brainstormer -w stage-file
                                                           │ --existing`
                                                           │ worktree `stage-file`: created 2h ago
                                                           │ last agent activity: 15m ago
+                                                          │ rimz: warning: worktree `stage-file`
+                                                          │ has uncommitted changes
+                                                          │ 2 modified files in
+                                                          │ /workspace/rimz-worktrees/stage-file
                                                           │
                                                           │
                                                           │
