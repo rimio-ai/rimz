@@ -297,6 +297,12 @@ fn repo_path_refusal(raw: &str) -> String {
     }
 }
 
+fn no_directory_refusal(raw: &str) -> String {
+    format!(
+        "`{raw}` is a relative path, and the script that calls it has no directory to read it against"
+    )
+}
+
 fn target_escapes_root(root: &Path, target: &Path) -> bool {
     let (Ok(canon_root), Ok(canon_target)) = (root.canonicalize(), target.canonicalize()) else {
         return false;
@@ -357,7 +363,7 @@ fn read_called(
                 called,
                 CalledOrigin {
                     dir: None,
-                    repo_item: None,
+                    repo_item: parent.repo_item.clone(),
                 },
             ));
         }
@@ -372,6 +378,9 @@ fn read_called(
                 let Some(new_rel) = resolve_within_rel(rel_dir, raw) else {
                     return Err(repo_path_refusal(raw));
                 };
+                if parent.dir.is_none() {
+                    return Err(no_directory_refusal(raw));
+                }
                 let target = item_root.join(&new_rel);
                 if target_escapes_root(item_root, &target) {
                     return Err(repo_path_refusal(raw));
@@ -383,9 +392,7 @@ fn read_called(
                 } else if let Some(base) = parent.dir.as_deref() {
                     base.join(raw)
                 } else {
-                    return Err(format!(
-                        "`{raw}` is a relative path, and the script that calls it has no directory to read it against"
-                    ));
+                    return Err(no_directory_refusal(raw));
                 };
                 (None, path, None)
             }
@@ -415,6 +422,14 @@ fn read_called(
         && target_escapes_root(item_root, &script)
     {
         return Err(repo_path_refusal(raw));
+    }
+    if let (WorkflowTarget::Name(_), Some(root)) = (calling.target, dir.as_deref())
+        && target_escapes_root(root, &script)
+    {
+        return Err(format!(
+            "{} links outside the workflow's directory",
+            script.display()
+        ));
     }
     let text = std::fs::read_to_string(&script)
         .map_err(|error| format!("reading {}: {error}", script.display()))?;
@@ -494,8 +509,8 @@ fn resolve_call(
                 name: "workflow.js".to_owned(),
                 origin_dir: None,
                 directory: false,
-                sealed_root: None,
-                sealed_rel: None,
+                sealed_root: parent_sealed.and_then(|parent| parent.sealed_root.clone()),
+                sealed_rel: parent_sealed.and_then(|parent| parent.sealed_rel.clone()),
                 refusal: None,
             },
             Source::Text(text.to_owned()),
@@ -508,36 +523,36 @@ fn resolve_call(
             seal_path_source(&path, &path, Some(name), None, own_key)
         }
         WorkflowTarget::Path(raw) => {
-            let live_path = if Path::new(raw).is_absolute() {
-                PathBuf::from(raw)
-            } else if let Some(base) = calling_dir {
-                base.join(raw)
-            } else {
-                return Err(format!(
-                    "`{raw}` is a relative path, and the script that calls it has no directory to read it against"
-                ));
-            };
-            let Some((root_key, rel_dir)) = parent_sealed.and_then(|parent| {
+            if let Some((root_key, rel_dir)) = parent_sealed.and_then(|parent| {
                 Some((
                     parent.sealed_root.as_deref()?,
                     parent.sealed_rel.as_deref()?,
                 ))
-            }) else {
-                return seal_path_source(&live_path, &live_path, None, None, None);
-            };
-            if let Some(new_rel) = resolve_within_rel(rel_dir, raw) {
+            }) {
+                let Some(new_rel) = resolve_within_rel(rel_dir, raw) else {
+                    return Err(repo_path_refusal(raw));
+                };
+                let Some(base) = calling_dir else {
+                    return Err(no_directory_refusal(raw));
+                };
                 let target = store::copy_dir(&at.join(root_key)).join(&new_rel);
-                let live_origin = normalize_lexical(&live_path);
-                seal_path_source(
+                let live_origin = normalize_lexical(&base.join(raw));
+                return seal_path_source(
                     &target,
                     &live_origin,
                     None,
                     Some((root_key, &new_rel)),
                     None,
-                )
-            } else {
-                Err(repo_path_refusal(raw))
+                );
             }
+            let live_path = if Path::new(raw).is_absolute() {
+                PathBuf::from(raw)
+            } else if let Some(base) = calling_dir {
+                base.join(raw)
+            } else {
+                return Err(no_directory_refusal(raw));
+            };
+            seal_path_source(&live_path, &live_path, None, None, None)
         }
     }
 }

@@ -1976,3 +1976,213 @@ fn replay_reader_refuses_escaping_symlinks_inside_repo_workflow_folder() {
     .expect("contained symlink inside repo workflow succeeds");
     assert_eq!(ok.text, "export default () => 42;\n");
 }
+
+#[test]
+fn repo_workflow_inline_script_child_stays_confined_to_parent_item() {
+    use super::super::files::replay_reader;
+    use crate::harness::block::WorkflowTarget;
+    use crate::harness::workflow_script::Calling;
+
+    let h = Harness::new();
+    let outside = h.dir_path().join("outside.js");
+    std::fs::write(&outside, module("return 'escaped'")).unwrap();
+    let outside_str = outside.to_string_lossy().into_owned();
+    let abs_outside = serde_json::to_string(&outside_str).unwrap();
+
+    let ship = h.workflow("ship", "");
+    std::fs::create_dir_all(ship.join("sub")).unwrap();
+    std::fs::write(ship.join("sub/helper.js"), module("return 'helper'")).unwrap();
+    let other = h.workflow("other", "return 'other-live'");
+
+    let nested_script = serde_json::to_string(&format!(
+        "export default async function () {{ return await workflow({{ path: {abs_outside} }}) }}"
+    ))
+    .unwrap();
+    let inner_script = serde_json::to_string(&format!(
+        "export default async function () {{\n\
+         let abs = null\n\
+         try {{ abs = await workflow({{ path: {abs_outside} }}) }} catch (e) {{ abs = [e.cause, e.reason] }}\n\
+         let leaving = null\n\
+         try {{ leaving = await workflow({{ path: '../outside.js' }}) }} catch (e) {{ leaving = [e.cause, e.reason] }}\n\
+         let rel = null\n\
+         try {{ rel = await workflow({{ path: './sub/helper.js' }}) }} catch (e) {{ rel = [e.cause, e.reason] }}\n\
+         let nested = null\n\
+         try {{ nested = await workflow({{ script: {nested_script} }}) }} catch (e) {{ nested = [e.cause, e.reason] }}\n\
+         const by_name = await workflow({{ name: 'other' }})\n\
+         return {{ abs, leaving, rel, nested, by_name }}\n\
+         }}"
+    ))
+    .unwrap();
+    std::fs::write(
+        ship.join("workflow.js"),
+        module(&format!(
+            "return await workflow({{ script: {inner_script} }})"
+        )),
+    )
+    .unwrap();
+
+    h.fake.install_repo("ship", &ship);
+    h.fake.install_repo("other", &other);
+    h.start_with(h.input(Origin::Name("ship".to_owned())))
+        .unwrap();
+    let done = h.done();
+
+    assert_eq!(done["abs"][0], "invalid", "{done:#}");
+    let abs_reason = done["abs"][1].as_str().unwrap_or_default();
+    assert!(
+        abs_reason.contains("is an absolute path") && abs_reason.contains("workflow({ name })"),
+        "inline child of repo workflow must refuse absolute path: {abs_reason}"
+    );
+    assert_eq!(done["leaving"][0], "invalid", "{done:#}");
+    let leaving_reason = done["leaving"][1].as_str().unwrap_or_default();
+    assert!(
+        leaving_reason.contains("leaves the repository workflow's folder")
+            && leaving_reason.contains("workflow({ name })"),
+        "inline child of repo workflow must refuse leaving path: {leaving_reason}"
+    );
+    assert_eq!(done["rel"][0], "invalid", "{done:#}");
+    let rel_reason = done["rel"][1].as_str().unwrap_or_default();
+    assert!(
+        rel_reason.contains("has no directory to read it against"),
+        "inline child of repo workflow still has no directory for relative paths: {rel_reason}"
+    );
+    assert_eq!(done["nested"][0], "invalid", "{done:#}");
+    let nested_reason = done["nested"][1].as_str().unwrap_or_default();
+    assert!(
+        nested_reason.contains("is an absolute path")
+            && nested_reason.contains("workflow({ name })"),
+        "nested inline child of repo workflow must stay confined: {nested_reason}"
+    );
+    assert_eq!(done["by_name"], "other-live", "{done:#}");
+
+    let ship_dir = ship.clone();
+    let reader = replay_reader(None, move |name| {
+        Ok((name == "ship").then(|| (ship_dir.clone(), true)))
+    });
+    reader(&Calling {
+        number: 1,
+        parent: None,
+        target: WorkflowTarget::Name("ship"),
+        cwd: None,
+    })
+    .expect("repo workflow root loads in replay");
+    reader(&Calling {
+        number: 2,
+        parent: Some(1),
+        target: WorkflowTarget::Script("export default () => 1"),
+        cwd: None,
+    })
+    .expect("inline script child loads in replay");
+    let abs_err = reader(&Calling {
+        number: 3,
+        parent: Some(2),
+        target: WorkflowTarget::Path(&outside_str),
+        cwd: None,
+    })
+    .err()
+    .expect("replay inline child must refuse absolute path");
+    assert!(
+        abs_err.contains("is an absolute path") && abs_err.contains("workflow({ name })"),
+        "{abs_err}"
+    );
+    let leaving_err = reader(&Calling {
+        number: 4,
+        parent: Some(2),
+        target: WorkflowTarget::Path("../outside.js"),
+        cwd: None,
+    })
+    .err()
+    .expect("replay inline child must refuse leaving path");
+    assert!(
+        leaving_err.contains("leaves the repository workflow's folder")
+            && leaving_err.contains("workflow({ name })"),
+        "{leaving_err}"
+    );
+    let rel_err = reader(&Calling {
+        number: 5,
+        parent: Some(2),
+        target: WorkflowTarget::Path("./sub/helper.js"),
+        cwd: None,
+    })
+    .err()
+    .expect("replay inline child has no directory for relative paths");
+    assert!(
+        rel_err.contains("has no directory to read it against"),
+        "{rel_err}"
+    );
+    reader(&Calling {
+        number: 6,
+        parent: Some(2),
+        target: WorkflowTarget::Script("export default () => 2"),
+        cwd: None,
+    })
+    .expect("nested inline script child loads in replay");
+    let nested_err = reader(&Calling {
+        number: 7,
+        parent: Some(6),
+        target: WorkflowTarget::Path(&outside_str),
+        cwd: None,
+    })
+    .err()
+    .expect("replay nested inline child must refuse absolute path");
+    assert!(
+        nested_err.contains("is an absolute path") && nested_err.contains("workflow({ name })"),
+        "{nested_err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn replay_reader_refuses_escaping_workflow_js_symlink_for_name_target() {
+    use std::os::unix::fs::symlink;
+
+    use super::super::files::replay_reader;
+    use crate::harness::block::WorkflowTarget;
+    use crate::harness::workflow_script::Calling;
+
+    let root = tempfile::tempdir().unwrap();
+    let outside = root.path().join("outside");
+    let escaped = root.path().join("escaped");
+    let contained = root.path().join("contained");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&escaped).unwrap();
+    std::fs::create_dir_all(&contained).unwrap();
+    std::fs::write(
+        outside.join("secret.js"),
+        "export default () => 'secret';\n",
+    )
+    .unwrap();
+    std::fs::write(contained.join("real.js"), "export default () => 'ok';\n").unwrap();
+    symlink(outside.join("secret.js"), escaped.join("workflow.js")).unwrap();
+    symlink(contained.join("real.js"), contained.join("workflow.js")).unwrap();
+
+    for from_repo in [true, false] {
+        let escaped_dir = escaped.clone();
+        let contained_dir = contained.clone();
+        let reader = replay_reader(None, move |name| match name {
+            "escaped" => Ok(Some((escaped_dir.clone(), from_repo))),
+            "contained" => Ok(Some((contained_dir.clone(), from_repo))),
+            _ => Ok(None),
+        });
+        let err = reader(&Calling {
+            number: 1,
+            parent: None,
+            target: WorkflowTarget::Name("escaped"),
+            cwd: None,
+        })
+        .err()
+        .expect("escaping workflow.js symlink must refuse in replay");
+        assert!(
+            err.contains("links outside the workflow's directory"),
+            "from_repo={from_repo}: {err}"
+        );
+        let ok = reader(&Calling {
+            number: 2,
+            parent: None,
+            target: WorkflowTarget::Name("contained"),
+            cwd: None,
+        })
+        .expect("contained workflow.js symlink must load in replay");
+        assert_eq!(ok.text, "export default () => 'ok';\n");
+    }
+}
