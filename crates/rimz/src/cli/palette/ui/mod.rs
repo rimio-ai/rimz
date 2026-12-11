@@ -148,6 +148,38 @@ impl PaletteTheme {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ScrollState {
+    pub(super) offset: usize,
+}
+
+impl ScrollState {
+    pub(super) fn clamp(&mut self, total: usize, viewport: usize) {
+        let max_offset = total.saturating_sub(viewport);
+        if self.offset > max_offset {
+            self.offset = max_offset;
+        }
+    }
+
+    pub(super) fn scroll_by(&mut self, delta: isize, total: usize, viewport: usize) {
+        let max_offset = total.saturating_sub(viewport);
+        let next = if delta < 0 {
+            self.offset.saturating_sub(delta.unsigned_abs())
+        } else {
+            self.offset.saturating_add(delta as usize)
+        };
+        self.offset = next.min(max_offset);
+    }
+
+    pub(super) fn can_up(self) -> bool {
+        self.offset > 0
+    }
+
+    pub(super) fn can_down(self, total: usize, viewport: usize) -> bool {
+        self.offset + viewport < total
+    }
+}
+
 #[derive(Clone, Copy)]
 struct FrameLayout {
     large: bool,
@@ -161,6 +193,10 @@ struct FrameLayout {
 
 impl FrameLayout {
     fn compute(area: Rect) -> Option<Self> {
+        Self::compute_with_takeover(area, false)
+    }
+
+    fn compute_with_takeover(area: Rect, full_width: bool) -> Option<Self> {
         if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
             return None;
         }
@@ -170,7 +206,7 @@ impl FrameLayout {
         let footer_y = area.bottom() - 1;
         let bottom_y = footer_y - 1;
         let body_h = bottom_y.saturating_sub(body_y);
-        let (list_w, sep_x, details_area) = if large {
+        let (list_w, sep_x, details_area) = if large && !full_width {
             let lw = ((usize::from(area.width) * 58 + 50) / 100) as u16;
             let sx = area.x + lw;
             let dw = area.width.saturating_sub(lw + 1);
@@ -214,7 +250,10 @@ pub(super) fn render(
         return None;
     }
     let buf = frame.buffer_mut();
-    let Some(layout) = FrameLayout::compute(area) else {
+    let full_width_takeover = state
+        .takeover()
+        .is_some_and(super::model::BodyTakeover::is_full_width);
+    let Some(layout) = FrameLayout::compute_with_takeover(area, full_width_takeover) else {
         render_too_small(buf, area, theme);
         return None;
     };
@@ -232,13 +271,23 @@ pub(super) fn render(
     render_tabs(buf, area, state, theme);
     render_input(buf, area, state, &view, theme);
 
-    if layout.has_top_rule
-        && let Some(sep_x) = layout.sep_x
-    {
-        render_horizontal_rule(buf, area.x, area.y + 2, area.width, sep_x, '┬', theme);
+    if layout.has_top_rule {
+        render_horizontal_rule(
+            buf,
+            area.x,
+            area.y + 2,
+            area.width,
+            layout.sep_x,
+            '┬',
+            theme,
+        );
     }
 
-    list::render_list(buf, layout.list_area, state, &view, theme);
+    if let Some(plan) = state.plan_view_mut() {
+        super::plan::render_plan_view(buf, layout.list_area, plan, theme);
+    } else {
+        list::render_list(buf, layout.list_area, state, &view, theme);
+    }
 
     if let (Some(sep_x), Some(details_area)) = (layout.sep_x, layout.details_area) {
         let rule_style = theme.rule();
@@ -252,11 +301,17 @@ pub(super) fn render(
         state.active_notice_with_draft_and_picker(view.new_draft, view.picker_view)
     {
         render_notice(buf, area.x, layout.bottom_y, area.width, &notice, theme);
-    } else if layout.large
-        && let Some(sep_x) = layout.sep_x
-    {
-        render_horizontal_rule(buf, area.x, layout.bottom_y, area.width, sep_x, '┴', theme);
-    } else {
+    } else if layout.large {
+        render_horizontal_rule(
+            buf,
+            area.x,
+            layout.bottom_y,
+            area.width,
+            layout.sep_x,
+            '┴',
+            theme,
+        );
+    } else if !full_width_takeover {
         details::render_strip(
             buf,
             Rect::new(area.x, layout.bottom_y, area.width, 1),
@@ -330,8 +385,24 @@ fn render_input(
     theme: &PaletteTheme,
 ) {
     let y = area.y + 1;
+    if state.plan_view().is_some() {
+        let left_limit = area.right().saturating_sub(1);
+        let query_body = state.query.strip_prefix('+').unwrap_or("").trim();
+        render_query_breadcrumb(
+            buf,
+            area.x + 1,
+            y,
+            left_limit,
+            "+",
+            query_body,
+            "plan",
+            0,
+            theme,
+        );
+        return;
+    }
     let active_kind = state.field.as_ref().map(|f| f.kind);
-    let launching = state.is_launching();
+    let launching = state.is_launching() || state.is_checking();
     let count_text = if let Some(kind) = active_kind {
         (!kind.is_text()).then(|| {
             view.picker_view
@@ -375,38 +446,21 @@ fn render_input(
     let mut x = area.x + 1;
 
     if let Some(kind) = active_kind {
-        x = put_str(buf, x, y, left_limit, "+", theme.accent());
-        x = put_str(buf, x, y, left_limit, " ", theme.body());
-        let avail = usize::from(left_limit.saturating_sub(x));
         let query_body = state.query.strip_prefix('+').unwrap_or("").trim();
         let field_label = format!("{}: ", kind.label());
-        let label_w = UnicodeWidthStr::width(field_label.as_str());
-        let min_input = if avail >= 30 { 12 } else { 6 }.min(avail);
-        if !query_body.is_empty() {
-            let query_w = UnicodeWidthStr::width(query_body);
-            if query_w + 3 + label_w + min_input <= avail {
-                x = put_str(buf, x, y, left_limit, query_body, theme.muted());
-                x = put_str(buf, x, y, left_limit, " ", theme.faint());
-                x = put_str(buf, x, y, left_limit, "›", theme.faint());
-                x = put_str(buf, x, y, left_limit, " ", theme.faint());
-            } else {
-                let q_budget = avail.saturating_sub(3 + label_w + min_input);
-                if q_budget >= 3 {
-                    let cut = format!("{}…", cut_to_width(query_body.chars(), q_budget - 1));
-                    x = put_str(buf, x, y, left_limit, &cut, theme.muted());
-                    x = put_str(buf, x, y, left_limit, " ", theme.faint());
-                    x = put_str(buf, x, y, left_limit, "›", theme.faint());
-                    x = put_str(buf, x, y, left_limit, " ", theme.faint());
-                } else {
-                    x = put_str(buf, x, y, left_limit, "›", theme.faint());
-                    x = put_str(buf, x, y, left_limit, " ", theme.faint());
-                }
-            }
-        } else {
-            x = put_str(buf, x, y, left_limit, "›", theme.faint());
-            x = put_str(buf, x, y, left_limit, " ", theme.faint());
-        }
-        x = put_str(buf, x, y, left_limit, &field_label, theme.muted());
+        let avail = usize::from(left_limit.saturating_sub(x));
+        let min_input = if avail >= 32 { 12 } else { 6 }.min(avail);
+        x = render_query_breadcrumb(
+            buf,
+            x,
+            y,
+            left_limit,
+            "+",
+            query_body,
+            &field_label,
+            min_input,
+            theme,
+        );
 
         let field_avail = usize::from(left_limit.saturating_sub(x));
         let typing = !launching && (kind.is_text() || state.input_mode == InputMode::Typing);
@@ -515,18 +569,86 @@ fn put_scrolled_text(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared breadcrumb draws sigil, query, separator, and tail across pickers and takeovers"
+)]
+pub(super) fn render_query_breadcrumb(
+    buf: &mut Buffer,
+    mut x: u16,
+    y: u16,
+    left_limit: u16,
+    sigil: &str,
+    query_body: &str,
+    crumb: &str,
+    min_tail: usize,
+    theme: &PaletteTheme,
+) -> u16 {
+    if !sigil.is_empty() {
+        x = put_str(buf, x, y, left_limit, sigil, theme.accent());
+        x = put_str(buf, x, y, left_limit, " ", theme.body());
+    }
+    let avail = usize::from(left_limit.saturating_sub(x));
+    let crumb_w = UnicodeWidthStr::width(crumb);
+    if !query_body.is_empty() {
+        let query_w = UnicodeWidthStr::width(query_body);
+        if query_w + 3 + crumb_w + min_tail <= avail {
+            x = put_str(buf, x, y, left_limit, query_body, theme.muted());
+            x = put_str(buf, x, y, left_limit, " ", theme.faint());
+            x = put_str(buf, x, y, left_limit, "›", theme.faint());
+            x = put_str(buf, x, y, left_limit, " ", theme.faint());
+        } else {
+            let q_budget = avail.saturating_sub(3 + crumb_w + min_tail);
+            if q_budget >= 3 {
+                let cut = format!("{}…", cut_to_width(query_body.chars(), q_budget - 1));
+                x = put_str(buf, x, y, left_limit, &cut, theme.muted());
+                x = put_str(buf, x, y, left_limit, " ", theme.faint());
+                x = put_str(buf, x, y, left_limit, "›", theme.faint());
+                x = put_str(buf, x, y, left_limit, " ", theme.faint());
+            } else {
+                x = put_str(buf, x, y, left_limit, "›", theme.faint());
+                x = put_str(buf, x, y, left_limit, " ", theme.faint());
+            }
+        }
+    } else {
+        x = put_str(buf, x, y, left_limit, "›", theme.faint());
+        x = put_str(buf, x, y, left_limit, " ", theme.faint());
+    }
+    put_str(buf, x, y, left_limit, crumb, theme.muted())
+}
+
+pub(super) fn render_scroll_gutter(
+    buf: &mut Buffer,
+    area: Rect,
+    can_up: bool,
+    can_down: bool,
+    theme: &PaletteTheme,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let gx = area.right() - 1;
+    let style = theme.muted();
+    if can_up {
+        put_char(buf, gx, area.y, '↑', style);
+    }
+    if can_down {
+        put_char(buf, gx, area.bottom() - 1, '↓', style);
+    }
+}
+
 fn render_horizontal_rule(
     buf: &mut Buffer,
     x: u16,
     y: u16,
     width: u16,
-    sep_x: u16,
+    sep_x: Option<u16>,
     junction: char,
     theme: &PaletteTheme,
 ) {
     let style = theme.rule();
     for cx in x..x + width {
-        let ch = if cx == sep_x { junction } else { '─' };
+        let ch = if sep_x == Some(cx) { junction } else { '─' };
         put_char(buf, cx, y, ch, style);
     }
 }
@@ -568,6 +690,10 @@ fn render_footer(
         render_launching_footer(buf, x, y, width, status, theme);
         return;
     }
+    if let Some(checking) = state.checking_status() {
+        render_checking_footer(buf, x, y, width, &checking, theme);
+        return;
+    }
     let footer = state.footer_display_with_draft(view.entries, view.new_draft);
     let cmd_style = if footer.enabled {
         theme.accent()
@@ -596,6 +722,32 @@ fn render_footer(
             hx = put_str(buf, hx, y, x + width, word.as_ref(), theme.muted());
         }
     }
+}
+
+fn render_checking_footer(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    width: u16,
+    status: &super::model::CheckingStatus,
+    theme: &PaletteTheme,
+) {
+    let total_w = usize::from(width);
+    if total_w < 3 {
+        return;
+    }
+    let spinner = SPINNER_FRAMES[status.frame % SPINNER_FRAMES.len()];
+    put_char(buf, x + 1, y, spinner, theme.accent());
+    put_char(buf, x + 2, y, ' ', theme.body());
+    let text = status.footer_text();
+    put_truncated(
+        buf,
+        x + 3,
+        y,
+        total_w.saturating_sub(4),
+        &text,
+        theme.body(),
+    );
 }
 
 fn render_launching_footer(
@@ -688,6 +840,18 @@ fn footer_hints(
     picker_view: Option<&PickerView>,
 ) -> Vec<(&'static str, Cow<'static, str>)> {
     let hint = |key: &'static str, word: &'static str| (key, Cow::Borrowed(word));
+    if let Some(plan) = state.plan_view() {
+        if plan.is_error() {
+            return vec![hint("esc", "back")];
+        }
+        if !plan.is_loading() {
+            return vec![
+                hint("esc", "back"),
+                hint("↑↓", "scroll"),
+                hint("⏎", "launch"),
+            ];
+        }
+    }
     if state.is_direct_esc_close() {
         return vec![hint("esc", "close")];
     }
@@ -779,6 +943,21 @@ fn footer_hints(
                 ]
             } else {
                 vec![enter, hint("⇥", "options"), hint("esc", "for j/k")]
+            };
+        }
+        if state
+            .new_warning_ack_for(new_draft.and_then(|draft| draft.preview_key.as_ref()))
+            .is_some()
+        {
+            return if state.input_mode == InputMode::Navigating {
+                vec![
+                    hint("esc", "close"),
+                    hint("⏎", "launch anyway"),
+                    hint("/", "type"),
+                    hint("j k", "move"),
+                ]
+            } else {
+                vec![hint("⏎", "launch anyway"), hint("esc", "for j/k")]
             };
         }
         let has_plan =

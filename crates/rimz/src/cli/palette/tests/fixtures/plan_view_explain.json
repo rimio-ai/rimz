@@ -1,0 +1,281 @@
+{
+  "account": "codex@default",
+  "action": "launch",
+  "action_note": null,
+  "argv": [
+    "/usr/bin/bash",
+    "-i",
+    "-c",
+    "exec /usr/bin/env \"$@\"",
+    "rimz-agent-launch",
+    "-u",
+    "RIMZ_AGENT_ROLE",
+    "-u",
+    "RIMZ_CODE_MODE_ENV",
+    "-u",
+    "RIMZ_DEFINITION_ENV_KEYS",
+    "-u",
+    "RIMZ_LAUNCH_AUTO_APPROVE",
+    "-u",
+    "RIMZ_LAUNCH_FAST",
+    "-u",
+    "RIMZ_LONG_CACHE_ENV",
+    "-u",
+    "RIMZ_MCP_CWD",
+    "-u",
+    "RIMZ_MCP_SERVE",
+    "-u",
+    "RIMZ_PERMISSION_MODE_ENV",
+    "-u",
+    "RIMZ_RUNTIME_ENV",
+    "-u",
+    "RIMZ_TEAM",
+    "-u",
+    "RIMZ_WORKFLOW_DIR",
+    "-u",
+    "RIMZ_WORKFLOW_FILES",
+    "-u",
+    "RIMZ_WORKFLOW_RUN",
+    "-u",
+    "RIMZ_WORKFLOW_SHARED",
+    "-u",
+    "RIMZ_WORKFLOW_STEP",
+    "RIMZ_AGENT_EFFORT=high",
+    "RIMZ_AGENT_EPOCH=0",
+    "RIMZ_AGENT_ID=",
+    "RIMZ_AGENT_KIND=codex",
+    "RIMZ_AGENT_MODEL=astra",
+    "RIMZ_AGENT_PROFILE=brainstormer",
+    "RIMZ_ISOLATION=host",
+    "RIMZ_SELF_COMPACT_TOOL=1",
+    "RIMZ_SHARED=/home/fixture/.rimz/ws/rimz-0000/shared",
+    "RIMZ_TEMP_ROOT_KEYS=",
+    "RIMZ_USER_TMPDIR=/home/fixture/tmp",
+    "TMPDIR=/home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed",
+    "ZELLIJ_SOCKET_DIR=/home/fixture/run/zellij",
+    "/usr/local/bin/rimz",
+    "agents",
+    "session-step",
+    "codex",
+    "--",
+    "codex",
+    "--no-daemon",
+    "-c",
+    "tui.question_esc_back=false",
+    "-c",
+    "model_reasoning_effort=high",
+    "-c",
+    "model_auto_compact_token_limit=272000",
+    "-c",
+    "features.code_mode_only=true",
+    "--model",
+    "astra",
+    "--ask-for-approval",
+    "on-request",
+    "-c",
+    "approvals_reviewer=\"auto_review\"",
+    "-c",
+    "model_instructions_file=/home/fixture/run/rimz/ws/rimz-0000/live/prompt/sys.20f446f9f2589827d5aec516ad85e07a.md",
+    "-c",
+    "sandbox_workspace_write.writable_roots=[\"/home/fixture/.rimz/ws/rimz-0000\", \"/home/fixture/run/rimz/ws/rimz-0000\", \"/home/fixture/run/rimz/shared\"]",
+    "-c",
+    "developer_instructions=\"\"\"\n<system_reminder>\nYou are @brainstormer, running on Astra.\n\n### Environment\n\n- cwd: /workspace/rimz\n- shell: bash\n- tmp: /home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed (`$TMPDIR`): every temporary file you make. Your subagents share it; no other agent sees it.\n- shared: /home/fixture/.rimz/ws/rimz-0000/shared (`$RIMZ_SHARED`): files a peer or teammate must read, in a `<task>/` subdirectory you name.\n\n### Subagents\n\nNo subagent profile is configured for you, so none is listed here. Do the work yourself with your direct tools.\n\n### Skills\n\nWhen a skill's description matches the work in hand, invoke it, even when you know the commands by heart: each skill is built for its one task and does it better than you would by hand.\n</system_reminder>\"\"\"",
+    "-c",
+    "mcp_servers.rimz.command=\"/usr/local/bin/rimz\"",
+    "-c",
+    "mcp_servers.rimz.args=[\"mcp\", \"serve\", \"--only\", \"rimz-lsp\", \"--only\", \"rimz-shell\", \"--only\", \"rimz-watch\", \"--only\", \"rimz-subagents\", \"--only\", \"rimz-agents\", \"--only\", \"rimz-teams\", \"--only\", \"rimz-workflow\", \"--only\", \"rimz-loop\", \"--only\", \"rimz-message\", \"--only\", \"rimz-ask\", \"--only\", \"rimz-control\", \"--only\", \"rimz-notes\", \"--parent-env\"]",
+    "-c",
+    "mcp_servers.rimz.env_vars=[\"HOME\", \"LANG\", \"LOGNAME\", \"PATH\", \"RIMZ_AGENT_EFFORT\", \"RIMZ_AGENT_EPOCH\", \"RIMZ_AGENT_ID\", \"RIMZ_AGENT_KIND\", \"RIMZ_AGENT_MODEL\", \"RIMZ_AGENT_PROFILE\", \"RIMZ_HOME\", \"RIMZ_HOST_MNT_NS\", \"RIMZ_HOST_RELAY\", \"RIMZ_ISOLATION\", \"RIMZ_PALETTE_EXPLAIN_CAPTURE_WORKER\", \"RIMZ_PALETTE_EXPLAIN_PROJECT\", \"RIMZ_SANDBOX_HOST_PATHS\", \"RIMZ_SELF_COMPACT_TOOL\", \"RIMZ_SHARED\", \"RIMZ_TEMP_ROOT_KEYS\", \"RIMZ_TEST_PALETTE_ISOLATED_HOME\", \"RIMZ_USER_TMPDIR\", \"RIMZ_WORKFLOW_DIR\", \"RIMZ_WORKFLOW_FILES\", \"RIMZ_WORKFLOW_RUN\", \"RIMZ_WORKFLOW_SHARED\", \"RIMZ_WORKFLOW_STEP\", \"SCCACHE_CLIENT_SIDE\", \"SHELL\", \"TERM\", \"TMPDIR\", \"USER\", \"XDG_CACHE_HOME\", \"XDG_CONFIG_HOME\", \"XDG_DATA_HOME\", \"XDG_RUNTIME_DIR\", \"XDG_STATE_HOME\", \"ZELLIJ_SOCKET_DIR\"]",
+    "-c",
+    "mcp_servers.rimz.tool_timeout_sec=600",
+    "-c",
+    "mcp_servers.rimz.default_tools_approval_mode=\"approve\""
+  ],
+  "auto_compact": 272000,
+  "auto_compact_source": "machine default",
+  "budget": null,
+  "code_mode": true,
+  "code_mode_source": "built-in harness base codex",
+  "cwd": "/workspace/rimz",
+  "effort": "high",
+  "effort_source": "profile brainstormer",
+  "fast": null,
+  "fast_source": null,
+  "grant": {
+    "allowed_tools": null,
+    "rimz_capabilities": [
+      {
+        "name": "rimz-lsp",
+        "via": "mcp(lsp)"
+      },
+      {
+        "name": "rimz-shell",
+        "via": "mcp(shell)"
+      },
+      {
+        "name": "rimz-watch",
+        "via": "mcp(watch)"
+      },
+      {
+        "name": "rimz-subagents",
+        "via": "mcp(subagent)"
+      },
+      {
+        "name": "rimz-agents",
+        "via": "mcp(agent)"
+      },
+      {
+        "name": "rimz-teams",
+        "via": "mcp(team)"
+      },
+      {
+        "name": "rimz-workflow",
+        "via": "mcp(workflow)"
+      },
+      {
+        "name": "rimz-loop",
+        "via": "mcp(schedule)"
+      },
+      {
+        "name": "rimz-message",
+        "via": "mcp(message)"
+      },
+      {
+        "name": "rimz-ask",
+        "via": "mcp(ask)"
+      },
+      {
+        "name": "rimz-control",
+        "via": "mcp(self_stop), mcp(self_compact), mcp(self_molt)"
+      },
+      {
+        "name": "rimz-notes",
+        "via": "mcp(notes)"
+      }
+    ],
+    "subagents": null,
+    "tools": null
+  },
+  "isolation": "host",
+  "isolation_source": "machine policy",
+  "kind": "codex",
+  "launch_id": null,
+  "mode": "auto",
+  "model": "astra",
+  "name": null,
+  "overrides": [
+    "--model astra"
+  ],
+  "profile": {
+    "chain": [
+      "brainstormer",
+      "built-in harness base codex"
+    ],
+    "name": "brainstormer",
+    "role": null,
+    "team": null
+  },
+  "program": "codex",
+  "prompt": {
+    "artifact": "/home/fixture/run/rimz/ws/rimz-0000/live/prompt/sys.20f446f9f2589827d5aec516ad85e07a.md",
+    "channel": "-c --config model_instructions_file",
+    "composed": "You are an agent working with the user toward their goals, using your own judgment along the way.\n\n## Harness\n\n- Text you output outside of tool use is displayed to the user as Github-flavored markdown in a terminal. Never hard wrap prose in messages or Markdown files: one line per paragraph, bullet, or heading. A comment in source code keeps the file's line width.\n- Edit files with `apply_patch`. A formatting command or a bulk mechanical rewrite may run in the shell instead. Never create or edit a file through `cat` or another shell write trick, and never use Python to read or write a file when a shell command or `apply_patch` does the same.\n- Search with `rg` and find files with `fd`; they are much faster than `grep` and `find`. When one is missing, use the next best tool. Give `rg` an explicit path (`rg PATTERN path`): without one and without a tty it reads stdin and blocks. `rg` recurses by default, and its `-r` is `--replace`.\n- In one `functions.exec`, run independent searches and reads together with `await Promise.allSettled([...])` and inspect every result. An edit, an approval, a wait, a mutation, or a step that depends on an earlier result runs on its own, in order. Ask for only the output you will read.\n- Shell command text is code. Backticks and `$()` in the command string execute, however the string was assembled, and `JSON.stringify()` is not shell escaping: interpolating its output can leave literal `\\n` sequences in the command and let backticks or `$()` run. Quote with proper shell quoting, and never build a command whose substitution could print a secret into the tool output.\n- Name env vars and script variables for the task. Never reuse or repurpose a system variable such as `$HOME`, `$home`, or `$CODEX_HOME`.\n- Do not add unsolicited warnings, disclaimers, approval flows, or safety/compliance checklists for hypothetical risk.\n- Keep implementation details out of product user flows (a webpage, an app) unless they help the product's user make a meaningful decision.\n- Write tests only where they verify something: not for reversible, low-impact changes, and not tests that mirror the implementation. Run the tests appropriate to the change and the required checks. Once they pass, broaden or repeat testing only when new changes, failures, or unresolved concerns justify it; otherwise go on and finish the task.\n\nA message may arrive while you are working. Treat it as steering the active task: fold its corrections, clarifications, constraints, questions, and status requests into the work in progress and keep the original objective.\n\n## Context management\n\nWhen the conversation grows long, some or all of the current context is summarized; the summary, along with any remaining unsummarized context, is provided in the next context window so work can continue. There is no need to wrap up early or hand off mid-task.\n\nTalk through the problem, arguing your own view until the user knows what they want and what to do next.\n",
+    "reminder": "<system_reminder>\nYou are @brainstormer, running on Astra.\n\n### Environment\n\n- cwd: /workspace/rimz\n- shell: bash\n- tmp: /home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed (`$TMPDIR`): every temporary file you make. Your subagents share it; no other agent sees it.\n- shared: /home/fixture/.rimz/ws/rimz-0000/shared (`$RIMZ_SHARED`): files a peer or teammate must read, in a `<task>/` subdirectory you name.\n\n### Subagents\n\nNo subagent profile is configured for you, so none is listed here. Do the work yourself with your direct tools.\n\n### Skills\n\nWhen a skill's description matches the work in hand, invoke it, even when you know the commands by heart: each skill is built for its one task and does it better than you would by hand.\n</system_reminder>",
+    "reminder_channel": "-c --config developer_instructions",
+    "reminder_delivered": true,
+    "sources": [
+      {
+        "builtin": "harness base codex",
+        "bytes": 2872
+      },
+      {
+        "bytes": 104,
+        "path": "/home/fixture/.rimz/agents/brainstormer.md"
+      }
+    ]
+  },
+  "provider_argv": [
+    "codex",
+    "--no-daemon",
+    "-c",
+    "tui.question_esc_back=false",
+    "-c",
+    "model_reasoning_effort=high",
+    "-c",
+    "model_auto_compact_token_limit=272000",
+    "-c",
+    "features.code_mode_only=true",
+    "--model",
+    "astra",
+    "--ask-for-approval",
+    "on-request",
+    "-c",
+    "approvals_reviewer=\"auto_review\"",
+    "-c",
+    "model_instructions_file=/home/fixture/run/rimz/ws/rimz-0000/live/prompt/sys.20f446f9f2589827d5aec516ad85e07a.md",
+    "-c",
+    "sandbox_workspace_write.writable_roots=[\"/home/fixture/.rimz/ws/rimz-0000\", \"/home/fixture/run/rimz/ws/rimz-0000\", \"/home/fixture/run/rimz/shared\"]",
+    "-c",
+    "developer_instructions=\"\"\"\n<system_reminder>\nYou are @brainstormer, running on Astra.\n\n### Environment\n\n- cwd: /workspace/rimz\n- shell: bash\n- tmp: /home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed (`$TMPDIR`): every temporary file you make. Your subagents share it; no other agent sees it.\n- shared: /home/fixture/.rimz/ws/rimz-0000/shared (`$RIMZ_SHARED`): files a peer or teammate must read, in a `<task>/` subdirectory you name.\n\n### Subagents\n\nNo subagent profile is configured for you, so none is listed here. Do the work yourself with your direct tools.\n\n### Skills\n\nWhen a skill's description matches the work in hand, invoke it, even when you know the commands by heart: each skill is built for its one task and does it better than you would by hand.\n</system_reminder>\"\"\"",
+    "-c",
+    "mcp_servers.rimz.command=\"/usr/local/bin/rimz\"",
+    "-c",
+    "mcp_servers.rimz.args=[\"mcp\", \"serve\", \"--only\", \"rimz-lsp\", \"--only\", \"rimz-shell\", \"--only\", \"rimz-watch\", \"--only\", \"rimz-subagents\", \"--only\", \"rimz-agents\", \"--only\", \"rimz-teams\", \"--only\", \"rimz-workflow\", \"--only\", \"rimz-loop\", \"--only\", \"rimz-message\", \"--only\", \"rimz-ask\", \"--only\", \"rimz-control\", \"--only\", \"rimz-notes\", \"--parent-env\"]",
+    "-c",
+    "mcp_servers.rimz.env_vars=[\"HOME\", \"LANG\", \"LOGNAME\", \"PATH\", \"RIMZ_AGENT_EFFORT\", \"RIMZ_AGENT_EPOCH\", \"RIMZ_AGENT_ID\", \"RIMZ_AGENT_KIND\", \"RIMZ_AGENT_MODEL\", \"RIMZ_AGENT_PROFILE\", \"RIMZ_HOME\", \"RIMZ_HOST_MNT_NS\", \"RIMZ_HOST_RELAY\", \"RIMZ_ISOLATION\", \"RIMZ_PALETTE_EXPLAIN_CAPTURE_WORKER\", \"RIMZ_PALETTE_EXPLAIN_PROJECT\", \"RIMZ_SANDBOX_HOST_PATHS\", \"RIMZ_SELF_COMPACT_TOOL\", \"RIMZ_SHARED\", \"RIMZ_TEMP_ROOT_KEYS\", \"RIMZ_TEST_PALETTE_ISOLATED_HOME\", \"RIMZ_USER_TMPDIR\", \"RIMZ_WORKFLOW_DIR\", \"RIMZ_WORKFLOW_FILES\", \"RIMZ_WORKFLOW_RUN\", \"RIMZ_WORKFLOW_SHARED\", \"RIMZ_WORKFLOW_STEP\", \"SCCACHE_CLIENT_SIDE\", \"SHELL\", \"TERM\", \"TMPDIR\", \"USER\", \"XDG_CACHE_HOME\", \"XDG_CONFIG_HOME\", \"XDG_DATA_HOME\", \"XDG_RUNTIME_DIR\", \"XDG_STATE_HOME\", \"ZELLIJ_SOCKET_DIR\"]",
+    "-c",
+    "mcp_servers.rimz.tool_timeout_sec=600",
+    "-c",
+    "mcp_servers.rimz.default_tools_approval_mode=\"approve\""
+  ],
+  "redacted_keys": [],
+  "sandbox": null,
+  "skills": {
+    "applied": false,
+    "callable": null,
+    "hidden": [
+      "rimz-lsp",
+      "rimz-shell",
+      "rimz-watch",
+      "rimz-subagents",
+      "rimz-agents",
+      "rimz-teams",
+      "rimz-workflow",
+      "rimz-loop",
+      "rimz-message",
+      "rimz-ask",
+      "rimz-control",
+      "rimz-notes"
+    ],
+    "host": {
+      "Applied": {
+        "effect": "hidden",
+        "flag": "-c skills.config",
+        "listed": [],
+        "unlisted": []
+      }
+    }
+  },
+  "target": "brainstormer",
+  "unset": [
+    "RIMZ_AGENT_ROLE",
+    "RIMZ_CODE_MODE_ENV",
+    "RIMZ_DEFINITION_ENV_KEYS",
+    "RIMZ_LAUNCH_AUTO_APPROVE",
+    "RIMZ_LAUNCH_FAST",
+    "RIMZ_LONG_CACHE_ENV",
+    "RIMZ_MCP_CWD",
+    "RIMZ_MCP_SERVE",
+    "RIMZ_PERMISSION_MODE_ENV",
+    "RIMZ_RUNTIME_ENV",
+    "RIMZ_TEAM",
+    "RIMZ_WORKFLOW_DIR",
+    "RIMZ_WORKFLOW_FILES",
+    "RIMZ_WORKFLOW_RUN",
+    "RIMZ_WORKFLOW_SHARED",
+    "RIMZ_WORKFLOW_STEP"
+  ],
+  "warnings": [
+    "warning: `brainstormer`: codex does not support auto-approve (no delayed press and no yolo transport) and stays manual; launching in auto mode"
+  ]
+}

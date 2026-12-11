@@ -4,6 +4,7 @@ mod launch;
 mod model;
 mod new_draft;
 mod picker;
+mod plan;
 mod score;
 mod ui;
 
@@ -44,10 +45,11 @@ use super::usage::UsageError;
 use super::{Ctx, GlobalFlags};
 use launch::{FoldedHistory, LaunchDataState, LaunchSetup, Place, place_flag_text, same_path};
 use model::{
-    Action, ChildOutcome, Effect, KeyOutcome, LaunchChildOutcome, PaletteState, candidates,
-    command_line,
+    Action, ChildOutcome, Effect, KeyOutcome, LaunchChildOutcome, PaletteState,
+    RevalidationDecision, RevalidationTick, candidates, command_line,
 };
 use new_draft::{LaunchingSummary, PreviewEnv, PreviewRequest, PreviewWorker, has_extra_flag};
+use plan::{ExplainChildOutcome, RunningExplain};
 use ui::{PaletteTheme, render};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
@@ -545,6 +547,7 @@ fn run_terminal(
     let mut state = PaletteState::new(mode, opener, &ctx.workspace.session_name);
     let last_launch = ctx.runtime().palette_last_launch_path();
     let mut running_launch: Option<RunningLaunch> = None;
+    let mut running_explain: Option<RunningExplain> = None;
     let mut reader =
         PublishedSnapshotReader::new(ctx.runtime().clone(), &ctx.workspace.session_name, None);
     let mut launch_loader = LaunchLoader::new();
@@ -594,9 +597,35 @@ fn run_terminal(
             ));
         }
         driver.mark_dirty(launch_loader.poll(now, &mut state, Some(&mut preview_worker)));
+        if state.plan_view().is_none() {
+            running_explain = None;
+        } else if let Some(explain) = running_explain.as_mut() {
+            if let Some(outcome) = explain.poll() {
+                running_explain = None;
+                driver.mark_dirty(state.apply_explain_outcome(outcome, now));
+            } else {
+                driver.mark_dirty(state.tick_plan_loading(now));
+            }
+        }
         driver.mark_dirty(state.tick_preview_resolving(now));
+        match state.tick_revalidation(now) {
+            RevalidationTick::Idle | RevalidationTick::Waiting => {}
+            RevalidationTick::Redraw => driver.mark_dirty(true),
+            RevalidationTick::TimedOut(launch) => {
+                preview_worker.cancel_pending();
+                running_launch =
+                    spawn_launch_in_frame(ctx, &mut state, launch.summary, launch.args);
+                driver.mark_dirty(true);
+            }
+        }
         preview_worker.flush_due(now);
-        driver.mark_dirty(preview_worker.poll(&mut state, now));
+        let (preview_changed, checked_launch) = preview_worker.poll_checked(&mut state, now);
+        driver.mark_dirty(preview_changed);
+        if let Some(launch) = checked_launch {
+            preview_worker.cancel_pending();
+            running_launch = spawn_launch_in_frame(ctx, &mut state, launch.summary, launch.args);
+            driver.mark_dirty(true);
+        }
         if !driver.defer_first_refresh && now >= driver.next_refresh {
             let (changed, snapshot) = refresh(&mut state, &mut reader, ctx);
             driver.mark_dirty(changed);
@@ -627,19 +656,24 @@ fn run_terminal(
             let sync_now = Instant::now();
             let drawn_key = state.last_drawn_preview_key().cloned();
             state.sync_preview_key(drawn_key.clone(), sync_now);
-            if state.is_launching() || drawn_key.is_none() {
-                preview_worker.cancel_pending();
-            } else if let Some(req) = preview_needed {
-                preview_worker.schedule(req, state.preview_trigger(), sync_now);
+            if !state.is_checking() {
+                if state.is_launching() || drawn_key.is_none() {
+                    preview_worker.cancel_pending();
+                } else if let Some(req) = preview_needed {
+                    preview_worker.schedule(req, state.preview_trigger(), sync_now);
+                }
             }
         }
         let poll_now = Instant::now();
         let mut timeout = loop_poll_timeout(
             &launch_loader,
-            running_launch.is_some(),
+            running_launch.is_some() || running_explain.is_some() || state.is_checking(),
             preview_worker.is_busy(),
         );
         if !state.is_launching() {
+            if let Some(wait) = state.revalidation_deadline(poll_now) {
+                timeout = timeout.min(wait);
+            }
             if let Some(wait) = preview_worker.next_deadline(poll_now) {
                 timeout = timeout.min(wait);
             }
@@ -658,6 +692,26 @@ fn run_terminal(
         match outcome {
             KeyOutcome::Continue => {}
             KeyOutcome::Close => return Ok(()),
+            KeyOutcome::OpenPlan => {
+                let open_now = Instant::now();
+                if let Some(target) = state.open_plan_view(open_now) {
+                    running_explain = None;
+                    let spawned = match std::env::current_exe() {
+                        Ok(program) => RunningExplain::spawn(&program, &ctx.workspace, &target),
+                        Err(error) => Err(error.to_string()),
+                    };
+                    match spawned {
+                        Ok(child) => running_explain = Some(child),
+                        Err(error) => {
+                            state.apply_explain_outcome(
+                                ExplainChildOutcome::Failed(error),
+                                open_now,
+                            );
+                        }
+                    }
+                    driver.mark_dirty(true);
+                }
+            }
             KeyOutcome::Activate => {
                 let Some(action) = state.selected_action() else {
                     continue;
@@ -665,6 +719,7 @@ fn run_terminal(
                 match action.effect {
                     Effect::Launch => {
                         if state.launch_needs_answer().is_some() {
+                            state.close_takeover();
                             drop(guard.take());
                             let outcome = run_launch_in_terminal(ctx, &action.args);
                             record_last_launch_if_succeeded(&last_launch, &action.args, &outcome);
@@ -683,11 +738,33 @@ fn run_terminal(
                             )?;
                             terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
                         } else {
-                            let Some(summary) = state.current_launch_summary() else {
-                                continue;
-                            };
-                            running_launch =
-                                spawn_launch_in_frame(ctx, &mut state, summary, action.args);
+                            let check_now = Instant::now();
+                            match state.request_launch(check_now) {
+                                RevalidationDecision::Launch(launch) => {
+                                    preview_worker.cancel_pending();
+                                    running_launch = spawn_launch_in_frame(
+                                        ctx,
+                                        &mut state,
+                                        launch.summary,
+                                        launch.args,
+                                    );
+                                    driver.mark_dirty(true);
+                                }
+                                RevalidationDecision::Check(req) => {
+                                    if !preview_worker.request_immediate(req)
+                                        && let Some(launch) = state.fail_revalidation_to_launch()
+                                    {
+                                        running_launch = spawn_launch_in_frame(
+                                            ctx,
+                                            &mut state,
+                                            launch.summary,
+                                            launch.args,
+                                        );
+                                    }
+                                    driver.mark_dirty(true);
+                                }
+                                RevalidationDecision::Blocked => {}
+                            }
                         }
                     }
                     Effect::Show => {
@@ -848,7 +925,11 @@ fn launch_setup(
     }
 }
 
-fn child_command(program: &Path, workspace: &ResolvedWorkspace, args: &[String]) -> Command {
+pub(super) fn child_command(
+    program: &Path,
+    workspace: &ResolvedWorkspace,
+    args: &[String],
+) -> Command {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -915,7 +996,7 @@ struct RunningLaunch {
     stderr: std::fs::File,
 }
 
-fn create_stderr_capture_file() -> io::Result<std::fs::File> {
+pub(super) fn create_capture_file(tag: &str) -> io::Result<std::fs::File> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true).write(true).create_new(true);
     #[cfg(unix)]
@@ -924,7 +1005,7 @@ fn create_stderr_capture_file() -> io::Result<std::fs::File> {
         opts.mode(0o600);
     }
     let path = std::env::temp_dir().join(format!(
-        "rimz-palette-launch-{}.stderr",
+        "rimz-palette-{tag}-{}",
         uuid::Uuid::now_v7().simple()
     ));
     let file = opts.open(&path)?;
@@ -933,7 +1014,7 @@ fn create_stderr_capture_file() -> io::Result<std::fs::File> {
     Ok(file)
 }
 
-fn read_captured_stderr(file: &mut std::fs::File) -> String {
+pub(super) fn read_captured_text(file: &mut std::fs::File) -> String {
     use std::io::{Read, Seek, SeekFrom};
 
     if file.seek(SeekFrom::Start(0)).is_err() {
@@ -945,6 +1026,14 @@ fn read_captured_stderr(file: &mut std::fs::File) -> String {
     }
     let raw = String::from_utf8_lossy(&bytes);
     anstream::adapter::strip_str(&raw).to_string()
+}
+
+fn create_stderr_capture_file() -> io::Result<std::fs::File> {
+    create_capture_file("launch.stderr")
+}
+
+fn read_captured_stderr(file: &mut std::fs::File) -> String {
+    read_captured_text(file)
 }
 
 impl RunningLaunch {

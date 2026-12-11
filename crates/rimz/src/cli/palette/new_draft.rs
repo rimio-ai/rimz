@@ -34,6 +34,9 @@ use super::launch::{
 use super::model::{Action, Effect, FooterCommand, PaletteState, SelectedNewRow, command_line};
 use super::picker::FormField;
 
+pub(super) const PREVIEW_FRESH_MAX_AGE: Duration = Duration::from_secs(30);
+pub(super) const REVALIDATION_TIMEOUT: Duration = Duration::from_secs(3);
+
 pub(super) const CANNOT_SPLIT_PANE_REASON: &str = "the palette cannot split a pane";
 
 pub(super) fn new_pane_unavailable_notice() -> String {
@@ -236,7 +239,7 @@ pub(super) struct PreviewEnv {
 
 struct PreviewShared {
     pending: Option<PreviewRequest>,
-    in_flight: bool,
+    in_flight_key: Option<PreviewKey>,
     completed: Vec<(PreviewKey, PreviewOutcome)>,
     snapshot: Option<Arc<SidebarSnapshot>>,
     shutdown: bool,
@@ -334,7 +337,7 @@ impl PreviewWorker {
         let shared = Arc::new((
             Mutex::new(PreviewShared {
                 pending: None,
-                in_flight: false,
+                in_flight_key: None,
                 completed: Vec::new(),
                 snapshot: None,
                 shutdown: false,
@@ -376,7 +379,7 @@ impl PreviewWorker {
                                 return;
                             }
                             if let Some(req) = guard.pending.take() {
-                                guard.in_flight = true;
+                                guard.in_flight_key = Some(req.key.clone());
                                 break (req, guard.snapshot.clone());
                             }
                             guard = cvar.wait(guard).unwrap_or_else(|err| err.into_inner());
@@ -384,7 +387,7 @@ impl PreviewWorker {
                     };
                     let outcome = runner(&req, snapshot.as_deref());
                     let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-                    guard.in_flight = false;
+                    guard.in_flight_key = None;
                     guard.completed.push((req.key, outcome));
                 }
             }) {
@@ -399,15 +402,16 @@ impl PreviewWorker {
         }
     }
 
-    fn dispatch_now(&mut self, req: PreviewRequest) {
+    fn dispatch_now(&mut self, req: PreviewRequest) -> bool {
         if !self.ensure_started() {
-            return;
+            return false;
         }
         self.last_dispatched = Some(req.key.clone());
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
         guard.pending = Some(req);
         cvar.notify_one();
+        true
     }
 
     #[cfg(test)]
@@ -444,10 +448,21 @@ impl PreviewWorker {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn request_immediate(&mut self, req: PreviewRequest) {
+    pub(super) fn request_immediate(&mut self, req: PreviewRequest) -> bool {
         self.scheduled = None;
-        self.dispatch_now(req);
+        if !self.ensure_started() {
+            return false;
+        }
+        let (lock, cvar) = &*self.shared;
+        let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+        if guard.in_flight_key.as_ref() == Some(&req.key) && guard.pending.is_none() {
+            self.last_dispatched = Some(req.key);
+            return true;
+        }
+        self.last_dispatched = Some(req.key.clone());
+        guard.pending = Some(req);
+        cvar.notify_one();
+        true
     }
 
     pub(super) fn cancel_pending(&mut self) {
@@ -481,30 +496,47 @@ impl PreviewWorker {
             .map(|scheduled| scheduled.due_at.saturating_duration_since(now))
     }
 
+    #[cfg(test)]
     pub(super) fn poll(&mut self, state: &mut PaletteState, now: Instant) -> bool {
+        self.poll_checked(state, now).0
+    }
+
+    pub(super) fn poll_checked(
+        &mut self,
+        state: &mut PaletteState,
+        now: Instant,
+    ) -> (bool, Option<super::model::PendingLaunch>) {
         let completed = {
             let (lock, _) = &*self.shared;
             let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
             if guard.completed.is_empty() {
-                return false;
+                return (false, None);
             }
             std::mem::take(&mut guard.completed)
         };
         let mut changed = false;
+        let mut launch = None;
         for (key, outcome) in completed {
-            changed |= state.apply_preview_result(PreviewResult {
+            match state.apply_preview_result_checked(PreviewResult {
                 key,
                 outcome,
                 resolved_at: now,
-            });
+            }) {
+                super::model::PreviewApplyOutcome::Ignored => {}
+                super::model::PreviewApplyOutcome::Updated => changed = true,
+                super::model::PreviewApplyOutcome::Launch(pending) => {
+                    changed = true;
+                    launch = Some(pending);
+                }
+            }
         }
-        changed
+        (changed, launch)
     }
 
     pub(super) fn is_busy(&self) -> bool {
         let (lock, _) = &*self.shared;
         let guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-        guard.in_flight || guard.pending.is_some() || !guard.completed.is_empty()
+        guard.in_flight_key.is_some() || guard.pending.is_some() || !guard.completed.is_empty()
     }
 }
 
@@ -755,6 +787,7 @@ pub(super) struct NewDraftView {
     pub(super) block: Option<DraftBlock>,
     pub(super) warning: Option<String>,
     pub(super) preview_needed: Option<PreviewRequest>,
+    pub(super) preview_request: Option<PreviewRequest>,
     pub(super) launch_summary: LaunchingSummary,
     pub(super) summary: DraftSummary,
 }
@@ -1268,6 +1301,7 @@ fn build_blocked_parse_view(
         block: Some(block),
         warning: None,
         preview_needed: None,
+        preview_request: None,
         launch_summary: projected.launch_summary,
         summary: projected.summary,
     }
@@ -1339,11 +1373,16 @@ fn build_ready_view(
             block: Some(block),
             warning: None,
             preview_needed: None,
+            preview_request: None,
             launch_summary: projected.launch_summary,
             summary: projected.summary,
         };
     }
 
+    let request = PreviewRequest {
+        key: key.clone(),
+        query: cmd_line,
+    };
     let pin_key = fields
         .combination_key(&profile.name)
         .map(|key| canonicalize_pin_key(&key, profile, &input.setup.catalog));
@@ -1374,6 +1413,7 @@ fn build_ready_view(
                 block: None,
                 warning,
                 preview_needed: None,
+                preview_request: Some(request),
                 launch_summary: projected.launch_summary,
                 summary: projected.summary,
             }
@@ -1402,6 +1442,7 @@ fn build_ready_view(
                 }),
                 warning: None,
                 preview_needed: None,
+                preview_request: None,
                 launch_summary: projected.launch_summary,
                 summary: projected.summary,
             }
@@ -1426,6 +1467,7 @@ fn build_ready_view(
                 block: None,
                 warning: Some(format!("preview failed: {reason}; ⏎ still launches")),
                 preview_needed: None,
+                preview_request: Some(request),
                 launch_summary: projected.launch_summary,
                 summary: projected.summary,
             }
@@ -1481,16 +1523,14 @@ fn build_ready_view(
                 strip_warning,
                 warnings,
                 preview_state,
-                preview_key: Some(key.clone()),
+                preview_key: Some(key),
                 footer,
                 action: Some(action),
                 pin_key,
                 block: None,
                 warning,
-                preview_needed: Some(PreviewRequest {
-                    key,
-                    query: cmd_line,
-                }),
+                preview_needed: Some(request.clone()),
+                preview_request: Some(request),
                 launch_summary: projected.launch_summary,
                 summary: projected.summary,
             }
@@ -2134,6 +2174,66 @@ fn account_segments_and_mark(
         segs.push(FormSegment::warn(" ⚠"));
     }
     (segs, Some(account_layer_label(acct.layer).to_owned()))
+}
+
+fn warning_same_for_revalidation(a: &PreviewWarning, b: &PreviewWarning) -> bool {
+    match (a, b) {
+        (
+            PreviewWarning::AccountUnavailable {
+                login: la,
+                reason: ra,
+                ..
+            },
+            PreviewWarning::AccountUnavailable {
+                login: lb,
+                reason: rb,
+                ..
+            },
+        ) => la == lb && ra == rb,
+        _ => a == b,
+    }
+}
+
+pub(super) fn first_unseen_warning<'a>(
+    new_warnings: &'a [PreviewWarning],
+    shown: &[PreviewWarning],
+) -> Option<&'a PreviewWarning> {
+    let mut ordered: Vec<(bool, Option<WarningRow>, usize, &'a PreviewWarning)> = new_warnings
+        .iter()
+        .enumerate()
+        .map(|(idx, warning)| {
+            let row = warning.row();
+            (row.is_none(), row, idx, warning)
+        })
+        .collect();
+    ordered.sort_by_key(|(is_overflow, row, idx, _)| (*is_overflow, *row, *idx));
+    ordered
+        .into_iter()
+        .map(|(_, _, _, warning)| warning)
+        .find(|warning| {
+            !shown
+                .iter()
+                .any(|prev| warning_same_for_revalidation(warning, prev))
+        })
+}
+
+pub(super) fn format_revalidation_warning(
+    warning: &PreviewWarning,
+    now: Timestamp,
+    formatter: Option<&WarningShortFormatter>,
+) -> String {
+    let short = match formatter {
+        Some(fmt) => fmt(warning, now),
+        None => warning.short(now),
+    };
+    if let Some(text) = short {
+        return text;
+    }
+    let rendered = warning.to_string();
+    rendered
+        .strip_prefix("warning: ")
+        .unwrap_or(&rendered)
+        .to_owned()
 }
 
 fn build_preview_warnings(
