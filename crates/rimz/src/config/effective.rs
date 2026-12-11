@@ -134,6 +134,7 @@ pub struct LaunchAgents {
     pub subagent_profiles: ProfilesConfig,
     pub teams: TeamsConfig,
     pub(crate) machine_teams: TeamsConfig,
+    repo_teams: TeamsConfig,
     failed_definitions: BTreeMap<String, String>,
     failed_trees: BTreeMap<String, ProfileScope>,
     failed_teams: BTreeMap<String, String>,
@@ -264,15 +265,8 @@ fn load_effective_team_with_roots<'a>(
 ) -> Result<Option<LoadedTeam>> {
     if let Some(root) = project_root {
         let effective = load_with_roots(machine, root, config_root)?;
-        effective.block_untrusted_reference(
-            ProfileScope::Agents,
-            Some(name),
-            &machine.agents.commands,
-        )?;
         let teams = effective.teams_for_cohort(Some(name), member_profiles);
-        let include_repo = std::ptr::eq(teams, &effective.teams);
-        effective.block_failed_team_with_repo(name, include_repo)?;
-        if let Some(team) = teams.0.get(name) {
+        if let Some(team) = effective.cohort_team(name, teams, &machine.agents.commands)? {
             return Ok(Some(LoadedTeam {
                 name: name.to_owned(),
                 team: team.clone(),
@@ -477,8 +471,9 @@ pub fn load_with_roots(
 
     let mut teams = machine.teams.clone();
     let machine_teams = machine.teams.clone();
-    for (name, team) in resolved.teams {
-        teams.0.insert(name, team);
+    let repo_teams = TeamsConfig(resolved.teams);
+    for (name, team) in &repo_teams.0 {
+        teams.0.insert(name.clone(), team.clone());
     }
     let repo_failed_teams = resolved.failed_teams;
     for name in repo_failed_teams.keys() {
@@ -551,6 +546,7 @@ pub fn load_with_roots(
         subagent_profiles,
         teams,
         machine_teams,
+        repo_teams,
         failed_definitions,
         failed_trees,
         failed_teams: machine_failed_teams,
@@ -674,6 +670,7 @@ impl LaunchAgents {
             subagent_profiles: machine.subagents.profiles.clone(),
             teams: machine.agents.teams.clone(),
             machine_teams: machine.agents.teams.clone(),
+            repo_teams: TeamsConfig::default(),
             failed_definitions: BTreeMap::new(),
             failed_trees: BTreeMap::new(),
             failed_teams: BTreeMap::new(),
@@ -709,7 +706,7 @@ impl LaunchAgents {
         for profile in profiles.into_iter().flatten() {
             match super::split_profile_key(profile) {
                 super::ProfileKey::Repo(bare) if is_team_seat_key(bare, team_name) => {
-                    return &self.teams;
+                    return &self.repo_teams;
                 }
                 super::ProfileKey::Machine(bare) if is_team_seat_key(bare, team_name) => {
                     saw_home_seat = true;
@@ -1111,17 +1108,61 @@ impl LaunchAgents {
             .1
     }
 
-    /// Return a trust error when a requested launch spec would consume a held
-    /// repository Markdown definition while the project is not trusted, or the
-    /// legacy TOML migration refusal when it names an unclaimed legacy TOML row
-    /// with no machine namesake. Machine profiles, machine commands, and built-in
-    /// cells keep launching in an untrusted checkout.
+    pub(crate) fn cohort_team<'a>(
+        &'a self,
+        name: &str,
+        teams: &'a TeamsConfig,
+        commands: &CommandsConfig,
+    ) -> Result<Option<&'a super::Team>> {
+        if std::ptr::eq(teams, &self.machine_teams) {
+            if let Some(team) = teams.0.get(name) {
+                return Ok(Some(team));
+            }
+            self.block_failed_team_with_repo(name, false)?;
+            return Ok(None);
+        }
+        if std::ptr::eq(teams, &self.repo_teams) {
+            if let Some(team) = teams.0.get(name) {
+                return Ok(Some(team));
+            }
+            self.block_held_reference(
+                ProfileScope::Agents,
+                Some(name),
+                commands,
+                HeldCheck::RepoCohortTeam,
+            )?;
+            if let Some(detail) = self.repo_failed_teams.get(name) {
+                return Err(EffectiveConfigErr::FailedDefinition(detail.clone()));
+            }
+            return Err(EffectiveConfigErr::FailedDefinition(format!(
+                "repository team `{name}` is no longer configured"
+            )));
+        }
+        if let Some(team) = teams.0.get(name) {
+            return Ok(Some(team));
+        }
+        self.block_untrusted_reference(ProfileScope::Agents, Some(name), commands)?;
+        self.block_failed_team_with_repo(name, true)?;
+        Ok(None)
+    }
+
     pub fn block_untrusted_reference(
         &self,
         scope: ProfileScope,
         spec: Option<&str>,
         commands: &CommandsConfig,
     ) -> Result<()> {
+        self.block_held_reference(scope, spec, commands, HeldCheck::Doorway)
+    }
+
+    fn block_held_reference(
+        &self,
+        scope: ProfileScope,
+        spec: Option<&str>,
+        commands: &CommandsConfig,
+        check: HeldCheck,
+    ) -> Result<()> {
+        let doorway = check == HeldCheck::Doorway;
         let Some(spec) = spec.map(str::trim).filter(|spec| !spec.is_empty()) else {
             return Ok(());
         };
@@ -1145,8 +1186,12 @@ impl LaunchAgents {
             .unwrap_or_default();
         let old_toml_teams = repo_value.as_ref().map(team_names).unwrap_or_default();
         let team_spec = spec.split_once('.').map_or(spec, |(team, _)| team);
+        let machine_owns_team =
+            self.teams.0.contains_key(team_spec) || commands.0.contains_key(team_spec);
+        let team_step_aside = doorway && machine_owns_team;
 
-        let md_profile_hit = !held_md_profiles.is_empty()
+        let md_profile_hit = doorway
+            && !held_md_profiles.is_empty()
             && first_referenced_repo_profile(
                 spec,
                 held_md_profiles,
@@ -1155,7 +1200,7 @@ impl LaunchAgents {
                 &self.teams,
             )
             .is_some();
-        if md_profile_hit || held_md_teams.contains(team_spec) {
+        if md_profile_hit || (held_md_teams.contains(team_spec) && !team_step_aside) {
             let path = if self.config_path.exists() {
                 self.config_path.clone()
             } else {
@@ -1168,13 +1213,11 @@ impl LaunchAgents {
             });
         }
 
-        let machine_owns_team =
-            self.teams.0.contains_key(team_spec) || commands.0.contains_key(team_spec);
         let unclaimed_toml_teams: BTreeSet<String> = old_toml_teams
             .into_iter()
             .filter(|name| !held_md_teams.contains(name))
             .collect();
-        if unclaimed_toml_teams.contains(team_spec) && !machine_owns_team {
+        if unclaimed_toml_teams.contains(team_spec) && !team_step_aside {
             return Err(EffectiveConfigErr::FailedDefinition(
                 super::definitions::old_toml_row_detail(
                     &self.config_path,
@@ -1183,6 +1226,10 @@ impl LaunchAgents {
                     team_spec,
                 ),
             ));
+        }
+
+        if !doorway {
+            return Ok(());
         }
 
         let unclaimed_toml_profiles: BTreeSet<String> = old_toml_profiles
@@ -1206,6 +1253,12 @@ impl LaunchAgents {
         }
         Ok(())
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeldCheck {
+    Doorway,
+    RepoCohortTeam,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

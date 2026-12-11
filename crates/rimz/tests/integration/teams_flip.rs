@@ -5515,3 +5515,194 @@ fn home_cohort_flips_and_resolves_leader_on_home_team_when_repo_shadows_name() {
         "home cohort @leader must resolve to home leader `coder`, not repo leader `reviewer`: {shown}"
     );
 }
+
+#[test]
+fn cohort_flip_and_leader_respect_cohort_tier_when_repo_team_is_held_or_removed() {
+    let fixture = Fixture::new();
+    std::fs::create_dir_all(fixture.env.project_root.join(".rimz/teams")).unwrap();
+    std::fs::write(
+        fixture.env.project_root.join(".rimz/teams/forge.md"),
+        "---\ndescription: Repo forge\nleader: reviewer\nstages: [Ship, Audit]\nroles:\n  - role: coder\n    profile: worker\n    owns: [Ship]\n  - role: reviewer\n    profile: worker\n    owns: [Audit]\n---\nRepo forge.\n",
+    )
+    .unwrap();
+
+    let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);
+    let store = fixture.env.store();
+    fixture.register(&fixture.env.project_root);
+    for (role, pane) in [("coder", "terminal_1"), ("reviewer", "terminal_2")] {
+        let launched = EventEnvelope::agent_launched(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            &AgentKind::new_unchecked("claude"),
+            AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: AgentSessionId::from(format!("launch_home_{role}")),
+                launch_id: Some(AgentSessionId::from(format!("launch_home_{role}"))),
+                agent_name: format!("home-{role}"),
+                agent_name_explicit: true,
+                launch: rimz::agents::LaunchParams {
+                    team: Some("forge".to_owned()),
+                    role: Some(role.to_owned()),
+                    profile: Some(format!("forge.{role}")),
+                    lane: Some(crate::common::wait::stamped_lane(
+                        &fixture.env,
+                        &fixture.env.project_root,
+                        "feature-team",
+                    )),
+                    ..Default::default()
+                },
+                state: AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: None,
+                runtime_owner: None,
+                worktree_path: Some(fixture.env.project_root.display().to_string()),
+                worktree_branch: Some("feature-team".to_owned()),
+                prompt: None,
+                description: None,
+            },
+        );
+        store.append_event(&launched).unwrap();
+        fixture.hook(&format!("home-{role}"), "SessionStart", Some(pane));
+        fixture.hook(&format!("home-{role}"), "UserPromptSubmit", Some(pane));
+    }
+    fixture.live_panes(&["terminal_1", "terminal_2"]);
+    let board = fixture.board();
+    std::fs::write(&board, BOARD).unwrap();
+
+    let flip = fixture
+        .command()
+        .args([
+            "teams",
+            "flip",
+            "Review",
+            "--team",
+            "forge",
+            "home stage handoff while repo team is held",
+        ])
+        .output()
+        .expect("run teams flip");
+    let stdout = String::from_utf8_lossy(&flip.stdout);
+    let stderr = String::from_utf8_lossy(&flip.stderr);
+    assert!(
+        flip.status.success(),
+        "home cohort must flip while repo namesake is held, got {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        flip.status
+    );
+    assert!(
+        stdout.contains("Flipped Build -> Review"),
+        "expected home stage transition in stdout: {stdout}"
+    );
+
+    let show = fixture
+        .command()
+        .args(["agents", "show", "@leader#feature-team", "--json"])
+        .output()
+        .expect("run agents show @leader");
+    let show_stdout = String::from_utf8_lossy(&show.stdout);
+    let show_stderr = String::from_utf8_lossy(&show.stderr);
+    assert!(
+        show.status.success(),
+        "@leader must resolve for home cohort while repo team is held, got {:?}\nstdout: {show_stdout}\nstderr: {show_stderr}",
+        show.status
+    );
+    let shown: serde_json::Value = serde_json::from_str(&show_stdout).expect("parse show json");
+    assert_eq!(shown["agent"]["role"].as_str(), Some("coder"), "{shown}");
+
+    let repo_fixture = Fixture::new();
+    std::fs::create_dir_all(repo_fixture.env.project_root.join(".rimz/teams")).unwrap();
+    std::fs::write(
+        repo_fixture.env.project_root.join(".rimz/teams/forge.md"),
+        "---\ndescription: Repo forge\nleader: reviewer\nstages: [Ship, Audit]\nroles:\n  - role: coder\n    profile: worker\n    owns: [Ship]\n  - role: reviewer\n    profile: worker\n    owns: [Audit]\n---\nRepo forge.\n",
+    )
+    .unwrap();
+    let repo_workspace = repo_fixture
+        .env
+        .resolve_workspace(&repo_fixture.env.project_root);
+    let repo_store = repo_fixture.env.store();
+    repo_fixture.register(&repo_fixture.env.project_root);
+    for (role, pane) in [("coder", "terminal_1"), ("reviewer", "terminal_2")] {
+        let launched = EventEnvelope::agent_launched(
+            repo_workspace.workspace_id.clone(),
+            &repo_workspace.session_name,
+            &AgentKind::new_unchecked("claude"),
+            AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: AgentSessionId::from(format!("launch_repo_{role}")),
+                launch_id: Some(AgentSessionId::from(format!("launch_repo_{role}"))),
+                agent_name: format!("repo-{role}"),
+                agent_name_explicit: true,
+                launch: rimz::agents::LaunchParams {
+                    team: Some("forge".to_owned()),
+                    role: Some(role.to_owned()),
+                    profile: Some(format!("~forge.{role}")),
+                    lane: Some(crate::common::wait::stamped_lane(
+                        &repo_fixture.env,
+                        &repo_fixture.env.project_root,
+                        "feature-team",
+                    )),
+                    ..Default::default()
+                },
+                state: AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: None,
+                runtime_owner: None,
+                worktree_path: Some(repo_fixture.env.project_root.display().to_string()),
+                worktree_branch: Some("feature-team".to_owned()),
+                prompt: None,
+                description: None,
+            },
+        );
+        repo_store.append_event(&launched).unwrap();
+        repo_fixture.hook(&format!("repo-{role}"), "SessionStart", Some(pane));
+        repo_fixture.hook(&format!("repo-{role}"), "UserPromptSubmit", Some(pane));
+    }
+    repo_fixture.live_panes(&["terminal_1", "terminal_2"]);
+    std::fs::write(repo_fixture.board(), BOARD).unwrap();
+
+    let held_flip = repo_fixture
+        .command()
+        .args([
+            "teams",
+            "flip",
+            "Review",
+            "--team",
+            "forge",
+            "repo cohort flip while held",
+        ])
+        .output()
+        .expect("run teams flip while held");
+    let held_stderr = String::from_utf8_lossy(&held_flip.stderr);
+    assert!(
+        !held_flip.status.success(),
+        "repo cohort must refuse flip while its repo team is held; stdout: {}",
+        String::from_utf8_lossy(&held_flip.stdout)
+    );
+    assert!(
+        held_stderr.contains("untrusted") && held_stderr.contains("rimz trust"),
+        "expected trust refusal for held repo cohort flip, got stderr: {held_stderr}"
+    );
+
+    std::fs::remove_file(repo_fixture.env.project_root.join(".rimz/teams/forge.md")).unwrap();
+    let gone_flip = repo_fixture
+        .command()
+        .args([
+            "teams",
+            "flip",
+            "Review",
+            "--team",
+            "forge",
+            "repo cohort flip after deletion",
+        ])
+        .output()
+        .expect("run teams flip after deletion");
+    let gone_stderr = String::from_utf8_lossy(&gone_flip.stderr);
+    assert!(
+        !gone_flip.status.success(),
+        "repo cohort must refuse flip after its repo team is deleted instead of binding home forge; stdout: {}",
+        String::from_utf8_lossy(&gone_flip.stdout)
+    );
+    assert!(
+        gone_stderr.contains("repository team `forge`"),
+        "expected missing repository team refusal, got stderr: {gone_stderr}"
+    );
+}

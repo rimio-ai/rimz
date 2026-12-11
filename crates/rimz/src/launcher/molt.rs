@@ -649,12 +649,15 @@ fn replacement_posture(
         );
     let (spec, embedded) = match (agent.team.as_deref(), agent.role.as_deref()) {
         (Some(team), Some(role)) => {
-            let admission =
-                if std::ptr::eq(effective.teams_for_agent(agent, peers), &effective.teams) {
-                    crate::harness::plan::EmbeddedAdmission::None
-                } else {
-                    crate::harness::plan::EmbeddedAdmission::Machine
-                };
+            let teams = effective.teams_for_agent(agent, peers);
+            let admission = if std::ptr::eq(teams, &effective.machine_teams) {
+                crate::harness::plan::EmbeddedAdmission::Machine
+            } else {
+                effective
+                    .cohort_team(team, teams, &machine.agents.commands)
+                    .map_err(MoltErr::other)?;
+                crate::harness::plan::EmbeddedAdmission::None
+            };
             (format!("{team}.{role}"), admission)
         }
         _ => (

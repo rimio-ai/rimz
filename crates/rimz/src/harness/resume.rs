@@ -2568,13 +2568,13 @@ fn plan_team_restore_tabs(
         } else {
             "members resume as individual sessions without the team's layout and prompt layers"
         };
-        let layout = if tier_teams.0.contains_key(&team) {
-            crate::harness::spec::resolve_team_under(
+        let layout = match launch.cohort_team(&team, tier_teams, commands) {
+            Ok(Some(_)) => crate::harness::spec::resolve_team_under(
                 &team, tier_teams, profiles, commands, selection,
             )
-            .map_err(|error| error.to_string())
-        } else {
-            Err(missing_team_cause(&team, definition_failure_for(&team)))
+            .map_err(|error| error.to_string()),
+            Ok(None) => Err(missing_team_cause(&team, definition_failure_for(&team))),
+            Err(error) => Err(error.to_string()),
         };
         let mut layout = match layout {
             Ok(layout) => layout,
@@ -3001,16 +3001,23 @@ impl SplitMemberRestore<'_> {
     }
 
     fn unbound_cause(&self, teams: &TeamsConfig, name: &str, role: &str) -> String {
-        let Some(team) = teams.0.get(name) else {
-            return missing_team_cause(name, self.restore.failed_definitions.get(name).cloned());
-        };
-        crate::harness::spec::LayoutErr::UnknownRoleInTeam {
-            team: name.to_owned(),
-            role: role.to_owned(),
-            valid_roles: crate::harness::spec::valid_team_roles(team),
-            suggestion: "".into(),
+        match self
+            .restore
+            .effective
+            .cohort_team(name, teams, &self.restore.commands)
+        {
+            Ok(Some(team)) => crate::harness::spec::LayoutErr::UnknownRoleInTeam {
+                team: name.to_owned(),
+                role: role.to_owned(),
+                valid_roles: crate::harness::spec::valid_team_roles(team),
+                suggestion: "".into(),
+            }
+            .to_string(),
+            Ok(None) => {
+                missing_team_cause(name, self.restore.failed_definitions.get(name).cloned())
+            }
+            Err(error) => error.to_string(),
         }
-        .to_string()
     }
 
     fn warning(

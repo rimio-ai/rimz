@@ -1195,3 +1195,83 @@ fn plain_molt_replays_legacy_record_agent_per_d6() {
         );
     }
 }
+
+#[test]
+fn molt_repo_cohort_member_refuses_home_fallback_when_repo_team_is_held_or_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("rimz-home");
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(home.join("agents")).unwrap();
+    std::fs::create_dir_all(home.join("teams")).unwrap();
+    std::fs::create_dir_all(project.join(".rimz/teams")).unwrap();
+    std::fs::write(
+        home.join("agents/claude_coder.md"),
+        "---\ndescription: Claude coder\nharness: claude\n---\nClaude.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("agents/pi_coder.md"),
+        "---\ndescription: Pi coder\nharness: pi\n---\nPi.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("teams/forge.md"),
+        "---\ndescription: Home forge\nleader: coder\nstages: [Work]\nroles:\n  - role: coder\n    profile: claude_coder\n    owns: [Work]\n  - role: helper\n    profile: claude_coder\n---\nHome forge.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".rimz/teams/forge.md"),
+        "---\ndescription: Repo forge\nleader: coder\nstages: [Work]\nroles:\n  - role: coder\n    profile: pi_coder\n    owns: [Work]\n  - role: helper\n    profile: pi_coder\n---\nRepo forge.\n",
+    )
+    .unwrap();
+    let machine =
+        crate::config::MachineConfig::parse_text(&home.join("config.toml"), "", &home).unwrap();
+    assert!(
+        machine.notices.definition_errors.is_empty(),
+        "{:?}",
+        machine.notices.definition_errors
+    );
+    let mut role_agent = crate::testkit::agent_state("pi", "src-repo", jiff::Timestamp::UNIX_EPOCH);
+    role_agent.profile = Some("~forge.coder".into());
+    role_agent.team = Some("forge".into());
+    role_agent.role = Some("coder".into());
+    let overrides = MoltOverrides {
+        effort: Some("high".into()),
+        ..Default::default()
+    };
+
+    let held = crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
+    let held_err = replacement_posture(
+        &role_agent,
+        &[],
+        &machine,
+        &held,
+        &overrides,
+        None,
+        &mut |_| Ok(()),
+    )
+    .expect_err("molt of held repo cohort member must refuse instead of binding home forge")
+    .to_string();
+    assert!(
+        held_err.contains("untrusted") && held_err.contains("rimz trust"),
+        "expected trust refusal for held repo cohort molt, got: {held_err}"
+    );
+
+    std::fs::remove_file(project.join(".rimz/teams/forge.md")).unwrap();
+    let gone = crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
+    let gone_err = replacement_posture(
+        &role_agent,
+        &[],
+        &machine,
+        &gone,
+        &overrides,
+        None,
+        &mut |_| Ok(()),
+    )
+    .expect_err("molt of removed repo cohort member must refuse instead of binding home forge")
+    .to_string();
+    assert!(
+        gone_err.contains("repository team `forge`"),
+        "expected missing repository team refusal, got: {gone_err}"
+    );
+}
