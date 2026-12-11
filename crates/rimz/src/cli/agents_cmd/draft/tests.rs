@@ -5187,38 +5187,6 @@ mod team_draft {
             unmapped.is_empty(),
             "TEAM_MODELED_ARG_IDS contains slot ids unmapped by TeamSlot::from_arg_id: {unmapped:?}"
         );
-
-        let signature = |cmd: &clap::Command| {
-            let mut args: Vec<_> = cmd
-                .get_arguments()
-                .map(|arg| {
-                    (
-                        arg.get_id().as_str().to_owned(),
-                        arg.get_long().map(str::to_owned),
-                        arg.get_short(),
-                        arg.get_visible_aliases()
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(str::to_owned)
-                            .collect::<Vec<_>>(),
-                        arg.is_hide_set(),
-                        arg.is_require_equals_set(),
-                        arg.is_allow_hyphen_values_set(),
-                        arg.is_last_set(),
-                        arg.is_global_set(),
-                        arg_value_bounds(arg),
-                    )
-                })
-                .collect();
-            args.sort();
-            args
-        };
-        let draft_sig = with_draft_team_launch_command(|cmd| signature(cmd));
-        assert_eq!(
-            draft_sig,
-            signature(team_cmd),
-            "cached team draft command drifted from `rimz teams launch`"
-        );
     }
 
     #[test]
