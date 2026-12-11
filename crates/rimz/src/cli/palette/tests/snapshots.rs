@@ -45,11 +45,11 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 83);
+    assert_eq!(FIXTURES.len(), 91);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 83);
+    assert_eq!(unique.len(), 91);
     let total_renders: usize = FIXTURES.iter().map(|f| f.sizes.len()).sum();
-    assert_eq!(total_renders, 117);
+    assert_eq!(total_renders, 131);
 }
 
 #[test]
@@ -72,6 +72,7 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
     let selection_bg = tui_color(palette.selection_bg());
     let accent = tui_color(palette.accent());
     let muted = tui_color(palette.muted());
+    let faint = tui_color(palette.faint());
     let alarm = tui_color(palette.alarm());
     let warn = tui_color(palette.warn());
 
@@ -511,6 +512,131 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(where_inv[(where_notice_x, 28)].fg, alarm);
             let where_footer_x = find_substring_x(&where_inv, 29, "$ rimz");
             assert_eq!(where_inv[(where_footer_x, 29)].fg, muted);
+        }
+    }
+
+    let codex_brand = tui_color(resolve_provider_brand("codex", &config.providers).tone(&palette));
+    for no_color in [false, true] {
+        let fresh_l = render_fixture_buffer(
+            fixture("preview_fresh_mode_warning"),
+            FixtureSize::L,
+            no_color,
+        );
+        let fresh_s = render_fixture_buffer(
+            fixture("preview_fresh_mode_warning"),
+            FixtureSize::S,
+            no_color,
+        );
+        let resolving =
+            render_fixture_buffer(fixture("preview_resolving"), FixtureSize::L, no_color);
+        let tier_l = render_fixture_buffer(
+            fixture("preview_tier_moves_provider"),
+            FixtureSize::L,
+            no_color,
+        );
+        let acct_l = render_fixture_buffer(
+            fixture("preview_account_logged_out"),
+            FixtureSize::L,
+            no_color,
+        );
+        let acct_s = render_fixture_buffer(
+            fixture("preview_account_logged_out"),
+            FixtureSize::S,
+            no_color,
+        );
+        let refused_s = render_fixture_buffer(fixture("preview_refused"), FixtureSize::S, no_color);
+        let error_l = render_fixture_buffer(fixture("preview_error"), FixtureSize::L, no_color);
+        let not_ready =
+            render_fixture_buffer(fixture("preview_draft_not_ready"), FixtureSize::L, no_color);
+        if no_color {
+            assert_all_reset(&fresh_l);
+            assert_all_reset(&fresh_s);
+            assert_all_reset(&resolving);
+            assert_all_reset(&tier_l);
+            assert_all_reset(&acct_l);
+            assert_all_reset(&acct_s);
+            assert_all_reset(&refused_s);
+            assert_all_reset(&error_l);
+            assert_all_reset(&not_ready);
+        } else {
+            let fresh_title_x = find_substring_x(&fresh_l, 3, "codex");
+            assert_eq!(fresh_l[(fresh_title_x, 3)].fg, codex_brand);
+            let fresh_mode_y = (3..fresh_l.area.height)
+                .find(|&row| row_text(&fresh_l, row).contains("auto ⚠"))
+                .expect("fresh mode row must show auto ⚠");
+            let fresh_mode_warn_x = find_substring_x(&fresh_l, fresh_mode_y, "⚠");
+            assert_eq!(fresh_l[(fresh_mode_warn_x, fresh_mode_y)].fg, warn);
+            let fresh_mode_mark_x = find_substring_x(&fresh_l, fresh_mode_y, "← auto-approve");
+            assert_eq!(fresh_l[(fresh_mode_mark_x, fresh_mode_y)].fg, muted);
+            let fresh_warn_y = (3..fresh_l.area.height)
+                .find(|&row| row_text(&fresh_l, row).contains("⚠ auto-approve"))
+                .expect("fresh warnings block must show ⚠ auto-approve");
+            let fresh_warn_x = find_substring_x(&fresh_l, fresh_warn_y, "⚠ auto-approve");
+            assert_eq!(fresh_l[(fresh_warn_x, fresh_warn_y)].fg, warn);
+            let fresh_strip_x = find_substring_x(&fresh_s, 14, "⚠ auto-approve");
+            assert_eq!(fresh_s[(fresh_strip_x, 14)].fg, warn);
+
+            let res_acct_y = (3..resolving.area.height)
+                .find(|&row| row_text(&resolving, row).contains("resolving…"))
+                .expect("resolving fixture must show resolving…");
+            let res_acct_x = find_substring_x(&resolving, res_acct_y, "resolving…");
+            assert_eq!(resolving[(res_acct_x, res_acct_y)].fg, faint);
+            let res_mode_y = (3..resolving.area.height)
+                .find(|&row| row_text(&resolving, row).contains("← auto-approve"))
+                .expect("resolving fixture must keep faint mode row");
+            let res_mode_x = find_substring_x(&resolving, res_mode_y, "auto ⚠");
+            let res_mode_mark_x = find_substring_x(&resolving, res_mode_y, "← auto-approve");
+            assert_eq!(resolving[(res_mode_x, res_mode_y)].fg, faint);
+            assert_eq!(resolving[(res_mode_mark_x, res_mode_y)].fg, faint);
+            let res_warn_y = (3..resolving.area.height)
+                .find(|&row| row_text(&resolving, row).contains("⚠ auto-approve"))
+                .expect("resolving fixture must keep faint warning");
+            let res_warn_x = find_substring_x(&resolving, res_warn_y, "⚠ auto-approve");
+            assert_eq!(resolving[(res_warn_x, res_warn_y)].fg, faint);
+
+            let tier_title_x = find_substring_x(&tier_l, 3, "codex");
+            assert_eq!(tier_l[(tier_title_x, 3)].fg, codex_brand);
+            let tier_model_y = (3..tier_l.area.height)
+                .find(|&row| row_text(&tier_l, row).contains("→ codex"))
+                .expect("tier fixture must show → codex");
+            let tier_arrow_x = find_substring_x(&tier_l, tier_model_y, "→ codex");
+            assert_eq!(tier_l[(tier_arrow_x, tier_model_y)].fg, codex_brand);
+            let tier_mark_x = find_substring_x(&tier_l, tier_model_y, "tier junior");
+            assert_eq!(tier_l[(tier_mark_x, tier_model_y)].fg, muted);
+
+            let acct_row_y = (3..acct_l.area.height)
+                .find(|&row| row_text(&acct_l, row).contains("codex@default ⚠"))
+                .expect("logged-out fixture must mark account row");
+            let acct_warn_x = find_substring_x(&acct_l, acct_row_y, "⚠");
+            assert_eq!(acct_l[(acct_warn_x, acct_row_y)].fg, warn);
+            let acct_strip_warn_x = find_substring_x(&acct_s, 14, "⚠ codex@default");
+            assert_eq!(acct_s[(acct_strip_warn_x, 14)].fg, warn);
+            let acct_strip_extra_x = find_substring_x(&acct_s, 14, "+1");
+            assert_eq!(acct_s[(acct_strip_extra_x, 14)].fg, muted);
+
+            let ref_notice_x = find_substring_x(&refused_s, 14, "✗");
+            assert_eq!(refused_s[(ref_notice_x, 14)].fg, alarm);
+            let ref_footer_x = find_substring_x(&refused_s, 15, "$ rimz");
+            assert_eq!(refused_s[(ref_footer_x, 15)].fg, muted);
+
+            let err_notice_x = find_substring_x(&error_l, 28, "⚠");
+            assert_eq!(error_l[(err_notice_x, 28)].fg, warn);
+            let err_footer_x = find_substring_x(&error_l, 29, "$ rimz");
+            assert_eq!(error_l[(err_footer_x, 29)].fg, accent);
+
+            let nr_acct_y = (3..not_ready.area.height)
+                .find(|&row| row_text(&not_ready, row).contains("account —"))
+                .expect("draft-not-ready fixture must show faint account —");
+            let nr_dash_x = find_substring_x(&not_ready, nr_acct_y, "—");
+            assert_eq!(not_ready[(nr_dash_x, nr_acct_y)].fg, faint);
+            let nr_model_y = (3..not_ready.area.height)
+                .find(|&row| {
+                    let line = row_text(&not_ready, row);
+                    line.contains("model") && line.contains("neon")
+                })
+                .expect("draft-not-ready fixture must show faint model row");
+            let nr_model_x = find_substring_x(&not_ready, nr_model_y, "neon");
+            assert_eq!(not_ready[(nr_model_x, nr_model_y)].fg, faint);
         }
     }
 }

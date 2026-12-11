@@ -14,19 +14,19 @@ expression: buffer_text(&buffer)
    astra                                         → codex  │ ───────────────────────────────────────
 ▶✓ neon                                    → antigravity  │ › model   neon  → antigravity    ← opus
    carbon                                  → antigravity  │   effort  high
-   argon                                   → antigravity  │   where   main  current checkout
- JUNIOR                                                   │   open    new tab
-   sol                                           → codex  │   mode    profile default
-   sonnet                                         claude  │   fast    not on antigravity
-   terra                                         → codex  │   name    generated
-   hydrogen                                → antigravity  │   prompt  none
- INTERN                                                   │ ───────────────────────────────────────
-   luna                                          → codex  │ neon · gemini-4-neon · antigravity
-   haiku                                          claude  │ display tier senior · not in routing
-   flash                                   → antigravity  │ effort low–xhigh, checked · default
- OTHER                                                    │ high
-   gemini-pro-orchestrator-neon            → antigravity  │ fast: not on antigravity
-   gemini-pro-orchestrator                 → antigravity  │
+   argon                                   → antigravity  │   account —
+ JUNIOR                                                   │   where   main  current checkout
+   sol                                           → codex  │   open    new tab
+   sonnet                                         claude  │   mode    profile default
+   terra                                         → codex  │   fast    not on antigravity
+   hydrogen                                → antigravity  │   name    generated
+ INTERN                                                   │   prompt  none
+   luna                                          → codex  │ ───────────────────────────────────────
+   haiku                                          claude  │ neon · gemini-4-neon · antigravity
+   flash                                   → antigravity  │ display tier senior · not in routing
+ OTHER                                                    │ effort low–xhigh, checked · default
+   gemini-pro-orchestrator-neon            → antigravity  │ high
+   gemini-pro-orchestrator                 → antigravity  │ fast: not on antigravity
    gemini-pro-orchestrator-argon           → antigravity  │
    deepseek-v4.1-flash                          opencode  │
                                                           │

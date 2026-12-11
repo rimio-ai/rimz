@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                                                             rimz-7552
+ + debug --tier junior█                                                                           1
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ PROFILES                                                 │ debugger · codex
+▶  debugger        claude · opus · high                   │ Investigates crashes, regressions, and
+                                                          │ flakes.
+                                                          │ ───────────────────────────────────────
+                                                          │   model   sol  → codex      tier junior
+                                                          │   effort  high                  profile
+                                                          │   account codex@rimio           machine
+                                                          │   where   main  current checkout
+                                                          │   open    new tab
+                                                          │   mode    auto                  profile
+                                                          │   fast    off                   profile
+                                                          │   name    generated
+                                                          │   prompt  none
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz agents launch debugger --tier junior        ⏎ launch  ⇥ options  ⇧⇥ prompt  ^o plan  ^s pin

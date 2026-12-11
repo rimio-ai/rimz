@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use rimz::address::{
@@ -26,8 +26,9 @@ use super::launch::{
 #[cfg(test)]
 use super::new_draft::PreviewRequest;
 use super::new_draft::{
-    DraftBlock, DraftParser, DraftSummary, LaunchingSummary, NewDraftView, PreviewOutcome,
-    ResolveInput, resolve_new_draft,
+    DraftBlock, DraftParser, DraftSummary, LaunchingSummary, NewDraftView, PreviewKey,
+    PreviewOutcome, PreviewResult, PreviewState, PreviewTrigger, PreviewViewState, ResolveInput,
+    WarningShortFormatter, resolve_new_draft,
 };
 use super::picker::{
     ActiveField, FormField, PickerContext, PickerView, apply_choice_to_query,
@@ -176,6 +177,13 @@ impl<'a> SelectedNewRow<'a> {
         match self {
             Self::Recent { row, .. } => Some(&row.key),
             Self::Profile(_) => None,
+        }
+    }
+
+    pub(super) fn row_id(&self) -> String {
+        match self {
+            Self::Recent { row, .. } => recent_entry_id(&row.key),
+            Self::Profile(profile) => format!("profile:{}", profile.name),
         }
     }
 }
@@ -851,8 +859,11 @@ pub(super) struct PaletteState {
     launch_exec: LaunchExecState,
     repeat_args: Option<Vec<String>>,
     draft_parser: Option<DraftParser>,
-    preview_results: HashMap<String, PreviewOutcome>,
-    pending_pin_efforts: HashMap<rimz::config::CombinationKey, String>,
+    warning_short: Option<WarningShortFormatter>,
+    preview: PreviewState,
+    preview_trigger: PreviewTrigger,
+    last_drawn_preview_key: Option<PreviewKey>,
+    pending_pin_efforts: HashMap<rimz::config::CombinationKey, PreviewKey>,
 }
 
 impl PaletteState {
@@ -879,7 +890,10 @@ impl PaletteState {
             launch_exec: LaunchExecState::Idle,
             repeat_args: None,
             draft_parser: None,
-            preview_results: HashMap::new(),
+            warning_short: None,
+            preview: PreviewState::default(),
+            preview_trigger: PreviewTrigger::ListSelection,
+            last_drawn_preview_key: None,
             pending_pin_efforts: HashMap::new(),
         }
     }
@@ -1042,6 +1056,12 @@ impl PaletteState {
         self
     }
 
+    #[cfg(test)]
+    pub(super) fn with_warning_short_formatter(mut self, formatter: WarningShortFormatter) -> Self {
+        self.warning_short = Some(formatter);
+        self
+    }
+
     pub(super) fn seed_new_worktree(&mut self) {
         self.query = "+ -w --from-trunk".to_owned();
         self.cursor = 1;
@@ -1059,28 +1079,68 @@ impl PaletteState {
             .and_then(|draft| draft.preview_needed)
     }
 
-    pub(super) fn pending_pin_queries(&self) -> impl Iterator<Item = &str> {
-        self.pending_pin_efforts.values().map(String::as_str)
+    #[cfg(test)]
+    pub(super) fn current_preview(&self) -> Option<&PreviewResult> {
+        self.preview.result.as_ref()
     }
 
-    pub(super) fn apply_preview_result(&mut self, query: String, outcome: PreviewOutcome) -> bool {
-        let mut changed =
-            self.preview_results.insert(query.clone(), outcome.clone()) != Some(outcome.clone());
-        let matched: Vec<rimz::config::CombinationKey> = self
+    pub(super) fn preview_trigger(&self) -> PreviewTrigger {
+        self.preview_trigger
+    }
+
+    pub(super) fn set_last_drawn_preview_key(&mut self, key: Option<PreviewKey>) {
+        self.last_drawn_preview_key = key;
+    }
+
+    pub(super) fn last_drawn_preview_key(&self) -> Option<&PreviewKey> {
+        self.last_drawn_preview_key.as_ref()
+    }
+
+    fn current_preview_key(&self) -> Option<PreviewKey> {
+        if self.mode() != Mode::New {
+            return None;
+        }
+        let entries = self.entries();
+        self.resolve_new_draft(&entries)
+            .and_then(|draft| draft.preview_key)
+    }
+
+    pub(super) fn sync_preview_key(&mut self, key: Option<PreviewKey>, now: Instant) {
+        self.preview.sync_key(key, now);
+    }
+
+    pub(super) fn tick_preview_resolving(&mut self, now: Instant) -> bool {
+        self.preview.tick_resolving(now)
+    }
+
+    pub(super) fn preview_resolving_deadline(&self, now: Instant) -> Option<Duration> {
+        self.preview.resolving_deadline(now)
+    }
+
+    pub(super) fn apply_preview_result(&mut self, result: PreviewResult) -> bool {
+        let current_key = self.current_preview_key();
+        let matched_pins: Vec<rimz::config::CombinationKey> = self
             .pending_pin_efforts
             .iter()
-            .filter_map(|(key, pending_query)| (*pending_query == query).then_some(key.clone()))
+            .filter_map(|(pin_key, pending_key)| {
+                (*pending_key == result.key).then_some(pin_key.clone())
+            })
             .collect();
-        for pin_key in matched {
+        let resolved_effort = match &result.outcome {
+            PreviewOutcome::Resolved { preview, .. } => {
+                Some(preview.effort.clone().unwrap_or_default())
+            }
+            PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_) => None,
+        };
+        let mut changed = self.preview.apply_result(result, current_key.as_ref());
+        for pin_key in matched_pins {
             self.pending_pin_efforts.remove(&pin_key);
-            if let PreviewOutcome::Resolved(effort) = &outcome
+            if let Some(value) = &resolved_effort
                 && let Some(setup) = self.launch.ready_mut()
                 && setup.history.pins.iter().any(|row| row.key == pin_key)
+                && setup.resolved_efforts.insert(pin_key, value.clone()) != Some(value.clone())
             {
-                let value = effort.clone().unwrap_or_default();
-                if setup.resolved_efforts.insert(pin_key, value.clone()) != Some(value) {
-                    changed = true;
-                }
+                changed = true;
             }
         }
         changed
@@ -1092,6 +1152,7 @@ impl PaletteState {
             .and_then(|setup| setup.history.load_notice.clone());
         self.launch = launch;
         self.history_load_notice = load_notice;
+        self.preview_trigger = PreviewTrigger::ListSelection;
         if self.mode() == Mode::New {
             self.selected = if matches!(self.launch, LaunchDataState::Ready(_))
                 && let Some(replayed_args) = self.repeat_args.as_deref()
@@ -1129,8 +1190,9 @@ impl PaletteState {
             opener_place,
             omit_opener_place,
             rest,
-            preview_cache: &self.preview_results,
+            preview: &self.preview,
             parser: self.draft_parser.as_ref(),
+            warning_short: self.warning_short.as_ref(),
             active_field,
         })
     }
@@ -1564,6 +1626,7 @@ impl PaletteState {
             target_input_mode
         };
         self.field = Some(active);
+        self.preview_trigger = PreviewTrigger::PickerHighlight;
     }
 
     fn commit_raw_query(&mut self, updated_raw: String, removal_notice: Option<Notice>) {
@@ -1599,6 +1662,7 @@ impl PaletteState {
             return false;
         };
         self.commit_raw_query(updated_raw, removal_notice);
+        self.preview_trigger = PreviewTrigger::Immediate;
         true
     }
 
@@ -1612,6 +1676,7 @@ impl PaletteState {
         let raw = self.query.strip_prefix('+').unwrap_or("");
         let updated_raw = apply_text_field_to_query(raw, active.kind, &active.text);
         self.commit_raw_query(updated_raw, None);
+        self.preview_trigger = PreviewTrigger::Immediate;
     }
 
     fn move_picker_selection(&mut self, delta: isize) {
@@ -1626,6 +1691,7 @@ impl PaletteState {
             if next != active.selected {
                 active.selected = next;
                 active.touched = true;
+                self.preview_trigger = PreviewTrigger::PickerHighlight;
                 self.clear_transient_notice(true);
             }
         }
@@ -1635,11 +1701,13 @@ impl PaletteState {
         let Some(active) = self.field.clone() else {
             return;
         };
+        let prev_query = self.query.clone();
         if active.kind.is_text() {
             self.commit_active_text_field();
         } else if active.touched {
             let _ = self.commit_active_picker_choice();
         }
+        let committed_change = self.query != prev_query;
         let entries = self.entries();
         let Some(updated) = self.resolve_committed_new_draft(&entries) else {
             self.field = None;
@@ -1654,6 +1722,9 @@ impl PaletteState {
             self.input_mode
         };
         self.open_field(next_kind, active.return_input_mode, next_mode);
+        if committed_change {
+            self.preview_trigger = PreviewTrigger::Immediate;
+        }
     }
 
     fn handle_field_key(
@@ -1720,6 +1791,7 @@ impl PaletteState {
                         && active.text.pop().is_some()
                     {
                         active.touched = true;
+                        self.preview_trigger = PreviewTrigger::QueryIdle;
                     }
                     self.clear_transient_notice(true);
                     KeyOutcome::Continue
@@ -1730,6 +1802,7 @@ impl PaletteState {
                     {
                         active.text.clear();
                         active.touched = true;
+                        self.preview_trigger = PreviewTrigger::QueryIdle;
                     }
                     self.clear_transient_notice(true);
                     KeyOutcome::Continue
@@ -1740,6 +1813,7 @@ impl PaletteState {
                     if let Some(active) = self.field.as_mut() {
                         active.text.push(ch);
                         active.touched = true;
+                        self.preview_trigger = PreviewTrigger::QueryIdle;
                     }
                     self.clear_transient_notice(true);
                     KeyOutcome::Continue
@@ -1779,6 +1853,7 @@ impl PaletteState {
                     InputMode::Navigating => {
                         self.field = None;
                         self.input_mode = InputMode::Navigating;
+                        self.preview_trigger = PreviewTrigger::ListSelection;
                         self.clear_transient_notice(true);
                     }
                 }
@@ -1792,6 +1867,7 @@ impl PaletteState {
                         .take()
                         .map_or(InputMode::Typing, |f| f.return_input_mode);
                     self.input_mode = return_mode;
+                    self.preview_trigger = PreviewTrigger::ListSelection;
                     self.clear_transient_notice(true);
                 } else {
                     self.input_mode = InputMode::Typing;
@@ -1800,6 +1876,7 @@ impl PaletteState {
                         active.selected = 0;
                         active.scroll = 0;
                     }
+                    self.preview_trigger = PreviewTrigger::PickerHighlight;
                     self.clear_transient_notice(true);
                 }
                 KeyOutcome::Continue
@@ -1811,6 +1888,7 @@ impl PaletteState {
                     active.selected = 0;
                     active.scroll = 0;
                 }
+                self.preview_trigger = PreviewTrigger::PickerHighlight;
                 self.clear_transient_notice(true);
                 KeyOutcome::Continue
             }
@@ -1854,6 +1932,7 @@ impl PaletteState {
                     active.scroll = 0;
                     active.touched = true;
                 }
+                self.preview_trigger = PreviewTrigger::PickerHighlight;
                 self.clear_transient_notice(true);
                 KeyOutcome::Continue
             }
@@ -1896,7 +1975,8 @@ impl PaletteState {
         let Some(pin_key) = draft.pin_key else {
             return;
         };
-        let settled_effort = (pin_key.effort().is_none() && draft.preview_needed.is_none())
+        let settled_effort = (pin_key.effort().is_none()
+            && draft.preview_state == PreviewViewState::Fresh)
             .then(|| draft.summary.effective_effort.unwrap_or_default());
         let Some(setup) = self.launch.ready() else {
             return;
@@ -1981,7 +2061,7 @@ impl PaletteState {
             });
             return;
         }
-        let mut pending_pin_query = None;
+        let mut pending_pin_key = None;
         if let Some(setup) = self.launch.ready_mut() {
             let promoted_effort = promote_recent
                 .and_then(|rec_idx| setup.history.recents.get(rec_idx))
@@ -1996,7 +2076,7 @@ impl PaletteState {
                 && !setup.resolved_efforts.contains_key(&pin_key)
                 && let Some(req) = draft.preview_needed
             {
-                pending_pin_query = Some((pin_key.clone(), req.query));
+                pending_pin_key = Some((pin_key.clone(), req.key));
             }
             let row = if let Some(rec_idx) = promote_recent {
                 let mut existing = setup.history.recents.remove(rec_idx);
@@ -2016,8 +2096,8 @@ impl PaletteState {
             };
             setup.history.pins.push(row);
         }
-        if let Some((key, query)) = pending_pin_query {
-            self.pending_pin_efforts.insert(key, query);
+        if let Some((key, preview_key)) = pending_pin_key {
+            self.pending_pin_efforts.insert(key, preview_key);
         }
         let updated = self.entries();
         self.selected = updated
@@ -2433,6 +2513,7 @@ impl PaletteState {
             self.scroll = 0;
         }
         self.input_scroll = 0;
+        self.preview_trigger = PreviewTrigger::QueryIdle;
         self.clear_transient_notice(old_mode == Mode::New);
         self.repeat_args = None;
         self.clear_launch_result_if_row_changed(prev_result_row);
@@ -2630,6 +2711,7 @@ impl PaletteState {
         self.selected = 0;
         self.scroll = 0;
         self.input_scroll = 0;
+        self.preview_trigger = PreviewTrigger::QueryIdle;
         self.clear_transient_notice(old_mode == Mode::New);
         self.repeat_args = None;
         self.clear_launch_result_if_row_changed(prev_result_row);
@@ -2769,6 +2851,7 @@ impl PaletteState {
             .min(entries.len() - 1);
         if next != self.selected {
             self.selected = next;
+            self.preview_trigger = PreviewTrigger::ListSelection;
             self.clear_transient_notice(self.mode() == Mode::New);
             self.repeat_args = None;
             if self.has_launch_result() {

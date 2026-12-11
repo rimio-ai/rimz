@@ -10,13 +10,13 @@ expression: buffer_text(&buffer)
    architect       claude · opus · xhigh                  │ ───────────────────────────────────────
    astra           codex · astra · high                   │   model   provider default
    brainstormer    claude · opus · high                   │   effort  provider default
-   carbon          antigravity · carbon · medium          │   where   main  current checkout
-   claude          claude                                 │   open    new tab
-   coder           claude · fable · high                  │   mode    profile default
-   coder-slim      antigravity · neon · xhigh             │   fast    not on antigravity
-   codex           codex                                  │   name    generated
-   conductor       antigravity · neon · high              │   prompt  none
-   debugger        claude · opus · high                   │
+   carbon          antigravity · carbon · medium          │   account —
+   claude          claude                                 │   where   main  current checkout
+   coder           claude · fable · high                  │   open    new tab
+   coder-slim      antigravity · neon · xhigh             │   mode    profile default
+   codex           codex                                  │   fast    not on antigravity
+   conductor       antigravity · neon · high              │   name    generated
+   debugger        claude · opus · high                   │   prompt  none
    deepseek-flash  opencode · deepseek-v4.1-flash         │
    documenter      claude · opus · high                   │
    fable           claude · fable · medium                │

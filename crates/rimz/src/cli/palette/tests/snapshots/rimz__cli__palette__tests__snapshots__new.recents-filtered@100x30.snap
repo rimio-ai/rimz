@@ -10,13 +10,13 @@ expression: buffer_text(&buffer)
  RECENT                                                2  │ ───────────────────────────────────────
    brainstormer · neon · high      antigravity   ×9   2h  │   model   neon
    coder-slim · neon · xhigh       antigravity   ×4   3d  │   effort  high
- PROFILES                                              6  │   where   main  current checkout
-   coder-slim      antigravity · neon · xhigh             │   open    new tab
-   conductor       antigravity · neon · high              │   mode    profile default
-   perf            antigravity · neon · xhigh             │   fast    not on antigravity
-   prompter        antigravity · neon · high              │   name    generated
-   sprint          antigravity · neon · medium            │   prompt  none
-   ui              antigravity · neon · high              │
+ PROFILES                                              6  │   account —
+   coder-slim      antigravity · neon · xhigh             │   where   main  current checkout
+   conductor       antigravity · neon · high              │   open    new tab
+   perf            antigravity · neon · xhigh             │   mode    profile default
+   prompter        antigravity · neon · high              │   fast    not on antigravity
+   sprint          antigravity · neon · medium            │   name    generated
+   ui              antigravity · neon · high              │   prompt  none
                                                           │
                                                           │
                                                           │

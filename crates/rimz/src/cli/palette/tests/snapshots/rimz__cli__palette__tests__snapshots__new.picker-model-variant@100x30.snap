@@ -13,6 +13,7 @@ expression: buffer_text(&buffer)
                                                           │ ───────────────────────────────────────
                                                           │ › model   opus[1m]  → claude     ← neon
                                                           │   effort  xhigh
+                                                          │   account —
                                                           │   where   main  current checkout
                                                           │   open    new tab
                                                           │   mode    profile default
@@ -24,7 +25,6 @@ expression: buffer_text(&buffer)
                                                           │ display tier senior · not in routing
                                                           │ effort not checked for claude
                                                           │ fast: yes
-                                                          │
                                                           │
                                                           │
                                                           │

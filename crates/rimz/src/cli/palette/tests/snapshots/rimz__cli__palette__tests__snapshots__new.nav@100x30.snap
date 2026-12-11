@@ -14,17 +14,17 @@ expression: buffer_text(&buffer)
    debugger · opus · xhigh              claude   ×2   6d  │ ───────────────────────────────────────
  PROFILES                                             39  │   model   fable
    antigravity     antigravity                            │   effort  high
-   architect       claude · opus · xhigh                  │   where   main  current checkout
-   astra           codex · astra · high                   │   open    new tab
-   brainstormer    claude · opus · high                   │   mode    profile default
-   carbon          antigravity · carbon · medium          │   fast    profile default
-   claude          claude                                 │   name    generated
-   coder           claude · fable · high                  │   prompt  none
-   coder-slim      antigravity · neon · xhigh             │ ───────────────────────────────────────
-   codex           codex                                  │ ★ pinned · ~/.rimz/config.toml
-   conductor       antigravity · neon · high              │ 31 launches · 24 palette, 7 shell
-   debugger        claude · opus · high                   │ last 1h ago
-   deepseek-flash  opencode · deepseek-v4.1-flash         │
+   architect       claude · opus · xhigh                  │   account —
+   astra           codex · astra · high                   │   where   main  current checkout
+   brainstormer    claude · opus · high                   │   open    new tab
+   carbon          antigravity · carbon · medium          │   mode    profile default
+   claude          claude                                 │   fast    profile default
+   coder           claude · fable · high                  │   name    generated
+   coder-slim      antigravity · neon · xhigh             │   prompt  none
+   codex           codex                                  │ ───────────────────────────────────────
+   conductor       antigravity · neon · high              │ ★ pinned · ~/.rimz/config.toml
+   debugger        claude · opus · high                   │ 31 launches · 24 palette, 7 shell
+   deepseek-flash  opencode · deepseek-v4.1-flash         │ last 1h ago
    documenter      claude · opus · high                   │
    fable           claude · fable · medium                │
    haiku           claude · haiku · xhigh                 │

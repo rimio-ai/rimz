@@ -15,13 +15,13 @@ expression: buffer_text(&buffer)
                                                           │   model   gemini-pro-orchestrator
                                                           │           → antigravity
                                                           │   effort  takes no effort
+                                                          │   account —
                                                           │   where   main  current checkout
                                                           │   open    new tab
                                                           │   mode    profile default
                                                           │   fast    not on antigravity
                                                           │   name    generated
                                                           │   prompt  none
-                                                          │
                                                           │
                                                           │
                                                           │

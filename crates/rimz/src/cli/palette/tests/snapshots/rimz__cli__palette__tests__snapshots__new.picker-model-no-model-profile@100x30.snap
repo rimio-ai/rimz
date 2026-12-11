@@ -10,15 +10,15 @@ expression: buffer_text(&buffer)
    fable                                        → claude  │ ───────────────────────────────────────
  SENIOR                                                   │ › model   provider default
    opus                                         → claude  │   effort  provider default
-   opus[1m]                                     → claude  │   where   main  current checkout
-   astra                                         → codex  │   open    new tab
-   neon                                      antigravity  │   mode    profile default
-   carbon                                    antigravity  │   fast    not on antigravity
-   argon                                     antigravity  │   name    generated
- JUNIOR                                                   │   prompt  none
-   sol                                           → codex  │ ───────────────────────────────────────
-   sonnet                                       → claude  │ uses antigravity's default model
-   terra                                         → codex  │
+   opus[1m]                                     → claude  │   account —
+   astra                                         → codex  │   where   main  current checkout
+   neon                                      antigravity  │   open    new tab
+   carbon                                    antigravity  │   mode    profile default
+   argon                                     antigravity  │   fast    not on antigravity
+ JUNIOR                                                   │   name    generated
+   sol                                           → codex  │   prompt  none
+   sonnet                                       → claude  │ ───────────────────────────────────────
+   terra                                         → codex  │ uses antigravity's default model
    hydrogen                                  antigravity  │
  INTERN                                                   │
    luna                                          → codex  │

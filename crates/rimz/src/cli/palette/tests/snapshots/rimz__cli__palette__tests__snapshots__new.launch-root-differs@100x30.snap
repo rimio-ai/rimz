@@ -9,7 +9,8 @@ expression: buffer_text(&buffer)
 ▶  brainstormer · neon · high      antigravity   ×9   2h  │ ───────────────────────────────────────
    brainstormer · opus · high           claude   ×6   1d  │   model   neon  → antigravity    ← opus
  PROFILES                                              1  │   effort  high
-   brainstormer    claude · opus · high                   │   where   main  current checkout
+   brainstormer    claude · opus · high                   │   account —
+                                                          │   where   main  current checkout
                                                           │   open    new tab
                                                           │   mode    profile default
                                                           │   fast    not on antigravity
@@ -18,7 +19,6 @@ expression: buffer_text(&buffer)
                                                           │ ───────────────────────────────────────
                                                           │ NEEDS AN ANSWER
                                                           │ …
-                                                          │ directory
                                                           │ this room will not list, remove, or
                                                           │ garbage-collect that cross-repo
                                                           │ worktree

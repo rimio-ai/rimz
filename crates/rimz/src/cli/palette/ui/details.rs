@@ -9,7 +9,7 @@ use super::{
 };
 use crate::cli::palette::Mode;
 use crate::cli::palette::model::{CommandGroup, Effect, Entry, PaletteState, SelectedNewRow};
-use crate::cli::palette::new_draft::{FormTone, NewDraftView};
+use crate::cli::palette::new_draft::{FormRow, FormTone, NewDraftView, PreviewWarningsView};
 use crate::cli::palette::picker::PickerView;
 
 const NO_PANE_DETAIL: &str = "no pane · Enter reopens it in its parent's subagent zone";
@@ -204,20 +204,23 @@ impl PaneCursor {
         self.y += 1;
     }
 
-    fn kv_form_row(
-        &mut self,
-        buf: &mut Buffer,
-        active: bool,
-        label: &str,
-        segments: &[StyledSeg<'_>],
-        mark: Option<&str>,
-        theme: &PaletteTheme,
-    ) {
+    fn kv_form_row(&mut self, buf: &mut Buffer, row: &FormRow, active: bool, theme: &PaletteTheme) {
         const MAX_FORM_VALUE_LINES: usize = 3;
 
         if !self.has_space() {
             return;
         }
+        let segments: Vec<StyledSeg<'_>> = row
+            .segments
+            .iter()
+            .map(|seg| StyledSeg::plain(&seg.text, form_tone_style(&seg.tone, theme)))
+            .collect();
+        let mark_style = if row.mark_faint {
+            theme.faint()
+        } else {
+            theme.muted()
+        };
+        let label = row.label();
         let val_w = self.val_width();
         let left_w: usize = segments
             .iter()
@@ -226,23 +229,23 @@ impl PaneCursor {
 
         if left_w <= val_w {
             self.write_kv_prefix(buf, active, label, theme);
-            if let Some(mark) = mark {
+            if let Some(mark) = row.mark.as_deref() {
                 let mark_w = UnicodeWidthStr::width(mark);
-                if left_w + 1 + mark_w <= val_w {
-                    put_styled_segments(buf, self.x + 10, self.y, left_w, segments, theme.muted());
+                if left_w + 2 + mark_w <= val_w {
+                    put_styled_segments(buf, self.x + 10, self.y, left_w, &segments, mark_style);
                     let mx = self.x + 10 + (val_w - mark_w) as u16;
-                    put_str(buf, mx, self.y, mx + mark_w as u16, mark, theme.muted());
+                    put_str(buf, mx, self.y, mx + mark_w as u16, mark, mark_style);
                     self.y += 1;
                     return;
                 }
             }
-            put_styled_segments(buf, self.x + 10, self.y, val_w, segments, theme.muted());
+            put_styled_segments(buf, self.x + 10, self.y, val_w, &segments, mark_style);
             self.y += 1;
             return;
         }
 
         let wrapped =
-            wrap_styled_segments_capped(segments, val_w, MAX_FORM_VALUE_LINES, theme.muted());
+            wrap_styled_segments_capped(&segments, val_w, MAX_FORM_VALUE_LINES, mark_style);
         for (idx, line) in wrapped.into_iter().enumerate() {
             if !self.has_space() {
                 break;
@@ -254,7 +257,25 @@ impl PaneCursor {
                 .iter()
                 .map(|(text, style)| StyledSeg::plain(text.as_str(), *style))
                 .collect();
-            put_styled_segments(buf, self.x + 10, self.y, val_w, &segs, theme.muted());
+            put_styled_segments(buf, self.x + 10, self.y, val_w, &segs, mark_style);
+            self.y += 1;
+        }
+    }
+
+    fn warning_item(&mut self, buf: &mut Buffer, text: &str, style: Style) {
+        if !self.has_space() || self.inner_w <= 2 {
+            return;
+        }
+        let body_w = self.inner_w - 2;
+        let lines = wrap_lines(text, body_w);
+        for (idx, line) in lines.into_iter().enumerate() {
+            if !self.has_space() {
+                break;
+            }
+            if idx == 0 {
+                put_str(buf, self.x, self.y, self.x + 2, "⚠ ", style);
+            }
+            put_truncated(buf, self.x + 2, self.y, body_w, &line, style);
             self.y += 1;
         }
     }
@@ -499,20 +520,8 @@ fn render_new_details(
     let active_field = state.field.as_ref().map(|f| f.kind);
     if let Some(draft) = new_draft {
         for row in &draft.form.rows {
-            let segments: Vec<StyledSeg<'_>> = row
-                .segments
-                .iter()
-                .map(|seg| StyledSeg::plain(&seg.text, form_tone_style(&seg.tone, theme)))
-                .collect();
             let active = row.field.is_some() && row.field == active_field;
-            cur.kv_form_row(
-                buf,
-                active,
-                row.label(),
-                &segments,
-                row.mark.as_deref(),
-                theme,
-            );
+            cur.kv_form_row(buf, row, active, theme);
         }
     }
 
@@ -540,8 +549,14 @@ fn render_new_details(
             for line in &picker.details_extra {
                 cur.wrapped(buf, line, theme.muted(), Some(2));
             }
+        } else if let Some(draft) = new_draft {
+            render_preview_warnings(buf, cur, &draft.warnings, theme);
         }
         return;
+    }
+
+    if let Some(draft) = new_draft {
+        render_preview_warnings(buf, cur, &draft.warnings, theme);
     }
 
     if let SelectedNewRow::Recent { row, .. } = &selected {
@@ -576,10 +591,40 @@ fn render_new_details(
     }
 }
 
+fn render_preview_warnings(
+    buf: &mut Buffer,
+    cur: &mut PaneCursor,
+    warnings: &PreviewWarningsView,
+    theme: &PaletteTheme,
+) {
+    if warnings.is_empty() {
+        return;
+    }
+    cur.rule(buf, theme);
+    let warn_style = if warnings.faint {
+        theme.faint()
+    } else {
+        theme.warn()
+    };
+    let overflow_style = if warnings.faint {
+        theme.faint()
+    } else {
+        theme.muted()
+    };
+    for line in &warnings.lines {
+        cur.warning_item(buf, line, warn_style);
+    }
+    if warnings.overflow_count > 0 {
+        let more = format!("+{} more in the plan · ^o", warnings.overflow_count);
+        cur.text_line(buf, &more, overflow_style);
+    }
+}
+
 fn form_tone_style(tone: &FormTone, theme: &PaletteTheme) -> Style {
     match tone {
         FormTone::Body => theme.body(),
         FormTone::Muted => theme.muted(),
+        FormTone::Faint => theme.faint(),
         FormTone::Warn => theme.warn(),
         FormTone::Brand(kind) => theme.brand(kind, false),
     }
@@ -788,6 +833,51 @@ pub(super) fn render_strip(
         && (view.list_message.is_some()
             || (state.mode() == Mode::New && state.launch_state().is_loading()))
     {
+        return;
+    }
+    if state.mode() == Mode::New
+        && let Some(warning) = view
+            .new_draft
+            .and_then(|draft| draft.strip_warning.as_ref())
+    {
+        let warn_style = if warning.faint {
+            theme.faint()
+        } else {
+            theme.warn()
+        };
+        let extra_style = if warning.faint {
+            theme.faint()
+        } else {
+            theme.muted()
+        };
+        let max_w = usize::from(area.width.saturating_sub(1));
+        let line = format!("⚠ {}", warning.text);
+        if warning.extra == 0 {
+            put_truncated(buf, area.x + 1, area.y, max_w, &line, warn_style);
+        } else {
+            let suffix = format!("  +{}", warning.extra);
+            let suffix_w = UnicodeWidthStr::width(suffix.as_str());
+            if suffix_w >= max_w {
+                put_truncated(buf, area.x + 1, area.y, max_w, &line, warn_style);
+            } else {
+                let text_budget = max_w - suffix_w;
+                let fitted = if UnicodeWidthStr::width(line.as_str()) <= text_budget {
+                    line
+                } else {
+                    let mut cut = cut_to_width(line.chars(), text_budget.saturating_sub(1));
+                    while cut.ends_with(' ') {
+                        cut.pop();
+                    }
+                    cut.push('…');
+                    cut
+                };
+                let segs = [
+                    StyledSeg::plain(&fitted, warn_style),
+                    StyledSeg::plain(&suffix, extra_style),
+                ];
+                put_styled_segments(buf, area.x + 1, area.y, max_w, &segs, extra_style);
+            }
+        }
         return;
     }
     let Some(text) = strip_text(state, view.entries, view.new_draft) else {

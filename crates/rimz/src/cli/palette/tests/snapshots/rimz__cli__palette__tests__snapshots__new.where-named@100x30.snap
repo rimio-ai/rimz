@@ -14,13 +14,13 @@ expression: buffer_text(&buffer)
    palette-frame                                          │ ───────────────────────────────────────
                                                           │   model   neon  → antigravity    ← opus
                                                           │   effort  high
+                                                          │   account —
                                                           │ › where   palette-m  new, from trunk
                                                           │   open    new tab
                                                           │   mode    profile default
                                                           │   fast    not on antigravity
                                                           │   name    generated
                                                           │   prompt  none
-                                                          │
                                                           │
                                                           │
                                                           │

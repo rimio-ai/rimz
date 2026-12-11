@@ -14,16 +14,16 @@ expression: buffer_text(&buffer)
    debugger · opus · xhigh              claude   ×2   6d  │ ───────────────────────────────────────
  PROFILES                                             39  │   model   neon  → antigravity    ← opus
    antigravity     antigravity                            │   effort  high
-   architect       claude · opus · xhigh                  │   where   main  current checkout
-   astra           codex · astra · high                   │   open    new tab
-   brainstormer    claude · opus · high                   │   mode    profile default
-   carbon          antigravity · carbon · medium          │   fast    not on antigravity
-   claude          claude                                 │   name    generated
-   coder           claude · fable · high                  │   prompt  none
-   coder-slim      antigravity · neon · xhigh             │ ───────────────────────────────────────
-   codex           codex                                  │ 9 launches · 6 palette, 3 shell
-   conductor       antigravity · neon · high              │ last 2h ago
-   debugger        claude · opus · high                   │
+   architect       claude · opus · xhigh                  │   account —
+   astra           codex · astra · high                   │   where   main  current checkout
+   brainstormer    claude · opus · high                   │   open    new tab
+   carbon          antigravity · carbon · medium          │   mode    profile default
+   claude          claude                                 │   fast    not on antigravity
+   coder           claude · fable · high                  │   name    generated
+   coder-slim      antigravity · neon · xhigh             │   prompt  none
+   codex           codex                                  │ ───────────────────────────────────────
+   conductor       antigravity · neon · high              │ 9 launches · 6 palette, 3 shell
+   debugger        claude · opus · high                   │ last 2h ago
    deepseek-flash  opencode · deepseek-v4.1-flash         │
    documenter      claude · opus · high                   │
    fable           claude · fable · medium                │

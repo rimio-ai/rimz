@@ -20,7 +20,7 @@ use super::Mode;
 use super::model::{
     Effect, Entry, InputMode, LaunchingStatus, ListMessage, NewRowRef, NoticeTone, PaletteState,
 };
-use super::new_draft::{NewDraftView, PreviewRequest};
+use super::new_draft::{NewDraftView, PreviewRequest, PreviewViewState};
 use super::picker::{FormField, PickerView};
 use crate::cli::agents_cmd::draft::quote_word;
 use crate::cli::render::tui_color;
@@ -221,6 +221,7 @@ pub(super) fn render(
 
     let entries = state.entries();
     let (new_draft, picker_view) = state.resolve_new_draft_and_picker(&entries);
+    state.set_last_drawn_preview_key(new_draft.as_ref().and_then(|d| d.preview_key.clone()));
     let list_message = state.list_message_for(entries.is_empty(), picker_view.as_ref());
     let view = FrameView {
         entries: &entries,
@@ -780,14 +781,20 @@ fn footer_hints(
                 vec![enter, hint("⇥", "options"), hint("esc", "for j/k")]
             };
         }
+        let has_plan =
+            new_draft.is_some_and(|draft| draft.preview_state == PreviewViewState::Fresh);
         if state.input_mode == InputMode::Navigating {
-            return vec![
+            let mut hints = vec![
                 hint("esc", "close"),
                 hint("⏎", "launch"),
                 hint("⇥", "options"),
-                hint("/", "type"),
-                hint("j k", "move"),
             ];
+            if has_plan {
+                hints.push(hint("^o", "plan"));
+            }
+            hints.push(hint("/", "type"));
+            hints.push(hint("j k", "move"));
+            return hints;
         }
         let pin_word = if state.is_selected_pinned_with_draft(new_draft) {
             "unpin"
@@ -804,9 +811,12 @@ fn footer_hints(
             hint("⏎", "launch"),
             hint("⇥", "options"),
             hint("⇧⇥", "prompt"),
-            hint("^s", pin_word),
-            hint("esc", "for j/k"),
         ];
+        if has_plan {
+            hints.push(hint("^o", "plan"));
+        }
+        hints.push(hint("^s", pin_word));
+        hints.push(hint("esc", "for j/k"));
         if is_recent {
             hints.push(hint("^x", "forget"));
         }

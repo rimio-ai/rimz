@@ -14,6 +14,7 @@ expression: buffer_text(&buffer)
    hydrogen             gemini-4-hydrogen  → antigravity  │ ───────────────────────────────────────
                                                           │ › model   neon  → antigravity    ← opus
                                                           │   effort  high
+                                                          │   account —
                                                           │   where   main  current checkout
                                                           │   open    new tab
                                                           │   mode    profile default
@@ -26,7 +27,6 @@ expression: buffer_text(&buffer)
                                                           │ effort low–xhigh, checked · default
                                                           │ high
                                                           │ fast: not on antigravity
-                                                          │
                                                           │
                                                           │
                                                           │

@@ -12,15 +12,15 @@ expression: buffer_text(&buffer)
                                                           │ say what they want and what to do next.
                                                           │ For a question not yet a defined…
                                                           │ ───────────────────────────────────────
-                                                          │   model   neon  → antigravity    ← opus
+                                                          │   model   neon  → antigravity
                                                           │   effort  high
+                                                          │   account —
                                                           │   where   main  current checkout
                                                           │   open    new tab
                                                           │   mode    profile default
                                                           │   fast    not on antigravity
                                                           │   name    generated
                                                           │   prompt  none
-                                                          │
                                                           │
                                                           │
                                                           │

@@ -14,13 +14,13 @@ expression: buffer_text(&buffer)
    compact-strand     1 agent                             │ ───────────────────────────────────────
    emit-flake         1 agent                             │   model   neon  → antigravity    ← opus
    palette-misc       1 agent                             │   effort  high
-   stage-file         1 agent                             │ › where   new worktree, name generated
- OTHER WORKTREES                                      96  │   open    new tab
-   add-comments                                           │   mode    profile default
-   age-clock-hour                                         │   fast    not on antigravity
-   agent-transcript                                       │   name    generated
-   agy-join                                               │   prompt  none
-   agy-limit-report                                       │
+   stage-file         1 agent                             │   account —
+ OTHER WORKTREES                                      96  │ › where   new worktree, name generated
+   add-comments                                           │   open    new tab
+   age-clock-hour                                         │   mode    profile default
+   agent-transcript                                       │   fast    not on antigravity
+   agy-join                                               │   name    generated
+   agy-limit-report                                       │   prompt  none
    agy-rest                                               │
    board-seats                                            │
    cache-clocks                                           │
