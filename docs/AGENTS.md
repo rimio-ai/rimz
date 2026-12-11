@@ -56,7 +56,7 @@ Keep each `AGENTS.md` to rules every turn under its directory needs (root [AGENT
 - [gates.md](./contributing/gates.md): gate stack, run budgets, pre-commit hook, test profiles, invariants, compatibility surface.
 - [build-and-ci.md](./contributing/build-and-ci.md): toolchain, compile cache, installs, CI, release packaging.
 - [running-gates.md](./contributing/running-gates.md): running gates and tests, rebasing, surface ratchet, tests outside the change.
-- [probes.md](./contributing/probes.md): hand-built probes, live checks, `console` block captures.
+- [probes.md](./contributing/probes.md): hand-built probes, live checks, adapter sample captures, `console` block captures.
 - [integration-tests.md](./contributing/integration-tests.md): integration-suite requirements by kind.
 - [flakes.md](./contributing/flakes.md): live test runs, failure reporting, stressing and tracing flakes.
 - [cli-scenes.md](./contributing/cli-scenes.md): shared CLI scene grammar, history-list rules, rendered-output checks.

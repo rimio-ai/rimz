@@ -36,7 +36,10 @@
 //! content and stamping its modified time to the step's timestamp. `file.content` is either a
 //! UTF-8 JSON string (token-expanded) or `{"base64": "<standard base64>"}` (decoded and staged
 //! verbatim with no token expansion, for binary stores such as SQLite databases or compressed
-//! logs). `probe_response` stages a captured external probe answer (`transport`: `subprocess` with
+//! logs). For an adapter that declares no `config_home_env_keys` (such as OpenCode), replay sets
+//! `HOME` to the staged fake home in its login environment, so provider state is staged under
+//! `root: "home"` (for OpenCode, `.local/share/opencode/opencode.db`). `probe_response` stages a
+//! captured external probe answer (`transport`: `subprocess` with
 //! bare `program`, `args`, `exit_code`, `stdout`, `stderr`, or `http` with `url`, `status`,
 //! `body`) keyed by `(program, args)` or `url`, with later responses superseding earlier ones. A
 //! staged response answers every matching request from its step onward, so a read that fails after
@@ -327,6 +330,9 @@
 //! - The corpus sanitization scan decodes binary `file` content and rejects host or scratch paths
 //!   (`/home/`, `/Users/`, `C:\`, `/tmp/`), email addresses, and credential tokens (`Bearer `,
 //!   `ghp_`, token-start `sk-`).
+//! - Replace every credential secret field (for example OpenCode `credential` rows' `access` and
+//!   `refresh` values) with a deterministic synthetic value before encoding, since the byte scan
+//!   sees only the listed token prefixes and cannot recognize opaque tokens.
 //! - A compressed store (such as a zstd-compressed session log) hides its contents from the byte
 //!   scan; sanitize it before compressing and base64-encoding.
 //!
