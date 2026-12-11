@@ -47,30 +47,30 @@ pub(crate) fn write_gh_pr_head_shim(env: &Env, payload: &str) -> std::path::Path
 }
 
 #[cfg(unix)]
-pub(crate) fn write_tea_pr_head_shim(env: &Env, payload: &str) -> std::path::PathBuf {
+pub(crate) fn write_gt_pr_head_shim(env: &Env, payload: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = env.home_root.join("forge-bin");
     std::fs::create_dir_all(&dir).expect("mkdir forge bin");
-    let shim = dir.join("tea");
+    let shim = dir.join("gt");
     std::fs::write(
         &shim,
         format!(
             r#"#!/bin/sh
-if [ "$#" -ne 4 ] || [ "$1" != "api" ] || [ "$2" != "repos/org/repo/pulls/1" ] || [ "$3" != "--repo" ] || [ "$4" != "org/repo" ]; then
-    printf 'tea shim: unexpected argv: <%s>\n' "$@" >&2
+if [ "$#" -ne 5 ] || [ "$1" != "api" ] || [ "$2" != "repos/org/repo/pulls/1" ] || [ "$3" != "-R" ] || [ "$4" != "https://gitea.example.test/org/repo.git" ] || [ "$5" != "--no-input" ]; then
+    printf 'gt shim: unexpected argv: <%s>\n' "$@" >&2
     exit 2
 fi
 printf '%s\n' '{payload}'
 "#
         ),
     )
-    .expect("write tea shim");
+    .expect("write gt shim");
     let mut perms = std::fs::metadata(&shim)
-        .expect("tea shim metadata")
+        .expect("gt shim metadata")
         .permissions();
     perms.set_mode(0o755);
-    std::fs::set_permissions(&shim, perms).expect("chmod tea shim");
+    std::fs::set_permissions(&shim, perms).expect("chmod gt shim");
     dir
 }
 
@@ -85,12 +85,12 @@ pub(crate) fn gh_fork_head() -> &'static str {
 }
 
 #[cfg(unix)]
-pub(crate) fn tea_same_repo_head() -> &'static str {
+pub(crate) fn gt_same_repo_head() -> &'static str {
     r#"{"head":{"label":"feature","ref":"refs/pull/1/head","repo":{"full_name":"org/repo","owner":{"login":"org"}}},"base":{"label":"main","ref":"main","repo":{"full_name":"org/repo"}}}"#
 }
 
 #[cfg(unix)]
-pub(crate) fn tea_fork_head() -> &'static str {
+pub(crate) fn gt_fork_head() -> &'static str {
     r#"{"head":{"label":"feature","ref":"refs/pull/1/head","repo":{"full_name":"alice/fork","owner":{"login":"alice"}}},"base":{"label":"main","ref":"main","repo":{"full_name":"org/repo"}}}"#
 }
 pub fn cargo_bin(name: &str, cargo_env_path: &str) -> PathBuf {

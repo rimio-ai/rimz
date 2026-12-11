@@ -551,7 +551,7 @@ fn resolve_pr_head_with_cli(
     remote: &forge::RemoteRepo,
 ) -> Result<forge::PrHead> {
     let parsed = (|| {
-        let args = cli.pr_head_args(number, remote.repo_slug())?;
+        let args = cli.pr_head_args(number, remote)?;
         let args = args.iter().map(String::as_str).collect::<Vec<_>>();
         let raw = pr_command_stdout(repo_root, cli.program(), &args)?;
         cli.decode_pr_head(&raw)

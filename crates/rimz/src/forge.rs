@@ -52,11 +52,8 @@ impl ForgeSignal {
 }
 
 const GH_HEAD_FIELDS: &str = "headRefName,headRepository,headRepositoryOwner,isCrossRepository";
-const TEA_LIST_FIELDS: &str = "index,state,head,base,created";
+const GT_LIST_FIELDS: &str = "number,state,head,head_repo,base,created_at";
 const LIST_LIMIT: &str = "500";
-const HEAD_FIELDS: &str = "head head_branch headRefName source_branch sourceBranch";
-const HEAD_OBJECT_FIELDS: &str = "ref name branch label";
-const NUMBER_FIELDS: &str = "number index id";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Forge {
@@ -66,7 +63,7 @@ pub enum Forge {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ForgeCli {
     Gh,
-    Tea,
+    Gt,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct RemoteRepo {
@@ -188,30 +185,36 @@ pub(crate) fn pr_stack(
     stack
 }
 
-pub(crate) fn parse_tea_open_prs(raw: &str) -> Result<Vec<OpenPr>, String> {
+pub(crate) fn parse_gt_open_prs(raw: &str, origin_slug: &str) -> Result<Vec<OpenPr>, String> {
     let value: Value = serde_json::from_str(raw).map_err(|err| err.to_string())?;
     let pulls = value
         .as_array()
-        .ok_or_else(|| "tea PR list output must be a JSON array".to_owned())?;
+        .ok_or_else(|| "gt PR list output must be a JSON array".to_owned())?;
     Ok(pulls
         .iter()
         .filter_map(|pull| {
-            let head = branch_ref_from_value(pull.get("head"))?;
-            if head.contains(':') {
+            let head_repo = pull
+                .get("head_repo")
+                .and_then(Value::as_str)
+                .and_then(nonempty)?;
+            if !head_repo.eq_ignore_ascii_case(origin_slug) {
                 return None;
             }
-            let (head, candidate) = tea_pr_candidate(pull)?;
+            let (head, candidate) = gt_pr_candidate(pull)?;
             (candidate.state == WorktreePrState::Open).then_some(OpenPr {
                 number: candidate.number,
                 head,
-                base: head_branch_from_value(pull.get("base"))?,
+                base: pull
+                    .get("base")
+                    .and_then(Value::as_str)
+                    .and_then(nonempty)?,
             })
         })
         .collect())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct TeaPrDetail {
+pub(crate) struct GtPrDetail {
     pub(crate) state: Option<WorktreePrState>,
     pub(crate) created_at: Option<jiff::Timestamp>,
     pub(crate) merged_sha: Option<String>,
@@ -340,6 +343,17 @@ impl RemoteRepo {
         self.repo_slug.as_deref()
     }
 
+    pub(crate) fn origin_url(&self) -> String {
+        if let Ok(mut url) = url::Url::parse(&self.raw)
+            && matches!(url.scheme(), "http" | "https")
+        {
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            return url.into();
+        }
+        self.raw.clone()
+    }
+
     pub(crate) fn forge(&self) -> Forge {
         if self.host.contains("gitlab") {
             Forge::GitLab
@@ -355,7 +369,7 @@ impl RemoteRepo {
         ["gitea", "forgejo", "codeberg"]
             .iter()
             .any(|name| self.host.contains(name))
-            .then_some(ForgeCli::Tea)
+            .then_some(ForgeCli::Gt)
     }
 
     pub(crate) fn repo_key(&self, cli: ForgeCli) -> String {
@@ -367,7 +381,7 @@ impl RemoteRepo {
         let repo = self.repo_slug()?;
         let path = match (self.forge(), self.forge_cli()) {
             (Forge::GitLab, _) => format!("-/merge_requests/{number}"),
-            (_, Some(ForgeCli::Tea)) => format!("pulls/{number}"),
+            (_, Some(ForgeCli::Gt)) => format!("pulls/{number}"),
             (Forge::GitHubStyle, _) => format!("pull/{number}"),
         };
         Some(format!("https://{}/{repo}/{path}", self.host()))
@@ -377,7 +391,7 @@ impl RemoteRepo {
         let repo = self.repo_slug()?;
         let suffix = match self.forge_cli()? {
             ForgeCli::Gh => "/checks",
-            ForgeCli::Tea => "",
+            ForgeCli::Gt => "",
         };
         Some(format!(
             "https://{}/{repo}/commit/{head}{suffix}",
@@ -461,9 +475,8 @@ fn parse_gh_pr_view_json(raw: &str) -> Result<PrHead, String> {
     })
 }
 
-/// Parse the Gitea pull request from `tea api repos/<slug>/pulls/<N>`.
-/// The branch-only presentation from `tea pr <N> --output json` is rejected.
-fn parse_tea_pr_head_json(raw: &str) -> Result<PrHead, String> {
+/// Parse the Gitea pull request from `gt api repos/<slug>/pulls/<N>`.
+fn parse_gt_pr_head_json(raw: &str) -> Result<PrHead, String> {
     #[derive(Deserialize)]
     struct Pull {
         head: Branch,
@@ -481,8 +494,8 @@ fn parse_tea_pr_head_json(raw: &str) -> Result<PrHead, String> {
         full_name: String,
     }
 
-    let pull: Pull = serde_json::from_str(raw).map_err(|err| format!("tea PR payload: {err}"))?;
-    let branch = required_json_text(&pull.head.label, "tea PR head branch")?;
+    let pull: Pull = serde_json::from_str(raw).map_err(|err| format!("gt PR payload: {err}"))?;
+    let branch = required_json_text(&pull.head.label, "gt PR head branch")?;
     let repo_full_name = pull.head.repo.and_then(|repo| nonempty(repo.full_name));
     let owner = repo_full_name
         .as_deref()
@@ -526,30 +539,29 @@ impl ForgeCli {
     pub(crate) fn program(self) -> &'static str {
         match self {
             Self::Gh => "gh",
-            Self::Tea => "tea",
+            Self::Gt => "gt",
         }
     }
 
     pub(crate) fn pr_head_args(
         self,
         number: u64,
-        repo: Option<&str>,
+        remote: &RemoteRepo,
     ) -> Result<Vec<String>, String> {
         Ok(match self {
             Self::Gh => ["pr", "view", &number.to_string(), "--json", GH_HEAD_FIELDS]
                 .map(str::to_owned)
                 .into(),
-            Self::Tea => {
-                let repo = repo
-                    .ok_or_else(|| "could not derive the origin repository for tea".to_owned())?;
-                [
-                    "api",
-                    &format!("repos/{repo}/pulls/{number}"),
-                    "--repo",
-                    repo,
-                ]
-                .map(str::to_owned)
-                .into()
+            Self::Gt => {
+                let repo = remote
+                    .repo_slug()
+                    .ok_or_else(|| "could not derive the origin repository for gt".to_owned())?;
+                let origin_url = remote.origin_url();
+                let endpoint = format!("repos/{repo}/pulls/{number}");
+                gt_api_args(&endpoint, &origin_url)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
             }
         })
     }
@@ -557,7 +569,7 @@ impl ForgeCli {
     pub(crate) fn decode_pr_head(self, raw: &str) -> Result<PrHead, String> {
         match self {
             Self::Gh => parse_gh_pr_view_json(raw),
-            Self::Tea => parse_tea_pr_head_json(raw),
+            Self::Gt => parse_gt_pr_head_json(raw),
         }
     }
 }
@@ -1131,30 +1143,30 @@ fn ci_from_gh_rollup_state(raw: &str) -> Option<WorktreeCi> {
     }
 }
 
-pub(crate) fn parse_tea_pr_list_json(
+pub(crate) fn parse_gt_pr_list_json(
     raw: &str,
     branch: &str,
 ) -> Result<Option<PrCandidate>, String> {
     let value: Value = serde_json::from_str(raw).map_err(|err| err.to_string())?;
     let pulls = value
         .as_array()
-        .ok_or_else(|| "tea PR list output must be a JSON array".to_owned())?;
+        .ok_or_else(|| "gt PR list output must be a JSON array".to_owned())?;
     Ok(pulls
         .iter()
-        .filter_map(tea_pr_candidate)
+        .filter_map(gt_pr_candidate)
         .filter(|(head, _)| head == branch)
         .map(|(_, candidate)| candidate)
         .fold(None, |current, next| Some(prefer_candidate(current, next))))
 }
 
-pub(crate) fn parse_tea_pr_list_links(raw: &str) -> Result<BTreeMap<String, PrCandidate>, String> {
+pub(crate) fn parse_gt_pr_list_links(raw: &str) -> Result<BTreeMap<String, PrCandidate>, String> {
     let value: Value = serde_json::from_str(raw).map_err(|err| err.to_string())?;
     let pulls = value
         .as_array()
-        .ok_or_else(|| "tea PR list output must be a JSON array".to_owned())?;
+        .ok_or_else(|| "gt PR list output must be a JSON array".to_owned())?;
     let mut links = BTreeMap::new();
     for pull in pulls {
-        let Some((branch, candidate)) = tea_pr_candidate(pull) else {
+        let Some((branch, candidate)) = gt_pr_candidate(pull) else {
             continue;
         };
         links.insert(
@@ -1165,8 +1177,8 @@ pub(crate) fn parse_tea_pr_list_links(raw: &str) -> Result<BTreeMap<String, PrCa
     Ok(links)
 }
 
-/// Parse the Gitea payload from `tea api repos/<slug>/pulls/<number>`.
-pub(crate) fn parse_tea_pr_detail_json(raw: &str) -> Result<TeaPrDetail, String> {
+/// Parse the Gitea payload from `gt api repos/<slug>/pulls/<number>`.
+pub(crate) fn parse_gt_pr_detail_json(raw: &str) -> Result<GtPrDetail, String> {
     let value: Value = serde_json::from_str(raw).map_err(|err| err.to_string())?;
     let text = |value: Option<&Value>| {
         value
@@ -1175,11 +1187,10 @@ pub(crate) fn parse_tea_pr_detail_json(raw: &str) -> Result<TeaPrDetail, String>
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
     };
-    Ok(TeaPrDetail {
-        state: pr_state_from_value(&value),
+    Ok(GtPrDetail {
+        state: pr_detail_state_from_value(&value),
         created_at: value
             .get("created_at")
-            .or_else(|| value.get("created"))
             .and_then(Value::as_str)
             .and_then(|created_at| created_at.parse().ok()),
         merged_sha: text(value.get("merge_commit_sha")),
@@ -1187,25 +1198,29 @@ pub(crate) fn parse_tea_pr_detail_json(raw: &str) -> Result<TeaPrDetail, String>
     })
 }
 
-/// Build bounded `tea pr list` argv for open-set and transition probes.
-pub(crate) fn tea_pr_list_args<'a>(state: &'a str, repo: Option<&'a str>) -> Vec<&'a str> {
-    let mut args = vec!["pr", "list", "--state", state];
-    args.extend([
-        "--output",
-        "json",
-        "--fields",
-        TEA_LIST_FIELDS,
+/// Build bounded `gt pr list` argv for open-set and transition probes.
+pub(crate) fn gt_pr_list_args<'a>(state: &'a str, repo_url: &'a str) -> Vec<&'a str> {
+    vec![
+        "pr",
+        "list",
+        "--state",
+        state,
         "--limit",
         LIST_LIMIT,
-    ]);
-    if let Some(repo) = repo {
-        args.extend_from_slice(&["--repo", repo]);
-    }
-    args
+        "--json",
+        GT_LIST_FIELDS,
+        "-R",
+        repo_url,
+        "--no-input",
+    ]
+}
+
+pub(crate) fn gt_api_args<'a>(endpoint: &'a str, repo_url: &'a str) -> Vec<&'a str> {
+    vec!["api", endpoint, "-R", repo_url, "--no-input"]
 }
 
 /// Build the Gitea combined commit-status endpoint used for CI enrichment.
-pub(crate) fn tea_commit_status_endpoint(repo_slug: &str, branch: &str) -> String {
+pub(crate) fn gt_commit_status_endpoint(repo_slug: &str, branch: &str) -> String {
     let branch = url::form_urlencoded::byte_serialize(branch.as_bytes())
         .collect::<String>()
         .replace('+', "%20");
@@ -1217,13 +1232,13 @@ pub(crate) fn tea_commit_status_endpoint(repo_slug: &str, branch: &str) -> Strin
 /// Gitea answers a commit no check reported on with `state: "pending"`, `total_count: 0`, and
 /// `statuses` null or empty. That response carries no verdict, so the commit has no CI rather
 /// than CI in progress.
-pub(crate) fn parse_tea_combined_status(
+pub(crate) fn parse_gt_combined_status(
     raw: &str,
 ) -> Result<(Option<WorktreeCi>, Option<String>), String> {
     let value: Value = serde_json::from_str(raw).map_err(|err| err.to_string())?;
     let object = value
         .as_object()
-        .ok_or_else(|| "tea combined commit status must be a JSON object".to_owned())?;
+        .ok_or_else(|| "gt combined commit status must be a JSON object".to_owned())?;
     if reports_no_statuses(object) {
         return Ok((None, None));
     }
@@ -1252,7 +1267,7 @@ fn reports_no_statuses(object: &serde_json::Map<String, Value>) -> bool {
             .is_none_or(Vec::is_empty)
 }
 
-fn pr_state_from_value(value: &Value) -> Option<WorktreePrState> {
+fn pr_detail_state_from_value(value: &Value) -> Option<WorktreePrState> {
     if value.get("merged").and_then(Value::as_bool) == Some(true)
         || value
             .get("merged_at")
@@ -1260,12 +1275,10 @@ fn pr_state_from_value(value: &Value) -> Option<WorktreePrState> {
     {
         return Some(WorktreePrState::Merged);
     }
-    "state status".split_ascii_whitespace().find_map(|field| {
-        value
-            .get(field)
-            .and_then(Value::as_str)
-            .and_then(parse_pr_state)
-    })
+    value
+        .get("state")
+        .and_then(Value::as_str)
+        .and_then(parse_pr_state)
 }
 
 fn parse_pr_state(raw: &str) -> Option<WorktreePrState> {
@@ -1292,49 +1305,23 @@ fn pr_state_rank(state: WorktreePrState) -> u8 {
     }
 }
 
-fn pr_number(value: &Value) -> Option<u64> {
-    NUMBER_FIELDS.split_ascii_whitespace().find_map(|field| {
-        value
-            .get(field)
-            .and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok()))
-    })
-}
-
-fn tea_pr_candidate(value: &Value) -> Option<(String, PrCandidate)> {
+fn gt_pr_candidate(value: &Value) -> Option<(String, PrCandidate)> {
     let candidate = PrCandidate {
-        number: pr_number(value)?,
-        state: pr_state_from_value(value)?,
+        number: value.get("number").and_then(Value::as_u64)?,
+        state: value
+            .get("state")
+            .and_then(Value::as_str)
+            .and_then(parse_pr_state)?,
         created_at: value
-            .get("created")
-            .or_else(|| value.get("created_at"))
+            .get("created_at")
             .and_then(Value::as_str)
             .and_then(|created_at| created_at.parse().ok()),
     };
-    Some((pr_head_branch(value)?, candidate))
-}
-
-fn pr_head_branch(value: &Value) -> Option<String> {
-    HEAD_FIELDS
-        .split_ascii_whitespace()
-        .find_map(|field| head_branch_from_value(value.get(field)))
-}
-
-fn head_branch_from_value(value: Option<&Value>) -> Option<String> {
-    ref_name_branch(branch_ref_from_value(value)?)
-}
-
-fn branch_ref_from_value(value: Option<&Value>) -> Option<&str> {
-    let value = value?;
-    value.as_str().or_else(|| {
-        HEAD_OBJECT_FIELDS
-            .split_ascii_whitespace()
-            .find_map(|field| value.get(field)?.as_str())
-    })
-}
-
-fn ref_name_branch(raw: &str) -> Option<String> {
-    let raw = raw.trim();
-    (!raw.is_empty()).then(|| raw.rsplit(':').next().unwrap_or(raw).to_owned())
+    let head = value
+        .get("head")
+        .and_then(Value::as_str)
+        .and_then(nonempty)?;
+    Some((head, candidate))
 }
 
 #[cfg(test)]

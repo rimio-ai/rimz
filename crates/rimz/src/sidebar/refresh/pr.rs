@@ -2,9 +2,9 @@
 //!
 //! The probe shells out to the repo's forge CLI on a long TTL, publishes `pr-state.json`, and lets
 //! consumers project the cached map without forking. GitHub resolves each due repository in bounded
-//! GraphQL batches; Tea follows terminal candidates with a Gitea detail read for canonical merge
+//! GraphQL batches; `gt` follows terminal candidates with a Gitea detail read for canonical merge
 //! state and commit metadata. CI enrichment stays best-effort: GitHub projects aggregate check
-//! rollups, while Tea reads combined commit status for branches and commits.
+//! rollups, while `gt` reads combined commit status for branches and commits.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -768,6 +768,7 @@ struct Target {
 struct RepoGroup {
     forge_cli: ForgeCli,
     repo_slug: Option<String>,
+    origin_url: String,
     worktree: PathBuf,
     targets: Vec<Target>,
 }
@@ -1141,6 +1142,7 @@ fn group_targets(targets: Vec<Target>) -> BTreeMap<String, RepoGroup> {
             .or_insert_with(|| RepoGroup {
                 forge_cli: target.forge_cli,
                 repo_slug: target.repo_slug.clone(),
+                origin_url: target.remote.origin_url(),
                 worktree: target.worktree.clone(),
                 targets: Vec::new(),
             });
@@ -1415,7 +1417,7 @@ fn probe_due_repos_with(
         .iter()
         .filter(|(repo_key, _)| due.contains(*repo_key))
         .collect::<Vec<_>>();
-    // PR probes stay on `Other`: their gh/tea/git forks have never counted against
+    // PR probes stay on `Other`: their gh/gt/git forks have never counted against
     // the tick spawn budget in `meter.rs`, which is calibrated without them.
     let results = crate::utils::parallel::bounded_map(
         crate::lane::WorkLane::Other,
@@ -1621,7 +1623,7 @@ fn probe_repo_group(
 ) -> RepoGroupProbe {
     match group.forge_cli {
         ForgeCli::Gh => probe_github_repo_group(repo_key, group, prior),
-        ForgeCli::Tea => probe_tea_repo_group(repo_key, group, prior),
+        ForgeCli::Gt => probe_gt_repo_group(repo_key, group, prior),
     }
 }
 
@@ -1916,21 +1918,21 @@ fn failed_repo_group_probe(
     }
 }
 
-fn probe_tea_repo_group(
+fn probe_gt_repo_group(
     repo_key: &str,
     group: &RepoGroup,
     prior: &BTreeMap<String, PrLink>,
 ) -> RepoGroupProbe {
-    probe_tea_repo_group_with(repo_key, group, prior, run_tea_command)
+    probe_gt_repo_group_with(repo_key, group, prior, run_gt_command)
 }
 
-fn probe_tea_repo_group_with(
+fn probe_gt_repo_group_with(
     repo_key: &str,
     group: &RepoGroup,
     prior: &BTreeMap<String, PrLink>,
     mut command: impl FnMut(&Path, &str, &[&str]) -> Result<String, ProbeFailureReason>,
 ) -> RepoGroupProbe {
-    let (open_map, open) = match query_open_tea_prs(group, &mut command) {
+    let (open_map, open) = match query_open_gt_prs(group, &mut command) {
         Ok(result) => result,
         Err(reason) => return failed_repo_group_probe(repo_key, group, reason),
     };
@@ -1940,8 +1942,8 @@ fn probe_tea_repo_group_with(
         .iter()
         .any(|(target, _)| target.branch_only)
     {
-        let args = forge::tea_pr_list_args("all", group.repo_slug.as_deref());
-        let output = match command(&group.worktree, "tea", &args) {
+        let args = forge::gt_pr_list_args("all", &group.origin_url);
+        let output = match command(&group.worktree, "gt", &args) {
             Ok(output) => output,
             Err(reason) => return failed_repo_group_probe(repo_key, group, reason),
         };
@@ -1952,7 +1954,7 @@ fn probe_tea_repo_group_with(
     let mut states = assigned.states;
     let mut failed = BTreeSet::new();
     for (target, number) in assigned.transitions {
-        let result = probe_tea(
+        let result = probe_gt(
             &target,
             number,
             all_states.as_deref().filter(|_| target.branch_only),
@@ -1977,9 +1979,10 @@ fn probe_tea_repo_group_with(
             }
             if let Some(link) = states.get_mut(&target.path) {
                 if link.state == WorktreePrState::Open {
-                    match probe_tea_ci_with(
+                    match probe_gt_ci_with(
                         &group.worktree,
                         repo_slug,
+                        &group.origin_url,
                         &target.branch,
                         &mut command,
                     ) {
@@ -2003,7 +2006,13 @@ fn probe_tea_repo_group_with(
                 target.head_sha.as_deref()
             };
             let Some(head) = head else { continue };
-            match probe_tea_ci_with(&group.worktree, repo_slug, head, &mut command) {
+            match probe_gt_ci_with(
+                &group.worktree,
+                repo_slug,
+                &group.origin_url,
+                head,
+                &mut command,
+            ) {
                 Ok((ci, sha)) => {
                     if let Some(ci) = ci {
                         branch_ci.insert(target.path.clone(), ci);
@@ -2117,16 +2126,21 @@ fn carry_prior_branch_ci_sha(
         .collect()
 }
 
-fn query_open_tea_prs(
+fn query_open_gt_prs(
     group: &RepoGroup,
     command: &mut impl FnMut(&Path, &str, &[&str]) -> Result<String, ProbeFailureReason>,
 ) -> Result<(BTreeMap<String, forge::PrCandidate>, Vec<forge::OpenPr>), ProbeFailureReason> {
-    let args = forge::tea_pr_list_args("open", group.repo_slug.as_deref());
-    let output = command(&group.worktree, "tea", &args)?;
-    let links = forge::parse_tea_pr_list_links(&output)
+    let args = forge::gt_pr_list_args("open", &group.origin_url);
+    let output = command(&group.worktree, "gt", &args)?;
+    let links = forge::parse_gt_pr_list_links(&output)
         .inspect_err(|err| tracing::debug!(error = %err, "forge PR open-set parse failed"))
         .map_err(|_| ProbeFailureReason::Error)?;
-    let open = forge::parse_tea_open_prs(&output).map_err(|_| ProbeFailureReason::Error)?;
+    let open = match group.repo_slug.as_deref() {
+        Some(slug) => {
+            forge::parse_gt_open_prs(&output, slug).map_err(|_| ProbeFailureReason::Error)?
+        }
+        None => Vec::new(),
+    };
     Ok((links, open))
 }
 
@@ -2135,7 +2149,7 @@ struct ProbeState {
     ok: bool,
 }
 
-fn probe_tea(
+fn probe_gt(
     target: &Target,
     prior_number: Option<u64>,
     shared_list: Option<&str>,
@@ -2144,14 +2158,15 @@ fn probe_tea(
     let repo = target.repo_slug.as_deref();
     if let Some(number) = prior_number
         && let Some(repo) = repo
-        && let Some(state) = probe_tea_detail_with(target, repo, number, &mut *command)
+        && let Some(state) = probe_gt_detail_with(target, repo, number, &mut *command)
     {
         return state;
     }
-    let list_args = forge::tea_pr_list_args("all", repo);
+    let origin_url = target.remote.origin_url();
+    let list_args = forge::gt_pr_list_args("all", &origin_url);
     let output = match shared_list {
         Some(output) => Ok(output.to_owned()),
-        None => command(&target.worktree, "tea", &list_args),
+        None => command(&target.worktree, "gt", &list_args),
     };
     let output = match output {
         Ok(output) => output,
@@ -2162,17 +2177,17 @@ fn probe_tea(
             };
         }
     };
-    probe_tea_list_with(target, &output, |target, repo, number| {
-        probe_tea_detail_with(target, repo, number, &mut *command)
+    probe_gt_list_with(target, &output, |target, repo, number| {
+        probe_gt_detail_with(target, repo, number, &mut *command)
     })
 }
 
-fn probe_tea_list_with(
+fn probe_gt_list_with(
     target: &Target,
     output: &str,
     detail: impl FnOnce(&Target, &str, u64) -> Option<ProbeState>,
 ) -> ProbeState {
-    let candidate = match forge::parse_tea_pr_list_json(output, &target.branch) {
+    let candidate = match forge::parse_gt_pr_list_json(output, &target.branch) {
         Ok(candidate) => candidate,
         Err(err) => {
             tracing::debug!(error = %err, "gitea PR state parse failed");
@@ -2188,7 +2203,6 @@ fn probe_tea_list_with(
             ok: true,
         };
     };
-    // `tea pr list` can report `merged` directly but carries no SHAs or CI.
     // The API detail object is canonical for merge state, merge SHA, and CI.
     if matches!(
         candidate.state,
@@ -2219,20 +2233,18 @@ fn probe_tea_list_with(
     }
 }
 
-fn probe_tea_detail_with(
+fn probe_gt_detail_with(
     target: &Target,
     repo: &str,
     number: u64,
     mut command: impl FnMut(&Path, &str, &[&str]) -> Result<String, ProbeFailureReason>,
 ) -> Option<ProbeState> {
     let worktree = &target.worktree;
-    let output = command(
-        worktree,
-        "tea",
-        &["api", &format!("repos/{repo}/pulls/{number}")],
-    )
-    .ok()?;
-    let detail = forge::parse_tea_pr_detail_json(&output).ok()?;
+    let origin_url = target.remote.origin_url();
+    let endpoint = format!("repos/{repo}/pulls/{number}");
+    let args = forge::gt_api_args(&endpoint, &origin_url);
+    let output = command(worktree, "gt", &args).ok()?;
+    let detail = forge::parse_gt_pr_detail_json(&output).ok()?;
     let state = detail.state?;
     if state != WorktreePrState::Open && !target.accepts_terminal_pr(number, detail.created_at) {
         return Some(ProbeState {
@@ -2249,7 +2261,7 @@ fn probe_tea_detail_with(
         })
         .flatten();
     let mut read_ci = |sha: &str| {
-        probe_tea_ci_with(worktree, repo, sha, &mut command)
+        probe_gt_ci_with(worktree, repo, &origin_url, sha, &mut command)
             .ok()
             .filter(|(ci, _)| ci.is_some())
     };
@@ -2277,35 +2289,37 @@ fn probe_tea_detail_with(
     })
 }
 
-fn probe_tea_ci_with(
+fn probe_gt_ci_with(
     worktree: &Path,
     repo_slug: &str,
+    repo_url: &str,
     branch: &str,
     command: &mut impl FnMut(&Path, &str, &[&str]) -> Result<String, ProbeFailureReason>,
 ) -> Result<(Option<WorktreeCi>, Option<String>), String> {
-    let endpoint = forge::tea_commit_status_endpoint(repo_slug, branch);
-    let output = command(worktree, "tea", &["api", &endpoint])
-        .map_err(|_| "tea combined commit-status probe failed".to_owned())?;
-    forge::parse_tea_combined_status(&output).map_err(|err| {
+    let endpoint = forge::gt_commit_status_endpoint(repo_slug, branch);
+    let args = forge::gt_api_args(&endpoint, repo_url);
+    let output = command(worktree, "gt", &args)
+        .map_err(|_| "gt combined commit-status probe failed".to_owned())?;
+    forge::parse_gt_combined_status(&output).map_err(|err| {
         tracing::debug!(error = %err, "gitea combined commit-status parse failed");
         err
     })
 }
 
-fn run_tea_command(
+fn run_gt_command(
     worktree: &Path,
     program: &str,
     args: &[&str],
 ) -> Result<String, ProbeFailureReason> {
     let mut command = Command::new(program);
     command.current_dir(worktree).args(args);
-    classify_tea_output(crate::proc::run_bounded_output(
+    classify_gt_output(crate::proc::run_bounded_output(
         &mut command,
         PR_STATE_COMMAND_TIMEOUT,
     ))
 }
 
-fn classify_tea_output(
+fn classify_gt_output(
     result: std::io::Result<crate::proc::BoundedOutput>,
 ) -> Result<String, ProbeFailureReason> {
     let output = match result {
@@ -2319,7 +2333,7 @@ fn classify_tea_output(
         return Err(ProbeFailureReason::Error);
     }
     if !output.status.success() {
-        if String::from_utf8_lossy(&output.stderr).contains("Error: no available login") {
+        if matches!(output.status.code(), Some(2 | 4)) {
             return Err(ProbeFailureReason::Auth);
         }
         return Err(ProbeFailureReason::Error);

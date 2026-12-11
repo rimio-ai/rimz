@@ -5,20 +5,20 @@ mod signal_transitions;
 
 #[test]
 fn stack_attachment_is_shared_and_carries_on_failure() {
-    for cli in [ForgeCli::Gh, ForgeCli::Tea] {
+    for cli in [ForgeCli::Gh, ForgeCli::Gt] {
         let mut own = target("/repo/own", "own");
         own.forge_cli = cli;
         own.trunk_ref = Some("origin/develop".to_owned());
         let terminal = target("/repo/closed", "closed");
         let group = repo_group(vec![own.clone(), terminal.clone()]);
-        let raw = r#"[{"index":"522","state":"open","head":"lower","base":"develop"},{"index":"530","state":"open","head":"own","base":"lower"},{"index":"500","state":"open","head":"develop","base":"main"}]"#;
+        let raw = r#"[{"base":"develop","created_at":"2026-09-25T07:58:38Z","head":"lower","head_repo":"org/repo","number":522,"state":"open"},{"base":"lower","created_at":"2026-09-25T08:00:00Z","head":"own","head_repo":"org/repo","number":530,"state":"open"},{"base":"main","created_at":"2026-09-25T07:50:00Z","head":"develop","head_repo":"org/repo","number":500,"state":"open"}]"#;
         let closed = terminal.pr_link(WorktreePrState::Closed, 500, None, None, None);
         let (open, states) = match cli {
-            ForgeCli::Tea => {
-                let open = forge::parse_tea_open_prs(raw).unwrap();
+            ForgeCli::Gt => {
+                let open = forge::parse_gt_open_prs(raw, "org/repo").unwrap();
                 let states = assign_states(
                     &group.targets,
-                    &forge::parse_tea_pr_list_links(raw).unwrap(),
+                    &forge::parse_gt_pr_list_links(raw).unwrap(),
                     &open,
                     &BTreeMap::from([(terminal.path.clone(), closed)]),
                 )
@@ -172,16 +172,16 @@ fn repo_due_tracks_fresh_stale_nudge_uncached_and_failure_backoff() {
 }
 
 #[test]
-fn tea_assign_states_handles_open_terminal_transition_closed_and_absent() {
+fn gt_assign_states_handles_open_terminal_transition_closed_and_absent() {
     let targets = vec![
-        tea_target("/repo/open", "open"),
-        tea_target("/repo/merged-terminal", "merged-terminal"),
-        tea_target("/repo/merged-no-ci", "merged-no-ci"),
-        tea_target("/repo/merged-pending", "merged-pending"),
-        tea_target("/repo/merged-legacy", "merged-legacy"),
-        tea_target("/repo/transition", "transition"),
-        tea_target("/repo/closed", "closed"),
-        tea_target("/repo/none", "none"),
+        gt_target("/repo/open", "open"),
+        gt_target("/repo/merged-terminal", "merged-terminal"),
+        gt_target("/repo/merged-no-ci", "merged-no-ci"),
+        gt_target("/repo/merged-pending", "merged-pending"),
+        gt_target("/repo/merged-legacy", "merged-legacy"),
+        gt_target("/repo/transition", "transition"),
+        gt_target("/repo/closed", "closed"),
+        gt_target("/repo/none", "none"),
     ];
     let mut open_map = BTreeMap::new();
     open_map.insert(
@@ -362,11 +362,11 @@ fn tea_assign_states_handles_open_terminal_transition_closed_and_absent() {
 }
 
 #[test]
-fn tea_assign_states_re_resolves_mismatched_and_legacy_branch_links() {
+fn gt_assign_states_re_resolves_mismatched_and_legacy_branch_links() {
     let targets = vec![
-        tea_target("/repo/matching", "feature"),
-        tea_target("/repo/mismatched", "new-feature"),
-        tea_target("/repo/legacy", "legacy-feature"),
+        gt_target("/repo/matching", "feature"),
+        gt_target("/repo/mismatched", "new-feature"),
+        gt_target("/repo/legacy", "legacy-feature"),
     ];
     let prior = BTreeMap::from([
         (
@@ -446,9 +446,9 @@ fn tea_assign_states_re_resolves_mismatched_and_legacy_branch_links() {
 fn prior_links_do_not_cross_managed_worktree_incarnations() {
     let current_incarnation = jiff::Timestamp::from_second(2_000).unwrap();
     let prior_incarnation = jiff::Timestamp::from_second(1_000).unwrap();
-    let mut current = tea_target("/repo/current", "feature");
+    let mut current = gt_target("/repo/current", "feature");
     current.marker_created_at = Some(current_incarnation);
-    let mut legacy = tea_target("/repo/legacy", "feature");
+    let mut legacy = gt_target("/repo/legacy", "feature");
     legacy.marker_created_at = Some(current_incarnation);
     let prior = BTreeMap::from([
         (
@@ -501,7 +501,7 @@ fn prior_links_do_not_cross_managed_worktree_incarnations() {
 #[test]
 fn terminal_pr_acceptance_uses_marker_time_with_fail_open_exemptions() {
     let marker_created_at = jiff::Timestamp::from_second(2_000).unwrap();
-    let mut target = tea_target("/repo/feature", "feature");
+    let mut target = gt_target("/repo/feature", "feature");
     target.marker_created_at = Some(marker_created_at);
 
     assert!(!target.accepts_terminal_pr(40, Some(jiff::Timestamp::from_second(1_000).unwrap())));
@@ -518,7 +518,7 @@ fn terminal_pr_acceptance_uses_marker_time_with_fail_open_exemptions() {
 
 #[test]
 fn trunk_targets_never_attach_pr_links() {
-    let mut trunk = tea_target("/repo/main", "main");
+    let mut trunk = gt_target("/repo/main", "main");
     trunk.trunk = true;
     let prior = BTreeMap::from([(
         trunk.path.clone(),
@@ -1885,23 +1885,35 @@ fn build_targets_marks_main_and_the_resolved_trunk() {
 }
 
 #[test]
-fn tea_detail_args_carry_cached_pr_numbers() {
-    let _ = probe_tea_detail_with(
-        &tea_target("/repo", "feature"),
+fn gt_detail_args_carry_cached_pr_numbers_origin_url_and_no_input() {
+    let _ = probe_gt_detail_with(
+        &gt_target("/repo", "feature"),
         "org/repo",
         42,
-        |_, _, args| {
-            assert_eq!(args, ["api", "repos/org/repo/pulls/42"]);
+        |_, program, args| {
+            assert_eq!(program, "gt");
+            assert_eq!(
+                args,
+                [
+                    "api",
+                    "repos/org/repo/pulls/42",
+                    "-R",
+                    "git@gitea.example.test:org/repo.git",
+                    "--no-input",
+                ]
+            );
             Err(ProbeFailureReason::Error)
         },
     );
 }
 
 #[test]
-fn github_repo_cache_key_stays_stable() {
-    let remote = forge::RemoteRepo::parse("https://GitHub.com/org/repo.git").unwrap();
+fn repo_cache_keys_stay_stable() {
+    let gh = forge::RemoteRepo::parse("https://GitHub.com/org/repo.git").unwrap();
+    let gt = forge::RemoteRepo::parse("git@gitea.example.test:org/repo.git").unwrap();
 
-    assert_eq!(remote.repo_key(ForgeCli::Gh), "gh:github.com:org/repo");
+    assert_eq!(gh.repo_key(ForgeCli::Gh), "gh:github.com:org/repo");
+    assert_eq!(gt.repo_key(ForgeCli::Gt), "gt:gitea.example.test:org/repo");
 }
 
 #[test]
@@ -2730,17 +2742,17 @@ fn repo_group(targets: Vec<Target>) -> RepoGroup {
         .unwrap()
 }
 
-fn tea_target(path: &str, branch: &str) -> Target {
+fn gt_target(path: &str, branch: &str) -> Target {
     let mut target = target(path, branch);
-    target.forge_cli = ForgeCli::Tea;
-    target.repo_key = "tea:gitea.example.test:org/repo".to_owned();
+    target.forge_cli = ForgeCli::Gt;
+    target.repo_key = "gt:gitea.example.test:org/repo".to_owned();
     target.remote = forge::RemoteRepo::parse("git@gitea.example.test:org/repo.git").unwrap();
     target
 }
 
 #[test]
-fn tea_targets_stamp_gitea_pull_urls() {
-    let target = tea_target("/repo/tea", "feature");
+fn gt_targets_stamp_gitea_pull_urls() {
+    let target = gt_target("/repo/gt", "feature");
 
     let link = target.pr_link(WorktreePrState::Open, 91, None, None, None);
 
@@ -2996,19 +3008,30 @@ fn branch_query_plans_stay_within_the_alias_budget() {
 }
 
 #[test]
-fn tea_open_ci_keeps_the_combined_status_commit_without_a_local_fallback() {
-    let groups = group_targets(vec![tea_target("/repo/local", "feature")]);
+fn gt_open_ci_keeps_the_combined_status_commit_without_a_local_fallback() {
+    let groups = group_targets(vec![gt_target("/repo/local", "feature")]);
     let (repo, group) = groups.first_key_value().unwrap();
     for sha in [Some(" pushed "), None] {
-        let result =
-            probe_tea_repo_group_with(repo, group, &BTreeMap::new(), |_, program, args| {
-                assert_eq!(program, "tea");
-                if args.starts_with(&["pr", "list", "--state", "open"]) {
-                    return Ok(r#"[{"index":"42","state":"open","head":"feature"}]"#.into());
-                }
-                assert_eq!(args, ["api", "repos/org/repo/commits/feature/status"]);
-                Ok(serde_json::json!({"state": "failure", "sha": sha}).to_string())
-            });
+        let result = probe_gt_repo_group_with(repo, group, &BTreeMap::new(), |_, program, args| {
+            assert_eq!(program, "gt");
+            if args.starts_with(&["pr", "list", "--state", "open"]) {
+                return Ok(
+                        r#"[{"base":"main","created_at":"2026-09-25T07:58:38Z","head":"feature","head_repo":"org/repo","number":42,"state":"open"}]"#
+                            .into(),
+                    );
+            }
+            assert_eq!(
+                args,
+                [
+                    "api",
+                    "repos/org/repo/commits/feature/status",
+                    "-R",
+                    "git@gitea.example.test:org/repo.git",
+                    "--no-input",
+                ]
+            );
+            Ok(serde_json::json!({"state": "failure", "sha": sha}).to_string())
+        });
         assert!(result.ok());
         let link = &result.states["/repo/local"];
         assert_eq!(link.ci, Some(WorktreeCi::Failing));
@@ -3017,15 +3040,27 @@ fn tea_open_ci_keeps_the_combined_status_commit_without_a_local_fallback() {
 }
 
 #[test]
-fn tea_open_pr_without_reported_statuses_shows_no_ci() {
-    let groups = group_targets(vec![tea_target("/repo/local", "feature")]);
+fn gt_open_pr_without_reported_statuses_shows_no_ci() {
+    let groups = group_targets(vec![gt_target("/repo/local", "feature")]);
     let (repo, group) = groups.first_key_value().unwrap();
-    let result = probe_tea_repo_group_with(repo, group, &BTreeMap::new(), |_, program, args| {
-        assert_eq!(program, "tea");
+    let result = probe_gt_repo_group_with(repo, group, &BTreeMap::new(), |_, program, args| {
+        assert_eq!(program, "gt");
         if args.starts_with(&["pr", "list", "--state", "open"]) {
-            return Ok(r#"[{"index":"42","state":"open","head":"feature"}]"#.into());
+            return Ok(
+                r#"[{"base":"main","created_at":"2026-09-25T07:58:38Z","head":"feature","head_repo":"org/repo","number":42,"state":"open"}]"#
+                    .into(),
+            );
         }
-        assert_eq!(args, ["api", "repos/org/repo/commits/feature/status"]);
+        assert_eq!(
+            args,
+            [
+                "api",
+                "repos/org/repo/commits/feature/status",
+                "-R",
+                "git@gitea.example.test:org/repo.git",
+                "--no-input",
+            ]
+        );
         Ok(r#"{"state":"pending","sha":"head","total_count":0,"statuses":null}"#.into())
     });
     assert!(result.ok());
@@ -3037,33 +3072,51 @@ fn tea_open_pr_without_reported_statuses_shows_no_ci() {
 }
 
 #[test]
-fn tea_merged_ci_keeps_the_commit_of_the_status_that_answered() {
+fn gt_merged_ci_keeps_the_commit_of_the_status_that_answered() {
+    let origin = "git@gitea.example.test:org/repo.git";
     for (merge_status, expected_ci, expected_sha) in [
         (Some("success"), WorktreeCi::Passing, "merge"),
         (None, WorktreeCi::Failing, "head"),
         (Some("unknown"), WorktreeCi::Failing, "head"),
     ] {
         let mut status_reads = Vec::new();
-        let result = probe_tea_detail_with(
-            &tea_target("/repo/local", "feature"),
+        let result = probe_gt_detail_with(
+            &gt_target("/repo/local", "feature"),
             "org/repo",
             42,
             |_, program, args| {
-                assert_eq!(program, "tea");
-                if args == ["api", "repos/org/repo/pulls/42"] {
+                assert_eq!(program, "gt");
+                if args == ["api", "repos/org/repo/pulls/42", "-R", origin, "--no-input"] {
                     return Ok(
                         r#"{"state":"closed","merged":true,"merge_commit_sha":"merge","head":{"sha":"head"}}"#.into(),
                     );
                 }
                 status_reads.push(args[1].to_owned());
-                if args == ["api", "repos/org/repo/commits/merge/status"] {
+                if args
+                    == [
+                        "api",
+                        "repos/org/repo/commits/merge/status",
+                        "-R",
+                        origin,
+                        "--no-input",
+                    ]
+                {
                     return merge_status
                         .map(|state| {
                             serde_json::json!({"state": state, "sha": "merge"}).to_string()
                         })
                         .ok_or(ProbeFailureReason::Error);
                 }
-                assert_eq!(args, ["api", "repos/org/repo/commits/head/status"]);
+                assert_eq!(
+                    args,
+                    [
+                        "api",
+                        "repos/org/repo/commits/head/status",
+                        "-R",
+                        origin,
+                        "--no-input",
+                    ]
+                );
                 Ok(r#"{"state":"failure","sha":"head"}"#.into())
             },
         )
@@ -3080,8 +3133,8 @@ fn tea_merged_ci_keeps_the_commit_of_the_status_that_answered() {
 }
 
 #[test]
-fn tea_branch_targets_resolve_all_states_from_first_sight() {
-    let mut branch = tea_target("\0feature", "feature");
+fn gt_branch_targets_resolve_all_states_from_first_sight() {
+    let mut branch = gt_target("\0feature", "feature");
     branch.branch_only = true;
     branch.head_sha = None;
     let assigned = assign_states(&[branch.clone()], &BTreeMap::new(), &[], &BTreeMap::new());
@@ -3090,9 +3143,9 @@ fn tea_branch_targets_resolve_all_states_from_first_sight() {
         1,
         "an unseen branch must reach the all-state lookup"
     );
-    let result = probe_tea_list_with(
+    let result = probe_gt_list_with(
         &branch,
-        r#"[{"index":"42","state":"closed","head":"feature"}]"#,
+        r#"[{"base":"main","created_at":"2026-09-25T07:58:38Z","head":"feature","head_repo":"org/repo","number":42,"state":"closed"}]"#,
         |target, repo, number| {
             assert_eq!(
                 (target.branch.as_str(), repo, number),
@@ -3115,11 +3168,12 @@ fn tea_branch_targets_resolve_all_states_from_first_sight() {
 }
 
 #[test]
-fn tea_branch_group_lists_all_states_once_and_reads_terminal_details() {
+fn gt_branch_group_lists_all_states_once_and_reads_terminal_details() {
+    let origin = "git@gitea.example.test:org/repo.git";
     let targets = ["a", "b"]
         .into_iter()
         .map(|name| {
-            let mut target = tea_target(&format!("\0{name}"), name);
+            let mut target = gt_target(&format!("\0{name}"), name);
             target.branch_only = true;
             target.head_sha = None;
             target
@@ -3128,19 +3182,23 @@ fn tea_branch_group_lists_all_states_once_and_reads_terminal_details() {
     let groups = group_targets(targets);
     let (repo, group) = groups.first_key_value().unwrap();
     let mut calls = Vec::new();
-    let result = probe_tea_repo_group_with(repo, group, &BTreeMap::new(), |_, program, args| {
-        assert_eq!(program, "tea");
+    let result = probe_gt_repo_group_with(repo, group, &BTreeMap::new(), |_, program, args| {
+        assert_eq!(program, "gt");
         calls.push(args.join(" "));
         if args.starts_with(&["pr", "list", "--state", "open"]) {
             return Ok("[]".to_owned());
         }
         if args.starts_with(&["pr", "list", "--state", "all"]) {
-            return Ok(r#"[{"index":"42","state":"closed","head":"a"}]"#.to_owned());
+            return Ok(
+                r#"[{"base":"main","created_at":"2026-09-25T07:58:38Z","head":"a","head_repo":"org/repo","number":42,"state":"closed"}]"#
+                    .to_owned(),
+            );
         }
-        if args == ["api", "repos/org/repo/pulls/42"] {
+        if args == ["api", "repos/org/repo/pulls/42", "-R", origin, "--no-input"] {
             return Ok(r#"{"state":"closed","merged":true,"merge_commit_sha":"merge","head":{"sha":"head"}}"#.to_owned());
         }
         assert!(args[1].ends_with("/status"), "{args:?}");
+        assert_eq!(&args[2..], ["-R", origin, "--no-input"]);
         Ok(r#"{"state":"success"}"#.to_owned())
     });
     assert_eq!(
@@ -3153,7 +3211,8 @@ fn tea_branch_group_lists_all_states_once_and_reads_terminal_details() {
     assert_eq!(
         calls
             .iter()
-            .filter(|call| *call == "api repos/org/repo/pulls/42")
+            .filter(|call| call.as_str()
+                == format!("api repos/org/repo/pulls/42 -R {origin} --no-input"))
             .count(),
         1
     );
@@ -3165,50 +3224,68 @@ fn tea_branch_group_lists_all_states_once_and_reads_terminal_details() {
 }
 
 #[test]
-fn tea_branch_status_errors_leave_unknown_ci_without_failing_checkouts() {
+fn gt_branch_status_errors_leave_unknown_ci_without_failing_checkouts() {
+    let origin = "git@gitea.example.test:org/repo.git";
     let mut outcomes = Vec::new();
     for state in ["open", "merged", "closed", "absent"] {
-        let checkout = tea_target("/repo/local", "local");
-        let mut branch = tea_target("\0feature", "feature");
+        let checkout = gt_target("/repo/local", "local");
+        let mut branch = gt_target("\0feature", "feature");
         branch.branch_only = true;
         branch.head_sha = None;
         let groups = group_targets(vec![checkout.clone(), branch.clone()]);
         let (repo, group) = groups.first_key_value().unwrap();
         let mut status_calls = Vec::new();
-        let result =
-            probe_tea_repo_group_with(repo, group, &BTreeMap::new(), |_, program, args| {
-                assert_eq!(program, "tea");
-                if args.starts_with(&["pr", "list", "--state", "open"]) {
-                    let mut rows =
-                        vec![serde_json::json!({"index": "1", "state": "open", "head": "local"})];
-                    if state == "open" {
-                        rows.push(
-                            serde_json::json!({"index": "2", "state": "open", "head": "feature"}),
-                        );
-                    }
-                    return Ok(serde_json::to_string(&rows).unwrap());
+        let result = probe_gt_repo_group_with(repo, group, &BTreeMap::new(), |_, program, args| {
+            assert_eq!(program, "gt");
+            if args.starts_with(&["pr", "list", "--state", "open"]) {
+                let mut rows = vec![serde_json::json!({
+                    "base": "main",
+                    "created_at": "2026-09-25T07:58:38Z",
+                    "head": "local",
+                    "head_repo": "org/repo",
+                    "number": 1,
+                    "state": "open",
+                })];
+                if state == "open" {
+                    rows.push(serde_json::json!({
+                        "base": "main",
+                        "created_at": "2026-09-25T08:00:00Z",
+                        "head": "feature",
+                        "head_repo": "org/repo",
+                        "number": 2,
+                        "state": "open",
+                    }));
                 }
-                if args.starts_with(&["pr", "list", "--state", "all"]) {
-                    return Ok(if state == "absent" {
-                        "[]".to_owned()
-                    } else {
-                        serde_json::json!([{"index": "2", "state": state, "head": "feature"}])
-                            .to_string()
-                    });
-                }
-                if args == ["api", "repos/org/repo/pulls/2"] {
-                    return Ok(serde_json::json!({
-                        "state": "closed", "merged": state == "merged",
-                        "merge_commit_sha": "merge", "head": {"sha": "head"}
-                    })
-                    .to_string());
-                }
-                assert!(args[1].ends_with("/status"), "{args:?}");
-                status_calls.push(args[1].to_owned());
-                (args[1] == "repos/org/repo/commits/local/status")
-                    .then(|| r#"{"state":"success"}"#.to_owned())
-                    .ok_or(ProbeFailureReason::Error)
-            });
+                return Ok(serde_json::to_string(&rows).unwrap());
+            }
+            if args.starts_with(&["pr", "list", "--state", "all"]) {
+                return Ok(if state == "absent" {
+                    "[]".to_owned()
+                } else {
+                    serde_json::json!([{
+                        "base": "main",
+                        "created_at": "2026-09-25T08:00:00Z",
+                        "head": "feature",
+                        "head_repo": "org/repo",
+                        "number": 2,
+                        "state": state,
+                    }])
+                    .to_string()
+                });
+            }
+            if args == ["api", "repos/org/repo/pulls/2", "-R", origin, "--no-input"] {
+                return Ok(serde_json::json!({
+                    "state": "closed", "merged": state == "merged",
+                    "merge_commit_sha": "merge", "head": {"sha": "head"}
+                })
+                .to_string());
+            }
+            assert!(args[1].ends_with("/status"), "{args:?}");
+            status_calls.push(args[1].to_owned());
+            (args[1] == "repos/org/repo/commits/local/status")
+                .then(|| r#"{"state":"success"}"#.to_owned())
+                .ok_or(ProbeFailureReason::Error)
+        });
         assert_eq!(result.states[&checkout.path].ci, Some(WorktreeCi::Passing));
         let expected_statuses = if state == "merged" { 4 } else { 2 };
         assert_eq!(
@@ -3284,9 +3361,9 @@ fn a_booking_branch_demand_reads_through_to_merged_and_none() {
         "the booking's branch is demanded at the task's root"
     );
 
-    let checkout = tea_target(&root_key, "main");
+    let checkout = gt_target(&root_key, "main");
     let repo = checkout.repo_key.clone();
-    let mut branch = tea_target("\0feat-y", "feat-y");
+    let mut branch = gt_target("\0feat-y", "feat-y");
     branch.branch_only = true;
     branch.head_sha = None;
     let groups = group_targets(vec![checkout.clone(), branch]);
@@ -3314,13 +3391,14 @@ fn a_booking_branch_demand_reads_through_to_merged_and_none() {
             &root,
         )
     };
+    let origin = "git@gitea.example.test:org/repo.git";
     let probe = |listed: &'static str| {
         let mut calls = BTreeMap::<String, usize>::new();
-        let result = probe_tea_repo_group_with(&repo, group, &BTreeMap::new(), |_, _, args| {
+        let result = probe_gt_repo_group_with(&repo, group, &BTreeMap::new(), |_, _, args| {
             let endpoint = if args.starts_with(&["pr", "list"]) {
                 args[..4].join(" ")
             } else {
-                args.join(" ")
+                args[..2].join(" ")
             };
             *calls.entry(endpoint).or_default() += 1;
             if args.starts_with(&["pr", "list", "--state", "open"]) {
@@ -3329,7 +3407,7 @@ fn a_booking_branch_demand_reads_through_to_merged_and_none() {
             if args.starts_with(&["pr", "list", "--state", "all"]) {
                 return Ok(listed.to_owned());
             }
-            if args == ["api", "repos/org/repo/pulls/42"] {
+            if args == ["api", "repos/org/repo/pulls/42", "-R", origin, "--no-input"] {
                 return Ok(
                     r#"{"state":"closed","merged":true,"merge_commit_sha":"m","head":{"sha":"h"}}"#
                         .to_owned(),
@@ -3342,7 +3420,9 @@ fn a_booking_branch_demand_reads_through_to_merged_and_none() {
         (cache, calls)
     };
 
-    let (merged, calls) = probe(r#"[{"index":"42","state":"closed","head":"feat-y"}]"#);
+    let (merged, calls) = probe(
+        r#"[{"base":"main","created_at":"2026-09-25T07:58:38Z","head":"feat-y","head_repo":"org/repo","number":42,"state":"closed"}]"#,
+    );
     assert_eq!(read(&merged), BookingPr::Merged { number: Some(42) });
     assert_eq!(calls.get("pr list --state all"), Some(&1));
     assert_eq!(calls.get("api repos/org/repo/pulls/42"), Some(&1));
@@ -3581,14 +3661,14 @@ fn branch_ci_sha_is_written_carried_on_failure_and_evicted_with_verdict() {
     assert!(evicted.branch_ci.is_empty());
     assert!(evicted.branch_ci_sha.is_empty());
 
-    // Tea: writes Gitea's combined-status sha for a PR-less checkout.
-    let mut gitea = tea_target("/repo/gitea", "main");
+    // gt: writes Gitea's combined-status sha for a PR-less checkout.
+    let mut gitea = gt_target("/repo/gitea", "main");
     gitea.trunk = true;
     gitea.head_sha = Some("gitea-sha".to_owned());
     let gitea_group = group_targets(vec![gitea.clone()])
         .remove(&gitea.repo_key)
         .unwrap();
-    let tea_probe = probe_tea_repo_group_with(
+    let gt_probe = probe_gt_repo_group_with(
         &gitea.repo_key,
         &gitea_group,
         &BTreeMap::new(),
@@ -3599,14 +3679,14 @@ fn branch_ci_sha_is_written_carried_on_failure_and_evicted_with_verdict() {
             Ok(json!({"state": "failure", "sha": "gitea-sha"}).to_string())
         },
     );
-    let mut tea_cache = PrStateCache::default();
-    apply_repo_probe(&mut tea_cache, &PrStateCache::default(), tea_probe, 1_000);
+    let mut gt_cache = PrStateCache::default();
+    apply_repo_probe(&mut gt_cache, &PrStateCache::default(), gt_probe, 1_000);
     assert_eq!(
-        tea_cache.branch_ci.get("/repo/gitea"),
+        gt_cache.branch_ci.get("/repo/gitea"),
         Some(&WorktreeCi::Failing)
     );
     assert_eq!(
-        tea_cache
+        gt_cache
             .branch_ci_sha
             .get("/repo/gitea")
             .map(String::as_str),
@@ -3616,7 +3696,7 @@ fn branch_ci_sha_is_written_carried_on_failure_and_evicted_with_verdict() {
 
 #[cfg(unix)]
 #[test]
-fn repo_probe_preserves_last_ok_and_classifies_gh_and_tea_failures() {
+fn repo_probe_preserves_last_ok_and_classifies_gh_and_gt_failures() {
     use serde_json::json;
 
     let gh_target = target("/repo/feat", "feat");
@@ -3687,45 +3767,68 @@ fn repo_probe_preserves_last_ok_and_classifies_gh_and_tea_failures() {
         ]
     );
 
-    // Tea failure classifications.
-    let tea_reasons = [
+    // gt failure classifications.
+    let gt_reasons = [
         Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing")),
+        Ok(bounded_output(
+            2,
+            "",
+            "SSH remote does not match a configured instance\n",
+            false,
+        )),
+        Ok(bounded_output(
+            4,
+            "",
+            "no account for https://gitea.example.test\n",
+            false,
+        )),
         Ok(bounded_output(1, "", "Error: no available login\n", false)),
-        Ok(bounded_output(1, "", "Error: 401 Unauthorized\n", false)),
+        Ok(bounded_output(
+            1,
+            "",
+            "Error: not found (HTTP 404)\n",
+            false,
+        )),
+        Ok(bounded_output(3, "", "canceled\n", false)),
+        Ok(bounded_output(130, "", "interrupted\n", false)),
         Ok(bounded_output(0, "", "", true)),
     ]
     .into_iter()
-    .map(|outcome| classify_tea_output(outcome).unwrap_err())
+    .map(|outcome| classify_gt_output(outcome).unwrap_err())
     .collect::<Vec<_>>();
     assert_eq!(
-        tea_reasons,
+        gt_reasons,
         vec![
             ProbeFailureReason::CliMissing,
             ProbeFailureReason::Auth,
+            ProbeFailureReason::Auth,
+            ProbeFailureReason::Error,
+            ProbeFailureReason::Error,
+            ProbeFailureReason::Error,
             ProbeFailureReason::Error,
             ProbeFailureReason::Error,
         ]
     );
 
-    // Target-level Tea failure after open-list succeeds records Error.
-    let tea = tea_target("/repo/tea-feat", "tea-feat");
-    let tea_group = group_targets(vec![tea.clone()])
-        .remove(&tea.repo_key)
+    // Target-level gt failure after open-list succeeds records Error.
+    let gt = gt_target("/repo/gt-feat", "gt-feat");
+    let gt_group = group_targets(vec![gt.clone()])
+        .remove(&gt.repo_key)
         .unwrap();
     let prior_open = BTreeMap::from([(
-        tea.path.clone(),
-        tea.pr_link(WorktreePrState::Open, 7, None, None, None),
+        gt.path.clone(),
+        gt.pr_link(WorktreePrState::Open, 7, None, None, None),
     )]);
-    let tea_target_fail =
-        probe_tea_repo_group_with(&tea.repo_key, &tea_group, &prior_open, |_, _, args| {
+    let gt_target_fail =
+        probe_gt_repo_group_with(&gt.repo_key, &gt_group, &prior_open, |_, _, args| {
             if args.starts_with(&["pr", "list", "--state", "open"]) {
                 return Ok("[]".to_owned());
             }
             Err(ProbeFailureReason::Error)
         });
-    assert!(!tea_target_fail.ok());
+    assert!(!gt_target_fail.ok());
     assert_eq!(
-        tea_target_fail.failure_reason,
+        gt_target_fail.failure_reason,
         Some(ProbeFailureReason::Error)
     );
 

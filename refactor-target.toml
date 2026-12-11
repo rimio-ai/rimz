@@ -254,7 +254,7 @@ surface-budget = 58
 
 [[module]]
 path = "crates/rimz/src/forge"
-surface-budget = 56
+surface-budget = 58
 
 [[module]]
 path = "crates/rimz/src/harness"
@@ -1587,7 +1587,7 @@ reason = "Post-coordination reread and owned-write-before-emission remain PR pol
 [[verdict]]
 kind = "item"
 key = "sidebar::refresh::pr::probe_repo_group"
-reason = "GitHub reprobes settled links and fails a whole group on batch failure; Tea retains terminal links and publishes partial success. These are distinct policies, not duplicate implementations (pass 15b)."
+reason = "GitHub reprobes settled links and fails a whole group on batch failure; Gitea (`gt`) retains terminal links and publishes partial success. These are distinct policies, not duplicate implementations (pass 15b)."
 
 [[verdict]]
 kind = "item"

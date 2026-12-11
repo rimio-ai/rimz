@@ -175,7 +175,7 @@ pub enum WorktreeErr {
         requested: u64,
     },
     #[error(
-        "could not resolve the head branch of PR #{number} ({reason}); install/log in to gh or tea, or pass --branch <name> for a review-only checkout"
+        "could not resolve the head branch of PR #{number} ({reason}); install/log in to gh or gt, or pass --branch <name> for a review-only checkout"
     )]
     PrHeadUnresolved { number: u64, reason: String },
     #[error(

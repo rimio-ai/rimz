@@ -842,29 +842,36 @@ fn forge_signal_argv_keeps_root_name_and_payload_as_distinct_values() {
     assert_eq!(payload, expected_payload);
 }
 
-const TEA_REPO: &str = "tea:gitea.example.test:org/repo";
+const GT_REPO: &str = "gt:gitea.example.test:org/repo";
+const GT_ORIGIN: &str = "git@gitea.example.test:org/repo.git";
 const MERGED_DETAIL: &str =
     r#"{"state":"closed","merged":true,"merge_commit_sha":"merge","head":{"sha":"head"}}"#;
 
 #[test]
-fn a_failed_tea_target_leaves_its_siblings_signals_and_republishes_its_prior() {
+fn a_failed_gt_target_leaves_its_siblings_signals_and_republishes_its_prior() {
     let (a, b) = (
-        super::tea_target("/repo/a", "a"),
-        super::tea_target("/repo/b", "b"),
+        super::gt_target("/repo/a", "a"),
+        super::gt_target("/repo/b", "b"),
     );
-    let mut prior = tea_cache(&[&a, &b]);
+    let mut prior = gt_cache(&[&a, &b]);
     for (target, number, ci) in [(&a, 1, Some(WorktreeCi::Pending)), (&b, 2, None)] {
         let mut link = target.pr_link(WorktreePrState::Open, number, ci, None, None);
         link.ci_sha = ci.map(|_| "a-ci".to_owned());
         prior.states.insert(target.path.clone(), link);
     }
     let mut calls = Vec::new();
-    let (next, signals) = tea_pass(&prior, vec![a.clone(), b.clone()], |args| {
+    let (next, signals) = gt_pass(&prior, vec![a.clone(), b.clone()], |args| {
         calls.push(args.join(" "));
         match args {
             ["pr", "list", "--state", "open", ..] => Some("[]".to_owned()),
-            ["api", "repos/org/repo/pulls/2"] => Some(MERGED_DETAIL.to_owned()),
-            ["api", status] if status.ends_with("/status") => {
+            [
+                "api",
+                "repos/org/repo/pulls/2",
+                "-R",
+                GT_ORIGIN,
+                "--no-input",
+            ] => Some(MERGED_DETAIL.to_owned()),
+            ["api", status, "-R", GT_ORIGIN, "--no-input"] if status.ends_with("/status") => {
                 Some(r#"{"state":"success"}"#.to_owned())
             }
             _ => None,
@@ -881,43 +888,64 @@ fn a_failed_tea_target_leaves_its_siblings_signals_and_republishes_its_prior() {
     assert_eq!(next.branch_ci.get(&a.path), None);
     assert_eq!(next.target_seen.get(&a.path), Some(&a.stamp()));
     assert_eq!(next.head_seen[&a.path], "sha");
-    assert_eq!(next.path_repos[&a.path], TEA_REPO);
+    assert_eq!(next.path_repos[&a.path], GT_REPO);
     assert_eq!(next.states[&b.path].state, WorktreePrState::Merged);
-    let repo = &next.repos[TEA_REPO];
+    let repo = &next.repos[GT_REPO];
     assert_eq!((repo.ok, repo.consecutive_failures), (false, 1));
     let count = |call: &str| calls.iter().filter(|seen| *seen == call).count();
-    assert_eq!(count("api repos/org/repo/pulls/1"), 1);
-    assert_eq!(count("api repos/org/repo/commits/a/status"), 0);
-    assert_eq!(count("api repos/org/repo/commits/merge/status"), 1);
+    assert_eq!(
+        count(&format!(
+            "api repos/org/repo/pulls/1 -R {GT_ORIGIN} --no-input"
+        )),
+        1
+    );
+    assert_eq!(
+        count(&format!(
+            "api repos/org/repo/commits/a/status -R {GT_ORIGIN} --no-input"
+        )),
+        0
+    );
+    assert_eq!(
+        count(&format!(
+            "api repos/org/repo/commits/merge/status -R {GT_ORIGIN} --no-input"
+        )),
+        1
+    );
 }
 
 #[test]
 fn a_sibling_failure_does_not_hide_the_next_passes_opened_pr() {
     let (a, b) = (
-        super::tea_target("/repo/a", "a"),
-        super::tea_target("/repo/b", "b"),
+        super::gt_target("/repo/a", "a"),
+        super::gt_target("/repo/b", "b"),
     );
-    let mut prior = tea_cache(&[&a, &b]);
+    let mut prior = gt_cache(&[&a, &b]);
     prior.states.insert(
         a.path.clone(),
         a.pr_link(WorktreePrState::Open, 1, None, None, None),
     );
     let targets = vec![a.clone(), b.clone()];
-    let (failed, signals) = tea_pass(&prior, targets.clone(), |args| match args {
+    let (failed, signals) = gt_pass(&prior, targets.clone(), |args| match args {
         ["pr", "list", "--state", "open", ..] => Some("[]".to_owned()),
-        ["api", status] if status.ends_with("/status") => Some(r#"{"state":"pending"}"#.into()),
+        ["api", status, "-R", GT_ORIGIN, "--no-input"] if status.ends_with("/status") => {
+            Some(r#"{"state":"pending"}"#.into())
+        }
         _ => None,
     });
     assert!(signals.is_empty());
-    assert!(!failed.repos[TEA_REPO].ok);
+    assert!(!failed.repos[GT_REPO].ok);
 
-    let (_, signals) = tea_pass(&failed, targets, |args| match args {
+    let (_, signals) = gt_pass(&failed, targets, |args| {
+        match args {
         ["pr", "list", "--state", "open", ..] => Some(
-            r#"[{"index":"1","state":"open","head":"a"},{"index":"2","state":"open","head":"b"}]"#
+            r#"[{"base":"main","created_at":"2026-09-25T07:58:38Z","head":"a","head_repo":"org/repo","number":1,"state":"open"},{"base":"main","created_at":"2026-09-25T08:00:00Z","head":"b","head_repo":"org/repo","number":2,"state":"open"}]"#
                 .to_owned(),
         ),
-        ["api", status] if status.ends_with("/status") => Some(r#"{"state":"pending"}"#.into()),
+        ["api", status, "-R", GT_ORIGIN, "--no-input"] if status.ends_with("/status") => {
+            Some(r#"{"state":"pending"}"#.into())
+        }
         _ => None,
+    }
     });
     assert_eq!(signal_names(&signals), vec!["pr.opened"]);
     assert_eq!(signals[0].1["path"], "/repo/b");
@@ -925,8 +953,8 @@ fn a_sibling_failure_does_not_hide_the_next_passes_opened_pr() {
 
 #[test]
 fn continuity_spans_a_failed_pass_only_under_the_same_identity() {
-    let open_a = r#"[{"index":"1","state":"open","head":"a"}]"#;
-    let sequences: [&[TeaPassSpec]; 4] = [
+    let open_a = r#"[{"base":"main","created_at":"2026-09-25T07:58:38Z","head":"a","head_repo":"org/repo","number":1,"state":"open"}]"#;
+    let sequences: [&[GtPassSpec]; 4] = [
         // First-sight failure, then a success: the success is first sight.
         &[
             ("a", None, None, "success", &[]),
@@ -960,11 +988,19 @@ fn continuity_spans_a_failed_pass_only_under_the_same_identity() {
     for (index, sequence) in sequences.into_iter().enumerate() {
         let mut prior = PrStateCache::default();
         for (pass, (branch, open, detail, status, expected)) in sequence.iter().enumerate() {
-            let target = super::tea_target("/repo/a", branch);
-            let (next, signals) = tea_pass(&prior, vec![target.clone()], |args| match args {
+            let target = super::gt_target("/repo/a", branch);
+            let (next, signals) = gt_pass(&prior, vec![target.clone()], |args| match args {
                 ["pr", "list", "--state", "open", ..] => open.map(str::to_owned),
-                ["api", "repos/org/repo/pulls/1"] => detail.map(str::to_owned),
-                ["api", endpoint] if endpoint.ends_with("/status") => {
+                [
+                    "api",
+                    "repos/org/repo/pulls/1",
+                    "-R",
+                    GT_ORIGIN,
+                    "--no-input",
+                ] => detail.map(str::to_owned),
+                ["api", endpoint, "-R", GT_ORIGIN, "--no-input"]
+                    if endpoint.ends_with("/status") =>
+                {
                     Some(json!({"state": status}).to_string())
                 }
                 _ => None,
@@ -1348,7 +1384,7 @@ fn a_trunk_branch_row_emits_ci_signals_only() {
 
 #[test]
 fn a_branch_row_reads_once_per_pass_and_signals_only_after_a_successful_reading() {
-    let mut target = super::tea_target("\0featx", "featx");
+    let mut target = super::gt_target("\0featx", "featx");
     target.branch_only = true;
     target.head_sha = None;
     let sequence: [(Option<&str>, &str, &[&str]); 4] = [
@@ -1360,11 +1396,13 @@ fn a_branch_row_reads_once_per_pass_and_signals_only_after_a_successful_reading(
     let mut prior = PrStateCache::default();
     for (pass, (open, status, expected)) in sequence.into_iter().enumerate() {
         let mut calls = Vec::new();
-        let (next, signals) = tea_pass(&prior, vec![target.clone()], |args| {
+        let (next, signals) = gt_pass(&prior, vec![target.clone()], |args| {
             calls.push(args.join(" "));
             match args {
                 ["pr", "list", ..] => open.map(str::to_owned),
-                ["api", endpoint] if endpoint.ends_with("/status") => {
+                ["api", endpoint, "-R", GT_ORIGIN, "--no-input"]
+                    if endpoint.ends_with("/status") =>
+                {
                     Some(json!({"state": status}).to_string())
                 }
                 _ => None,
@@ -1376,17 +1414,14 @@ fn a_branch_row_reads_once_per_pass_and_signals_only_after_a_successful_reading(
                 .iter()
                 .all(|(_, payload)| !payload.contains_key("path"))
         );
-        let statuses = calls
-            .iter()
-            .filter(|call| call.ends_with("/status"))
-            .count();
+        let statuses = calls.iter().filter(|call| call.contains("/status")).count();
         assert_eq!(
             statuses,
             usize::from(open.is_some()),
             "pass {pass}: {calls:?}"
         );
         assert_eq!(
-            next.branches[TEA_REPO]["featx"].unread,
+            next.branches[GT_REPO]["featx"].unread,
             pass == 0,
             "pass {pass}: only a failed first lookup leaves the row unread"
         );
@@ -1398,7 +1433,7 @@ fn a_branch_row_reads_once_per_pass_and_signals_only_after_a_successful_reading(
 /// (or stays unread before any), so the next good read emits only a change since then.
 #[test]
 fn a_branch_rows_failed_ci_read_is_no_reading() {
-    let mut target = super::tea_target("\0featx", "featx");
+    let mut target = super::gt_target("\0featx", "featx");
     target.branch_only = true;
     target.head_sha = None;
     // Each pass's combined status (`None`: the read errors), its signals, and whether the
@@ -1413,9 +1448,9 @@ fn a_branch_rows_failed_ci_read_is_no_reading() {
     let mut prior = PrStateCache::default();
     for (pass, (status, expected, unread)) in sequence.into_iter().enumerate() {
         let mut statuses = 0;
-        let (next, signals) = tea_pass(&prior, vec![target.clone()], |args| match args {
+        let (next, signals) = gt_pass(&prior, vec![target.clone()], |args| match args {
             ["pr", "list", ..] => Some("[]".to_owned()),
-            ["api", endpoint] if endpoint.ends_with("/status") => {
+            ["api", endpoint, "-R", GT_ORIGIN, "--no-input"] if endpoint.ends_with("/status") => {
                 statuses += 1;
                 status.map(|state| json!({"state": state, "sha": "featx-head"}).to_string())
             }
@@ -1423,7 +1458,7 @@ fn a_branch_rows_failed_ci_read_is_no_reading() {
         });
         assert_eq!(statuses, 1, "pass {pass}");
         assert_eq!(signal_names(&signals), expected.to_vec(), "pass {pass}");
-        let row = &next.branches[TEA_REPO]["featx"];
+        let row = &next.branches[GT_REPO]["featx"];
         assert_eq!(row.unread, unread, "pass {pass}: {row:?}");
         assert_eq!(
             row.ci_sha.as_deref(),
@@ -1434,7 +1469,7 @@ fn a_branch_rows_failed_ci_read_is_no_reading() {
     }
 }
 
-/// A branch a signal task demands costs the same `tea` reads, endpoint by endpoint, as one a
+/// A branch a signal task demands costs the same `gt` reads, endpoint by endpoint, as one a
 /// condition demands, and both demanding it cost one read.
 #[test]
 fn signal_and_condition_demand_read_a_branch_alike_through_the_poll() {
@@ -1520,13 +1555,17 @@ fn signal_and_condition_demand_read_a_branch_alike_through_the_poll() {
         let groups = group_targets(targets.targets);
         let (repo, group) = groups.first_key_value().unwrap();
         let mut calls = BTreeMap::<String, usize>::new();
-        probe_tea_repo_group_with(repo, group, &BTreeMap::new(), |_, _, args| {
+        probe_gt_repo_group_with(repo, group, &BTreeMap::new(), |_, _, args| {
             let (endpoint, answer) = match args {
                 ["pr", "list", ..] => ("pr list", "[]".to_owned()),
-                ["api", endpoint] if endpoint.ends_with("/status") => (
-                    "status",
-                    json!({"state": "success", "sha": "head"}).to_string(),
-                ),
+                ["api", endpoint, "-R", GT_ORIGIN, "--no-input"]
+                    if endpoint.ends_with("/status") =>
+                {
+                    (
+                        "status",
+                        json!({"state": "success", "sha": "head"}).to_string(),
+                    )
+                }
                 _ => ("other", String::new()),
             };
             *calls.entry(endpoint.to_owned()).or_default() += 1;
@@ -1554,7 +1593,7 @@ fn signal_and_condition_demand_read_a_branch_alike_through_the_poll() {
 
 /// One pass's target branch, open list (`None` fails it), PR detail, combined
 /// status, and the signals it emits.
-type TeaPassSpec<'a> = (
+type GtPassSpec<'a> = (
     &'a str,
     Option<&'a str>,
     Option<&'a str>,
@@ -1563,17 +1602,17 @@ type TeaPassSpec<'a> = (
 );
 type Signals = Vec<(&'static str, Map<String, Value>)>;
 
-/// One Tea pass over `targets` through the production probe, apply, and
-/// transition steps, with `command` answering for `tea`.
-fn tea_pass(
+/// One Gitea pass over `targets` through the production probe, apply, and
+/// transition steps, with `command` answering for `gt`.
+fn gt_pass(
     prior: &PrStateCache,
     targets: Vec<Target>,
     mut command: impl FnMut(&[&str]) -> Option<String>,
 ) -> (PrStateCache, Signals) {
     let groups = group_targets(targets);
     let (repo, group) = groups.first_key_value().unwrap();
-    let result = probe_tea_repo_group_with(repo, group, &prior.states, |_, program, args| {
-        assert_eq!(program, "tea");
+    let result = probe_gt_repo_group_with(repo, group, &prior.states, |_, program, args| {
+        assert_eq!(program, "gt");
         command(args).ok_or(ProbeFailureReason::Error)
     });
     let failed = result.failed.clone();
@@ -1584,10 +1623,10 @@ fn tea_pass(
 }
 
 /// A cache in which every target was last read successfully, without a link.
-fn tea_cache(targets: &[&Target]) -> PrStateCache {
+fn gt_cache(targets: &[&Target]) -> PrStateCache {
     let mut cache = PrStateCache::default();
     cache.repos.insert(
-        TEA_REPO.to_owned(),
+        GT_REPO.to_owned(),
         RepoProbe {
             refreshed_at_ms: 2_000,
             ok: true,
@@ -1601,7 +1640,7 @@ fn tea_cache(targets: &[&Target]) -> PrStateCache {
             .insert(target.path.clone(), target.head_sha.clone().unwrap());
         cache
             .path_repos
-            .insert(target.path.clone(), TEA_REPO.to_owned());
+            .insert(target.path.clone(), GT_REPO.to_owned());
         cache
             .target_seen
             .insert(target.path.clone(), target.stamp());
@@ -1676,13 +1715,13 @@ fn base_cache() -> PrStateCache {
 }
 
 #[test]
-fn tea_open_pr_populates_base_and_fires_no_extra_transitions() {
-    let target = super::tea_target(PATH, "feature");
-    let open_json = r#"[{"index":"42","state":"open","head":"feature","base":"main"}]"#;
+fn gt_open_pr_populates_base_and_fires_no_extra_transitions() {
+    let target = super::gt_target(PATH, "feature");
+    let open_json = r#"[{"base":"main","created_at":"2026-09-25T07:58:38Z","head":"feature","head_repo":"org/repo","number":42,"state":"open"}]"#;
     let status_json = r#"{"state":"success","sha":"head-2"}"#;
 
     // Prior cache has an already-open Gitea PR without OpenPrFacts (older shape).
-    let mut prior = tea_cache(&[&target]);
+    let mut prior = gt_cache(&[&target]);
     prior.states.insert(
         PATH.to_owned(),
         target.pr_link(
@@ -1693,7 +1732,7 @@ fn tea_open_pr_populates_base_and_fires_no_extra_transitions() {
             None,
         ),
     );
-    let (next, signals) = tea_pass(&prior, vec![target.clone()], |args| {
+    let (next, signals) = gt_pass(&prior, vec![target.clone()], |args| {
         if args.starts_with(&["pr", "list", "--state", "open"]) {
             return Some(open_json.to_owned());
         }

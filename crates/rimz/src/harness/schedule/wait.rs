@@ -213,7 +213,7 @@ fn refuse_unreadable_forge(
     anyhow::bail!(
         "{field}: `{}` cannot be read in {}: {reason}; RimZ reads a git checkout whose `origin` \
          remote is on github.com (through `gh`) or on a host whose name contains gitea, forgejo \
-         or codeberg (through `tea`), so wait on something else here",
+         or codeberg (through `gt`), so wait on something else here",
         term.key,
         crate::theme::fmt::home_relative(&scope.to_string_lossy())
     )
