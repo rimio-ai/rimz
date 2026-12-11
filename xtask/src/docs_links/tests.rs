@@ -26,6 +26,12 @@ fn link_targets_skip_external_and_titles() {
 }
 
 #[test]
+fn link_targets_skip_code_spans() {
+    let line = "write `[Hooks](#missing)` or ``[a](`x`)`` beside [real](./r.md), not ` [b](./b.md)";
+    assert_eq!(link_targets_in_line(line), vec!["./r.md", "./b.md"]);
+}
+
+#[test]
 fn heading_slugs_skip_fenced_code() {
     let doc = "# Title\n```sh\n# not a heading\n```\n## Real Heading\n";
     let slugs = heading_slugs(doc);

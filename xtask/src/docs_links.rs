@@ -82,14 +82,18 @@ pub(crate) fn docs_links(root: &Path) -> Result<()> {
     );
 }
 
-/// Inline markdown link targets on one line, with `http(s)`/`mailto:` links and
-/// the optional `"title"` suffix dropped. Prose is one logical line per
-/// paragraph, so a link never spans a newline.
+/// Inline markdown link targets on one line, with `http(s)`/`mailto:` links,
+/// the optional `"title"` suffix, and link syntax inside code spans dropped. Prose is one logical
+/// line per paragraph, so a link never spans a newline.
 fn link_targets_in_line(line: &str) -> Vec<&str> {
     let bytes = line.as_bytes();
     let mut targets = Vec::new();
     let mut i = 0;
     while i + 1 < bytes.len() {
+        if bytes[i] == b'`' {
+            i = code_span_end(line, i);
+            continue;
+        }
         if bytes[i] == b']' && bytes[i + 1] == b'(' {
             let start = i + 2;
             if let Some(rel) = line[start..].find(')') {
@@ -111,6 +115,24 @@ fn link_targets_in_line(line: &str) -> Vec<&str> {
         i += 1;
     }
     targets
+}
+
+/// Byte index just past the code span opened by the backtick run at `start`, or
+/// just past that run when no run of the same length closes it (CommonMark reads
+/// an unmatched run as literal text).
+fn code_span_end(line: &str, start: usize) -> usize {
+    let run = line[start..].bytes().take_while(|&b| b == b'`').count();
+    let open_end = start + run;
+    let mut i = open_end;
+    while let Some(rel) = line[i..].find('`') {
+        let close = i + rel;
+        let close_run = line[close..].bytes().take_while(|&b| b == b'`').count();
+        if close_run == run {
+            return close + close_run;
+        }
+        i = close + close_run;
+    }
+    open_end
 }
 
 /// GitHub-style heading anchors for one markdown document, fenced code skipped.
