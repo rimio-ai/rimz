@@ -34,7 +34,7 @@ fn birth_prompt_due(project_root: &Path, config_root: &Path) -> bool {
 #[test]
 fn blocked_fix_distinguishes_stale_from_untrusted() {
     assert!(blocked_fix(TrustState::Stale).contains("since your last grant\n"));
-    assert!(blocked_fix(TrustState::Untrusted).starts_with("review the project config"));
+    assert!(blocked_fix(TrustState::Untrusted).starts_with("review the project's command paths"));
 }
 
 #[test]

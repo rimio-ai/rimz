@@ -215,7 +215,7 @@ trust: stale — executable surface changed since last grant
       + cargo test && ./deploy.sh
 ```
 
-The `definitions`, `workflows`, hash, and grant lines appear only when they have a value (`definitions` prints the sorted `.rimz/`-relative paths of hashed definition entries, right before `workflows`). For project commands, `--json` prints one object with every key present:
+The `config path` line appears only when that file exists, as a repository can be a trust surface with only definitions or workflows. The `definitions`, `workflows`, hash, and grant lines appear only when they have a value (`definitions` prints the sorted `.rimz/`-relative paths of hashed definition entries, right before `workflows`). For project commands, `--json` prints one object with every key present:
 
 | Field | Value |
 | --- | --- |

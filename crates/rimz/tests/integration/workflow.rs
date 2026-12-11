@@ -2710,7 +2710,7 @@ fn catalog_reports_trusted_repo_overrides_and_held_rows_without_reading_held_scr
             "name": "deploy",
             "origin": "repo",
             "repo_held": "untrusted",
-            "error": "repository workflow is held (project trust is untrusted); review the project config with `rimz trust`, then approve with `rimz trust grant`",
+            "error": "repository workflow is held (project trust is untrusted); review the project's command paths with `rimz trust`, then approve with `rimz trust grant`",
         })
     );
     assert_eq!(
