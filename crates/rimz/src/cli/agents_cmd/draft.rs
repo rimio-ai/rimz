@@ -420,10 +420,16 @@ impl LaunchDraft {
 
         with_draft_launch_command(|cmd| {
             let scanned = scan_launch_tokens(&words, false, cmd);
-            if has_mid_query_lone_hyphen(&words, &scanned) {
+            if has_mid_query_lone_hyphen(&words, &scanned.items) {
                 return DraftParse::Error("- is not a launch flag".to_owned());
             }
-            let pending_flag = trailing_strict_flag_prefix(&words, &scanned, cmd);
+            let pending_flag = trailing_strict_flag_prefix(
+                &words,
+                launch_prefix_len(&words),
+                &scanned.items,
+                scanned.passthrough_idx,
+                cmd,
+            );
 
             let mut matches = match try_parse_draft_matches(cmd, tail) {
                 Ok(matches) => matches,
@@ -683,11 +689,7 @@ impl LaunchDraft {
             );
         }
         if let Some(budget) = self.args.cohort.budget {
-            argv.push("--budget".to_owned());
-            match budget.window {
-                rimz::agents::BudgetWindow::Day => argv.push(format!("{}/day", budget.cap_usd)),
-                _ => argv.push(budget.cap_usd.to_string()),
-            }
+            push_budget_flag(&mut argv, budget);
         }
         if self.args.subagent_profile {
             argv.push("--subagent-profile".to_owned());
@@ -1140,10 +1142,16 @@ impl TeamDraft {
 
         with_draft_team_launch_command(|cmd| {
             let scanned = scan_team_tokens(&words, false, cmd);
-            if has_mid_query_team_lone_hyphen(&words, &scanned) {
+            if has_mid_query_lone_hyphen(&words, &scanned.items) {
                 return TeamDraftParse::Error("- is not a launch flag".to_owned());
             }
-            let pending_flag = trailing_strict_team_flag_prefix(&words, &scanned, cmd);
+            let pending_flag = trailing_strict_flag_prefix(
+                &words,
+                team_prefix_len(&words),
+                &scanned.items,
+                scanned.end_of_options_idx,
+                cmd,
+            );
 
             let matches = match cmd.try_get_matches_from_mut(tail.iter().map(AsRef::as_ref)) {
                 Ok(matches) => matches,
@@ -1350,13 +1358,17 @@ impl TeamDraft {
             argv.push(isolation.to_string());
         }
         if let Some(budget) = self.budget {
-            argv.push("--budget".to_owned());
-            match budget.0.window {
-                rimz::agents::BudgetWindow::Day => argv.push(format!("{}/day", budget.0.cap_usd)),
-                _ => argv.push(budget.0.cap_usd.to_string()),
-            }
+            push_budget_flag(&mut argv, budget.0);
         }
         argv
+    }
+}
+
+fn push_budget_flag(argv: &mut Vec<String>, budget: rimz::harness::budget::BudgetSpec) {
+    argv.push("--budget".to_owned());
+    match budget.window {
+        rimz::agents::BudgetWindow::Day => argv.push(format!("{}/day", budget.cap_usd)),
+        _ => argv.push(budget.cap_usd.to_string()),
     }
 }
 
@@ -2029,12 +2041,13 @@ fn is_strict_flag_prefix(cmd: &clap::Command, token: &str) -> bool {
 
 /// Whether any non-final unquoted token in flag position (not consumed as a flag's value and not
 /// after `--`) is a standalone `-`.
-fn has_mid_query_lone_hyphen(words: &[SpannedWord], scanned: &ScannedLaunch) -> bool {
+fn has_mid_query_lone_hyphen<S>(words: &[SpannedWord], items: &[ScannedItem<S>]) -> bool {
     let Some(last_idx) = words.len().checked_sub(1) else {
         return false;
     };
-    scanned.items.iter().any(|item| {
-        item.first_idx == item.last_idx
+    items.iter().any(|item| {
+        !item.after_end_of_options
+            && item.first_idx == item.last_idx
             && item.first_idx < last_idx
             && words[item.first_idx].word == "-"
             && !words[item.first_idx].quoted
@@ -2043,13 +2056,15 @@ fn has_mid_query_lone_hyphen(words: &[SpannedWord], scanned: &ScannedLaunch) -> 
 
 /// Return the final token of `words` when it sits in flag position (not a flag's value, not after
 /// an earlier `--` separator, and not following a dangling value-taking flag) and is a strict
-/// prefix of a visible launch flag spelling.
-fn trailing_strict_flag_prefix<'a>(
+/// prefix of a visible flag spelling on `cmd`.
+fn trailing_strict_flag_prefix<'a, S>(
     words: &'a [SpannedWord],
-    scanned: &ScannedLaunch,
-    launch_cmd: &clap::Command,
+    prefix_len: usize,
+    items: &[ScannedItem<S>],
+    separator_idx: Option<usize>,
+    cmd: &clap::Command,
 ) -> Option<&'a str> {
-    if words.len() <= launch_prefix_len(words) {
+    if words.len() <= prefix_len {
         return None;
     }
     let last_idx = words.len() - 1;
@@ -2058,18 +2073,15 @@ fn trailing_strict_flag_prefix<'a>(
     if last.quoted && last_word == "-" {
         return None;
     }
-    if !is_strict_flag_prefix(launch_cmd, last_word) {
+    if !is_strict_flag_prefix(cmd, last_word) {
         return None;
     }
-    let in_flag_position = if scanned.passthrough_idx == Some(last_idx) {
-        !scanned
-            .items
-            .last()
-            .is_some_and(|item| item.dangling_value_flag)
-    } else if scanned.passthrough_idx.is_some() {
+    let in_flag_position = if separator_idx == Some(last_idx) {
+        !items.last().is_some_and(|item| item.dangling_value_flag)
+    } else if separator_idx.is_some() {
         false
     } else {
-        match scanned.items.as_slice() {
+        match items {
             [.., prev, last] => {
                 last.first_idx == last_idx && last.last_idx == last_idx && !prev.dangling_value_flag
             }
@@ -2517,17 +2529,18 @@ fn match_flag_token<'a>(cmd: &'a clap::Command, word: &str) -> Option<(&'a clap:
     None
 }
 
-struct ScannedItem {
+struct ScannedItem<S> {
     first_idx: usize,
     last_idx: usize,
-    slot: Option<Slot>,
+    slot: Option<S>,
     dangling_value_flag: bool,
     bare_worktree: bool,
     unterminated: bool,
+    after_end_of_options: bool,
 }
 
 struct ScannedLaunch {
-    items: Vec<ScannedItem>,
+    items: Vec<ScannedItem<Slot>>,
     passthrough_idx: Option<usize>,
 }
 
@@ -2564,6 +2577,7 @@ fn scan_launch_tokens(
                 dangling_value_flag: false,
                 bare_worktree: false,
                 unterminated: is_unterminated(i),
+                after_end_of_options: false,
             });
             i += 1;
             continue;
@@ -2587,9 +2601,6 @@ fn scan_launch_tokens(
                 let last_idx = i + consumed;
                 let dangling_value_flag =
                     !has_inline_value && consumed < min_values && !arg.is_require_equals_set();
-                // `--worktree` (`-w`) is the only visible, non-`require_equals`, popup-allowed
-                // launch flag with an optional value (`--report` requires `=`, `--resume` is
-                // refused by the popup, and retired flags are hidden).
                 let bare_worktree = arg.get_id() == "worktree"
                     && !has_inline_value
                     && !arg.is_require_equals_set()
@@ -2602,6 +2613,7 @@ fn scan_launch_tokens(
                     dangling_value_flag,
                     bare_worktree,
                     unterminated: is_unterminated(last_idx),
+                    after_end_of_options: false,
                 });
                 i = last_idx + 1;
             } else {
@@ -2612,13 +2624,13 @@ fn scan_launch_tokens(
                     dangling_value_flag: false,
                     bare_worktree: false,
                     unterminated: is_unterminated(i),
+                    after_end_of_options: false,
                 });
                 i += 1;
             }
             continue;
         }
 
-        // Unprefixed: only token 0 is the filter word; prefixed command line: first positional.
         let slot = if token.standalone_backslash {
             None
         } else if !seen_spec && (prefix_len > 0 || i == 0) {
@@ -2634,6 +2646,7 @@ fn scan_launch_tokens(
             dangling_value_flag: false,
             bare_worktree: false,
             unterminated: is_unterminated(i),
+            after_end_of_options: false,
         });
         i += 1;
     }
@@ -2660,77 +2673,82 @@ fn guard_bare_worktree(text: &mut String) {
     }
 }
 
-/// Replace, append, or remove `slot`'s tokens in `query` while preserving every byte outside
-/// `slot`'s own tokens, with two exceptions: the one separator added on append or taken on
-/// removal, and a surviving bare `-w`/`--worktree` that a removal leaves next to a value-shaped
-/// word, which is respelled `--worktree=` so it does not take that word as its name.
-///
-/// Works on any query, including pending, erroring, and `rimz agents [launch]`-prefixed queries.
-/// With `Some`, replaces the first occurrence of `slot` in place and removes duplicates, or
-/// appends before any `--` passthrough separator (and before any trailing unterminated token or
-/// dangling value-taking flag). With `None`, removes all occurrences of `slot`.
-pub(in crate::cli) fn set_flag(query: &str, slot: Slot, value: Option<&str>) -> String {
-    let lexed = lex_spanned(query);
-    let words = &lexed.words;
-    let scanned =
-        with_draft_launch_command(|cmd| scan_launch_tokens(words, lexed.unterminated, cmd));
+struct FlagSlotEdit<S> {
+    slot: S,
+    replacement: Option<String>,
+    guard_worktree: bool,
+    extra_edit: Option<(usize, usize, String)>,
+}
 
-    let replacement = value.and_then(|raw| slot.format_value(raw));
-    let matched: Vec<usize> = scanned
-        .items
+fn flag_insert_before<S>(
+    words: &[SpannedWord],
+    items: &[ScannedItem<S>],
+    separator_idx: Option<usize>,
+) -> usize {
+    let mut item_end = items.len();
+    while item_end > 0
+        && (items[item_end - 1].after_end_of_options
+            || items[item_end - 1].unterminated
+            || items[item_end - 1].dangling_value_flag)
+    {
+        item_end -= 1;
+    }
+    if item_end < items.len() && !items[item_end].after_end_of_options {
+        items[item_end].first_idx
+    } else {
+        separator_idx.unwrap_or(words.len())
+    }
+}
+
+fn edit_flag_slot<S: PartialEq>(
+    query: &str,
+    words: &[SpannedWord],
+    items: &[ScannedItem<S>],
+    separator_idx: Option<usize>,
+    edit: FlagSlotEdit<S>,
+) -> String {
+    let matched: Vec<usize> = items
         .iter()
         .enumerate()
-        .filter_map(|(idx, item)| (item.slot == Some(slot)).then_some(idx))
+        .filter_map(|(idx, item)| (item.slot.as_ref() == Some(&edit.slot)).then_some(idx))
         .collect();
 
     if matched.is_empty() {
-        let Some(mut text) = replacement else {
-            return query.to_owned();
-        };
-        let mut item_end = scanned.items.len();
-        while item_end > 0
-            && (scanned.items[item_end - 1].unterminated
-                || scanned.items[item_end - 1].dangling_value_flag)
-        {
-            item_end -= 1;
+        let mut edits = Vec::new();
+        if let Some(extra) = edit.extra_edit {
+            edits.push(extra);
         }
-        let insert_before = if item_end < scanned.items.len() {
-            scanned.items[item_end].first_idx
-        } else {
-            scanned.passthrough_idx.unwrap_or(words.len())
-        };
-        if slot == Slot::Place
-            && insert_before < words.len()
-            && !words[insert_before].standalone_backslash
-            && is_value_token(&words[insert_before].word)
-        {
-            guard_bare_worktree(&mut text);
+        if let Some(mut text) = edit.replacement {
+            let insert_before = flag_insert_before(words, items, separator_idx);
+            if edit.guard_worktree
+                && insert_before < words.len()
+                && !words[insert_before].standalone_backslash
+                && is_value_token(&words[insert_before].word)
+            {
+                guard_bare_worktree(&mut text);
+            }
+            push_insert_edit(&mut edits, query, words, insert_before, text);
         }
-        return if insert_before > 0 {
-            let pos = words[insert_before - 1].end;
-            format!("{} {text}{}", &query[..pos], &query[pos..])
-        } else if !words.is_empty() {
-            let pos = words[0].start;
-            format!("{}{text} {}", &query[..pos], &query[pos..])
-        } else {
-            format!("{query}{text}")
-        };
+        return apply_edits(query, edits);
     }
 
-    let remove_start = usize::from(replacement.is_some());
+    let remove_start = usize::from(edit.replacement.is_some());
     let mut survives = vec![true; words.len()];
     for &item_idx in &matched[remove_start..] {
-        let item = &scanned.items[item_idx];
+        let item = &items[item_idx];
         for slot_survives in &mut survives[item.first_idx..=item.last_idx] {
             *slot_survives = false;
         }
     }
 
-    let mut edits: Vec<(usize, usize, String)> = Vec::with_capacity(matched.len());
-    let replaced_item_idx = replacement.as_ref().map(|_| matched[0]);
-    if let Some(mut text) = replacement {
-        let first = &scanned.items[matched[0]];
-        if slot == Slot::Place
+    let mut edits: Vec<(usize, usize, String)> = Vec::with_capacity(matched.len() + 1);
+    if let Some(extra) = edit.extra_edit {
+        edits.push(extra);
+    }
+    let replaced_item_idx = edit.replacement.as_ref().map(|_| matched[0]);
+    if let Some(mut text) = edit.replacement {
+        let first = &items[matched[0]];
+        if edit.guard_worktree
             && let Some(next_idx) = ((first.last_idx + 1)..words.len()).find(|&idx| survives[idx])
             && !words[next_idx].standalone_backslash
             && is_value_token(&words[next_idx].word)
@@ -2744,10 +2762,7 @@ pub(in crate::cli) fn set_flag(query: &str, slot: Slot, value: Option<&str>) -> 
         ));
     }
 
-    // After the cuts are known, any surviving bare `-w`/`--worktree` directly followed by a
-    // surviving value-shaped word that a cut made adjacent is respelled `--worktree=` so clap
-    // keeps it as a generated worktree instead of consuming the neighbour.
-    for (item_idx, item) in scanned.items.iter().enumerate() {
+    for (item_idx, item) in items.iter().enumerate() {
         if replaced_item_idx == Some(item_idx) || !survives[item.first_idx] || !item.bare_worktree {
             continue;
         }
@@ -2765,43 +2780,46 @@ pub(in crate::cli) fn set_flag(query: &str, slot: Slot, value: Option<&str>) -> 
     }
 
     for &item_idx in &matched[remove_start..] {
-        let item = &scanned.items[item_idx];
-        let has_surviving_before = survives[..item.first_idx].iter().any(|&s| s);
-        let (cut_start, cut_end) = if has_surviving_before {
-            (words[item.first_idx - 1].end, words[item.last_idx].end)
-        } else if item.last_idx + 1 < words.len() {
-            (words[item.first_idx].start, words[item.last_idx + 1].start)
-        } else {
-            (words[item.first_idx].start, words[item.last_idx].end)
-        };
+        let item = &items[item_idx];
+        let (cut_start, cut_end) =
+            cut_range_for_word_span(words, &survives, item.first_idx, item.last_idx);
         edits.push((cut_start, cut_end, String::new()));
     }
 
-    edits.sort_by_key(|&(start, end, _)| (start, end));
-
-    let mut out = String::with_capacity(query.len());
-    let mut cursor = 0;
-    for (start, end, text) in edits {
-        out.push_str(&query[cursor..start]);
-        out.push_str(&text);
-        cursor = end;
-    }
-    out.push_str(&query[cursor..]);
-    out
+    apply_edits(query, edits)
 }
 
-struct ScannedTeamItem {
-    first_idx: usize,
-    last_idx: usize,
-    slot: Option<TeamSlot>,
-    dangling_value_flag: bool,
-    bare_worktree: bool,
-    unterminated: bool,
-    after_end_of_options: bool,
+/// Replace, append, or remove `slot`'s tokens in `query` while preserving every byte outside
+/// `slot`'s own tokens, with two exceptions: the one separator added on append or taken on
+/// removal, and a surviving bare `-w`/`--worktree` that a removal leaves next to a value-shaped
+/// word, which is respelled `--worktree=` so it does not take that word as its name.
+///
+/// Works on any query, including pending, erroring, and `rimz agents [launch]`-prefixed queries.
+/// With `Some`, replaces the first occurrence of `slot` in place and removes duplicates, or
+/// appends before any `--` passthrough separator (and before any trailing unterminated token or
+/// dangling value-taking flag). With `None`, removes all occurrences of `slot`.
+pub(in crate::cli) fn set_flag(query: &str, slot: Slot, value: Option<&str>) -> String {
+    let lexed = lex_spanned(query);
+    let words = &lexed.words;
+    let scanned =
+        with_draft_launch_command(|cmd| scan_launch_tokens(words, lexed.unterminated, cmd));
+    let replacement = value.and_then(|raw| slot.format_value(raw));
+    edit_flag_slot(
+        query,
+        words,
+        &scanned.items,
+        scanned.passthrough_idx,
+        FlagSlotEdit {
+            slot,
+            replacement,
+            guard_worktree: slot == Slot::Place,
+            extra_edit: None,
+        },
+    )
 }
 
 struct ScannedTeam {
-    items: Vec<ScannedTeamItem>,
+    items: Vec<ScannedItem<TeamSlot>>,
     team_idx: Option<usize>,
     end_of_options_idx: Option<usize>,
 }
@@ -2834,7 +2852,7 @@ fn scan_team_tokens(
             }
 
             if word == "-" && !token.quoted {
-                items.push(ScannedTeamItem {
+                items.push(ScannedItem {
                     first_idx: i,
                     last_idx: i,
                     slot: None,
@@ -2870,7 +2888,7 @@ fn scan_team_tokens(
                         && !arg.is_require_equals_set()
                         && min_values == 0
                         && consumed < max_values;
-                    items.push(ScannedTeamItem {
+                    items.push(ScannedItem {
                         first_idx: i,
                         last_idx,
                         slot,
@@ -2881,7 +2899,7 @@ fn scan_team_tokens(
                     });
                     i = last_idx + 1;
                 } else {
-                    items.push(ScannedTeamItem {
+                    items.push(ScannedItem {
                         first_idx: i,
                         last_idx: i,
                         slot: None,
@@ -2904,7 +2922,7 @@ fn scan_team_tokens(
         } else {
             Some(TeamSlot::Prompt)
         };
-        items.push(ScannedTeamItem {
+        items.push(ScannedItem {
             first_idx: i,
             last_idx: i,
             slot,
@@ -2921,55 +2939,6 @@ fn scan_team_tokens(
         team_idx,
         end_of_options_idx,
     }
-}
-
-fn has_mid_query_team_lone_hyphen(words: &[SpannedWord], scanned: &ScannedTeam) -> bool {
-    let Some(last_idx) = words.len().checked_sub(1) else {
-        return false;
-    };
-    scanned.items.iter().any(|item| {
-        !item.after_end_of_options
-            && item.first_idx == item.last_idx
-            && item.first_idx < last_idx
-            && words[item.first_idx].word == "-"
-            && !words[item.first_idx].quoted
-    })
-}
-
-fn trailing_strict_team_flag_prefix<'a>(
-    words: &'a [SpannedWord],
-    scanned: &ScannedTeam,
-    team_cmd: &clap::Command,
-) -> Option<&'a str> {
-    if words.len() <= team_prefix_len(words) {
-        return None;
-    }
-    let last_idx = words.len() - 1;
-    let last = &words[last_idx];
-    let last_word = last.word.as_str();
-    if last.quoted && last_word == "-" {
-        return None;
-    }
-    if !is_strict_flag_prefix(team_cmd, last_word) {
-        return None;
-    }
-    let in_flag_position = if scanned.end_of_options_idx == Some(last_idx) {
-        !scanned
-            .items
-            .last()
-            .is_some_and(|item| item.dangling_value_flag)
-    } else if scanned.end_of_options_idx.is_some() {
-        false
-    } else {
-        match scanned.items.as_slice() {
-            [.., prev, last] => {
-                last.first_idx == last_idx && last.last_idx == last_idx && !prev.dangling_value_flag
-            }
-            [last] => last.first_idx == last_idx && last.last_idx == last_idx,
-            [] => false,
-        }
-    };
-    in_flag_position.then_some(last_word)
 }
 
 fn strip_team_lane_edit(
@@ -3003,22 +2972,6 @@ fn apply_edits(query: &str, mut edits: Vec<(usize, usize, String)>) -> String {
     }
     out.push_str(&query[cursor..]);
     out
-}
-
-fn team_flag_insert_before(words: &[SpannedWord], scanned: &ScannedTeam) -> usize {
-    let mut item_end = scanned.items.len();
-    while item_end > 0
-        && (scanned.items[item_end - 1].after_end_of_options
-            || scanned.items[item_end - 1].unterminated
-            || scanned.items[item_end - 1].dangling_value_flag)
-    {
-        item_end -= 1;
-    }
-    if item_end < scanned.items.len() && !scanned.items[item_end].after_end_of_options {
-        scanned.items[item_end].first_idx
-    } else {
-        scanned.end_of_options_idx.unwrap_or(words.len())
-    }
 }
 
 fn push_insert_edit(
@@ -3067,90 +3020,21 @@ fn set_team_flag_slot(
         let trimmed = raw.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
     });
-    let matched: Vec<usize> = scanned
-        .items
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, item)| (item.slot == Some(slot)).then_some(idx))
-        .collect();
     let lane_edit = (slot == TeamSlot::Place)
         .then(|| strip_team_lane_edit(query, words, scanned.team_idx))
         .flatten();
-
-    if matched.is_empty() {
-        let mut edits = Vec::new();
-        if let Some(edit) = lane_edit {
-            edits.push(edit);
-        }
-        if let Some(mut text) = replacement {
-            let insert_before = team_flag_insert_before(words, scanned);
-            if slot == TeamSlot::Place
-                && insert_before < words.len()
-                && !words[insert_before].standalone_backslash
-                && is_value_token(&words[insert_before].word)
-            {
-                guard_bare_worktree(&mut text);
-            }
-            push_insert_edit(&mut edits, query, words, insert_before, text);
-        }
-        return apply_edits(query, edits);
-    }
-
-    let remove_start = usize::from(replacement.is_some());
-    let mut survives = vec![true; words.len()];
-    for &item_idx in &matched[remove_start..] {
-        let item = &scanned.items[item_idx];
-        for slot_survives in &mut survives[item.first_idx..=item.last_idx] {
-            *slot_survives = false;
-        }
-    }
-
-    let mut edits: Vec<(usize, usize, String)> = Vec::with_capacity(matched.len() + 1);
-    if let Some(edit) = lane_edit {
-        edits.push(edit);
-    }
-    let replaced_item_idx = replacement.as_ref().map(|_| matched[0]);
-    if let Some(mut text) = replacement {
-        let first = &scanned.items[matched[0]];
-        if slot == TeamSlot::Place
-            && let Some(next_idx) = ((first.last_idx + 1)..words.len()).find(|&idx| survives[idx])
-            && !words[next_idx].standalone_backslash
-            && is_value_token(&words[next_idx].word)
-        {
-            guard_bare_worktree(&mut text);
-        }
-        edits.push((
-            words[first.first_idx].start,
-            words[first.last_idx].end,
-            text,
-        ));
-    }
-
-    for (item_idx, item) in scanned.items.iter().enumerate() {
-        if replaced_item_idx == Some(item_idx) || !survives[item.first_idx] || !item.bare_worktree {
-            continue;
-        }
-        if let Some(next_idx) = ((item.last_idx + 1)..words.len()).find(|&idx| survives[idx])
-            && next_idx > item.last_idx + 1
-            && !words[next_idx].standalone_backslash
-            && is_value_token(&words[next_idx].word)
-        {
-            edits.push((
-                words[item.first_idx].start,
-                words[item.last_idx].end,
-                "--worktree=".to_owned(),
-            ));
-        }
-    }
-
-    for &item_idx in &matched[remove_start..] {
-        let item = &scanned.items[item_idx];
-        let (cut_start, cut_end) =
-            cut_range_for_word_span(words, &survives, item.first_idx, item.last_idx);
-        edits.push((cut_start, cut_end, String::new()));
-    }
-
-    apply_edits(query, edits)
+    edit_flag_slot(
+        query,
+        words,
+        &scanned.items,
+        scanned.end_of_options_idx,
+        FlagSlotEdit {
+            slot,
+            replacement,
+            guard_worktree: slot == TeamSlot::Place,
+            extra_edit: lane_edit,
+        },
+    )
 }
 
 fn set_team_prompt(
@@ -3191,7 +3075,7 @@ fn set_team_prompt(
             return apply_edits(query, edits);
         }
 
-        let insert_before = team_flag_insert_before(words, scanned);
+        let insert_before = flag_insert_before(words, &scanned.items, scanned.end_of_options_idx);
         if !needs_separator
             && insert_before > 0
             && let Some(prev_item) = scanned
@@ -3264,7 +3148,8 @@ fn set_team_prompt(
                         cut_range_for_word_span(words, &survives, item.first_idx, item.last_idx);
                     edits.push((cut_start, cut_end, String::new()));
                 }
-                let insert_before = team_flag_insert_before(words, scanned);
+                let insert_before =
+                    flag_insert_before(words, &scanned.items, scanned.end_of_options_idx);
                 let text = if scanned.end_of_options_idx.is_none() {
                     format!("-- {quoted}")
                 } else {
