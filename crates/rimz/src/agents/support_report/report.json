@@ -5114,7 +5114,7 @@
     },
     {
       "kind": "antigravity",
-      "tested_version": "1.5.25",
+      "tested_version": "1.5.29",
       "level": "usable",
       "missing": [],
       "progress": {
@@ -5123,11 +5123,11 @@
           "applicable": 38
         },
         "live_figures": {
-          "supplied": 4,
+          "supplied": 5,
           "applicable": 15
         },
         "history": {
-          "supplied": 4,
+          "supplied": 5,
           "applicable": 14
         },
         "account": {
@@ -5571,6 +5571,462 @@
             },
             "history.model_spend_dollars": {
               "state": "untested"
+            },
+            "history.fast_mode_pricing": {
+              "state": "untested"
+            },
+            "history.spend_dedup": {
+              "state": "untested"
+            },
+            "history.subagent_historical_spend": {
+              "state": "untested"
+            },
+            "history.stats_tool_counts": {
+              "state": "untested"
+            },
+            "history.model_tokens_per_sec": {
+              "state": "untested"
+            },
+            "account.provider_login_id": {
+              "state": "untested"
+            },
+            "account.subscription_plan": {
+              "state": "untested"
+            },
+            "account.billing_mode": {
+              "state": "untested"
+            },
+            "account.signed_out_status": {
+              "state": "untested"
+            },
+            "account.five_hour_window": {
+              "state": "untested"
+            },
+            "account.weekly_window": {
+              "state": "untested"
+            },
+            "account.other_duration_windows": {
+              "state": "untested"
+            },
+            "account.model_sub_limit": {
+              "state": "untested"
+            },
+            "account.extra_credits": {
+              "state": "untested"
+            },
+            "account.gateway_spend_limit": {
+              "state": "untested"
+            },
+            "account.weekly_allowance_size": {
+              "state": "untested"
+            },
+            "account.lapsed_subscription": {
+              "state": "untested"
+            },
+            "account.credential_change_isolation": {
+              "state": "untested"
+            },
+            "asks.waiting_clears": {
+              "state": "untested"
+            },
+            "asks.permission_waiting": {
+              "state": "observed",
+              "scenario": "permission_waiting",
+              "provenance": "captured"
+            },
+            "asks.shell_permission_listed": {
+              "state": "observed",
+              "scenario": "permission_waiting",
+              "provenance": "captured"
+            },
+            "asks.edit_permission_listed": {
+              "state": "untested"
+            },
+            "asks.network_permission_listed": {
+              "state": "untested"
+            },
+            "asks.auto_review_settles": {
+              "state": "not_applicable"
+            },
+            "asks.plan_approval_waiting": {
+              "state": "untested"
+            },
+            "asks.question_waiting": {
+              "state": "observed",
+              "scenario": "question_waiting",
+              "provenance": "captured"
+            },
+            "asks.question_context_shown": {
+              "state": "untested"
+            },
+            "asks.question_options_shown": {
+              "state": "untested"
+            },
+            "asks.multi_select_marked": {
+              "state": "untested"
+            },
+            "asks.extra_questions_count": {
+              "state": "untested"
+            },
+            "asks.queued_questions_listed": {
+              "state": "untested"
+            },
+            "asks.plain_reply_not_ask": {
+              "state": "observed",
+              "scenario": "turn_ends",
+              "provenance": "captured"
+            },
+            "asks.unrelated_tool_keeps_ask": {
+              "state": "untested"
+            },
+            "asks.pane_answers_recorded": {
+              "state": "untested"
+            },
+            "asks.error_retires_ask": {
+              "state": "untested"
+            },
+            "asks.parked_keeps_ask": {
+              "state": "untested"
+            },
+            "asks.resume_clears_stale_ask": {
+              "state": "untested"
+            },
+            "asks.child_permission_attributed": {
+              "state": "untested"
+            },
+            "asks.child_question_ask_id": {
+              "state": "untested"
+            },
+            "asks.untrusted_folder_guidance": {
+              "state": "untested"
+            },
+            "asks.hook_trust_consent": {
+              "state": "not_applicable"
+            },
+            "asks.detail_free_question_waits": {
+              "state": "untested"
+            },
+            "subagents.child_appears_at_start": {
+              "state": "untested"
+            },
+            "subagents.child_settles_on_stop": {
+              "state": "untested"
+            },
+            "subagents.interrupted_child_stops": {
+              "state": "untested"
+            },
+            "subagents.child_name_or_type": {
+              "state": "untested"
+            },
+            "subagents.child_task_description": {
+              "state": "untested"
+            },
+            "subagents.child_model": {
+              "state": "untested"
+            },
+            "subagents.child_effort": {
+              "state": "untested"
+            },
+            "subagents.child_own_tokens": {
+              "state": "untested"
+            },
+            "subagents.child_lifecycle_states": {
+              "state": "untested"
+            },
+            "subagents.child_stop_outcome": {
+              "state": "untested"
+            },
+            "subagents.child_tool_credit": {
+              "state": "untested"
+            },
+            "subagents.child_compacting_isolated": {
+              "state": "untested"
+            },
+            "subagents.replayed_turn_deduped": {
+              "state": "untested"
+            },
+            "subagents.child_dollar_cost": {
+              "state": "untested"
+            },
+            "subagents.parent_parked_on_child": {
+              "state": "untested"
+            },
+            "subagents.parked_parent_settles": {
+              "state": "untested"
+            },
+            "subagents.background_shells_listed": {
+              "state": "untested"
+            },
+            "subagents.background_shell_removed": {
+              "state": "untested"
+            },
+            "subagents.background_script_shown": {
+              "state": "untested"
+            },
+            "subagents.heading_count_and_cost": {
+              "state": "untested"
+            },
+            "subagents.child_compaction_count": {
+              "state": "untested"
+            },
+            "subagents.child_clears_parent_wait": {
+              "state": "untested"
+            },
+            "control.interrupt_confirmed": {
+              "state": "untested"
+            }
+          }
+        },
+        {
+          "version": "1.5.29",
+          "scenarios": [
+            {
+              "scenario": "context_fill",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "permission_waiting",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "question_waiting",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "turn_ends",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "turn_starts",
+              "provenance": "captured",
+              "unmet": []
+            }
+          ],
+          "elements": {
+            "state.card_before_first_prompt": {
+              "state": "untested"
+            },
+            "state.hand_started_session": {
+              "state": "untested"
+            },
+            "state.resumed_session_attaches": {
+              "state": "untested"
+            },
+            "state.daemon_session_tracked": {
+              "state": "untested"
+            },
+            "state.turn_starts": {
+              "state": "observed",
+              "scenario": "turn_starts",
+              "provenance": "captured"
+            },
+            "state.prompt_shown": {
+              "state": "observed",
+              "scenario": "turn_starts",
+              "provenance": "captured"
+            },
+            "state.mid_turn_description_updates": {
+              "state": "untested"
+            },
+            "state.turn_ends": {
+              "state": "observed",
+              "scenario": "turn_ends",
+              "provenance": "captured"
+            },
+            "state.turn_error_label": {
+              "state": "untested"
+            },
+            "state.turn_limit_outcome": {
+              "state": "untested"
+            },
+            "state.denial_vs_interrupt": {
+              "state": "untested"
+            },
+            "state.pre_tool_activity": {
+              "state": "untested"
+            },
+            "state.tool_call_counted": {
+              "state": "untested"
+            },
+            "state.tool_loop_warning": {
+              "state": "unsupported",
+              "reason": "no_tool_input_key"
+            },
+            "state.tool_effect_phase": {
+              "state": "untested"
+            },
+            "state.manual_compact_starts": {
+              "state": "untested"
+            },
+            "state.compaction_finishes": {
+              "state": "untested"
+            },
+            "state.clean_session_exit": {
+              "state": "untested"
+            },
+            "state.closed_daemon_reaped": {
+              "state": "unsupported",
+              "reason": "no_daemon_hooked_sessions"
+            },
+            "state.hookless_turn_error": {
+              "state": "untested"
+            },
+            "state.no_request_alert": {
+              "state": "unsupported",
+              "reason": "request_starts_unrecorded"
+            },
+            "state.follows_fresh_clear": {
+              "state": "untested"
+            },
+            "state.follows_same_pane_fork": {
+              "state": "untested"
+            },
+            "state.follows_compact_rotation": {
+              "state": "not_applicable"
+            },
+            "state.rewind_updates_card": {
+              "state": "untested"
+            },
+            "state.model_live_switches": {
+              "state": "untested"
+            },
+            "state.reasoning_effort": {
+              "state": "observed",
+              "scenario": "turn_ends",
+              "provenance": "captured"
+            },
+            "state.thinking_label": {
+              "state": "untested"
+            },
+            "state.fast_mode_live": {
+              "state": "untested"
+            },
+            "state.session_title_description": {
+              "state": "untested"
+            },
+            "state.usage_limit_pauses": {
+              "state": "untested"
+            },
+            "state.overload_pauses": {
+              "state": "untested"
+            },
+            "state.late_tool_ignored": {
+              "state": "untested"
+            },
+            "state.editing_phase": {
+              "state": "untested"
+            },
+            "state.non_edit_progress": {
+              "state": "untested"
+            },
+            "state.hookless_review_settles": {
+              "state": "untested"
+            },
+            "state.manual_compact_releases": {
+              "state": "untested"
+            },
+            "state.safety_outage_pauses": {
+              "state": "untested"
+            },
+            "state.side_question_isolated": {
+              "state": "untested"
+            },
+            "live_figures.context_fill": {
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "captured"
+            },
+            "live_figures.context_window_size": {
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "captured"
+            },
+            "live_figures.compaction_point_scale": {
+              "state": "untested"
+            },
+            "live_figures.post_compaction_estimate": {
+              "state": "untested"
+            },
+            "live_figures.latest_fresh_input": {
+              "state": "untested"
+            },
+            "live_figures.latest_output_tokens": {
+              "state": "untested"
+            },
+            "live_figures.latest_cache_read": {
+              "state": "untested"
+            },
+            "live_figures.latest_cache_write": {
+              "state": "untested"
+            },
+            "live_figures.session_token_totals": {
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "captured"
+            },
+            "live_figures.session_cache_hit": {
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "captured"
+            },
+            "live_figures.prompt_cache_countdown": {
+              "state": "untested"
+            },
+            "live_figures.session_elapsed_times": {
+              "state": "untested"
+            },
+            "live_figures.session_lines_changed": {
+              "state": "untested"
+            },
+            "live_figures.live_session_cost": {
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "captured"
+            },
+            "live_figures.default_window_fill": {
+              "state": "unsupported",
+              "reason": "no_default_context_window"
+            },
+            "history.details_effort_tokens": {
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "captured"
+            },
+            "history.replay_finds_transcript": {
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "captured"
+            },
+            "history.replay_readable_messages": {
+              "state": "untested"
+            },
+            "history.stats_outside_rimz": {
+              "state": "untested"
+            },
+            "history.spend_project_origin": {
+              "state": "untested"
+            },
+            "history.historical_input_output": {
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "captured"
+            },
+            "history.historical_cache_reads": {
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "captured"
+            },
+            "history.historical_cache_writes": {
+              "state": "untested"
+            },
+            "history.model_spend_dollars": {
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "captured"
             },
             "history.fast_mode_pricing": {
               "state": "untested"

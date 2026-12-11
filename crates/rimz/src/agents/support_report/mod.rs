@@ -295,10 +295,7 @@ fn summarize_adapter_support(
     actions: &[(ActionVariant, ActionSupport)],
     versions: &[VersionReport],
 ) -> Result<AdapterSupport, String> {
-    // `samples::validate_sample` admits only semver versions, so the parse cannot fail.
-    let newest = versions.iter().max_by_key(|entry| {
-        semver::Version::parse(&entry.version).expect("sample versions are semver")
-    });
+    let newest = super::samples::newest_by_semver(versions, |entry| &entry.version);
     let tested_version = newest.map(|entry| entry.version.clone());
 
     let mut entries: Vec<(&'static str, Area, ElementState)> =
