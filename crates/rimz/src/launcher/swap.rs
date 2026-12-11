@@ -695,7 +695,8 @@ pub fn restart_posture(
         agent.record.as_deref(),
         scope,
     )?;
-    let posture = member_posture(agent, profiles, fallback, &launch.teams);
+    let teams = launch.teams_for_seat(agent.profile.as_deref(), agent.team.as_deref());
+    let posture = member_posture(agent, profiles, fallback, teams);
     let warning = match &posture.degraded {
         Some(reason @ PostureDegrade::KindChanged { .. }) => {
             return Err(SwapErr::Refused(format!(

@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use crate::Store;
 use crate::agents::AgentState;
 use crate::config::effective::ProfileScope;
-use crate::config::{MachineConfig, ProfilesConfig, TeamsConfig};
+use crate::config::{MachineConfig, TeamsConfig};
 use crate::diag::DiagSink;
 use crate::diag::record::DiagEvent;
 use crate::disk::paths::{RuntimePaths, StatePaths};
@@ -1068,8 +1068,7 @@ fn plan_settlement(
         Timestamp::now(),
         lost.iter().map(AgentState::login_key),
     );
-    let (teams, profiles, subagent_profiles, failed_definitions, warning) =
-        effective_teams_and_profiles(machine, project_root);
+    let (tables, failed_definitions, warning) = effective_teams_and_profiles(machine, project_root);
     let selection = crate::config::Selection::new(&machine.tiers).availability_by_login(
         move |kind, login, model| availability.unavailable_for(kind, login, model),
     );
@@ -1080,7 +1079,7 @@ fn plan_settlement(
         &lost,
         project_root,
         machine,
-        &(teams, profiles, subagent_profiles),
+        &tables,
         &selection,
         &failed_definitions,
         logins,
@@ -1128,9 +1127,7 @@ fn effective_teams_and_profiles(
     machine: &MachineConfig,
     project_root: &Path,
 ) -> (
-    TeamsConfig,
-    ProfilesConfig,
-    ProfilesConfig,
+    crate::config::effective::LaunchAgents,
     BTreeMap<String, String>,
     Option<String>,
 ) {
@@ -1139,20 +1136,15 @@ fn effective_teams_and_profiles(
     match launch {
         Ok(launch) => {
             let failed_definitions = launch.all_failed_definitions();
-            (
-                launch.teams,
-                launch.profiles,
-                launch.subagent_profiles,
-                failed_definitions,
-                None,
-            )
+            (launch, failed_definitions, None)
         }
         Err(error) => {
             let failed_definitions = machine.failed_definition_details();
+            let mut launch = crate::config::effective::load_seat_tables(machine, None);
+            launch.teams = TeamsConfig::default();
+            launch.machine_teams = TeamsConfig::default();
             (
-                TeamsConfig::default(),
-                machine.agents.profiles.clone(),
-                machine.subagents.profiles.clone(),
+                launch,
                 failed_definitions,
                 Some(format!(
                     "effective agent config unavailable: {error}; \
@@ -1174,14 +1166,15 @@ fn plan_recovery(
     agents: &[AgentState],
     project_root: &Path,
     machine: &MachineConfig,
-    teams_and_profiles: &(TeamsConfig, ProfilesConfig, ProfilesConfig),
+    tables: &crate::config::effective::LaunchAgents,
     selection: &crate::config::Selection,
     failed_definitions: &BTreeMap<String, String>,
     logins: Option<&crate::agents::RoomAccounts>,
     agent_shell: Option<&crate::harness::launch::AgentShellResolution>,
     ambient: &BTreeMap<String, String>,
 ) -> RecoveryPlan {
-    let (teams, profiles, subagent_profiles) = teams_and_profiles;
+    let profiles = &tables.profiles;
+    let subagent_profiles = &tables.subagent_profiles;
     let recorded_logins =
         crate::agents::room_accounts(&paths.workspace_record, Some(project_root), machine)
             .unwrap_or_else(crate::agents::RoomAccounts::unavailable);
@@ -1189,7 +1182,7 @@ fn plan_recovery(
     let (mut team, mut flat_agents) = split_team_and_flat(
         agents,
         &machine.accounts,
-        teams,
+        tables,
         profiles,
         &machine.agents.commands,
         selection,
@@ -1469,7 +1462,7 @@ fn plan_recovery(
         resume_session_present,
         carried,
     );
-    let mut plan = RecoveryPlan::new(teams.clone(), team, flat);
+    let mut plan = RecoveryPlan::new(team, flat);
     for (agent, reason, message) in skipped {
         plan.skip_agent(&agent, reason, message);
     }

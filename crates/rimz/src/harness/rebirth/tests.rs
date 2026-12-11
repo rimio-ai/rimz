@@ -1341,12 +1341,12 @@ fn invalid_effective_config_keeps_flat_recovery_without_fresh_team_seats() {
     std::fs::create_dir_all(fixture.project.join(".rimz")).unwrap();
     std::fs::write(fixture.project.join(".rimz/config.toml"), "[tiers]\n").unwrap();
     let machine = team_machine();
-    let (teams, profiles, _, _, _) = effective_teams_and_profiles(&machine, &fixture.project);
+    let (tables, _, _) = effective_teams_and_profiles(&machine, &fixture.project);
     assert!(
-        teams.0.is_empty(),
+        tables.teams.0.is_empty(),
         "an unrouted fresh seat must not be planned"
     );
-    assert_eq!(profiles.0.len(), machine.agents.profiles.0.len());
+    assert_eq!(tables.profiles.0.len(), machine.agents.profiles.0.len());
     let cause = crate::config::effective::load(&machine, &fixture.project)
         .err()
         .unwrap()
@@ -3776,7 +3776,6 @@ fn team_machine() -> MachineConfig {
             skills: None,
             seat_consensus_skill: false,
             mcps: None,
-            args: None,
             env: Default::default(),
         },
     );
@@ -3818,7 +3817,6 @@ fn team_machine() -> MachineConfig {
             skills: None,
             seat_consensus_skill: false,
             mcps: None,
-            args: None,
             env: Default::default(),
         },
     );

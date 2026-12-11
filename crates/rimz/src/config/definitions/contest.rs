@@ -75,7 +75,7 @@ impl Layer {
 /// The layers of a definition's chain that may write a list, nearest first, so a message can
 /// name the file whose own list holds an entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ListWriters(Vec<Layer>);
+pub(super) struct ListWriters(Vec<Layer>);
 
 impl ListWriters {
     pub(super) fn own(fm: &AgentFrontmatter, member: &str, path: &Path) -> Self {

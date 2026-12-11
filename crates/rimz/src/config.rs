@@ -86,7 +86,7 @@ pub use accounts::{
     AccountBudgetConfigError, AccountCap, AccountCapParseError, AccountCapacityOverrides,
     AccountHistory, AccountLabelError, AccountsConfig, NamedAccount,
 };
-use agents::{AgentsConfig, SubagentProfilesConfig};
+use agents::{AgentsConfig, SubagentProfilesConfig, split_repo_profile};
 pub use agents::{
     CommandsConfig, DONE_STAGE, FlipCompact, HibernateConfig, HibernateScheduleErr, Isolation,
     LaunchPlacement, Profile, ProfilesConfig, PromptSource, RoleBinding, Schedule, SubagentsConfig,
@@ -95,7 +95,7 @@ pub use agents::{
 };
 pub(crate) use agents::{
     ProfileKey, ProfileReferrer, qualify_profile_spec, repo_profile_key, resolve_profile_name,
-    retired_project_agents_key, split_profile_key, split_repo_profile,
+    retired_project_agents_key, split_profile_key,
 };
 use animation::validate_glyph_cells;
 pub(crate) use animation::{
@@ -122,7 +122,7 @@ pub(crate) use gc::GcConfig;
 pub use gc::{HistoryRetention, parse_older_than};
 pub use glyphs::{GlyphRole, ThemeGlyphsConfig};
 use glyphs::{is_named_glyph_set, validate_glyph_source};
-pub(crate) use harness::IdleCompactParseError;
+use harness::IdleCompactParseError;
 pub use harness::{
     AutoCompactDefault, AutoCompactWindow, CompactSeat, ConfiguredLifetime, DayCap, HarnessConfig,
     IdleCompact, KeepWarm, KeepWarmFields, KeepWarmPolicy, LifetimeSource,
@@ -311,7 +311,7 @@ static LOOP_MEMO: LazyLock<FileMemoCache<(PathBuf, Option<OsString>), LoopConfig
 
 /// Drop the memos that hold `config.toml`, the core memo and the full machine load, so a read
 /// after this process's own write of it sees the write within their TTL too.
-pub(crate) fn forget_core_memos() {
+fn forget_core_memos() {
     if let Ok(mut memo) = CORE_MEMO.lock() {
         memo.clear();
     }

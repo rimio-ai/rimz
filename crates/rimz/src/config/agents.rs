@@ -32,7 +32,7 @@ impl PromptSource {
 
     /// What a built-in harness base's text carries for its origin, having no path: wherever a
     /// base's file is named, it reads `built-in harness base <kind>`.
-    pub(crate) fn built_in_origin(kind: &str) -> PathBuf {
+    pub(super) fn built_in_origin(kind: &str) -> PathBuf {
         PathBuf::from(format!("{BUILT_IN_ORIGIN}{kind}"))
     }
 
@@ -263,7 +263,7 @@ impl HibernateConfig {
         self.enabled == Some(true)
     }
 
-    pub(crate) fn parse_unload_after(
+    pub(super) fn parse_unload_after(
         value: &str,
     ) -> Result<Option<Duration>, HibernateScheduleErr> {
         use crate::utils::time::{DurationUnit, parse_duration_units};
@@ -742,7 +742,7 @@ impl<'a> ProfileReferrer<'a> {
         }
     }
 
-    pub(crate) fn for_definition(
+    pub(super) fn for_definition(
         key: &'a str,
         is_repo_workflow: impl Fn(&str) -> bool,
     ) -> (Self, &'a str) {
@@ -760,7 +760,7 @@ pub(crate) fn repo_profile_key(bare: &str) -> String {
     format!("~{bare}")
 }
 
-pub(crate) fn split_repo_profile(name: &str) -> Option<&str> {
+pub(super) fn split_repo_profile(name: &str) -> Option<&str> {
     let bare = name.strip_prefix('~')?;
     if is_safe_name(bare) {
         return Some(bare);
@@ -1218,8 +1218,6 @@ pub struct Profile {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub append_system_prompt_files: Vec<PromptSource>,
-    #[serde(default)]
-    pub args: Option<String>,
     /// Chain-merged environment variables from home Markdown definitions (or a home harness
     /// base's own `env:`). Harness base `env:` is not folded into dependent profiles at load;
     /// launch layers the final kind's base `env:` below this map. Markdown-only; never
@@ -1274,7 +1272,7 @@ pub struct Team {
 
 /// Reads an optional string field treating blank/whitespace-only text as absent (`None`),
 /// so omitted and blank values normalize once at deserialization.
-pub(crate) fn deserialize_optional_nonempty<'de, D: serde::Deserializer<'de>>(
+pub(super) fn deserialize_optional_nonempty<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
     Ok(Option::<String>::deserialize(deserializer)?.filter(|value| !value.trim().is_empty()))
@@ -1471,9 +1469,6 @@ pub struct RoleBinding {
     pub keep_warm: Option<super::KeepWarmPolicy>,
 }
 
-/// Locate retired `[agents]` keys that still refuse a project config at trust load. Old TOML
-/// profile and team rows are refused per name as retired definitions rather than crashing trust
-/// status on retired inner keys.
 pub(crate) fn retired_project_agents_key(doc: &toml::Table) -> Option<String> {
     let agents = doc.get("agents").and_then(toml::Value::as_table)?;
     if agents.contains_key("git-reminder") {
@@ -1491,7 +1486,7 @@ pub(crate) fn retired_project_agents_key(doc: &toml::Table) -> Option<String> {
     None
 }
 
-pub(crate) fn retired_agents_key(doc: &toml::Table) -> Option<String> {
+pub(super) fn retired_agents_key(doc: &toml::Table) -> Option<String> {
     if let Some(detail) = retired_project_agents_key(doc) {
         return Some(detail);
     }

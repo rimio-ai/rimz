@@ -470,7 +470,6 @@ fn planner_profiles() -> ProfilesConfig {
             seat_consensus_skill: false,
             mcps: None,
             allowed_tools: None,
-            args: None,
             env: Default::default(),
         },
     );
@@ -860,7 +859,6 @@ fn agent_profiles_list_only_agent_profiles_with_descriptions() {
             seat_consensus_skill: false,
             mcps: None,
             allowed_tools: None,
-            args: None,
             env: Default::default(),
         },
     );
@@ -902,7 +900,6 @@ fn agent_profiles_list_only_agent_profiles_with_descriptions() {
             seat_consensus_skill: false,
             mcps: None,
             allowed_tools: None,
-            args: None,
             env: Default::default(),
         },
     );
@@ -2692,7 +2689,7 @@ mod launch_options {
                 tier_stamp: None,
                 isolation: None,
                 auto_compact: None,
-                agent: "codex".to_owned(),
+                agent: "copilot".to_owned(),
                 description: None,
                 subagents: None,
                 model_reminder: None,
@@ -2705,7 +2702,7 @@ mod launch_options {
                 inherit_model: false,
                 effort: None,
                 fast: None,
-                code_mode: None,
+                code_mode: Some(rimz::agents::Toggle::On),
                 budget: None,
                 timeout: None,
                 system_prompt_file: None,
@@ -2714,7 +2711,6 @@ mod launch_options {
                 seat_consensus_skill: false,
                 mcps: None,
                 allowed_tools: None,
-                args: Some("--model raw".to_owned()),
                 env: Default::default(),
             },
         );

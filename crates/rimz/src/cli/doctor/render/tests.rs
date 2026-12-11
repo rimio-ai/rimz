@@ -4417,13 +4417,16 @@ fn temp_units_omit_earliest_reclaim_when_every_unit_is_past_the_grace() {
 
 #[test]
 fn trust_section_renders_failed_project_definition_rows_as_warnings() {
+    use super::super::model::ProjectDefinitionError;
+
     let trust = Probe::Ready(Trust {
         state: TrustState::Trusted,
         granted_at: Some("2026-01-01T00:00:00Z".to_owned()),
         definitions: Vec::new(),
-        definition_errors: vec![
-            "/repo/.rimz/config.toml: [profiles.broken]: missing `description`".to_owned(),
-        ],
+        definition_errors: vec![ProjectDefinitionError {
+            path: None,
+            detail: "/repo/.rimz/config.toml: [profiles.broken] is no longer read from .rimz/config.toml; move this definition to .rimz/agents/broken.md".to_owned(),
+        }],
         workflow_definition_errors: Vec::new(),
         unread_keys: Vec::new(),
     });
@@ -4432,6 +4435,10 @@ fn trust_section_renders_failed_project_definition_rows_as_warnings() {
     assert!(text.contains("[profiles.broken]"), "{text}");
     assert_eq!(tally.warns.len(), 1, "{text}");
     assert_eq!(tally.warns[0].subject, ".rimz/config.toml");
+    assert_eq!(
+        tally.warns[0].fix,
+        "resolve .rimz/config.toml as reported under TRUST; a launch selecting a definition it fails is refused until then"
+    );
 }
 
 #[test]
@@ -4458,7 +4465,7 @@ fn trust_section_renders_repo_definition_files() {
 
 #[test]
 fn trust_section_renders_workflow_definition_errors_against_their_own_files() {
-    use super::super::model::WorkflowDefinitionError;
+    use super::super::model::{ProjectDefinitionError, WorkflowDefinitionError};
 
     // 1. One workflow error (no `.rimz/config.toml` blame).
     let single = Probe::Ready(Trust {
@@ -4503,9 +4510,10 @@ fn trust_section_renders_workflow_definition_errors_against_their_own_files() {
         state: TrustState::Trusted,
         granted_at: Some("2026-01-01T00:00:00Z".to_owned()),
         definitions: Vec::new(),
-        definition_errors: vec![
-            "/repo/.rimz/config.toml: [profiles.bad]: missing `description`".to_owned(),
-        ],
+        definition_errors: vec![ProjectDefinitionError {
+            path: None,
+            detail: "/repo/.rimz/config.toml: [profiles.bad] is no longer read from .rimz/config.toml; move this definition to .rimz/agents/bad.md".to_owned(),
+        }],
         workflow_definition_errors: vec![
             WorkflowDefinitionError {
                 path: ".rimz/workflows/ship/agents/a.md".to_owned(),
@@ -4545,7 +4553,9 @@ fn trust_section_renders_workflow_definition_errors_against_their_own_files() {
         "{text}"
     );
     assert!(
-        text.contains("fix: repair the reported row in .rimz/config.toml;"),
+        text.contains(
+            "fix: resolve .rimz/config.toml as reported under TRUST; a launch selecting a definition it fails is refused until then"
+        ),
         "{text}"
     );
 
@@ -4554,8 +4564,18 @@ fn trust_section_renders_workflow_definition_errors_against_their_own_files() {
         granted_at: Some("2026-12-10T00:00:00Z".to_owned()),
         definitions: vec!["agents/bad.md".to_owned()],
         definition_errors: vec![
-            "/repo/.rimz/agents/bad.md: missing `description`".to_owned(),
-            "/repo/.rimz/teams/crew.md: lists no roles".to_owned(),
+            ProjectDefinitionError {
+                path: Some(".rimz/agents/bad.md".to_owned()),
+                detail: "/repo/.rimz/agents/bad.md: missing `description`".to_owned(),
+            },
+            ProjectDefinitionError {
+                path: Some(".rimz/teams/crew.md".to_owned()),
+                detail: "/repo/.rimz/teams/crew.md: lists no roles".to_owned(),
+            },
+            ProjectDefinitionError {
+                path: Some(".rimz/agents/claude.md".to_owned()),
+                detail: "/repo/.rimz/agents/claude.md: harness base for claude cannot be declared in a repository; declare it in ~/.rimz/agents/claude.md or remove this file".to_owned(),
+            },
         ],
         workflow_definition_errors: Vec::new(),
         unread_keys: Vec::new(),
@@ -4565,15 +4585,26 @@ fn trust_section_renders_workflow_definition_errors_against_their_own_files() {
         render_trust(w, &repo_md, &mut md_tally)?;
         render_tally(w, &md_tally)
     });
-    assert_eq!(md_tally.warns.len(), 2);
+    assert_eq!(md_tally.warns.len(), 3);
     assert_eq!(md_tally.warns[0].subject, ".rimz/agents/bad.md");
     assert_eq!(md_tally.warns[1].subject, ".rimz/teams/crew.md");
+    assert_eq!(md_tally.warns[2].subject, ".rimz/agents/claude.md");
     assert!(
-        md_text.contains("fix: repair .rimz/agents/bad.md;"),
+        md_text.contains(
+            "fix: resolve .rimz/agents/bad.md as reported under TRUST; a launch selecting a definition it fails is refused until then"
+        ),
         "{md_text}"
     );
     assert!(
-        md_text.contains("fix: repair .rimz/teams/crew.md;"),
+        md_text.contains(
+            "fix: resolve .rimz/teams/crew.md as reported under TRUST; a launch selecting a definition it fails is refused until then"
+        ),
+        "{md_text}"
+    );
+    assert!(
+        md_text.contains(
+            "fix: resolve .rimz/agents/claude.md as reported under TRUST; a launch selecting a definition it fails is refused until then"
+        ),
         "{md_text}"
     );
 }

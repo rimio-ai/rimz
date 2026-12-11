@@ -302,3 +302,72 @@ fn native_idle_compaction_preserves_inline_and_file_settings_on_every_launch_act
     }
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn home_team_seat_uses_machine_team_reminders_and_idle_compact_when_repo_shadows_team_name() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::write(
+        home.path().join("agents/reviewer.md"),
+        "---\ndescription: Reviewer\nharness: claude\n---\nReview.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.path().join("teams")).unwrap();
+    std::fs::write(
+        home.path().join("teams/crew.md"),
+        "---\ndescription: Home crew\nleader: lead\nstages: [HomeStage]\nroles:\n  - role: lead\n    profile: reviewer\n    idle-compact: 40k\n    owns: [HomeStage]\n---\nHome crew.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/teams")).unwrap();
+    std::fs::write(
+        project.path().join(".rimz/teams/crew.md"),
+        "---\ndescription: Repo crew\nleader: lead\nstages: [RepoStage]\nroles:\n  - role: lead\n    profile: reviewer\n    idle-compact: off\n    owns: [RepoStage]\n---\nRepo crew.\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let mut machine =
+        crate::config::MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path())
+            .unwrap();
+    assert!(
+        machine.notices.definition_errors.is_empty(),
+        "{:?}",
+        machine.notices.definition_errors
+    );
+    machine.harness.idle_compact = crate::config::IdleCompact::Off;
+    let effective =
+        crate::config::effective::load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert!(
+        effective.project_definition_errors().is_empty(),
+        "{:?}",
+        effective.project_definition_errors()
+    );
+    assert!(effective.machine_teams.0.contains_key("crew"));
+    assert!(effective.teams.0.contains_key("crew"));
+
+    let mut home_req = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
+    home_req.identity.params.profile = Some("crew.lead".into());
+    home_req.identity.params.team = Some("crew".into());
+    home_req.identity.params.role = Some("lead".into());
+    let home_plan = compile_seat(project.path(), &home_req, &machine, Some(&effective));
+    assert_eq!(native_idle_compaction(&home_plan), Some(false));
+    assert!(
+        home_plan.process().reminder.contains("HomeStage")
+            && !home_plan.process().reminder.contains("RepoStage"),
+        "{}",
+        home_plan.process().reminder
+    );
+
+    let mut repo_req = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
+    repo_req.identity.params.profile = Some("~crew.lead".into());
+    repo_req.identity.params.team = Some("crew".into());
+    repo_req.identity.params.role = Some("lead".into());
+    let repo_plan = compile_seat(project.path(), &repo_req, &machine, Some(&effective));
+    assert_eq!(native_idle_compaction(&repo_plan), None);
+    assert!(
+        repo_plan.process().reminder.contains("RepoStage")
+            && !repo_plan.process().reminder.contains("HomeStage"),
+        "{}",
+        repo_plan.process().reminder
+    );
+}

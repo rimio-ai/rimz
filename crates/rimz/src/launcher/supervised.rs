@@ -1336,12 +1336,22 @@ fn resolve_subagent_request<'a>(
         commands,
     );
     let embedded = match (referrer, caller_workflow) {
+        _ if spec.as_ref() != raw
+            && spec
+                .split([',', '+', '/'])
+                .flat_map(|cell| cell.split([':', '#']))
+                .any(|token| {
+                    matches!(
+                        crate::config::split_profile_key(token.trim()),
+                        crate::config::ProfileKey::Repo(_)
+                    )
+                }) =>
+        {
+            crate::harness::plan::EmbeddedAdmission::Any
+        }
         (_, Some(workflow)) => crate::harness::plan::EmbeddedAdmission::Workflow(workflow),
         (crate::config::ProfileReferrer::Machine, None) => {
             crate::harness::plan::EmbeddedAdmission::Machine
-        }
-        (crate::config::ProfileReferrer::Repo, None) if spec.contains('~') => {
-            crate::harness::plan::EmbeddedAdmission::Any
         }
         _ => crate::harness::plan::EmbeddedAdmission::None,
     };

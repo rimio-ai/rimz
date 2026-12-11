@@ -458,10 +458,9 @@ fn tiered_claude(name: &str, effort: Option<&str>) -> (tempfile::TempDir, Profil
 }
 
 /// A Claude definition as the loader builds it: `model` is its own.
-fn definition_profile(model: Option<&str>, args: Option<&str>) -> Profile {
+fn definition_profile(model: Option<&str>) -> Profile {
     Profile {
         kind_defaults: true,
-        args: args.map(str::to_owned),
         model: model.map(str::to_owned),
         ..profile("claude")
     }
@@ -554,14 +553,7 @@ fn lane_worktree(name: &str, branch: &str) -> LaneWorktree {
 }
 
 fn empty_lane_restore() -> Result<LaneRestoreConfig, LaneResumeError> {
-    Ok(LaneRestoreConfig {
-        teams: TeamsConfig::default(),
-        profiles: ProfilesConfig::default(),
-        subagent_profiles: ProfilesConfig::default(),
-        commands: CommandsConfig::default(),
-        selection: crate::config::Selection::default(),
-        failed_definitions: BTreeMap::new(),
-    })
+    Ok(LaneRestoreConfig::default())
 }
 
 type PathPredicate<'a> = Box<dyn Fn(&Path) -> bool + 'a>;

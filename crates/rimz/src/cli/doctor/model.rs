@@ -915,6 +915,18 @@ pub(super) struct WorkflowDefinitionError {
     pub(super) message: String,
 }
 
+#[derive(Debug)]
+pub(super) struct ProjectDefinitionError {
+    pub(super) path: Option<String>,
+    pub(super) detail: String,
+}
+
+impl Serialize for ProjectDefinitionError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.detail)
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub(super) struct Trust {
     pub(super) state: TrustState,
@@ -923,7 +935,7 @@ pub(super) struct Trust {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) definitions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) definition_errors: Vec<String>,
+    pub(super) definition_errors: Vec<ProjectDefinitionError>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) workflow_definition_errors: Vec<WorkflowDefinitionError>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

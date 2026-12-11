@@ -733,7 +733,7 @@ pub(super) fn model_moves_to(kind: Option<&str>, model: &str) -> Option<&'static
 }
 
 /// Whether a model inherited from `from_kind` survives a switch to `to_kind`.
-pub(crate) fn keeps_inherited_model(from_kind: &str, to_kind: &str, model: &str) -> bool {
+pub(super) fn keeps_inherited_model(from_kind: &str, to_kind: &str, model: &str) -> bool {
     from_kind == to_kind
         || agents::definition_model_kind(model) == Some(to_kind)
         || agents::keeps_model(to_kind, model)
@@ -742,7 +742,7 @@ pub(crate) fn keeps_inherited_model(from_kind: &str, to_kind: &str, model: &str)
 /// The kind a team seat runs on: a model its role writes moves it to the model's provider
 /// unless the agent runs every provider's models, and a model its chain wrote moves it unless
 /// the agent keeps that model.
-pub(crate) fn seat_kind<'a>(
+pub(super) fn seat_kind<'a>(
     agent_kind: &'a str,
     model: Option<&str>,
     role_writes_model: bool,

@@ -91,8 +91,8 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
             &effective.subagent_profiles,
         );
         let fallback = (resolved_scope == ProfileScope::Subagents).then_some(&effective.profiles);
-        let posture =
-            rimz::launcher::swap::member_posture(&agent, profiles, fallback, &effective.teams);
+        let teams = effective.teams_for_seat(agent.profile.as_deref(), agent.team.as_deref());
+        let posture = rimz::launcher::swap::member_posture(&agent, profiles, fallback, teams);
         if let Some(reason) = &posture.degraded {
             warnings.push(format!("{reason}; showing bare {} posture", agent.kind));
         }
@@ -113,11 +113,7 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
             posture.launch.tuning.clone(),
         )
     } else {
-        let embedded = if rimz::config::split_embedded_profile(&args.target).is_some() {
-            rimz::harness::plan::EmbeddedAdmission::Any
-        } else {
-            rimz::harness::plan::EmbeddedAdmission::None
-        };
+        let embedded = rimz::harness::plan::EmbeddedAdmission::Inspect;
         let scope = if args.subagent_profile {
             rimz::harness::plan::check_subagent_profile_spec(
                 &effective,
@@ -1119,15 +1115,13 @@ impl<'a> ExplainReport<'a> {
             .map(prompt_source)
             .collect::<Result<Vec<_>>>()?;
         if let Some(team_prompt) = &prompt_sources.team_prompt {
-            sources.push(match &team_prompt.consensus {
-                Consensus::BuiltIn => PromptSource {
-                    path: None,
-                    builtin: Some("team consensus".into()),
-                    bytes: BUILT_IN_CONSENSUS.len() as u64,
-                    copy: Some(team_prompt::consensus_copy_path(&agents_home))
-                        .filter(|path| path.is_file()),
-                },
-                Consensus::File(path) => file_source(path)?,
+            let Consensus::BuiltIn = team_prompt.consensus;
+            sources.push(PromptSource {
+                path: None,
+                builtin: Some("team consensus".into()),
+                bytes: BUILT_IN_CONSENSUS.len() as u64,
+                copy: Some(team_prompt::consensus_copy_path(&agents_home))
+                    .filter(|path| path.is_file()),
             });
             for path in &team_prompt.files {
                 sources.push(prompt_source(path)?);

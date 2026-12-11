@@ -99,10 +99,10 @@ fn live_team_seats_are_refilled_without_planning_a_team_tab() {
                 1,
             ));
         }
-        let (team, flat) = split_team_and_flat(
+        let (team, flat) = split_team_and_flat_with(
             &parked,
             &NO_ACCOUNTS,
-            &teams,
+            TeamTiers::single(&teams),
             &profiles,
             &commands,
             &crate::config::Selection::default(),
@@ -150,10 +150,10 @@ fn an_ended_parked_row_never_claims_the_seat_a_live_member_refills() {
     ];
     let mut roster = parked.clone();
     roster.push(team_agent("codex", "live-coder", "coder", "/repo/forge", 1));
-    let (team, _) = split_team_and_flat(
+    let (team, _) = split_team_and_flat_with(
         &parked,
         &NO_ACCOUNTS,
-        &teams,
+        TeamTiers::single(&teams),
         &profiles,
         &commands,
         &crate::config::Selection::default(),
@@ -308,10 +308,10 @@ fn failed_team_restore_warnings(
     fresh: bool,
     definition_failure_for: impl Fn(&str) -> Option<String>,
 ) -> Vec<String> {
-    let (team, flat) = split_team_and_flat(
+    let (team, flat) = split_team_and_flat_with(
         agents,
         &NO_ACCOUNTS,
-        teams,
+        TeamTiers::single(teams),
         profiles,
         commands,
         &crate::config::Selection::default(),
@@ -327,7 +327,7 @@ fn failed_team_restore_warnings(
     assert!(team.tabs.is_empty());
     assert_eq!(flat, agents, "a failed cohort must still resume flat");
     assert!(team.refilled.is_empty());
-    RecoveryPlan::new(teams.clone(), team, DetailedResumePlan::default()).warnings
+    RecoveryPlan::new(team, DetailedResumePlan::default()).warnings
 }
 
 fn assert_failed_team_notice(warnings: &[String], lane: &str, cause: &str, fresh: bool) {
@@ -357,7 +357,7 @@ fn team_restore_forwards_skipped_field_warnings_into_recovery() {
     let team = plan_team_restore_tabs(
         &[planner],
         &NO_ACCOUNTS,
-        &teams,
+        TeamTiers::single(&teams),
         &profiles,
         &commands,
         &crate::config::Selection::default(),
@@ -371,7 +371,7 @@ fn team_restore_forwards_skipped_field_warnings_into_recovery() {
         |_| None,
     );
     assert_eq!(team.tabs.len(), 1);
-    let recovery = RecoveryPlan::new(teams, team, DetailedResumePlan::default());
+    let recovery = RecoveryPlan::new(team, DetailedResumePlan::default());
     assert_eq!(recovery.warnings.len(), 2, "{:?}", recovery.warnings);
     assert!(
         recovery
@@ -403,7 +403,7 @@ fn recorded_team_restore_keeps_role_layers() {
         let tabs = plan_team_restore_tabs(
             &[planner],
             &NO_ACCOUNTS,
-            &teams,
+            TeamTiers::single(&teams),
             &profiles,
             &commands,
             &crate::config::Selection::default(),
@@ -544,7 +544,7 @@ fn team_restore_keeps_stored_posture_without_a3_refusal() {
     let plan = plan_team_restore_tabs(
         &[planner, coder],
         &machine.accounts,
-        &machine.agents.teams,
+        TeamTiers::single(&machine.agents.teams),
         &machine.agents.profiles,
         &machine.agents.commands,
         &crate::config::Selection::default(),
@@ -924,7 +924,7 @@ fn member_posture_rejects_undeliverable_team_layers() {
     assert_eq!(
         posture.degraded.map(|reason| reason.to_string()),
         Some(format!(
-            "team `forge` sets consensus-file, consensus, or \
+            "team `forge` sets consensus or \
                  append-system-prompt-files but role \
                  `planner` (claude) has no base system prompt to compose them onto; add \
                  system-prompt-file to role planner or its profile, or write {} with a \
@@ -2078,7 +2078,7 @@ fn team_restore_routes_fresh_seats_before_planning() {
         let tabs = plan_team_restore_tabs(
             std::slice::from_ref(&coder),
             &NO_ACCOUNTS,
-            &config.teams,
+            config.team_tiers(),
             &config.profiles,
             &config.commands,
             &config.selection,
@@ -2643,7 +2643,7 @@ fn team_restore_rebuilds_a_fallen_back_seat_on_its_stamped_render() {
     let tabs = plan_team_restore_tabs(
         &[planner, coder],
         &NO_ACCOUNTS,
-        &teams,
+        TeamTiers::single(&teams),
         &profiles,
         &commands,
         &crate::config::Selection::default(),
@@ -2892,7 +2892,7 @@ fn team_restore_does_not_reopen_a_placeholder_only_board() {
     let team = plan_team_restore_tabs(
         &[member],
         &NO_ACCOUNTS,
-        &teams,
+        TeamTiers::single(&teams),
         &profiles,
         &commands,
         &crate::config::Selection::default(),
@@ -3637,7 +3637,7 @@ fn a_team_restore_tab_at_trunk_is_labelled_root() {
     let tabs = plan_team_restore_tabs(
         &[planner],
         &NO_ACCOUNTS,
-        &teams,
+        TeamTiers::single(&teams),
         &profiles,
         &commands,
         &crate::config::Selection::default(),
@@ -3700,7 +3700,7 @@ fn team_restore_tabs_seed_every_declared_role() {
         let tabs = plan_team_restore_tabs(
             &agents,
             &NO_ACCOUNTS,
-            &teams,
+            TeamTiers::single(&teams),
             &profiles,
             &commands,
             &crate::config::Selection::default(),
@@ -3758,7 +3758,7 @@ fn a_resumed_cohort_seat_carries_its_rows_lane() {
     let tabs = plan_team_restore_tabs(
         &[planner],
         &NO_ACCOUNTS,
-        &teams,
+        TeamTiers::single(&teams),
         &profiles,
         &commands,
         &crate::config::Selection::default(),
@@ -3781,10 +3781,10 @@ fn split_team_and_flat_keeps_unmatched_agents_for_flat_resume() {
     let planner = team_agent("claude", "planner", "planner", "/repo/forge", 3);
     let flat = agent("codex", "flat", "/repo/other", 5);
 
-    let (team, flat_agents) = split_team_and_flat(
+    let (team, flat_agents) = split_team_and_flat_with(
         &[planner, flat],
         &NO_ACCOUNTS,
-        &teams,
+        TeamTiers::single(&teams),
         &profiles,
         &commands,
         &crate::config::Selection::default(),
@@ -3886,7 +3886,6 @@ fn cohort_resume_keeps_a_members_recorded_account_and_refuses_an_undeclared_one(
 fn explicit_resume_mode_beats_recorded_and_profile_modes() {
     let mut planner = profile("claude");
     planner.mode = Some(PermissionMode::Auto);
-    planner.args = Some("--verbose".into());
     let profiles = profiles("planner", planner);
     let mut agent = agent("claude", "a1", "/repo", 1);
     agent.profile = Some("planner".into());
@@ -3921,13 +3920,7 @@ fn explicit_resume_mode_beats_recorded_and_profile_modes() {
     assert_eq!(cell.launch.mode, Some(PermissionMode::Plan));
     assert_eq!(
         cell.args,
-        [
-            "--verbose",
-            "--permission-mode",
-            "plan",
-            "--model",
-            "sonnet"
-        ]
+        ["--permission-mode", "plan", "--model", "sonnet"]
     );
 }
 
@@ -4218,10 +4211,10 @@ fn degraded_stamped_seat_refuses_its_cohort_restore() {
         tier: Some(tier_stamp("opus")),
         ..team_agent("codex", "planner", "planner", "/repo/forge", 3)
     };
-    let (team, flat) = split_team_and_flat(
+    let (team, flat) = split_team_and_flat_with(
         std::slice::from_ref(&planner),
         &NO_ACCOUNTS,
-        &teams,
+        TeamTiers::single(&teams),
         &profiles,
         &commands,
         &crate::config::Selection::default(),

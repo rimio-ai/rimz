@@ -16,7 +16,7 @@ use crate::Store;
 use crate::address::{AddressContext, TargetErr};
 use crate::agents::{AgentState, AgentStatus};
 use crate::config::effective::SmartCompactSeat;
-use crate::config::{HarnessConfig, MachineConfig, ProfilesConfig, TeamsConfig};
+use crate::config::{HarnessConfig, MachineConfig};
 use crate::harness::auto_continue::CardStatus;
 use crate::ids::LaneName;
 use crate::ids::{AgentKind, MessageId, MuxName};
@@ -1018,9 +1018,7 @@ fn resolve_when(
 #[derive(Default)]
 struct CompactDefaults {
     harness: HarnessConfig,
-    teams: TeamsConfig,
-    profiles: ProfilesConfig,
-    subagent_profiles: ProfilesConfig,
+    launch: Option<crate::config::effective::LaunchAgents>,
 }
 
 impl CompactDefaults {
@@ -1051,13 +1049,10 @@ impl CompactDefaults {
         }
         let machine = load_machine();
         let machine = machine.borrow();
-        let (teams, profiles, subagent_profiles) =
-            crate::config::effective::load_seat_tables(machine, Some(root));
+        let launch = crate::config::effective::load_seat_tables(machine, Some(root));
         Self {
             harness: machine.harness.clone(),
-            teams,
-            profiles,
-            subagent_profiles,
+            launch: Some(launch),
         }
     }
 
@@ -1072,10 +1067,15 @@ impl CompactDefaults {
             .or_else(|| target.bound(snapshot))
             .map_or(self.harness.smart_compact, |agent| {
                 agent.tune.smart_compact().unwrap_or_else(|| {
+                    let Some(launch) = &self.launch else {
+                        return self.harness.smart_compact;
+                    };
+                    let teams =
+                        launch.teams_for_seat(agent.profile.as_deref(), agent.team.as_deref());
                     SmartCompactSeat::from(agent).resolve(
-                        &self.teams,
-                        &self.profiles,
-                        &self.subagent_profiles,
+                        teams,
+                        &launch.profiles,
+                        &launch.subagent_profiles,
                         &self.harness,
                     )
                 })

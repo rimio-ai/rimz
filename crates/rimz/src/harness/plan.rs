@@ -213,14 +213,21 @@ pub enum PermissionModeChoice {
     Default(PermissionMode),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct LaunchCompactPolicy<'a> {
-    teams: &'a crate::config::TeamsConfig,
-    profiles: &'a crate::config::ProfilesConfig,
-    subagent_profiles: &'a crate::config::ProfilesConfig,
+    effective: &'a crate::config::effective::LaunchAgents,
     harness: &'a crate::config::HarnessConfig,
     scope: crate::config::effective::ProfileScope,
     team: Option<&'a str>,
+}
+
+impl std::fmt::Debug for LaunchCompactPolicy<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LaunchCompactPolicy")
+            .field("scope", &self.scope)
+            .field("team", &self.team)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> LaunchCompactPolicy<'a> {
@@ -231,9 +238,7 @@ impl<'a> LaunchCompactPolicy<'a> {
         team: Option<&'a str>,
     ) -> Self {
         Self {
-            teams: &effective.teams,
-            profiles: &effective.profiles,
-            subagent_profiles: &effective.subagent_profiles,
+            effective,
             harness,
             scope,
             team,
@@ -248,10 +253,11 @@ impl<'a> LaunchCompactPolicy<'a> {
             kind: Some(cell.kind.as_str()),
             scope: cell.launch.profile_scope.unwrap_or(self.scope),
         };
+        let teams = self.effective.teams_for_seat(seat.profile, seat.team);
         let Some(line) = seat.resolve(
-            self.teams,
-            self.profiles,
-            self.subagent_profiles,
+            teams,
+            &self.effective.profiles,
+            &self.effective.subagent_profiles,
             self.harness,
         ) else {
             return;
@@ -260,7 +266,11 @@ impl<'a> LaunchCompactPolicy<'a> {
             cell.launch.profile.as_deref().unwrap_or(cell.kind.as_str()),
         );
         let explicit = seat
-            .explicit(self.teams, self.profiles, self.subagent_profiles)
+            .explicit(
+                teams,
+                &self.effective.profiles,
+                &self.effective.subagent_profiles,
+            )
             .is_some();
         if explicit
             && let Some(adapter) = crate::agents::find_definition(&cell.kind)
@@ -809,17 +819,13 @@ pub fn check_child_permission_mode(
     Err(ChildPermissionErr::Resume { child, parent })
 }
 
-/// Which workflow-embedded profile names (`<workflow>~<name>`) a launch doorway admits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EmbeddedAdmission<'a> {
-    /// No embedded name is admitted; doorway bare words qualify repo-first.
     #[default]
     None,
-    /// No embedded name is admitted; machine caller stays in the machine tier only.
     Machine,
-    /// Only names embedded in this workflow (`<workflow>~<name>`).
     Workflow(&'a str),
-    /// Any stored key (molt replay or workflow inspection); bare words are not re-qualified.
+    Inspect,
     Any,
 }
 
@@ -828,13 +834,13 @@ impl<'a> EmbeddedAdmission<'a> {
         match self {
             Self::None | Self::Machine => false,
             Self::Workflow(allowed) => allowed == workflow,
-            Self::Any => true,
+            Self::Inspect | Self::Any => true,
         }
     }
 
     fn allows_repo(self, launch: &crate::config::effective::LaunchAgents) -> bool {
         match self {
-            Self::None => true,
+            Self::None | Self::Inspect => true,
             Self::Workflow(workflow) => launch.is_repo_workflow(workflow),
             Self::Machine | Self::Any => false,
         }
@@ -845,7 +851,7 @@ impl<'a> EmbeddedAdmission<'a> {
         launch: &crate::config::effective::LaunchAgents,
     ) -> Option<crate::config::ProfileReferrer<'a>> {
         match self {
-            Self::None => Some(crate::config::ProfileReferrer::Repo),
+            Self::None | Self::Inspect => Some(crate::config::ProfileReferrer::Repo),
             Self::Workflow(workflow) => Some(crate::config::ProfileReferrer::for_workflow(
                 workflow,
                 |name| launch.is_repo_workflow(name),
@@ -854,7 +860,7 @@ impl<'a> EmbeddedAdmission<'a> {
         }
     }
 
-    fn check_word_inner(self, word: &str, admit_repo_key: bool) -> std::result::Result<(), String> {
+    fn check_word(self, word: &str) -> std::result::Result<(), String> {
         let word = word.trim();
         if !word.contains('~') {
             return Ok(());
@@ -869,41 +875,22 @@ impl<'a> EmbeddedAdmission<'a> {
                  `{workflow}`'s own launches can use it"
             ));
         }
-        if admit_repo_key && crate::config::split_repo_profile(base).is_some() {
-            return Ok(());
-        }
         if matches!(self, Self::Any) {
             return Ok(());
         }
         Err(format!(
-            "`{word}` uses `~`, which is reserved for workflow-embedded profiles"
+            "`{word}` uses `~`, which is reserved for internal and workflow-embedded profile keys"
         ))
     }
 
-    /// Refuses any word in `spec` that carries `~` outside what this admission value allows for
-    /// raw input.
     pub(crate) fn check_spec(self, spec: &str) -> std::result::Result<(), String> {
-        self.check_spec_inner(spec, false)
-    }
-
-    fn check_spec_for(
-        self,
-        spec: &str,
-        launch: &crate::config::effective::LaunchAgents,
-    ) -> std::result::Result<(), String> {
-        let admit_repo_key =
-            matches!(self, Self::Workflow(workflow) if launch.is_repo_workflow(workflow));
-        self.check_spec_inner(spec, admit_repo_key)
-    }
-
-    fn check_spec_inner(self, spec: &str, admit_repo_key: bool) -> std::result::Result<(), String> {
         let spec = spec.trim();
         if !spec.contains('~') {
             return Ok(());
         }
         for cell in spec.split([',', '+', '/']) {
             for token in cell.split([':', '#']) {
-                self.check_word_inner(token, admit_repo_key)?;
+                self.check_word(token)?;
             }
         }
         Ok(())
@@ -942,13 +929,14 @@ fn unknown_cell(err: &crate::harness::spec::LayoutErr) -> Option<&str> {
 
 fn block_failed_team_prompt(
     launch: &crate::config::effective::LaunchAgents,
+    teams: &crate::config::TeamsConfig,
     err: &crate::harness::spec::LayoutErr,
 ) -> std::result::Result<(), crate::config::effective::EffectiveConfigErr> {
     let crate::harness::spec::LayoutErr::TeamPromptWithoutBase { team, role, .. } = err else {
         return Ok(());
     };
     // Base refusals name a role prepared from this same team table.
-    let binding = launch.teams.0[team]
+    let binding = teams.0[team]
         .roles
         .iter()
         .find(|binding| binding.role == *role)
@@ -996,6 +984,7 @@ fn spec_words(spec: &str) -> impl Iterator<Item = &str> {
 
 fn block_failed_kind_bases(
     launch: &crate::config::effective::LaunchAgents,
+    teams: &crate::config::TeamsConfig,
     scope: crate::config::effective::ProfileScope,
     layout: &LayoutSpec,
     spec: Option<&str>,
@@ -1013,7 +1002,7 @@ fn block_failed_kind_bases(
         launch.block_failed_harness_base(scope, harness)?;
     }
     let cell_scope = if spec
-        .and_then(|spec| crate::harness::spec::spec_team(spec, &launch.teams))
+        .and_then(|spec| crate::harness::spec::spec_team(spec, teams))
         .is_some()
     {
         crate::config::effective::ProfileScope::Agents
@@ -1036,6 +1025,20 @@ fn block_failed_kind_bases(
     Ok(())
 }
 
+fn has_profile_entry(
+    table: &crate::config::ProfilesConfig,
+    name: &str,
+    include_repo: bool,
+) -> bool {
+    table.0.contains_key(name)
+        || (include_repo
+            && matches!(
+                crate::config::split_profile_key(name),
+                crate::config::ProfileKey::Machine(_)
+            )
+            && table.0.contains_key(&crate::config::repo_profile_key(name)))
+}
+
 /// Refuse a `--subagent-profile` spec that is not one `subagents/` profile name, before
 /// anything resolves: under the subagent scope `resolve_launch` still resolves teams, roles,
 /// kinds, commands, and built-in cells. A name with no healthy subagent row refuses with the
@@ -1051,9 +1054,7 @@ pub fn check_subagent_profile_spec(
     let Some(raw_spec) = spec.map(str::trim).filter(|spec| !spec.is_empty()) else {
         bail!("{TAKES}; name one (`rimz subagents profiles` lists them)");
     };
-    embedded
-        .check_spec_for(raw_spec, launch)
-        .map_err(anyhow::Error::msg)?;
+    embedded.check_spec(raw_spec).map_err(anyhow::Error::msg)?;
     let include_repo = embedded.allows_repo(launch);
     let teams = if include_repo {
         &launch.teams
@@ -1071,7 +1072,7 @@ pub fn check_subagent_profile_spec(
         None => Cow::Borrowed(raw_spec),
     };
     let spec = qualified.as_ref();
-    let display = crate::config::split_repo_profile(spec).unwrap_or(spec);
+    let display = crate::config::public_profile_name(spec);
     if launch
         .subagent_profiles
         .0
@@ -1091,25 +1092,18 @@ pub fn check_subagent_profile_spec(
         "is a team role"
     } else if crate::agents::find_definition(spec).is_some() {
         "is an agent kind"
-    } else if launch.profiles.0.contains_key(spec)
-        || (include_repo
-            && crate::config::split_repo_profile(spec).is_none()
-            && crate::config::split_embedded_profile(spec).is_none()
-            && launch
-                .profiles
-                .0
-                .contains_key(&crate::config::repo_profile_key(spec)))
-    {
+    } else if has_profile_entry(&launch.profiles, spec, include_repo) {
         "is defined only in agents/; drop --subagent-profile to launch it"
     } else if commands.0.contains_key(spec) {
         "is an [agents.commands] entry"
     } else if crate::harness::spec::is_cell_word(spec, &launch.subagent_profiles, commands) {
         "is a built-in cell or a kind or profile variant, not a profile name"
-    } else if crate::config::split_embedded_profile(spec).is_none()
-        && crate::config::split_repo_profile(spec).is_none()
-        && !spec
-            .chars()
-            .all(|char| char.is_ascii_alphanumeric() || matches!(char, '-' | '_'))
+    } else if matches!(
+        crate::config::split_profile_key(spec),
+        crate::config::ProfileKey::Machine(_)
+    ) && !spec
+        .chars()
+        .all(|char| char.is_ascii_alphanumeric() || matches!(char, '-' | '_'))
     {
         "is not a single profile name"
     } else {
@@ -1129,22 +1123,8 @@ pub fn resolve_launch(
 ) -> std::result::Result<ResolvedLaunch, ResolveLaunchError> {
     let result = resolve_launch_inner(launch, scope, commands, spec, selection, embedded);
     match (result, selection.fresh_harness_fallback()) {
-        (
-            Err(ResolveLaunchError::Layout(crate::harness::spec::LayoutErr::Harness(mut refusal))),
-            _,
-        ) => {
-            let profile_scope = if spec
-                .and_then(|spec| crate::harness::spec::spec_team(spec, &launch.teams))
-                .is_some()
-            {
-                crate::config::effective::ProfileScope::Agents
-            } else {
-                scope
-            };
-            refusal.apply_scope(profile_scope);
-            Err(ResolveLaunchError::Layout(
-                crate::harness::spec::LayoutErr::Harness(refusal),
-            ))
+        (err @ Err(ResolveLaunchError::Layout(crate::harness::spec::LayoutErr::Harness(_))), _) => {
+            err
         }
         (_, Some(refusal)) => Err(ResolveLaunchError::Layout(
             crate::harness::spec::LayoutErr::Harness(Box::new(refusal)),
@@ -1163,7 +1143,7 @@ fn resolve_launch_inner(
 ) -> std::result::Result<ResolvedLaunch, ResolveLaunchError> {
     if let Some(raw_spec) = spec {
         embedded
-            .check_spec_for(raw_spec, launch)
+            .check_spec(raw_spec)
             .map_err(ResolveLaunchError::Embedded)?;
     }
     launch.block_set_failure()?;
@@ -1197,7 +1177,18 @@ fn resolve_launch_inner(
         Ok(layout) => layout,
         // Harness/model refusals stand on their own and are never masked by failed-definition
         // diagnoses for the spec or the pinned harness's base.
-        Err(err @ crate::harness::spec::LayoutErr::Harness(_)) => return Err(err.into()),
+        Err(crate::harness::spec::LayoutErr::Harness(mut refusal)) => {
+            let profile_scope = if spec_ref
+                .and_then(|spec| crate::harness::spec::spec_team(spec, teams))
+                .is_some()
+            {
+                crate::config::effective::ProfileScope::Agents
+            } else {
+                scope
+            };
+            refusal.apply_scope(profile_scope);
+            return Err(crate::harness::spec::LayoutErr::Harness(refusal).into());
+        }
         Err(err @ crate::harness::spec::LayoutErr::UnknownSpec(_))
         | Err(err @ crate::harness::spec::LayoutErr::UnknownCell(_)) => {
             if include_repo {
@@ -1205,15 +1196,11 @@ fn resolve_launch_inner(
             }
             launch.block_failed_reference_with_repo(scope, spec_ref, include_repo)?;
             launch.block_failed_reference_with_repo(scope, unknown_cell(&err), include_repo)?;
-            if let Some(name) = spec_ref.map(str::trim).filter(|name| {
-                let other = other_profiles(launch, scope);
-                other.0.contains_key(*name)
-                    || (include_repo
-                        && crate::config::split_repo_profile(name).is_none()
-                        && crate::config::split_embedded_profile(name).is_none()
-                        && other.0.contains_key(&crate::config::repo_profile_key(name)))
-            }) {
-                let display = crate::config::split_repo_profile(name).unwrap_or(name);
+            if let Some(name) = spec_ref
+                .map(str::trim)
+                .filter(|name| has_profile_entry(other_profiles(launch, scope), name, include_repo))
+            {
+                let display = crate::config::public_profile_name(name);
                 return Err(wrong_doorway(display, scope).into());
             }
             return Err(err.into());
@@ -1231,11 +1218,18 @@ fn resolve_launch_inner(
             if let Some(harness) = selection.harness_flag() {
                 launch.block_failed_harness_base(scope, harness)?;
             }
-            block_failed_team_prompt(launch, &err)?;
+            block_failed_team_prompt(launch, teams, &err)?;
             return Err(err.into());
         }
     };
-    block_failed_kind_bases(launch, scope, &layout, spec_ref, selection.harness_flag())?;
+    block_failed_kind_bases(
+        launch,
+        teams,
+        scope,
+        &layout,
+        spec_ref,
+        selection.harness_flag(),
+    )?;
     if selection.tier_flag().is_some() && layout.agent_cells().next().is_none() {
         return Err(crate::harness::spec::LayoutErr::Engine(format!(
             "--tier needs an agent cell, and `{}` launches none",
@@ -1243,7 +1237,7 @@ fn resolve_launch_inner(
         ))
         .into());
     }
-    let team_name = spec
+    let team_name = spec_ref
         .and_then(|spec| crate::harness::spec::spec_team(spec, teams))
         .map(str::to_owned);
     Ok(ResolvedLaunch {
@@ -1325,23 +1319,15 @@ fn validate_agent_prompt_files(
     let Some(team_prompt) = &cell.team_prompt else {
         return Ok(());
     };
-    let consensus_file = match &team_prompt.consensus {
-        crate::harness::team_prompt::Consensus::BuiltIn => None,
-        crate::harness::team_prompt::Consensus::File(path) => {
-            Some(("team consensus-file", path.as_path()))
-        }
-    };
-    for (field, path) in consensus_file.into_iter().chain(
-        team_prompt
-            .files
-            .iter()
-            .filter_map(crate::config::PromptSource::file)
-            .map(|path| ("team append-system-prompt-files entry", path)),
-    ) {
+    for path in team_prompt
+        .files
+        .iter()
+        .filter_map(crate::config::PromptSource::file)
+    {
         if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
             return Err(ProfilePromptFileError {
                 origin: origin(),
-                field,
+                field: "team append-system-prompt-files entry",
                 path: path.to_path_buf(),
             });
         }

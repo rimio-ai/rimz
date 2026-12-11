@@ -59,11 +59,11 @@ pub enum PromptComposeErr {
     #[error("unknown agent kind `{kind}`")]
     UnknownAdapter { kind: AgentKind },
     #[error(
-        "{agent} does not support system prompt replacement; remove the prompt fields or put provider-specific flags in `args`"
+        "{agent} does not support system prompt replacement; remove `--system-prompt-file` or pass provider-specific flags after `--`"
     )]
     Unsupported { agent: &'static str },
     #[error(
-        "{agent} append-system-prompt-files requires a base system-prompt-file; add one to the profile, role, or launch command"
+        "{agent} `--append-system-prompt-file` requires a base system prompt; pass `--system-prompt-file`, add a profile body or `traits:`, or write a harness base file"
     )]
     MissingBase { agent: &'static str },
     #[error("cannot read prompt file `{}`: {source}", path.display())]
@@ -306,10 +306,8 @@ fn read_composed(
         pieces.push(read_source(path)?);
     }
     if let Some(team_prompt) = &sources.team_prompt {
-        pieces.push(match &team_prompt.consensus {
-            Consensus::BuiltIn => BUILT_IN_CONSENSUS.to_owned(),
-            Consensus::File(path) => read_prompt(path)?,
-        });
+        let Consensus::BuiltIn = team_prompt.consensus;
+        pieces.push(BUILT_IN_CONSENSUS.to_owned());
         pieces.push(board.text().to_owned());
         for path in &team_prompt.files {
             pieces.push(read_source(path)?);
@@ -611,14 +609,13 @@ mod tests {
     #[test]
     fn team_layer_composes_after_role_fragments_with_the_built_in_consensus() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let [base, fragment, consensus, pipeline] = ["base", "fragment", "consensus", "pipeline"]
-            .map(|name| {
-                let path = dir.path().join(format!("{name}.md"));
-                std::fs::write(&path, name).expect("write prompt");
-                path
-            });
+        let [base, fragment, pipeline] = ["base", "fragment", "pipeline"].map(|name| {
+            let path = dir.path().join(format!("{name}.md"));
+            std::fs::write(&path, name).expect("write prompt");
+            path
+        });
         let runtime = RuntimePaths::shared();
-        let mut sources = SystemPromptSources {
+        let sources = SystemPromptSources {
             system_prompt_file: Some(base.into()),
             append_system_prompt_files: vec![fragment.into()],
             team_prompt: Some(TeamPrompt {
@@ -638,20 +635,6 @@ mod tests {
             ))
         );
         assert!(built_in.artifact.is_some());
-
-        sources.append_system_prompt_files.clear();
-        if let Some(layer) = sources.team_prompt.as_mut() {
-            layer.consensus = Consensus::File(consensus);
-        }
-        let replaced = plan_system_prompt(&claude, &sources, &runtime).expect("replaced layer");
-        assert_eq!(
-            replaced.composed,
-            Some(format!(
-                "base\n\nconsensus\n\n{}\n\npipeline\n",
-                BoardWrites::Shell.text().trim_end()
-            ))
-        );
-        assert!(replaced.artifact.is_some());
     }
 
     #[test]

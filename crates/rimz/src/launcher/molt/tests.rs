@@ -284,7 +284,7 @@ fn mini_molt_rebases_the_variant_without_losing_the_role() {
 
 #[test]
 fn replacement_rebases_the_same_role_without_replaying_the_old_record() {
-    let (_dir, machine, mut effective) = loaded_molt_fixture(
+    let (_dir, machine, effective) = loaded_molt_fixture(
         &[(
             "agents/codex.md",
             "---\ndescription: codex base\nauto-compact: 200k\ntools: [Read]\n---\ncodex house.\n",
@@ -364,30 +364,6 @@ fn replacement_rebases_the_same_role_without_replaying_the_old_record() {
         Some("codex")
     );
     assert_eq!(posture.launch.record.as_ref().unwrap().agent, None);
-
-    let codex_worker = effective.profiles.0.get_mut("~codex_worker").unwrap();
-    codex_worker.definition = None;
-    codex_worker.args = Some("-c approvals_reviewer=user".into());
-    let mut codex_agent =
-        crate::testkit::agent_state("codex", "old-codex", jiff::Timestamp::UNIX_EPOCH);
-    codex_agent.profile = Some("~codex_worker".into());
-    codex_agent.mode = Some(PermissionMode::Auto);
-    let (_, posture) = replacement_posture(
-        &codex_agent,
-        &machine,
-        &effective,
-        &MoltOverrides {
-            model: Some("gpt-6.1-sol".into()),
-            ..Default::default()
-        },
-        None,
-        &mut |_| Ok(()),
-    )
-    .unwrap();
-    assert_eq!(
-        posture.launch.mode, None,
-        "raw reviewer makes the replay unknown"
-    );
 }
 
 #[test]

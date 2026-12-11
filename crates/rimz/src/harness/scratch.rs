@@ -726,8 +726,7 @@ mod tests {
         std::fs::write(archive.path().join("draft.md"), "draft\n").unwrap();
         std::fs::write(archive.path().join("run.json"), "{}").unwrap();
         std::fs::write(checkout.path().join("extra.tmp"), "extra").unwrap();
-        let team: crate::config::Team =
-            toml::from_str("stages = ['Plan']\nscratch-files = ['/extra.tmp']").unwrap();
+        let team: crate::config::Team = toml::from_str("stages = ['Plan']").unwrap();
         let patterns = memory_patterns(&team);
         assert_eq!(patterns, [".rimz/team/*.md"]);
         let scan = scan(checkout.path(), &patterns);
@@ -749,7 +748,7 @@ mod tests {
             ]
         );
         assert_eq!(board_stage(checkout.path()).unwrap().name, "Plan");
-        let plain: crate::config::Team = toml::from_str("scratch-files = ['/extra.tmp']").unwrap();
+        let plain = crate::config::Team::default();
         assert!(memory_patterns(&plain).is_empty());
     }
 

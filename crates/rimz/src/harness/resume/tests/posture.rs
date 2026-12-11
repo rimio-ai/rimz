@@ -110,7 +110,7 @@ fn null_mode_resumes_default_with_or_without_records_profiles_and_degradation() 
 }
 
 #[test]
-fn replayed_modes_map_and_raw_profile_flags_make_the_replay_unknown() {
+fn replayed_modes_map_to_supported_permission_modes() {
     for (kind, expected) in [
         ("opencode", PermissionMode::Auto),
         ("pi", PermissionMode::Yolo),
@@ -118,27 +118,6 @@ fn replayed_modes_map_and_raw_profile_flags_make_the_replay_unknown() {
         let posture = posture_for(kind, None, Some(PermissionMode::Ask), &no_profiles());
         assert_eq!(posture.launch.mode, Some(expected));
         assert!(posture.launch.args.is_empty());
-    }
-    for stamped in [None, Some(PermissionMode::Auto)] {
-        let mut worker = profile("codex");
-        worker.args = Some("-c approvals_reviewer=user".into());
-        let posture = posture_for(
-            "codex",
-            Some("worker"),
-            stamped,
-            &profiles("worker", worker),
-        );
-        assert_eq!(posture.launch.mode, None, "{stamped:?}");
-        let mut expected = vec!["-c".to_owned(), "approvals_reviewer=user".to_owned()];
-        if let Some(mode) = stamped {
-            expected.extend(
-                crate::agents::spec_by_kind("codex")
-                    .unwrap()
-                    .launch
-                    .permission_args(mode),
-            );
-        }
-        assert_eq!(posture.launch.args, expected);
     }
 }
 
@@ -906,7 +885,6 @@ fn resume_posture_records_auto_compact_without_refinalizing_argv() {
             "worker",
             Profile {
                 auto_compact: configured.map(str::to_owned),
-                args: Some("--model sonnet --model opus".into()),
                 ..profile("claude")
             },
         );
@@ -927,7 +905,6 @@ fn resume_posture_records_auto_compact_without_refinalizing_argv() {
             if configured.is_some() {
                 expected_args.extend(["--autocompact", "372000"]);
             }
-            expected_args.extend(["--model", "sonnet", "--model", "opus"]);
             expected_args.extend(["--permission-mode", "auto"]);
             assert_eq!(posture.launch.args, expected_args);
             assert_eq!(posture.launch.model, None);
@@ -987,7 +964,7 @@ fn resume_posture_normalizes_unmapped_flags_before_recording() {
 }
 
 #[test]
-fn off_record_keeps_a_fast_switch_the_profile_writes_in_raw_args() {
+fn off_and_auto_records_drop_profile_fast_field() {
     let resolve = |profile: Profile, fast| {
         let record = crate::agents::LaunchRecord {
             fast,
@@ -1008,15 +985,6 @@ fn off_record_keeps_a_fast_switch_the_profile_writes_in_raw_args() {
         posture.launch
     };
     let count = |args: &[String]| args.iter().filter(|arg| *arg == "--fast").count();
-
-    // A raw `--fast` the profile carries is the user's argv, not RimZ's switch:
-    // a record without `fast` leaves it alone, and an on record does not double it.
-    let raw: Profile = toml::from_str("agent = \"amp\"\nargs = \"--fast\"").unwrap();
-    let posture = resolve(raw.clone(), None);
-    assert_eq!(count(&posture.args), 1, "{:?}", posture.args);
-    let posture = resolve(raw, Some(true));
-    assert_eq!(posture.fast, Some(true));
-    assert_eq!(count(&posture.args), 1, "{:?}", posture.args);
 
     // The profile's `fast = true` field is RimZ's switch, so an off record (a
     // `--no-fast` launch) and an auto one (no `fast` in the record) still drop it.
@@ -1116,7 +1084,7 @@ fn modelless_posture_in(profiles: &ProfilesConfig, effort: Option<&str>) -> Resu
 
 #[test]
 fn record_without_model_relaunches_without_the_render_model() {
-    let launch = modelless_posture(definition_profile(None, None), Some("high"));
+    let launch = modelless_posture(definition_profile(None), Some("high"));
     assert_eq!(
         preset_values(&launch.args, crate::agents::PresetField::Model),
         [] as [String; 0]
@@ -1126,7 +1094,7 @@ fn record_without_model_relaunches_without_the_render_model() {
 
 #[test]
 fn record_without_model_ignores_a_model_the_profile_gained() {
-    let launch = modelless_posture(definition_profile(Some("sonnet"), None), None);
+    let launch = modelless_posture(definition_profile(Some("sonnet")), None);
     assert_eq!(
         preset_values(&launch.args, crate::agents::PresetField::Model),
         [] as [String; 0]
@@ -1136,7 +1104,7 @@ fn record_without_model_ignores_a_model_the_profile_gained() {
 
 #[test]
 fn record_without_model_or_effort_takes_the_kind_default_effort() {
-    let launch = modelless_posture(definition_profile(None, None), None);
+    let launch = modelless_posture(definition_profile(None), None);
     assert_eq!(
         preset_values(&launch.args, crate::agents::PresetField::Effort),
         ["xhigh"]
@@ -1146,41 +1114,21 @@ fn record_without_model_or_effort_takes_the_kind_default_effort() {
 }
 
 #[test]
-fn record_without_model_keeps_a_raw_profile_model_argument() {
-    let launch = modelless_posture(definition_profile(None, Some("--model sonnet")), None);
+fn record_without_model_ignores_a_model_a_base_layer_gained() {
+    let table = project_profiles(&[
+        (
+            "base",
+            "description: Base\nharness: claude\nmodel: sonnet\n",
+        ),
+        ("writer", "description: Writer\nextends: base\n"),
+    ]);
+    let launch = modelless_posture_in(&table, None);
     assert_eq!(
         preset_values(&launch.args, crate::agents::PresetField::Model),
-        ["sonnet"]
+        Vec::<String>::new()
     );
-}
-
-#[test]
-fn record_without_model_ignores_a_model_a_base_layer_gained() {
-    for (args, expected) in [
-        (None, vec![]),
-        (Some("--model opus"), vec!["opus".to_owned()]),
-    ] {
-        let mut table = project_profiles(&[
-            (
-                "base",
-                "description: Base\nharness: claude\nmodel: sonnet\n",
-            ),
-            ("writer", "description: Writer\nextends: base\n"),
-        ]);
-        if let Some(raw) = args {
-            let writer = table.0.get_mut("writer").unwrap();
-            writer.definition = None;
-            writer.args = Some(raw.to_owned());
-        }
-        let launch = modelless_posture_in(&table, None);
-        assert_eq!(
-            preset_values(&launch.args, crate::agents::PresetField::Model),
-            expected,
-            "args {args:?}"
-        );
-        assert!(launch.model.is_none());
-    }
-    let mut table = profiles("writer", definition_profile(None, None));
+    assert!(launch.model.is_none());
+    let mut table = profiles("writer", definition_profile(None));
     let mut kind_base = profile("claude");
     kind_base.kind_base = true;
     kind_base.model = Some("sonnet".into());
@@ -1196,7 +1144,7 @@ fn record_without_model_ignores_a_model_a_base_layer_gained() {
 #[test]
 fn stamp_without_record_ignores_a_model_the_role_gained() {
     let stamp = tier_stamp("sonnet");
-    let table = profiles("writer", definition_profile(None, None));
+    let table = profiles("writer", definition_profile(None));
     let role: crate::config::RoleBinding =
         toml::from_str("role = 'coder'\nprofile = 'writer'\nmodel = 'opus'").unwrap();
     let launch = resolve_posture_with_role(
@@ -1228,7 +1176,7 @@ fn stamp_without_record_ignores_a_model_the_role_gained() {
 #[test]
 fn record_without_model_ignores_a_model_the_role_gained() {
     let record = crate::agents::LaunchRecord::default();
-    let table = profiles("writer", definition_profile(None, None));
+    let table = profiles("writer", definition_profile(None));
     let role: crate::config::RoleBinding =
         toml::from_str("role = 'coder'\nprofile = 'writer'\nmodel = 'opus'").unwrap();
     let launch = resolve_posture_with_role(
@@ -1334,81 +1282,6 @@ fn absent_record_effort_adopts_kind_default_and_replays_it() {
 }
 
 #[test]
-fn absent_record_effort_canonicalizes_declared_and_raw_profile_args() {
-    let mut planner = profile("claude");
-    planner.effort = Some("medium".into());
-    planner.args = Some("--effort low".into());
-    let profiles = profiles("planner", planner);
-    let record = crate::agents::LaunchRecord {
-        model: Some("opus".into()),
-        ..Default::default()
-    };
-    let posture = resolve_posture(
-        PostureRequest {
-            record: Some(&record),
-            profile: Some("planner"),
-            kind: &AgentKind::new_unchecked("claude"),
-            stamped_mode: None,
-            stamped_tier: None,
-        },
-        &profiles,
-        None,
-    );
-    assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
-    let matcher = find_definition("claude")
-        .unwrap()
-        .spec()
-        .launch
-        .preset_arg_matcher(crate::agents::PresetField::Effort)
-        .unwrap();
-    assert_eq!(
-        matcher
-            .occurrences(&posture.launch.args)
-            .into_iter()
-            .map(|arg| arg.value)
-            .collect::<Vec<_>>(),
-        ["medium"]
-    );
-    assert_eq!(posture.launch.effort.as_deref(), Some("medium"));
-    assert_eq!(
-        posture.launch.record.unwrap().effort.as_deref(),
-        Some("medium")
-    );
-}
-
-#[test]
-fn absent_record_effort_preserves_raw_profile_args() {
-    let mut planner = profile("claude");
-    planner.args = Some("--effort high".into());
-    let profiles = profiles("planner", planner);
-    let record = crate::agents::LaunchRecord {
-        model: Some("opus".into()),
-        ..Default::default()
-    };
-    let posture = resolve_posture(
-        PostureRequest {
-            record: Some(&record),
-            profile: Some("planner"),
-            kind: &AgentKind::new_unchecked("claude"),
-            stamped_mode: None,
-            stamped_tier: None,
-        },
-        &profiles,
-        None,
-    );
-    assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
-    assert!(posture.launch.effort.is_none());
-    assert!(posture.launch.record.as_ref().unwrap().effort.is_none());
-    assert!(
-        posture
-            .launch
-            .args
-            .windows(2)
-            .any(|args| args == ["--effort", "high"])
-    );
-}
-
-#[test]
 fn recorded_base_replays_and_missing_base_degrades() {
     let mut profiles = project_profiles(&[
         ("planner", "description: Planner\nharness: claude\n"),
@@ -1417,7 +1290,6 @@ fn recorded_base_replays_and_missing_base_degrades() {
             "description: Reviewer\nharness: claude\nmodel: sonnet\neffort: high\n",
         ),
     ]);
-    profiles.0.get_mut("reviewer").unwrap().args = Some("--verbose".into());
     let record = crate::agents::LaunchRecord {
         model: Some("opus[1m]".into()),
         effort: Some("medium".into()),
@@ -1443,9 +1315,6 @@ fn recorded_base_replays_and_missing_base_degrades() {
     };
     let posture = resolve(&profiles);
     assert!(posture.degraded.is_none());
-    // Legacy profile name `reviewer` is discarded under D6 rather than layering `--verbose` or
-    // degrading when removed.
-    assert!(!posture.launch.args.iter().any(|arg| arg == "--verbose"));
     assert_eq!(posture.launch.model, record.model);
     assert_eq!(posture.launch.effort, record.effort);
     assert_eq!(
@@ -2321,8 +2190,7 @@ fn posture_reports_a_provider_switch_rather_than_refusing() {
 
 #[test]
 fn unsupported_record_effort_replays_without_degrading() {
-    let mut worker = profile("kimi");
-    worker.args = Some("--raw profile".into());
+    let worker = profile("kimi");
     let profiles = profiles("worker", worker);
     let record = crate::agents::LaunchRecord {
         effort: Some("high".into()),
@@ -2342,16 +2210,13 @@ fn unsupported_record_effort_replays_without_degrading() {
     assert_eq!(posture.degraded, None);
     assert_eq!(posture.launch.effort, None);
     assert_eq!(posture.launch.record.as_deref().unwrap().effort, None);
-    let mut expected = vec!["--raw".to_owned(), "profile".to_owned()];
-    expected.extend(yolo_argv("kimi"));
-    assert_eq!(posture.launch.args, expected);
+    assert_eq!(posture.launch.args, yolo_argv("kimi"));
 }
 
 #[test]
 fn unsupported_profile_effort_replays_without_degrading() {
     let mut worker = profile("kimi");
     worker.effort = Some("high".into());
-    worker.args = Some("--raw profile".into());
     let profiles = profiles("worker", worker);
     let record = crate::agents::LaunchRecord::default();
     for record in [None, Some(&record)] {
@@ -2375,7 +2240,7 @@ fn unsupported_profile_effort_replays_without_degrading() {
                 .as_deref()
                 .is_none_or(|record| record.effort.is_none())
         );
-        assert_eq!(posture.launch.args, ["--raw", "profile"]);
+        assert!(posture.launch.args.is_empty());
     }
 }
 
@@ -2851,8 +2716,6 @@ fn replay_rebuilds_bare_kind_and_toml_profiles_under_override_without_returning_
         );
     }
 
-    // Repository definition L replays cleanly on `codex` after discarding legacy profile
-    // `tiered_x`, keeping its saved model, its own effort, and `agents/codex.md`.
     let repo_fallback = resolve_posture(
         PostureRequest {
             record: Some(&fallback_record),
@@ -3158,12 +3021,10 @@ fn project_kind_named_rows_never_stand_in_for_machine_kind_bases() {
         ("antigravity", Some("antigravity"), None)
     );
 
-    // D4: kind-named repo files are diagnosed in `project_definition_errors()` and claim nothing,
-    // so direct launches of machine/built-in harness bases stay open.
     for kind in ["codex", "antigravity"] {
         assert!(
             launch.project_definition_errors().iter().any(|err| {
-                err.contains(&format!(
+                err.message.contains(&format!(
                     "harness base for {kind} cannot be declared in a repository"
                 ))
             }),
@@ -3172,7 +3033,7 @@ fn project_kind_named_rows_never_stand_in_for_machine_kind_bases() {
         );
         launch
             .block_failed_profile(kind, None, ProfileScope::Agents, &launch.profiles)
-            .expect("D4 kind-named repo file must not block machine or bare kind launch");
+            .expect("kind-named repo file must not block machine or bare kind launch");
     }
 
     // A definition that failed to load keeps its refusal, whatever the project writes.

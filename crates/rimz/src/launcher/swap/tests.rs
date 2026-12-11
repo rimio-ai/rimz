@@ -1144,7 +1144,7 @@ fn restart_posture_refuses_undeliverable_team_prompt_layers() {
             .err()
             .map(|reason| reason.to_string()),
         Some(format!(
-            "team `forge` sets consensus-file, consensus, or \
+            "team `forge` sets consensus or \
                  append-system-prompt-files but role \
                  `reviewer` (claude) has no base system prompt to compose them onto; add \
                  system-prompt-file to role reviewer or its profile, or write {} with a \

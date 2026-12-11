@@ -258,7 +258,7 @@ fn composed_system_prompt_replaces_inherited_system_with_one_warning() {
     }
     let warning = "OPENCODE_CONFIG_CONTENT set agents.build.system; RimZ's composed system prompt \
                    replaced it for this launch; move that prompt into agents/opencode.md or a \
-                   profile's system-prompt-file, or remove it from the variable";
+                   profile's Markdown body, or remove it from the variable";
     assert_eq!(
         actual,
         vec![

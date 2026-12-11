@@ -532,7 +532,8 @@ fn recorded_tier_override_keeps_machine_kind_base_effort_despite_kind_named_proj
         crate::config::effective::load_with_roots(&machine, project.path(), root.path()).unwrap();
     assert!(
         launch.project_definition_errors().iter().any(|err| {
-            err.contains("harness base for claude cannot be declared in a repository")
+            err.message
+                .contains("harness base for claude cannot be declared in a repository")
         }),
         "{:?}",
         launch.project_definition_errors()
@@ -1554,7 +1555,7 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
     assert!(ok_posture.degraded.is_none(), "{:?}", ok_posture.degraded);
 
     // Broken repository Markdown definitions (agent definition, subagent definition shadowing
-    // machine, D4 kind-named definition claiming nothing, and failing subagent override) behave
+    // machine, kind-named definition claiming nothing, and failing subagent override) behave
     // consistently through `LaneRestoreConfig::load_with_roots`.
     std::fs::write(
         project.path().join(".rimz/agents/worker.md"),
@@ -1636,8 +1637,6 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
     let options = SingleResumeOptions::default();
     for (label, agent, expect_degrade, expect_discarded) in [
         ("sub_worker", &sub_worker, true, None),
-        // D4: `.rimz/agents/codex.md` claims nothing, so machine `agents/codex.md` replays
-        // cleanly.
         ("kind_named", &kind_named, false, None),
         // Legacy profile `record.agent = "ov"` is discarded under D6 rather than degrading on
         // `.rimz/subagents/ov.md`.
@@ -1758,7 +1757,6 @@ fn single_resume_with_explicit_account_moves_within_pool_and_refuses_cross_pool(
 fn adopted_recordless_session_under_harness_replays_bare_without_kind_base_mode() {
     let mut claude_base = profile("claude");
     claude_base.mode = Some(PermissionMode::Yolo);
-    claude_base.args = Some("--verbose".into());
     let profiles = profiles("claude", claude_base);
     let claude = crate::agents::resolve_harness("claude").unwrap();
 
@@ -1795,7 +1793,7 @@ fn adopted_recordless_session_under_harness_replays_bare_without_kind_base_mode(
                 .action
                 .extra_args()
                 .iter()
-                .any(|arg| arg == "--dangerously-skip-permissions" || arg == "--verbose"),
+                .any(|arg| arg == "--dangerously-skip-permissions"),
             "mode={stamped_mode:?}: must not layer claude harness base: {:?}",
             pinned_req.action.extra_args()
         );

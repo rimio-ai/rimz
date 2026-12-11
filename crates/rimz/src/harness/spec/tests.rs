@@ -180,11 +180,12 @@ fn mini_uses_the_canonical_base_and_project_cannot_shadow_its_name() {
     let err = launch
         .project_definition_errors()
         .iter()
-        .find(|e| e.contains("opencode-mini.md"))
+        .find(|e| e.path.ends_with("opencode-mini.md"))
         .expect("repo file named opencode-mini must fail")
         .clone();
     assert!(
-        err.contains("opencode-mini.md") && err.contains("takes the name of an agent runtime"),
+        err.path.ends_with("opencode-mini.md")
+            && err.message.contains("takes the name of an agent runtime"),
         "{err}"
     );
 }
@@ -425,7 +426,6 @@ fn profile(agent: &str) -> Profile {
         skills: None,
         seat_consensus_skill: false,
         mcps: None,
-        args: None,
         env: Default::default(),
     }
 }
@@ -1644,7 +1644,7 @@ fn profile_inheritance_and_builtin_overrides_resolve() {
 
 #[test]
 fn profile_cells_render_preset_args_and_carry_prompt_sources() {
-    let mut profiles = md_defs_off(
+    let profiles = md_defs_off(
         &[],
         &[
             (
@@ -1662,7 +1662,6 @@ fn profile_cells_render_preset_args_and_carry_prompt_sources() {
             ),
         ],
     );
-    profiles.0.get_mut("codex-deep").unwrap().args = Some("--profile reviewer".to_owned());
     let spec =
         parse_layout_spec("codex-deep,prompt-child", &profiles, &no_commands()).expect("profiles");
 
@@ -1691,7 +1690,6 @@ fn profile_cells_render_preset_args_and_carry_prompt_sources() {
     )
     .expect("codex tools");
     expected.extend(tool_args);
-    expected.extend(["--profile".to_owned(), "reviewer".to_owned()]);
     assert_eq!(codex.args, expected);
     assert_eq!(codex.launch.mode, Some(PermissionMode::Auto));
     assert_eq!(codex.launch.profile.as_deref(), Some("codex-deep"));
@@ -1743,7 +1741,6 @@ fn cross_kind_harness_refuses_incompatible_model_and_carries_portable_fields_whe
             ),
         ],
     );
-    profiles.0.get_mut("portable").unwrap().args = Some("--strict-mcp-config".to_owned());
     profiles.0.get_mut("portable").unwrap().tier_stamp = Some(Box::new(crate::agents::TierStamp {
         tier: crate::config::tiers::ModelTier::Senior,
         model: "claude-model".to_owned(),
@@ -1825,7 +1822,6 @@ fn cross_kind_harness_refuses_incompatible_model_and_carries_portable_fields_whe
             .iter()
             .any(|s| matches!(s, crate::config::PromptSource::Text { text, .. } if text == "Portable fragment."))
     );
-    assert!(!cell.args.iter().any(|arg| arg == "--strict-mcp-config"));
 }
 
 #[test]
@@ -2560,7 +2556,7 @@ fn profile_fast_follows_the_chain_and_skips_where_unsupported() {
 
 #[test]
 fn profile_code_mode_follows_the_chain_and_renders_before_raw_args() {
-    let mut profiles = md_defs_off(
+    let profiles = md_defs_off(
         &[],
         &[
             (
@@ -2619,14 +2615,6 @@ fn profile_code_mode_follows_the_chain_and_renders_before_raw_args() {
             ),
         ],
     );
-    for name in [
-        "coder", "plain", "heir", "cleared", "cdx", "cdx-off", "cdx-heir", "cdx-auto",
-    ] {
-        profiles.0.get_mut(name).unwrap().args = Some("--raw".to_owned());
-    }
-    profiles.0.get_mut("excluding").unwrap().args = Some("--exclude-tools read,grep".to_owned());
-    // Codex renders exactly one of on and off, each `-c` setting before the raw args,
-    // wherever the setting came from.
     let codex_switch = |args: &[String]| -> Vec<(usize, String)> {
         args.iter()
             .enumerate()
@@ -2650,8 +2638,6 @@ fn profile_code_mode_follows_the_chain_and_renders_before_raw_args() {
         assert_eq!(named(&settings), want, "{name}");
         for (at, _) in settings {
             assert_eq!(cell.args[at - 1], "-c", "{name}: {:?}", cell.args);
-            let raw = cell.args.iter().position(|arg| arg == "--raw").unwrap();
-            assert!(at < raw, "{name}: {:?}", cell.args);
         }
     }
     let codex_sel = Selection::default()
@@ -2671,8 +2657,6 @@ fn profile_code_mode_follows_the_chain_and_renders_before_raw_args() {
         assert_eq!(cell.launch.code_mode, want, "{name}");
         let at = cell.args.windows(2).position(|part| part == switch);
         assert_eq!(at.is_some(), want == Some(true), "{name}: {:?}", cell.args);
-        let raw = cell.args.iter().position(|arg| arg == "--raw");
-        assert!(at < raw, "{name}: {:?}", cell.args);
     }
     let cleared = profile_cell("cleared", &profiles).unwrap();
     assert!(
@@ -2681,17 +2665,8 @@ fn profile_code_mode_follows_the_chain_and_renders_before_raw_args() {
         cleared.args
     );
 
-    // Off excludes on the final argv, past any passthrough, so the cell keeps its lists as
-    // written; `harness::launch::tests` pins the join.
     let excluding = profile_cell("excluding", &profiles).unwrap();
     assert_eq!(excluding.launch.code_mode, Some(false));
-    assert!(
-        excluding
-            .args
-            .ends_with(&["--exclude-tools".to_owned(), "read,grep".to_owned()]),
-        "{:?}",
-        excluding.args
-    );
 
     // Claude project profiles inherit the harness base's tools list, so code-mode appends REPL,Poll
     // while off renders the harness base's tools alone and carries off on the cell for the env.
@@ -2753,7 +2728,6 @@ fn virtual_cells_obey_adapter_capabilities_and_profile_overrides() {
             Profile {
                 agent: "claude".to_owned(),
                 mode: Some(PermissionMode::Plan),
-                args: Some("--append".to_owned()),
                 ..profile("claude")
             },
         ),
@@ -2762,21 +2736,17 @@ fn virtual_cells_obey_adapter_capabilities_and_profile_overrides() {
             Profile {
                 agent: "pi".to_owned(),
                 mode: Some(PermissionMode::Auto),
-                args: Some("--profile-arg".to_owned()),
                 ..profile("pi")
             },
         ),
     ]);
 
     let auto = agent_cell("claude-auto", &profiles, &no_commands());
-    let mut expected_auto = vec!["--append".to_owned()];
-    expected_auto.extend(
-        crate::agents::find_definition("claude")
-            .expect("claude")
-            .spec()
-            .launch
-            .permission_args(PermissionMode::Auto),
-    );
+    let expected_auto = crate::agents::find_definition("claude")
+        .expect("claude")
+        .spec()
+        .launch
+        .permission_args(PermissionMode::Auto);
     assert_eq!(auto.kind.as_str(), "claude");
     assert_eq!(auto.launch.profile.as_deref(), Some("claude"));
     assert_eq!(auto.launch.mode, Some(PermissionMode::Auto));
@@ -2785,11 +2755,11 @@ fn virtual_cells_obey_adapter_capabilities_and_profile_overrides() {
     let ask = agent_cell("pi-ask", &profiles, &no_commands());
     assert_eq!(ask.launch.profile.as_deref(), Some("pi"));
     assert_eq!(ask.launch.mode, Some(PermissionMode::Ask));
-    assert_eq!(ask.args, vec!["--profile-arg".to_owned()]);
+    assert!(ask.args.is_empty());
 
     let yolo = agent_cell("pi-yolo", &profiles, &no_commands());
     assert_eq!(yolo.launch.mode, Some(PermissionMode::Yolo));
-    assert_eq!(yolo.args, vec!["--profile-arg".to_owned()]);
+    assert!(yolo.args.is_empty());
 }
 
 #[test]
@@ -3115,7 +3085,6 @@ fn named_teams_compile_roles_and_apply_overrides() {
                 mode: Some(PermissionMode::Auto),
                 model: Some("base-model".to_owned()),
                 effort: Some("medium".to_owned()),
-                args: Some("--base".to_owned()),
                 ..profile("codex")
             },
         ),
@@ -3178,7 +3147,6 @@ fn named_teams_compile_roles_and_apply_overrides() {
     assert_eq!(coder.launch.mode, Some(PermissionMode::Ask));
     assert_eq!(coder.launch.model.as_deref(), Some("role-model"));
     assert_eq!(coder.launch.effort.as_deref(), Some("high"));
-    assert!(coder.args.contains(&"--base".to_owned()));
 
     let planner = agent_at(&spec, 1, 0);
     assert_eq!(planner.kind.as_str(), "claude");
@@ -3600,7 +3568,7 @@ fn team_prompt_without_base_names_the_kind_and_supported_fixes() {
         actual,
         [
             format!(
-                "team `crew` sets consensus-file, consensus, or \
+                "team `crew` sets consensus or \
                  append-system-prompt-files but role `worker` \
                  (claude) has no base system prompt to compose them onto; add system-prompt-file \
                  to role worker or its profile, or write {} with a nonempty body as the claude \
@@ -3609,7 +3577,7 @@ fn team_prompt_without_base_names_the_kind_and_supported_fixes() {
                     .join("agents/claude.md")
                     .display()
             ),
-            "team `crew` sets consensus-file, consensus, or \
+            "team `crew` sets consensus or \
              append-system-prompt-files but role `worker` \
              (amp) has no base system prompt to compose them onto; add system-prompt-file to role \
              worker or its profile"
@@ -4783,15 +4751,13 @@ fn unpinned_kind_move_of_sourceless_profile_drops_row_while_harness_pin_keeps_po
     use crate::config::tiers::{ModelTier, TierConfig};
 
     let mut profiles: ProfilesConfig = toml::from_str(
-        "[toml_l]\nagent = 'claude'\nmodel = 'opus'\neffort = 'low'\nargs = '--claude-only'\n\
+        "[toml_l]\nagent = 'claude'\nmodel = 'opus'\neffort = 'low'\n\
          [codex]\nagent = 'codex'\neffort = 'high'\n",
     )
     .unwrap();
     profiles.0.get_mut("codex").unwrap().kind_base = true;
     assert!(profiles.0["toml_l"].definition.is_none());
 
-    // Unpinned `--model astra` moves to codex, keeps profile name `toml_l`, and drops the row
-    // layer so codex's harness base supplies `effort = 'high'` and `--claude-only` does not carry.
     let unpinned_model = profile_cell_with_selection(
         "toml_l",
         &profiles,
@@ -4803,9 +4769,7 @@ fn unpinned_kind_move_of_sourceless_profile_drops_row_while_harness_pin_keeps_po
     assert_eq!(unpinned_model.launch.profile.as_deref(), Some("toml_l"));
     assert_eq!(unpinned_model.launch.model.as_deref(), Some("astra"));
     assert_eq!(unpinned_model.launch.effort.as_deref(), Some("high"));
-    assert!(!unpinned_model.args.iter().any(|arg| arg == "--claude-only"));
 
-    // Unpinned `--tier junior` moving onto codex drops the row layer the same way.
     let tiers: TierConfig = toml::from_str("junior = ['sol']\n").unwrap();
     let unpinned_tier = profile_cell_with_selection(
         "toml_l",
@@ -4818,9 +4782,7 @@ fn unpinned_kind_move_of_sourceless_profile_drops_row_while_harness_pin_keeps_po
     assert_eq!(unpinned_tier.launch.profile.as_deref(), Some("toml_l"));
     assert_eq!(unpinned_tier.launch.model.as_deref(), Some("sol"));
     assert_eq!(unpinned_tier.launch.effort.as_deref(), Some("high"));
-    assert!(!unpinned_tier.args.iter().any(|arg| arg == "--claude-only"));
 
-    // Unpinned team role `model = 'astra'` moving onto codex drops the row layer too.
     let role_move = RoleBinding {
         model: Some("astra".into()),
         ..role("coder", "toml_l")
@@ -4831,9 +4793,7 @@ fn unpinned_kind_move_of_sourceless_profile_drops_row_while_harness_pin_keeps_po
     assert_eq!(unpinned_role.launch.profile.as_deref(), Some("toml_l"));
     assert_eq!(unpinned_role.launch.model.as_deref(), Some("astra"));
     assert_eq!(unpinned_role.launch.effort.as_deref(), Some("high"));
-    assert!(!unpinned_role.args.iter().any(|arg| arg == "--claude-only"));
 
-    // Explicit `--harness codex --model astra` keeps portable `effort = 'low'` and drops args.
     let codex = crate::agents::resolve_harness("codex").unwrap();
     let pinned = profile_cell_with_selection(
         "toml_l",
@@ -4848,7 +4808,6 @@ fn unpinned_kind_move_of_sourceless_profile_drops_row_while_harness_pin_keeps_po
     assert_eq!(pinned.launch.profile.as_deref(), Some("toml_l"));
     assert_eq!(pinned.launch.model.as_deref(), Some("astra"));
     assert_eq!(pinned.launch.effort.as_deref(), Some("low"));
-    assert!(!pinned.args.iter().any(|arg| arg == "--claude-only"));
 }
 
 #[test]

@@ -748,6 +748,23 @@ pub(super) fn resolve_model(
     Ok((warnings, movement, refresh_failure))
 }
 
+fn seat_teams<'a>(
+    request: &ExecRequest,
+    effective: &'a LaunchAgents,
+) -> &'a crate::config::TeamsConfig {
+    let params = &request.identity.params;
+    let machine_only = matches!(
+        &params.automation,
+        Some(crate::agents::Automation::Workflow { workflow, .. })
+            if !effective.is_repo_workflow(workflow)
+    );
+    if machine_only {
+        &effective.machine_teams
+    } else {
+        effective.teams_for_seat(params.profile.as_deref(), params.team.as_deref())
+    }
+}
+
 fn long_cache_requested(
     request: &ExecRequest,
     machine: &crate::config::MachineConfig,
@@ -764,7 +781,7 @@ fn long_cache_requested(
         ),
         |effective| {
             (
-                &effective.teams,
+                seat_teams(request, effective),
                 &effective.profiles,
                 &effective.subagent_profiles,
             )
@@ -797,7 +814,7 @@ fn idle_compact_covered(
         ),
         |effective| {
             (
-                &effective.teams,
+                seat_teams(request, effective),
                 &effective.profiles,
                 &effective.subagent_profiles,
             )
@@ -1502,13 +1519,7 @@ pub fn apply(plan: &LaunchPlan) -> Result<Option<SkillLinkOutcome>, LaunchPlanEr
 /// next `rimz setup`. The launch composes from the embedded text and never
 /// reads a copy, so a failed refresh is enrichment lost, never a refusal.
 fn refresh_consensus_copy(plan: &LaunchPlan) {
-    let Some(layer) = &plan.prompt.sources.team_prompt else {
-        return;
-    };
-    let piece = super::team_prompt::reflect_copy_path(&crate::disk::paths::agents_home());
-    let embedded = layer.consensus == super::team_prompt::Consensus::BuiltIn
-        || layer.files.iter().any(|file| file.origin() == piece);
-    if !embedded {
+    if plan.prompt.sources.team_prompt.is_none() {
         return;
     }
     if let Err(error) =
@@ -1575,16 +1586,7 @@ fn reminders(
         |workflow| effective.is_repo_workflow(workflow),
     ));
     let mut warnings = Vec::new();
-    let machine_only_team = matches!(
-        &params.automation,
-        Some(crate::agents::Automation::Workflow { workflow, .. })
-            if !effective.is_repo_workflow(workflow)
-    );
-    let teams = if machine_only_team {
-        &effective.machine_teams
-    } else {
-        &effective.teams
-    };
+    let teams = seat_teams(request, effective);
     let team = request.identity.params.team.as_deref().and_then(|name| {
         let team = teams.0.get(name).cloned();
         if team.is_none() {

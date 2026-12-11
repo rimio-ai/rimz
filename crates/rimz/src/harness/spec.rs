@@ -303,7 +303,6 @@ pub struct ResolvedProfile {
     pub mcps: Option<Vec<crate::config::McpName>>,
     pub tools: Option<crate::agents::ToolSet>,
     pub allowed_tools: Option<Vec<crate::config::ToolRule>>,
-    pub args: Option<String>,
 }
 
 impl ResolvedProfile {
@@ -338,7 +337,6 @@ impl ResolvedProfile {
             tools: None,
             allowed_tools: None,
             isolation_default: None,
-            args: None,
         }
     }
 
@@ -413,9 +411,6 @@ impl ResolvedProfile {
             let mut fragments = layer.append_system_prompt_files.clone();
             fragments.append(&mut self.append_system_prompt_files);
             self.append_system_prompt_files = fragments;
-        }
-        if self.args.is_none() {
-            self.args.clone_from(&layer.args);
         }
     }
 
@@ -769,7 +764,7 @@ pub enum LayoutErr {
     #[error("team `{team}` layout places role `{role}` more than once")]
     DuplicateRoleInLayout { team: String, role: String },
     #[error(
-        "team `{team}` sets consensus-file, consensus, or append-system-prompt-files but role `{role}` ({kind}) has no base system prompt to compose them onto; add system-prompt-file to role {role} or its profile{kind_base_fix}",
+        "team `{team}` sets consensus or append-system-prompt-files but role `{role}` ({kind}) has no base system prompt to compose them onto; add system-prompt-file to role {role} or its profile{kind_base_fix}",
         kind_base_fix = team_kind_base_fix(.kind)
     )]
     TeamPromptWithoutBase {
@@ -1079,7 +1074,7 @@ pub(super) fn spec_team<'a>(spec: &'a str, teams: &TeamsConfig) -> Option<&'a st
     if teams.0.contains_key(spec) {
         return Some(spec);
     }
-    let bare = crate::config::split_repo_profile(spec).unwrap_or(spec);
+    let bare = crate::config::public_profile_name(spec);
     let (team, _) = bare.split_once('.')?;
     teams.0.contains_key(team).then_some(team)
 }
@@ -1210,8 +1205,11 @@ pub(super) fn resolve_spec_in_scope(
         return resolve_team_with_selection(raw, teams, team_profiles, commands, selection);
     }
     if let Some((team, role)) = teams.role_spec(raw).or_else(|| {
-        crate::config::split_repo_profile(raw)
-            .and_then(|bare| teams.role_spec(bare))
+        let crate::config::ProfileKey::Repo(bare) = crate::config::split_profile_key(raw) else {
+            return None;
+        };
+        teams
+            .role_spec(bare)
             .filter(|(team, _)| teams.0.get(*team).is_some_and(Team::is_repo))
     }) {
         return resolve_team_role(team, role, teams, team_profiles, commands, selection);
@@ -2111,13 +2109,10 @@ fn build_launched<'a>(
         // above). Without `--harness`, a launch-time move onto another kind drops the row and runs
         // new kind's base under its own name; an explicit `--harness` pin (or a seat-chain read
         // pinned to the seat's actual `target_kind`) keeps a non-harness-base row's portable
-        // settings and drops provider-specific args.
+        // settings.
         let keep_pinned_row = (harness.is_some() || req.target_kind.is_some()) && !root.kind_base;
         if kind == l.kind || (l.kind.is_empty() && root.inherit_model) || keep_pinned_row {
-            let mut layer_profile = strip_direct_only(Cow::Borrowed(root), req.subagent_scope);
-            if kind != l.kind && !l.kind.is_empty() {
-                layer_profile.to_mut().args = None;
-            }
+            let layer_profile = strip_direct_only(Cow::Borrowed(root), req.subagent_scope);
             built.layers.push(layer(key.to_owned(), layer_profile));
         }
         built.names.push(key.to_owned());
@@ -2886,17 +2881,6 @@ fn render_profile_args(
         reason: error.to_string(),
     })?;
     argv.extend(tools);
-    if let Some(raw) = resolved
-        .args
-        .as_deref()
-        .filter(|raw| !raw.trim().is_empty())
-    {
-        let mut extra = shlex::split(raw).ok_or_else(|| LayoutErr::InvalidProfile {
-            profile: crate::config::public_profile_name(name).to_owned(),
-            reason: "check shell quoting in `args`".to_owned(),
-        })?;
-        argv.append(&mut extra);
-    }
     let notices = notices
         .into_iter()
         .map(|notice| match notice {

@@ -1,6 +1,7 @@
 use super::*;
 use crate::agents::{AgentStatus, PendingWait, PendingWaitTrigger, RateLimitWindow};
 use crate::config::{IdleCompact, KeepWarm, Profile, RoleBinding, Team};
+use crate::store::message::AutoCompact;
 
 fn ts(seconds: i64) -> Timestamp {
     Timestamp::from_second(seconds).unwrap()
@@ -1992,6 +1993,7 @@ fn seat_policy_resolves_keep_warm_idle_compact_and_smart_compact_from_profile_an
         teams,
         profiles: definitions.agent_profiles,
         subagent_profiles: definitions.subagent_profiles,
+        ..Default::default()
     };
     let harness: HarnessConfig =
         toml::from_str("keep_warm = '30m'\nidle_compact = '40k'\nsmart_compact = '30k'").unwrap();
@@ -2224,4 +2226,100 @@ fn no_report_peer_launch_draws_no_sleep_wait_or_keepalive_ping() {
         AgentStatus::Sleeping
     );
     assert!(should_keepalive(&opted_launcher, &config, None, ts(3540)));
+}
+
+#[test]
+fn seat_policy_keeps_home_team_seat_on_machine_team_when_repo_shadows_name() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::create_dir_all(home.path().join("teams")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/teams")).unwrap();
+    std::fs::write(
+        home.path().join("agents/reviewer.md"),
+        "---\ndescription: Home reviewer\nharness: claude\n---\nHome reviewer.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("teams/crew.md"),
+        "---\ndescription: Home crew\nleader: lead\nkeep-warm: 2h\nstages: [HomeStage]\nroles:\n  - role: lead\n    profile: reviewer\n    idle-compact: 60k\n    smart-compact: 70k\n    owns: [HomeStage]\n---\nHome crew.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".rimz/agents/reviewer.md"),
+        "---\ndescription: Repo reviewer\nharness: claude\n---\nRepo reviewer.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".rimz/teams/crew.md"),
+        "---\ndescription: Repo crew\nleader: lead\nkeep-warm: 5h\nstages: [RepoStage]\nroles:\n  - role: lead\n    profile: reviewer\n    idle-compact: 120k\n    smart-compact: 140k\n    owns: [RepoStage]\n---\nRepo crew.\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    assert!(
+        machine.notices.definition_errors.is_empty(),
+        "{:?}",
+        machine.notices.definition_errors
+    );
+    let effective =
+        crate::config::effective::load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert!(
+        effective.project_definition_errors().is_empty(),
+        "{:?}",
+        effective.project_definition_errors()
+    );
+    let policy = SeatPolicy::from_launch(effective);
+    let harness = HarnessConfig::default();
+
+    let mut home_seat = idle();
+    home_seat.kind = AgentKind::new_unchecked("claude");
+    home_seat.profile = Some("crew.lead".into());
+    home_seat.team = Some("crew".into());
+    home_seat.role = Some("lead".into());
+
+    let mut repo_seat = home_seat.clone();
+    repo_seat.profile = Some("~crew.lead".into());
+
+    assert_eq!(
+        policy.horizon(&home_seat, &harness),
+        Some(Duration::from_secs(2 * 3600))
+    );
+    assert_eq!(
+        policy.idle_compact_floor(&home_seat, &harness),
+        Some(60_000)
+    );
+    assert_eq!(
+        policy.smart_compact(&home_seat, &harness),
+        Some(AutoCompact::Tokens(70_000))
+    );
+    let home_cfg = policy.configured_values(&home_seat, &harness);
+    assert_eq!(
+        home_cfg.keep_warm.map(|(max, _)| max.as_secs()),
+        Some(2 * 3600)
+    );
+    assert_eq!(home_cfg.idle_compact, Some(60_000));
+    assert_eq!(home_cfg.smart_compact, Some(AutoCompact::Tokens(70_000)));
+
+    assert_eq!(
+        policy.horizon(&repo_seat, &harness),
+        Some(Duration::from_secs(5 * 3600))
+    );
+    assert_eq!(
+        policy.idle_compact_floor(&repo_seat, &harness),
+        Some(120_000)
+    );
+    assert_eq!(
+        policy.smart_compact(&repo_seat, &harness),
+        Some(AutoCompact::Tokens(140_000))
+    );
+    let repo_cfg = policy.configured_values(&repo_seat, &harness);
+    assert_eq!(
+        repo_cfg.keep_warm.map(|(max, _)| max.as_secs()),
+        Some(5 * 3600)
+    );
+    assert_eq!(repo_cfg.idle_compact, Some(120_000));
+    assert_eq!(repo_cfg.smart_compact, Some(AutoCompact::Tokens(140_000)));
 }
