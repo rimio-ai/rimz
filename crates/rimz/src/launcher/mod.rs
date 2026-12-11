@@ -492,10 +492,11 @@ pub fn prepare_layout(
         crate::harness::plan::EmbeddedAdmission::None,
         crate::harness::plan::EmbeddedAdmission::Workflow,
     );
-    if !request
-        .leader_run
-        .as_ref()
-        .is_some_and(|leader| resident_leader(&request, leader, embedded))
+    if !request.launch.teams_scene
+        && !request
+            .leader_run
+            .as_ref()
+            .is_some_and(|leader| resident_leader(&request, leader, embedded))
         && let Some(leader) = request.leader_run.take()
     {
         return supervised::prepare_run_layout(request, leader, interaction);
@@ -748,6 +749,7 @@ pub fn prepare_layout(
         Some((store.runtime_paths(), store.paths())),
         Some(workspace.project_root.as_path()),
         embedded,
+        args.launch.teams_scene,
         &account_amendments,
     )
     .inspect_err(|err| {
@@ -758,6 +760,9 @@ pub fn prepare_layout(
         }
     })?;
     let spec = args.launch.spec.as_deref().unwrap_or_default();
+    if args.launch.teams_scene && resolved.team_name.is_none() {
+        bail!("unknown team `{spec}`");
+    }
     if args.launch.one_seat {
         require_one_seat(spec, &resolved.layout, resolved.team_name.as_deref())?;
     }

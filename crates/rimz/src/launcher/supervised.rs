@@ -462,6 +462,7 @@ fn prepare(
             Some((store.runtime_paths(), store.paths())),
             Some(workspace.project_root.as_path()),
             embedded,
+            false,
             &account_amendments,
         )?;
         for warning in &finalized.warnings {

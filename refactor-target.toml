@@ -258,7 +258,7 @@ surface-budget = 58
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1469
+surface-budget = 1470
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -724,7 +724,7 @@ allowed-dependencies = [
     "store::writer",
     "workspace",
 ]
-surface-budget = 63
+surface-budget = 64
 
 [[module]]
 path = "crates/rimz/src/harness/resume.rs"

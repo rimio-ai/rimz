@@ -207,11 +207,18 @@ fn validate_team_map<'a>(
     teams: impl Iterator<Item = (&'a String, &'a Team)>,
     table: &ProfilesConfig,
     commands: &super::CommandsConfig,
+    repo_claims_team: impl Fn(&str) -> bool,
 ) -> Vec<(String, crate::harness::spec::LayoutErr)> {
     teams
         .filter_map(|(name, team)| {
-            let error =
-                crate::harness::spec::validate_team_roster(name, team, table, commands).err()?;
+            let error = crate::harness::spec::validate_team_roster(
+                name,
+                team,
+                table,
+                commands,
+                &repo_claims_team,
+            )
+            .err()?;
             Some((name.clone(), error))
         })
         .collect()
@@ -378,6 +385,7 @@ pub(super) fn load(
                     .filter(|(name, _)| check_team_name(name, loaded, commands).is_ok()),
                 &table,
                 commands,
+                |_| false,
             )
         },
         |loaded, name, error| {
@@ -553,7 +561,9 @@ pub(super) fn load_repo(input: RepoTeamsInput<'_>) -> RepoTeamsOutput {
                 failed_rows.insert(key.clone(), key.clone());
             }
             table.set_failed_rows(failed_rows);
-            validate_team_map(output.teams.iter(), &table, commands)
+            validate_team_map(output.teams.iter(), &table, commands, |team| {
+                output.teams.contains_key(team) || output.failed_teams.contains_key(team)
+            })
         },
         |output, name, error| {
             let (Some(team), Some(path)) = (

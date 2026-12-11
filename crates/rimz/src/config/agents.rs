@@ -869,6 +869,13 @@ pub(crate) fn qualify_profile_spec<'a>(
                 || launch.subagent_profiles.0.contains_key(key)
                 || launch.has_profile_failure(key);
         }
+        if let Some(bare) = split_repo_profile(key)
+            && let Some((team, _)) = bare.split_once('.')
+        {
+            return launch.profiles.0.contains_key(key)
+                || launch.profiles.failed(key).is_some()
+                || launch.repo_claims_team(team);
+        }
         let table = if key.contains('.') {
             &launch.profiles
         } else {

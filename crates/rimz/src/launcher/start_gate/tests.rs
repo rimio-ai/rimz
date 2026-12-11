@@ -3287,3 +3287,119 @@ fn repo_caller_bare_subagent_forecasts_repo_cell_kind_and_survives_amendment() {
     drop(prepared_sub.leader_run);
     assert!(queue_tickets().is_empty());
 }
+
+#[test]
+fn teams_scene_resolves_team_ahead_of_repo_agent_and_refuses_non_teams() {
+    let room = TestRoom::new();
+    std::fs::create_dir_all(room.rimz_home.join("agents")).unwrap();
+    std::fs::create_dir_all(room.rimz_home.join("teams")).unwrap();
+    std::fs::create_dir_all(room.repo.join(".rimz/agents")).unwrap();
+    std::fs::write(
+        room.rimz_home.join("agents/claude_dev.md"),
+        "---\ndescription: Claude dev\nharness: claude\n---\nClaude dev.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.rimz_home.join("teams/forge.md"),
+        "---\ndescription: Home forge\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: claude_dev\n    owns: [Build]\n  - role: helper\n    profile: claude_dev\n---\nHome forge.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.repo.join(".rimz/agents/forge.md"),
+        "---\ndescription: Repo forge agent\nharness: codex\n---\nRepo forge agent.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.repo.join(".rimz/agents/solo.md"),
+        "---\ndescription: Repo solo agent\nharness: claude\n---\nRepo solo agent.\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(&room.repo, &room.rimz_home).unwrap();
+
+    let machine = room.write_config("");
+    assert!(
+        machine.notices.definition_errors.is_empty(),
+        "{:?}",
+        machine.notices.definition_errors
+    );
+    room.setup_provider("claude", "default", &machine);
+    room.setup_provider("codex", "default", &machine);
+    std::fs::create_dir_all(PathBuf::from(std::env::var_os("HOME").unwrap()).join("bin")).unwrap();
+    room.install_tmux_shim();
+
+    let team_req = room.layout_request(
+        Arc::clone(&machine),
+        LayoutLaunch {
+            spec: Some("forge".to_owned()),
+            prompt: Some("build it".to_owned()),
+            teams_scene: true,
+            ..LayoutLaunch::default()
+        },
+    );
+    let mut interaction = RecordingInteraction::default();
+    let Preparation::Prepared(prepared) = prepare_layout(team_req, &mut interaction).unwrap()
+    else {
+        panic!("expected prepared team launch");
+    };
+    let PreparedState::Layout(prepared_layout) = prepared.state else {
+        panic!("expected prepared team layout");
+    };
+    assert_eq!(
+        prepared_layout.team_name.as_deref(),
+        Some("forge"),
+        "teams_scene launch must resolve home team forge rather than repo agent ~forge"
+    );
+    let seat_kinds: Vec<&str> = prepared_layout
+        .layout
+        .agent_cells()
+        .map(|cell| cell.kind.as_str())
+        .collect();
+    assert_eq!(seat_kinds, vec!["claude", "claude"]);
+    drop(prepared_layout);
+
+    let mut non_team_req = room.layout_request(
+        Arc::clone(&machine),
+        LayoutLaunch {
+            spec: Some("solo".to_owned()),
+            prompt: Some("run solo".to_owned()),
+            teams_scene: true,
+            ..LayoutLaunch::default()
+        },
+    );
+    non_team_req.starter = Starter::Workflow;
+    non_team_req.leader_run = Some(crate::launcher::LeaderRun {
+        resume: None,
+        reminder_section: None,
+        lifecycle: crate::store::run::RunLifecycle::Session,
+        keep: false,
+        report_to: crate::store::run::ReportTo::Nobody,
+        timeout: None,
+        retry_of: None,
+        cleanup: false,
+        subagent: false,
+        warn: Vec::new(),
+        grace: None,
+        loop_task: None,
+        loop_fire: None,
+        loop_on: None,
+        loop_booked_by: Vec::new(),
+        workflow_step: Some(crate::harness::workflow_run::Pin {
+            run: WorkflowRunId::new(),
+            step: 1,
+            attempt: 1,
+        }),
+        throttle_turn: None,
+        reader: None,
+        response_receipt: false,
+        launched_at: None,
+        completion: crate::launcher::RunCompletion::Detached,
+    });
+    let err = match prepare_layout(non_team_req, &mut RecordingInteraction::default()) {
+        Ok(_) => panic!("teams_scene launch of non-team solo agent must fail"),
+        Err(err) => err.to_string(),
+    };
+    assert!(
+        err.contains("unknown team `solo`"),
+        "expected unknown team refusal for non-team spec, got: {err}"
+    );
+}

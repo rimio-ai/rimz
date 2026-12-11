@@ -919,6 +919,8 @@ pub enum ResolveLaunchError {
     Effective(#[from] crate::config::effective::EffectiveConfigErr),
     #[error("{0}")]
     Embedded(String),
+    #[error("{0}")]
+    UnknownTeam(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -1135,7 +1137,39 @@ pub fn resolve_launch(
     selection: &crate::config::Selection,
     embedded: EmbeddedAdmission<'_>,
 ) -> std::result::Result<ResolvedLaunch, ResolveLaunchError> {
-    let result = resolve_launch_inner(launch, scope, commands, spec, selection, embedded);
+    resolve_launch_with_target(launch, scope, commands, spec, selection, embedded, false)
+}
+
+pub(crate) fn resolve_team_launch(
+    launch: &crate::config::effective::LaunchAgents,
+    commands: &crate::config::CommandsConfig,
+    spec: Option<&str>,
+    selection: &crate::config::Selection,
+    embedded: EmbeddedAdmission<'_>,
+) -> std::result::Result<ResolvedLaunch, ResolveLaunchError> {
+    resolve_launch_with_target(
+        launch,
+        crate::config::effective::ProfileScope::Agents,
+        commands,
+        spec,
+        selection,
+        embedded,
+        true,
+    )
+}
+
+fn resolve_launch_with_target(
+    launch: &crate::config::effective::LaunchAgents,
+    scope: crate::config::effective::ProfileScope,
+    commands: &crate::config::CommandsConfig,
+    spec: Option<&str>,
+    selection: &crate::config::Selection,
+    embedded: EmbeddedAdmission<'_>,
+    team_only: bool,
+) -> std::result::Result<ResolvedLaunch, ResolveLaunchError> {
+    let result = resolve_launch_inner(
+        launch, scope, commands, spec, selection, embedded, team_only,
+    );
     match (result, selection.fresh_harness_fallback()) {
         (err @ Err(ResolveLaunchError::Layout(crate::harness::spec::LayoutErr::Harness(_))), _) => {
             err
@@ -1147,6 +1181,21 @@ pub fn resolve_launch(
     }
 }
 
+fn unknown_team_message(name: &str, teams: &crate::config::TeamsConfig) -> String {
+    if teams.role_spec(name).is_some() {
+        return format!("`{name}` names one role, not a team");
+    }
+    let valid: Vec<&str> = teams.0.keys().map(String::as_str).collect();
+    if valid.is_empty() {
+        format!("unknown team `{name}`; no teams are configured")
+    } else {
+        format!(
+            "unknown team `{name}`; configured teams: {}",
+            valid.join(", ")
+        )
+    }
+}
+
 fn resolve_launch_inner(
     launch: &crate::config::effective::LaunchAgents,
     scope: crate::config::effective::ProfileScope,
@@ -1154,6 +1203,7 @@ fn resolve_launch_inner(
     spec: Option<&str>,
     selection: &crate::config::Selection,
     embedded: EmbeddedAdmission<'_>,
+    team_only: bool,
 ) -> std::result::Result<ResolvedLaunch, ResolveLaunchError> {
     if let Some(raw_spec) = spec {
         embedded
@@ -1167,12 +1217,35 @@ fn resolve_launch_inner(
     } else {
         &launch.machine_teams
     };
-    let qualified_spec = spec.map(|raw_spec| match embedded.referrer(launch) {
-        Some(referrer) => {
-            crate::config::qualify_profile_spec(referrer, scope, raw_spec, launch, commands)
+    let raw_trimmed = spec.map(str::trim).filter(|raw| !raw.is_empty());
+    if team_only {
+        let Some(team_name) = raw_trimmed else {
+            return Err(crate::harness::spec::LayoutErr::Empty.into());
+        };
+        if !teams.0.contains_key(team_name) {
+            if include_repo {
+                launch.block_untrusted_reference(
+                    crate::config::effective::ProfileScope::Agents,
+                    Some(team_name),
+                    commands,
+                )?;
+            }
+            launch.block_failed_team_with_repo(team_name, include_repo)?;
+            return Err(ResolveLaunchError::UnknownTeam(unknown_team_message(
+                team_name, teams,
+            )));
         }
-        None => Cow::Borrowed(raw_spec),
-    });
+    }
+    let qualified_spec = if team_only {
+        raw_trimmed.map(Cow::Borrowed)
+    } else {
+        spec.map(|raw_spec| match embedded.referrer(launch) {
+            Some(referrer) => {
+                crate::config::qualify_profile_spec(referrer, scope, raw_spec, launch, commands)
+            }
+            None => Cow::Borrowed(raw_spec),
+        })
+    };
     let spec_ref = qualified_spec.as_deref();
     if let Some(raw) = spec_ref.map(str::trim).filter(|raw| !raw.is_empty())
         && !commands.0.contains_key(raw)
@@ -1203,8 +1276,8 @@ fn resolve_launch_inner(
             refusal.apply_scope(profile_scope);
             return Err(crate::harness::spec::LayoutErr::Harness(refusal).into());
         }
-        Err(err @ crate::harness::spec::LayoutErr::UnknownSpec(_))
-        | Err(err @ crate::harness::spec::LayoutErr::UnknownCell(_)) => {
+        Err(mut err @ crate::harness::spec::LayoutErr::UnknownSpec(_))
+        | Err(mut err @ crate::harness::spec::LayoutErr::UnknownCell(_)) => {
             if include_repo {
                 launch.block_untrusted_reference(scope, spec, commands)?;
             }
@@ -1216,6 +1289,13 @@ fn resolve_launch_inner(
             {
                 let display = crate::config::public_profile_name(name);
                 return Err(wrong_doorway(display, scope).into());
+            }
+            match &mut err {
+                crate::harness::spec::LayoutErr::UnknownSpec(unknown)
+                | crate::harness::spec::LayoutErr::UnknownCell(unknown) => {
+                    unknown.word = crate::config::public_profile_name(&unknown.word).to_owned();
+                }
+                _ => {}
             }
             return Err(err.into());
         }

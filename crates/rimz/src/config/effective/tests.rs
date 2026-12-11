@@ -7928,3 +7928,167 @@ fn held_and_missing_repo_team_respects_cohort_tier_and_doorway_step_aside() {
         "expected missing repository team error, got: {missing_repo_err}"
     );
 }
+
+#[test]
+fn repo_team_claim_blocks_shadowed_home_seats_at_doorway_and_in_repo_layouts() {
+    use crate::harness::plan::EmbeddedAdmission;
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    write_test_file(
+        home.path(),
+        "agents/claude_dev.md",
+        "---\ndescription: Claude dev\nharness: claude\n---\nClaude dev.\n",
+    );
+    write_test_file(
+        home.path(),
+        "teams/other.md",
+        "---\ndescription: Home other\nleader: lead\nstages: [Work]\nroles:\n  - role: lead\n    profile: claude_dev\n    owns: [Work]\n  - role: helper\n    profile: claude_dev\n---\nHome other.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/other.md",
+        "---\ndescription: Repo other\nleader: lead\nstages: [Work]\nroles:\n  - role: lead\n    profile: claude_dev\n    owns: [Work]\n  - role: reviewer\n    profile: claude_dev\n---\nRepo other.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/myteam.md",
+        "---\ndescription: Repo myteam\nlayout: \"dev, other.helper\"\nleader: dev\nstages: [Work]\nroles:\n  - role: dev\n    profile: claude_dev\n    owns: [Work]\n---\nRepo myteam.\n",
+    );
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+
+    let machine = MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path())
+        .expect("machine config");
+    assert!(
+        machine.notices.definition_errors.is_empty(),
+        "{:?}",
+        machine.notices.definition_errors
+    );
+    let effective = super::load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    assert_eq!(
+        crate::config::qualify_profile_spec(
+            crate::config::ProfileReferrer::Repo,
+            ProfileScope::Agents,
+            "other.helper",
+            &effective,
+            &machine.agents.commands,
+        )
+        .as_ref(),
+        "~other.helper"
+    );
+    assert!(
+        !effective.teams.0.contains_key("myteam"),
+        "repo team layout referencing shadowed home seat other.helper must fail at load"
+    );
+    assert!(
+        effective
+            .project_definition_errors()
+            .iter()
+            .any(|err| err.to_string().contains("myteam")
+                && err.to_string().contains("other.helper")),
+        "expected load error for myteam/other.helper, got: {:?}",
+        effective.project_definition_errors()
+    );
+
+    let single_err = crate::harness::plan::resolve_launch(
+        &effective,
+        ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("other.helper"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
+    )
+    .expect_err("doorway other.helper must not fall through to home seat")
+    .to_string();
+    assert!(
+        single_err.contains("has no role `helper`") && !single_err.contains("~other.helper"),
+        "unexpected single-cell error: {single_err}"
+    );
+
+    let multi_err = crate::harness::plan::resolve_launch(
+        &effective,
+        ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("claude, other.helper"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
+    )
+    .expect_err("multi-cell doorway spec with other.helper must not fall through to home seat")
+    .to_string();
+    assert!(
+        multi_err.contains("other.helper") && !multi_err.contains("~other.helper"),
+        "unexpected multi-cell error: {multi_err}"
+    );
+
+    let home_ok = crate::harness::plan::resolve_launch(
+        &effective,
+        ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("claude, other.helper"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::Machine,
+    )
+    .expect("machine referrer must still reach home other.helper");
+    assert_eq!(
+        home_ok
+            .layout
+            .agent_cells()
+            .nth(1)
+            .and_then(|cell| cell.launch.profile.as_deref()),
+        Some("other.helper")
+    );
+
+    write_test_file(
+        project.path(),
+        ".rimz/teams/other.md",
+        "---\ndescription: Broken repo other\nleader: lead\nstages: [Work]\nroles:\n  - role: lead\n    profile: repo_ghost\n    owns: [Work]\n  - role: reviewer\n    profile: claude_dev\n---\nBroken repo other.\n",
+    );
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let broken = super::load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    assert!(
+        !broken.teams.0.contains_key("myteam"),
+        "repo team layout referencing seat of broken repo team other must fail at load"
+    );
+    let broken_single = crate::harness::plan::resolve_launch(
+        &broken,
+        ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("other.helper"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
+    )
+    .expect_err("doorway other.helper must fail with broken repo team detail")
+    .to_string();
+    assert!(broken_single.contains("repo_ghost"), "{broken_single}");
+
+    let broken_multi = crate::harness::plan::resolve_launch(
+        &broken,
+        ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("claude, other.helper"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
+    )
+    .expect_err("multi-cell doorway other.helper must fail with broken repo team detail")
+    .to_string();
+    assert!(broken_multi.contains("repo_ghost"), "{broken_multi}");
+
+    let broken_home_ok = crate::harness::plan::resolve_launch(
+        &broken,
+        ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("other.helper"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::Machine,
+    )
+    .expect("machine referrer must still reach home other.helper when repo other is broken");
+    assert_eq!(
+        broken_home_ok
+            .layout
+            .agent_cells()
+            .next()
+            .and_then(|cell| cell.launch.profile.as_deref()),
+        Some("other.helper")
+    );
+}
