@@ -62,6 +62,132 @@ fn known_room_keeps_empty_class_roots() {
 }
 
 #[test]
+fn collect_claims_sweeps_only_direct_expired_heartbeats_and_keeps_live_dirs() {
+    let temp = tempdir().unwrap();
+    let workspace_id = WorkspaceId::from_project_root(temp.path());
+    let rt = RuntimePaths::under(workspace_id.clone(), temp.path()).unwrap();
+    rt.ensure_dirs().unwrap();
+
+    let old = SystemTime::now() - Duration::from_secs(7200);
+    let age = |path: &Path| {
+        fs::File::open(path).unwrap().set_modified(old).unwrap();
+    };
+
+    let stale_heartbeat = rt.heartbeat_dir.join("sidebar.stale.json");
+    fs::write(&stale_heartbeat, b"{}").unwrap();
+    age(&stale_heartbeat);
+
+    let fresh_instance = SidebarInstanceId::new();
+    let fresh_heartbeat = rt.sidebar_heartbeat_path(&fresh_instance);
+    write_json(
+        &fresh_heartbeat,
+        &SidebarHeartbeat::new(
+            workspace_id,
+            fresh_instance,
+            MuxName::Tmux,
+            "rimz-live",
+            rt.sock_dir.join("event.live.sock"),
+            None,
+        ),
+    );
+
+    let aged_non_heartbeat = rt.heartbeat_dir.join("unrelated.json");
+    fs::write(&aged_non_heartbeat, b"{}").unwrap();
+    age(&aged_non_heartbeat);
+
+    let nested_heartbeat_dir = rt.heartbeat_dir.join("sidebar.nested.json");
+    fs::create_dir_all(&nested_heartbeat_dir).unwrap();
+    let nested_stale = nested_heartbeat_dir.join("sidebar.inner.json");
+    fs::write(&nested_stale, b"{}").unwrap();
+    age(&nested_stale);
+
+    let hibernate_dir = rt.live_path("hibernate");
+    fs::create_dir_all(&hibernate_dir).unwrap();
+    let verdicts = hibernate_dir.join("verdicts.json");
+    let batch = hibernate_dir.join("batch-01900000-0000-7000-8000-000000000001.json");
+    fs::write(&verdicts, b"{}").unwrap();
+    fs::write(&batch, b"{}").unwrap();
+    age(&verdicts);
+    age(&batch);
+
+    let resuming_dir = rt.live_path("hibernate-resuming");
+    fs::create_dir_all(&resuming_dir).unwrap();
+    let resuming_marker = resuming_dir.join("deadbeef.json");
+    fs::write(&resuming_marker, b"{}").unwrap();
+    age(&resuming_marker);
+
+    let read_marks = rt.read_marks_path();
+    fs::write(&read_marks, b"{}").unwrap();
+    age(&read_marks);
+
+    collect_claims(&rt).unwrap();
+
+    assert!(!stale_heartbeat.exists(), "stale heartbeat is removed");
+    assert!(fresh_heartbeat.exists(), "fresh heartbeat is kept");
+    assert!(
+        aged_non_heartbeat.exists(),
+        "aged non-heartbeat file inside heartbeat/ is kept"
+    );
+    assert!(
+        nested_heartbeat_dir.is_dir(),
+        "heartbeat-named subdirectory inside heartbeat/ is kept"
+    );
+    assert!(
+        nested_stale.exists(),
+        "nested file inside heartbeat/ is not walked"
+    );
+    assert!(verdicts.exists(), "aged hibernate verdicts.json is kept");
+    assert!(batch.exists(), "aged hibernate batch request is kept");
+    assert!(
+        resuming_marker.exists(),
+        "aged hibernate-resuming marker is kept"
+    );
+    assert!(read_marks.exists(), "aged read marks under live/ are kept");
+    assert!(
+        rt.agent_context_dir.is_dir(),
+        "empty live/ subdirectory is not pruned by the claim pass"
+    );
+
+    fs::remove_file(&resuming_marker).unwrap();
+    fs::remove_file(&aged_non_heartbeat).unwrap();
+    fs::remove_dir_all(&nested_heartbeat_dir).unwrap();
+    age(&fresh_heartbeat);
+
+    collect_claims(&rt).unwrap();
+
+    assert!(!fresh_heartbeat.exists(), "now-stale heartbeat is removed");
+    assert!(
+        rt.heartbeat_dir.is_dir(),
+        "emptied heartbeat/ directory itself is kept"
+    );
+    assert!(
+        resuming_dir.is_dir(),
+        "empty hibernate-resuming/ directory is kept"
+    );
+    assert!(
+        rt.agent_telemetry_dir.is_dir(),
+        "empty agent-telemetry/ directory is kept with no live heartbeat"
+    );
+    assert!(
+        rt.agent_context_dir.is_dir(),
+        "other empty live/ subdirectories stay kept"
+    );
+    assert!(verdicts.exists(), "hibernate verdicts.json stays kept");
+    assert!(batch.exists(), "hibernate batch request stays kept");
+
+    fs::remove_dir(&rt.heartbeat_dir).unwrap();
+    let dead_sock = rt.sock_dir.join("event.stale.sock");
+    drop(std::os::unix::net::UnixDatagram::bind(&dead_sock).unwrap());
+    age_socket(&dead_sock);
+
+    collect_claims(&rt).unwrap();
+    assert!(
+        !dead_sock.exists(),
+        "missing heartbeat dir is a no-op and socket pass still runs"
+    );
+}
+
+#[test]
 fn runtime_classes_preserve_lanes_and_probe_unlistened_sockets() {
     let temp = tempdir().unwrap();
     let rt = RuntimePaths::under(WorkspaceId::from_project_root(temp.path()), temp.path()).unwrap();
