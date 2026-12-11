@@ -2718,7 +2718,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
 
 #[cfg(unix)]
 #[test]
-fn automatic_unload_via_run_request_enforces_unload_after_and_appends_assist() {
+fn automatic_unload_via_run_batch_enforces_unload_after_and_appends_assist() {
     use crate::harness::assist_log::Assist;
     use crate::store::hibernate::{Entry, Stage};
     use std::os::unix::net::UnixDatagram;
@@ -3464,9 +3464,6 @@ fn automatic_unload_honors_trusted_room_keep_warm_for_linked_worktree_and_refuse
         vec![agent.clone()],
         now,
     );
-    // Deliberately leave snapshot.project_root absent so run_request_with must
-    // resolve the room's project root from the workspace record, never from
-    // agent.worktree_path (which is a linked worktree and reads as untrusted).
     snap.project_root = None;
     std::sync::Arc::make_mut(&mut snap.agent_panes).push(crate::store::snapshot::PaneAgent {
         checkout: None,
