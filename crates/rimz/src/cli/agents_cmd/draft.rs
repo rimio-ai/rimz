@@ -1248,8 +1248,8 @@ fn is_strict_flag_prefix(cmd: &clap::Command, token: &str) -> bool {
     has_strict
 }
 
-/// Whether any non-final token in flag position (not consumed as a flag's value and not after
-/// `--`) is a standalone `-`.
+/// Whether any non-final unquoted token in flag position (not consumed as a flag's value and not
+/// after `--`) is a standalone `-`.
 fn has_mid_query_lone_hyphen(words: &[SpannedWord], scanned: &ScannedLaunch) -> bool {
     let Some(last_idx) = words.len().checked_sub(1) else {
         return false;
@@ -1258,6 +1258,7 @@ fn has_mid_query_lone_hyphen(words: &[SpannedWord], scanned: &ScannedLaunch) -> 
         item.first_idx == item.last_idx
             && item.first_idx < last_idx
             && words[item.first_idx].word == "-"
+            && !words[item.first_idx].quoted
     })
 }
 
@@ -1273,7 +1274,11 @@ fn trailing_strict_flag_prefix<'a>(
         return None;
     }
     let last_idx = words.len() - 1;
-    let last_word = words[last_idx].word.as_str();
+    let last = &words[last_idx];
+    let last_word = last.word.as_str();
+    if last.quoted && last_word == "-" {
+        return None;
+    }
     if !is_strict_flag_prefix(launch_cmd, last_word) {
         return None;
     }
@@ -1402,6 +1407,7 @@ pub(in crate::cli) struct SpannedWord {
     pub(in crate::cli) end: usize,
     /// True only when a standalone trailing `\` (not attached to a word) ended the input.
     standalone_backslash: bool,
+    quoted: bool,
 }
 
 impl AsRef<str> for SpannedWord {
@@ -1435,12 +1441,14 @@ pub(in crate::cli) fn lex_spanned(input: &str) -> SpannedLex {
                                word: String,
                                start: usize,
                                standalone_backslash: bool,
+                               quoted: bool,
                                error: LexError| {
         words.push(SpannedWord {
             word,
             start,
             end: input.len(),
             standalone_backslash,
+            quoted,
         });
         SpannedLex {
             words,
@@ -1453,6 +1461,7 @@ pub(in crate::cli) fn lex_spanned(input: &str) -> SpannedLex {
     let mut current = String::new();
     let mut word_start: Option<usize> = None;
     let mut word_end = 0;
+    let mut word_quoted = false;
     let mut state = State::Unquoted;
     let mut has_interior_nul = input.contains('\0');
     let mut chars = input.char_indices().peekable();
@@ -1467,23 +1476,27 @@ pub(in crate::cli) fn lex_spanned(input: &str) -> SpannedLex {
                             start,
                             end: word_end,
                             standalone_backslash: false,
+                            quoted: std::mem::take(&mut word_quoted),
                         });
                     }
                 }
                 '\'' => {
                     word_start.get_or_insert(idx);
                     word_end = idx + 1;
+                    word_quoted = true;
                     state = State::SingleQuote;
                 }
                 '"' => {
                     word_start.get_or_insert(idx);
                     word_end = idx + 1;
+                    word_quoted = true;
                     state = State::DoubleQuote;
                 }
                 '$' if chars.peek().is_some_and(|&(_, next)| next == '\'') => {
                     let (quote_idx, _) = chars.next().expect("peeked single quote");
                     word_start.get_or_insert(idx);
                     word_end = quote_idx + 1;
+                    word_quoted = true;
                     state = State::AnsiCQuote;
                 }
                 '\\' => match chars.next() {
@@ -1495,6 +1508,7 @@ pub(in crate::cli) fn lex_spanned(input: &str) -> SpannedLex {
                     Some((esc_idx, escaped)) => {
                         word_start.get_or_insert(idx);
                         word_end = esc_idx + escaped.len_utf8();
+                        word_quoted = true;
                         current.push(escaped);
                     }
                     None => {
@@ -1503,6 +1517,7 @@ pub(in crate::cli) fn lex_spanned(input: &str) -> SpannedLex {
                             current,
                             word_start.unwrap_or(idx),
                             word_start.is_none(),
+                            word_quoted,
                             if has_interior_nul {
                                 LexError::InteriorNul
                             } else {
@@ -1639,6 +1654,7 @@ pub(in crate::cli) fn lex_spanned(input: &str) -> SpannedLex {
                     start,
                     end: word_end,
                     standalone_backslash: false,
+                    quoted: word_quoted,
                 });
             }
             SpannedLex {
@@ -1654,7 +1670,7 @@ pub(in crate::cli) fn lex_spanned(input: &str) -> SpannedLex {
             } else {
                 LexError::UnclosedQuote
             };
-            finish_unterminated(words, current, start, false, error)
+            finish_unterminated(words, current, start, false, true, error)
         }
     }
 }
@@ -1767,7 +1783,7 @@ fn scan_launch_tokens(
             break;
         }
 
-        if word == "-" {
+        if word == "-" && !token.quoted {
             items.push(ScannedItem {
                 first_idx: i,
                 last_idx: i,
@@ -1780,7 +1796,7 @@ fn scan_launch_tokens(
             continue;
         }
 
-        if word.starts_with('-') {
+        if word != "-" && word.starts_with('-') {
             if let Some((arg, has_inline_value)) = match_flag_token(launch_cmd, word) {
                 let slot = Slot::from_arg_id(arg.get_id().as_str());
                 let (min_values, max_values) = arg_value_bounds(arg);
