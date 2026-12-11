@@ -6,8 +6,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::pane_topology::{
-    PaneTopologyCache, PaneTopologyPane, TopologyClients, TopologyWriter,
-    pane_topology_cache_is_fresh, read_pane_topology_cache,
+    PaneTopologyCache, TopologyClients, TopologyWriter, pane_topology_cache_is_fresh,
+    read_pane_topology_cache,
 };
 use super::parse::{is_no_active_sessions, session_state_from_line};
 use super::{TOPOLOGY_CACHE_POLL_STEP, ZellijBackend};
@@ -234,50 +234,16 @@ impl ZellijBackend {
         }
     }
 
-    pub(super) fn topology_panes(
-        &self,
-        session: &str,
-        min_topology_produced_at_ms: Option<u64>,
-        timeout: Duration,
-    ) -> Result<Vec<PaneTopologyPane>> {
-        self.topology_listing(
-            Some(session),
-            None,
-            None,
-            min_topology_produced_at_ms,
-            timeout,
-        )
-        .map(|listing| listing.panes)
-    }
-
-    pub(super) fn topology_panes_for_workspace(
-        &self,
-        session: &str,
-        workspace_id: &WorkspaceId,
-        min_topology_produced_at_ms: Option<u64>,
-        timeout: Duration,
-    ) -> Result<Vec<PaneTopologyPane>> {
-        self.topology_listing(
-            Some(session),
-            None,
-            Some(workspace_id),
-            min_topology_produced_at_ms,
-            timeout,
-        )
-        .map(|listing| listing.panes)
-    }
-
     pub(super) fn topology_listing(
         &self,
-        session: Option<&str>,
-        runtime_paths: Option<&RuntimePaths>,
+        session: &str,
         workspace_id: Option<&WorkspaceId>,
         min_topology_produced_at_ms: Option<u64>,
         timeout: Duration,
     ) -> Result<PaneTopologyCache> {
         self.read_topology(
-            session,
-            runtime_paths,
+            Some(session),
+            None,
             workspace_id,
             min_topology_produced_at_ms,
             PaneReadConsistency::Cached,
@@ -443,7 +409,7 @@ impl ZellijBackend {
         )))
     }
 
-    pub(crate) fn wait_for_fresh_topology(
+    fn wait_for_fresh_topology(
         runtime: &RuntimePaths,
         session: &str,
         floor_ms: u64,
@@ -570,18 +536,6 @@ impl ZellijBackend {
                 "Zellij topology refresh pipe failed",
             );
         }
-    }
-
-    /// Prove `name`'s live room can be inspected through a bounded pane listing.
-    /// A failed or timed-out listing preserves the uninspectable room; any
-    /// successful inspection lets the slow-path caller rebirth it.
-    pub(super) fn inspect_session_panes(
-        &self,
-        name: &str,
-        workspace_id: &WorkspaceId,
-    ) -> Result<()> {
-        self.topology_panes_for_workspace(name, workspace_id, None, self.health_probe_timeout())
-            .map(drop)
     }
 
     /// Lossy birth-path classification. A probe failure leaves the existing
