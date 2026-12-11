@@ -710,6 +710,25 @@ fn render_new_details(
         render_preview_error_detail(buf, cur, draft.preview_error_detail.as_deref(), theme);
     }
 
+    if let SelectedNewRow::Team(team) = &selected {
+        let live_count = state.live_team_count(&team.name);
+        if live_count > 0 {
+            cur.rule(buf, theme);
+            let lanes = state.live_team_lanes(&team.name);
+            let line = if lanes.is_empty() {
+                format!("{live_count} live")
+            } else {
+                let tags = lanes
+                    .iter()
+                    .map(|lane| format!("#{lane}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("{live_count} live: {tags}")
+            };
+            cur.wrapped(buf, &line, theme.muted(), None);
+        }
+    }
+
     if let SelectedNewRow::Recent { row, .. } = &selected {
         cur.rule(buf, theme);
         if row.pinned {
@@ -790,6 +809,7 @@ fn form_tone_style(tone: &FormTone, theme: &PaletteTheme) -> Style {
         FormTone::Body => theme.body(),
         FormTone::Muted => theme.muted(),
         FormTone::Faint => theme.faint(),
+        FormTone::Accent => theme.accent(),
         FormTone::Warn => theme.warn(),
         FormTone::Alarm => theme.alarm(),
         FormTone::Brand(kind) => theme.brand(kind, false),

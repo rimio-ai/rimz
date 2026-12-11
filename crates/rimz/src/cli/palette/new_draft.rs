@@ -18,11 +18,13 @@ use rimz::store::snapshot::SidebarSnapshot;
 use rimz::utils::suggest::nearest_name;
 use rimz::worktree::WorktreeClass;
 use rimz::{RuntimePaths, StatePaths};
+use unicode_width::UnicodeWidthStr;
 
 use crate::cli::agents_cmd::draft::{
     AccountLayer, DraftParse, DraftPlace, LaunchDraft, LexError, Pending, PreviewAccount,
     PreviewContext, PreviewError, PreviewFast, PreviewFastState, PreviewMode, PreviewWarning,
-    ResolutionPreview, Slot, SpannedWord, lex_spanned, quote_word, set_flag,
+    ResolutionPreview, Slot, SpannedWord, TeamDraft, TeamDraftParse, TeamDraftSlots, lex_spanned,
+    quote_word, set_flag,
 };
 use crate::cli::render::render_harness_refusal;
 
@@ -30,7 +32,7 @@ use super::launch::{
     LaunchSetup, Place, PlaceOption, Profile, Team, canonicalize_pin_key, fast_flag,
     fold_model_name, launch_args_for_combination, mode_display, model_label_and_differs,
     open_tab_label, place_args, place_flag_text, provider_brand_key, resolve_cwd_path,
-    resolve_provider_and_fast, root_checkout_name, same_path, split_new_query,
+    resolve_provider_and_fast, root_checkout_name, same_path, split_new_query, team_open_label,
 };
 use super::model::{Action, Effect, FooterCommand, PaletteState, SelectedNewRow, command_line};
 use super::picker::FormField;
@@ -563,6 +565,7 @@ pub(super) enum FormTone {
     Body,
     Muted,
     Faint,
+    Accent,
     Warn,
     Alarm,
     Brand(String),
@@ -596,6 +599,13 @@ impl FormSegment {
         }
     }
 
+    fn accent(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: FormTone::Accent,
+        }
+    }
+
     fn warn(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -620,8 +630,10 @@ impl FormSegment {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DisplayRow {
+    Seats,
     Account,
     Also,
+    Continuation,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -637,8 +649,10 @@ impl FormRow {
     pub(super) const fn label(&self) -> &'static str {
         match (self.field, self.display) {
             (Some(field), _) => field.label(),
+            (None, Some(DisplayRow::Seats)) => "seats",
             (None, Some(DisplayRow::Account)) => "account",
-            (None, Some(DisplayRow::Also) | None) => "also",
+            (None, Some(DisplayRow::Also)) => "also",
+            (None, Some(DisplayRow::Continuation) | None) => "",
         }
     }
 }
@@ -778,6 +792,7 @@ pub(super) enum DefaultPlace {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct DraftSummary {
+    pub(super) is_team: bool,
     pub(super) effective_model_label: String,
     pub(super) described_model: Option<ModelEntry>,
     pub(super) effective_provider: String,
@@ -917,65 +932,611 @@ pub(super) struct ResolveInput<'a> {
     pub(super) selected: &'a SelectedNewRow<'a>,
     pub(super) opener_place: &'a PlaceOption,
     pub(super) omit_opener_place: bool,
+    pub(super) filter: &'a str,
     pub(super) rest: &'a str,
+    pub(super) live_team_lanes: &'a [String],
     pub(super) preview: &'a PreviewState,
     pub(super) parser: Option<&'a DraftParser>,
     pub(super) active_field: Option<FormField>,
 }
 
+#[derive(Default)]
+struct TeamResolvedFields {
+    lane: Option<String>,
+    place: Option<String>,
+    bg: bool,
+    prompt: Option<String>,
+    extras: Vec<String>,
+}
+
+impl TeamResolvedFields {
+    fn from_slots(slots: TeamDraftSlots<'_>) -> Self {
+        Self {
+            lane: slots.lane.map(str::to_owned),
+            place: slots.place.map(str::to_owned),
+            bg: slots.bg,
+            prompt: slots.prompt.map(str::to_owned),
+            extras: slots.extras.to_vec(),
+        }
+    }
+
+    fn effective_worktree(&self) -> Option<&str> {
+        self.place.as_deref().or(self.lane.as_deref())
+    }
+}
+
+fn team_target_token(filter: &str, team_name: &str) -> String {
+    match filter.split_once('#') {
+        Some((base, lane)) if !base.is_empty() => format!("{team_name}#{lane}"),
+        _ => team_name.to_owned(),
+    }
+}
+
 fn resolve_team_draft(input: &ResolveInput<'_>, team: &Team) -> NewDraftView {
-    let args = vec!["teams".to_owned(), "launch".to_owned(), team.name.clone()];
-    let action = Action {
-        args,
-        effect: Effect::Launch,
+    let target_token = team_target_token(input.filter, &team.name);
+    let rest_lex = lex_spanned(input.rest);
+    let rest_trimmed = match (rest_lex.words.first(), rest_lex.words.last()) {
+        (Some(first), Some(last)) => &input.rest[first.start..last.end],
+        _ => "",
     };
-    let footer = FooterCommand::from_action(&action, true);
-    let place = root_checkout_name(&input.setup.root);
+
+    let parse_input = if rest_trimmed.is_empty() {
+        quote_word(&target_token)
+    } else {
+        format!("{} {rest_trimmed}", quote_word(&target_token))
+    };
+
+    match TeamDraft::parse(&parse_input) {
+        TeamDraftParse::Pending(pending) => build_blocked_team_view(
+            input,
+            team,
+            &target_token,
+            rest_trimmed,
+            pending_block(pending),
+        ),
+        TeamDraftParse::Error(message) => build_blocked_team_view(
+            input,
+            team,
+            &target_token,
+            rest_trimmed,
+            DraftBlock::Error {
+                notice: message,
+                hint: "fix the flag",
+            },
+        ),
+        TeamDraftParse::Ready(draft) => {
+            let fields = TeamResolvedFields::from_slots(draft.slots());
+            let action = Action {
+                args: draft.argv(),
+                effect: Effect::Launch,
+            };
+            let mut footer = FooterCommand::from_action(&action, true);
+            let projected = project_team_form_and_strip(input, team, &fields);
+            if let Some(block) = validate_team_blocking(input, &fields) {
+                footer.enabled = false;
+                return NewDraftView {
+                    form: projected.form,
+                    strip: projected.strip,
+                    strip_warning: None,
+                    warnings: PreviewWarningsView::default(),
+                    preview_state: PreviewViewState::DraftNotReady,
+                    preview_key: None,
+                    footer,
+                    action: None,
+                    pin_key: None,
+                    block: Some(block),
+                    warning: None,
+                    preview_error_detail: None,
+                    preview_needed: None,
+                    preview_request: None,
+                    launch_summary: projected.launch_summary,
+                    summary: projected.summary,
+                };
+            }
+            NewDraftView {
+                form: projected.form,
+                strip: projected.strip,
+                strip_warning: None,
+                warnings: PreviewWarningsView::default(),
+                preview_state: PreviewViewState::Unresolved,
+                preview_key: None,
+                footer,
+                action: Some(action),
+                pin_key: None,
+                block: None,
+                warning: None,
+                preview_error_detail: None,
+                preview_needed: None,
+                preview_request: None,
+                launch_summary: projected.launch_summary,
+                summary: projected.summary,
+            }
+        }
+    }
+}
+
+fn recover_blocked_team_fields(target_token: &str, rest_trimmed: &str) -> TeamResolvedFields {
+    let lexed = lex_spanned(rest_trimmed);
+    let words = &lexed.words;
+    let mut attempts = 0usize;
+    for cut in (1..words.len()).rev() {
+        let boundary = &words[cut];
+        if cut + 1 != words.len() && !boundary.word.starts_with('-') {
+            continue;
+        }
+        if attempts >= 4 {
+            break;
+        }
+        attempts += 1;
+        let prefix = &rest_trimmed[..words[cut - 1].end];
+        let parse_input = format!("{} {prefix}", quote_word(target_token));
+        if let TeamDraftParse::Ready(draft) = TeamDraft::parse(&parse_input) {
+            return TeamResolvedFields::from_slots(draft.slots());
+        }
+    }
+    if let TeamDraftParse::Ready(draft) = TeamDraft::parse(&quote_word(target_token)) {
+        return TeamResolvedFields::from_slots(draft.slots());
+    }
+    TeamResolvedFields::default()
+}
+
+fn build_blocked_team_view(
+    input: &ResolveInput<'_>,
+    team: &Team,
+    target_token: &str,
+    rest_trimmed: &str,
+    block: DraftBlock,
+) -> NewDraftView {
+    let fields = recover_blocked_team_fields(target_token, rest_trimmed);
+    let mut projected = project_team_form_and_strip(input, team, &fields);
+    dim_draft_not_ready(&mut projected.form);
+    let cmd_tail = if rest_trimmed.is_empty() {
+        quote_word(target_token)
+    } else {
+        format!("{} {rest_trimmed}", quote_word(target_token))
+    };
     NewDraftView {
-        form: NewFormView { rows: Vec::new() },
-        strip: String::new(),
+        form: projected.form,
+        strip: projected.strip,
         strip_warning: None,
         warnings: PreviewWarningsView::default(),
-        preview_state: PreviewViewState::Unresolved,
+        preview_state: PreviewViewState::DraftNotReady,
         preview_key: None,
-        footer,
-        action: Some(action),
+        footer: FooterCommand {
+            text: format!("$ rimz teams launch {cmd_tail}"),
+            prompt: None,
+            enabled: false,
+        },
+        action: None,
         pin_key: None,
-        block: None,
+        block: Some(block),
         warning: None,
         preview_error_detail: None,
         preview_needed: None,
         preview_request: None,
-        launch_summary: LaunchingSummary {
-            profile: team.name.clone(),
-            model: None,
-            short_place: place.clone(),
-            place,
-            verb: LaunchingVerb::Launch,
-        },
-        summary: DraftSummary {
-            effective_model_label: String::new(),
-            described_model: None,
-            effective_provider: String::new(),
-            effective_brand_key: None,
-            harness: None,
-            effort_status: EffortAuthority::None,
-            effort: None,
-            effective_effort: None,
-            baseline_effort: None,
-            supports_fast: false,
-            fast: None,
-            mode: None,
-            place: None,
-            default_place: DefaultPlace::Root,
-            has_channel_extra: false,
-            placement: None,
-            bg: false,
-            name: None,
-            prompt: None,
-            has_explicit_tier: false,
-            query_slots: QuerySlots::default(),
-        },
+        launch_summary: projected.launch_summary,
+        summary: projected.summary,
+    }
+}
+
+fn validate_team_blocking(
+    input: &ResolveInput<'_>,
+    fields: &TeamResolvedFields,
+) -> Option<DraftBlock> {
+    if let Some(name) = fields.effective_worktree()
+        && !name.is_empty()
+    {
+        match rimz::worktree::parse_requested_name(name) {
+            Err(err) => {
+                return Some(DraftBlock::Error {
+                    notice: err.to_string(),
+                    hint: "fix the name",
+                });
+            }
+            Ok(req) => {
+                let is_existing = input.setup.tree_for(name).is_some()
+                    || input
+                        .live_team_lanes
+                        .iter()
+                        .any(|lane| lane == name || lane == &req.name);
+                if !is_existing && let Err(err) = rimz::worktree::admit_fresh_name(&req.name) {
+                    return Some(DraftBlock::Error {
+                        notice: err.to_string(),
+                        hint: "fix the name",
+                    });
+                }
+            }
+        }
+    }
+    if let Some(prompt) = fields.prompt.as_deref()
+        && prompt.len() > TEXT_PROMPT_LIMIT
+    {
+        return Some(DraftBlock::Error {
+            notice: format!(
+                "the prompt is {} KB; the limit is {} KB",
+                prompt.len().div_ceil(1024),
+                TEXT_PROMPT_LIMIT / 1024
+            ),
+            hint: "shorten the prompt",
+        });
+    }
+    None
+}
+
+fn project_team_seat_rows(team: &Team, catalog: &ModelCatalog) -> Vec<FormRow> {
+    if team.seats.is_empty() {
+        return vec![FormRow {
+            field: None,
+            display: Some(DisplayRow::Seats),
+            segments: vec![FormSegment::muted("none")],
+            mark: None,
+            mark_faint: false,
+        }];
+    }
+    let role_col_w = team
+        .seats
+        .iter()
+        .map(|seat| UnicodeWidthStr::width(seat.role.as_str()) + if seat.is_leader { 2 } else { 0 })
+        .max()
+        .unwrap_or(0);
+    team.seats
+        .iter()
+        .enumerate()
+        .map(|(idx, seat)| {
+            let self_w =
+                UnicodeWidthStr::width(seat.role.as_str()) + if seat.is_leader { 2 } else { 0 };
+            let pad = " ".repeat(role_col_w.saturating_sub(self_w) + 2);
+            let mut segments = vec![FormSegment::body(&seat.role)];
+            if seat.is_leader {
+                segments.push(FormSegment::body(" "));
+                segments.push(FormSegment::accent("★"));
+            }
+            segments.push(FormSegment::body(pad));
+            let model_label = if !seat.model.is_empty() {
+                fold_model_name(catalog, &seat.model).to_owned()
+            } else if let Some(tier) = seat.tier {
+                format!("tier {tier}")
+            } else {
+                String::new()
+            };
+            if !model_label.is_empty() {
+                segments.push(FormSegment::body(model_label));
+                if !seat.effort.is_empty() {
+                    segments.push(FormSegment::muted(" · "));
+                    segments.push(FormSegment::body(&seat.effort));
+                }
+            } else if !seat.kind.is_empty() {
+                segments.push(FormSegment::muted(&seat.kind));
+            } else {
+                segments.push(FormSegment::muted("provider default"));
+            }
+            FormRow {
+                field: None,
+                display: Some(if idx == 0 {
+                    DisplayRow::Seats
+                } else {
+                    DisplayRow::Continuation
+                }),
+                segments,
+                mark: None,
+                mark_faint: false,
+            }
+        })
+        .collect()
+}
+
+fn project_team_where(
+    setup: &LaunchSetup,
+    team: &Team,
+    fields: &TeamResolvedFields,
+    live_lanes: &[String],
+) -> (Vec<FormSegment>, Option<String>, String, String, String) {
+    let root_name = root_checkout_name(&setup.root);
+    let mark_from_root = || Some(format!("← {root_name}"));
+    match fields.effective_worktree() {
+        None => {
+            if let Some(channel) = extra_flag_value(&fields.extras, "--channel") {
+                let stripped = channel.strip_prefix('#').unwrap_or(channel);
+                let label = format!("#{stripped}");
+                return (
+                    vec![
+                        FormSegment::body(&label),
+                        FormSegment::muted("  "),
+                        FormSegment::muted("channel"),
+                    ],
+                    mark_from_root(),
+                    label.clone(),
+                    label.clone(),
+                    label,
+                );
+            }
+            (
+                vec![
+                    FormSegment::body(&root_name),
+                    FormSegment::muted("  "),
+                    FormSegment::muted(format!("room checkout, #{}", team.name)),
+                ],
+                None,
+                format!("{root_name}, #{}", team.name),
+                root_name.clone(),
+                root_name,
+            )
+        }
+        Some("") => {
+            let (place, short_place) = worktree_launch_place_labels("", true);
+            (
+                vec![FormSegment::body("new worktree, name generated")],
+                mark_from_root(),
+                "new worktree, name generated".to_owned(),
+                place,
+                short_place,
+            )
+        }
+        Some(name) => {
+            let canonical = rimz::worktree::parse_requested_name(name)
+                .ok()
+                .map(|req| req.name);
+            let is_live = live_lanes
+                .iter()
+                .any(|lane| lane == name || canonical.as_deref() == Some(lane.as_str()));
+            if is_live {
+                let (place, short_place) = worktree_launch_place_labels(name, false);
+                (
+                    vec![
+                        FormSegment::body(name),
+                        FormSegment::muted("  "),
+                        FormSegment::muted("live · continues it"),
+                    ],
+                    mark_from_root(),
+                    name.to_owned(),
+                    place,
+                    short_place,
+                )
+            } else if setup.tree_for(name).is_some() {
+                let (place, short_place) = worktree_launch_place_labels(name, false);
+                (
+                    vec![
+                        FormSegment::body(name),
+                        FormSegment::muted("  "),
+                        FormSegment::muted("worktree"),
+                    ],
+                    mark_from_root(),
+                    name.to_owned(),
+                    place,
+                    short_place,
+                )
+            } else {
+                let (place, short_place) = worktree_launch_place_labels(name, true);
+                (
+                    vec![
+                        FormSegment::body(name),
+                        FormSegment::muted("  "),
+                        FormSegment::muted("new, from trunk"),
+                    ],
+                    mark_from_root(),
+                    format!("{name}, new"),
+                    place,
+                    short_place,
+                )
+            }
+        }
+    }
+}
+
+fn project_team_strip(
+    seat_count: usize,
+    where_strip: &str,
+    open_text: &str,
+    has_prompt: bool,
+    also_flag_count: usize,
+    active_field: Option<FormField>,
+) -> String {
+    let mut parts = Vec::new();
+    let seats_label = if seat_count == 1 {
+        "1 seat".to_owned()
+    } else {
+        format!("{seat_count} seats")
+    };
+    parts.push(seats_label);
+
+    if active_field == Some(FormField::Where) {
+        if where_strip.contains(", ") {
+            parts.push(format!("[{where_strip}]"));
+        } else {
+            parts.push(format!("[where {where_strip}]"));
+        }
+    } else {
+        parts.push(where_strip.to_owned());
+    }
+
+    if active_field == Some(FormField::Open) {
+        parts.push(format!("[{open_text}]"));
+    } else {
+        parts.push(open_text.to_owned());
+    }
+
+    if active_field == Some(FormField::Prompt) {
+        parts.push("[prompt]".to_owned());
+    } else if has_prompt {
+        parts.push("prompt".to_owned());
+    }
+
+    if also_flag_count > 0 {
+        parts.push(format!("+{also_flag_count}"));
+    }
+
+    format!("⇥ {}", parts.join(" · "))
+}
+
+fn project_team_form_and_strip(
+    input: &ResolveInput<'_>,
+    team: &Team,
+    fields: &TeamResolvedFields,
+) -> ProjectedForm {
+    let has_channel_extra = extra_flag_value(&fields.extras, "--channel").is_some();
+    let effective_wt = fields.effective_worktree();
+    let default_place = if effective_wt.is_some() {
+        DefaultPlace::Root
+    } else if has_channel_extra {
+        DefaultPlace::Channel
+    } else {
+        DefaultPlace::Root
+    };
+    let (where_segs, where_mark, where_strip, launch_place, launch_short_place) =
+        project_team_where(input.setup, team, fields, input.live_team_lanes);
+    let open_text = team_open_label(fields.bg);
+    let open_mark = fields.bg.then(|| "← new tab".to_owned());
+    let empty_prompt = match team.leader_role() {
+        Some(leader) => format!("none · goes to {leader}"),
+        None => "none".to_owned(),
+    };
+    let (prompt_segs, prompt_mark) = prompt_row_segments_and_mark(
+        fields.prompt.as_deref(),
+        &empty_prompt,
+        input.active_field == Some(FormField::Prompt),
+    );
+    let also_extras = extras_for_also(
+        &fields.extras,
+        default_place == DefaultPlace::Channel,
+        false,
+    );
+    let also_tokens: Vec<String> = also_extras.iter().map(|tok| quote_word(tok)).collect();
+    let also_flag_count = also_extras
+        .iter()
+        .filter(|tok| tok.starts_with('-'))
+        .count();
+
+    let mut rows = project_team_seat_rows(team, &input.setup.catalog);
+    rows.push(FormRow {
+        field: None,
+        display: Some(DisplayRow::Account),
+        segments: vec![FormSegment::muted("—")],
+        mark: None,
+        mark_faint: false,
+    });
+    rows.push(FormRow {
+        field: Some(FormField::Where),
+        display: None,
+        segments: where_segs,
+        mark: where_mark,
+        mark_faint: false,
+    });
+    rows.push(FormRow {
+        field: Some(FormField::Open),
+        display: None,
+        segments: vec![FormSegment::body(open_text)],
+        mark: open_mark,
+        mark_faint: false,
+    });
+    rows.push(FormRow {
+        field: Some(FormField::Prompt),
+        display: None,
+        segments: prompt_segs,
+        mark: prompt_mark,
+        mark_faint: false,
+    });
+    if !also_tokens.is_empty() {
+        rows.push(FormRow {
+            field: None,
+            display: Some(DisplayRow::Also),
+            segments: vec![FormSegment::body(also_tokens.join(" "))],
+            mark: None,
+            mark_faint: false,
+        });
+    }
+
+    let strip = project_team_strip(
+        team.seats.len(),
+        &where_strip,
+        open_text,
+        fields.prompt.as_deref().is_some_and(|p| !p.is_empty()),
+        also_flag_count,
+        input.active_field,
+    );
+    let launch_summary = LaunchingSummary {
+        profile: team.name.clone(),
+        model: None,
+        place: launch_place,
+        short_place: launch_short_place,
+        verb: LaunchingVerb::Launch,
+    };
+    let summary = DraftSummary {
+        is_team: true,
+        effective_model_label: String::new(),
+        described_model: None,
+        effective_provider: String::new(),
+        effective_brand_key: None,
+        harness: None,
+        effort_status: EffortAuthority::None,
+        effort: None,
+        effective_effort: None,
+        baseline_effort: None,
+        supports_fast: false,
+        fast: None,
+        mode: None,
+        place: effective_wt.map(|name| OwnedPlace::Worktree {
+            name: name.to_owned(),
+            from_trunk: false,
+        }),
+        default_place,
+        has_channel_extra,
+        placement: None,
+        bg: fields.bg,
+        name: None,
+        prompt: fields.prompt.clone(),
+        has_explicit_tier: false,
+        query_slots: QuerySlots::default(),
+    };
+    ProjectedForm {
+        form: NewFormView { rows },
+        strip,
+        where_strip,
+        open_text,
+        mode_strip: None,
+        also_flag_count,
+        launch_summary,
+        summary,
+    }
+}
+
+fn prompt_row_segments_and_mark(
+    prompt: Option<&str>,
+    empty_label: &str,
+    prompt_active: bool,
+) -> (Vec<FormSegment>, Option<String>) {
+    match prompt.filter(|p| !p.is_empty()) {
+        None => (vec![FormSegment::muted(empty_label)], None),
+        Some(prompt) => {
+            let line_count = prompt.split('\n').count();
+            if prompt.len() > TEXT_PROMPT_LIMIT {
+                let kb = prompt.len().div_ceil(1024);
+                (
+                    vec![
+                        FormSegment::body(format!("{} · {kb} KB", line_count_label(line_count))),
+                        FormSegment::alarm(" ✗"),
+                    ],
+                    None,
+                )
+            } else if prompt_active {
+                let char_count = prompt.chars().count();
+                (
+                    vec![FormSegment::body(format!(
+                        "{} · {}",
+                        line_count_label(line_count),
+                        char_count_label(char_count)
+                    ))],
+                    None,
+                )
+            } else if line_count > 1 {
+                let first_line = prompt.split('\n').next().unwrap_or("");
+                (
+                    vec![FormSegment::body(first_line), FormSegment::muted("…")],
+                    Some(line_count_label(line_count)),
+                )
+            } else {
+                (vec![FormSegment::body(prompt)], None)
+            }
+        }
     }
 }
 
@@ -2957,40 +3518,11 @@ fn project_form_and_strip(
         None => (vec![FormSegment::muted("generated")], None),
     };
 
-    let (prompt_segs, prompt_mark) = match fields.prompt.as_deref().filter(|p| !p.is_empty()) {
-        None => (vec![FormSegment::muted("none")], None),
-        Some(prompt) => {
-            let line_count = prompt.split('\n').count();
-            if prompt.len() > TEXT_PROMPT_LIMIT {
-                let kb = prompt.len().div_ceil(1024);
-                (
-                    vec![
-                        FormSegment::body(format!("{} · {kb} KB", line_count_label(line_count))),
-                        FormSegment::alarm(" ✗"),
-                    ],
-                    None,
-                )
-            } else if input.active_field == Some(FormField::Prompt) {
-                let char_count = prompt.chars().count();
-                (
-                    vec![FormSegment::body(format!(
-                        "{} · {}",
-                        line_count_label(line_count),
-                        char_count_label(char_count)
-                    ))],
-                    None,
-                )
-            } else if line_count > 1 {
-                let first_line = prompt.split('\n').next().unwrap_or("");
-                (
-                    vec![FormSegment::body(first_line), FormSegment::muted("…")],
-                    Some(line_count_label(line_count)),
-                )
-            } else {
-                (vec![FormSegment::body(prompt)], None)
-            }
-        }
-    };
+    let (prompt_segs, prompt_mark) = prompt_row_segments_and_mark(
+        fields.prompt.as_deref(),
+        "none",
+        input.active_field == Some(FormField::Prompt),
+    );
 
     let account_in_form = matches!(
         preview_outcome,
@@ -3119,6 +3651,7 @@ fn project_form_and_strip(
     .then_some(effort.strip_value);
 
     let summary = DraftSummary {
+        is_team: false,
         effective_model_label: model_label,
         described_model,
         effective_provider,

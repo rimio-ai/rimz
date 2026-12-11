@@ -16098,3 +16098,463 @@ fn launch_setup_loads_machine_and_trusted_project_teams_ordered_by_frecency() {
     assert!(!peer.seats.is_empty());
     assert!(peer.seats.iter().all(|s| !s.previewable));
 }
+
+#[test]
+fn team_form_renders_seats_where_open_prompt_also_strip_and_live_lanes() {
+    let mut setup = setup();
+    setup.root = PathBuf::from("/workspace/main");
+    setup.teams = vec![forge_team_spec()];
+    setup.trees = Some(vec![
+        Tree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+            branch: "palette-seams".to_owned(),
+        },
+        Tree {
+            name: "engine-dedup".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/engine-dedup"),
+            branch: "engine-dedup".to_owned(),
+        },
+        Tree {
+            name: "stage-file".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/stage-file"),
+            branch: "stage-file".to_owned(),
+        },
+    ]);
+    let mut state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(setup);
+    state.refresh(
+        vec![
+            team_cohort_card(1, "forge", "palette-seams", "coder"),
+            team_cohort_card(2, "forge", "engine-dedup", "coder"),
+        ],
+        true,
+    );
+    press_text(&mut state, "forge");
+
+    let buf_l = fixtures::render_state_buffer(&mut state, 100, 30, false);
+    let large = fixtures::buffer_text(&buf_l);
+    assert!(
+        large.contains("seats   coder ★   fable · high"),
+        "missing leader seat row:\n{large}"
+    );
+    assert!(
+        large.contains("scout     opus · high"),
+        "missing scout seat row:\n{large}"
+    );
+    assert!(
+        large.contains("reviewer  opus · high"),
+        "missing reviewer seat row:\n{large}"
+    );
+    assert!(large.contains("account —"), "missing account row:\n{large}");
+    assert!(
+        large.contains("where   main  room checkout, #forge"),
+        "missing default team where row:\n{large}"
+    );
+    assert!(
+        large.contains("open    new tab"),
+        "missing open row:\n{large}"
+    );
+    assert!(
+        large.contains("prompt  none · goes to coder"),
+        "missing leader prompt row:\n{large}"
+    );
+    assert!(
+        large.contains("2 live: #engine-dedup #palette-seams"),
+        "missing sorted live lanes footer:\n{large}"
+    );
+
+    let theme = PaletteTheme::resolve(&rimz::config::ThemeConfig::default(), true, false);
+    let buf_ref = &buf_l;
+    let star_cell = (0..buf_ref.area.height)
+        .flat_map(|y| (58..buf_ref.area.width).map(move |x| &buf_ref[(x, y)]))
+        .find(|cell| cell.symbol() == "★")
+        .expect("leader star rendered in details pane");
+    assert_eq!(star_cell.style().fg, theme.accent().fg);
+
+    let small = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        small.contains("⇥ 3 seats · main, #forge · new tab"),
+        "missing narrow team strip:\n{small}"
+    );
+
+    state.set_query("+forge --bg --budget 5 --isolation scoped --channel alpha".to_owned());
+    let flagged = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        flagged.contains("where   #alpha  channel"),
+        "channel where row missing:\n{flagged}"
+    );
+    assert!(
+        flagged.contains("open    stay here"),
+        "stay here open row missing:\n{flagged}"
+    );
+    assert!(
+        flagged.contains("also    --budget 5 --isolation scoped"),
+        "also row should carry rare flags without --channel:\n{flagged}"
+    );
+    assert!(
+        !flagged.contains("also    --budget 5 --isolation scoped --channel"),
+        "--channel must not duplicate into also:\n{flagged}"
+    );
+
+    state.set_query("+forge#stage-file".to_owned());
+    let laned = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        laned.contains("where   stage-file  worktree"),
+        "team#lane where row missing:\n{laned}"
+    );
+    assert_eq!(state.footer(), "$ rimz teams launch forge#stage-file");
+
+    state.set_query("+forge 'fix auth'".to_owned());
+    let prompted = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        prompted.contains("prompt  fix auth"),
+        "positional prompt row missing:\n{prompted}"
+    );
+    assert_eq!(state.footer(), "$ rimz teams launch forge 'fix auth'");
+}
+
+#[test]
+fn team_tab_cycles_only_where_open_prompt_and_pickers_round_trip_through_set_team_flag() {
+    let mut setup = setup();
+    setup.root = PathBuf::from("/workspace/main");
+    setup.profiles.push(Profile {
+        name: "forge".to_owned(),
+        kind: "claude".to_owned(),
+        brand_kind: Some("claude".to_owned()),
+        model: "opus".to_owned(),
+        tier: None,
+        effort: "high".to_owned(),
+        fast: false,
+        description: "Solo forge.".to_owned(),
+    });
+    setup.teams = vec![forge_team_spec()];
+    setup.trees = Some(vec![
+        Tree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+            branch: "palette-seams".to_owned(),
+        },
+        Tree {
+            name: "accounts-flake".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/accounts-flake"),
+            branch: "accounts-flake".to_owned(),
+        },
+    ]);
+    let mut state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(setup);
+    state.refresh(
+        vec![team_cohort_card(1, "forge", "palette-seams", "coder")],
+        true,
+    );
+    press_text(&mut state, "forge");
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(state.entries()[state.selected].id, "team:forge");
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(state.active_form_field(), Some(FormField::Where));
+    let where_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        where_frame.contains("+ new worktree")
+            && where_frame.contains("name generated · from trunk"),
+        "missing + new worktree row:\n{where_frame}"
+    );
+    assert!(
+        where_frame.contains("✓ main") && where_frame.contains("room checkout, lane #forge"),
+        "missing checked room checkout row:\n{where_frame}"
+    );
+    assert!(
+        where_frame.contains("FORGE RUNS HERE") && where_frame.contains("live · continues it"),
+        "missing live lane section:\n{where_frame}"
+    );
+    assert!(
+        where_frame.contains("OTHER WORKTREES") && where_frame.contains("accounts-flake"),
+        "missing other worktrees section:\n{where_frame}"
+    );
+    assert!(
+        !where_frame.contains("1 live: #palette-seams"),
+        "live lanes details block must hide while picker is open:\n{where_frame}"
+    );
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(state.active_form_field(), Some(FormField::Open));
+    let open_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        open_frame.contains("new tab")
+            && open_frame.contains("stay here")
+            && open_frame.contains("a team opens in its own tab"),
+        "team open picker mismatch:\n{open_frame}"
+    );
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(state.active_form_field(), Some(FormField::Prompt));
+    assert!(state.prompt_editor().is_some());
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(state.active_form_field(), Some(FormField::Where));
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    assert_eq!(state.active_form_field(), Some(FormField::Prompt));
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    assert_eq!(state.active_form_field(), Some(FormField::Open));
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(state.query, "+forge --bg");
+    assert_eq!(state.footer(), "$ rimz teams launch forge --bg");
+    assert_eq!(state.entries()[state.selected].id, "team:forge");
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(state.query, "+forge --bg -w");
+    assert_eq!(state.footer(), "$ rimz teams launch forge -w --bg");
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut state, "palette-seams");
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(state.query, "+forge --bg -w palette-seams");
+    let live_details =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        live_details.contains("where   palette-seams  live ·")
+            && live_details.contains("continues it"),
+        "live lane where detail missing:\n{live_details}"
+    );
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut state, "fresh-wt");
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(state.query, "+forge --bg -w fresh-wt");
+    assert_eq!(state.footer(), "$ rimz teams launch forge -w fresh-wt --bg");
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut state, "bad name!");
+    let bad_notice = state.active_notice().expect("invalid worktree notice");
+    assert_eq!(bad_notice.tone, NoticeTone::Alarm);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    state.set_query("+forge --channel alpha".to_owned());
+    state.selected = 1;
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(state.query, "+forge");
+    let notice = state.active_notice().expect("channel removal notice");
+    assert_eq!(notice.tone, NoticeTone::Warn);
+    assert!(notice.text.contains("--channel"));
+    assert_eq!(state.entries()[state.selected].id, "team:forge");
+
+    state.set_query("+forge#palette-seams".to_owned());
+    assert_eq!(state.entries()[state.selected].id, "team:forge");
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(state.query, "+forge");
+    assert_eq!(state.entries()[state.selected].id, "team:forge");
+}
+
+#[test]
+fn team_prompt_editor_and_history_handle_positional_prompt_hyphen_bare_worktree_and_empty_filter() {
+    let mut setup = setup();
+    setup.profiles.push(Profile {
+        name: "forge".to_owned(),
+        kind: "claude".to_owned(),
+        brand_kind: Some("claude".to_owned()),
+        model: "opus".to_owned(),
+        tier: None,
+        effort: "high".to_owned(),
+        fast: false,
+        description: "Solo forge.".to_owned(),
+    });
+    setup.teams = vec![forge_team_spec()];
+    let mut state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(setup);
+
+    let team_pos = state
+        .entries()
+        .iter()
+        .position(|entry| entry.id == "team:forge")
+        .expect("forge team row in unfiltered list");
+    state.selected = team_pos;
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut state, "ship it");
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(state.query, "+forge 'ship it'");
+    assert_eq!(state.entries()[state.selected].id, "team:forge");
+    assert_eq!(state.footer(), "$ rimz teams launch forge 'ship it'");
+
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    state.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 10);
+    press_text(&mut state, "-v check");
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(state.query, "+forge -- '-v check'");
+    assert_eq!(
+        state.selected_action().expect("action").args,
+        vec!["teams", "launch", "forge", "--", "-v check"]
+    );
+
+    state.set_query("+forge -w".to_owned());
+    state.selected = 1;
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut state, "ship it");
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(state.query, "+forge --worktree= 'ship it'");
+    assert_eq!(
+        state.selected_action().expect("action").args,
+        vec!["teams", "launch", "forge", "--worktree=", "ship it"]
+    );
+
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    state.handle_key(KeyCode::Char('j'), KeyModifiers::CONTROL, 10);
+    press_text(&mut state, "second line");
+    assert_eq!(
+        state.footer(),
+        "$ rimz teams launch forge --worktree='' 'ship it…'"
+    );
+
+    assert_eq!(
+        super::extract_prompt_and_target(&[
+            "teams".into(),
+            "launch".into(),
+            "forge".into(),
+            "ship it".into()
+        ]),
+        Some(("forge".to_owned(), "ship it".to_owned()))
+    );
+    assert_eq!(
+        super::extract_prompt_and_target(&[
+            "teams".into(),
+            "launch".into(),
+            "forge#stage-file".into(),
+            "ship it".into()
+        ]),
+        Some(("forge".to_owned(), "ship it".to_owned()))
+    );
+    assert_eq!(
+        super::extract_prompt_and_target(&[
+            "teams".into(),
+            "launch".into(),
+            "forge".into(),
+            "--".into(),
+            "-v check".into()
+        ]),
+        Some(("forge".to_owned(), "-v check".to_owned()))
+    );
+    assert_eq!(
+        super::extract_prompt_and_target(&["teams".into(), "launch".into(), "forge".into()]),
+        None
+    );
+}
+
+#[test]
+fn team_per_agent_flags_continue_invalid_worktree_over_cap_and_refusal_retry() {
+    let mut setup = setup();
+    setup.teams = vec![forge_team_spec()];
+    let mut state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(setup);
+
+    for flag in [
+        "--model neon",
+        "--effort high",
+        "--fast",
+        "--auto-approve",
+        "-n bob",
+        "--new-pane",
+    ] {
+        state.set_query(format!("+forge {flag}"));
+        assert!(
+            state.selected_action().is_none(),
+            "{flag} must block team launch"
+        );
+        let notice = state.active_notice().expect("per-agent flag notice");
+        assert_eq!(notice.tone, NoticeTone::Alarm);
+        assert!(
+            notice
+                .text
+                .contains("is per agent; forge's seats keep their own"),
+            "unexpected refusal for {flag}: {}",
+            notice.text
+        );
+        let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+        assert!(
+            frame.contains("fix the flag"),
+            "footer hint missing for {flag}:\n{frame}"
+        );
+        assert!(
+            frame.contains(&format!("$ rimz teams launch forge {flag}")),
+            "disabled team command missing for {flag}:\n{frame}"
+        );
+    }
+
+    state.set_query("+forge --model neon".to_owned());
+    let entries = state.entries();
+    let draft = state.resolve_new_draft(&entries).expect("blocked draft");
+    assert!(
+        draft.form.rows.iter().all(|row| row
+            .segments
+            .iter()
+            .all(|seg| seg.tone == new_draft::FormTone::Faint)),
+        "blocked team form rows must be faint"
+    );
+
+    state.set_query("+forge --continue".to_owned());
+    assert!(state.selected_action().is_none());
+    let cont_notice = state.active_notice().expect("--continue notice");
+    assert_eq!(cont_notice.tone, NoticeTone::Alarm);
+    assert_eq!(
+        cont_notice.text,
+        "--continue cannot run from the palette; run it in a shell"
+    );
+
+    state.set_query("+forge -w 'bad name'".to_owned());
+    assert!(state.selected_action().is_none());
+    let bad_wt = state
+        .resolve_new_draft(&state.entries())
+        .expect("bad wt draft");
+    assert_eq!(
+        bad_wt.block.as_ref().map(|b| b.hint()),
+        Some("fix the name")
+    );
+
+    let huge = "a".repeat(rimz::harness::prompt_compose::TEXT_PROMPT_LIMIT + 1);
+    state.set_query(format!("+forge {huge}"));
+    assert!(state.selected_action().is_none());
+    let over_cap = state
+        .resolve_new_draft(&state.entries())
+        .expect("over cap draft");
+    assert_eq!(
+        over_cap.block.as_ref().map(|b| b.hint()),
+        Some("shorten the prompt")
+    );
+
+    state.set_query("+forge -w stage-file".to_owned());
+    state.finish_launch(LaunchChildOutcome::Refused {
+        refusal: rimz::launcher::answer_channel::LaunchRefusal::WorkInProgress {
+            name: "stage-file".to_owned(),
+            facts: vec!["2 uncommitted file(s)".to_owned()],
+            existing: vec![
+                "rimz".into(),
+                "teams".into(),
+                "launch".into(),
+                "forge".into(),
+                "-w".into(),
+                "stage-file".into(),
+                "--existing".into(),
+            ],
+            resume: Some(vec![
+                "rimz".into(),
+                "teams".into(),
+                "resume".into(),
+                "forge#stage-file".into(),
+            ]),
+        },
+        stderr: String::new(),
+    });
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.footer(),
+        "$ rimz teams launch forge -w stage-file --existing"
+    );
+    let outcome = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(outcome, KeyOutcome::Activate);
+    assert_eq!(state.query, "+forge -w stage-file --existing");
+}

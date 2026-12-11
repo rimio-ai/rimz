@@ -6,12 +6,14 @@ use rimz::agents::{DisplayTierSource, EffortAuthority, ModelCatalog, ModelEntry}
 use rimz::config::tiers::ModelTier;
 use rimz::launcher::placement::Placement;
 
-use crate::cli::agents_cmd::draft::{Slot, set_flag};
+use crate::cli::agents_cmd::draft::{Slot, TeamSlot, quote_word, set_flag, set_team_flag};
 
+use super::actions::CardPlace;
 use super::launch::{
-    LaunchSetup, Place, PlaceOption, Profile, fast_flag, fold_model_name, mode_display,
+    LaunchSetup, Place, PlaceOption, Profile, Team, fast_flag, fold_model_name, mode_display,
     open_tab_label, place_flag_text, provider_brand_key, resolve_cwd_path,
-    resolve_provider_and_fast, root_checkout_name, same_path, switched_provider,
+    resolve_provider_and_fast, root_checkout_name, same_path, split_new_query, strip_launch_prefix,
+    switched_provider, team_open_label,
 };
 use super::model::{Candidate, InputMode, Notice, NoticeTone, SelectedNewRow};
 use super::new_draft::{
@@ -63,7 +65,18 @@ impl FormField {
         matches!(self, Self::Name | Self::Prompt)
     }
 
+    pub(super) const fn first(summary: &DraftSummary) -> Self {
+        if summary.is_team {
+            Self::Where
+        } else {
+            Self::Model
+        }
+    }
+
     pub(super) fn is_available(self, summary: &DraftSummary) -> bool {
+        if summary.is_team {
+            return matches!(self, Self::Where | Self::Open | Self::Prompt);
+        }
         match self {
             Self::Effort => summary.effort_status != EffortAuthority::None,
             Self::Fast => summary.supports_fast,
@@ -751,6 +764,9 @@ fn is_checked_where(ctx: &PickerContext<'_>, choice: &PickerChoice) -> bool {
 }
 
 fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) -> PickerView {
+    if let SelectedNewRow::Team(team) = ctx.selected_row {
+        return build_team_where_picker(ctx, team, filter, selected_in);
+    }
     let trees = ctx.setup.trees.as_deref().unwrap_or_default();
     let root_name = root_checkout_name(&ctx.setup.root);
     let opener = ctx.opener_place;
@@ -1132,19 +1148,408 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
     }
 }
 
+fn is_checked_team_where(
+    ctx: &PickerContext<'_>,
+    live_lanes: &[(String, String)],
+    choice: &PickerChoice,
+) -> bool {
+    match &ctx.summary.place {
+        None => {
+            ctx.summary.default_place == DefaultPlace::Root
+                && matches!(choice, PickerChoice::WhereRoot)
+        }
+        Some(OwnedPlace::Worktree { name, .. }) => {
+            if name.is_empty() {
+                matches!(choice, PickerChoice::WhereNewUnnamed)
+            } else {
+                let canonical = rimz::worktree::parse_requested_name(name)
+                    .ok()
+                    .map(|req| req.name);
+                if let Some((lane, _)) = live_lanes
+                    .iter()
+                    .find(|(l, _)| l == name || canonical.as_deref() == Some(l.as_str()))
+                {
+                    matches!(choice, PickerChoice::WhereTree(t) if t == lane)
+                } else if let Some(tree) = ctx.setup.tree_for(name) {
+                    matches!(choice, PickerChoice::WhereTree(t) if t == &tree.name)
+                } else {
+                    matches!(choice, PickerChoice::WhereNewNamed(n) if n == name)
+                }
+            }
+        }
+        Some(OwnedPlace::Cwd(_)) => false,
+    }
+}
+
+fn build_team_where_picker(
+    ctx: &PickerContext<'_>,
+    team: &Team,
+    filter: &str,
+    selected_in: usize,
+) -> PickerView {
+    let trees = ctx.setup.trees.as_deref().unwrap_or_default();
+    let root_name = root_checkout_name(&ctx.setup.root);
+    let root_note = format!("room checkout, lane #{}", team.name);
+
+    let mut live_lanes: Vec<(String, String)> = Vec::new();
+    for card in ctx.cards {
+        if card.pane.is_none() || matches!(card.place, CardPlace::RoomCheckout { .. }) {
+            continue;
+        }
+        let Some(cohort) = &card.cohort else {
+            continue;
+        };
+        if cohort.team != team.name || cohort.live_count == 0 {
+            continue;
+        }
+        let Some(lane) = cohort.lane.as_deref() else {
+            continue;
+        };
+        if live_lanes.iter().any(|(existing, _)| existing == lane) {
+            continue;
+        }
+        let branch = ctx
+            .setup
+            .tree_for(lane)
+            .map_or_else(|| card.branch.clone(), |tree| tree.branch.clone());
+        live_lanes.push((lane.to_owned(), branch));
+    }
+
+    let mut other_trees: Vec<&super::launch::Tree> = trees
+        .iter()
+        .filter(|tree| !live_lanes.iter().any(|(lane, _)| lane == &tree.name))
+        .collect();
+    other_trees.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let mut rows = Vec::new();
+    let mut choices = Vec::new();
+    let mut checked_index = None;
+    let mut notice = None;
+    let mut invalid_where_name = false;
+
+    if filter.is_empty() {
+        if ctx.setup.trees.is_some() {
+            let idx = choices.len();
+            let choice = PickerChoice::WhereNewUnnamed;
+            let checked = is_checked_team_where(ctx, &live_lanes, &choice);
+            if checked && checked_index.is_none() {
+                checked_index = Some(idx);
+            }
+            choices.push(choice);
+            rows.push(PickerDisplayRow::Where {
+                selectable_idx: idx,
+                checked,
+                label: "+ new worktree".to_owned(),
+                label_indices: Vec::new(),
+                note: "name generated · from trunk".to_owned(),
+                note_indices: Vec::new(),
+            });
+        }
+        {
+            let idx = choices.len();
+            let choice = PickerChoice::WhereRoot;
+            let checked = is_checked_team_where(ctx, &live_lanes, &choice);
+            if checked && checked_index.is_none() {
+                checked_index = Some(idx);
+            }
+            choices.push(choice);
+            rows.push(PickerDisplayRow::Where {
+                selectable_idx: idx,
+                checked,
+                label: root_name,
+                label_indices: Vec::new(),
+                note: root_note,
+                note_indices: Vec::new(),
+            });
+        }
+        if ctx.setup.trees.is_some()
+            && let Some(OwnedPlace::Worktree { name, .. }) = &ctx.summary.place
+            && !name.is_empty()
+            && ctx.setup.tree_for(name).is_none()
+            && !live_lanes.iter().any(|(lane, _)| lane == name)
+        {
+            let idx = choices.len();
+            let choice = PickerChoice::WhereNewNamed(name.clone());
+            let checked = is_checked_team_where(ctx, &live_lanes, &choice);
+            if checked && checked_index.is_none() {
+                checked_index = Some(idx);
+            }
+            choices.push(choice);
+            rows.push(PickerDisplayRow::Where {
+                selectable_idx: idx,
+                checked,
+                label: format!("+ new worktree {name}"),
+                label_indices: Vec::new(),
+                note: "from trunk".to_owned(),
+                note_indices: Vec::new(),
+            });
+        }
+        if !live_lanes.is_empty() {
+            rows.push(PickerDisplayRow::Header {
+                label: format!("{} RUNS HERE", team.name.to_ascii_uppercase()),
+                count: None,
+                right_brand: None,
+            });
+            for (lane, _) in &live_lanes {
+                let idx = choices.len();
+                let choice = PickerChoice::WhereTree(lane.clone());
+                let checked = is_checked_team_where(ctx, &live_lanes, &choice);
+                if checked && checked_index.is_none() {
+                    checked_index = Some(idx);
+                }
+                choices.push(choice);
+                rows.push(PickerDisplayRow::Where {
+                    selectable_idx: idx,
+                    checked,
+                    label: lane.clone(),
+                    label_indices: Vec::new(),
+                    note: "live · continues it".to_owned(),
+                    note_indices: Vec::new(),
+                });
+            }
+        }
+        if !other_trees.is_empty() {
+            rows.push(PickerDisplayRow::Header {
+                label: "OTHER WORKTREES".to_owned(),
+                count: None,
+                right_brand: None,
+            });
+            for tree in other_trees {
+                let idx = choices.len();
+                let choice = PickerChoice::WhereTree(tree.name.clone());
+                let checked = is_checked_team_where(ctx, &live_lanes, &choice);
+                if checked && checked_index.is_none() {
+                    checked_index = Some(idx);
+                }
+                choices.push(choice);
+                rows.push(PickerDisplayRow::Where {
+                    selectable_idx: idx,
+                    checked,
+                    label: tree.name.clone(),
+                    label_indices: Vec::new(),
+                    note: String::new(),
+                    note_indices: Vec::new(),
+                });
+            }
+        }
+    } else {
+        let parsed_new = rimz::worktree::parse_requested_name(filter);
+        let canonical_filter = parsed_new
+            .as_ref()
+            .ok()
+            .map(|req| req.name.as_str())
+            .filter(|name| *name != filter);
+        let is_exact_existing = root_name == filter
+            || live_lanes
+                .iter()
+                .any(|(lane, _)| lane == filter || canonical_filter == Some(lane.as_str()))
+            || ctx.setup.tree_for(filter).is_some();
+
+        struct TeamWhereItem {
+            choice: PickerChoice,
+            label: String,
+            label_indices: Vec<usize>,
+            note: String,
+            note_indices: Vec<usize>,
+        }
+        let mut top_items: Vec<TeamWhereItem> = Vec::new();
+        if !is_exact_existing && ctx.setup.trees.is_some() {
+            match &parsed_new {
+                Ok(req) => match rimz::worktree::admit_fresh_name(&req.name) {
+                    Ok(()) => {
+                        top_items.push(TeamWhereItem {
+                            choice: PickerChoice::WhereNewNamed(filter.to_owned()),
+                            label: format!("+ new worktree {filter}"),
+                            label_indices: Vec::new(),
+                            note: "from trunk".to_owned(),
+                            note_indices: Vec::new(),
+                        });
+                    }
+                    Err(err) => {
+                        invalid_where_name = true;
+                        notice = Some(Notice {
+                            tone: NoticeTone::Alarm,
+                            text: err.to_string(),
+                        });
+                    }
+                },
+                Err(err) => {
+                    invalid_where_name = true;
+                    notice = Some(Notice {
+                        tone: NoticeTone::Alarm,
+                        text: err.to_string(),
+                    });
+                }
+            }
+        }
+
+        let score_place = |name: &str, branch: &str| {
+            score_where(filter, name, branch)
+                .or_else(|| canonical_filter.and_then(|canon| score_where(canon, name, branch)))
+        };
+
+        if let Some(m) = score_place(&root_name, "") {
+            top_items.push(TeamWhereItem {
+                choice: PickerChoice::WhereRoot,
+                label: root_name,
+                label_indices: m.matched.indices,
+                note: root_note,
+                note_indices: Vec::new(),
+            });
+        }
+
+        let mut matched_live = Vec::new();
+        for (lane, branch) in &live_lanes {
+            if let Some(m) = score_place(lane, branch) {
+                let exact = lane == filter || canonical_filter == Some(lane.as_str());
+                matched_live.push((Reverse((exact, m.rank())), lane, branch, m));
+            }
+        }
+        matched_live.sort_by_key(|(rank, _, _, _)| *rank);
+
+        let mut matched_other = Vec::new();
+        for tree in other_trees {
+            if let Some(m) = score_place(&tree.name, &tree.branch) {
+                let exact = tree.name == filter || canonical_filter == Some(tree.name.as_str());
+                matched_other.push((Reverse((exact, m.rank())), tree, m));
+            }
+        }
+        matched_other.sort_by_key(|(rank, _, _)| *rank);
+
+        for item in top_items {
+            let idx = choices.len();
+            let checked = is_checked_team_where(ctx, &live_lanes, &item.choice);
+            if checked && checked_index.is_none() {
+                checked_index = Some(idx);
+            }
+            choices.push(item.choice);
+            rows.push(PickerDisplayRow::Where {
+                selectable_idx: idx,
+                checked,
+                label: item.label,
+                label_indices: item.label_indices,
+                note: item.note,
+                note_indices: item.note_indices,
+            });
+        }
+        if !matched_live.is_empty() {
+            rows.push(PickerDisplayRow::Header {
+                label: format!("{} RUNS HERE", team.name.to_ascii_uppercase()),
+                count: None,
+                right_brand: None,
+            });
+            for (_, lane, branch, m) in matched_live {
+                let idx = choices.len();
+                let choice = PickerChoice::WhereTree(lane.clone());
+                let checked = is_checked_team_where(ctx, &live_lanes, &choice);
+                if checked && checked_index.is_none() {
+                    checked_index = Some(idx);
+                }
+                let (label_indices, note, note_indices) = match m.field {
+                    WhereField::Name => (
+                        m.matched.indices,
+                        "live · continues it".to_owned(),
+                        Vec::new(),
+                    ),
+                    WhereField::Branch => {
+                        let prefix = "live · branch ";
+                        let shift = prefix.chars().count();
+                        (
+                            Vec::new(),
+                            format!("{prefix}{branch}"),
+                            m.matched.indices.iter().map(|&i| i + shift).collect(),
+                        )
+                    }
+                };
+                choices.push(choice);
+                rows.push(PickerDisplayRow::Where {
+                    selectable_idx: idx,
+                    checked,
+                    label: lane.clone(),
+                    label_indices,
+                    note,
+                    note_indices,
+                });
+            }
+        }
+        if !matched_other.is_empty() {
+            rows.push(PickerDisplayRow::Header {
+                label: "OTHER WORKTREES".to_owned(),
+                count: None,
+                right_brand: None,
+            });
+            for (_, tree, m) in matched_other {
+                let idx = choices.len();
+                let choice = PickerChoice::WhereTree(tree.name.clone());
+                let checked = is_checked_team_where(ctx, &live_lanes, &choice);
+                if checked && checked_index.is_none() {
+                    checked_index = Some(idx);
+                }
+                let (label_indices, note, note_indices) = match m.field {
+                    WhereField::Name => (m.matched.indices, String::new(), Vec::new()),
+                    WhereField::Branch => (
+                        Vec::new(),
+                        format!("branch {}", tree.branch),
+                        m.matched.indices.iter().map(|&i| i + 7).collect(),
+                    ),
+                };
+                choices.push(choice);
+                rows.push(PickerDisplayRow::Where {
+                    selectable_idx: idx,
+                    checked,
+                    label: tree.name.clone(),
+                    label_indices,
+                    note,
+                    note_indices,
+                });
+            }
+        }
+    }
+
+    let selected = (!choices.is_empty()).then(|| selected_in.min(choices.len() - 1));
+    let empty_message = (choices.is_empty() && !invalid_where_name).then_some("no matching place");
+
+    PickerView {
+        rows,
+        choices,
+        selected,
+        checked_index,
+        notice,
+        invalid_where_name,
+        empty_message,
+        details_extra: Vec::new(),
+    }
+}
+
 fn build_open_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) -> PickerView {
-    let items = [
-        (
-            PickerChoice::Open { bg: false },
-            open_tab_label(false),
-            "default",
-        ),
-        (
-            PickerChoice::Open { bg: true },
-            open_tab_label(true),
-            "--bg",
-        ),
-    ];
+    let is_team = matches!(ctx.selected_row, SelectedNewRow::Team(_));
+    let items = if is_team {
+        [
+            (
+                PickerChoice::Open { bg: false },
+                team_open_label(false),
+                "default",
+            ),
+            (
+                PickerChoice::Open { bg: true },
+                team_open_label(true),
+                "--bg",
+            ),
+        ]
+    } else {
+        [
+            (
+                PickerChoice::Open { bg: false },
+                open_tab_label(false),
+                "default",
+            ),
+            (
+                PickerChoice::Open { bg: true },
+                open_tab_label(true),
+                "--bg",
+            ),
+        ]
+    };
 
     let current_is_pane = ctx.summary.placement == Some(Placement::NewPane);
     let current_bg = ctx.summary.bg;
@@ -1186,9 +1591,20 @@ fn build_open_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
         });
     }
 
-    let has_info_row = filter.is_empty() || fuzzy_match(filter, "pane").is_some();
+    let has_info_row = if is_team {
+        filter.is_empty()
+            || fuzzy_match(filter, "tab").is_some()
+            || fuzzy_match(filter, "pane").is_some()
+    } else {
+        filter.is_empty() || fuzzy_match(filter, "pane").is_some()
+    };
     if has_info_row {
-        rows.push(PickerDisplayRow::Info(open_picker_no_pane_info()));
+        let info = if is_team {
+            "a team opens in its own tab".to_owned()
+        } else {
+            open_picker_no_pane_info()
+        };
+        rows.push(PickerDisplayRow::Info(info));
     }
 
     let selected = (!choices.is_empty()).then(|| selected_in.min(choices.len() - 1));
@@ -1352,6 +1768,9 @@ pub(super) fn apply_choice_to_query(
     ctx: &PickerContext<'_>,
     choice: &PickerChoice,
 ) -> (String, Option<Notice>) {
+    if matches!(ctx.selected_row, SelectedNewRow::Team(_)) {
+        return apply_team_choice_to_query(raw_query, ctx, choice);
+    }
     let catalog = &ctx.setup.catalog;
     let Some(profile) = ctx.selected_row.profile() else {
         return (raw_query.to_owned(), None);
@@ -1656,7 +2075,98 @@ fn apply_resolved_pick_removals(
     }
 }
 
-pub(super) fn apply_text_field_to_query(raw_query: &str, kind: FormField, text: &str) -> String {
+fn apply_team_choice_to_query(
+    raw_query: &str,
+    ctx: &PickerContext<'_>,
+    choice: &PickerChoice,
+) -> (String, Option<Notice>) {
+    let mut raw = raw_query.to_owned();
+    let mut notices: Vec<String> = Vec::new();
+    match choice {
+        PickerChoice::WhereRoot => {
+            apply_team_where_choice(&mut raw, &mut notices, ctx, None);
+        }
+        PickerChoice::WhereTree(name) | PickerChoice::WhereNewNamed(name) => {
+            let flag = place_flag_text(&Place::Tree(name.clone()))
+                .unwrap_or_else(|| format!("-w {}", quote_word(name)));
+            apply_team_where_choice(&mut raw, &mut notices, ctx, Some(&flag));
+        }
+        PickerChoice::WhereNewUnnamed => {
+            apply_team_where_choice(&mut raw, &mut notices, ctx, Some("-w"));
+        }
+        PickerChoice::Open { bg } => {
+            raw = set_team_flag(&raw, TeamSlot::Background, bg.then_some("--bg"));
+        }
+        _ => {}
+    }
+    if raw.trim().is_empty() {
+        raw.clear();
+    }
+    let notice = (!notices.is_empty()).then(|| Notice {
+        tone: NoticeTone::Warn,
+        text: notices.join(" · "),
+    });
+    (raw, notice)
+}
+
+fn apply_team_where_choice(
+    raw: &mut String,
+    notices: &mut Vec<String>,
+    ctx: &PickerContext<'_>,
+    flag: Option<&str>,
+) {
+    let channel_removed = if ctx.summary.has_channel_extra {
+        let (stripped, removed) = strip_long_flag_value(raw, "--channel");
+        if removed {
+            *raw = stripped;
+        }
+        removed
+    } else {
+        false
+    };
+    *raw = set_team_flag(raw, TeamSlot::Place, flag);
+    if channel_removed {
+        match flag {
+            Some(f) if ctx.summary.default_place == DefaultPlace::Channel => {
+                notices.push(format!("--channel replaced by {f}"));
+            }
+            _ => notices.push("--channel removed".to_owned()),
+        }
+    }
+}
+
+pub(super) fn apply_text_field_to_query(
+    raw_query: &str,
+    kind: FormField,
+    text: &str,
+    selected: &SelectedNewRow<'_>,
+) -> String {
+    if let SelectedNewRow::Team(team) = selected {
+        if kind != FormField::Prompt {
+            return raw_query.to_owned();
+        }
+        let value = (!text.is_empty()).then_some(text);
+        let mut updated = if value.is_some() && split_new_query(raw_query).0.is_empty() {
+            let stripped = strip_launch_prefix(raw_query);
+            let prefix = &raw_query[..raw_query.len() - stripped.len()];
+            let mut seeded = String::from(prefix);
+            if !seeded.is_empty() && !seeded.ends_with(char::is_whitespace) {
+                seeded.push(' ');
+            }
+            seeded.push_str(&quote_word(&team.name));
+            if !stripped.is_empty() {
+                seeded.push(' ');
+                seeded.push_str(stripped);
+            }
+            set_team_flag(&seeded, TeamSlot::Prompt, value)
+        } else {
+            set_team_flag(raw_query, TeamSlot::Prompt, value)
+        };
+        if updated.trim().is_empty() {
+            updated.clear();
+        }
+        return updated;
+    }
     let slot = match kind {
         FormField::Name => Slot::Name,
         FormField::Prompt => Slot::Prompt,

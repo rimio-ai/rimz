@@ -19,7 +19,8 @@ use rimz::tui::text_area::{TextAreaOutcome, sanitize_paste};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::cli::agents_cmd::draft::{
-    DraftParse, LaunchDraft, Slot, lex_spanned, quote_word, set_flag,
+    DraftParse, LaunchDraft, Slot, TeamDraft, TeamDraftParse, TeamSlot, lex_spanned, quote_word,
+    set_flag, set_team_flag,
 };
 
 use super::Mode;
@@ -134,6 +135,19 @@ impl Action {
             return Some((
                 format!("$ {} --prompt=", command_line(prefix)),
                 value.to_owned(),
+            ));
+        }
+        if let [cmd, sub, ..] = self.args.as_slice()
+            && cmd == "teams"
+            && sub == "launch"
+            && self.args.len() >= 4
+            && let TeamDraftParse::Ready(draft) = TeamDraft::parse(&command_line(&self.args))
+            && let Some(prompt) = draft.slots().prompt
+            && self.args.last().map(String::as_str) == Some(prompt)
+        {
+            return Some((
+                format!("$ {} ", command_line(&self.args[..self.args.len() - 1])),
+                prompt.to_owned(),
             ));
         }
         None
@@ -1200,6 +1214,14 @@ pub(super) fn add_existing_to_query(raw: &str, name: &str) -> String {
     set_flag(&cleaned, Slot::Place, Some(&combined))
 }
 
+pub(super) fn add_existing_to_team_query(raw: &str, name: &str) -> String {
+    let cleaned = strip_existing_flag(raw);
+    let place_flag = place_flag_text(&Place::Tree(name.to_owned()))
+        .unwrap_or_else(|| format!("-w {}", quote_word(name)));
+    let combined = format!("{place_flag} --existing");
+    set_team_flag(&cleaned, TeamSlot::Place, Some(&combined))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NoticeTone {
     Muted,
@@ -2119,16 +2141,23 @@ impl PaletteState {
         setup: &LaunchSetup,
         selected: &SelectedNewRow<'_>,
         opener_place: &PlaceOption,
+        filter: &str,
         rest: &str,
         active_field: Option<FormField>,
         omit_opener_place: bool,
     ) -> NewDraftView {
+        let live_team_lanes = match selected {
+            SelectedNewRow::Team(team) => self.live_team_lanes(&team.name),
+            SelectedNewRow::Recent { .. } | SelectedNewRow::Profile(_) => Vec::new(),
+        };
         resolve_new_draft(&ResolveInput {
             setup,
             selected,
             opener_place,
             omit_opener_place,
+            filter,
             rest,
+            live_team_lanes: &live_team_lanes,
             preview: &self.preview,
             parser: self.draft_parser.as_ref(),
             active_field,
@@ -2144,7 +2173,7 @@ impl PaletteState {
         };
         let entries = self.entries();
         let raw = self.query.strip_prefix('+').unwrap_or("");
-        let (_, rest) = split_new_query(raw);
+        let (filter, rest) = split_new_query(raw);
         for (idx, entry) in entries.iter().enumerate() {
             let Some(selected) = self.new_row_for_entry(setup, entry) else {
                 continue;
@@ -2153,6 +2182,7 @@ impl PaletteState {
                 setup,
                 &selected,
                 &opener_place,
+                filter,
                 rest,
                 None,
                 self.omit_opener_place(),
@@ -2234,11 +2264,12 @@ impl PaletteState {
         let selected = self.selected_new_row(entries)?;
         let opener_place = self.opener_place_option()?;
         let raw = self.query.strip_prefix('+').unwrap_or("");
-        let (_, rest) = split_new_query(raw);
+        let (filter, rest) = split_new_query(raw);
         Some(self.resolve_draft_for_row(
             setup,
             &selected,
             &opener_place,
+            filter,
             rest,
             None,
             self.omit_opener_place(),
@@ -2281,13 +2312,14 @@ impl PaletteState {
             return (None, None);
         };
         let raw = self.query.strip_prefix('+').unwrap_or("");
-        let (_, rest) = split_new_query(raw);
+        let (filter, rest) = split_new_query(raw);
         let base_omit = self.omit_opener_place();
         if let Some(editor) = self.prompt_editor() {
             let base = self.resolve_draft_for_row(
                 setup,
                 &selected,
                 &opener_place,
+                filter,
                 rest,
                 Some(FormField::Prompt),
                 base_omit,
@@ -2295,10 +2327,13 @@ impl PaletteState {
             if !editor.touched {
                 return (Some(base), None);
             }
-            let preview_raw = apply_text_field_to_query(raw, FormField::Prompt, editor.area.text());
-            let (_, preview_rest) = split_new_query(&preview_raw);
+            let preview_raw =
+                apply_text_field_to_query(raw, FormField::Prompt, editor.area.text(), &selected);
+            let (preview_filter, preview_rest) = split_new_query(&preview_raw);
             let preview_omit = false;
-            let preview = if preview_rest.trim_end() == rest.trim_end() && preview_omit == base_omit
+            let preview = if preview_filter == filter
+                && preview_rest.trim_end() == rest.trim_end()
+                && preview_omit == base_omit
             {
                 base
             } else {
@@ -2306,6 +2341,7 @@ impl PaletteState {
                     setup,
                     &selected,
                     &opener_place,
+                    preview_filter,
                     preview_rest,
                     Some(FormField::Prompt),
                     preview_omit,
@@ -2315,12 +2351,14 @@ impl PaletteState {
         }
         if self.prompt_history().is_some() {
             if let Some(entry) = self.selected_prompt_history_entry() {
-                let preview_raw = apply_text_field_to_query(raw, FormField::Prompt, &entry.text);
-                let (_, preview_rest) = split_new_query(&preview_raw);
+                let preview_raw =
+                    apply_text_field_to_query(raw, FormField::Prompt, &entry.text, &selected);
+                let (preview_filter, preview_rest) = split_new_query(&preview_raw);
                 let preview = self.resolve_draft_for_row(
                     setup,
                     &selected,
                     &opener_place,
+                    preview_filter,
                     preview_rest,
                     Some(FormField::Prompt),
                     base_omit,
@@ -2331,6 +2369,7 @@ impl PaletteState {
                 setup,
                 &selected,
                 &opener_place,
+                filter,
                 rest,
                 Some(FormField::Prompt),
                 base_omit,
@@ -2342,6 +2381,7 @@ impl PaletteState {
             setup,
             &selected,
             &opener_place,
+            filter,
             rest,
             active.map(|field| field.kind),
             base_omit,
@@ -2359,7 +2399,7 @@ impl PaletteState {
         let picker = build_picker_view(&ctx, active);
         let preview_raw = if active.kind.is_text() {
             if active.touched {
-                apply_text_field_to_query(raw, active.kind, &active.text)
+                apply_text_field_to_query(raw, active.kind, &active.text, &selected)
             } else {
                 raw.to_owned()
             }
@@ -2368,7 +2408,7 @@ impl PaletteState {
         } else {
             raw.to_owned()
         };
-        let (_, preview_rest) = split_new_query(&preview_raw);
+        let (preview_filter, preview_rest) = split_new_query(&preview_raw);
         let preview_omit = base_omit
             && !active.touched
             && !(active.kind == FormField::Where
@@ -2376,7 +2416,9 @@ impl PaletteState {
                     picker.selected_choice(),
                     Some(PickerChoice::WhereRoot) | None
                 ));
-        let mut preview = if preview_rest.trim_end() == rest.trim_end() && preview_omit == base_omit
+        let mut preview = if preview_filter == filter
+            && preview_rest.trim_end() == rest.trim_end()
+            && preview_omit == base_omit
         {
             base
         } else {
@@ -2384,6 +2426,7 @@ impl PaletteState {
                 setup,
                 &selected,
                 &opener_place,
+                preview_filter,
                 preview_rest,
                 Some(active.kind),
                 preview_omit,
@@ -2440,6 +2483,28 @@ impl PaletteState {
             NewRowRef::Profile(idx) => setup.profiles.get(idx).map(SelectedNewRow::Profile),
             NewRowRef::Team(idx) => setup.teams.get(idx).map(SelectedNewRow::Team),
         }
+    }
+
+    pub(super) fn live_team_lanes(&self, team: &str) -> Vec<String> {
+        let mut lanes: Vec<String> = Vec::new();
+        for card in &self.cards {
+            if card.pane.is_none() {
+                continue;
+            }
+            let Some(cohort) = &card.cohort else {
+                continue;
+            };
+            if cohort.team != team || cohort.live_count == 0 {
+                continue;
+            }
+            if let Some(lane) = cohort.lane.as_deref()
+                && !lanes.iter().any(|existing| existing == lane)
+            {
+                lanes.push(lane.to_owned());
+            }
+        }
+        lanes.sort();
+        lanes
     }
 
     pub(super) fn live_team_count(&self, team: &str) -> usize {
@@ -2720,7 +2785,11 @@ impl PaletteState {
             (KeyCode::Esc, _) => self.handle_esc(),
             (KeyCode::Tab, _) => {
                 if self.mode() == Mode::New {
-                    self.open_field(FormField::Model, self.input_mode, self.input_mode);
+                    let entries = self.entries();
+                    if let Some(base) = self.resolve_committed_new_draft(&entries) {
+                        let first = FormField::first(&base.summary);
+                        self.open_field(first, self.input_mode, self.input_mode);
+                    }
                 } else if self.mode() == Mode::Cards {
                     self.open_card_actions();
                 }
@@ -2963,11 +3032,26 @@ impl PaletteState {
             self.notice = removal_notice;
             return;
         }
-        let mut new_cursor = self.cursor.min(new_query.len());
+        let prev_row_id = self.selected_entry_id();
+        let old_raw = self.query.strip_prefix('+').unwrap_or("");
+        let (old_filter, _) = split_new_query(old_raw);
+        let (new_filter, _) = split_new_query(&updated_raw);
+        let mut new_cursor = if old_filter.is_empty() && !new_filter.is_empty() {
+            let filter_end =
+                new_filter.as_ptr() as usize - updated_raw.as_ptr() as usize + new_filter.len();
+            1 + filter_end
+        } else {
+            self.cursor.min(new_query.len())
+        };
         while new_cursor > 0 && !new_query.is_char_boundary(new_cursor) {
             new_cursor -= 1;
         }
         self.apply_query_edit(new_query, new_cursor);
+        if let Some(prev_id) = prev_row_id
+            && let Some(idx) = self.entries().iter().position(|entry| entry.id == prev_id)
+        {
+            self.selected = idx;
+        }
         self.notice = removal_notice;
     }
 
@@ -3004,8 +3088,12 @@ impl PaletteState {
         if !active.touched {
             return;
         }
+        let entries = self.entries();
+        let Some(selected) = self.selected_new_row(&entries) else {
+            return;
+        };
         let raw = self.query.strip_prefix('+').unwrap_or("");
-        let updated_raw = apply_text_field_to_query(raw, active.kind, &active.text);
+        let updated_raw = apply_text_field_to_query(raw, active.kind, &active.text, &selected);
         self.commit_raw_query(updated_raw, None);
         self.preview_trigger = PreviewTrigger::Immediate;
     }
@@ -3018,8 +3106,12 @@ impl PaletteState {
         else {
             return;
         };
+        let entries = self.entries();
+        let Some(selected) = self.selected_new_row(&entries) else {
+            return;
+        };
         let raw = self.query.strip_prefix('+').unwrap_or("");
-        let updated_raw = apply_text_field_to_query(raw, FormField::Prompt, &text);
+        let updated_raw = apply_text_field_to_query(raw, FormField::Prompt, &text, &selected);
         self.commit_raw_query(updated_raw, None);
         if let Some(editor) = self.prompt_editor_mut() {
             editor.touched = false;
@@ -3667,8 +3759,17 @@ impl PaletteState {
                         if self.launch.is_loading() {
                             return KeyOutcome::Continue;
                         }
+                        let entries = self.entries();
+                        let is_team = matches!(
+                            self.selected_new_row(&entries),
+                            Some(SelectedNewRow::Team(_))
+                        );
                         let raw = self.query.strip_prefix('+').unwrap_or("").to_owned();
-                        let updated_raw = add_existing_to_query(&raw, &name);
+                        let updated_raw = if is_team {
+                            add_existing_to_team_query(&raw, &name)
+                        } else {
+                            add_existing_to_query(&raw, &name)
+                        };
                         self.close_takeover();
                         self.commit_raw_query(updated_raw, None);
                         if self.selected_action().is_some() {
@@ -4612,12 +4713,17 @@ impl PaletteState {
                     )
                 {
                     let raw = self.query.strip_prefix('+').unwrap_or("");
-                    let retry_raw = add_existing_to_query(raw, name);
-                    let (_, retry_rest) = split_new_query(&retry_raw);
+                    let retry_raw = if matches!(selected, SelectedNewRow::Team(_)) {
+                        add_existing_to_team_query(raw, name)
+                    } else {
+                        add_existing_to_query(raw, name)
+                    };
+                    let (retry_filter, retry_rest) = split_new_query(&retry_raw);
                     let retry_draft = self.resolve_draft_for_row(
                         setup,
                         &selected,
                         &opener_place,
+                        retry_filter,
                         retry_rest,
                         None,
                         false,

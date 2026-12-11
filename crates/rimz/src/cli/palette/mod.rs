@@ -44,7 +44,9 @@ use rimz::tui::{BracketedPaste, MouseCapture, Screen, TerminalModeGuard};
 use rimz::workspace::ResolvedWorkspace;
 use serde::{Deserialize, Serialize};
 
-use crate::cli::agents_cmd::draft::{DraftParse, DraftPlace, LaunchDraft, Slot, set_flag};
+use crate::cli::agents_cmd::draft::{
+    DraftParse, DraftPlace, LaunchDraft, Slot, TeamDraft, TeamDraftParse, set_flag,
+};
 
 use super::usage::UsageError;
 use super::{Ctx, GlobalFlags};
@@ -276,6 +278,14 @@ fn extract_prompt_and_target(args: &[String]) -> Option<(String, String)> {
     let [cmd, sub, target, rest @ ..] = args else {
         return None;
     };
+    if cmd == "teams" && sub == "launch" {
+        let TeamDraftParse::Ready(draft) = TeamDraft::parse(&command_line(args)) else {
+            return None;
+        };
+        let slots = draft.slots();
+        let prompt = slots.prompt.filter(|text| !text.is_empty())?;
+        return (!slots.team.is_empty()).then(|| (slots.team.to_owned(), prompt.to_owned()));
+    }
     if cmd != "agents" || sub != "launch" || target.is_empty() {
         return None;
     }
