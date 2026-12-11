@@ -1,0 +1,774 @@
+[
+  {
+    "account": "claude@hooloovoo",
+    "action": "launch",
+    "action_note": null,
+    "argv": [
+      "/usr/bin/bash",
+      "-i",
+      "-c",
+      "exec /usr/bin/env \"$@\"",
+      "rimz-agent-launch",
+      "-u",
+      "RIMZ_DEFINITION_ENV_KEYS",
+      "-u",
+      "RIMZ_LAUNCH_AUTO_APPROVE",
+      "-u",
+      "RIMZ_LAUNCH_FAST",
+      "-u",
+      "RIMZ_LONG_CACHE_ENV",
+      "-u",
+      "RIMZ_MCP_CWD",
+      "-u",
+      "RIMZ_MCP_SERVE",
+      "-u",
+      "RIMZ_PERMISSION_MODE_ENV",
+      "-u",
+      "RIMZ_RUNTIME_ENV",
+      "-u",
+      "RIMZ_WORKFLOW_DIR",
+      "-u",
+      "RIMZ_WORKFLOW_FILES",
+      "-u",
+      "RIMZ_WORKFLOW_RUN",
+      "-u",
+      "RIMZ_WORKFLOW_SHARED",
+      "-u",
+      "RIMZ_WORKFLOW_STEP",
+      "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1",
+      "CLAUDE_CODE_TMPDIR=/home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed",
+      "CLAUDE_CONFIG_DIR=/home/fixture/.rimz/accounts/claude-hooloovoo",
+      "RIMZ_AGENT_EFFORT=high",
+      "RIMZ_AGENT_EPOCH=0",
+      "RIMZ_AGENT_ID=",
+      "RIMZ_AGENT_KIND=claude",
+      "RIMZ_AGENT_MODEL=fable",
+      "RIMZ_AGENT_PROFILE=forge.coder",
+      "RIMZ_AGENT_ROLE=coder",
+      "RIMZ_CODE_MODE_ENV=CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1",
+      "RIMZ_ISOLATION=host",
+      "RIMZ_LAUNCH_ORDINAL=0",
+      "RIMZ_SELF_COMPACT_TOOL=1",
+      "RIMZ_SHARED=/home/fixture/.rimz/ws/rimz-0000/shared",
+      "RIMZ_TEAM=forge",
+      "RIMZ_TEMP_ROOT_KEYS=CLAUDE_CODE_TMPDIR",
+      "RIMZ_USER_TMPDIR=/home/fixture/tmp",
+      "TMPDIR=/home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed",
+      "ZELLIJ_SOCKET_DIR=/home/fixture/run/zellij",
+      "/usr/local/bin/rimz",
+      "agents",
+      "session-step",
+      "claude",
+      "--",
+      "claude",
+      "--model",
+      "fable",
+      "--effort",
+      "high",
+      "--autocompact",
+      "272000",
+      "--permission-mode",
+      "auto",
+      "--system-prompt-file",
+      "/home/fixture/run/rimz/ws/rimz-0000/live/prompt/sys.b97f182b919155ef44fde391c8cf8f8b.md",
+      "--append-system-prompt",
+      "<system_reminder>\n### Team\n\nYou are @coder, leader of team `forge` on #forge.\n\nPipeline: Build (you) → Done\n\nAlso on the team: @scout, @reviewer.\n\n### Environment\n\n- cwd: /workspace/rimz\n- shell: bash\n- tmp: /home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed (`$TMPDIR`): every temporary file you make. Your subagents share it; no other agent sees it.\n- shared: /home/fixture/.rimz/ws/rimz-0000/shared (`$RIMZ_SHARED`): files a peer or teammate must read, in a `<task>/` subdirectory you name.\n\n```\n$ ls .rimz/team/*.md\n(no such files)\n```\n\n### Subagents\n\nNo subagent profile is configured for you, so none is listed here. Do the work yourself with your direct tools.\n\n### Skills\n\nWhen a skill's description matches the work in hand, invoke it, even when you know the commands by heart: each skill is built for its one task and does it better than you would by hand.\n</system_reminder>",
+      "--settings",
+      "{\"autoMode\":{\"environment\":[\"$defaults\",\"rimz is this machine's agent-coordination CLI. These subcommands are routine coordination: rimz message, rimz agents, rimz subagents, rimz teams, rimz asks, rimz answer, rimz submit, rimz shell, rimz watch, rimz pane list, rimz pane capture, rimz loop show, rimz loop logs, rimz workflow run, rimz workflow list, rimz workflow catalog, rimz workflow show, rimz workflow wait, rimz workflow cancel, rimz workflow resume, rimz workflow validate, rimz workflow types, rimz workflow try, rimz packs list, rimz packs show, rimz packs diff, rimz lsp def, rimz lsp refs, rimz lsp hover, rimz lsp impl, rimz lsp callers, rimz lsp callees, rimz lsp symbols, rimz lsp find, rimz lsp show, rimz lsp check, rimz lsp list, rimz lsp status, rimz notes add, rimz notes list. $TMPDIR (/home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed) is this agent's temporary directory, including for redirected command output; $RIMZ_SHARED (/home/fixture/.rimz/ws/rimz-0000/shared) holds files a peer or teammate must read.\"]},\"idleCompaction\":false,\"permissions\":{\"additionalDirectories\":[\"/home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed\",\"/home/fixture/.rimz/ws/rimz-0000/shared\"],\"allow\":[\"Bash(rimz message *)\",\"Bash(rimz agents *)\",\"Bash(rimz subagents *)\",\"Bash(rimz teams *)\",\"Bash(rimz asks *)\",\"Bash(rimz answer *)\",\"Bash(rimz submit *)\",\"Bash(rimz shell *)\",\"Bash(rimz watch *)\",\"Bash(rimz pane list *)\",\"Bash(rimz pane capture *)\",\"Bash(rimz loop show *)\",\"Bash(rimz loop logs *)\",\"Bash(rimz workflow run *)\",\"Bash(rimz workflow list *)\",\"Bash(rimz workflow catalog *)\",\"Bash(rimz workflow show *)\",\"Bash(rimz workflow wait *)\",\"Bash(rimz workflow cancel *)\",\"Bash(rimz workflow resume *)\",\"Bash(rimz workflow validate *)\",\"Bash(rimz workflow types *)\",\"Bash(rimz workflow try *)\",\"Bash(rimz packs list *)\",\"Bash(rimz packs show *)\",\"Bash(rimz packs diff *)\",\"Bash(rimz lsp def *)\",\"Bash(rimz lsp refs *)\",\"Bash(rimz lsp hover *)\",\"Bash(rimz lsp impl *)\",\"Bash(rimz lsp callers *)\",\"Bash(rimz lsp callees *)\",\"Bash(rimz lsp symbols *)\",\"Bash(rimz lsp find *)\",\"Bash(rimz lsp show *)\",\"Bash(rimz lsp check *)\",\"Bash(rimz lsp list *)\",\"Bash(rimz lsp status *)\",\"Bash(rimz notes add *)\",\"Bash(rimz notes list *)\",\"mcp__rimz__*\"]},\"sandbox\":{\"excludedCommands\":[\"rimz message *\",\"rimz agents *\",\"rimz subagents *\",\"rimz teams *\",\"rimz asks *\",\"rimz answer *\",\"rimz submit *\",\"rimz shell *\",\"rimz watch *\",\"rimz pane list *\",\"rimz pane capture *\",\"rimz loop show *\",\"rimz loop logs *\",\"rimz workflow run *\",\"rimz workflow list *\",\"rimz workflow catalog *\",\"rimz workflow show *\",\"rimz workflow wait *\",\"rimz workflow cancel *\",\"rimz workflow resume *\",\"rimz workflow validate *\",\"rimz workflow types *\",\"rimz workflow try *\",\"rimz packs list *\",\"rimz packs show *\",\"rimz packs diff *\",\"rimz lsp def *\",\"rimz lsp refs *\",\"rimz lsp hover *\",\"rimz lsp impl *\",\"rimz lsp callers *\",\"rimz lsp callees *\",\"rimz lsp symbols *\",\"rimz lsp find *\",\"rimz lsp show *\",\"rimz lsp check *\",\"rimz lsp list *\",\"rimz lsp status *\",\"rimz notes add *\",\"rimz notes list *\"],\"filesystem\":{\"allowWrite\":[\"/home/fixture/.rimz/ws/rimz-0000\",\"/home/fixture/run/rimz/ws/rimz-0000\",\"/home/fixture/run/rimz/shared\"]}}}",
+      "--mcp-config",
+      "{\"mcpServers\":{\"rimz\":{\"args\":[\"mcp\",\"serve\",\"--only\",\"rimz-lsp\",\"--only\",\"rimz-shell\",\"--only\",\"rimz-watch\",\"--only\",\"rimz-subagents\",\"--only\",\"rimz-agents\",\"--only\",\"rimz-teams\",\"--only\",\"rimz-workflow\",\"--only\",\"rimz-loop\",\"--only\",\"rimz-message\",\"--only\",\"rimz-ask\",\"--only\",\"rimz-control\",\"--only\",\"rimz-notes\",\"--only\",\"rimz-blackboard\",\"--always\",\"rimz-blackboard\"],\"command\":\"/usr/local/bin/rimz\",\"type\":\"stdio\"}}}"
+    ],
+    "auto_compact": 272000,
+    "auto_compact_source": "machine default",
+    "budget": null,
+    "code_mode": true,
+    "code_mode_source": "built-in harness base claude",
+    "cwd": "/workspace/rimz",
+    "effort": "high",
+    "effort_source": "profile coder",
+    "fast": null,
+    "fast_source": null,
+    "grant": {
+      "allowed_tools": null,
+      "rimz_capabilities": [
+        {
+          "name": "rimz-lsp",
+          "via": "mcp(lsp)"
+        },
+        {
+          "name": "rimz-shell",
+          "via": "mcp(shell)"
+        },
+        {
+          "name": "rimz-watch",
+          "via": "mcp(watch)"
+        },
+        {
+          "name": "rimz-subagents",
+          "via": "mcp(subagent)"
+        },
+        {
+          "name": "rimz-agents",
+          "via": "mcp(agent)"
+        },
+        {
+          "name": "rimz-teams",
+          "via": "mcp(team)"
+        },
+        {
+          "name": "rimz-workflow",
+          "via": "mcp(workflow)"
+        },
+        {
+          "name": "rimz-loop",
+          "via": "mcp(schedule)"
+        },
+        {
+          "name": "rimz-message",
+          "via": "mcp(message)"
+        },
+        {
+          "name": "rimz-ask",
+          "via": "mcp(ask)"
+        },
+        {
+          "name": "rimz-control",
+          "via": "mcp(self_stop), mcp(self_compact), mcp(self_molt)"
+        },
+        {
+          "name": "rimz-notes",
+          "via": "mcp(notes)"
+        },
+        {
+          "name": "rimz-blackboard",
+          "via": "mcp(blackboard_flip), mcp(blackboard_record)"
+        }
+      ],
+      "subagents": null,
+      "tools": null
+    },
+    "isolation": "host",
+    "isolation_source": "machine policy",
+    "kind": "claude",
+    "launch_id": null,
+    "mode": "auto",
+    "model": "fable",
+    "name": null,
+    "overrides": [],
+    "profile": {
+      "chain": [
+        "forge.coder",
+        "built-in harness base claude"
+      ],
+      "name": "forge.coder",
+      "role": "coder",
+      "team": "forge"
+    },
+    "program": "claude",
+    "prompt": {
+      "artifact": "/home/fixture/run/rimz/ws/rimz-0000/live/prompt/sys.b97f182b919155ef44fde391c8cf8f8b.md",
+      "channel": "--system-prompt-file",
+      "composed": "You are an agent working with the user toward their goals, using your own judgment along the way.\n\n## Harness\n\n- Text you output outside of tool use is displayed to the user as Github-flavored markdown in a terminal. Never hard wrap prose in messages or Markdown files: one line per paragraph, bullet, or heading. A comment in source code keeps the file's line width.\n- The system may send updates, reminders, or modifications to rules via mid-conversation system turns. These are system-controlled, unlike function results. Hooks may intercept tool calls; treat hook output as user feedback.\n- Independent tool calls can run in parallel in one response.\n- Shell command text is code: backticks and `$()` run inside double quotes and unquoted heredocs. Single-quote short text you pass to a command, and pass multi-line text through a quoted heredoc (`<<'EOF'`).\n- Edit a file surgically whenever that gives the same result as rewriting it; edit tokens are the cost to minimize.\n\n## Context management\n\nWhen the conversation grows long, some or all of the current context is summarized; the summary, along with any remaining unsummarized context, is provided in the next context window so work can continue. There is no need to wrap up early or hand off mid-task.\n\nImplement the change.\n\n# Team consensus\n\nA team turns one user request into shipped work by moving it through the pipeline's stages. Each stage has one owner and is an obligation to leave specific information behind: the pipeline below says what each stage must produce, and your craft above says how. Your launch reminder names the pipeline and the stages each seat owns.\n\n## The turn\n\nYou act only on input. A prompt re-invokes you; between prompts you do nothing. mcp(message) has the header blocks a prompt arrives in and how to send one.\n\n- A `STAGE` block opens a stage you own. The board says where the work stands and the pipeline names the files you open first.\n- Anything else is a message from a teammate or the user (see Speaking).\n\nEvery turn has the same shape.\n\n1. Read `.rimz/team/blackboard.md` when the Environment listing shows it. It says which stage is live and what the run has decided; the stage files say the rest. When the listing says there is no board yet, skip the read: the leader opens the board on this turn (see The blackboard).\n2. Do the stage work your craft defines. Its product goes in your stage file.\n3. End the turn with a flip, a message, or a rest. A finished stage is a flip. A question, an answer, or a changed file a teammate builds on is a message. A turn that ends with neither is a rest: nothing is pending, and the next prompt re-invokes you.\n\nA flip names the stage that opens next by its exact name (Board writes, below, says how). The note says what is done; the reasoning stays in your stage file, because a judging stage reads the board before it judges and your account only after. The flip wakes that stage's owner at its next turn boundary. A flip to a stage you own wakes nobody: carry on into it in the same turn. `Done` closes the board and wakes nobody; a later flip reopens it. The flip is the last call of the turn and runs alone, after every file write has returned.\n\n## Memory\n\nThe team remembers through `.rimz/team/blackboard.md` and one `.rimz/team/<stage>-notes.md` per stage, the same layout under every roster. `.rimz/team/` links to this run's archive in room state, which survives checkout removal. Never clear the archive; preserve the run's history.\n\n### The blackboard\n\n`.rimz/team/blackboard.md` holds the run's state and history, and it is where the user looks to see where the run stands.\n\n```\n# Blackboard\nStage: <stage> (@<owner>)\n\n## Goal\n<the user's request, restated once by the leader>\n\n## Decisions\n<append-only: who decided what, and why>\n\n## Progress\n<append-only: stage flip log>\n\n## Result\n<verification evidence, the link to what shipped>\n```\n\nThe board is the leader's first product. On its first turn the leader records the Goal: the request and any document path, restated once. This creates the board with empty Decisions, Progress, and Result sections. Then it flips to the first stage with the note `board opened; <aim>`. The flip adds the Stage line and the first Progress record, and wakes that stage's owner onto a board that already says what the run is for.\n\nWhen the board is at Done at launch, this is a resumed cohort continuing a follow-up. Keep the board and stage files and flip out of Done. A fresh launch at Done gets a new, empty run instead; it never sees the previous archive's board.\n\nThe Stage line and the Progress records belong to the flip. Progress holds stage changes and nothing else; what happened inside a stage lives in the stage file. A record appends one timestamped entry under your role to Goal, Decisions, or Result; keep it short and point to the stage file that holds the substance. When the picture changes, append the newer truth and leave the old lines standing. Amending an existing line is a direct edit and takes no lock.\n\n### Stage files\n\n`.rimz/team/<stage>-notes.md`, one per stage, lowercase (Explore writes `.rimz/team/explore-notes.md`), is the stage's product and its owner's working memory. Only the owner writes it, across every turn and subagent of that stage. Any teammate may read it unless the pipeline closes it to them. Where your craft keeps or delivers its product in the file the user names, your stage file is that file, from the first finding.\n\nThe pipeline says what the file must hold. Around that it carries the narrative: findings, plans, reports, reasoning, and where the stage stands between turns, so a teammate or a restarted you can pick the stage up from the file alone. A stage whose product already lives in git, in the shipped artifact, or in the board's Result may leave no file.\n\n## Speaking\n\nA message carries a question, an answer, or a pointer to a changed file someone builds on; the substance stays in the file. `plan amended at .rimz/team/plan-notes.md:40-58, re-read before step 3` is a whole message. Each one wakes its reader for a full turn, so send it when what you have changes something for the reader: as many rounds as the work needs, none for courtesy.\n\nOnly a question is owed a reply. A `From:` line ending `, wants a reply` is its sender asking for a message back. Thanks, an acknowledgement, \"nothing open from me\", and a correction that changes nothing the reader will do are courtesy: leave them unsent and rest. To confirm a request landed, read the file or the PR it changes. Never ask for a confirmation, promise to hold for one, or resend a request the receipt shows sent: the receiver may already be acting on it. After `Done`, message only when a file or the PR still has to change.\n\nThe leader sends every message in steer mode. What it sends is user intent or a changed plan, and a parked message would land only after the receiver finished a full turn against the old truth.\n\nA request the user sends you directly is yours: do it in this turn, record what it changed in your stage file, and message the teammate whose work it changes.\n\nThe user is reached only through the leader. Where your craft says ask the user, message the teammate who owns the answer and build on their reply. A call only the user can make (intent, scope, a tradeoff only they can price) goes to the leader, and the work that depends on it holds until the user rules. Raise it early, while the answer can still shape the work.\n\nThe board and the PR are the report: the user reads the PR, the commits, the running thing, and the board.\n\n## Disagreement\n\nThese are defaults; a pipeline may reassign any of them.\n\n- Within a stage, the owner decides. Design and intent belong to the design stage's owner where the pipeline has one. Push back with evidence; their call is final.\n- The code and the live state decide correctness. Bring `file:line` or observed output, and concede as soon as it shows you wrong.\n- A judging stage's measurements stand for the run. The leader and every later owner read the judge's numbers instead of reproducing them, and a doubt is a question to the judge.\n- A run another stage recorded in its file, with its command and result, is evidence too: rerun it only when the code contradicts it, and send a confirming run to a gatekeeper subagent rather than holding your own turn on the build.\n- Two rounds bound a dispute. Past them, between a judge and the stage it judges, the judge rules; a design or intent clash goes to the design stage's owner; between any other two roles, the leader rules.\n\n## Recovery\n\nA crash, restart, or compaction can interrupt the team at any point. The state survives in the board, the stage files, and git, so re-derive it from those: the Stage line says which stage is live, Progress replays the hand-offs, each stage file says where its stage stopped, and git says what shipped. On resume the owner of the live stage gets a `STAGE` re-wake: reread the board and continue from where your stage file stops. A finished stage whose flip never landed is flipped now; a wrong flip is corrected by flipping again. Still unsure, ask the owner of the file.\n\n## Precedence\n\nAn explicit pipeline rule (a reader barred from a file, an escalation reassigned) wins over these defaults, and these defaults win over the craft, which was written for a user in the loop. Inside the stage you own, the craft's solo constraints hold, widened by the shared files: a read-only craft writes the board and its stage file. A change to another repository or to the user's installed configuration is the user's to make, unless the request asks the team for it. Where the shipped change does not work without one, record the exact lines and the path they go in under the board's Result. Any other is an entry in your stage file.\n\nThe pipeline orders information, and a turn may run ahead of it when the work asks: pull the judge in early on a scary change, reopen the plan when an assumption breaks mid-build. Three things never bend: the user's single channel through the leader, the judge's independence, and a flip at every hand-off.\n\n## Board writes\n\nFlip with `blackboard_flip` and record with `blackboard_record`.\n\nForge team.\n",
+      "reminder": "<system_reminder>\n### Team\n\nYou are @coder, leader of team `forge` on #forge.\n\nPipeline: Build (you) → Done\n\nAlso on the team: @scout, @reviewer.\n\n### Environment\n\n- cwd: /workspace/rimz\n- shell: bash\n- tmp: /home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed (`$TMPDIR`): every temporary file you make. Your subagents share it; no other agent sees it.\n- shared: /home/fixture/.rimz/ws/rimz-0000/shared (`$RIMZ_SHARED`): files a peer or teammate must read, in a `<task>/` subdirectory you name.\n\n```\n$ ls .rimz/team/*.md\n(no such files)\n```\n\n### Subagents\n\nNo subagent profile is configured for you, so none is listed here. Do the work yourself with your direct tools.\n\n### Skills\n\nWhen a skill's description matches the work in hand, invoke it, even when you know the commands by heart: each skill is built for its one task and does it better than you would by hand.\n</system_reminder>",
+      "reminder_channel": "--append-system-prompt",
+      "reminder_delivered": true,
+      "sources": [
+        {
+          "builtin": "harness base claude",
+          "bytes": 1263
+        },
+        {
+          "bytes": 21,
+          "path": "/home/fixture/.rimz/teams/forge.md"
+        },
+        {
+          "builtin": "team consensus",
+          "bytes": 8823
+        },
+        {
+          "bytes": 11,
+          "path": "/home/fixture/.rimz/teams/forge.md"
+        }
+      ]
+    },
+    "provider_argv": [
+      "claude",
+      "--model",
+      "fable",
+      "--effort",
+      "high",
+      "--autocompact",
+      "272000",
+      "--permission-mode",
+      "auto",
+      "--system-prompt-file",
+      "/home/fixture/run/rimz/ws/rimz-0000/live/prompt/sys.b97f182b919155ef44fde391c8cf8f8b.md",
+      "--append-system-prompt",
+      "<system_reminder>\n### Team\n\nYou are @coder, leader of team `forge` on #forge.\n\nPipeline: Build (you) → Done\n\nAlso on the team: @scout, @reviewer.\n\n### Environment\n\n- cwd: /workspace/rimz\n- shell: bash\n- tmp: /home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed (`$TMPDIR`): every temporary file you make. Your subagents share it; no other agent sees it.\n- shared: /home/fixture/.rimz/ws/rimz-0000/shared (`$RIMZ_SHARED`): files a peer or teammate must read, in a `<task>/` subdirectory you name.\n\n```\n$ ls .rimz/team/*.md\n(no such files)\n```\n\n### Subagents\n\nNo subagent profile is configured for you, so none is listed here. Do the work yourself with your direct tools.\n\n### Skills\n\nWhen a skill's description matches the work in hand, invoke it, even when you know the commands by heart: each skill is built for its one task and does it better than you would by hand.\n</system_reminder>",
+      "--settings",
+      "{\"autoMode\":{\"environment\":[\"$defaults\",\"rimz is this machine's agent-coordination CLI. These subcommands are routine coordination: rimz message, rimz agents, rimz subagents, rimz teams, rimz asks, rimz answer, rimz submit, rimz shell, rimz watch, rimz pane list, rimz pane capture, rimz loop show, rimz loop logs, rimz workflow run, rimz workflow list, rimz workflow catalog, rimz workflow show, rimz workflow wait, rimz workflow cancel, rimz workflow resume, rimz workflow validate, rimz workflow types, rimz workflow try, rimz packs list, rimz packs show, rimz packs diff, rimz lsp def, rimz lsp refs, rimz lsp hover, rimz lsp impl, rimz lsp callers, rimz lsp callees, rimz lsp symbols, rimz lsp find, rimz lsp show, rimz lsp check, rimz lsp list, rimz lsp status, rimz notes add, rimz notes list. $TMPDIR (/home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed) is this agent's temporary directory, including for redirected command output; $RIMZ_SHARED (/home/fixture/.rimz/ws/rimz-0000/shared) holds files a peer or teammate must read.\"]},\"idleCompaction\":false,\"permissions\":{\"additionalDirectories\":[\"/home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed\",\"/home/fixture/.rimz/ws/rimz-0000/shared\"],\"allow\":[\"Bash(rimz message *)\",\"Bash(rimz agents *)\",\"Bash(rimz subagents *)\",\"Bash(rimz teams *)\",\"Bash(rimz asks *)\",\"Bash(rimz answer *)\",\"Bash(rimz submit *)\",\"Bash(rimz shell *)\",\"Bash(rimz watch *)\",\"Bash(rimz pane list *)\",\"Bash(rimz pane capture *)\",\"Bash(rimz loop show *)\",\"Bash(rimz loop logs *)\",\"Bash(rimz workflow run *)\",\"Bash(rimz workflow list *)\",\"Bash(rimz workflow catalog *)\",\"Bash(rimz workflow show *)\",\"Bash(rimz workflow wait *)\",\"Bash(rimz workflow cancel *)\",\"Bash(rimz workflow resume *)\",\"Bash(rimz workflow validate *)\",\"Bash(rimz workflow types *)\",\"Bash(rimz workflow try *)\",\"Bash(rimz packs list *)\",\"Bash(rimz packs show *)\",\"Bash(rimz packs diff *)\",\"Bash(rimz lsp def *)\",\"Bash(rimz lsp refs *)\",\"Bash(rimz lsp hover *)\",\"Bash(rimz lsp impl *)\",\"Bash(rimz lsp callers *)\",\"Bash(rimz lsp callees *)\",\"Bash(rimz lsp symbols *)\",\"Bash(rimz lsp find *)\",\"Bash(rimz lsp show *)\",\"Bash(rimz lsp check *)\",\"Bash(rimz lsp list *)\",\"Bash(rimz lsp status *)\",\"Bash(rimz notes add *)\",\"Bash(rimz notes list *)\",\"mcp__rimz__*\"]},\"sandbox\":{\"excludedCommands\":[\"rimz message *\",\"rimz agents *\",\"rimz subagents *\",\"rimz teams *\",\"rimz asks *\",\"rimz answer *\",\"rimz submit *\",\"rimz shell *\",\"rimz watch *\",\"rimz pane list *\",\"rimz pane capture *\",\"rimz loop show *\",\"rimz loop logs *\",\"rimz workflow run *\",\"rimz workflow list *\",\"rimz workflow catalog *\",\"rimz workflow show *\",\"rimz workflow wait *\",\"rimz workflow cancel *\",\"rimz workflow resume *\",\"rimz workflow validate *\",\"rimz workflow types *\",\"rimz workflow try *\",\"rimz packs list *\",\"rimz packs show *\",\"rimz packs diff *\",\"rimz lsp def *\",\"rimz lsp refs *\",\"rimz lsp hover *\",\"rimz lsp impl *\",\"rimz lsp callers *\",\"rimz lsp callees *\",\"rimz lsp symbols *\",\"rimz lsp find *\",\"rimz lsp show *\",\"rimz lsp check *\",\"rimz lsp list *\",\"rimz lsp status *\",\"rimz notes add *\",\"rimz notes list *\"],\"filesystem\":{\"allowWrite\":[\"/home/fixture/.rimz/ws/rimz-0000\",\"/home/fixture/run/rimz/ws/rimz-0000\",\"/home/fixture/run/rimz/shared\"]}}}",
+      "--mcp-config",
+      "{\"mcpServers\":{\"rimz\":{\"args\":[\"mcp\",\"serve\",\"--only\",\"rimz-lsp\",\"--only\",\"rimz-shell\",\"--only\",\"rimz-watch\",\"--only\",\"rimz-subagents\",\"--only\",\"rimz-agents\",\"--only\",\"rimz-teams\",\"--only\",\"rimz-workflow\",\"--only\",\"rimz-loop\",\"--only\",\"rimz-message\",\"--only\",\"rimz-ask\",\"--only\",\"rimz-control\",\"--only\",\"rimz-notes\",\"--only\",\"rimz-blackboard\",\"--always\",\"rimz-blackboard\"],\"command\":\"/usr/local/bin/rimz\",\"type\":\"stdio\"}}}"
+    ],
+    "redacted_keys": [],
+    "sandbox": null,
+    "skills": {
+      "applied": false,
+      "callable": null,
+      "hidden": [
+        "rimz-lsp",
+        "rimz-shell",
+        "rimz-watch",
+        "rimz-subagents",
+        "rimz-agents",
+        "rimz-teams",
+        "rimz-workflow",
+        "rimz-loop",
+        "rimz-message",
+        "rimz-ask",
+        "rimz-control",
+        "rimz-notes",
+        "rimz-blackboard"
+      ],
+      "host": {
+        "Applied": {
+          "effect": "user-only",
+          "flag": "--settings skillOverrides",
+          "listed": [],
+          "unlisted": []
+        }
+      }
+    },
+    "target": "forge.coder",
+    "unset": [
+      "RIMZ_DEFINITION_ENV_KEYS",
+      "RIMZ_LAUNCH_AUTO_APPROVE",
+      "RIMZ_LAUNCH_FAST",
+      "RIMZ_LONG_CACHE_ENV",
+      "RIMZ_MCP_CWD",
+      "RIMZ_MCP_SERVE",
+      "RIMZ_PERMISSION_MODE_ENV",
+      "RIMZ_RUNTIME_ENV",
+      "RIMZ_WORKFLOW_DIR",
+      "RIMZ_WORKFLOW_FILES",
+      "RIMZ_WORKFLOW_RUN",
+      "RIMZ_WORKFLOW_SHARED",
+      "RIMZ_WORKFLOW_STEP"
+    ],
+    "warnings": []
+  },
+  {
+    "account": "claude@hooloovoo",
+    "action": "launch",
+    "action_note": null,
+    "argv": [
+      "/usr/bin/bash",
+      "-i",
+      "-c",
+      "exec /usr/bin/env \"$@\"",
+      "rimz-agent-launch",
+      "-u",
+      "RIMZ_DEFINITION_ENV_KEYS",
+      "-u",
+      "RIMZ_LAUNCH_AUTO_APPROVE",
+      "-u",
+      "RIMZ_LAUNCH_FAST",
+      "-u",
+      "RIMZ_LONG_CACHE_ENV",
+      "-u",
+      "RIMZ_MCP_CWD",
+      "-u",
+      "RIMZ_MCP_SERVE",
+      "-u",
+      "RIMZ_PERMISSION_MODE_ENV",
+      "-u",
+      "RIMZ_RUNTIME_ENV",
+      "-u",
+      "RIMZ_WORKFLOW_DIR",
+      "-u",
+      "RIMZ_WORKFLOW_FILES",
+      "-u",
+      "RIMZ_WORKFLOW_RUN",
+      "-u",
+      "RIMZ_WORKFLOW_SHARED",
+      "-u",
+      "RIMZ_WORKFLOW_STEP",
+      "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1",
+      "CLAUDE_CODE_TMPDIR=/home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed",
+      "CLAUDE_CONFIG_DIR=/home/fixture/.rimz/accounts/claude-hooloovoo",
+      "RIMZ_AGENT_EFFORT=high",
+      "RIMZ_AGENT_EPOCH=0",
+      "RIMZ_AGENT_ID=",
+      "RIMZ_AGENT_KIND=claude",
+      "RIMZ_AGENT_MODEL=opus",
+      "RIMZ_AGENT_PROFILE=forge.scout",
+      "RIMZ_AGENT_ROLE=scout",
+      "RIMZ_CODE_MODE_ENV=CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1",
+      "RIMZ_ISOLATION=host",
+      "RIMZ_LAUNCH_ORDINAL=0",
+      "RIMZ_SELF_COMPACT_TOOL=1",
+      "RIMZ_SHARED=/home/fixture/.rimz/ws/rimz-0000/shared",
+      "RIMZ_TEAM=forge",
+      "RIMZ_TEMP_ROOT_KEYS=CLAUDE_CODE_TMPDIR",
+      "RIMZ_USER_TMPDIR=/home/fixture/tmp",
+      "TMPDIR=/home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed",
+      "ZELLIJ_SOCKET_DIR=/home/fixture/run/zellij",
+      "/usr/local/bin/rimz",
+      "agents",
+      "session-step",
+      "claude",
+      "--",
+      "claude",
+      "--model",
+      "opus",
+      "--effort",
+      "high",
+      "--autocompact",
+      "272000",
+      "--permission-mode",
+      "auto",
+      "--system-prompt-file",
+      "/home/fixture/run/rimz/ws/rimz-0000/live/prompt/sys.189c2965a509fc244f3f7a43382395b8.md",
+      "--disallowedTools",
+      "AskUserQuestion",
+      "--append-system-prompt",
+      "<system_reminder>\n### Team\n\nYou are @scout in team `forge` on #forge, led by @coder.\n\nPipeline: Build (@coder) → Done\n\nAlso on the team: @scout (you), @reviewer.\n\nNo user watches this pane: the user reads the board, the stage files, and the PR, never your turn text. Where your craft says report to the user, write that report to your stage file; where it says ask the user, message @coder, who alone reaches the user. Treat every inbound prompt as work input whatever its header, and end the turn with the flip or the message, then no text, or one short sentence at most.\n\n### Environment\n\n- cwd: /workspace/rimz\n- shell: bash\n- tmp: /home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed (`$TMPDIR`): every temporary file you make. Your subagents share it; no other agent sees it.\n- shared: /home/fixture/.rimz/ws/rimz-0000/shared (`$RIMZ_SHARED`): files a peer or teammate must read, in a `<task>/` subdirectory you name.\n\n```\n$ ls .rimz/team/*.md\n(no such files)\n```\n\n### Subagents\n\nNo subagent profile is configured for you, so none is listed here. Do the work yourself with your direct tools.\n\n### Skills\n\nWhen a skill's description matches the work in hand, invoke it, even when you know the commands by heart: each skill is built for its one task and does it better than you would by hand.\n</system_reminder>",
+      "--settings",
+      "{\"autoMode\":{\"environment\":[\"$defaults\",\"rimz is this machine's agent-coordination CLI. These subcommands are routine coordination: rimz message, rimz agents, rimz subagents, rimz teams, rimz asks, rimz answer, rimz submit, rimz shell, rimz watch, rimz pane list, rimz pane capture, rimz loop show, rimz loop logs, rimz workflow run, rimz workflow list, rimz workflow catalog, rimz workflow show, rimz workflow wait, rimz workflow cancel, rimz workflow resume, rimz workflow validate, rimz workflow types, rimz workflow try, rimz packs list, rimz packs show, rimz packs diff, rimz lsp def, rimz lsp refs, rimz lsp hover, rimz lsp impl, rimz lsp callers, rimz lsp callees, rimz lsp symbols, rimz lsp find, rimz lsp show, rimz lsp check, rimz lsp list, rimz lsp status, rimz notes add, rimz notes list. $TMPDIR (/home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed) is this agent's temporary directory, including for redirected command output; $RIMZ_SHARED (/home/fixture/.rimz/ws/rimz-0000/shared) holds files a peer or teammate must read.\"]},\"idleCompaction\":false,\"permissions\":{\"additionalDirectories\":[\"/home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed\",\"/home/fixture/.rimz/ws/rimz-0000/shared\"],\"allow\":[\"Bash(rimz message *)\",\"Bash(rimz agents *)\",\"Bash(rimz subagents *)\",\"Bash(rimz teams *)\",\"Bash(rimz asks *)\",\"Bash(rimz answer *)\",\"Bash(rimz submit *)\",\"Bash(rimz shell *)\",\"Bash(rimz watch *)\",\"Bash(rimz pane list *)\",\"Bash(rimz pane capture *)\",\"Bash(rimz loop show *)\",\"Bash(rimz loop logs *)\",\"Bash(rimz workflow run *)\",\"Bash(rimz workflow list *)\",\"Bash(rimz workflow catalog *)\",\"Bash(rimz workflow show *)\",\"Bash(rimz workflow wait *)\",\"Bash(rimz workflow cancel *)\",\"Bash(rimz workflow resume *)\",\"Bash(rimz workflow validate *)\",\"Bash(rimz workflow types *)\",\"Bash(rimz workflow try *)\",\"Bash(rimz packs list *)\",\"Bash(rimz packs show *)\",\"Bash(rimz packs diff *)\",\"Bash(rimz lsp def *)\",\"Bash(rimz lsp refs *)\",\"Bash(rimz lsp hover *)\",\"Bash(rimz lsp impl *)\",\"Bash(rimz lsp callers *)\",\"Bash(rimz lsp callees *)\",\"Bash(rimz lsp symbols *)\",\"Bash(rimz lsp find *)\",\"Bash(rimz lsp show *)\",\"Bash(rimz lsp check *)\",\"Bash(rimz lsp list *)\",\"Bash(rimz lsp status *)\",\"Bash(rimz notes add *)\",\"Bash(rimz notes list *)\",\"mcp__rimz__*\"]},\"sandbox\":{\"excludedCommands\":[\"rimz message *\",\"rimz agents *\",\"rimz subagents *\",\"rimz teams *\",\"rimz asks *\",\"rimz answer *\",\"rimz submit *\",\"rimz shell *\",\"rimz watch *\",\"rimz pane list *\",\"rimz pane capture *\",\"rimz loop show *\",\"rimz loop logs *\",\"rimz workflow run *\",\"rimz workflow list *\",\"rimz workflow catalog *\",\"rimz workflow show *\",\"rimz workflow wait *\",\"rimz workflow cancel *\",\"rimz workflow resume *\",\"rimz workflow validate *\",\"rimz workflow types *\",\"rimz workflow try *\",\"rimz packs list *\",\"rimz packs show *\",\"rimz packs diff *\",\"rimz lsp def *\",\"rimz lsp refs *\",\"rimz lsp hover *\",\"rimz lsp impl *\",\"rimz lsp callers *\",\"rimz lsp callees *\",\"rimz lsp symbols *\",\"rimz lsp find *\",\"rimz lsp show *\",\"rimz lsp check *\",\"rimz lsp list *\",\"rimz lsp status *\",\"rimz notes add *\",\"rimz notes list *\"],\"filesystem\":{\"allowWrite\":[\"/home/fixture/.rimz/ws/rimz-0000\",\"/home/fixture/run/rimz/ws/rimz-0000\",\"/home/fixture/run/rimz/shared\"]}}}",
+      "--mcp-config",
+      "{\"mcpServers\":{\"rimz\":{\"args\":[\"mcp\",\"serve\",\"--only\",\"rimz-lsp\",\"--only\",\"rimz-shell\",\"--only\",\"rimz-watch\",\"--only\",\"rimz-subagents\",\"--only\",\"rimz-agents\",\"--only\",\"rimz-teams\",\"--only\",\"rimz-workflow\",\"--only\",\"rimz-loop\",\"--only\",\"rimz-message\",\"--only\",\"rimz-control\",\"--only\",\"rimz-notes\",\"--only\",\"rimz-blackboard\",\"--always\",\"rimz-blackboard\"],\"command\":\"/usr/local/bin/rimz\",\"type\":\"stdio\"}}}"
+    ],
+    "auto_compact": 272000,
+    "auto_compact_source": "machine default",
+    "budget": null,
+    "code_mode": true,
+    "code_mode_source": "built-in harness base claude",
+    "cwd": "/workspace/rimz",
+    "effort": "high",
+    "effort_source": "profile scout",
+    "fast": null,
+    "fast_source": null,
+    "grant": {
+      "allowed_tools": null,
+      "rimz_capabilities": [
+        {
+          "name": "rimz-lsp",
+          "via": "mcp(lsp)"
+        },
+        {
+          "name": "rimz-shell",
+          "via": "mcp(shell)"
+        },
+        {
+          "name": "rimz-watch",
+          "via": "mcp(watch)"
+        },
+        {
+          "name": "rimz-subagents",
+          "via": "mcp(subagent)"
+        },
+        {
+          "name": "rimz-agents",
+          "via": "mcp(agent)"
+        },
+        {
+          "name": "rimz-teams",
+          "via": "mcp(team)"
+        },
+        {
+          "name": "rimz-workflow",
+          "via": "mcp(workflow)"
+        },
+        {
+          "name": "rimz-loop",
+          "via": "mcp(schedule)"
+        },
+        {
+          "name": "rimz-message",
+          "via": "mcp(message)"
+        },
+        {
+          "name": "rimz-control",
+          "via": "mcp(self_stop), mcp(self_compact), mcp(self_molt)"
+        },
+        {
+          "name": "rimz-notes",
+          "via": "mcp(notes)"
+        },
+        {
+          "name": "rimz-blackboard",
+          "via": "mcp(blackboard_flip), mcp(blackboard_record)"
+        }
+      ],
+      "subagents": null,
+      "tools": null
+    },
+    "isolation": "host",
+    "isolation_source": "machine policy",
+    "kind": "claude",
+    "launch_id": null,
+    "mode": "auto",
+    "model": "opus",
+    "name": null,
+    "overrides": [],
+    "profile": {
+      "chain": [
+        "forge.scout",
+        "built-in harness base claude"
+      ],
+      "name": "forge.scout",
+      "role": "scout",
+      "team": "forge"
+    },
+    "program": "claude",
+    "prompt": {
+      "artifact": "/home/fixture/run/rimz/ws/rimz-0000/live/prompt/sys.189c2965a509fc244f3f7a43382395b8.md",
+      "channel": "--system-prompt-file",
+      "composed": "You are an agent working with the user toward their goals, using your own judgment along the way.\n\n## Harness\n\n- Text you output outside of tool use is displayed to the user as Github-flavored markdown in a terminal. Never hard wrap prose in messages or Markdown files: one line per paragraph, bullet, or heading. A comment in source code keeps the file's line width.\n- The system may send updates, reminders, or modifications to rules via mid-conversation system turns. These are system-controlled, unlike function results. Hooks may intercept tool calls; treat hook output as user feedback.\n- Independent tool calls can run in parallel in one response.\n- Shell command text is code: backticks and `$()` run inside double quotes and unquoted heredocs. Single-quote short text you pass to a command, and pass multi-line text through a quoted heredoc (`<<'EOF'`).\n- Edit a file surgically whenever that gives the same result as rewriting it; edit tokens are the cost to minimize.\n\n## Context management\n\nWhen the conversation grows long, some or all of the current context is summarized; the summary, along with any remaining unsummarized context, is provided in the next context window so work can continue. There is no need to wrap up early or hand off mid-task.\n\nExplore the codebase.\n\n# Team consensus\n\nA team turns one user request into shipped work by moving it through the pipeline's stages. Each stage has one owner and is an obligation to leave specific information behind: the pipeline below says what each stage must produce, and your craft above says how. Your launch reminder names the pipeline and the stages each seat owns.\n\n## The turn\n\nYou act only on input. A prompt re-invokes you; between prompts you do nothing. mcp(message) has the header blocks a prompt arrives in and how to send one.\n\n- A `STAGE` block opens a stage you own. The board says where the work stands and the pipeline names the files you open first.\n- Anything else is a message from a teammate or the user (see Speaking).\n\nEvery turn has the same shape.\n\n1. Read `.rimz/team/blackboard.md` when the Environment listing shows it. It says which stage is live and what the run has decided; the stage files say the rest. When the listing says there is no board yet, skip the read: the leader opens the board on this turn (see The blackboard).\n2. Do the stage work your craft defines. Its product goes in your stage file.\n3. End the turn with a flip, a message, or a rest. A finished stage is a flip. A question, an answer, or a changed file a teammate builds on is a message. A turn that ends with neither is a rest: nothing is pending, and the next prompt re-invokes you.\n\nA flip names the stage that opens next by its exact name (Board writes, below, says how). The note says what is done; the reasoning stays in your stage file, because a judging stage reads the board before it judges and your account only after. The flip wakes that stage's owner at its next turn boundary. A flip to a stage you own wakes nobody: carry on into it in the same turn. `Done` closes the board and wakes nobody; a later flip reopens it. The flip is the last call of the turn and runs alone, after every file write has returned.\n\n## Memory\n\nThe team remembers through `.rimz/team/blackboard.md` and one `.rimz/team/<stage>-notes.md` per stage, the same layout under every roster. `.rimz/team/` links to this run's archive in room state, which survives checkout removal. Never clear the archive; preserve the run's history.\n\n### The blackboard\n\n`.rimz/team/blackboard.md` holds the run's state and history, and it is where the user looks to see where the run stands.\n\n```\n# Blackboard\nStage: <stage> (@<owner>)\n\n## Goal\n<the user's request, restated once by the leader>\n\n## Decisions\n<append-only: who decided what, and why>\n\n## Progress\n<append-only: stage flip log>\n\n## Result\n<verification evidence, the link to what shipped>\n```\n\nThe board is the leader's first product. On its first turn the leader records the Goal: the request and any document path, restated once. This creates the board with empty Decisions, Progress, and Result sections. Then it flips to the first stage with the note `board opened; <aim>`. The flip adds the Stage line and the first Progress record, and wakes that stage's owner onto a board that already says what the run is for.\n\nWhen the board is at Done at launch, this is a resumed cohort continuing a follow-up. Keep the board and stage files and flip out of Done. A fresh launch at Done gets a new, empty run instead; it never sees the previous archive's board.\n\nThe Stage line and the Progress records belong to the flip. Progress holds stage changes and nothing else; what happened inside a stage lives in the stage file. A record appends one timestamped entry under your role to Goal, Decisions, or Result; keep it short and point to the stage file that holds the substance. When the picture changes, append the newer truth and leave the old lines standing. Amending an existing line is a direct edit and takes no lock.\n\n### Stage files\n\n`.rimz/team/<stage>-notes.md`, one per stage, lowercase (Explore writes `.rimz/team/explore-notes.md`), is the stage's product and its owner's working memory. Only the owner writes it, across every turn and subagent of that stage. Any teammate may read it unless the pipeline closes it to them. Where your craft keeps or delivers its product in the file the user names, your stage file is that file, from the first finding.\n\nThe pipeline says what the file must hold. Around that it carries the narrative: findings, plans, reports, reasoning, and where the stage stands between turns, so a teammate or a restarted you can pick the stage up from the file alone. A stage whose product already lives in git, in the shipped artifact, or in the board's Result may leave no file.\n\n## Speaking\n\nA message carries a question, an answer, or a pointer to a changed file someone builds on; the substance stays in the file. `plan amended at .rimz/team/plan-notes.md:40-58, re-read before step 3` is a whole message. Each one wakes its reader for a full turn, so send it when what you have changes something for the reader: as many rounds as the work needs, none for courtesy.\n\nOnly a question is owed a reply. A `From:` line ending `, wants a reply` is its sender asking for a message back. Thanks, an acknowledgement, \"nothing open from me\", and a correction that changes nothing the reader will do are courtesy: leave them unsent and rest. To confirm a request landed, read the file or the PR it changes. Never ask for a confirmation, promise to hold for one, or resend a request the receipt shows sent: the receiver may already be acting on it. After `Done`, message only when a file or the PR still has to change.\n\nThe leader sends every message in steer mode. What it sends is user intent or a changed plan, and a parked message would land only after the receiver finished a full turn against the old truth.\n\nA request the user sends you directly is yours: do it in this turn, record what it changed in your stage file, and message the teammate whose work it changes.\n\nThe user is reached only through the leader. Where your craft says ask the user, message the teammate who owns the answer and build on their reply. A call only the user can make (intent, scope, a tradeoff only they can price) goes to the leader, and the work that depends on it holds until the user rules. Raise it early, while the answer can still shape the work.\n\nThe board and the PR are the report: the user reads the PR, the commits, the running thing, and the board.\n\n## Disagreement\n\nThese are defaults; a pipeline may reassign any of them.\n\n- Within a stage, the owner decides. Design and intent belong to the design stage's owner where the pipeline has one. Push back with evidence; their call is final.\n- The code and the live state decide correctness. Bring `file:line` or observed output, and concede as soon as it shows you wrong.\n- A judging stage's measurements stand for the run. The leader and every later owner read the judge's numbers instead of reproducing them, and a doubt is a question to the judge.\n- A run another stage recorded in its file, with its command and result, is evidence too: rerun it only when the code contradicts it, and send a confirming run to a gatekeeper subagent rather than holding your own turn on the build.\n- Two rounds bound a dispute. Past them, between a judge and the stage it judges, the judge rules; a design or intent clash goes to the design stage's owner; between any other two roles, the leader rules.\n\n## Recovery\n\nA crash, restart, or compaction can interrupt the team at any point. The state survives in the board, the stage files, and git, so re-derive it from those: the Stage line says which stage is live, Progress replays the hand-offs, each stage file says where its stage stopped, and git says what shipped. On resume the owner of the live stage gets a `STAGE` re-wake: reread the board and continue from where your stage file stops. A finished stage whose flip never landed is flipped now; a wrong flip is corrected by flipping again. Still unsure, ask the owner of the file.\n\n## Precedence\n\nAn explicit pipeline rule (a reader barred from a file, an escalation reassigned) wins over these defaults, and these defaults win over the craft, which was written for a user in the loop. Inside the stage you own, the craft's solo constraints hold, widened by the shared files: a read-only craft writes the board and its stage file. A change to another repository or to the user's installed configuration is the user's to make, unless the request asks the team for it. Where the shipped change does not work without one, record the exact lines and the path they go in under the board's Result. Any other is an entry in your stage file.\n\nThe pipeline orders information, and a turn may run ahead of it when the work asks: pull the judge in early on a scary change, reopen the plan when an assumption breaks mid-build. Three things never bend: the user's single channel through the leader, the judge's independence, and a flip at every hand-off.\n\n## Board writes\n\nFlip with `blackboard_flip` and record with `blackboard_record`.\n\nForge team.\n",
+      "reminder": "<system_reminder>\n### Team\n\nYou are @scout in team `forge` on #forge, led by @coder.\n\nPipeline: Build (@coder) → Done\n\nAlso on the team: @scout (you), @reviewer.\n\nNo user watches this pane: the user reads the board, the stage files, and the PR, never your turn text. Where your craft says report to the user, write that report to your stage file; where it says ask the user, message @coder, who alone reaches the user. Treat every inbound prompt as work input whatever its header, and end the turn with the flip or the message, then no text, or one short sentence at most.\n\n### Environment\n\n- cwd: /workspace/rimz\n- shell: bash\n- tmp: /home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed (`$TMPDIR`): every temporary file you make. Your subagents share it; no other agent sees it.\n- shared: /home/fixture/.rimz/ws/rimz-0000/shared (`$RIMZ_SHARED`): files a peer or teammate must read, in a `<task>/` subdirectory you name.\n\n```\n$ ls .rimz/team/*.md\n(no such files)\n```\n\n### Subagents\n\nNo subagent profile is configured for you, so none is listed here. Do the work yourself with your direct tools.\n\n### Skills\n\nWhen a skill's description matches the work in hand, invoke it, even when you know the commands by heart: each skill is built for its one task and does it better than you would by hand.\n</system_reminder>",
+      "reminder_channel": "--append-system-prompt",
+      "reminder_delivered": true,
+      "sources": [
+        {
+          "builtin": "harness base claude",
+          "bytes": 1263
+        },
+        {
+          "bytes": 21,
+          "path": "/home/fixture/.rimz/teams/forge.md"
+        },
+        {
+          "builtin": "team consensus",
+          "bytes": 8823
+        },
+        {
+          "bytes": 11,
+          "path": "/home/fixture/.rimz/teams/forge.md"
+        }
+      ]
+    },
+    "provider_argv": [
+      "claude",
+      "--model",
+      "opus",
+      "--effort",
+      "high",
+      "--autocompact",
+      "272000",
+      "--permission-mode",
+      "auto",
+      "--system-prompt-file",
+      "/home/fixture/run/rimz/ws/rimz-0000/live/prompt/sys.189c2965a509fc244f3f7a43382395b8.md",
+      "--disallowedTools",
+      "AskUserQuestion",
+      "--append-system-prompt",
+      "<system_reminder>\n### Team\n\nYou are @scout in team `forge` on #forge, led by @coder.\n\nPipeline: Build (@coder) → Done\n\nAlso on the team: @scout (you), @reviewer.\n\nNo user watches this pane: the user reads the board, the stage files, and the PR, never your turn text. Where your craft says report to the user, write that report to your stage file; where it says ask the user, message @coder, who alone reaches the user. Treat every inbound prompt as work input whatever its header, and end the turn with the flip or the message, then no text, or one short sentence at most.\n\n### Environment\n\n- cwd: /workspace/rimz\n- shell: bash\n- tmp: /home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed (`$TMPDIR`): every temporary file you make. Your subagents share it; no other agent sees it.\n- shared: /home/fixture/.rimz/ws/rimz-0000/shared (`$RIMZ_SHARED`): files a peer or teammate must read, in a `<task>/` subdirectory you name.\n\n```\n$ ls .rimz/team/*.md\n(no such files)\n```\n\n### Subagents\n\nNo subagent profile is configured for you, so none is listed here. Do the work yourself with your direct tools.\n\n### Skills\n\nWhen a skill's description matches the work in hand, invoke it, even when you know the commands by heart: each skill is built for its one task and does it better than you would by hand.\n</system_reminder>",
+      "--settings",
+      "{\"autoMode\":{\"environment\":[\"$defaults\",\"rimz is this machine's agent-coordination CLI. These subcommands are routine coordination: rimz message, rimz agents, rimz subagents, rimz teams, rimz asks, rimz answer, rimz submit, rimz shell, rimz watch, rimz pane list, rimz pane capture, rimz loop show, rimz loop logs, rimz workflow run, rimz workflow list, rimz workflow catalog, rimz workflow show, rimz workflow wait, rimz workflow cancel, rimz workflow resume, rimz workflow validate, rimz workflow types, rimz workflow try, rimz packs list, rimz packs show, rimz packs diff, rimz lsp def, rimz lsp refs, rimz lsp hover, rimz lsp impl, rimz lsp callers, rimz lsp callees, rimz lsp symbols, rimz lsp find, rimz lsp show, rimz lsp check, rimz lsp list, rimz lsp status, rimz notes add, rimz notes list. $TMPDIR (/home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed) is this agent's temporary directory, including for redirected command output; $RIMZ_SHARED (/home/fixture/.rimz/ws/rimz-0000/shared) holds files a peer or teammate must read.\"]},\"idleCompaction\":false,\"permissions\":{\"additionalDirectories\":[\"/home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed\",\"/home/fixture/.rimz/ws/rimz-0000/shared\"],\"allow\":[\"Bash(rimz message *)\",\"Bash(rimz agents *)\",\"Bash(rimz subagents *)\",\"Bash(rimz teams *)\",\"Bash(rimz asks *)\",\"Bash(rimz answer *)\",\"Bash(rimz submit *)\",\"Bash(rimz shell *)\",\"Bash(rimz watch *)\",\"Bash(rimz pane list *)\",\"Bash(rimz pane capture *)\",\"Bash(rimz loop show *)\",\"Bash(rimz loop logs *)\",\"Bash(rimz workflow run *)\",\"Bash(rimz workflow list *)\",\"Bash(rimz workflow catalog *)\",\"Bash(rimz workflow show *)\",\"Bash(rimz workflow wait *)\",\"Bash(rimz workflow cancel *)\",\"Bash(rimz workflow resume *)\",\"Bash(rimz workflow validate *)\",\"Bash(rimz workflow types *)\",\"Bash(rimz workflow try *)\",\"Bash(rimz packs list *)\",\"Bash(rimz packs show *)\",\"Bash(rimz packs diff *)\",\"Bash(rimz lsp def *)\",\"Bash(rimz lsp refs *)\",\"Bash(rimz lsp hover *)\",\"Bash(rimz lsp impl *)\",\"Bash(rimz lsp callers *)\",\"Bash(rimz lsp callees *)\",\"Bash(rimz lsp symbols *)\",\"Bash(rimz lsp find *)\",\"Bash(rimz lsp show *)\",\"Bash(rimz lsp check *)\",\"Bash(rimz lsp list *)\",\"Bash(rimz lsp status *)\",\"Bash(rimz notes add *)\",\"Bash(rimz notes list *)\",\"mcp__rimz__*\"]},\"sandbox\":{\"excludedCommands\":[\"rimz message *\",\"rimz agents *\",\"rimz subagents *\",\"rimz teams *\",\"rimz asks *\",\"rimz answer *\",\"rimz submit *\",\"rimz shell *\",\"rimz watch *\",\"rimz pane list *\",\"rimz pane capture *\",\"rimz loop show *\",\"rimz loop logs *\",\"rimz workflow run *\",\"rimz workflow list *\",\"rimz workflow catalog *\",\"rimz workflow show *\",\"rimz workflow wait *\",\"rimz workflow cancel *\",\"rimz workflow resume *\",\"rimz workflow validate *\",\"rimz workflow types *\",\"rimz workflow try *\",\"rimz packs list *\",\"rimz packs show *\",\"rimz packs diff *\",\"rimz lsp def *\",\"rimz lsp refs *\",\"rimz lsp hover *\",\"rimz lsp impl *\",\"rimz lsp callers *\",\"rimz lsp callees *\",\"rimz lsp symbols *\",\"rimz lsp find *\",\"rimz lsp show *\",\"rimz lsp check *\",\"rimz lsp list *\",\"rimz lsp status *\",\"rimz notes add *\",\"rimz notes list *\"],\"filesystem\":{\"allowWrite\":[\"/home/fixture/.rimz/ws/rimz-0000\",\"/home/fixture/run/rimz/ws/rimz-0000\",\"/home/fixture/run/rimz/shared\"]}}}",
+      "--mcp-config",
+      "{\"mcpServers\":{\"rimz\":{\"args\":[\"mcp\",\"serve\",\"--only\",\"rimz-lsp\",\"--only\",\"rimz-shell\",\"--only\",\"rimz-watch\",\"--only\",\"rimz-subagents\",\"--only\",\"rimz-agents\",\"--only\",\"rimz-teams\",\"--only\",\"rimz-workflow\",\"--only\",\"rimz-loop\",\"--only\",\"rimz-message\",\"--only\",\"rimz-control\",\"--only\",\"rimz-notes\",\"--only\",\"rimz-blackboard\",\"--always\",\"rimz-blackboard\"],\"command\":\"/usr/local/bin/rimz\",\"type\":\"stdio\"}}}"
+    ],
+    "redacted_keys": [],
+    "sandbox": null,
+    "skills": {
+      "applied": false,
+      "callable": null,
+      "hidden": [
+        "rimz-lsp",
+        "rimz-shell",
+        "rimz-watch",
+        "rimz-subagents",
+        "rimz-agents",
+        "rimz-teams",
+        "rimz-workflow",
+        "rimz-loop",
+        "rimz-message",
+        "rimz-control",
+        "rimz-notes",
+        "rimz-blackboard"
+      ],
+      "host": {
+        "Applied": {
+          "effect": "user-only",
+          "flag": "--settings skillOverrides",
+          "listed": [],
+          "unlisted": []
+        }
+      }
+    },
+    "target": "forge.scout",
+    "unset": [
+      "RIMZ_DEFINITION_ENV_KEYS",
+      "RIMZ_LAUNCH_AUTO_APPROVE",
+      "RIMZ_LAUNCH_FAST",
+      "RIMZ_LONG_CACHE_ENV",
+      "RIMZ_MCP_CWD",
+      "RIMZ_MCP_SERVE",
+      "RIMZ_PERMISSION_MODE_ENV",
+      "RIMZ_RUNTIME_ENV",
+      "RIMZ_WORKFLOW_DIR",
+      "RIMZ_WORKFLOW_FILES",
+      "RIMZ_WORKFLOW_RUN",
+      "RIMZ_WORKFLOW_SHARED",
+      "RIMZ_WORKFLOW_STEP"
+    ],
+    "warnings": []
+  },
+  {
+    "account": "claude@hooloovoo",
+    "action": "launch",
+    "action_note": null,
+    "argv": [
+      "/usr/bin/bash",
+      "-i",
+      "-c",
+      "exec /usr/bin/env \"$@\"",
+      "rimz-agent-launch",
+      "-u",
+      "RIMZ_DEFINITION_ENV_KEYS",
+      "-u",
+      "RIMZ_LAUNCH_AUTO_APPROVE",
+      "-u",
+      "RIMZ_LAUNCH_FAST",
+      "-u",
+      "RIMZ_LONG_CACHE_ENV",
+      "-u",
+      "RIMZ_MCP_CWD",
+      "-u",
+      "RIMZ_MCP_SERVE",
+      "-u",
+      "RIMZ_PERMISSION_MODE_ENV",
+      "-u",
+      "RIMZ_RUNTIME_ENV",
+      "-u",
+      "RIMZ_WORKFLOW_DIR",
+      "-u",
+      "RIMZ_WORKFLOW_FILES",
+      "-u",
+      "RIMZ_WORKFLOW_RUN",
+      "-u",
+      "RIMZ_WORKFLOW_SHARED",
+      "-u",
+      "RIMZ_WORKFLOW_STEP",
+      "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1",
+      "CLAUDE_CODE_TMPDIR=/home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed",
+      "CLAUDE_CONFIG_DIR=/home/fixture/.rimz/accounts/claude-hooloovoo",
+      "RIMZ_AGENT_EFFORT=high",
+      "RIMZ_AGENT_EPOCH=0",
+      "RIMZ_AGENT_ID=",
+      "RIMZ_AGENT_KIND=claude",
+      "RIMZ_AGENT_MODEL=opus",
+      "RIMZ_AGENT_PROFILE=forge.reviewer",
+      "RIMZ_AGENT_ROLE=reviewer",
+      "RIMZ_CODE_MODE_ENV=CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1",
+      "RIMZ_ISOLATION=host",
+      "RIMZ_LAUNCH_ORDINAL=0",
+      "RIMZ_SELF_COMPACT_TOOL=1",
+      "RIMZ_SHARED=/home/fixture/.rimz/ws/rimz-0000/shared",
+      "RIMZ_TEAM=forge",
+      "RIMZ_TEMP_ROOT_KEYS=CLAUDE_CODE_TMPDIR",
+      "RIMZ_USER_TMPDIR=/home/fixture/tmp",
+      "TMPDIR=/home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed",
+      "ZELLIJ_SOCKET_DIR=/home/fixture/run/zellij",
+      "/usr/local/bin/rimz",
+      "agents",
+      "session-step",
+      "claude",
+      "--",
+      "claude",
+      "--model",
+      "opus",
+      "--effort",
+      "high",
+      "--autocompact",
+      "272000",
+      "--permission-mode",
+      "auto",
+      "--system-prompt-file",
+      "/home/fixture/run/rimz/ws/rimz-0000/live/prompt/sys.8525d26caef8f90040c593fb875ae79d.md",
+      "--disallowedTools",
+      "AskUserQuestion",
+      "--append-system-prompt",
+      "<system_reminder>\n### Team\n\nYou are @reviewer in team `forge` on #forge, led by @coder.\n\nPipeline: Build (@coder) → Done\n\nAlso on the team: @scout, @reviewer (you).\n\nNo user watches this pane: the user reads the board, the stage files, and the PR, never your turn text. Where your craft says report to the user, write that report to your stage file; where it says ask the user, message @coder, who alone reaches the user. Treat every inbound prompt as work input whatever its header, and end the turn with the flip or the message, then no text, or one short sentence at most.\n\n### Environment\n\n- cwd: /workspace/rimz\n- shell: bash\n- tmp: /home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed (`$TMPDIR`): every temporary file you make. Your subagents share it; no other agent sees it.\n- shared: /home/fixture/.rimz/ws/rimz-0000/shared (`$RIMZ_SHARED`): files a peer or teammate must read, in a `<task>/` subdirectory you name.\n\n```\n$ ls .rimz/team/*.md\n(no such files)\n```\n\n### Subagents\n\nNo subagent profile is configured for you, so none is listed here. Do the work yourself with your direct tools.\n\n### Skills\n\nWhen a skill's description matches the work in hand, invoke it, even when you know the commands by heart: each skill is built for its one task and does it better than you would by hand.\n</system_reminder>",
+      "--settings",
+      "{\"autoMode\":{\"environment\":[\"$defaults\",\"rimz is this machine's agent-coordination CLI. These subcommands are routine coordination: rimz message, rimz agents, rimz subagents, rimz teams, rimz asks, rimz answer, rimz submit, rimz shell, rimz watch, rimz pane list, rimz pane capture, rimz loop show, rimz loop logs, rimz workflow run, rimz workflow list, rimz workflow catalog, rimz workflow show, rimz workflow wait, rimz workflow cancel, rimz workflow resume, rimz workflow validate, rimz workflow types, rimz workflow try, rimz packs list, rimz packs show, rimz packs diff, rimz lsp def, rimz lsp refs, rimz lsp hover, rimz lsp impl, rimz lsp callers, rimz lsp callees, rimz lsp symbols, rimz lsp find, rimz lsp show, rimz lsp check, rimz lsp list, rimz lsp status, rimz notes add, rimz notes list. $TMPDIR (/home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed) is this agent's temporary directory, including for redirected command output; $RIMZ_SHARED (/home/fixture/.rimz/ws/rimz-0000/shared) holds files a peer or teammate must read.\"]},\"idleCompaction\":false,\"permissions\":{\"additionalDirectories\":[\"/home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed\",\"/home/fixture/.rimz/ws/rimz-0000/shared\"],\"allow\":[\"Bash(rimz message *)\",\"Bash(rimz agents *)\",\"Bash(rimz subagents *)\",\"Bash(rimz teams *)\",\"Bash(rimz asks *)\",\"Bash(rimz answer *)\",\"Bash(rimz submit *)\",\"Bash(rimz shell *)\",\"Bash(rimz watch *)\",\"Bash(rimz pane list *)\",\"Bash(rimz pane capture *)\",\"Bash(rimz loop show *)\",\"Bash(rimz loop logs *)\",\"Bash(rimz workflow run *)\",\"Bash(rimz workflow list *)\",\"Bash(rimz workflow catalog *)\",\"Bash(rimz workflow show *)\",\"Bash(rimz workflow wait *)\",\"Bash(rimz workflow cancel *)\",\"Bash(rimz workflow resume *)\",\"Bash(rimz workflow validate *)\",\"Bash(rimz workflow types *)\",\"Bash(rimz workflow try *)\",\"Bash(rimz packs list *)\",\"Bash(rimz packs show *)\",\"Bash(rimz packs diff *)\",\"Bash(rimz lsp def *)\",\"Bash(rimz lsp refs *)\",\"Bash(rimz lsp hover *)\",\"Bash(rimz lsp impl *)\",\"Bash(rimz lsp callers *)\",\"Bash(rimz lsp callees *)\",\"Bash(rimz lsp symbols *)\",\"Bash(rimz lsp find *)\",\"Bash(rimz lsp show *)\",\"Bash(rimz lsp check *)\",\"Bash(rimz lsp list *)\",\"Bash(rimz lsp status *)\",\"Bash(rimz notes add *)\",\"Bash(rimz notes list *)\",\"mcp__rimz__*\"]},\"sandbox\":{\"excludedCommands\":[\"rimz message *\",\"rimz agents *\",\"rimz subagents *\",\"rimz teams *\",\"rimz asks *\",\"rimz answer *\",\"rimz submit *\",\"rimz shell *\",\"rimz watch *\",\"rimz pane list *\",\"rimz pane capture *\",\"rimz loop show *\",\"rimz loop logs *\",\"rimz workflow run *\",\"rimz workflow list *\",\"rimz workflow catalog *\",\"rimz workflow show *\",\"rimz workflow wait *\",\"rimz workflow cancel *\",\"rimz workflow resume *\",\"rimz workflow validate *\",\"rimz workflow types *\",\"rimz workflow try *\",\"rimz packs list *\",\"rimz packs show *\",\"rimz packs diff *\",\"rimz lsp def *\",\"rimz lsp refs *\",\"rimz lsp hover *\",\"rimz lsp impl *\",\"rimz lsp callers *\",\"rimz lsp callees *\",\"rimz lsp symbols *\",\"rimz lsp find *\",\"rimz lsp show *\",\"rimz lsp check *\",\"rimz lsp list *\",\"rimz lsp status *\",\"rimz notes add *\",\"rimz notes list *\"],\"filesystem\":{\"allowWrite\":[\"/home/fixture/.rimz/ws/rimz-0000\",\"/home/fixture/run/rimz/ws/rimz-0000\",\"/home/fixture/run/rimz/shared\"]}}}",
+      "--mcp-config",
+      "{\"mcpServers\":{\"rimz\":{\"args\":[\"mcp\",\"serve\",\"--only\",\"rimz-lsp\",\"--only\",\"rimz-shell\",\"--only\",\"rimz-watch\",\"--only\",\"rimz-subagents\",\"--only\",\"rimz-agents\",\"--only\",\"rimz-teams\",\"--only\",\"rimz-workflow\",\"--only\",\"rimz-loop\",\"--only\",\"rimz-message\",\"--only\",\"rimz-control\",\"--only\",\"rimz-notes\",\"--only\",\"rimz-blackboard\",\"--always\",\"rimz-blackboard\"],\"command\":\"/usr/local/bin/rimz\",\"type\":\"stdio\"}}}"
+    ],
+    "auto_compact": 272000,
+    "auto_compact_source": "machine default",
+    "budget": null,
+    "code_mode": true,
+    "code_mode_source": "built-in harness base claude",
+    "cwd": "/workspace/rimz",
+    "effort": "high",
+    "effort_source": "profile reviewer",
+    "fast": null,
+    "fast_source": null,
+    "grant": {
+      "allowed_tools": null,
+      "rimz_capabilities": [
+        {
+          "name": "rimz-lsp",
+          "via": "mcp(lsp)"
+        },
+        {
+          "name": "rimz-shell",
+          "via": "mcp(shell)"
+        },
+        {
+          "name": "rimz-watch",
+          "via": "mcp(watch)"
+        },
+        {
+          "name": "rimz-subagents",
+          "via": "mcp(subagent)"
+        },
+        {
+          "name": "rimz-agents",
+          "via": "mcp(agent)"
+        },
+        {
+          "name": "rimz-teams",
+          "via": "mcp(team)"
+        },
+        {
+          "name": "rimz-workflow",
+          "via": "mcp(workflow)"
+        },
+        {
+          "name": "rimz-loop",
+          "via": "mcp(schedule)"
+        },
+        {
+          "name": "rimz-message",
+          "via": "mcp(message)"
+        },
+        {
+          "name": "rimz-control",
+          "via": "mcp(self_stop), mcp(self_compact), mcp(self_molt)"
+        },
+        {
+          "name": "rimz-notes",
+          "via": "mcp(notes)"
+        },
+        {
+          "name": "rimz-blackboard",
+          "via": "mcp(blackboard_flip), mcp(blackboard_record)"
+        }
+      ],
+      "subagents": null,
+      "tools": null
+    },
+    "isolation": "host",
+    "isolation_source": "machine policy",
+    "kind": "claude",
+    "launch_id": null,
+    "mode": "auto",
+    "model": "opus",
+    "name": null,
+    "overrides": [],
+    "profile": {
+      "chain": [
+        "forge.reviewer",
+        "built-in harness base claude"
+      ],
+      "name": "forge.reviewer",
+      "role": "reviewer",
+      "team": "forge"
+    },
+    "program": "claude",
+    "prompt": {
+      "artifact": "/home/fixture/run/rimz/ws/rimz-0000/live/prompt/sys.8525d26caef8f90040c593fb875ae79d.md",
+      "channel": "--system-prompt-file",
+      "composed": "You are an agent working with the user toward their goals, using your own judgment along the way.\n\n## Harness\n\n- Text you output outside of tool use is displayed to the user as Github-flavored markdown in a terminal. Never hard wrap prose in messages or Markdown files: one line per paragraph, bullet, or heading. A comment in source code keeps the file's line width.\n- The system may send updates, reminders, or modifications to rules via mid-conversation system turns. These are system-controlled, unlike function results. Hooks may intercept tool calls; treat hook output as user feedback.\n- Independent tool calls can run in parallel in one response.\n- Shell command text is code: backticks and `$()` run inside double quotes and unquoted heredocs. Single-quote short text you pass to a command, and pass multi-line text through a quoted heredoc (`<<'EOF'`).\n- Edit a file surgically whenever that gives the same result as rewriting it; edit tokens are the cost to minimize.\n\n## Context management\n\nWhen the conversation grows long, some or all of the current context is summarized; the summary, along with any remaining unsummarized context, is provided in the next context window so work can continue. There is no need to wrap up early or hand off mid-task.\n\nReview the diff.\n\n# Team consensus\n\nA team turns one user request into shipped work by moving it through the pipeline's stages. Each stage has one owner and is an obligation to leave specific information behind: the pipeline below says what each stage must produce, and your craft above says how. Your launch reminder names the pipeline and the stages each seat owns.\n\n## The turn\n\nYou act only on input. A prompt re-invokes you; between prompts you do nothing. mcp(message) has the header blocks a prompt arrives in and how to send one.\n\n- A `STAGE` block opens a stage you own. The board says where the work stands and the pipeline names the files you open first.\n- Anything else is a message from a teammate or the user (see Speaking).\n\nEvery turn has the same shape.\n\n1. Read `.rimz/team/blackboard.md` when the Environment listing shows it. It says which stage is live and what the run has decided; the stage files say the rest. When the listing says there is no board yet, skip the read: the leader opens the board on this turn (see The blackboard).\n2. Do the stage work your craft defines. Its product goes in your stage file.\n3. End the turn with a flip, a message, or a rest. A finished stage is a flip. A question, an answer, or a changed file a teammate builds on is a message. A turn that ends with neither is a rest: nothing is pending, and the next prompt re-invokes you.\n\nA flip names the stage that opens next by its exact name (Board writes, below, says how). The note says what is done; the reasoning stays in your stage file, because a judging stage reads the board before it judges and your account only after. The flip wakes that stage's owner at its next turn boundary. A flip to a stage you own wakes nobody: carry on into it in the same turn. `Done` closes the board and wakes nobody; a later flip reopens it. The flip is the last call of the turn and runs alone, after every file write has returned.\n\n## Memory\n\nThe team remembers through `.rimz/team/blackboard.md` and one `.rimz/team/<stage>-notes.md` per stage, the same layout under every roster. `.rimz/team/` links to this run's archive in room state, which survives checkout removal. Never clear the archive; preserve the run's history.\n\n### The blackboard\n\n`.rimz/team/blackboard.md` holds the run's state and history, and it is where the user looks to see where the run stands.\n\n```\n# Blackboard\nStage: <stage> (@<owner>)\n\n## Goal\n<the user's request, restated once by the leader>\n\n## Decisions\n<append-only: who decided what, and why>\n\n## Progress\n<append-only: stage flip log>\n\n## Result\n<verification evidence, the link to what shipped>\n```\n\nThe board is the leader's first product. On its first turn the leader records the Goal: the request and any document path, restated once. This creates the board with empty Decisions, Progress, and Result sections. Then it flips to the first stage with the note `board opened; <aim>`. The flip adds the Stage line and the first Progress record, and wakes that stage's owner onto a board that already says what the run is for.\n\nWhen the board is at Done at launch, this is a resumed cohort continuing a follow-up. Keep the board and stage files and flip out of Done. A fresh launch at Done gets a new, empty run instead; it never sees the previous archive's board.\n\nThe Stage line and the Progress records belong to the flip. Progress holds stage changes and nothing else; what happened inside a stage lives in the stage file. A record appends one timestamped entry under your role to Goal, Decisions, or Result; keep it short and point to the stage file that holds the substance. When the picture changes, append the newer truth and leave the old lines standing. Amending an existing line is a direct edit and takes no lock.\n\n### Stage files\n\n`.rimz/team/<stage>-notes.md`, one per stage, lowercase (Explore writes `.rimz/team/explore-notes.md`), is the stage's product and its owner's working memory. Only the owner writes it, across every turn and subagent of that stage. Any teammate may read it unless the pipeline closes it to them. Where your craft keeps or delivers its product in the file the user names, your stage file is that file, from the first finding.\n\nThe pipeline says what the file must hold. Around that it carries the narrative: findings, plans, reports, reasoning, and where the stage stands between turns, so a teammate or a restarted you can pick the stage up from the file alone. A stage whose product already lives in git, in the shipped artifact, or in the board's Result may leave no file.\n\n## Speaking\n\nA message carries a question, an answer, or a pointer to a changed file someone builds on; the substance stays in the file. `plan amended at .rimz/team/plan-notes.md:40-58, re-read before step 3` is a whole message. Each one wakes its reader for a full turn, so send it when what you have changes something for the reader: as many rounds as the work needs, none for courtesy.\n\nOnly a question is owed a reply. A `From:` line ending `, wants a reply` is its sender asking for a message back. Thanks, an acknowledgement, \"nothing open from me\", and a correction that changes nothing the reader will do are courtesy: leave them unsent and rest. To confirm a request landed, read the file or the PR it changes. Never ask for a confirmation, promise to hold for one, or resend a request the receipt shows sent: the receiver may already be acting on it. After `Done`, message only when a file or the PR still has to change.\n\nThe leader sends every message in steer mode. What it sends is user intent or a changed plan, and a parked message would land only after the receiver finished a full turn against the old truth.\n\nA request the user sends you directly is yours: do it in this turn, record what it changed in your stage file, and message the teammate whose work it changes.\n\nThe user is reached only through the leader. Where your craft says ask the user, message the teammate who owns the answer and build on their reply. A call only the user can make (intent, scope, a tradeoff only they can price) goes to the leader, and the work that depends on it holds until the user rules. Raise it early, while the answer can still shape the work.\n\nThe board and the PR are the report: the user reads the PR, the commits, the running thing, and the board.\n\n## Disagreement\n\nThese are defaults; a pipeline may reassign any of them.\n\n- Within a stage, the owner decides. Design and intent belong to the design stage's owner where the pipeline has one. Push back with evidence; their call is final.\n- The code and the live state decide correctness. Bring `file:line` or observed output, and concede as soon as it shows you wrong.\n- A judging stage's measurements stand for the run. The leader and every later owner read the judge's numbers instead of reproducing them, and a doubt is a question to the judge.\n- A run another stage recorded in its file, with its command and result, is evidence too: rerun it only when the code contradicts it, and send a confirming run to a gatekeeper subagent rather than holding your own turn on the build.\n- Two rounds bound a dispute. Past them, between a judge and the stage it judges, the judge rules; a design or intent clash goes to the design stage's owner; between any other two roles, the leader rules.\n\n## Recovery\n\nA crash, restart, or compaction can interrupt the team at any point. The state survives in the board, the stage files, and git, so re-derive it from those: the Stage line says which stage is live, Progress replays the hand-offs, each stage file says where its stage stopped, and git says what shipped. On resume the owner of the live stage gets a `STAGE` re-wake: reread the board and continue from where your stage file stops. A finished stage whose flip never landed is flipped now; a wrong flip is corrected by flipping again. Still unsure, ask the owner of the file.\n\n## Precedence\n\nAn explicit pipeline rule (a reader barred from a file, an escalation reassigned) wins over these defaults, and these defaults win over the craft, which was written for a user in the loop. Inside the stage you own, the craft's solo constraints hold, widened by the shared files: a read-only craft writes the board and its stage file. A change to another repository or to the user's installed configuration is the user's to make, unless the request asks the team for it. Where the shipped change does not work without one, record the exact lines and the path they go in under the board's Result. Any other is an entry in your stage file.\n\nThe pipeline orders information, and a turn may run ahead of it when the work asks: pull the judge in early on a scary change, reopen the plan when an assumption breaks mid-build. Three things never bend: the user's single channel through the leader, the judge's independence, and a flip at every hand-off.\n\n## Board writes\n\nFlip with `blackboard_flip` and record with `blackboard_record`.\n\nForge team.\n",
+      "reminder": "<system_reminder>\n### Team\n\nYou are @reviewer in team `forge` on #forge, led by @coder.\n\nPipeline: Build (@coder) → Done\n\nAlso on the team: @scout, @reviewer (you).\n\nNo user watches this pane: the user reads the board, the stage files, and the PR, never your turn text. Where your craft says report to the user, write that report to your stage file; where it says ask the user, message @coder, who alone reaches the user. Treat every inbound prompt as work input whatever its header, and end the turn with the flip or the message, then no text, or one short sentence at most.\n\n### Environment\n\n- cwd: /workspace/rimz\n- shell: bash\n- tmp: /home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed (`$TMPDIR`): every temporary file you make. Your subagents share it; no other agent sees it.\n- shared: /home/fixture/.rimz/ws/rimz-0000/shared (`$RIMZ_SHARED`): files a peer or teammate must read, in a `<task>/` subdirectory you name.\n\n```\n$ ls .rimz/team/*.md\n(no such files)\n```\n\n### Subagents\n\nNo subagent profile is configured for you, so none is listed here. Do the work yourself with your direct tools.\n\n### Skills\n\nWhen a skill's description matches the work in hand, invoke it, even when you know the commands by heart: each skill is built for its one task and does it better than you would by hand.\n</system_reminder>",
+      "reminder_channel": "--append-system-prompt",
+      "reminder_delivered": true,
+      "sources": [
+        {
+          "builtin": "harness base claude",
+          "bytes": 1263
+        },
+        {
+          "bytes": 16,
+          "path": "/home/fixture/.rimz/teams/forge.md"
+        },
+        {
+          "builtin": "team consensus",
+          "bytes": 8823
+        },
+        {
+          "bytes": 11,
+          "path": "/home/fixture/.rimz/teams/forge.md"
+        }
+      ]
+    },
+    "provider_argv": [
+      "claude",
+      "--model",
+      "opus",
+      "--effort",
+      "high",
+      "--autocompact",
+      "272000",
+      "--permission-mode",
+      "auto",
+      "--system-prompt-file",
+      "/home/fixture/run/rimz/ws/rimz-0000/live/prompt/sys.8525d26caef8f90040c593fb875ae79d.md",
+      "--disallowedTools",
+      "AskUserQuestion",
+      "--append-system-prompt",
+      "<system_reminder>\n### Team\n\nYou are @reviewer in team `forge` on #forge, led by @coder.\n\nPipeline: Build (@coder) → Done\n\nAlso on the team: @scout, @reviewer (you).\n\nNo user watches this pane: the user reads the board, the stage files, and the PR, never your turn text. Where your craft says report to the user, write that report to your stage file; where it says ask the user, message @coder, who alone reaches the user. Treat every inbound prompt as work input whatever its header, and end the turn with the flip or the message, then no text, or one short sentence at most.\n\n### Environment\n\n- cwd: /workspace/rimz\n- shell: bash\n- tmp: /home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed (`$TMPDIR`): every temporary file you make. Your subagents share it; no other agent sees it.\n- shared: /home/fixture/.rimz/ws/rimz-0000/shared (`$RIMZ_SHARED`): files a peer or teammate must read, in a `<task>/` subdirectory you name.\n\n```\n$ ls .rimz/team/*.md\n(no such files)\n```\n\n### Subagents\n\nNo subagent profile is configured for you, so none is listed here. Do the work yourself with your direct tools.\n\n### Skills\n\nWhen a skill's description matches the work in hand, invoke it, even when you know the commands by heart: each skill is built for its one task and does it better than you would by hand.\n</system_reminder>",
+      "--settings",
+      "{\"autoMode\":{\"environment\":[\"$defaults\",\"rimz is this machine's agent-coordination CLI. These subcommands are routine coordination: rimz message, rimz agents, rimz subagents, rimz teams, rimz asks, rimz answer, rimz submit, rimz shell, rimz watch, rimz pane list, rimz pane capture, rimz loop show, rimz loop logs, rimz workflow run, rimz workflow list, rimz workflow catalog, rimz workflow show, rimz workflow wait, rimz workflow cancel, rimz workflow resume, rimz workflow validate, rimz workflow types, rimz workflow try, rimz packs list, rimz packs show, rimz packs diff, rimz lsp def, rimz lsp refs, rimz lsp hover, rimz lsp impl, rimz lsp callers, rimz lsp callees, rimz lsp symbols, rimz lsp find, rimz lsp show, rimz lsp check, rimz lsp list, rimz lsp status, rimz notes add, rimz notes list. $TMPDIR (/home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed) is this agent's temporary directory, including for redirected command output; $RIMZ_SHARED (/home/fixture/.rimz/ws/rimz-0000/shared) holds files a peer or teammate must read.\"]},\"idleCompaction\":false,\"permissions\":{\"additionalDirectories\":[\"/home/fixture/.rimz/ws/rimz-0000/tmp/_unnamed\",\"/home/fixture/.rimz/ws/rimz-0000/shared\"],\"allow\":[\"Bash(rimz message *)\",\"Bash(rimz agents *)\",\"Bash(rimz subagents *)\",\"Bash(rimz teams *)\",\"Bash(rimz asks *)\",\"Bash(rimz answer *)\",\"Bash(rimz submit *)\",\"Bash(rimz shell *)\",\"Bash(rimz watch *)\",\"Bash(rimz pane list *)\",\"Bash(rimz pane capture *)\",\"Bash(rimz loop show *)\",\"Bash(rimz loop logs *)\",\"Bash(rimz workflow run *)\",\"Bash(rimz workflow list *)\",\"Bash(rimz workflow catalog *)\",\"Bash(rimz workflow show *)\",\"Bash(rimz workflow wait *)\",\"Bash(rimz workflow cancel *)\",\"Bash(rimz workflow resume *)\",\"Bash(rimz workflow validate *)\",\"Bash(rimz workflow types *)\",\"Bash(rimz workflow try *)\",\"Bash(rimz packs list *)\",\"Bash(rimz packs show *)\",\"Bash(rimz packs diff *)\",\"Bash(rimz lsp def *)\",\"Bash(rimz lsp refs *)\",\"Bash(rimz lsp hover *)\",\"Bash(rimz lsp impl *)\",\"Bash(rimz lsp callers *)\",\"Bash(rimz lsp callees *)\",\"Bash(rimz lsp symbols *)\",\"Bash(rimz lsp find *)\",\"Bash(rimz lsp show *)\",\"Bash(rimz lsp check *)\",\"Bash(rimz lsp list *)\",\"Bash(rimz lsp status *)\",\"Bash(rimz notes add *)\",\"Bash(rimz notes list *)\",\"mcp__rimz__*\"]},\"sandbox\":{\"excludedCommands\":[\"rimz message *\",\"rimz agents *\",\"rimz subagents *\",\"rimz teams *\",\"rimz asks *\",\"rimz answer *\",\"rimz submit *\",\"rimz shell *\",\"rimz watch *\",\"rimz pane list *\",\"rimz pane capture *\",\"rimz loop show *\",\"rimz loop logs *\",\"rimz workflow run *\",\"rimz workflow list *\",\"rimz workflow catalog *\",\"rimz workflow show *\",\"rimz workflow wait *\",\"rimz workflow cancel *\",\"rimz workflow resume *\",\"rimz workflow validate *\",\"rimz workflow types *\",\"rimz workflow try *\",\"rimz packs list *\",\"rimz packs show *\",\"rimz packs diff *\",\"rimz lsp def *\",\"rimz lsp refs *\",\"rimz lsp hover *\",\"rimz lsp impl *\",\"rimz lsp callers *\",\"rimz lsp callees *\",\"rimz lsp symbols *\",\"rimz lsp find *\",\"rimz lsp show *\",\"rimz lsp check *\",\"rimz lsp list *\",\"rimz lsp status *\",\"rimz notes add *\",\"rimz notes list *\"],\"filesystem\":{\"allowWrite\":[\"/home/fixture/.rimz/ws/rimz-0000\",\"/home/fixture/run/rimz/ws/rimz-0000\",\"/home/fixture/run/rimz/shared\"]}}}",
+      "--mcp-config",
+      "{\"mcpServers\":{\"rimz\":{\"args\":[\"mcp\",\"serve\",\"--only\",\"rimz-lsp\",\"--only\",\"rimz-shell\",\"--only\",\"rimz-watch\",\"--only\",\"rimz-subagents\",\"--only\",\"rimz-agents\",\"--only\",\"rimz-teams\",\"--only\",\"rimz-workflow\",\"--only\",\"rimz-loop\",\"--only\",\"rimz-message\",\"--only\",\"rimz-control\",\"--only\",\"rimz-notes\",\"--only\",\"rimz-blackboard\",\"--always\",\"rimz-blackboard\"],\"command\":\"/usr/local/bin/rimz\",\"type\":\"stdio\"}}}"
+    ],
+    "redacted_keys": [],
+    "sandbox": null,
+    "skills": {
+      "applied": false,
+      "callable": null,
+      "hidden": [
+        "rimz-lsp",
+        "rimz-shell",
+        "rimz-watch",
+        "rimz-subagents",
+        "rimz-agents",
+        "rimz-teams",
+        "rimz-workflow",
+        "rimz-loop",
+        "rimz-message",
+        "rimz-control",
+        "rimz-notes",
+        "rimz-blackboard"
+      ],
+      "host": {
+        "Applied": {
+          "effect": "user-only",
+          "flag": "--settings skillOverrides",
+          "listed": [],
+          "unlisted": []
+        }
+      }
+    },
+    "target": "forge.reviewer",
+    "unset": [
+      "RIMZ_DEFINITION_ENV_KEYS",
+      "RIMZ_LAUNCH_AUTO_APPROVE",
+      "RIMZ_LAUNCH_FAST",
+      "RIMZ_LONG_CACHE_ENV",
+      "RIMZ_MCP_CWD",
+      "RIMZ_MCP_SERVE",
+      "RIMZ_PERMISSION_MODE_ENV",
+      "RIMZ_RUNTIME_ENV",
+      "RIMZ_WORKFLOW_DIR",
+      "RIMZ_WORKFLOW_FILES",
+      "RIMZ_WORKFLOW_RUN",
+      "RIMZ_WORKFLOW_SHARED",
+      "RIMZ_WORKFLOW_STEP"
+    ],
+    "warnings": []
+  }
+]

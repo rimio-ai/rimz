@@ -12568,6 +12568,208 @@ fn plan_view_captured_explain_json_matches_isolated_home() {
     assert!(!live.warnings.is_empty());
 }
 
+#[test]
+fn plan_view_team_captured_explain_json_matches_isolated_home() {
+    use std::io::Write as _;
+    use std::process::Command;
+
+    use clap::Parser as _;
+
+    use super::plan::ExplainPlan;
+
+    const WORKER_ENV: &str = "RIMZ_PALETTE_TEAM_EXPLAIN_CAPTURE_WORKER";
+    const PROJECT_ENV: &str = "RIMZ_PALETTE_TEAM_EXPLAIN_PROJECT";
+    const BEGIN_MARKER: &str = "___BEGIN_TEAM_EXPLAIN_JSON___";
+    const END_MARKER: &str = "___END_TEAM_EXPLAIN_JSON___";
+    const SEATS: &[&str] = &["forge.coder", "forge.scout", "forge.reviewer"];
+
+    if std::env::var_os(WORKER_ENV).is_some() {
+        fixtures::assert_isolated_test_home();
+        let rimz_home =
+            std::path::PathBuf::from(std::env::var_os("RIMZ_HOME").expect("isolated RIMZ_HOME"));
+        let project =
+            std::path::PathBuf::from(std::env::var_os(PROJECT_ENV).expect("isolated project"));
+        let agents_dir = rimz_home.join("agents");
+        let teams_dir = rimz_home.join("teams");
+        let acct_home = rimz_home.join("accounts/claude-hooloovoo");
+        for dir in [&agents_dir, &teams_dir, &acct_home] {
+            std::fs::create_dir_all(dir).expect("create isolated team explain dir");
+        }
+        std::fs::write(
+            rimz_home.join("config.toml"),
+            format!(
+                "[agents]\nisolation = \"host\"\n\n[tiers]\nrouting = \"fallback\"\nintern = [\"luna\", \"haiku\"]\njunior = [\"sol\", \"sonnet\"]\nsenior = [\"opus\", \"astra\"]\nprincipal = [\"fable\"]\n\n[accounts.claude.hooloovoo]\nhome = '{}'\n\n[accounts.use]\nclaude = \"hooloovoo\"\n",
+                acct_home.display()
+            ),
+        )
+        .expect("write isolated config.toml");
+        std::fs::write(
+            agents_dir.join("coder.md"),
+            "---\ndescription: Coder fixture.\nharness: claude\nmodel: fable\neffort: high\nmode: auto\n---\nImplement the change.\n",
+        )
+        .expect("write coder.md");
+        std::fs::write(
+            agents_dir.join("scout.md"),
+            "---\ndescription: Scout fixture.\nharness: claude\nmodel: opus\neffort: high\nmode: auto\n---\nExplore the codebase.\n",
+        )
+        .expect("write scout.md");
+        std::fs::write(
+            agents_dir.join("reviewer.md"),
+            "---\ndescription: Reviewer fixture.\nharness: claude\nmodel: opus\neffort: high\nmode: auto\n---\nReview the diff.\n",
+        )
+        .expect("write reviewer.md");
+        std::fs::write(
+            teams_dir.join("forge.md"),
+            "---\ndescription: Forge fixture team.\nlayout: 'coder/scout,reviewer'\nleader: coder\nstages: [Build]\nroles:\n  - role: coder\n    profile: coder\n    owns: [Build]\n  - role: scout\n    profile: scout\n  - role: reviewer\n    profile: reviewer\n---\nForge team.\n",
+        )
+        .expect("write forge.md");
+        std::env::set_current_dir(&project).expect("chdir to isolated project");
+        for seat in SEATS {
+            let cli =
+                crate::cli::Cli::try_parse_from(["rimz", "agents", "explain", seat, "--json"])
+                    .expect("parse team explain cli args");
+            let Some(crate::cli::Subcmd::Agents(args)) = cli.subcommand else {
+                panic!("expected Agents subcommand");
+            };
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "{BEGIN_MARKER}").expect("write begin marker");
+            out.flush().expect("flush begin marker");
+            drop(out);
+            crate::cli::agents_cmd::run(*args, &cli.global)
+                .expect("run seat agents explain --json");
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "{END_MARKER}").expect("write end marker");
+            out.flush().expect("flush end marker");
+        }
+        return;
+    }
+
+    let tmp = tempfile::tempdir().expect("isolated team explain capture tempdir");
+    let rimz_home = tmp.path().join(".rimz");
+    let project = tmp.path().join("rimz");
+    let run_dir = tmp.path().join("run");
+    let tmp_dir = tmp.path().join("tmp");
+    for dir in [&rimz_home, &project, &run_dir, &tmp_dir] {
+        std::fs::create_dir_all(dir).expect("create isolated team explain dir");
+    }
+    let git_init = Command::new("git")
+        .args(["init", "-q", "-b", "main"])
+        .current_dir(&project)
+        .status()
+        .expect("git init isolated project");
+    assert!(git_init.success(), "git init failed");
+
+    let worker_name =
+        std::any::type_name_of_val(&plan_view_team_captured_explain_json_matches_isolated_home)
+            .split_once("::")
+            .expect("crate prefix")
+            .1;
+    let exe = std::env::current_exe().expect("test executable path");
+    let mut cmd = Command::new(&exe);
+    cmd.env_clear()
+        .args(["--exact", worker_name, "--nocapture"])
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .env("HOME", tmp.path())
+        .env("RIMZ_HOME", &rimz_home)
+        .env("XDG_RUNTIME_DIR", &run_dir)
+        .env("XDG_CONFIG_HOME", tmp.path().join("config"))
+        .env("XDG_CACHE_HOME", tmp.path().join("cache"))
+        .env("XDG_DATA_HOME", tmp.path().join("data"))
+        .env("XDG_STATE_HOME", tmp.path().join("state"))
+        .env("TMPDIR", &tmp_dir)
+        .env("SHELL", "/usr/bin/bash")
+        .env("USER", "fixture")
+        .env("LOGNAME", "fixture")
+        .env("LANG", "C.UTF-8")
+        .env("TERM", "xterm-256color")
+        .env(PROJECT_ENV, &project)
+        .env(WORKER_ENV, "1")
+        .env("RIMZ_TEST_PALETTE_ISOLATED_HOME", "1");
+    let output = cmd.output().expect("spawn isolated team explain worker");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "isolated team explain failed: status={}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
+    );
+
+    let canonical_project = project.canonicalize().unwrap_or_else(|_| project.clone());
+    let canonical_tmp = tmp
+        .path()
+        .canonicalize()
+        .unwrap_or_else(|_| tmp.path().to_path_buf());
+    let canonical_exe = exe.canonicalize().unwrap_or_else(|_| exe.clone());
+    let resolved_ws = rimz::workspace::WorkspaceResolver::resolve_participant(&project, None)
+        .expect("resolve isolated project workspace");
+
+    let mut values = Vec::with_capacity(SEATS.len());
+    let mut rest = stdout.as_ref();
+    while let Some(pos) = rest.find(BEGIN_MARKER) {
+        let after_begin = &rest[pos + BEGIN_MARKER.len()..];
+        let end = after_begin
+            .find(END_MARKER)
+            .expect("end marker in team explain worker stdout");
+        let raw_json = after_begin[..end].trim();
+        let normalized = raw_json
+            .replace(&canonical_project.display().to_string(), "/workspace/rimz")
+            .replace(&project.display().to_string(), "/workspace/rimz")
+            .replace(&canonical_tmp.display().to_string(), "/home/fixture")
+            .replace(&tmp.path().display().to_string(), "/home/fixture")
+            .replace(&canonical_exe.display().to_string(), "/usr/local/bin/rimz")
+            .replace(&exe.display().to_string(), "/usr/local/bin/rimz")
+            .replace(&resolved_ws.session_name, "rimz-0000")
+            .replace(resolved_ws.workspace_id.as_str(), "rimz-0000");
+        let mut value: serde_json::Value =
+            serde_json::from_str(&normalized).expect("captured seat explain must be valid JSON");
+        if let Some(obj) = value.as_object_mut() {
+            obj.remove("env");
+        }
+        values.push(value);
+        rest = &after_begin[end + END_MARKER.len()..];
+    }
+    assert_eq!(values.len(), SEATS.len());
+
+    let serialized = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&values).expect("pretty-print team explain JSON")
+    );
+
+    let live: Vec<ExplainPlan> =
+        serde_json::from_str(&serialized).expect("normalized team explain JSON must parse");
+    let checked_in: Vec<ExplainPlan> =
+        serde_json::from_str(include_str!("fixtures/plan_view_team_explain.json"))
+            .expect("checked-in fixtures/plan_view_team_explain.json must parse");
+    assert_eq!(live.len(), checked_in.len());
+    for (live, checked_in) in live.iter().zip(checked_in.iter()) {
+        assert_eq!(live.target, checked_in.target);
+        assert_eq!(live.kind, checked_in.kind);
+        assert_eq!(live.account, checked_in.account);
+        assert_eq!(live.isolation, checked_in.isolation);
+        assert_eq!(live.isolation_source, checked_in.isolation_source);
+        assert_eq!(live.profile, checked_in.profile);
+        assert_eq!(live.overrides, checked_in.overrides);
+        assert_eq!(live.mode, checked_in.mode);
+        assert_eq!(live.model, checked_in.model);
+        assert_eq!(live.effort, checked_in.effort);
+        assert_eq!(live.effort_source, checked_in.effort_source);
+        assert_eq!(live.fast, checked_in.fast);
+        assert_eq!(live.code_mode, checked_in.code_mode);
+        assert_eq!(live.code_mode_source, checked_in.code_mode_source);
+        assert_eq!(live.auto_compact, checked_in.auto_compact);
+        assert_eq!(live.auto_compact_source, checked_in.auto_compact_source);
+        assert_eq!(live.budget, checked_in.budget);
+        assert_eq!(live.cwd, checked_in.cwd);
+        assert_eq!(live.program, checked_in.program);
+        assert_eq!(live.warnings, checked_in.warnings);
+        assert_eq!(
+            live.prompt.reminder_delivered,
+            checked_in.prompt.reminder_delivered
+        );
+        assert!(!live.provider_argv.is_empty());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn answer_channel_attaches_only_to_launch_child_and_not_non_launch_children() {
