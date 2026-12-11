@@ -5386,15 +5386,7 @@ mod team_draft {
 
     #[test]
     fn set_team_flag_preserves_team_after_leading_flags() {
-        let cases: &[(
-            &str,
-            &str,
-            TeamSlot,
-            Option<&str>,
-            &str,
-            Option<&str>,
-            Option<&str>,
-        )] = &[
+        let cases = [
             (
                 "add prompt after leading flag",
                 "--bg forge",
@@ -5435,7 +5427,7 @@ mod team_draft {
 
         let mut actual = Vec::new();
         let mut expected = Vec::new();
-        for &(label, query, slot, value, exp_query, exp_prompt, exp_place) in cases {
+        for (label, query, slot, value, exp_query, exp_prompt, exp_place) in cases {
             let edited = set_team_flag(query, slot, value);
             let parsed = match TeamDraft::parse(&edited) {
                 TeamDraftParse::Ready(draft) => {
@@ -5466,7 +5458,7 @@ mod team_draft {
 
     #[test]
     fn set_team_flag_prompt_after_trailing_end_of_options() {
-        let cases: &[(&str, &str, Option<&str>, &str, Option<&str>)] = &[
+        let cases = [
             (
                 "append hyphen prompt after trailing --",
                 "forge --",
@@ -5506,7 +5498,7 @@ mod team_draft {
 
         let mut actual = Vec::new();
         let mut expected = Vec::new();
-        for &(label, query, value, exp_query, exp_prompt) in cases {
+        for (label, query, value, exp_query, exp_prompt) in cases {
             let edited = set_team_flag(query, TeamSlot::Prompt, value);
             let parsed = match TeamDraft::parse(&edited) {
                 TeamDraftParse::Ready(draft) => {

@@ -2041,6 +2041,13 @@ fn layer<'a>(name: String, profile: Cow<'a, Profile>) -> ChainLayer<'a> {
     ChainLayer { name, profile }
 }
 
+struct EngineSelection {
+    model: Option<String>,
+    tier: Option<crate::agents::TierStamp>,
+    model_source: Option<TuningSource>,
+    model_switched: bool,
+}
+
 #[derive(Default)]
 struct LaunchChain<'a> {
     layers: Vec<ChainLayer<'a>>,
@@ -2048,14 +2055,7 @@ struct LaunchChain<'a> {
     kind: String,
     variant: Option<&'static crate::agents::Variant>,
     original_kind: String,
-    /// The model, tier stamp, and provenance the engine module chose, over whatever a layer
-    /// writes; no model when a resumed launch recorded none.
-    engine: Option<(
-        Option<String>,
-        Option<crate::agents::TierStamp>,
-        Option<TuningSource>,
-        bool,
-    )>,
+    engine: Option<EngineSelection>,
 }
 
 impl LaunchChain<'_> {
@@ -2370,12 +2370,12 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
             let model_switched = (req.selection.tier_flag().is_some()
                 || req.selection.model_flag().is_some())
                 && (engine.kind != session || engine.model.named() != resume.recorded.flatten());
-            chain.engine = Some((
-                engine.model.named().map(str::to_owned),
-                engine.tier,
+            chain.engine = Some(EngineSelection {
+                model: engine.model.named().map(str::to_owned),
+                tier: engine.tier,
                 model_source,
                 model_switched,
-            ));
+            });
         }
         (engine.kind, engine.variant, built)
     } else if !rechooses(&req, &l) {
@@ -2503,12 +2503,12 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
                 } else {
                     false
                 };
-            chain.engine = Some((
-                Some(model.to_owned()),
-                engine.tier.clone(),
+            chain.engine = Some(EngineSelection {
+                model: Some(model.to_owned()),
+                tier: engine.tier.clone(),
                 model_source,
                 model_switched,
-            ));
+            });
         }
         (engine.kind, engine.variant, built)
     };
@@ -2584,12 +2584,12 @@ fn resolve_chain(
             chain.engine.is_some(),
         );
     }
-    if let Some((model, stamp, model_source, model_switched)) = chain.engine {
-        resolved.launch.model = model;
-        resolved.launch.tier = stamp.map(Box::new);
+    if let Some(engine) = chain.engine {
+        resolved.launch.model = engine.model;
+        resolved.launch.tier = engine.tier.map(Box::new);
         if resolved.launch.model.is_some() {
-            resolved.sources.model = model_source;
-            resolved.sources.model_switched = model_switched;
+            resolved.sources.model = engine.model_source;
+            resolved.sources.model_switched = engine.model_switched;
         }
     }
     resolved.layers = chain.names;
