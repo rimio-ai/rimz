@@ -16,24 +16,25 @@ use rimz::store::snapshot::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::cli::agents_cmd::draft::quote_word;
+use crate::cli::agents_cmd::draft::{DraftParse, LaunchDraft, quote_word};
 
 use super::Mode;
 use super::launch::{
-    LaunchDataState, LaunchSetup, PlaceOption, Profile, RecentDisplay, RecentRow,
-    canonicalize_pin_key, opener_place, recent_display, recent_entry_id, split_new_query,
+    LaunchDataState, LaunchSetup, Place, PlaceOption, Profile, RecentDisplay, RecentRow,
+    canonicalize_pin_key, opener_place, recent_display, recent_entry_id, resolve_cwd_path,
+    split_new_query,
 };
-#[cfg(test)]
-use super::new_draft::PreviewRequest;
 use super::new_draft::{
-    DraftBlock, DraftParser, DraftSummary, LaunchingSummary, NewDraftView, PreviewKey,
-    PreviewOutcome, PreviewResult, PreviewState, PreviewTrigger, PreviewViewState, ResolveInput,
-    WarningShortFormatter, resolve_new_draft,
+    DefaultPlace, DraftBlock, DraftParser, DraftSummary, LaunchingSummary, NewDraftView,
+    OwnedPlace, PREVIEW_FRESH_MAX_AGE, PreviewKey, PreviewOutcome, PreviewRequest, PreviewResult,
+    PreviewState, PreviewTrigger, PreviewViewState, REVALIDATION_TIMEOUT, ResolveInput,
+    WarningShortFormatter, first_unseen_warning, format_revalidation_warning, resolve_new_draft,
 };
 use super::picker::{
     ActiveField, FormField, PickerContext, PickerView, apply_choice_to_query,
     apply_text_field_to_query, build_picker_view,
 };
+use super::plan::{ExplainChildOutcome, PlanTarget, PlanViewState};
 #[cfg(test)]
 pub(super) use super::score::fuzzy_score;
 use super::score::{
@@ -255,6 +256,50 @@ impl LaunchChildOutcome {
             },
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PendingLaunch {
+    pub(super) args: Vec<String>,
+    pub(super) summary: LaunchingSummary,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CheckingStatus {
+    pub(super) profile: String,
+    pub(super) model: Option<String>,
+    pub(super) frame: usize,
+}
+
+impl CheckingStatus {
+    pub(super) fn footer_text(&self) -> String {
+        match &self.model {
+            Some(model) => format!("checking {} on {model}…", self.profile),
+            None => format!("checking {}…", self.profile),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RevalidationDecision {
+    Launch(PendingLaunch),
+    Check(PreviewRequest),
+    Blocked,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RevalidationTick {
+    Idle,
+    Waiting,
+    Redraw,
+    TimedOut(PendingLaunch),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PreviewApplyOutcome {
+    Ignored,
+    Updated,
+    Launch(PendingLaunch),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -802,6 +847,20 @@ pub(super) enum KeyOutcome {
     Continue,
     Close,
     Activate,
+    OpenPlan,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum BodyTakeover {
+    Plan(Box<PlanViewState>),
+}
+
+impl BodyTakeover {
+    pub(super) const fn is_full_width(&self) -> bool {
+        match self {
+            Self::Plan(_) => true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -838,6 +897,22 @@ pub(super) struct ListMessage {
     pub(super) text: String,
 }
 
+#[derive(Clone, Debug)]
+struct RevalidationState {
+    key: PreviewKey,
+    launch: PendingLaunch,
+    model_label: Option<String>,
+    shown_warnings: Vec<crate::cli::agents_cmd::draft::PreviewWarning>,
+    started_at: Instant,
+    frame: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewWarningAck {
+    key: PreviewKey,
+    short_text: String,
+}
+
 #[derive(Clone)]
 pub(super) struct PaletteState {
     pub(super) query: String,
@@ -850,6 +925,7 @@ pub(super) struct PaletteState {
     history_load_notice: Option<String>,
     pub(super) closed: bool,
     pub(super) field: Option<ActiveField>,
+    takeover: Option<BodyTakeover>,
     cards: Vec<Candidate>,
     opener: Option<PaneId>,
     session: String,
@@ -857,6 +933,8 @@ pub(super) struct PaletteState {
     room_state: RoomState,
     launch: LaunchDataState,
     launch_exec: LaunchExecState,
+    revalidation: Option<RevalidationState>,
+    new_warning_ack: Option<NewWarningAck>,
     repeat_args: Option<Vec<String>>,
     draft_parser: Option<DraftParser>,
     warning_short: Option<WarningShortFormatter>,
@@ -881,6 +959,7 @@ impl PaletteState {
             history_load_notice: None,
             closed: false,
             field: None,
+            takeover: None,
             cards: Vec::new(),
             opener,
             session: session.to_owned(),
@@ -888,6 +967,8 @@ impl PaletteState {
             room_state: RoomState::Unpublished,
             launch: LaunchDataState::default(),
             launch_exec: LaunchExecState::Idle,
+            revalidation: None,
+            new_warning_ack: None,
             repeat_args: None,
             draft_parser: None,
             warning_short: None,
@@ -895,6 +976,349 @@ impl PaletteState {
             preview_trigger: PreviewTrigger::ListSelection,
             last_drawn_preview_key: None,
             pending_pin_efforts: HashMap::new(),
+        }
+    }
+
+    pub(super) fn takeover(&self) -> Option<&BodyTakeover> {
+        self.takeover.as_ref()
+    }
+
+    pub(super) fn plan_view(&self) -> Option<&PlanViewState> {
+        match self.takeover.as_ref() {
+            Some(BodyTakeover::Plan(plan)) => Some(plan),
+            None => None,
+        }
+    }
+
+    pub(super) fn plan_view_mut(&mut self) -> Option<&mut PlanViewState> {
+        match self.takeover.as_mut() {
+            Some(BodyTakeover::Plan(plan)) => Some(plan),
+            None => None,
+        }
+    }
+
+    pub(super) fn close_takeover(&mut self) -> bool {
+        self.takeover.take().is_some()
+    }
+
+    pub(super) fn open_plan_view(&mut self, now: Instant) -> Option<PlanTarget> {
+        if self.mode() != Mode::New
+            || self.launch.is_loading()
+            || self.is_launching()
+            || self.is_checking()
+        {
+            return None;
+        }
+        let entries = self.entries();
+        let (draft, _) = self.resolve_new_draft_and_picker(&entries);
+        let draft = draft?;
+        if draft.block.is_some() {
+            return None;
+        }
+        let action = draft.action?;
+        if action.effect != Effect::Launch {
+            return None;
+        }
+        let request = draft.preview_request?;
+        let explain_argv = match LaunchDraft::parse(&request.query) {
+            DraftParse::Ready(parsed) => parsed.explain_argv(),
+            DraftParse::Pending(_) | DraftParse::Error(_) => return None,
+        };
+        let setup = self.launch.ready()?;
+        let opener = opener_place(setup, self.current_checkout().as_deref());
+        let explain_cwd = resolve_explain_cwd(setup, &opener, &draft.summary);
+        let model_label = if draft.summary.effective_model_label.is_empty() {
+            draft.launch_summary.model.clone()
+        } else {
+            Some(draft.summary.effective_model_label)
+        };
+        let prompt_bytes = draft
+            .summary
+            .prompt
+            .as_deref()
+            .filter(|text| !text.is_empty())
+            .map(str::len);
+        let target = PlanTarget {
+            key: request.key.clone(),
+            launch: PendingLaunch {
+                args: action.args,
+                summary: draft.launch_summary,
+            },
+            preview_request: request,
+            model_label,
+            explain_argv,
+            explain_cwd,
+            prompt_bytes,
+        };
+        self.new_warning_ack = None;
+        self.takeover = Some(BodyTakeover::Plan(Box::new(PlanViewState::loading(
+            target.clone(),
+            now,
+        ))));
+        Some(target)
+    }
+
+    pub(super) fn apply_explain_outcome(
+        &mut self,
+        outcome: ExplainChildOutcome,
+        now: Instant,
+    ) -> bool {
+        let Some(plan) = self.plan_view_mut() else {
+            return false;
+        };
+        match outcome {
+            ExplainChildOutcome::Loaded(report) => plan.set_loaded(*report, now),
+            ExplainChildOutcome::Failed(message) => plan.set_error(message),
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_plan_loaded_for_test(
+        &mut self,
+        plan: super::plan::ExplainPlan,
+        now: Instant,
+    ) {
+        if let Some(view) = self.plan_view_mut() {
+            view.set_loaded(plan, now);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_plan_error_for_test(&mut self, message: String) {
+        if let Some(view) = self.plan_view_mut() {
+            view.set_error(message);
+        }
+    }
+
+    pub(super) fn tick_plan_loading(&mut self, now: Instant) -> bool {
+        self.plan_view_mut()
+            .is_some_and(|plan| plan.tick_loading(now))
+    }
+
+    pub(super) fn is_checking(&self) -> bool {
+        self.revalidation.is_some()
+    }
+
+    pub(super) fn checking_status(&self) -> Option<CheckingStatus> {
+        let check = self.revalidation.as_ref()?;
+        Some(CheckingStatus {
+            profile: check.launch.summary.profile.clone(),
+            model: check.model_label.clone(),
+            frame: check.frame,
+        })
+    }
+
+    pub(super) fn new_warning_ack_for(&self, key: Option<&PreviewKey>) -> Option<&str> {
+        let ack = self.new_warning_ack.as_ref()?;
+        (key == Some(&ack.key)).then_some(ack.short_text.as_str())
+    }
+
+    pub(super) fn request_launch(&mut self, now: Instant) -> RevalidationDecision {
+        if self.mode() != Mode::New || self.launch.is_loading() || self.is_launching() {
+            return RevalidationDecision::Blocked;
+        }
+        if let Some(plan) = self.plan_view() {
+            if !plan.can_launch() {
+                return RevalidationDecision::Blocked;
+            }
+            let target = plan.target.clone();
+            let plan_fresh = plan.loaded_fresh_at(now);
+            let preview_fresh = self
+                .current_preview()
+                .filter(|res| res.key == target.key)
+                .is_some_and(|res| {
+                    matches!(res.outcome, PreviewOutcome::Resolved { .. })
+                        && now.saturating_duration_since(res.resolved_at) < PREVIEW_FRESH_MAX_AGE
+                });
+            if plan_fresh || preview_fresh {
+                self.takeover = None;
+                self.field = None;
+                self.new_warning_ack = None;
+                return RevalidationDecision::Launch(target.launch);
+            }
+            let shown_warnings = self
+                .current_preview()
+                .filter(|res| res.key == target.key)
+                .and_then(|res| match &res.outcome {
+                    PreviewOutcome::Resolved { preview, .. } => Some(preview.warnings.clone()),
+                    PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_) => None,
+                })
+                .unwrap_or_default();
+            self.new_warning_ack = None;
+            self.preview.sync_key(Some(target.key.clone()), now);
+            self.revalidation = Some(RevalidationState {
+                key: target.key,
+                launch: target.launch,
+                model_label: target.model_label,
+                shown_warnings,
+                started_at: now,
+                frame: 0,
+            });
+            return RevalidationDecision::Check(target.preview_request);
+        }
+        let entries = self.entries();
+        let Some(draft) = self.resolve_new_draft(&entries) else {
+            return RevalidationDecision::Blocked;
+        };
+        if draft.block.is_some() {
+            return RevalidationDecision::Blocked;
+        }
+        let Some(action) = draft.action else {
+            return RevalidationDecision::Blocked;
+        };
+        if action.effect != Effect::Launch {
+            return RevalidationDecision::Blocked;
+        }
+        let pending = PendingLaunch {
+            args: action.args,
+            summary: draft.launch_summary,
+        };
+        let Some(request) = draft.preview_request else {
+            self.new_warning_ack = None;
+            return RevalidationDecision::Launch(pending);
+        };
+        let key = request.key.clone();
+        if let Some(current) = self.current_preview().filter(|res| res.key == key)
+            && matches!(current.outcome, PreviewOutcome::Resolved { .. })
+            && now.saturating_duration_since(current.resolved_at) < PREVIEW_FRESH_MAX_AGE
+        {
+            self.new_warning_ack = None;
+            return RevalidationDecision::Launch(pending);
+        }
+        let shown_warnings = self
+            .current_preview()
+            .filter(|res| res.key == key)
+            .and_then(|res| match &res.outcome {
+                PreviewOutcome::Resolved { preview, .. } => Some(preview.warnings.clone()),
+                PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_) => None,
+            })
+            .unwrap_or_default();
+        let model_label = if draft.summary.effective_model_label.is_empty() {
+            pending.summary.model.clone()
+        } else {
+            Some(draft.summary.effective_model_label)
+        };
+        self.new_warning_ack = None;
+        self.preview.sync_key(Some(key.clone()), now);
+        self.revalidation = Some(RevalidationState {
+            key,
+            launch: pending,
+            model_label,
+            shown_warnings,
+            started_at: now,
+            frame: 0,
+        });
+        RevalidationDecision::Check(request)
+    }
+
+    pub(super) fn cancel_revalidation(&mut self) -> bool {
+        self.revalidation.take().is_some()
+    }
+
+    pub(super) fn fail_revalidation_to_launch(&mut self) -> Option<PendingLaunch> {
+        let launch = self.revalidation.take().map(|check| check.launch)?;
+        self.close_takeover();
+        self.field = None;
+        self.new_warning_ack = None;
+        Some(launch)
+    }
+
+    pub(super) fn tick_revalidation(&mut self, now: Instant) -> RevalidationTick {
+        let Some(check) = self.revalidation.as_mut() else {
+            return RevalidationTick::Idle;
+        };
+        let elapsed = now.saturating_duration_since(check.started_at);
+        if elapsed >= REVALIDATION_TIMEOUT {
+            let launch = self
+                .revalidation
+                .take()
+                .expect("revalidation present right after check")
+                .launch;
+            self.close_takeover();
+            self.field = None;
+            self.new_warning_ack = None;
+            return RevalidationTick::TimedOut(launch);
+        }
+        let tick_nanos = crate::cli::spinner::SPINNER_TICK.as_nanos().max(1);
+        let spinner_len = crate::cli::spinner::SPINNER_FRAMES.len();
+        let prev_frame = check.frame % spinner_len;
+        let next_frame = (elapsed.as_nanos() / tick_nanos) as usize;
+        check.frame = next_frame;
+        if next_frame % spinner_len != prev_frame {
+            RevalidationTick::Redraw
+        } else {
+            RevalidationTick::Waiting
+        }
+    }
+
+    pub(super) fn revalidation_deadline(&self, now: Instant) -> Option<Duration> {
+        let check = self.revalidation.as_ref()?;
+        let timeout_at = check
+            .started_at
+            .checked_add(REVALIDATION_TIMEOUT)
+            .unwrap_or(now);
+        let to_timeout = timeout_at.saturating_duration_since(now);
+        Some(to_timeout.min(crate::cli::spinner::SPINNER_TICK))
+    }
+
+    pub(super) fn apply_preview_result_checked(
+        &mut self,
+        result: PreviewResult,
+    ) -> PreviewApplyOutcome {
+        let matched_check = self
+            .revalidation
+            .as_ref()
+            .is_some_and(|check| check.key == result.key);
+        if !matched_check {
+            return if self.apply_preview_result(result) {
+                PreviewApplyOutcome::Updated
+            } else {
+                PreviewApplyOutcome::Ignored
+            };
+        }
+        let check = self
+            .revalidation
+            .take()
+            .expect("revalidation present right after key match");
+        let now_ts = self
+            .launch
+            .ready()
+            .map_or_else(jiff::Timestamp::now, |setup| setup.now);
+        match &result.outcome {
+            PreviewOutcome::Resolved { preview, .. } => {
+                if let Some(unseen) = first_unseen_warning(&preview.warnings, &check.shown_warnings)
+                {
+                    let short_text =
+                        format_revalidation_warning(unseen, now_ts, self.warning_short.as_ref());
+                    let key = result.key.clone();
+                    self.apply_preview_result(result);
+                    self.takeover = None;
+                    self.field = None;
+                    self.new_warning_ack = Some(NewWarningAck { key, short_text });
+                    PreviewApplyOutcome::Updated
+                } else {
+                    self.apply_preview_result(result);
+                    self.takeover = None;
+                    self.field = None;
+                    self.new_warning_ack = None;
+                    PreviewApplyOutcome::Launch(check.launch)
+                }
+            }
+            PreviewOutcome::Refused(_) => {
+                self.apply_preview_result(result);
+                self.takeover = None;
+                self.field = None;
+                self.new_warning_ack = None;
+                PreviewApplyOutcome::Updated
+            }
+            PreviewOutcome::Failed(_) => {
+                self.apply_preview_result(result);
+                self.takeover = None;
+                self.field = None;
+                self.new_warning_ack = None;
+                PreviewApplyOutcome::Launch(check.launch)
+            }
         }
     }
 
@@ -930,6 +1354,7 @@ impl PaletteState {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn current_launch_summary(&self) -> Option<LaunchingSummary> {
         if self.mode() != Mode::New {
             return None;
@@ -941,6 +1366,9 @@ impl PaletteState {
 
     pub(super) fn begin_launch(&mut self, summary: LaunchingSummary) {
         self.field = None;
+        self.takeover = None;
+        self.revalidation = None;
+        self.new_warning_ack = None;
         self.launch_exec = LaunchExecState::Launching(LaunchingStatus {
             summary,
             elapsed: Duration::ZERO,
@@ -952,6 +1380,7 @@ impl PaletteState {
     }
 
     fn clear_transient_notice(&mut self, in_new: bool) {
+        self.new_warning_ack = None;
         if self.notice.take().is_none() && in_new {
             self.history_load_notice = None;
         }
@@ -1079,7 +1508,6 @@ impl PaletteState {
             .and_then(|draft| draft.preview_needed)
     }
 
-    #[cfg(test)]
     pub(super) fn current_preview(&self) -> Option<&PreviewResult> {
         self.preview.result.as_ref()
     }
@@ -1489,6 +1917,21 @@ impl PaletteState {
                 _ => KeyOutcome::Continue,
             };
         }
+        if self.is_checking() {
+            return match (code, modifiers) {
+                (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                    KeyOutcome::Close
+                }
+                (KeyCode::Esc, _) => {
+                    self.cancel_revalidation();
+                    KeyOutcome::Continue
+                }
+                _ => KeyOutcome::Continue,
+            };
+        }
+        if matches!(self.takeover, Some(BodyTakeover::Plan(_))) {
+            return self.handle_plan_key(code, modifiers, page_size);
+        }
         if self.field.is_some() {
             return self.handle_field_key(code, modifiers, page_size);
         }
@@ -1538,6 +1981,13 @@ impl PaletteState {
             (KeyCode::Char('u'), mods) if mods.contains(KeyModifiers::CONTROL) => {
                 self.clear_field();
                 KeyOutcome::Continue
+            }
+            (KeyCode::Char('o'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                if self.can_open_plan() {
+                    KeyOutcome::OpenPlan
+                } else {
+                    KeyOutcome::Continue
+                }
             }
             (KeyCode::Char('s'), mods) if mods.contains(KeyModifiers::CONTROL) => {
                 if self.mode() == Mode::New {
@@ -1727,6 +2177,90 @@ impl PaletteState {
         }
     }
 
+    fn can_open_plan(&self) -> bool {
+        if self.mode() != Mode::New
+            || self.launch.is_loading()
+            || self.is_launching()
+            || self.is_checking()
+        {
+            return false;
+        }
+        let entries = self.entries();
+        let (draft, _) = self.resolve_new_draft_and_picker(&entries);
+        draft.is_some_and(|view| {
+            view.block.is_none()
+                && view
+                    .action
+                    .as_ref()
+                    .is_some_and(|action| action.effect == Effect::Launch)
+                && view.preview_request.is_some()
+        })
+    }
+
+    fn handle_plan_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        page_size: usize,
+    ) -> KeyOutcome {
+        match (code, modifiers) {
+            (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => KeyOutcome::Close,
+            (KeyCode::Esc, _) => {
+                self.close_takeover();
+                KeyOutcome::Continue
+            }
+            (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
+                self.scroll_plan(-1, page_size);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
+                self.scroll_plan(1, page_size);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('p' | 'k'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.scroll_plan(-1, page_size);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('n' | 'j'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.scroll_plan(1, page_size);
+                KeyOutcome::Continue
+            }
+            (KeyCode::PageUp, _) => {
+                self.scroll_plan(-(page_size.max(1) as isize), page_size);
+                KeyOutcome::Continue
+            }
+            (KeyCode::PageDown, _) => {
+                self.scroll_plan(page_size.max(1) as isize, page_size);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Enter, _) => {
+                if self.plan_view().is_some_and(PlanViewState::can_launch) {
+                    KeyOutcome::Activate
+                } else {
+                    KeyOutcome::Continue
+                }
+            }
+            _ => KeyOutcome::Continue,
+        }
+    }
+
+    fn scroll_plan(&mut self, delta: isize, fallback_viewport: usize) {
+        let Some(plan) = self.plan_view_mut() else {
+            return;
+        };
+        let viewport = if plan.last_viewport_height > 0 {
+            plan.last_viewport_height
+        } else {
+            fallback_viewport.max(1)
+        };
+        let total = if plan.last_total_lines > 0 {
+            plan.last_total_lines
+        } else {
+            usize::MAX / 2
+        };
+        plan.scroll.scroll_by(delta, total, viewport);
+    }
+
     fn handle_field_key(
         &mut self,
         code: KeyCode,
@@ -1741,6 +2275,16 @@ impl PaletteState {
             (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL)
         ) {
             return KeyOutcome::Close;
+        }
+        if matches!(
+            (code, modifiers),
+            (KeyCode::Char('o'), mods) if mods.contains(KeyModifiers::CONTROL)
+        ) {
+            return if self.can_open_plan() {
+                KeyOutcome::OpenPlan
+            } else {
+                KeyOutcome::Continue
+            };
         }
         if matches!(
             (code, modifiers),
@@ -2218,7 +2762,7 @@ impl PaletteState {
         draft: Option<&NewDraftView>,
         picker: Option<&PickerView>,
     ) -> Option<Notice> {
-        if self.is_launching() {
+        if self.is_launching() || self.is_checking() || self.plan_view().is_some() {
             return None;
         }
         if let Some(notice) = picker.and_then(|view| view.notice.as_ref()) {
@@ -2234,6 +2778,15 @@ impl PaletteState {
                 }),
                 DraftBlock::Pending { .. } => None,
             };
+        }
+        if self.mode() == Mode::New
+            && let Some(short) =
+                self.new_warning_ack_for(draft.and_then(|view| view.preview_key.as_ref()))
+        {
+            return Some(Notice {
+                tone: NoticeTone::Warn,
+                text: format!("new since you looked: {short}"),
+            });
         }
         if let Some(notice) = &self.notice {
             return Some(notice.clone());
@@ -2425,6 +2978,15 @@ impl PaletteState {
         entries: &[Entry],
         draft: Option<&NewDraftView>,
     ) -> FooterCommand {
+        if let Some(plan) = self.plan_view()
+            && !plan.is_loading()
+        {
+            return FooterCommand {
+                text: plan.target.explain_command_line(),
+                prompt: None,
+                enabled: !plan.is_error(),
+            };
+        }
         if self.mode() == Mode::New {
             match &self.launch {
                 LaunchDataState::Loading { .. }
@@ -2864,6 +3426,12 @@ impl PaletteState {
     }
 
     pub(super) fn selected_action(&self) -> Option<Action> {
+        if let Some(plan) = self.plan_view() {
+            return plan.can_launch().then(|| Action {
+                args: plan.target.launch.args.clone(),
+                effect: Effect::Launch,
+            });
+        }
         let entries = self.entries();
         if self.mode() == Mode::New {
             return self
@@ -2892,6 +3460,48 @@ impl PaletteState {
                     text: error.lines().next().unwrap_or_default().to_owned(),
                 });
                 self.closed = matches!(action.effect, Effect::Show);
+            }
+        }
+    }
+}
+
+fn resolve_explain_cwd(
+    setup: &LaunchSetup,
+    opener: &PlaceOption,
+    summary: &DraftSummary,
+) -> PathBuf {
+    match &summary.place {
+        None => match (summary.default_place, &opener.place) {
+            (DefaultPlace::Root | DefaultPlace::Channel, _)
+            | (DefaultPlace::Opener, Place::Root) => setup.root.clone(),
+            (DefaultPlace::Opener, Place::Tree(name)) => setup
+                .tree_for(name)
+                .filter(|tree| tree.path.is_dir())
+                .map_or_else(|| setup.root.clone(), |tree| tree.path.clone()),
+            (DefaultPlace::Opener, Place::Cwd(path)) => {
+                if path.is_dir() {
+                    path.clone()
+                } else {
+                    setup.root.clone()
+                }
+            }
+        },
+        Some(OwnedPlace::Worktree { name, from_trunk }) => {
+            if name.is_empty() || *from_trunk {
+                setup.root.clone()
+            } else {
+                setup
+                    .tree_for(name)
+                    .filter(|tree| tree.path.is_dir())
+                    .map_or_else(|| setup.root.clone(), |tree| tree.path.clone())
+            }
+        }
+        Some(OwnedPlace::Cwd(path)) => {
+            let resolved = resolve_cwd_path(path, &setup.root);
+            if resolved.is_dir() {
+                resolved
+            } else {
+                setup.root.clone()
             }
         }
     }

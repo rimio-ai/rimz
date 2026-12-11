@@ -11842,3 +11842,939 @@ fn preview_worker_resolves_effort_baseline_under_explicit_effort() {
         "effort picker must show model default baseline from worker job:\n{buf}"
     );
 }
+
+#[test]
+fn enter_revalidation_fresh_preview_launches_without_check() {
+    use std::time::{Duration, Instant};
+
+    use super::model::RevalidationDecision;
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain --model neon");
+    let t0 = Instant::now();
+    let req = state.preview_request_needed().expect("req");
+    state.sync_preview_key(Some(req.key.clone()), t0);
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key,
+        outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "antigravity",
+            Some("neon"),
+            Some("high"),
+        )),
+        resolved_at: t0,
+    });
+
+    let decision = state.request_launch(t0 + Duration::from_secs(29));
+    match decision {
+        RevalidationDecision::Launch(launch) => {
+            assert_eq!(
+                launch.args,
+                vec!["agents", "launch", "brainstormer", "--model", "neon"]
+            );
+            assert!(!state.is_checking());
+        }
+        other => panic!("fresh preview must launch without a check, got {other:?}"),
+    }
+
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut state, "audit the cache");
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    let prompt_req = state.preview_request_needed().expect("prompt req");
+    state.sync_preview_key(Some(prompt_req.key.clone()), t0 + Duration::from_secs(1));
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: prompt_req.key,
+        outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "antigravity",
+            Some("neon"),
+            Some("high"),
+        )),
+        resolved_at: t0 + Duration::from_secs(1),
+    });
+    assert!(matches!(
+        state.request_launch(t0 + Duration::from_secs(2)),
+        RevalidationDecision::Launch(_)
+    ));
+}
+
+#[test]
+fn enter_revalidation_stale_same_or_fewer_warnings_launches() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use jiff::SignedDuration;
+    use rimz::agents::TierSkipReason;
+    use rimz::agents::definition::PermissionMode;
+    use rimz::harness::plan::LaunchFinalizeWarning;
+    use rimz::ids::LoginKey;
+
+    use super::model::{PreviewApplyOutcome, RevalidationDecision};
+    use crate::cli::agents_cmd::draft::PreviewWarning;
+
+    let mut state = picker_test_state(None, FoldedHistory::default())
+        .with_warning_short_formatter(Arc::new(fixtures::fixture_warning_short));
+    press_text(&mut state, "brain --model astra");
+    let t0 = Instant::now();
+    let req = state.preview_request_needed().expect("req");
+    state.sync_preview_key(Some(req.key.clone()), t0);
+
+    let login = "codex@rimio".parse::<LoginKey>().unwrap();
+    let checked_a = fixtures::fixture_now()
+        .checked_sub(SignedDuration::from_mins(5))
+        .unwrap();
+    let checked_b = fixtures::fixture_now()
+        .checked_sub(SignedDuration::from_mins(1))
+        .unwrap();
+    let mode_warn = PreviewWarning::Finalize(LaunchFinalizeWarning::PermissionModeRemapped {
+        profile: "brainstormer".to_owned(),
+        agent: "codex",
+        requested: PermissionMode::AutoApprove,
+        effective: PermissionMode::Auto,
+    });
+    let mut initial = fixtures::minimal_resolution_preview("codex", Some("astra"), Some("high"));
+    initial.warnings = vec![
+        mode_warn.clone(),
+        PreviewWarning::AccountUnavailable {
+            login: login.clone(),
+            reason: TierSkipReason::LoggedOut,
+            checked_at: Some(checked_a),
+        },
+    ];
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key.clone(),
+        outcome: PreviewOutcome::resolved(initial),
+        resolved_at: t0,
+    });
+
+    let decision = state.request_launch(t0 + Duration::from_secs(30));
+    let check_req = match decision {
+        RevalidationDecision::Check(req) => req,
+        other => panic!("30s-old preview must trigger check, got {other:?}"),
+    };
+    assert!(state.is_checking());
+    let status = state.checking_status().expect("checking status");
+    assert_eq!(status.footer_text(), "checking brainstormer on astra…");
+
+    let mut rechecked = fixtures::minimal_resolution_preview("codex", Some("astra"), Some("high"));
+    rechecked.warnings = vec![PreviewWarning::AccountUnavailable {
+        login,
+        reason: TierSkipReason::LoggedOut,
+        checked_at: Some(checked_b),
+    }];
+    let outcome = state.apply_preview_result_checked(super::new_draft::PreviewResult {
+        key: check_req.key,
+        outcome: PreviewOutcome::resolved(rechecked),
+        resolved_at: t0 + Duration::from_secs(31),
+    });
+    assert!(
+        matches!(outcome, PreviewApplyOutcome::Launch(_)),
+        "same/fewer warnings (ignoring checked_at drift) must launch: {outcome:?}"
+    );
+    assert!(!state.is_checking());
+}
+
+#[test]
+fn enter_revalidation_new_warning_stops_once_and_second_enter_launches() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use rimz::agents::TierSkipReason;
+    use rimz::ids::LoginKey;
+
+    use super::model::{PreviewApplyOutcome, RevalidationDecision};
+    use crate::cli::agents_cmd::draft::PreviewWarning;
+
+    let mut state = picker_test_state(None, FoldedHistory::default())
+        .with_warning_short_formatter(Arc::new(fixtures::fixture_warning_short));
+    press_text(&mut state, "brain");
+    let t0 = Instant::now();
+    let req = state.preview_request_needed().expect("req");
+    state.sync_preview_key(Some(req.key.clone()), t0);
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key.clone(),
+        outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "claude",
+            Some("opus"),
+            Some("high"),
+        )),
+        resolved_at: t0,
+    });
+
+    let check_req = match state.request_launch(t0 + Duration::from_secs(35)) {
+        RevalidationDecision::Check(req) => req,
+        other => panic!("stale preview must check, got {other:?}"),
+    };
+    let mut updated = fixtures::minimal_resolution_preview("claude", Some("opus"), Some("high"));
+    updated.warnings.push(PreviewWarning::AccountUnavailable {
+        login: "claude@hooloovoo".parse::<LoginKey>().unwrap(),
+        reason: TierSkipReason::LoggedOut,
+        checked_at: None,
+    });
+    let outcome = state.apply_preview_result_checked(super::new_draft::PreviewResult {
+        key: check_req.key,
+        outcome: PreviewOutcome::resolved(updated),
+        resolved_at: t0 + Duration::from_secs(36),
+    });
+    assert_eq!(outcome, PreviewApplyOutcome::Updated);
+    assert!(!state.is_checking());
+    let notice = state.active_notice().expect("new warning notice");
+    assert_eq!(notice.tone, NoticeTone::Warn);
+    assert_eq!(
+        notice.text,
+        "new since you looked: claude@hooloovoo is logged out"
+    );
+    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        rendered.contains("⚠ new since you looked: claude@hooloovoo is logged out"),
+        "notice line missing:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("⏎ launch anyway"),
+        "footer must offer ⏎ launch anyway:\n{rendered}"
+    );
+
+    let second = state.request_launch(t0 + Duration::from_secs(37));
+    assert!(
+        matches!(second, RevalidationDecision::Launch(_)),
+        "second Enter must launch immediately: {second:?}"
+    );
+    assert_eq!(state.active_notice(), None);
+}
+
+#[test]
+fn enter_revalidation_timeout_and_failure_launch() {
+    use std::time::{Duration, Instant};
+
+    use super::model::{PreviewApplyOutcome, RevalidationDecision, RevalidationTick};
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain --model neon");
+    let t0 = Instant::now();
+    assert!(matches!(
+        state.request_launch(t0),
+        RevalidationDecision::Check(_)
+    ));
+    assert!(!matches!(
+        state.tick_revalidation(t0 + Duration::from_millis(2999)),
+        RevalidationTick::TimedOut(_)
+    ));
+    assert!(state.is_checking());
+    let timed_out = state.tick_revalidation(t0 + Duration::from_secs(3));
+    assert!(
+        matches!(timed_out, RevalidationTick::TimedOut(_)),
+        "3s check must time out and launch: {timed_out:?}"
+    );
+    assert!(!state.is_checking());
+
+    let check_req = match state.request_launch(t0 + Duration::from_secs(4)) {
+        RevalidationDecision::Check(req) => req,
+        other => panic!("unresolved draft must check, got {other:?}"),
+    };
+    let outcome = state.apply_preview_result_checked(super::new_draft::PreviewResult {
+        key: check_req.key,
+        outcome: PreviewOutcome::Failed("cache unreadable".to_owned()),
+        resolved_at: t0 + Duration::from_secs(5),
+    });
+    assert!(
+        matches!(outcome, PreviewApplyOutcome::Launch(_)),
+        "failed check must still launch: {outcome:?}"
+    );
+}
+
+#[test]
+fn enter_revalidation_esc_cancels_keys_held_and_refusal_blocks() {
+    use std::time::{Duration, Instant};
+
+    use super::model::{PreviewApplyOutcome, RevalidationDecision};
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain --model neon");
+    let t0 = Instant::now();
+    assert!(matches!(
+        state.request_launch(t0),
+        RevalidationDecision::Check(_)
+    ));
+    let query_before = state.query.clone();
+
+    assert_eq!(
+        state.handle_key(KeyCode::Char('x'), KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.query, query_before);
+    assert!(state.is_checking());
+    assert_eq!(
+        state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::Close
+    );
+
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(!state.is_checking());
+    assert!(!state.closed);
+
+    let check_req = match state.request_launch(t0 + Duration::from_secs(1)) {
+        RevalidationDecision::Check(req) => req,
+        other => panic!("must check after cancel, got {other:?}"),
+    };
+    let outcome = state.apply_preview_result_checked(super::new_draft::PreviewResult {
+        key: check_req.key,
+        outcome: PreviewOutcome::Refused("model refused by resolver".to_owned()),
+        resolved_at: t0 + Duration::from_secs(2),
+    });
+    assert_eq!(outcome, PreviewApplyOutcome::Updated);
+    assert!(!state.is_checking());
+    assert!(state.selected_action().is_none());
+    let notice = state.active_notice().expect("refusal notice");
+    assert_eq!(notice.tone, NoticeTone::Alarm);
+    assert_eq!(notice.text, "model refused by resolver");
+}
+
+#[test]
+fn enter_revalidation_worker_runs_off_thread_even_for_same_key() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use super::model::RevalidationDecision;
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_worker = Arc::clone(&calls);
+    let mut worker = super::new_draft::PreviewWorker::with_runner(move |_req| {
+        calls_worker.fetch_add(1, Ordering::SeqCst);
+        PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "antigravity",
+            Some("neon"),
+            Some("high"),
+        ))
+    });
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain --model neon");
+    let t0 = Instant::now();
+    let req = state.preview_request_needed().expect("req");
+    state.sync_preview_key(Some(req.key.clone()), t0);
+    assert!(worker.request_immediate(req));
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while worker.is_busy() || state.current_preview().is_none() {
+        worker.poll(&mut state, t0);
+        assert!(Instant::now() < deadline, "first preview timed out");
+        std::thread::yield_now();
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let check_req = match state.request_launch(t0 + Duration::from_secs(31)) {
+        RevalidationDecision::Check(req) => req,
+        other => panic!("stale preview must re-check, got {other:?}"),
+    };
+    assert!(worker.request_immediate(check_req));
+
+    let mut launched = None;
+    let deadline2 = Instant::now() + Duration::from_secs(5);
+    while launched.is_none() {
+        let (_, maybe_launch) = worker.poll_checked(&mut state, t0 + Duration::from_secs(32));
+        if maybe_launch.is_some() {
+            launched = maybe_launch;
+            break;
+        }
+        assert!(Instant::now() < deadline2, "revalidation check timed out");
+        std::thread::yield_now();
+    }
+    assert!(launched.is_some());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn plan_view_folds_long_argv_values_and_summarizes_wrappers() {
+    use super::plan::{fold_provider_argv, format_byte_size, summarize_wrapper_via};
+
+    assert_eq!(format_byte_size(512), "512 B");
+    assert_eq!(format_byte_size(3482), "3.4 KB");
+    assert_eq!(format_byte_size(6349), "6.2 KB");
+
+    let short = "a".repeat(80);
+    let long = "x".repeat(3482);
+    let folded = fold_provider_argv(&[
+        "agy".to_owned(),
+        "--model".to_owned(),
+        "neon".to_owned(),
+        "--exact".to_owned(),
+        short.clone(),
+        "--settings".to_owned(),
+        long,
+    ]);
+    assert!(
+        folded.contains(&short),
+        "80-char arg stays intact: {folded}"
+    );
+    assert!(
+        folded.contains("--settings {…3.4 KB}"),
+        ">80-char arg must fold to size token: {folded}"
+    );
+
+    let provider = vec!["agy".to_owned(), "--model".to_owned(), "neon".to_owned()];
+    assert_eq!(summarize_wrapper_via(&provider, &provider), None);
+
+    let mut wrapped = vec![
+        "systemd-run".to_owned(),
+        "--user".to_owned(),
+        "--scope".to_owned(),
+        "--quiet".to_owned(),
+        "--".to_owned(),
+        "/usr/bin/bwrap".to_owned(),
+        "--ro-bind".to_owned(),
+        "/usr".to_owned(),
+        "/usr".to_owned(),
+        "--".to_owned(),
+    ];
+    wrapped.extend(provider.clone());
+    assert_eq!(
+        summarize_wrapper_via(&wrapped, &provider).as_deref(),
+        Some("systemd-run --user --scope … (5 values), then bwrap (5 values)")
+    );
+
+    let mut bwrap_only = vec![
+        "bwrap".to_owned(),
+        "--ro-bind".to_owned(),
+        "/usr".to_owned(),
+        "/usr".to_owned(),
+        "--".to_owned(),
+    ];
+    bwrap_only.extend(provider.clone());
+    assert_eq!(
+        summarize_wrapper_via(&bwrap_only, &provider).as_deref(),
+        Some("bwrap (5 values)")
+    );
+}
+
+#[test]
+fn plan_view_opens_from_list_form_and_picker_scrolls_and_esc_returns() {
+    use std::time::Instant;
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain");
+    assert_eq!(
+        state.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::OpenPlan
+    );
+    let t0 = Instant::now();
+    let target = state.open_plan_view(t0).expect("plan target from list");
+    assert_eq!(
+        target.explain_argv,
+        vec!["agents", "explain", "brainstormer"]
+    );
+    assert!(state.plan_view().is_some());
+
+    let loading_buf =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        loading_buf.contains("+ brain › plan"),
+        "query line must show plan breadcrumb:\n{loading_buf}"
+    );
+    assert!(
+        !loading_buf.contains('│'),
+        "plan view must render at full width with no split separator:\n{loading_buf}"
+    );
+    assert!(
+        loading_buf.contains("resolving the plan…"),
+        "loading state must show resolving text:\n{loading_buf}"
+    );
+
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.plan_view().is_none());
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(state.field.is_some());
+    assert_eq!(
+        state.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::OpenPlan
+    );
+    let _ = state.open_plan_view(t0).expect("plan target from picker");
+    assert!(state.plan_view().is_some());
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.plan_view().is_none());
+    assert!(state.field.is_some(), "Esc from plan returns to picker");
+}
+
+#[test]
+fn plan_view_enter_counts_loaded_plan_as_fresh_and_revalidates_after_30s() {
+    use std::time::{Duration, Instant};
+
+    use super::model::RevalidationDecision;
+    use super::plan::{ExplainPlan, ExplainPrompt};
+
+    let sample_plan = ExplainPlan {
+        isolation: "scoped".to_owned(),
+        isolation_source: "machine policy".to_owned(),
+        target: "brainstormer".to_owned(),
+        kind: "claude".to_owned(),
+        account: "claude@work".to_owned(),
+        cwd: "/workspace/main".to_owned(),
+        profile: None,
+        overrides: Vec::new(),
+        mode: Some("auto".to_owned()),
+        model: Some("opus".to_owned()),
+        tier: None,
+        effort: Some("high".to_owned()),
+        effort_source: Some("profile brainstormer".to_owned()),
+        fast: None,
+        fast_source: None,
+        code_mode: None,
+        code_mode_source: None,
+        auto_compact: None,
+        auto_compact_source: None,
+        budget: None,
+        program: "claude".to_owned(),
+        provider_argv: vec!["claude".to_owned(), "--model".to_owned(), "opus".to_owned()],
+        argv: vec!["claude".to_owned(), "--model".to_owned(), "opus".to_owned()],
+        prompt: ExplainPrompt::default(),
+        sandbox: None,
+        skill_links: None,
+        warnings: Vec::new(),
+    };
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain");
+    let t0 = Instant::now();
+    let _ = state.open_plan_view(t0).expect("open plan");
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue,
+        "Enter while loading is inert"
+    );
+
+    state.set_plan_error_for_test("boom".to_owned());
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue,
+        "Enter on error is inert"
+    );
+
+    state.set_plan_loaded_for_test(sample_plan.clone(), t0);
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    assert!(
+        matches!(
+            state.request_launch(t0 + Duration::from_secs(10)),
+            RevalidationDecision::Launch(_)
+        ),
+        "plan loaded <30s ago must count as fresh even without preview worker result"
+    );
+    assert!(state.plan_view().is_none());
+
+    let _ = state.open_plan_view(t0).expect("reopen plan");
+    state.set_plan_loaded_for_test(sample_plan, t0);
+    assert!(
+        matches!(
+            state.request_launch(t0 + Duration::from_secs(31)),
+            RevalidationDecision::Check(_)
+        ),
+        "plan loaded >=30s ago must revalidate"
+    );
+}
+
+#[test]
+fn plan_view_renders_loading_error_and_loaded_sections() {
+    use std::time::Instant;
+
+    use super::plan::{
+        ExplainMount, ExplainPlan, ExplainProfile, ExplainPrompt, ExplainPromptSource,
+        ExplainSandbox, ExplainSkillLinks,
+    };
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain");
+    let t0 = Instant::now();
+    let _ = state.open_plan_view(t0).expect("open plan");
+
+    state.set_plan_error_for_test("unknown profile `nope`".to_owned());
+    let err_buf = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        err_buf.contains("✗ explain failed: unknown profile `nope`"),
+        "error text missing:\n{err_buf}"
+    );
+    assert!(
+        err_buf.contains("esc back") && !err_buf.contains("⏎ launch"),
+        "error footer must show esc back only:\n{err_buf}"
+    );
+
+    let plan = ExplainPlan {
+        isolation: "scoped".to_owned(),
+        isolation_source: "profile default brainstormer".to_owned(),
+        target: "brainstormer".to_owned(),
+        kind: "antigravity".to_owned(),
+        account: "antigravity@psycho".to_owned(),
+        cwd: "/workspace/main".to_owned(),
+        profile: Some(ExplainProfile {
+            name: "brainstormer".to_owned(),
+            chain: vec!["brainstormer".to_owned(), "antigravity".to_owned()],
+            role: None,
+            team: None,
+        }),
+        overrides: vec!["--model neon".to_owned()],
+        mode: Some("auto".to_owned()),
+        model: Some("neon".to_owned()),
+        tier: None,
+        effort: Some("high".to_owned()),
+        effort_source: Some("profile".to_owned()),
+        fast: None,
+        fast_source: None,
+        code_mode: None,
+        code_mode_source: None,
+        auto_compact: Some(358000),
+        auto_compact_source: None,
+        budget: None,
+        program: "agy".to_owned(),
+        provider_argv: vec![
+            "agy".to_owned(),
+            "--model".to_owned(),
+            "neon".to_owned(),
+            "--settings".to_owned(),
+            "x".repeat(3482),
+        ],
+        argv: vec![
+            "bwrap".to_owned(),
+            "--ro-bind".to_owned(),
+            "/usr".to_owned(),
+            "/usr".to_owned(),
+            "--".to_owned(),
+            "agy".to_owned(),
+            "--model".to_owned(),
+            "neon".to_owned(),
+            "--settings".to_owned(),
+            "x".repeat(3482),
+        ],
+        prompt: ExplainPrompt {
+            sources: vec![ExplainPromptSource { bytes: 6349 }],
+            composed: None,
+            reminder: Some("r".repeat(2970)),
+            reminder_delivered: true,
+        },
+        sandbox: Some(ExplainSandbox {
+            mounts: vec![
+                ExplainMount {
+                    kind: "bind".to_owned(),
+                },
+                ExplainMount {
+                    kind: "ro-bind".to_owned(),
+                },
+            ],
+        }),
+        skill_links: Some(ExplainSkillLinks {
+            actions: vec![serde_json::json!({"Link": {"name": "a", "target": "/tmp/a"}})],
+            shadowed: Vec::new(),
+        }),
+        warnings: vec!["`brainstormer`: test warning line".to_owned()],
+    };
+    state.set_plan_loaded_for_test(plan, t0);
+    let loaded_l = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    for needle in [
+        "PLAN  brainstormer on neon, as rimz agents explain resolves it now",
+        "antigravity@psycho",
+        "brainstormer ← antigravity",
+        "WARNINGS  1",
+        "⚠ `brainstormer`: test warning line",
+        "COMMAND",
+        "{…3.4 KB}",
+        "bwrap (5 values)",
+        "PROMPT  system prompt 6.2 KB · reminder 2.9 KB · no task prompt",
+        "SANDBOX  scoped · 2 binds · 1 skill link",
+        "where, name, open and prompt do not change a plan",
+        "$ rimz agents explain brainstormer",
+        "esc back  ↑↓ scroll  ⏎ launch",
+    ] {
+        assert!(
+            loaded_l.contains(needle),
+            "100x30 plan view missing {needle:?}:\n{loaded_l}"
+        );
+    }
+
+    let loaded_s = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        loaded_s.contains("PLAN  brainstormer on neon"),
+        "60x16 plan view header missing:\n{loaded_s}"
+    );
+    assert!(
+        loaded_s.contains('↓'),
+        "60x16 overflowing plan view must draw ↓ scroll indicator:\n{loaded_s}"
+    );
+    state.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 10);
+    let scrolled_s =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        scrolled_s.contains('↑'),
+        "scrolled 60x16 plan view must draw ↑ scroll indicator:\n{scrolled_s}"
+    );
+}
+
+#[test]
+fn plan_view_running_explain_child_round_trip() {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    use super::plan::{ExplainChildOutcome, ExplainPlan, RunningExplain};
+
+    let poll_until_done = |child: &mut RunningExplain| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(outcome) = child.poll() {
+                return outcome;
+            }
+            assert!(Instant::now() < deadline, "explain child timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    let mut ok_cmd = Command::new("/bin/sh");
+    ok_cmd.args([
+        "-c",
+        r#"printf '%s' '{"isolation":"host","isolation_source":"default","target":"brainstormer","kind":"claude","account":"claude@default","cwd":"/workspace/main","overrides":[],"program":"claude","provider_argv":["claude"],"argv":["claude"],"prompt":{"sources":[],"reminder_delivered":false},"warnings":[]}'"#,
+    ]);
+    let mut ok_child = RunningExplain::spawn_command(ok_cmd).expect("spawn ok explain");
+    match poll_until_done(&mut ok_child) {
+        ExplainChildOutcome::Loaded(plan) => {
+            assert_eq!(plan.target, "brainstormer");
+            assert_eq!(plan.kind, "claude");
+        }
+        other => panic!("expected Loaded, got {other:?}"),
+    }
+
+    let mut bad_json_cmd = Command::new("/bin/sh");
+    bad_json_cmd.args(["-c", "printf 'not-json'"]);
+    let mut bad_json_child = RunningExplain::spawn_command(bad_json_cmd).expect("spawn bad json");
+    match poll_until_done(&mut bad_json_child) {
+        ExplainChildOutcome::Failed(msg) => {
+            assert!(
+                msg.starts_with("invalid explain JSON:"),
+                "unexpected error: {msg}"
+            );
+        }
+        other => panic!("expected Failed on invalid JSON, got {other:?}"),
+    }
+
+    let mut fail_cmd = Command::new("/bin/sh");
+    fail_cmd.args([
+        "-c",
+        "printf 'Error: unknown profile `nope`\\n' >&2; exit 1",
+    ]);
+    let mut fail_child = RunningExplain::spawn_command(fail_cmd).expect("spawn failing explain");
+    match poll_until_done(&mut fail_child) {
+        ExplainChildOutcome::Failed(msg) => {
+            assert_eq!(msg, "unknown profile `nope`");
+        }
+        other => panic!("expected Failed on non-zero exit, got {other:?}"),
+    }
+
+    let mut slow_cmd = Command::new("/bin/sh");
+    slow_cmd.args(["-c", "sleep 30"]);
+    let mut slow_child = RunningExplain::spawn_command(slow_cmd).expect("spawn slow explain");
+    assert!(
+        slow_child.poll().is_none(),
+        "sleeping child must be pending"
+    );
+    drop(slow_child);
+
+    let parsed: ExplainPlan = serde_json::from_str(include_str!("fixtures/plan_view_explain.json"))
+        .expect("checked-in explain fixture JSON must deserialize");
+    assert_eq!(parsed.target, "brainstormer");
+}
+
+#[test]
+fn plan_view_captured_explain_json_matches_isolated_home() {
+    use std::io::Write as _;
+    use std::process::Command;
+
+    use clap::Parser as _;
+
+    use super::plan::ExplainPlan;
+
+    const WORKER_ENV: &str = "RIMZ_PALETTE_EXPLAIN_CAPTURE_WORKER";
+    const PROJECT_ENV: &str = "RIMZ_PALETTE_EXPLAIN_PROJECT";
+    const BEGIN_MARKER: &str = "___BEGIN_EXPLAIN_JSON___";
+    const END_MARKER: &str = "___END_EXPLAIN_JSON___";
+
+    if std::env::var_os(WORKER_ENV).is_some() {
+        fixtures::assert_isolated_test_home();
+        let rimz_home =
+            std::path::PathBuf::from(std::env::var_os("RIMZ_HOME").expect("isolated RIMZ_HOME"));
+        let project =
+            std::path::PathBuf::from(std::env::var_os(PROJECT_ENV).expect("isolated project"));
+        let agents_dir = rimz_home.join("agents");
+        std::fs::create_dir_all(&agents_dir).expect("create isolated agents dir");
+        std::fs::write(
+            rimz_home.join("config.toml"),
+            "[agents]\nisolation = \"host\"\n\n[tiers]\nrouting = \"fallback\"\nintern = [\"luna\", \"haiku\"]\njunior = [\"sol\", \"sonnet\"]\nsenior = [\"opus\", \"astra\"]\nprincipal = [\"fable\"]\n",
+        )
+        .expect("write isolated config.toml");
+        std::fs::write(
+            agents_dir.join("brainstormer.md"),
+            "---\ndescription: Brainstormer fixture.\nharness: claude\nmodel: opus\neffort: high\nmode: auto-approve\n---\nTalk through the problem, arguing your own view until the user knows what they want and what to do next.\n",
+        )
+        .expect("write brainstormer.md");
+        std::env::set_current_dir(&project).expect("chdir to isolated project");
+        let cli = crate::cli::Cli::try_parse_from([
+            "rimz",
+            "agents",
+            "explain",
+            "brainstormer",
+            "--model",
+            "astra",
+            "--json",
+        ])
+        .expect("parse explain cli args");
+        let Some(crate::cli::Subcmd::Agents(args)) = cli.subcommand else {
+            panic!("expected Agents subcommand");
+        };
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{BEGIN_MARKER}").expect("write begin marker");
+        out.flush().expect("flush begin marker");
+        drop(out);
+        crate::cli::agents_cmd::run(*args, &cli.global).expect("run agents explain --json");
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{END_MARKER}").expect("write end marker");
+        out.flush().expect("flush end marker");
+        return;
+    }
+
+    let tmp = tempfile::tempdir().expect("isolated explain capture tempdir");
+    let rimz_home = tmp.path().join(".rimz");
+    let project = tmp.path().join("rimz");
+    let run_dir = tmp.path().join("run");
+    let tmp_dir = tmp.path().join("tmp");
+    for dir in [&rimz_home, &project, &run_dir, &tmp_dir] {
+        std::fs::create_dir_all(dir).expect("create isolated explain dir");
+    }
+    let git_init = Command::new("git")
+        .args(["init", "-q", "-b", "main"])
+        .current_dir(&project)
+        .status()
+        .expect("git init isolated project");
+    assert!(git_init.success(), "git init failed");
+
+    let worker_name =
+        std::any::type_name_of_val(&plan_view_captured_explain_json_matches_isolated_home)
+            .split_once("::")
+            .expect("crate prefix")
+            .1;
+    let exe = std::env::current_exe().expect("test executable path");
+    let mut cmd = Command::new(&exe);
+    cmd.env_clear()
+        .args(["--exact", worker_name, "--nocapture"])
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .env("HOME", tmp.path())
+        .env("RIMZ_HOME", &rimz_home)
+        .env("XDG_RUNTIME_DIR", &run_dir)
+        .env("XDG_CONFIG_HOME", tmp.path().join("config"))
+        .env("XDG_CACHE_HOME", tmp.path().join("cache"))
+        .env("XDG_DATA_HOME", tmp.path().join("data"))
+        .env("XDG_STATE_HOME", tmp.path().join("state"))
+        .env("TMPDIR", &tmp_dir)
+        .env("SHELL", "/usr/bin/bash")
+        .env("USER", "fixture")
+        .env("LOGNAME", "fixture")
+        .env("LANG", "C.UTF-8")
+        .env("TERM", "xterm-256color")
+        .env(PROJECT_ENV, &project)
+        .env(WORKER_ENV, "1")
+        .env("RIMZ_TEST_PALETTE_ISOLATED_HOME", "1");
+    let output = cmd.output().expect("spawn isolated explain worker");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "isolated explain failed: status={}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
+    );
+    let start = stdout
+        .find(BEGIN_MARKER)
+        .expect("begin marker in worker stdout")
+        + BEGIN_MARKER.len();
+    let end = stdout[start..]
+        .find(END_MARKER)
+        .expect("end marker in worker stdout");
+    let raw_json = stdout[start..start + end].trim();
+
+    let canonical_project = project.canonicalize().unwrap_or_else(|_| project.clone());
+    let canonical_tmp = tmp
+        .path()
+        .canonicalize()
+        .unwrap_or_else(|_| tmp.path().to_path_buf());
+    let canonical_exe = exe.canonicalize().unwrap_or_else(|_| exe.clone());
+    let resolved_ws = rimz::workspace::WorkspaceResolver::resolve_participant(&project, None)
+        .expect("resolve isolated project workspace");
+    let mut normalized = raw_json
+        .replace(&canonical_project.display().to_string(), "/workspace/rimz")
+        .replace(&project.display().to_string(), "/workspace/rimz")
+        .replace(&canonical_tmp.display().to_string(), "/home/fixture")
+        .replace(&tmp.path().display().to_string(), "/home/fixture")
+        .replace(&canonical_exe.display().to_string(), "/usr/local/bin/rimz")
+        .replace(&exe.display().to_string(), "/usr/local/bin/rimz")
+        .replace(&resolved_ws.session_name, "rimz-0000")
+        .replace(resolved_ws.workspace_id.as_str(), "rimz-0000");
+
+    let mut value: serde_json::Value =
+        serde_json::from_str(&normalized).expect("captured explain output must be valid JSON");
+    if let Some(obj) = value.as_object_mut() {
+        obj.remove("env");
+    }
+    normalized = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&value).expect("pretty-print normalized explain JSON")
+    );
+
+    let live: ExplainPlan = serde_json::from_str(&normalized)
+        .expect("normalized explain JSON must parse as ExplainPlan");
+    let checked_in: ExplainPlan =
+        serde_json::from_str(include_str!("fixtures/plan_view_explain.json"))
+            .expect("checked-in fixtures/plan_view_explain.json must parse as ExplainPlan");
+    assert_eq!(live.target, checked_in.target);
+    assert_eq!(live.kind, checked_in.kind);
+    assert_eq!(live.account, checked_in.account);
+    assert_eq!(live.isolation, checked_in.isolation);
+    assert_eq!(live.isolation_source, checked_in.isolation_source);
+    assert_eq!(live.profile, checked_in.profile);
+    assert_eq!(live.overrides, checked_in.overrides);
+    assert_eq!(live.mode, checked_in.mode);
+    assert_eq!(live.model, checked_in.model);
+    assert_eq!(live.effort, checked_in.effort);
+    assert_eq!(live.effort_source, checked_in.effort_source);
+    assert_eq!(live.fast, checked_in.fast);
+    assert_eq!(live.code_mode, checked_in.code_mode);
+    assert_eq!(live.code_mode_source, checked_in.code_mode_source);
+    assert_eq!(live.auto_compact, checked_in.auto_compact);
+    assert_eq!(live.auto_compact_source, checked_in.auto_compact_source);
+    assert_eq!(live.budget, checked_in.budget);
+    assert_eq!(live.cwd, checked_in.cwd);
+    assert_eq!(live.program, checked_in.program);
+    assert_eq!(live.warnings, checked_in.warnings);
+    assert_eq!(
+        live.prompt.reminder_delivered,
+        checked_in.prompt.reminder_delivered
+    );
+    assert!(!live.provider_argv.is_empty());
+    assert!(!live.warnings.is_empty());
+}
