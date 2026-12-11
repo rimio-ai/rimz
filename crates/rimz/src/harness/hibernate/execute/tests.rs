@@ -125,6 +125,7 @@ fn fixture() -> (
         pane_id: "tmux:%3".parse().unwrap(),
         root_pid: 10,
         stage: BatchStage::Freeze,
+        planned_past: None,
     };
     let entry = Entry {
         kind: request.kind.clone(),

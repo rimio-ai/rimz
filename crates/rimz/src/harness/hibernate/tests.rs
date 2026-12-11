@@ -2797,6 +2797,7 @@ fn automatic_unload_via_run_batch_enforces_unload_after_and_appends_assist() {
         pane_id: pane.clone(),
         root_pid: std::process::id(),
         stage: BatchStage::Unload,
+        planned_past: None,
     };
     let batch = single_batch(id.clone(), crate::build_id::current(), request.clone());
 
@@ -2997,6 +2998,7 @@ fn refused_automatic_unload_falls_through_to_swap_until_the_next_rest() {
             pane_id: pane.clone(),
             root_pid: std::process::id(),
             stage: BatchStage::Unload,
+            planned_past: None,
         },
     );
     let mut config = MachineConfig::default();
@@ -3225,6 +3227,7 @@ fn open_session_run_refuses_automatic_unload_as_supervised_run_and_freezes_in_sa
                 pane_id: pane.clone(),
                 root_pid: std::process::id(),
                 stage: BatchStage::Unload,
+                planned_past: None,
             },
         );
         let mut config = MachineConfig::default();
@@ -3492,6 +3495,7 @@ fn automatic_unload_honors_trusted_room_keep_warm_for_linked_worktree_and_refuse
             pane_id: pane.clone(),
             root_pid: std::process::id(),
             stage: BatchStage::Unload,
+            planned_past: None,
         },
     );
 
@@ -4168,6 +4172,7 @@ fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
         pane_id: pane.clone(),
         root_pid: 42,
         stage: BatchStage::Freeze,
+        planned_past: None,
     };
     let batch = single_batch(id.clone(), Some("build-1"), request.clone());
     let clear = || {
@@ -4548,6 +4553,7 @@ fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
             pane_id: pane.clone(),
             root_pid: wrapper_pid,
             stage: BatchStage::Unload,
+            planned_past: None,
         },
     );
     let mut assists = Vec::new();
@@ -5133,6 +5139,7 @@ fn batch_helper_orders_swap_before_unload_isolates_errors_and_bounds_wall_time()
         pane_id: snapshot.agent_panes[idx].pane_id.clone(),
         root_pid: snapshot.agent_panes[idx].pane_pid.unwrap(),
         stage,
+        planned_past: None,
     };
     let batch = HibernateBatchRequest {
         workspace_id: paths.workspace_id.clone(),
@@ -5273,6 +5280,7 @@ fn batch_helper_orders_swap_before_unload_isolates_errors_and_bounds_wall_time()
             pane_id: snapshot2.agent_panes[idx].pane_id.clone(),
             root_pid: snapshot2.agent_panes[idx].pane_pid.unwrap(),
             stage: BatchStage::Freeze,
+            planned_past: None,
         });
     }
     let mut probed = Vec::new();
@@ -5574,6 +5582,7 @@ fn batch_helper_exits_cleanly_when_lock_held_and_always_unlinks_request_file() {
                 pane_id: snapshot.agent_panes[idx].pane_id.clone(),
                 root_pid: snapshot.agent_panes[idx].pane_pid.unwrap(),
                 stage: BatchStage::Freeze,
+                planned_past: None,
             })
             .collect(),
     };
@@ -5634,6 +5643,7 @@ fn verdicts_live_in_one_workspace_file_cached_once_per_pass_and_pruned_on_write(
                 pane_id: snapshot.agent_panes[idx].pane_id.clone(),
                 root_pid: snapshot.agent_panes[idx].pane_pid.unwrap(),
                 stage: BatchStage::Freeze,
+                planned_past: None,
             })
             .collect(),
     };
@@ -5755,6 +5765,7 @@ fn verdicts_live_in_one_workspace_file_cached_once_per_pass_and_pruned_on_write(
         pane_id: snapshot.agent_panes[2].pane_id.clone(),
         root_pid: snapshot.agent_panes[2].pane_pid.unwrap(),
         stage: BatchStage::Freeze,
+        planned_past: None,
     };
     let batch2 = single_batch(paths.workspace_id.clone(), Some("build-1"), req2);
     run_batch(
@@ -5794,6 +5805,7 @@ fn verdicts_live_in_one_workspace_file_cached_once_per_pass_and_pruned_on_write(
         pane_id: snapshot.agent_panes[3].pane_id.clone(),
         root_pid: snapshot.agent_panes[3].pane_pid.unwrap(),
         stage: BatchStage::Freeze,
+        planned_past: None,
     };
     let batch3 = single_batch(paths.workspace_id.clone(), Some("build-1"), req3);
     run_batch(
@@ -5848,6 +5860,7 @@ fn verdicts_live_in_one_workspace_file_cached_once_per_pass_and_pruned_on_write(
         pane_id: snapshot.agent_panes[1].pane_id.clone(),
         root_pid: root_pid1,
         stage: BatchStage::Freeze,
+        planned_past: None,
     };
     execute::run_batch_with(
         &store,
@@ -5903,6 +5916,7 @@ fn assist_dedupe_survives_routine_refusals_across_swap_and_unload() {
             pane_id: pane.clone(),
             root_pid,
             stage: BatchStage::Freeze,
+            planned_past: None,
         },
     );
     let expire_transient_retry = |rt: &crate::RuntimePaths, slot: StageSlot| {
@@ -6081,6 +6095,7 @@ fn assist_dedupe_survives_routine_refusals_across_swap_and_unload() {
             pane_id: pane_u.clone(),
             root_pid: snap_u.agent_panes[0].pane_pid.unwrap(),
             stage: BatchStage::Unload,
+            planned_past: None,
         },
     );
 
@@ -6196,6 +6211,7 @@ fn pre_plan_early_returns_leave_standing_latches_unchanged() {
             pane_id: pane.clone(),
             root_pid: live_pid,
             stage: BatchStage::Freeze,
+            planned_past: None,
         },
     );
     run_batch(
@@ -6572,6 +6588,7 @@ fn shared_debt_unload_refusal_settles_both_slots_in_one_helper_run() {
             pane_id: pane_err,
             root_pid: snap_err.agent_panes[0].pane_pid.unwrap(),
             stage: BatchStage::Unload,
+            planned_past: None,
         },
     );
     let mut err_assists = Vec::new();
@@ -6760,6 +6777,7 @@ fn under_lock_scope_mismatch_records_transient_verdict_without_assist() {
             pane_id: pane.clone(),
             root_pid,
             stage: BatchStage::Freeze,
+            planned_past: None,
         },
     );
 
@@ -6889,6 +6907,7 @@ fn under_lock_scope_mismatch_records_transient_verdict_without_assist() {
             pane_id: pane_u,
             root_pid: snap_u.agent_panes[0].pane_pid.unwrap(),
             stage: BatchStage::Unload,
+            planned_past: None,
         },
     );
     let mut nudge_assists = Vec::new();
@@ -6919,5 +6938,338 @@ fn under_lock_scope_mismatch_records_transient_verdict_without_assist() {
             }) if reason == "WrapperNudgeFailed"
         ),
         "failed wrapper nudge must record transient WrapperNudgeFailed: {nudge_verdict:?}"
+    );
+}
+
+fn refresh_err() -> crate::store::snapshot::Result<crate::store::snapshot::SidebarSnapshot> {
+    Err(crate::store::snapshot::SnapshotErr::Io {
+        path: PathBuf::from("snapshot"),
+        source: std::io::Error::other("snapshot error"),
+    })
+}
+
+fn queue_idle_batches(
+    snapshot: &crate::store::snapshot::SidebarSnapshot,
+    store: &Store,
+    config: &MachineConfig,
+    build_id: &str,
+) -> Vec<(String, HibernateBatchRequest)> {
+    let mut queued = Vec::new();
+    hibernate_idle_agents_with(
+        snapshot,
+        store.paths(),
+        store.runtime_paths(),
+        config,
+        &SeatPolicy::default(),
+        Some(build_id),
+        |path| {
+            let raw = std::fs::read_to_string(path).unwrap();
+            queued.push((raw, HibernateBatchRequest::take_file(path).unwrap()));
+            true
+        },
+        |_| {},
+    );
+    queued
+}
+
+#[test]
+fn stale_latch_pre_plan_early_return_backs_off_instead_of_requeueing() {
+    let mut results = Vec::new();
+
+    {
+        let (_dir, project, store, mut config, snapshot) = batch_fixture(1);
+        let runtime = store.runtime_paths();
+        config.agents.hibernate.unload_after = "off".into();
+        admit(true, false).publish(runtime).unwrap();
+
+        let pass1 = queue_idle_batches(&snapshot, &store, &config, "build-1");
+        assert_eq!(pass1.len(), 1);
+        run_batch(
+            &store,
+            &project,
+            &pass1[0].1,
+            &config,
+            || Ok(snapshot.clone()),
+            |_| {},
+            no_scope,
+        );
+
+        let pass2 = queue_idle_batches(&snapshot, &store, &config, "build-2");
+        assert_eq!(pass2.len(), 1);
+        run_batch(
+            &store,
+            &project,
+            &pass2[0].1,
+            &config,
+            refresh_err,
+            |_| {},
+            no_scope,
+        );
+
+        let verdict = read_verdicts(runtime)
+            .get(&snapshot.agents[0].kind, &snapshot.agents[0].agent_id)
+            .and_then(|record| record.swap.clone());
+        let is_transient = matches!(
+            verdict,
+            Some(StageVerdict {
+                assisted_reason: Some(ref assisted),
+                class: VerdictClass::Transient { attempts: 1, .. },
+                ..
+            }) if assisted == "NoScope"
+        );
+        let pass3 = queue_idle_batches(&snapshot, &store, &config, "build-2");
+        results.push(("structural_swap", is_transient, pass3.is_empty()));
+    }
+
+    {
+        let (_dir, project, store, mut config, snapshot) = batch_fixture(1);
+        let runtime = store.runtime_paths();
+        config.agents.hibernate.unload_after = "1m".into();
+        admit(false, true).publish(runtime).unwrap();
+
+        let prior_recorded = rested_at(&snapshot.agents[0]) - std::time::Duration::from_secs(60);
+        let preflight_reason = Hold::ResumePreflight {
+            reason: "profile changed".into(),
+        }
+        .reason();
+        execute::record_verdict_slot(
+            runtime,
+            &snapshot.agents[0].kind,
+            &snapshot.agents[0].agent_id,
+            StageSlot::Unload,
+            &preflight_reason,
+            execute::VerdictInput::RestScoped,
+            prior_recorded,
+        );
+
+        let pass1 = queue_idle_batches(&snapshot, &store, &config, "build-1");
+        assert_eq!(pass1.len(), 1);
+        assert_eq!(pass1[0].1.requests[0].stage, BatchStage::Unload);
+        run_batch(
+            &store,
+            &project,
+            &pass1[0].1,
+            &config,
+            refresh_err,
+            |_| {},
+            no_scope,
+        );
+
+        let verdict = read_verdicts(runtime)
+            .get(&snapshot.agents[0].kind, &snapshot.agents[0].agent_id)
+            .and_then(|record| record.unload.clone());
+        let is_transient = matches!(
+            verdict,
+            Some(StageVerdict {
+                assisted_reason: Some(ref assisted),
+                class: VerdictClass::Transient { attempts: 1, .. },
+                ..
+            }) if assisted == &preflight_reason
+        );
+        let pass2 = queue_idle_batches(&snapshot, &store, &config, "build-1");
+        results.push(("rest_scoped_unload", is_transient, pass2.is_empty()));
+    }
+
+    assert_eq!(
+        results,
+        vec![
+            ("structural_swap", true, true),
+            ("rest_scoped_unload", true, true),
+        ]
+    );
+}
+
+#[test]
+fn matching_or_fresher_latch_landing_before_pre_plan_early_return_stays_unchanged() {
+    let (_dir, project, store, mut config, snapshot) = batch_fixture(1);
+    let runtime = store.runtime_paths();
+    config.agents.hibernate.unload_after = "off".into();
+    admit(true, false).publish(runtime).unwrap();
+
+    let raced = queue_idle_batches(&snapshot, &store, &config, "build-1");
+    assert_eq!(raced.len(), 1);
+    let (raw_without_latch, raced_batch) = &raced[0];
+    assert!(
+        !raw_without_latch.contains("planned_past"),
+        "request queued without a standing latch must omit planned_past: {raw_without_latch}"
+    );
+
+    run_batch(
+        &store,
+        &project,
+        raced_batch,
+        &config,
+        || Ok(snapshot.clone()),
+        |_| {},
+        no_scope,
+    );
+    let before_bytes = std::fs::read(verdicts_path(runtime)).unwrap();
+
+    run_batch(
+        &store,
+        &project,
+        raced_batch,
+        &config,
+        refresh_err,
+        |_| {},
+        no_scope,
+    );
+    assert_eq!(
+        std::fs::read(verdicts_path(runtime)).unwrap(),
+        before_bytes,
+        "matching latch landed after producer pass must stay byte-identical on refresh Err"
+    );
+
+    let upgrade = queue_idle_batches(&snapshot, &store, &config, "build-2");
+    assert_eq!(upgrade.len(), 1);
+    let upgrade_batch = &upgrade[0].1;
+
+    run_batch(
+        &store,
+        &project,
+        upgrade_batch,
+        &config,
+        || Ok(snapshot.clone()),
+        |_| {},
+        no_scope,
+    );
+    let after_upgrade_bytes = std::fs::read(verdicts_path(runtime)).unwrap();
+    assert_ne!(after_upgrade_bytes, before_bytes);
+
+    run_batch(
+        &store,
+        &project,
+        upgrade_batch,
+        &config,
+        refresh_err,
+        |_| {},
+        no_scope,
+    );
+    assert_eq!(
+        std::fs::read(verdicts_path(runtime)).unwrap(),
+        after_upgrade_bytes,
+        "fresher latch landed after producer pass must stay byte-identical on refresh Err"
+    );
+
+    let legacy_path = batch_request_path(runtime);
+    std::fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+    let legacy_json = serde_json::json!({
+        "workspace_id": store.paths().workspace_id,
+        "build_id": "build-3",
+        "requests": [{
+            "kind": snapshot.agents[0].kind,
+            "agent_id": snapshot.agents[0].agent_id,
+            "pane_id": snapshot.agent_panes[0].pane_id,
+            "root_pid": snapshot.agent_panes[0].pane_pid.unwrap(),
+            "stage": "freeze"
+        }]
+    });
+    std::fs::write(&legacy_path, serde_json::to_vec(&legacy_json).unwrap()).unwrap();
+    let legacy_batch = HibernateBatchRequest::take_file(&legacy_path).unwrap();
+    run_batch(
+        &store,
+        &project,
+        &legacy_batch,
+        &config,
+        refresh_err,
+        |_| {},
+        no_scope,
+    );
+    assert_eq!(
+        std::fs::read(verdicts_path(runtime)).unwrap(),
+        after_upgrade_bytes,
+        "legacy request lacking planned_past must preserve standing latch on refresh Err"
+    );
+}
+
+#[test]
+fn pid_changed_pre_plan_return_keeps_live_latch_and_backs_off_stale_latch() {
+    let (_dir, project, store, mut config, snapshot_s1) = batch_fixture(1);
+    let runtime = store.runtime_paths();
+    config.agents.hibernate.unload_after = "off".into();
+    admit(true, false).publish(runtime).unwrap();
+
+    let old_pid = snapshot_s1.agent_panes[0].pane_pid.unwrap();
+    let new_pid = old_pid + 100;
+    let mut snapshot_s2 = snapshot_s1.clone();
+    std::sync::Arc::make_mut(&mut snapshot_s2.agent_panes)[0].pane_pid = Some(new_pid);
+    std::sync::Arc::make_mut(&mut snapshot_s2.agents)[0]
+        .pane
+        .as_mut()
+        .unwrap()
+        .pane_pid = Some(new_pid);
+
+    let s2_pass = queue_idle_batches(&snapshot_s2, &store, &config, "build-1");
+    assert_eq!(s2_pass.len(), 1);
+    run_batch(
+        &store,
+        &project,
+        &s2_pass[0].1,
+        &config,
+        || Ok(snapshot_s2.clone()),
+        |_| {},
+        no_scope,
+    );
+    let latch_recorded_at = read_verdicts(runtime)
+        .get(&snapshot_s2.agents[0].kind, &snapshot_s2.agents[0].agent_id)
+        .and_then(|record| record.swap.as_ref())
+        .unwrap()
+        .recorded_at;
+    let before_bytes = std::fs::read(verdicts_path(runtime)).unwrap();
+
+    let stale_s1_pass = queue_idle_batches(&snapshot_s1, &store, &config, "build-1");
+    assert_eq!(stale_s1_pass.len(), 1);
+    assert_eq!(stale_s1_pass[0].1.requests[0].root_pid, old_pid);
+    assert_eq!(
+        stale_s1_pass[0].1.requests[0].planned_past,
+        Some(latch_recorded_at)
+    );
+    run_batch(
+        &store,
+        &project,
+        &stale_s1_pass[0].1,
+        &config,
+        || Ok(snapshot_s2.clone()),
+        |_| {},
+        no_scope,
+    );
+    assert_eq!(
+        std::fs::read(verdicts_path(runtime)).unwrap(),
+        before_bytes,
+        "stale-snapshot pid-changed return must keep a latch that still suppresses the live pane"
+    );
+
+    let upgrade_s1_pass = queue_idle_batches(&snapshot_s1, &store, &config, "build-2");
+    assert_eq!(upgrade_s1_pass.len(), 1);
+    assert_eq!(
+        upgrade_s1_pass[0].1.requests[0].planned_past,
+        Some(latch_recorded_at)
+    );
+    run_batch(
+        &store,
+        &project,
+        &upgrade_s1_pass[0].1,
+        &config,
+        || Ok(snapshot_s2.clone()),
+        |_| {},
+        no_scope,
+    );
+    let verdict = read_verdicts(runtime)
+        .get(&snapshot_s2.agents[0].kind, &snapshot_s2.agents[0].agent_id)
+        .and_then(|record| record.swap.clone());
+    assert!(
+        matches!(
+            verdict,
+            Some(StageVerdict {
+                assisted_reason: Some(ref assisted),
+                class: VerdictClass::Transient { attempts: 1, .. },
+                ..
+            }) if assisted == "NoScope"
+        ),
+        "pid-changed return whose latch is stale for the live pane too must back off to Transient: {verdict:?}"
+    );
+    assert!(
+        queue_idle_batches(&snapshot_s1, &store, &config, "build-2").is_empty(),
+        "backed-off stale latch must not re-queue on the next producer pass"
     );
 }

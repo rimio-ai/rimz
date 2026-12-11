@@ -344,6 +344,8 @@ pub(super) struct HibernateHelperRequest {
     pub(super) pane_id: PaneId,
     pub(super) root_pid: u32,
     pub(super) stage: BatchStage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) planned_past: Option<jiff::Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -965,6 +967,11 @@ fn hibernate_idle_agents_with(
             pane_id: pane.pane_id.clone(),
             root_pid,
             stage,
+            planned_past: reads
+                .verdict(&agent.kind, &agent.agent_id)
+                .and_then(|record| record.slot(stage.slot()))
+                .filter(|verdict| verdict.is_latch())
+                .map(|verdict| verdict.recorded_at),
         })
         .collect();
     let batch = HibernateBatchRequest {
@@ -1054,6 +1061,10 @@ pub(super) struct StageVerdict {
 }
 
 impl StageVerdict {
+    fn is_latch(&self) -> bool {
+        !matches!(self.class, VerdictClass::Transient { .. })
+    }
+
     pub(super) fn suppresses(
         &self,
         identity: &StructuralIdentity,
