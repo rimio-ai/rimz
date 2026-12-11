@@ -1543,22 +1543,11 @@ pub trait ContextCapability: CoreCapability {
         None
     }
 
-    /// Harvest per-subagent enrichment from an out-of-band render payload —
-    /// Claude's `subagentStatusLine` tasks today. One payload renders many child
-    /// rows, so this returns one [`SubagentObservation`] per attributable task
-    /// (every task carrying an `agent_id`). Empty when the adapter has no such
-    /// transport (Codex) or the payload is unusable. Display-only enrichment,
-    /// like [`observe_context`](Self::observe_context) — it never reaches the
-    /// event log or a decision.
-    fn observe_subagent_context(&self, _payload: &Value) -> Vec<SubagentObservation> {
-        Vec::new()
-    }
-
     /// Read one report of the mod RimZ installs for this provider (`rimz mod
     /// feed`). `None` when the adapter ships no mod, or the report is not one
     /// to act on: unparseable, missing its session or version, or an event the
     /// adapter does not know. Display-only enrichment, like
-    /// [`observe_subagent_context`](Self::observe_subagent_context).
+    /// [`observe_context`](Self::observe_context).
     fn observe_mod_report(&self, _payload: &Value) -> Option<ModReport> {
         None
     }

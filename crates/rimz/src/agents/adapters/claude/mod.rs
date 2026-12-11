@@ -35,7 +35,6 @@ mod rimz_mod;
 mod spend;
 mod statusline;
 mod subagent_cost;
-mod subagent_statusline;
 mod subagents;
 
 pub(crate) use crate::agents::capabilities::*;
@@ -66,10 +65,9 @@ use super::{
     AgentHookClass, AgentLifecycleObservation, AgentTurnError, BackgroundScript,
     BackgroundScriptReport, BackgroundShell, BackgroundShellReport, HookOutput, HookRouting,
     Result, RootIdentity, SanitizedPrompt, SessionOrigin, SpawnedSubagent, SubagentIdentity,
-    SubagentObservation, SubagentSpawnInput, TranscriptMessage, non_empty_trimmed,
-    optional_payload_string, read_transcript_tail, read_transcript_tail_with_budget,
-    read_transcript_tail_with_status, resolve_root_identity, resolve_subagent_identity,
-    sanitize_user_prompt, stop_payload_errored,
+    SubagentSpawnInput, TranscriptMessage, non_empty_trimmed, optional_payload_string,
+    read_transcript_tail, read_transcript_tail_with_budget, read_transcript_tail_with_status,
+    resolve_root_identity, resolve_subagent_identity, sanitize_user_prompt, stop_payload_errored,
 };
 use crate::agents::payload::{finished_task_notification_ids, queued_post_tool_use};
 use crate::agents::version::{CliVersion, probe_cli_version};
@@ -1521,12 +1519,6 @@ impl crate::agents::capabilities::ContextCapability for ClaudeAdapter {
 
     fn observe_context(&self, source: &str, payload: &Value) -> Option<super::ContextObservation> {
         observe_context_with_resting(source, payload, None, false)
-    }
-
-    fn observe_subagent_context(&self, payload: &Value) -> Vec<SubagentObservation> {
-        // Claude's transport is the `subagentStatusLine` tasks array. Tolerant
-        // parse: a non-object payload yields no observations rather than an error.
-        subagent_statusline::observe_payload(payload, Timestamp::now())
     }
 
     fn observe_mod_report(&self, payload: &Value) -> Option<super::ModReport> {

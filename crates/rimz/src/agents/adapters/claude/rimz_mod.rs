@@ -20,12 +20,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::statusline;
-use super::subagent_statusline;
-#[cfg(test)]
-use crate::agents::context::SubagentContext;
 use crate::agents::context::{
     AgentContext, AgentCost, AgentCurrentUsage, AgentRateLimits, AgentTokenUsage, ModReport,
-    RateLimitWindow, SubagentObservation, clamp_pct,
+    RateLimitWindow, SubagentContext, SubagentObservation, clamp_pct,
 };
 use crate::agents::managed_env_list::ManagedEnvPath;
 use crate::agents::{AgentErr, HookInstallFilePreview, HookInstallFileReport, Result};
@@ -366,24 +363,57 @@ fn fall_back_to_the_tail(context: &mut AgentContext, usage: super::TranscriptUsa
     });
 }
 
-/// One `$.agent.list()` entry (Claude's `AgentInfo`), read field by field: a
-/// field of a shape RimZ does not expect drops alone, and only an entry
-/// without a usable `id` drops whole.
 fn observe_agent(entry: &Value, observed_at: Timestamp) -> Option<SubagentObservation> {
-    // Claude types an effort as a level name or a number.
+    let text = |field: &str| {
+        entry
+            .get(field)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
     let effort = |holder: Option<&Value>| match holder?.get("effort")? {
         Value::String(level) if !level.is_empty() => Some(level.clone()),
         Value::Number(number) => Some(number.to_string()),
         _ => None,
     };
-    // The configured effort, absent when the child runs on the session's, wins
-    // over the one its newest request carried.
-    subagent_statusline::observe_entry(
-        entry,
-        "type",
-        |entry| effort(Some(entry)).or_else(|| effort(entry.get("lastRequest"))),
-        observed_at,
-    )
+    Some(SubagentObservation {
+        agent_id: text("id")?,
+        context: SubagentContext {
+            usage: None,
+            agent_type: text("type"),
+            model: text("model"),
+            effort: effort(Some(entry)).or_else(|| effort(entry.get("lastRequest"))),
+            description: text("description"),
+            cost_usd: None,
+            started_at: entry.get("startTime").and_then(value_as_timestamp),
+            observed_at,
+        },
+    })
+}
+
+fn value_as_timestamp(value: &Value) -> Option<Timestamp> {
+    match value {
+        Value::Number(n) => n
+            .as_i64()
+            .or_else(|| n.as_f64().map(|f| f as i64))
+            .and_then(epoch_to_timestamp),
+        Value::String(s) => {
+            let s = s.trim();
+            s.parse::<Timestamp>()
+                .ok()
+                .or_else(|| s.parse::<i64>().ok().and_then(epoch_to_timestamp))
+        }
+        _ => None,
+    }
+}
+
+fn epoch_to_timestamp(value: i64) -> Option<Timestamp> {
+    const EPOCH_MS_THRESHOLD: u64 = 100_000_000_000;
+    if value.unsigned_abs() >= EPOCH_MS_THRESHOLD {
+        Timestamp::from_millisecond(value).ok()
+    } else {
+        Timestamp::from_second(value).ok()
+    }
 }
 
 #[cfg(test)]

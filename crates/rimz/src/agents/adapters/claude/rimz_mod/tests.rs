@@ -82,6 +82,10 @@ fn observe_keeps_a_child_whose_optional_fields_surprise() {
                  "lastRequest": {"effort": 2.5}},
                 {"id": "odd", "type": "Explore", "model": "m", "effort": true,
                  "description": {"text": "x"}, "startTime": [1], "lastRequest": "x"},
+                {"id": "sparse"},
+                {"id": "blank", "type": "", "model": "", "effort": "", "description": ""},
+                {"id": "wrong-model", "description": "still here", "model": 123,
+                 "effort": "high", "startTime": i64::MIN},
                 {"id": 7, "type": "Explore"}
             ]
         }),
@@ -122,9 +126,48 @@ fn observe_keeps_a_child_whose_optional_fields_surprise() {
                 None
             ),
             ("odd", Some("Explore"), Some("m"), None, None, None),
+            ("sparse", None, None, None, None, None),
+            ("blank", None, None, None, None, None),
+            (
+                "wrong-model",
+                None,
+                None,
+                Some("high"),
+                Some("still here"),
+                None
+            ),
         ],
         "a surprising field drops alone; only an entry without a usable id drops"
     );
+}
+
+#[test]
+fn start_time_accepts_seconds_millis_and_rfc3339_strings() {
+    let expected = Some(Timestamp::from_second(1_700_000_000).unwrap());
+    for start_time in [
+        json!(1_700_000_000_i64),
+        json!(1_700_000_000_000_i64),
+        json!("2023-11-14T22:13:20Z"),
+        json!("1700000000"),
+        json!("1700000000000"),
+    ] {
+        let report = observe(
+            &json!({
+                "v": MOD_VERSION,
+                "event": "agent.spawn",
+                "session_id": "s",
+                "agents": [{"id": "c", "startTime": start_time}]
+            }),
+            at(),
+        )
+        .unwrap();
+        assert_eq!(
+            report.subagents[0].context.started_at, expected,
+            "{start_time}"
+        );
+    }
+    assert_eq!(value_as_timestamp(&json!("not-a-date")), None);
+    assert_eq!(value_as_timestamp(&json!(i64::MIN)), None);
 }
 
 #[test]
