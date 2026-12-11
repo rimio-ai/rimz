@@ -18,7 +18,7 @@ expression: buffer_text(&buffer)
                                                           │   where   main  current checkout
                                                           │   open    new tab
                                                           │   mode    auto                  profile
-                                                          │   fast    off
+                                                          │   fast    off                   default
                                                           │   name    generated
                                                           │   prompt  none
                                                           │ ───────────────────────────────────────

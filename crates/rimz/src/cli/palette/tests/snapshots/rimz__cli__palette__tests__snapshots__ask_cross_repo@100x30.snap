@@ -18,7 +18,7 @@ expression: buffer_text(&buffer)
                                                           │   where   docs-pass  new         ← main
 ▶  no, back to the form                                   │   open    new tab
    yes, create it at the Git root                         │   mode    auto                  profile
-                                                          │   fast    off
+                                                          │   fast    off                   default
                                                           │   name    generated
                                                           │   prompt  none
                                                           │
