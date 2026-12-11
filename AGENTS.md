@@ -30,7 +30,7 @@ The house style is explicit Rust ([rust-conventions.md](./docs/contributing/rust
 - `unwrap`, `expect`, and panics belong in tests, build scripts, and provably impossible states.
 - A refactor you noticed on the way becomes a note unless it blocks you.
 - Update the [code map](#code-map) when modules move, [ARCHITECTURE.md](./ARCHITECTURE.md) when runtime shape changes, and [DESIGN.md](./DESIGN.md) only when an invariant changes.
-- Leave [CHANGELOG.md](./CHANGELOG.md) untouched in a pull request, except for moved-page link retargets ([docs/AGENTS.md](./docs/AGENTS.md)).
+- Leave [CHANGELOG.md](./CHANGELOG.md) untouched in a PR, except for moved-page link retargets ([docs/AGENTS.md](./docs/AGENTS.md)).
 - Do not read `examples/` unless asked; it is sample user configuration, never authority on behaviour.
 - Follow [docs/AGENTS.md](./docs/AGENTS.md) for any Markdown file, `AGENTS.md` included.
 
@@ -42,7 +42,7 @@ Each fact has one home, chosen in this order:
 2. **`docs/internals/`.** Hold only what code and tests cannot: why a design beat its alternatives, accepted gaps, and rules that span modules, anchored by path and symbol.
 3. **`docs/externals/`.** Document upstream tool behaviour and protocol specs, pinned to a version and a source.
 
-Write no comments in Rust source except doc comments that clap, the MCP catalog, or `rimz workflow types` render as user-facing text, a required one-line note naming why an impossible-state `unwrap`, `expect`, or panic cannot happen, a required `SAFETY:` note on `unsafe`, and `rimz-invariant` markers ([the comment check](./docs/contributing/gates.md#the-comment-check)). The rule governs lines a change adds; in files covered by `.config/comment-cleanup/`, fix or delete an existing comment only when the change makes it false, and leave the rest for that area's [cleanup pass](./docs/contributing/refactor-program.md#full-rounds), which moves each fact to its owning home or deletes the comment.
+Write no comments in Rust source except doc comments that clap, the MCP catalog, or `rimz workflow types` render as user-facing text, a required one-line note naming why an impossible-state `unwrap`, `expect`, or panic cannot happen, a required `SAFETY:` note on `unsafe`, and `rimz-invariant` markers ([the comment check](./docs/contributing/gates.md#the-comment-check)). Routine changes apply this to added lines: in files covered by `.config/comment-cleanup/`, fix or delete an existing comment only when the change makes it false, and leave the rest for that area's [cleanup pass](./docs/contributing/refactor-program.md#full-rounds).
 
 ## Before a change
 
@@ -62,7 +62,7 @@ Write no comments in Rust source except doc comments that clap, the MCP catalog,
 - From a room shell, run tests only through `cargo xtask test` or `cargo xtask stress`, never bare `cargo test`, `cargo nextest run`, or a test binary (those resolve the shell's `RIMZ_HOME`/`HOME`/`XDG_*`).
 - Run no stress batch, mass repeat, or parallel copies of a test unless the user asks or allows it: the host is shared.
 - Stage new files with `git add -N` before `cargo xtask invariants` or a gate: the check reads tracked files only.
-- Read [running-gates.md](./docs/contributing/running-gates.md) before running a gate from an agent tool sandbox, [rebasing](./docs/contributing/running-gates.md#rebasing), or selecting a test, [Writing a test](./docs/contributing/rust-conventions.md#writing-a-test) before writing or deleting a test, [flakes.md](./docs/contributing/flakes.md) before running the live tier, leaving a failure unfixed, or debugging a flake, and [probes.md](./docs/contributing/probes.md) before planning a real provider turn, building a probe, isolating a home, or running a branch binary against real state.
+- Read [running-gates.md](./docs/contributing/running-gates.md) before running a gate from an agent tool sandbox, [rebasing](./docs/contributing/running-gates.md#rebasing), or selecting a test; [Writing a test](./docs/contributing/rust-conventions.md#writing-a-test) before writing or deleting a test; [flakes.md](./docs/contributing/flakes.md) before running the live tier, leaving a failure unfixed, or debugging a flake; and [probes.md](./docs/contributing/probes.md) before planning a real provider turn, building a probe, isolating a home, or running a branch binary against real state.
 
 ## Code map
 
