@@ -1539,12 +1539,17 @@ fn apply_resolved_pick_removals(
     let row_effort = row_key.and_then(|key| key.effort());
     let effort_in_draft = ctx.summary.effort.is_some();
     if let Some(effort) = ctx.summary.effort.as_deref().or(row_effort) {
+        let effort_noticeable = effort_in_draft
+            && (model_written
+                || (ctx.summary.query_slots.effort.is_some() && row_effort != Some(effort)));
         let mut removed = false;
         if let Some(described) = resolved.described.as_ref() {
             match described.effort.status {
                 EffortAuthority::None => {
                     if effort_in_draft {
                         *raw = set_flag(raw, Slot::Effort, None);
+                    }
+                    if effort_noticeable {
                         notices.push(format!(
                             "{model_name} takes no effort; --effort {effort} removed"
                         ));
@@ -1557,6 +1562,8 @@ fn apply_resolved_pick_removals(
                     if !accepted {
                         if effort_in_draft {
                             *raw = set_flag(raw, Slot::Effort, None);
+                        }
+                        if effort_noticeable {
                             match described.effort.default.as_deref() {
                                 Some(def) => notices.push(format!(
                                     "{model_name} does not take {effort}; effort is its default, {def}"
@@ -1590,6 +1597,11 @@ fn apply_resolved_pick_removals(
         if !resolved.supports_fast {
             if fast_in_draft {
                 *raw = set_flag(raw, Slot::Fast, None);
+            }
+            let fast_noticeable = fast_in_draft
+                && (model_written
+                    || (ctx.summary.query_slots.fast.is_some() && row_fast != Some(fast_on)));
+            if fast_noticeable {
                 let flag = fast_flag(fast_on);
                 let prov = if resolved.provider.is_empty() {
                     "this provider"
