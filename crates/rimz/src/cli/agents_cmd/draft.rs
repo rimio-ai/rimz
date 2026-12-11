@@ -363,6 +363,7 @@ pub(in crate::cli) struct ResolutionPreview {
 pub(in crate::cli) enum LexError {
     UnclosedQuote,
     TrailingBackslash,
+    InteriorNul,
 }
 
 impl LaunchDraft {
@@ -374,6 +375,7 @@ impl LaunchDraft {
             return match err {
                 LexError::UnclosedQuote => DraftParse::Pending(Pending::Quote),
                 LexError::TrailingBackslash => DraftParse::Error("trailing backslash".to_owned()),
+                LexError::InteriorNul => DraftParse::Error("NUL byte is not allowed".to_owned()),
             };
         }
         let words = lexed.words;
@@ -1415,6 +1417,7 @@ pub(in crate::cli) struct SpannedLex {
     pub(in crate::cli) words: Vec<SpannedWord>,
     /// Lexing error encountered at the end of the input, if any.
     pub(in crate::cli) error: Option<LexError>,
+    unterminated: bool,
 }
 
 /// POSIX shell word lexer with `$'…'` ANSI-C quoting and literal word-leading `#`, returning each
@@ -1442,6 +1445,7 @@ pub(in crate::cli) fn lex_spanned(input: &str) -> SpannedLex {
         SpannedLex {
             words,
             error: Some(error),
+            unterminated: true,
         }
     };
 
@@ -1450,6 +1454,7 @@ pub(in crate::cli) fn lex_spanned(input: &str) -> SpannedLex {
     let mut word_start: Option<usize> = None;
     let mut word_end = 0;
     let mut state = State::Unquoted;
+    let mut has_interior_nul = input.contains('\0');
     let mut chars = input.char_indices().peekable();
 
     while let Some((idx, ch)) = chars.next() {
@@ -1498,7 +1503,11 @@ pub(in crate::cli) fn lex_spanned(input: &str) -> SpannedLex {
                             current,
                             word_start.unwrap_or(idx),
                             word_start.is_none(),
-                            LexError::TrailingBackslash,
+                            if has_interior_nul {
+                                LexError::InteriorNul
+                            } else {
+                                LexError::TrailingBackslash
+                            },
                         );
                     }
                 },
@@ -1544,6 +1553,7 @@ pub(in crate::cli) fn lex_spanned(input: &str) -> SpannedLex {
             State::AnsiCQuote => match ch {
                 '\'' => {
                     word_end = idx + 1;
+                    has_interior_nul |= current.contains('\0');
                     state = State::Unquoted;
                 }
                 '\\' => match chars.next() {
@@ -1631,11 +1641,20 @@ pub(in crate::cli) fn lex_spanned(input: &str) -> SpannedLex {
                     standalone_backslash: false,
                 });
             }
-            SpannedLex { words, error: None }
+            SpannedLex {
+                words,
+                error: has_interior_nul.then_some(LexError::InteriorNul),
+                unterminated: false,
+            }
         }
         State::SingleQuote | State::DoubleQuote | State::AnsiCQuote => {
             let start = word_start.expect("quote state sets word_start");
-            finish_unterminated(words, current, start, false, LexError::UnclosedQuote)
+            let error = if has_interior_nul {
+                LexError::InteriorNul
+            } else {
+                LexError::UnclosedQuote
+            };
+            finish_unterminated(words, current, start, false, error)
         }
     }
 }
@@ -1865,7 +1884,7 @@ pub(in crate::cli) fn set_flag(query: &str, slot: Slot, value: Option<&str>) -> 
     let lexed = lex_spanned(query);
     let words = &lexed.words;
     let launch_cmd = launch_subcommand(cli_command());
-    let scanned = scan_launch_tokens(words, lexed.error.is_some(), launch_cmd);
+    let scanned = scan_launch_tokens(words, lexed.unterminated, launch_cmd);
 
     let replacement = value.and_then(|raw| slot.format_value(raw));
     let matched: Vec<usize> = scanned

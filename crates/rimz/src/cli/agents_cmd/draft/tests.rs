@@ -189,9 +189,6 @@ mod lex_and_quote {
             ("$'\\c\\\\'", "\x1c"),
             ("$'\\c\\\\x'", "\x1cx"),
             ("$'a\\c'", "a\\c"),
-            // Documented deviations: NUL is preserved as `\0` (no C-string truncation) and
-            // non-scalar Unicode escapes decode to the replacement character.
-            ("$'a\\x00b'", "a\0b"),
             ("$'\\uD800'", "\u{FFFD}"),
             ("$'\\U00110000'", "\u{FFFD}"),
         ];
@@ -207,12 +204,88 @@ mod lex_and_quote {
         assert_eq!(actual, expected);
     }
 
+    #[test]
+    fn lexer_rejects_interior_nul_and_keeps_unclosed_escape_pending() {
+        let rejected = [
+            "a\0b",
+            "'a\0b'",
+            "\"a\0b\"",
+            "$'a\0b'",
+            "a\\\0b",
+            "'a\0",
+            "\"a\0",
+            "$'a\0",
+            "$'a\\x00b'",
+            "$'\\x0'",
+            "$'\\0'",
+            "$'\\00'",
+            "$'\\000'",
+            "$'\\400'",
+            "$'\\u0'",
+            "$'\\u0000'",
+            "$'\\U00000000'",
+            "$'\\c@'",
+            "$'\\c`'",
+            "$'a\\x00b' 'unclosed",
+            "$'a\\x00b' \\",
+        ];
+        for input in rejected {
+            assert_eq!(
+                lex(input),
+                Err(LexError::InteriorNul),
+                "expected InteriorNul for {input:?}"
+            );
+            let parsed = LaunchDraft::parse(&format!("brainstormer --prompt {input}"));
+            assert!(
+                matches!(parsed, DraftParse::Error(_)),
+                "expected DraftParse::Error for {input:?}, got {parsed:?}"
+            );
+        }
+
+        let still_typing = [
+            "$'\\x0",
+            "$'a\\x0",
+            "$'\\0",
+            "$'\\00",
+            "$'\\u0",
+            "$'\\u00",
+            "$'\\U0000",
+        ];
+        for input in still_typing {
+            assert_eq!(
+                lex(input),
+                Err(LexError::UnclosedQuote),
+                "expected UnclosedQuote while typing {input:?}"
+            );
+            assert_eq!(
+                LaunchDraft::parse(&format!("brainstormer --prompt {input}")),
+                DraftParse::Pending(Pending::Quote),
+                "expected Pending::Quote while typing {input:?}"
+            );
+        }
+
+        let with_nul = "brainstormer --prompt $'a\\x00b'";
+        assert_eq!(
+            set_flag(with_nul, Slot::Model, Some("neon")),
+            "brainstormer --prompt $'a\\x00b' --model neon"
+        );
+        assert_eq!(set_flag(with_nul, Slot::Prompt, None), "brainstormer");
+        assert_eq!(
+            set_flag("brainstormer --prompt 'a\0", Slot::Model, Some("neon")),
+            "brainstormer --model neon --prompt 'a\0"
+        );
+    }
+
     proptest! {
         #[test]
         fn lex_of_quote_word_round_trips_arbitrary_strings(word in any::<String>()) {
             let quoted = quote_word(&word);
             let lexed = lex(&quoted);
-            prop_assert_eq!(lexed, Ok(vec![word.clone()]), "quoted={:?}", quoted);
+            if word.contains('\0') {
+                prop_assert_eq!(lexed, Err(LexError::InteriorNul), "quoted={:?}", quoted);
+            } else {
+                prop_assert_eq!(lexed, Ok(vec![word.clone()]), "quoted={:?}", quoted);
+            }
         }
 
         #[test]
@@ -222,7 +295,11 @@ mod lex_and_quote {
         ) {
             let quoted = quote_word(&word);
             let lexed = lex(&quoted);
-            prop_assert_eq!(lexed, Ok(vec![word.clone()]), "quoted={:?}", quoted);
+            if word.contains('\0') {
+                prop_assert_eq!(lexed, Err(LexError::InteriorNul), "quoted={:?}", quoted);
+            } else {
+                prop_assert_eq!(lexed, Ok(vec![word.clone()]), "quoted={:?}", quoted);
+            }
         }
     }
 }
@@ -3341,19 +3418,25 @@ mod slots_and_edit {
                 "passthrough changed: edited={edited:?}"
             );
             prop_assert_eq!(set_flag(&edited, slot, Some(&value)), edited.clone());
-            let DraftParse::Ready(draft) = LaunchDraft::parse(&edited) else {
-                prop_assert!(false, "edited query failed to parse: edited={:?}", edited);
-                unreachable!();
-            };
-            let slots = draft.slots();
-            match slot {
-                Slot::Model => prop_assert_eq!(slots.model, Some(value.as_str())),
-                Slot::Effort => prop_assert_eq!(slots.effort, Some(value.as_str())),
-                Slot::Name => prop_assert_eq!(slots.name, Some(value.as_str())),
-                Slot::Prompt => prop_assert_eq!(slots.prompt, Some(value.as_str())),
-                _ => unreachable!(),
+            if value.contains('\0') {
+                prop_assert!(
+                    matches!(LaunchDraft::parse(&edited), DraftParse::Error(_)),
+                    "NUL value must fail to parse: edited={edited:?}"
+                );
+            } else {
+                let DraftParse::Ready(draft) = LaunchDraft::parse(&edited) else {
+                    prop_assert!(false, "edited query failed to parse: edited={:?}", edited);
+                    unreachable!();
+                };
+                let slots = draft.slots();
+                match slot {
+                    Slot::Model => prop_assert_eq!(slots.model, Some(value.as_str())),
+                    Slot::Effort => prop_assert_eq!(slots.effort, Some(value.as_str())),
+                    Slot::Name => prop_assert_eq!(slots.name, Some(value.as_str())),
+                    Slot::Prompt => prop_assert_eq!(slots.prompt, Some(value.as_str())),
+                    _ => unreachable!(),
+                }
             }
-            // Removing the slot restores the original query byte-for-byte.
             prop_assert_eq!(set_flag(&edited, slot, None), query);
         }
     }
