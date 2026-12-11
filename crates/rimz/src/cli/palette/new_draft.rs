@@ -615,6 +615,7 @@ pub(super) struct LaunchingSummary {
     pub(super) model: Option<String>,
     pub(super) place: String,
     pub(super) short_place: String,
+    pub(super) resuming: bool,
 }
 
 impl LaunchingSummary {
@@ -642,6 +643,17 @@ impl LaunchingSummary {
             model,
             place,
             short_place,
+            resuming: false,
+        }
+    }
+
+    pub(super) fn for_resume(target: String, place: String) -> Self {
+        Self {
+            profile: target,
+            model: None,
+            short_place: place.clone(),
+            place,
+            resuming: true,
         }
     }
 
@@ -651,6 +663,13 @@ impl LaunchingSummary {
         } else {
             self.place.as_str()
         };
+        if self.resuming {
+            return if place.is_empty() {
+                format!("resuming {}…", self.profile)
+            } else {
+                format!("resuming {} in {place}…", self.profile)
+            };
+        }
         match &self.model {
             Some(model) => format!("launching {} on {model} in {place}…", self.profile),
             None => format!("launching {} in {place}…", self.profile),
@@ -2865,6 +2884,7 @@ fn project_form_and_strip(
         model: (model_differs && !model_label.is_empty()).then(|| model_label.clone()),
         place: launch_place,
         short_place: launch_short_place,
+        resuming: false,
     };
 
     let _ = effort.needs_preview;

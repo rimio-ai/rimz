@@ -18,7 +18,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::Mode;
 use super::model::{
-    Effect, Entry, InputMode, LaunchingStatus, ListMessage, NewRowRef, NoticeTone, PaletteState,
+    Effect, Entry, InputMode, LaunchAskState, LaunchingStatus, ListMessage, NewRowRef, NoticeTone,
+    PaletteState, RefusalOption,
 };
 use super::new_draft::{NewDraftView, PreviewRequest, PreviewViewState};
 use super::picker::{FormField, PickerView};
@@ -285,6 +286,10 @@ pub(super) fn render(
 
     if let Some(plan) = state.plan_view_mut() {
         super::plan::render_plan_view(buf, layout.list_area, plan, theme);
+    } else if let Some(ask) = state.launch_ask_mut() {
+        list::render_launch_ask(buf, layout.list_area, ask, theme);
+    } else if let Some(refused) = state.launch_refused_mut() {
+        list::render_launch_refused(buf, layout.list_area, refused, theme);
     } else {
         list::render_list(buf, layout.list_area, state, &view, theme);
     }
@@ -300,7 +305,16 @@ pub(super) fn render(
     if let Some(notice) =
         state.active_notice_with_draft_and_picker(view.new_draft, view.picker_view)
     {
-        render_notice(buf, area.x, layout.bottom_y, area.width, &notice, theme);
+        let fallback = state.launch_ask().map(|_| LaunchAskState::SHORT_NOTICE);
+        render_notice(
+            buf,
+            area.x,
+            layout.bottom_y,
+            area.width,
+            &notice,
+            fallback,
+            theme,
+        );
     } else if layout.large {
         render_horizontal_rule(
             buf,
@@ -402,7 +416,7 @@ fn render_input(
         return;
     }
     let active_kind = state.field.as_ref().map(|f| f.kind);
-    let launching = state.is_launching() || state.is_checking();
+    let launching = state.is_launching() || state.is_checking() || state.has_launch_takeover();
     let count_text = if let Some(kind) = active_kind {
         (!kind.is_text()).then(|| {
             view.picker_view
@@ -659,6 +673,7 @@ fn render_notice(
     y: u16,
     width: u16,
     notice: &super::model::Notice,
+    short_fallback: Option<&str>,
     theme: &PaletteTheme,
 ) {
     let (prefix, style) = match notice.tone {
@@ -666,15 +681,16 @@ fn render_notice(
         NoticeTone::Warn => ("⚠ ", theme.warn()),
         NoticeTone::Alarm => ("✗ ", theme.alarm()),
     };
-    let text = format!("{prefix}{}", notice.text);
-    put_truncated(
-        buf,
-        x + 1,
-        y,
-        usize::from(width.saturating_sub(1)),
-        &text,
-        style,
-    );
+    let max_w = usize::from(width.saturating_sub(1));
+    let full = format!("{prefix}{}", notice.text);
+    let text = if UnicodeWidthStr::width(full.as_str()) > max_w
+        && let Some(short) = short_fallback
+    {
+        format!("{prefix}{short}")
+    } else {
+        full
+    };
+    put_truncated(buf, x + 1, y, max_w, &text, style);
 }
 
 fn render_footer(
@@ -686,7 +702,9 @@ fn render_footer(
     view: &FrameView<'_>,
     theme: &PaletteTheme,
 ) {
-    if let Some(status) = state.launching_status() {
+    if state.launch_ask().is_none()
+        && let Some(status) = state.launching_status()
+    {
         render_launching_footer(buf, x, y, width, status, theme);
         return;
     }
@@ -840,6 +858,15 @@ fn footer_hints(
     picker_view: Option<&PickerView>,
 ) -> Vec<(&'static str, Cow<'static, str>)> {
     let hint = |key: &'static str, word: &'static str| (key, Cow::Borrowed(word));
+    if state.launch_ask().is_some() {
+        return vec![hint("⏎", "choose"), hint("y", "yes"), hint("n", "no")];
+    }
+    if let Some(refused) = state.launch_refused() {
+        let verb = refused
+            .selected_option()
+            .map_or("back", RefusalOption::enter_verb);
+        return vec![hint("⏎", verb), hint("esc", "back")];
+    }
     if let Some(plan) = state.plan_view() {
         if plan.is_error() {
             return vec![hint("esc", "back")];
@@ -927,8 +954,6 @@ fn footer_hints(
         }
         let result_enter = if state.launch_failure().is_some() {
             Some(hint("⏎", "retry"))
-        } else if state.launch_needs_answer().is_some() {
-            Some(hint("⏎", "answer in the terminal"))
         } else {
             None
         };

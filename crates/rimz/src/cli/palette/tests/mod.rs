@@ -4917,7 +4917,7 @@ fn detached_launch_child_captures_stderr_isolates_pgid_and_survives_drop_under_l
     let mut running = RunningLaunch::spawn_command(fail_cmd, vec![]).expect("spawn fail child");
     let deadline = Instant::now() + Duration::from_secs(5);
     let outcome = loop {
-        if let Some(out) = running.poll() {
+        if let Some(LaunchPollEvent::Exited(out)) = running.poll() {
             break out;
         }
         assert!(Instant::now() < deadline, "fail child timed out");
@@ -4968,189 +4968,6 @@ fn detached_launch_child_captures_stderr_isolates_pgid_and_survives_drop_under_l
         result, "ok",
         "child must have its own pgid and finish writes"
     );
-}
-
-#[test]
-fn needs_answer_triggers_only_on_unattended_refusal_exit_code_and_clears_like_failure() {
-    let unmanaged_stderr = "\
-error: worktree `old-spike` is not RimZ-managed; rerun in a terminal to confirm entering it
-";
-    let root_differs_stderr = "\
-rimz: warning: the room root and current Git root differ
-  room root: /workspace/rimz
-  current git root: /workspace/other-repo
-  the worktree will be created under the current Git root's configured worktree directory
-  this room will not list, remove, or garbage-collect that cross-repo worktree
-error: room root /workspace/rimz differs from current Git root /workspace/other-repo; pass --root /workspace/other-repo (or run from the room's checkout) for a non-interactive launch
-";
-    let refusal_code = i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE);
-
-    for stderr in [unmanaged_stderr, root_differs_stderr] {
-        let mut state = launch_state(setup(), Some("/project"));
-        let summary = state.current_launch_summary().unwrap();
-        state.begin_launch(summary);
-        state.finish_launch(LaunchChildOutcome::from_exit(Some(1), stderr.to_owned()));
-        assert!(
-            state.launch_failure().is_some(),
-            "exit 1 must stay Failed even when stderr matches refusal text: {stderr}"
-        );
-        let notice = state.active_notice().expect("failed notice");
-        assert_eq!(notice.tone, NoticeTone::Alarm);
-        assert!(notice.text.starts_with("launch failed:"), "{notice:?}");
-    }
-
-    let mut state = launch_state(setup(), Some("/project"));
-    let summary = state.current_launch_summary().unwrap();
-    state.begin_launch(summary);
-    state.finish_launch(LaunchChildOutcome::from_exit(
-        Some(refusal_code),
-        unmanaged_stderr.to_owned(),
-    ));
-    assert!(!state.closed);
-    assert!(state.launch_failure().is_none());
-    assert_eq!(
-        state.active_notice(),
-        Some(Notice {
-            tone: NoticeTone::Warn,
-            text: "this launch asks: worktree `old-spike` is not RimZ-managed; rerun in a terminal to confirm entering it".to_owned(),
-        })
-    );
-    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
-    assert!(
-        rendered.contains("NEEDS AN ANSWER")
-            && rendered.contains("worktree `old-spike` is not")
-            && rendered.contains("Enter runs it in this terminal so you")
-            && rendered.contains("can answer."),
-        "needs-an-answer details block missing:\n{rendered}"
-    );
-    let footer = footer_row(&mut state, 100, 30);
-    assert!(
-        footer.contains("⏎ answer in the terminal")
-            && footer.contains("⇥ options")
-            && footer.contains("esc for j/k"),
-        "needs-an-answer typing footer: {footer:?}"
-    );
-
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    let nav_footer = footer_row(&mut state, 100, 30);
-    assert!(
-        nav_footer.contains("esc close") && nav_footer.contains("⏎ answer in the terminal"),
-        "needs-an-answer navigating footer: {nav_footer:?}"
-    );
-    state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 10);
-
-    type_text(&mut state, " --modle neon");
-    let err_notice = state.active_notice().expect("parse error takes notice");
-    assert_eq!(err_notice.tone, NoticeTone::Alarm);
-    assert!(err_notice.text.contains("--modle"), "{err_notice:?}");
-    state.set_query("+ --existing".to_owned());
-    let returned = state
-        .active_notice()
-        .expect("needs-an-answer notice returns after parse error clears");
-    assert_eq!(returned.tone, NoticeTone::Warn);
-    assert!(
-        returned.text.starts_with("this launch asks:"),
-        "{returned:?}"
-    );
-    assert_eq!(
-        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
-        KeyOutcome::Activate
-    );
-
-    state.move_selection(1);
-    assert_eq!(state.active_notice(), None);
-    let after_move =
-        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
-    assert!(
-        !after_move.contains("NEEDS AN ANSWER"),
-        "moving selection must clear NEEDS AN ANSWER:\n{after_move}"
-    );
-
-    let mut root_state = launch_state(setup(), Some("/project"));
-    let summary = root_state.current_launch_summary().unwrap();
-    root_state.begin_launch(summary);
-    root_state.finish_launch(LaunchChildOutcome::from_exit(
-        Some(refusal_code),
-        root_differs_stderr.to_owned(),
-    ));
-    let root_rendered = fixtures::buffer_text(&fixtures::render_state_buffer(
-        &mut root_state,
-        100,
-        30,
-        true,
-    ));
-    assert!(
-        root_rendered.contains("NEEDS AN ANSWER")
-            && root_rendered.contains("pass --root")
-            && root_rendered.contains("/workspace/other-repo")
-            && root_rendered.contains("Enter runs it in this terminal so you")
-            && root_rendered.contains("can answer."),
-        "cross-repo needs-an-answer block must show --root and ending sentence:\n{root_rendered}"
-    );
-
-    let mut arbitrary = launch_state(setup(), Some("/project"));
-    let summary = arbitrary.current_launch_summary().unwrap();
-    arbitrary.begin_launch(summary);
-    arbitrary.finish_launch(LaunchChildOutcome::from_exit(
-        Some(refusal_code),
-        "error: custom confirmation needed\n".to_owned(),
-    ));
-    assert_eq!(
-        arbitrary.active_notice(),
-        Some(Notice {
-            tone: NoticeTone::Warn,
-            text: "this launch asks: custom confirmation needed".to_owned(),
-        })
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn terminal_rerun_mirrors_stderr_closes_on_zero_and_returns_failed_on_nonzero() {
-    let mut ok_cmd = std::process::Command::new("/bin/sh");
-    ok_cmd.args(["-c", "printf 'Confirm? [y/N] ' >&2; exit 0"]);
-    let mut ok_mirror = Vec::new();
-    let ok_outcome = run_launch_in_terminal_command(ok_cmd, &mut ok_mirror);
-    assert_eq!(ok_outcome, LaunchChildOutcome::Success);
-    assert_eq!(String::from_utf8_lossy(&ok_mirror), "Confirm? [y/N] ");
-
-    let mut fail_cmd = std::process::Command::new("/bin/sh");
-    fail_cmd.args([
-        "-c",
-        "printf '\\033[31merror:\\033[0m worktree has work in progress\\n' >&2; exit 1",
-    ]);
-    let mut fail_mirror = Vec::new();
-    let fail_outcome = run_launch_in_terminal_command(fail_cmd, &mut fail_mirror);
-    assert!(
-        String::from_utf8_lossy(&fail_mirror).contains("worktree has work in progress"),
-        "mirrored stderr: {:?}",
-        String::from_utf8_lossy(&fail_mirror)
-    );
-    assert_eq!(
-        fail_outcome,
-        LaunchChildOutcome::Failed {
-            exit_code: Some(1),
-            stderr: "error: worktree has work in progress\n".to_owned(),
-        }
-    );
-
-    let mut code3_cmd = std::process::Command::new("/bin/sh");
-    code3_cmd.args(["-c", "printf 'error: still non-tty\\n' >&2; exit 3"]);
-    let mut code3_mirror = Vec::new();
-    assert_eq!(
-        run_launch_in_terminal_command(code3_cmd, &mut code3_mirror),
-        LaunchChildOutcome::Failed {
-            exit_code: Some(3),
-            stderr: "error: still non-tty\n".to_owned(),
-        }
-    );
-
-    let bad_cmd = std::process::Command::new("/nonexistent/rimz-test-binary");
-    let mut bad_mirror = Vec::new();
-    assert!(matches!(
-        run_launch_in_terminal_command(bad_cmd, &mut bad_mirror),
-        LaunchChildOutcome::SpawnError(_)
-    ));
 }
 
 fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteState {
@@ -7110,87 +6927,6 @@ fn launch_result_blocks_keep_tail_and_mark_top_cut_when_overflowing() {
     assert!(
         tight_line.starts_with("error: agent name") && tight_line.ends_with('…'),
         "1-line LAUNCH FAILED block must keep error head and end-cut marker: {tight_line:?}"
-    );
-
-    let tight_needs_stderr =
-        "error: worktree `old-spike` is not RimZ-managed; confirm before entering\n";
-    let mut tight_needs = launch_state(setup(), Some("/project"));
-    let summary = tight_needs.current_launch_summary().unwrap();
-    tight_needs.begin_launch(summary);
-    tight_needs.finish_launch(LaunchChildOutcome::from_exit(
-        Some(i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE)),
-        tight_needs_stderr.to_owned(),
-    ));
-    let tight_needs_buf = fixtures::render_state_buffer(&mut tight_needs, 80, 19, true);
-    let tight_needs_lines = detail_lines(&tight_needs_buf);
-    let tight_needs_hdr = tight_needs_lines
-        .iter()
-        .position(|(_, _, text)| text == "NEEDS AN ANSWER")
-        .expect("1-line NEEDS AN ANSWER header");
-    let tight_needs_line = &tight_needs_lines[tight_needs_hdr + 1].2;
-    assert!(
-        tight_needs_line.starts_with("… ") && tight_needs_line.ends_with("answer."),
-        "1-line wrapped_tail must not clip sentence end: {tight_needs_line:?}"
-    );
-    assert_eq!(
-        tight_needs_line.matches('…').count(),
-        1,
-        "1-line wrapped_tail must not append a trailing ellipsis: {tight_needs_line:?}"
-    );
-
-    let long_clause = (1..=18)
-        .map(|idx| format!("leading-context-segment-{idx:02}"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let long_needs_stderr =
-        format!("error: {long_clause}; confirm entering unmanaged worktree `old-spike`\n");
-    let refusal_code = i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE);
-
-    let mut needs = launch_state(setup(), Some("/project"));
-    let summary = needs.current_launch_summary().unwrap();
-    needs.begin_launch(summary);
-    needs.finish_launch(LaunchChildOutcome::from_exit(
-        Some(refusal_code),
-        long_needs_stderr,
-    ));
-
-    for no_color in [false, true] {
-        let buf = fixtures::render_state_buffer(&mut needs, 100, 30, no_color);
-        let lines = detail_lines(&buf);
-        let hdr_pos = lines
-            .iter()
-            .position(|(_, _, text)| text == "NEEDS AN ANSWER")
-            .expect("NEEDS AN ANSWER header");
-        let (cut_y, start_x, ref cut_text) = lines[hdr_pos + 1];
-        assert_eq!(
-            cut_text, "…",
-            "overflowing NEEDS AN ANSWER block must mark top cut with one `…` line: {lines:?}"
-        );
-        let expected_fg = if no_color { Color::Reset } else { muted };
-        assert_eq!(buf[(start_x, cut_y)].fg, expected_fg);
-
-        let block: String = lines[hdr_pos + 1..]
-            .iter()
-            .map(|(_, _, text)| text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(
-            block.contains("unmanaged worktree `old-spike`")
-                && block.contains("this terminal so you can answer."),
-            "NEEDS AN ANSWER block must keep the ending instructions:\n{block}"
-        );
-        assert!(
-            !block.contains("leading-context-segment-01"),
-            "overflowing head must be elided:\n{block}"
-        );
-    }
-
-    let small_needs =
-        fixtures::buffer_text(&fixtures::render_state_buffer(&mut needs, 60, 16, true));
-    assert!(!small_needs.contains('│'), "{small_needs}");
-    assert!(
-        small_needs.contains("⚠ this launch asks:"),
-        "60x16 needs-an-answer notice must render:\n{small_needs}"
     );
 
     let mut short_fail = launch_state(setup(), Some("/project"));
@@ -9232,66 +8968,6 @@ fn merge_skips_conflicting_opener_place_and_surfaces_merge_errors() {
 }
 
 #[test]
-fn needs_answer_block_preserves_whole_stderr_with_warning_block() {
-    let refusal_code = i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE);
-    let root_differs_stderr = "\
-rimz: warning: the room root and current Git root differ
-  room root: /workspace/rimz
-  current git root: /workspace/other-repo
-  the worktree will be created under the current Git root's configured worktree directory
-  this room will not list, remove, or garbage-collect that cross-repo worktree
-error: room root /workspace/rimz differs from current Git root /workspace/other-repo; pass --root /workspace/other-repo (or run from the room's checkout) for a non-interactive launch
-";
-    let mut state = picker_test_state(None, FoldedHistory::default());
-    let summary = state.current_launch_summary().expect("summary");
-    state.begin_launch(summary);
-    state.finish_launch(LaunchChildOutcome::from_exit(
-        Some(refusal_code),
-        root_differs_stderr.to_owned(),
-    ));
-
-    let needs = state.launch_needs_answer().expect("needs answer state");
-    assert!(
-        needs
-            .detail
-            .contains("rimz: warning: the room root and current Git root differ"),
-        "NEEDS AN ANSWER detail must include leading warning block: {:?}",
-        needs.detail
-    );
-    assert!(
-        needs.detail.contains(
-            "this room will not list, remove, or garbage-collect that cross-repo worktree"
-        ),
-        "NEEDS AN ANSWER detail must keep cross-repo warning lines: {:?}",
-        needs.detail
-    );
-    assert!(
-        needs.detail.contains("--root /workspace/other-repo")
-            && needs
-                .detail
-                .ends_with("Enter runs it in this terminal so you can answer."),
-        "NEEDS AN ANSWER detail must end with the error and Enter sentence: {:?}",
-        needs.detail
-    );
-    assert_eq!(
-        state.active_notice(),
-        Some(Notice {
-            tone: NoticeTone::Warn,
-            text: "this launch asks: room root /workspace/rimz differs from current Git root /workspace/other-repo; pass --root /workspace/other-repo (or run from the room's checkout) for a non-interactive launch".to_owned(),
-        })
-    );
-    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
-    assert!(
-        rendered.contains("NEEDS AN ANSWER")
-            && rendered.contains("garbage-collect that cross-repo")
-            && rendered.contains("pass --root")
-            && rendered.contains("/workspace/other-repo")
-            && rendered.contains("Enter runs it in this terminal so you"),
-        "rendered NEEDS AN ANSWER block must show warning context and --root:\n{rendered}"
-    );
-}
-
-#[test]
 fn unpinning_statsless_pin_clears_launch_result_when_selection_changes() {
     const CASE_ENV: &str = "RIMZ_PALETTE_UNPIN_CLEARS_RESULT_CASE";
     let test_name = std::any::type_name_of_val(
@@ -9323,39 +8999,9 @@ fn unpinning_statsless_pin_clears_launch_result_when_selection_changes() {
     assert_eq!(history.pins.len(), 1);
     assert!(history.pins[0].stats.is_none());
 
-    let mut state = picker_test_state(None, history);
-    let summary = state.current_launch_summary().expect("summary");
-    state.begin_launch(summary);
-    state.finish_launch(LaunchChildOutcome::from_exit(
-        Some(i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE)),
-        "error: worktree `old-spike` is not RimZ-managed\n".to_owned(),
-    ));
-    assert!(state.launch_needs_answer().is_some());
-
-    state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
-    assert!(
-        state.launch_needs_answer().is_none(),
-        "unpinning stats-less pin must clear NeedsAnswer when selected row changes"
-    );
-    assert!(state.launch_failure().is_none());
-    assert_eq!(
-        state.active_notice(),
-        Some(Notice {
-            tone: NoticeTone::Muted,
-            text: "unpinned brainstormer · neon · high".to_owned(),
-        })
-    );
-    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
-    assert!(
-        !rendered.contains("NEEDS AN ANSWER"),
-        "rendered details must not keep stale NEEDS AN ANSWER block:\n{rendered}"
-    );
-
-    rimz::launch_history::pin(&pin_key).expect("re-pin");
-    let view2 = rimz::launch_history::view(now, |name| name == "brainstormer").expect("view2");
-    let mut failed_state = picker_test_state(None, FoldedHistory::from_view(view2, &[], &catalog));
-    let summary2 = failed_state.current_launch_summary().expect("summary2");
-    failed_state.begin_launch(summary2);
+    let mut failed_state = picker_test_state(None, history);
+    let summary = failed_state.current_launch_summary().expect("summary");
+    failed_state.begin_launch(summary);
     failed_state.finish_launch(LaunchChildOutcome::from_exit(
         Some(1),
         "error: launch failed\n".to_owned(),
@@ -9365,6 +9011,13 @@ fn unpinning_statsless_pin_clears_launch_result_when_selection_changes() {
     assert!(
         failed_state.launch_failure().is_none(),
         "unpinning stats-less pin must clear Failed when selected row changes"
+    );
+    assert_eq!(
+        failed_state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "unpinned brainstormer · neon · high".to_owned(),
+        })
     );
 }
 
@@ -12762,4 +12415,836 @@ fn plan_view_captured_explain_json_matches_isolated_home() {
     );
     assert!(!live.provider_argv.is_empty());
     assert!(!live.warnings.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn answer_channel_attaches_only_to_launch_child_and_not_non_launch_children() {
+    let workspace = rimz::workspace::ResolvedWorkspace {
+        workspace_id: rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/project")),
+        session_name: "rimz-test".to_owned(),
+        project_root: PathBuf::from("/project"),
+        cwd_project_root: None,
+        root_class: rimz::workspace::RootClass::Repo,
+        worktree_root: PathBuf::from("/project"),
+        worktree_branch: Some("main".to_owned()),
+        mux_hint: None,
+    };
+
+    let non_launch = child_command(
+        std::path::Path::new("/bin/sh"),
+        &workspace,
+        &["-c".to_owned(), "true".to_owned()],
+    );
+    let non_launch_envs: Vec<_> = non_launch.get_envs().collect();
+    assert!(
+        non_launch_envs.iter().any(|(key, val)| {
+            *key == std::ffi::OsStr::new(rimz::launcher::answer_channel::LAUNCH_ANSWERS_ENV)
+                && val.is_none()
+        }),
+        "child_command must explicitly remove RIMZ_LAUNCH_ANSWERS: {non_launch_envs:?}"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let seen_env = dir.path().join("seen_env");
+    let mut non_launch_probe = child_command(
+        std::path::Path::new("/bin/sh"),
+        &workspace,
+        &[
+            "-c".to_owned(),
+            format!(
+                "printf '%s' \"${{RIMZ_LAUNCH_ANSWERS:-unset}}\" > {:?}",
+                seen_env
+            ),
+        ],
+    );
+    non_launch_probe.current_dir(dir.path());
+    let status = non_launch_probe.status().expect("run non-launch probe");
+    assert!(status.success());
+    assert_eq!(std::fs::read_to_string(&seen_env).unwrap(), "unset");
+
+    let launch_marker = dir.path().join("launch_fd");
+    let mut launch_probe = Command::new("/bin/sh");
+    launch_probe.args([
+        "-c",
+        &format!(
+            "if [ -n \"${{RIMZ_LAUNCH_ANSWERS:-}}\" ] && [ -S \"/proc/self/fd/$RIMZ_LAUNCH_ANSWERS\" ]; then \
+               printf 'socket:%s' \"$RIMZ_LAUNCH_ANSWERS\" > {marker:?}; \
+             else \
+               printf 'missing:%s' \"${{RIMZ_LAUNCH_ANSWERS:-unset}}\" > {marker:?}; \
+             fi",
+            marker = launch_marker
+        ),
+    ]);
+    let mut running =
+        RunningLaunch::spawn_command(launch_probe, vec![]).expect("spawn launch probe");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while running.poll().is_none() {
+        assert!(Instant::now() < deadline, "launch probe timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let observed = std::fs::read_to_string(&launch_marker).unwrap();
+    assert!(
+        observed.starts_with("socket:"),
+        "RunningLaunch must pass RIMZ_LAUNCH_ANSWERS with an open Unix socket fd, got {observed:?}"
+    );
+}
+
+#[test]
+fn exit_four_is_declined_and_exit_three_reads_as_ordinary_failure() {
+    let declined_code = i32::from(rimz::launcher::LaunchOutcome::DECLINED_EXIT_CODE);
+    assert_eq!(declined_code, 4);
+
+    let mut state = launch_state(setup(), Some("/project"));
+    let summary = state.current_launch_summary().expect("summary");
+    state.begin_launch(summary);
+    state.finish_launch(LaunchChildOutcome::from_exit(
+        Some(declined_code),
+        "rimz: warning: Launch aborted; nothing changed.\n".to_owned(),
+    ));
+    assert!(!state.closed, "exit 4 must keep the palette open");
+    assert!(
+        state.launch_failure().is_none(),
+        "exit 4 must not enter LAUNCH FAILED"
+    );
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "launch aborted; nothing changed".to_owned(),
+        })
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let last_launch = dir.path().join("last-launch.json");
+    let first = ["agents", "launch", "brainstormer"].map(str::to_owned);
+    let second = ["agents", "launch", "reviewer"].map(str::to_owned);
+    record_last_launch_if_succeeded(&last_launch, &first, &LaunchChildOutcome::Success);
+    record_last_launch_if_succeeded(
+        &last_launch,
+        &second,
+        &LaunchChildOutcome::from_exit(Some(declined_code), String::new()),
+    );
+    assert_eq!(
+        read_last_launch(&last_launch).as_deref(),
+        Some(first.as_slice()),
+        "exit 4 must leave last-launch.json untouched"
+    );
+
+    let refusal_code = i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE);
+    assert_eq!(refusal_code, 3);
+    let mut exit3_state = launch_state(setup(), Some("/project"));
+    let summary = exit3_state.current_launch_summary().expect("summary");
+    exit3_state.begin_launch(summary);
+    exit3_state.finish_launch(LaunchChildOutcome::from_exit(
+        Some(refusal_code),
+        "error: worktree `old-spike` is not RimZ-managed; rerun in a terminal to confirm entering it\n"
+            .to_owned(),
+    ));
+    assert!(!exit3_state.closed);
+    let failure = exit3_state
+        .launch_failure()
+        .expect("exit 3 must read as an ordinary launch failure");
+    assert_eq!(failure.exit_code, Some(3));
+    let notice = exit3_state.active_notice().expect("exit 3 failure notice");
+    assert_eq!(notice.tone, NoticeTone::Alarm);
+    assert!(notice.text.starts_with("launch failed:"), "{notice:?}");
+    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut exit3_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        rendered.contains("LAUNCH FAILED · exit 3") && !rendered.contains("NEEDS AN ANSWER"),
+        "exit 3 must render LAUNCH FAILED · exit 3, not NEEDS AN ANSWER:\n{rendered}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unmanaged_ask_never_proceeds_without_explicit_yes_key() {
+    use rimz::launcher::Interaction;
+    use rimz::launcher::answer_channel::{
+        ChannelInteraction, ChildMessage, LaunchAsk, RecvStatus, pair,
+    };
+
+    struct SilentNotices;
+    impl Interaction for SilentNotices {
+        fn cross_repo(&mut self, _: &rimz::workspace::ResolvedWorkspace) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        fn unmanaged_checkout(&mut self, _: &str, _: &std::path::Path) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        fn notice(&mut self, _: rimz::launcher::Notice<'_>) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    let recv_ask = |host: &mut rimz::launcher::answer_channel::AnswerHost| -> LaunchAsk {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match host.try_recv() {
+                RecvStatus::Message(ChildMessage::Ask(ask)) => return ask,
+                RecvStatus::Pending => {
+                    assert!(Instant::now() < deadline, "timed out waiting for ask");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                other => panic!("expected Ask, got {other:?}"),
+            }
+        }
+    };
+
+    {
+        let (mut host, channel) = pair().expect("socket pair");
+        let handle = std::thread::spawn(move || {
+            let mut interaction = ChannelInteraction::new(channel, SilentNotices);
+            interaction
+                .unmanaged_checkout("old-spike", std::path::Path::new("/workspace/old-spike"))
+                .expect("unmanaged ask result")
+        });
+        let _ask = recv_ask(&mut host);
+        drop(host);
+        assert!(
+            !handle.join().expect("join thread"),
+            "dropping host must decline the ask"
+        );
+    }
+
+    for (label, key_code, key_mods) in [
+        ("n", KeyCode::Char('n'), KeyModifiers::NONE),
+        ("esc", KeyCode::Esc, KeyModifiers::NONE),
+        ("enter on default no", KeyCode::Enter, KeyModifiers::NONE),
+        ("ctrl-c close", KeyCode::Char('c'), KeyModifiers::CONTROL),
+    ] {
+        let (mut host, channel) = pair().expect("socket pair");
+        let handle = std::thread::spawn(move || {
+            let mut interaction = ChannelInteraction::new(channel, SilentNotices);
+            interaction
+                .unmanaged_checkout("old-spike", std::path::Path::new("/workspace/old-spike"))
+                .expect("unmanaged ask result")
+        });
+        let ask = recv_ask(&mut host);
+        let mut state = picker_test_state(None, FoldedHistory::default());
+        type_text(&mut state, "brain -w old-spike");
+        let args = state.selected_action().expect("launch action").args;
+        let summary = state.current_launch_summary().expect("summary");
+        state.begin_launch(summary);
+        state.open_launch_ask(ask, &args);
+        assert!(
+            state.launch_ask().is_some(),
+            "{label}: ask state must be open"
+        );
+
+        for (noise_code, noise_mods) in [
+            (KeyCode::Char('a'), KeyModifiers::NONE),
+            (KeyCode::Char(' '), KeyModifiers::NONE),
+            (KeyCode::Char('Y'), KeyModifiers::SHIFT),
+            (KeyCode::Tab, KeyModifiers::NONE),
+            (KeyCode::Backspace, KeyModifiers::NONE),
+        ] {
+            let outcome = state.handle_key(noise_code, noise_mods, 10);
+            assert_eq!(
+                outcome,
+                KeyOutcome::Continue,
+                "{label}: non-answer key {noise_code:?} must not answer"
+            );
+            assert!(
+                state.launch_ask().is_some(),
+                "{label}: non-answer key must keep ask open"
+            );
+        }
+
+        let outcome = state.handle_key(key_code, key_mods, 10);
+        match outcome {
+            KeyOutcome::AnswerLaunch(false) => {
+                host.send_answer(false).expect("send false");
+            }
+            KeyOutcome::Close => {
+                drop(host);
+            }
+            other => panic!("{label}: expected decline or close, got {other:?}"),
+        }
+        assert!(
+            !handle.join().expect("join thread"),
+            "{label}: unmanaged ask must end in decline"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn launch_ask_navigation_yes_no_and_rendering_at_large_and_small() {
+    use rimz::launcher::answer_channel::{ChildMessage, LaunchAsk, RecvStatus, pair};
+
+    let replay_ask = |state: &mut PaletteState, ask: LaunchAsk| {
+        let args = state.selected_action().expect("launch action").args;
+        let summary = state.current_launch_summary().expect("summary");
+        state.begin_launch(summary);
+        let (mut host, mut channel) = pair().expect("socket pair");
+        let ask_for_thread = ask.clone();
+        let writer = std::thread::spawn(move || {
+            let _ = channel.ask(&ask_for_thread);
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let received = loop {
+            match host.try_recv() {
+                RecvStatus::Message(ChildMessage::Ask(msg)) => break msg,
+                RecvStatus::Pending => {
+                    assert!(Instant::now() < deadline, "ask recv timeout");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                other => panic!("expected Ask, got {other:?}"),
+            }
+        };
+        drop(host);
+        let _ = writer.join();
+        state.open_launch_ask(received, &args);
+    };
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    type_text(&mut state, "brain -w old-spike");
+    let unmanaged = LaunchAsk::UnmanagedCheckout {
+        text: rimz::launcher::checkout::unmanaged_checkout_prompt(
+            "old-spike",
+            std::path::Path::new("/workspace/old-spike"),
+        ),
+        name: "old-spike".to_owned(),
+        path: "/workspace/old-spike".to_owned(),
+    };
+    replay_ask(&mut state, unmanaged.clone());
+
+    assert!(
+        state
+            .takeover()
+            .is_some_and(|takeover| !takeover.is_full_width()),
+        "LaunchAsk takeover must not be full width"
+    );
+
+    let large = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        large.contains("THE LAUNCH ASKS")
+            && large.contains("Worktree `old-spike` at")
+            && large.contains("▶  no, back to the form")
+            && large.contains("yes, enter old-spike")
+            && large.contains("brainstormer · claude")
+            && large.contains("⚠ brainstormer is waiting on your answer; nothing has changed yet")
+            && large.contains("$ rimz agents launch brainstormer -w old-spike")
+            && large.contains("⏎ choose  y yes  n no")
+            && !large.contains('█'),
+        "large LaunchAsk frame wrong:\n{large}"
+    );
+
+    let small = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        small.contains("THE LAUNCH ASKS")
+            && small.contains("▶  no, back to the form")
+            && small.contains("yes, enter old-spike")
+            && small.contains("⚠ waiting on your answer; nothing has changed yet")
+            && !small.contains('│'),
+        "small LaunchAsk frame wrong:\n{small}"
+    );
+
+    for (down_code, down_mods) in [
+        (KeyCode::Down, KeyModifiers::NONE),
+        (KeyCode::Char('j'), KeyModifiers::NONE),
+        (KeyCode::Char('j'), KeyModifiers::CONTROL),
+        (KeyCode::Char('n'), KeyModifiers::CONTROL),
+    ] {
+        state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+        assert_eq!(state.launch_ask().expect("ask").selected, 0);
+        assert_eq!(
+            state.handle_key(down_code, down_mods, 10),
+            KeyOutcome::Continue
+        );
+        assert_eq!(state.launch_ask().expect("ask").selected, 1);
+    }
+    for (up_code, up_mods) in [
+        (KeyCode::Up, KeyModifiers::NONE),
+        (KeyCode::Char('k'), KeyModifiers::NONE),
+        (KeyCode::Char('k'), KeyModifiers::CONTROL),
+        (KeyCode::Char('p'), KeyModifiers::CONTROL),
+    ] {
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+        assert_eq!(state.launch_ask().expect("ask").selected, 1);
+        assert_eq!(state.handle_key(up_code, up_mods, 10), KeyOutcome::Continue);
+        assert_eq!(state.launch_ask().expect("ask").selected, 0);
+    }
+
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::AnswerLaunch(true)
+    );
+    assert!(state.launch_ask().is_none());
+    assert!(
+        state.is_launching(),
+        "accepting an ask must keep the launching spinner active"
+    );
+    let spinner_footer = footer_row(&mut state, 100, 30);
+    assert!(
+        spinner_footer.contains("launching brainstormer"),
+        "spinner must return after yes: {spinner_footer:?}"
+    );
+
+    let mut yes_key_state = picker_test_state(None, FoldedHistory::default());
+    type_text(&mut yes_key_state, "brain -w old-spike");
+    replay_ask(&mut yes_key_state, unmanaged.clone());
+    assert_eq!(
+        yes_key_state.handle_key(KeyCode::Char('y'), KeyModifiers::NONE, 10),
+        KeyOutcome::AnswerLaunch(true)
+    );
+    assert!(yes_key_state.launch_ask().is_none());
+    assert!(yes_key_state.is_launching());
+
+    let mut no_key_state = picker_test_state(None, FoldedHistory::default());
+    type_text(&mut no_key_state, "brain -w old-spike");
+    replay_ask(&mut no_key_state, unmanaged);
+    assert_eq!(
+        no_key_state.handle_key(KeyCode::Char('n'), KeyModifiers::NONE, 10),
+        KeyOutcome::AnswerLaunch(false)
+    );
+    assert!(no_key_state.launch_ask().is_none());
+    assert!(!no_key_state.is_launching());
+    assert_eq!(
+        no_key_state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "launch aborted; nothing changed".to_owned(),
+        })
+    );
+
+    let mut cross_state = picker_test_state(None, FoldedHistory::default());
+    type_text(&mut cross_state, "brain -w docs-pass");
+    replay_ask(
+        &mut cross_state,
+        LaunchAsk::CrossRepo {
+            text: "The room root (/project) and current Git root (/other) differ.".to_owned(),
+            room_root: "/project".to_owned(),
+            git_root: "/other".to_owned(),
+        },
+    );
+    let cross_rendered = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut cross_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        cross_rendered.contains("THE LAUNCH ASKS")
+            && cross_rendered.contains("yes, create it at the Git root"),
+        "cross-repo ask must show git-root yes row:\n{cross_rendered}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn work_in_progress_refusal_vs_plain_exit_one_and_actions() {
+    use rimz::launcher::answer_channel::{ChildMessage, LaunchRefusal, RecvStatus, pair};
+
+    let replay_refusal = |refusal: LaunchRefusal| -> LaunchRefusal {
+        let (mut host, mut channel) = pair().expect("socket pair");
+        channel.send_refusal(&refusal).expect("send refusal");
+        drop(channel);
+        match host.try_recv() {
+            RecvStatus::Message(ChildMessage::Refused(msg)) => msg,
+            other => panic!("expected Refused, got {other:?}"),
+        }
+    };
+
+    let mut plain_fail = picker_test_state(None, FoldedHistory::default());
+    type_text(&mut plain_fail, "brain -w stage-file");
+    let summary = plain_fail.current_launch_summary().expect("summary");
+    plain_fail.begin_launch(summary);
+    plain_fail.finish_launch(LaunchChildOutcome::from_exit_with_refusal(
+        Some(1),
+        "error: boom\n".to_owned(),
+        None,
+    ));
+    assert!(plain_fail.launch_failure().is_some());
+    assert!(plain_fail.launch_refused().is_none());
+
+    let refusal_no_resume = replay_refusal(LaunchRefusal::WorkInProgress {
+        name: "stage-file".to_owned(),
+        facts: vec![
+            "worktree `stage-file`: created 7d ago".to_owned(),
+            "last agent activity: 7d ago".to_owned(),
+            "2 uncommitted file(s); not landed (3 commits ahead of main)".to_owned(),
+        ],
+        existing: vec![
+            "rimz".to_owned(),
+            "agents".to_owned(),
+            "brainstormer".to_owned(),
+            "-w".to_owned(),
+            "stage-file".to_owned(),
+            "--existing".to_owned(),
+        ],
+        resume: None,
+    });
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    type_text(&mut state, "brain -w stage-file");
+    let summary = state.current_launch_summary().expect("summary");
+    state.begin_launch(summary);
+    state.finish_launch(LaunchChildOutcome::from_exit_with_refusal(
+        Some(1),
+        "error: worktree `stage-file` has work in progress\n".to_owned(),
+        Some(refusal_no_resume.clone()),
+    ));
+
+    assert!(state.launch_failure().is_none());
+    assert!(state.launch_refused().is_some());
+    assert!(
+        state
+            .takeover()
+            .is_some_and(|takeover| !takeover.is_full_width())
+    );
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: "stage-file has work in progress; the launch refused".to_owned(),
+        })
+    );
+
+    let back_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        back_frame.contains("THE LAUNCH REFUSED")
+            && back_frame.contains("worktree `stage-file` has work in progress.")
+            && back_frame.contains("created 7d ago")
+            && back_frame.contains("▶  back to the form")
+            && back_frame.contains("launch fresh in stage-file anyway")
+            && back_frame.contains("--existing")
+            && back_frame.contains("nothing to run")
+            && back_frame.contains("⏎ back  esc back")
+            && back_frame.contains("brainstormer · claude"),
+        "refused frame on back row wrong:\n{back_frame}"
+    );
+
+    let mut esc_state = state.clone();
+    assert_eq!(
+        esc_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(esc_state.launch_refused().is_none());
+
+    let mut back_enter = state.clone();
+    assert_eq!(
+        back_enter.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(back_enter.launch_refused().is_none());
+
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let retry_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        retry_frame.contains("$ rimz agents launch brainstormer -w stage-file --existing")
+            && retry_frame.contains("⏎ launch fresh  esc back"),
+        "refused frame on retry row wrong:\n{retry_frame}"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    assert!(state.launch_refused().is_none());
+    assert_eq!(state.query, "+brain -w stage-file --existing");
+    let action = state.selected_action().expect("retry action");
+    assert!(
+        action.args.iter().any(|arg| arg == "--existing"),
+        "retry action must carry --existing: {:?}",
+        action.args
+    );
+
+    assert_eq!(
+        add_existing_to_query("brain -w stage-file", "stage-file"),
+        "brain -w stage-file --existing"
+    );
+    assert_eq!(
+        add_existing_to_query("brain -w stage-file --from-trunk --bg", "stage-file"),
+        "brain -w stage-file --existing --bg"
+    );
+    assert_eq!(
+        add_existing_to_query("brain --model opus", "stage-file"),
+        "brain --model opus -w stage-file --existing"
+    );
+    assert_eq!(
+        add_existing_to_query("brain -w stage-file --existing", "stage-file"),
+        "brain -w stage-file --existing"
+    );
+    assert_eq!(
+        add_existing_to_query("brain -w stage-file -- --existing", "stage-file"),
+        "brain -w stage-file --existing -- --existing"
+    );
+    assert_eq!(
+        add_existing_to_query("", "stage-file"),
+        "-w stage-file --existing"
+    );
+
+    let team_refusal = replay_refusal(LaunchRefusal::WorkInProgress {
+        name: "stage-file".to_owned(),
+        facts: vec!["created 7d ago".to_owned()],
+        existing: vec![
+            "rimz".to_owned(),
+            "teams".to_owned(),
+            "forge#stage-file".to_owned(),
+            "--existing".to_owned(),
+        ],
+        resume: Some(vec![
+            "rimz".to_owned(),
+            "teams".to_owned(),
+            "resume".to_owned(),
+            "forge#stage-file".to_owned(),
+        ]),
+    });
+    let mut team_state = picker_test_state(None, FoldedHistory::default());
+    type_text(&mut team_state, "brain -w stage-file");
+    let summary = team_state.current_launch_summary().expect("summary");
+    team_state.begin_launch(summary);
+    team_state.finish_launch(LaunchChildOutcome::from_exit_with_refusal(
+        Some(1),
+        String::new(),
+        Some(team_refusal),
+    ));
+    team_state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let team_frame = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut team_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        team_frame.contains("▶  resume forge#stage-file")
+            && team_frame.contains("teams resume")
+            && team_frame.contains("$ rimz teams resume forge#stage-file")
+            && team_frame.contains("⏎ resume  esc back"),
+        "team resume refusal frame wrong:\n{team_frame}"
+    );
+    match team_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10) {
+        KeyOutcome::ResumeLaunch(pending) => {
+            assert_eq!(
+                pending.args,
+                vec![
+                    "teams".to_owned(),
+                    "resume".to_owned(),
+                    "forge#stage-file".to_owned()
+                ]
+            );
+        }
+        other => panic!("expected ResumeLaunch, got {other:?}"),
+    }
+    assert!(team_state.launch_refused().is_none());
+
+    let agent_refusal = replay_refusal(LaunchRefusal::WorkInProgress {
+        name: "stage-file".to_owned(),
+        facts: vec!["created 7d ago".to_owned()],
+        existing: vec![
+            "rimz".to_owned(),
+            "agents".to_owned(),
+            "brainstormer".to_owned(),
+            "-w".to_owned(),
+            "stage-file".to_owned(),
+            "--existing".to_owned(),
+        ],
+        resume: Some(vec![
+            "rimz".to_owned(),
+            "agents".to_owned(),
+            "brainstormer".to_owned(),
+            "-w".to_owned(),
+            "stage-file".to_owned(),
+            "--continue".to_owned(),
+        ]),
+    });
+    let mut agent_state = picker_test_state(None, FoldedHistory::default());
+    type_text(&mut agent_state, "brain -w stage-file");
+    let summary = agent_state.current_launch_summary().expect("summary");
+    agent_state.begin_launch(summary);
+    agent_state.finish_launch(LaunchChildOutcome::from_exit_with_refusal(
+        Some(1),
+        String::new(),
+        Some(agent_refusal),
+    ));
+    agent_state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let agent_frame = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut agent_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        agent_frame.contains("▶  resume brainstormer")
+            && agent_frame.contains("--continue")
+            && agent_frame.contains("$ rimz agents brainstormer -w stage-file --continue"),
+        "agent resume refusal frame wrong:\n{agent_frame}"
+    );
+    match agent_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10) {
+        KeyOutcome::ResumeLaunch(pending) => {
+            assert_eq!(
+                pending.args,
+                vec![
+                    "agents".to_owned(),
+                    "brainstormer".to_owned(),
+                    "-w".to_owned(),
+                    "stage-file".to_owned(),
+                    "--continue".to_owned(),
+                ]
+            );
+        }
+        other => panic!("expected ResumeLaunch, got {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn loop_driver_poll_launch_handles_ask_decline_refusal_and_resume_repeat_rule() {
+    use rimz::launcher::answer_channel::{ChildMessage, LaunchAsk, LaunchRefusal};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let last_launch = tmp.path().join("last-launch.json");
+    let ask_json = serde_json::to_string(&ChildMessage::Ask(LaunchAsk::UnmanagedCheckout {
+        text: "Worktree `old-spike` is not RimZ-managed.".to_owned(),
+        name: "old-spike".to_owned(),
+        path: "/workspace/old-spike".to_owned(),
+    }))
+    .unwrap();
+
+    let spawn_ask_script = || {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.env("ASK_JSON", &ask_json).args([
+            "-c",
+            "fd=$RIMZ_LAUNCH_ANSWERS; \
+             printf '%s\\n' \"$ASK_JSON\" >&\"$fd\"; \
+             IFS= read -r reply <&\"$fd\"; \
+             case \"$reply\" in *true*) exit 0 ;; *) exit 4 ;; esac",
+        ]);
+        cmd
+    };
+
+    let mut driver = LoopDriver::new(false, Instant::now());
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    type_text(&mut state, "brain -w old-spike");
+    let args = state.selected_action().expect("action").args;
+    let summary = state.current_launch_summary().expect("summary");
+    state.begin_launch(summary);
+    let mut running =
+        Some(RunningLaunch::spawn_command(spawn_ask_script(), args.clone()).expect("spawn ask"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while state.launch_ask().is_none() {
+        assert!(Instant::now() < deadline, "timed out waiting for ask");
+        driver.poll_launch(&mut running, &last_launch, &mut state);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        state.handle_key(KeyCode::Char('n'), KeyModifiers::NONE, 10),
+        KeyOutcome::AnswerLaunch(false)
+    );
+    if let Some(child) = running.as_mut() {
+        child.mark_declining();
+        child.send_answer(false).expect("send false");
+    }
+    while running.is_some() {
+        assert!(Instant::now() < deadline, "declined child timed out");
+        driver.poll_launch(&mut running, &last_launch, &mut state);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!state.closed);
+    assert!(read_last_launch(&last_launch).is_none());
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "launch aborted; nothing changed".to_owned(),
+        })
+    );
+
+    let summary = state.current_launch_summary().expect("summary");
+    state.begin_launch(summary);
+    let mut running =
+        Some(RunningLaunch::spawn_command(spawn_ask_script(), args.clone()).expect("spawn ask"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while state.launch_ask().is_none() {
+        assert!(Instant::now() < deadline, "timed out waiting for ask 2");
+        driver.poll_launch(&mut running, &last_launch, &mut state);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        state.handle_key(KeyCode::Char('y'), KeyModifiers::NONE, 10),
+        KeyOutcome::AnswerLaunch(true)
+    );
+    if let Some(child) = running.as_mut() {
+        child.send_answer(true).expect("send true");
+    }
+    while running.is_some() {
+        assert!(Instant::now() < deadline, "accepted child timed out");
+        driver.poll_launch(&mut running, &last_launch, &mut state);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(state.closed);
+    assert_eq!(
+        read_last_launch(&last_launch).as_deref(),
+        Some(args.as_slice())
+    );
+
+    let resume_last = tmp.path().join("resume-last.json");
+    let mut resume_state = picker_test_state(None, FoldedHistory::default());
+    let summary = resume_state.current_launch_summary().expect("summary");
+    resume_state.begin_launch(summary);
+    let mut resume_cmd = Command::new("/bin/sh");
+    resume_cmd.args(["-c", "exit 0"]);
+    let mut resume_running = Some(
+        RunningLaunch::spawn_command_with_record(
+            resume_cmd,
+            vec!["teams".into(), "resume".into(), "forge#stage-file".into()],
+            false,
+        )
+        .expect("spawn resume"),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while resume_running.is_some() {
+        assert!(Instant::now() < deadline, "resume child timed out");
+        driver.poll_launch(&mut resume_running, &resume_last, &mut resume_state);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(resume_state.closed, "resume exit 0 must close palette");
+    assert!(
+        read_last_launch(&resume_last).is_none(),
+        "resume run must not write last-launch.json"
+    );
+
+    let refusal_json =
+        serde_json::to_string(&ChildMessage::Refused(LaunchRefusal::WorkInProgress {
+            name: "stage-file".to_owned(),
+            facts: vec!["created 7d ago".to_owned()],
+            existing: vec![
+                "rimz".to_owned(),
+                "agents".to_owned(),
+                "brainstormer".to_owned(),
+                "-w".to_owned(),
+                "stage-file".to_owned(),
+                "--existing".to_owned(),
+            ],
+            resume: None,
+        }))
+        .unwrap();
+    let mut refused_state = picker_test_state(None, FoldedHistory::default());
+    let summary = refused_state.current_launch_summary().expect("summary");
+    refused_state.begin_launch(summary);
+    let mut refused_cmd = Command::new("/bin/sh");
+    refused_cmd.env("REFUSAL_JSON", &refusal_json).args([
+        "-c",
+        "fd=$RIMZ_LAUNCH_ANSWERS; printf '%s\\n' \"$REFUSAL_JSON\" >&\"$fd\"; exit 1",
+    ]);
+    let mut refused_running =
+        Some(RunningLaunch::spawn_command(refused_cmd, args).expect("spawn refused child"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while refused_running.is_some() {
+        assert!(Instant::now() < deadline, "refused child timed out");
+        driver.poll_launch(&mut refused_running, &resume_last, &mut refused_state);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!refused_state.closed);
+    assert!(refused_state.launch_refused().is_some());
+    assert!(refused_state.launch_failure().is_none());
 }

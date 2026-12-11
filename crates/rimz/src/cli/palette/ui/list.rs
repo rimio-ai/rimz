@@ -12,8 +12,8 @@ use super::{
 use crate::cli::palette::Mode;
 use crate::cli::palette::launch::{Profile, RecentDisplay, RecentRow};
 use crate::cli::palette::model::{
-    Candidate, CommandGroup, Entry, ListMessageTone, MatchField, MatchHighlight, NewRowRef,
-    NewSection, PaletteState,
+    Candidate, CommandGroup, Entry, LaunchAskState, LaunchRefusedState, ListMessageTone,
+    MatchField, MatchHighlight, NewRowRef, NewSection, PaletteState,
 };
 use crate::cli::palette::picker::{ModelTag, PickerDisplayRow, PickerView};
 use crate::cli::palette::score::{
@@ -1362,5 +1362,202 @@ fn render_picker_row(
             }
             PickerDisplayRow::Info(_) | PickerDisplayRow::PromptText(_) => {}
         },
+    }
+}
+
+enum LaunchTakeoverRow {
+    Header {
+        label: &'static str,
+        warn: bool,
+    },
+    Text(String),
+    Blank,
+    Option {
+        idx: usize,
+        label: String,
+        right_tag: Option<&'static str>,
+    },
+}
+
+pub(super) fn render_launch_ask(
+    buf: &mut Buffer,
+    area: Rect,
+    ask: &mut LaunchAskState,
+    theme: &PaletteTheme,
+) {
+    let viewport_h = usize::from(area.height);
+    if viewport_h == 0 || area.width < 4 {
+        return;
+    }
+    let prose_w = usize::from(area.width).saturating_sub(3);
+    let mut rows = vec![LaunchTakeoverRow::Header {
+        label: "THE LAUNCH ASKS",
+        warn: true,
+    }];
+    push_wrapped_paragraphs(&mut rows, ask.text(), prose_w);
+    rows.push(LaunchTakeoverRow::Blank);
+    rows.push(LaunchTakeoverRow::Option {
+        idx: 0,
+        label: "no, back to the form".to_owned(),
+        right_tag: None,
+    });
+    rows.push(LaunchTakeoverRow::Option {
+        idx: 1,
+        label: ask.yes_label(),
+        right_tag: None,
+    });
+    render_launch_takeover_rows(buf, area, &rows, ask.selected, &mut ask.scroll, theme);
+}
+
+pub(super) fn render_launch_refused(
+    buf: &mut Buffer,
+    area: Rect,
+    refused: &mut LaunchRefusedState,
+    theme: &PaletteTheme,
+) {
+    let viewport_h = usize::from(area.height);
+    if viewport_h == 0 || area.width < 4 {
+        return;
+    }
+    let prose_w = usize::from(area.width).saturating_sub(3);
+    let mut rows = vec![LaunchTakeoverRow::Header {
+        label: "THE LAUNCH REFUSED",
+        warn: false,
+    }];
+    let headline = format!("worktree `{}` has work in progress.", refused.name);
+    push_wrapped_paragraphs(&mut rows, &headline, prose_w);
+    for fact in &refused.facts {
+        push_wrapped_paragraphs(&mut rows, fact, prose_w);
+    }
+    rows.push(LaunchTakeoverRow::Blank);
+    for (idx, option) in refused.options.iter().enumerate() {
+        rows.push(LaunchTakeoverRow::Option {
+            idx,
+            label: option.label(),
+            right_tag: option.right_tag(),
+        });
+    }
+    render_launch_takeover_rows(
+        buf,
+        area,
+        &rows,
+        refused.selected,
+        &mut refused.scroll,
+        theme,
+    );
+}
+
+fn push_wrapped_paragraphs(rows: &mut Vec<LaunchTakeoverRow>, text: &str, max_width: usize) {
+    for paragraph in text.split('\n') {
+        if paragraph.trim().is_empty() {
+            rows.push(LaunchTakeoverRow::Blank);
+            continue;
+        }
+        for line in wrap_lines(paragraph, max_width) {
+            rows.push(LaunchTakeoverRow::Text(line));
+        }
+    }
+}
+
+fn render_launch_takeover_rows(
+    buf: &mut Buffer,
+    area: Rect,
+    rows: &[LaunchTakeoverRow],
+    selected: usize,
+    scroll_slot: &mut usize,
+    theme: &PaletteTheme,
+) {
+    let viewport_h = usize::from(area.height);
+    let selected_row = rows
+        .iter()
+        .position(|row| matches!(row, LaunchTakeoverRow::Option { idx, .. } if *idx == selected));
+    let scroll = PaletteState::clamped_scroll(*scroll_slot, rows.len(), selected_row, viewport_h);
+    render_viewport_rows(
+        buf,
+        area,
+        rows,
+        scroll,
+        theme,
+        |row| matches!(row, LaunchTakeoverRow::Option { idx, .. } if *idx == selected),
+        |buf, area, y, row, is_selected| {
+            paint_launch_takeover_row(buf, area, y, row, is_selected, theme)
+        },
+    );
+    *scroll_slot = scroll;
+}
+
+fn paint_launch_takeover_row(
+    buf: &mut Buffer,
+    area: Rect,
+    y: u16,
+    row: &LaunchTakeoverRow,
+    selected: bool,
+    theme: &PaletteTheme,
+) {
+    match row {
+        LaunchTakeoverRow::Header { label, warn } => {
+            let style = if *warn {
+                theme.warn_header()
+            } else {
+                theme.alarm_header()
+            };
+            put_truncated(
+                buf,
+                area.x + 1,
+                y,
+                usize::from(area.width).saturating_sub(2),
+                label,
+                style,
+            );
+        }
+        LaunchTakeoverRow::Text(text) => {
+            put_truncated(
+                buf,
+                area.x + 1,
+                y,
+                usize::from(area.width).saturating_sub(3),
+                text,
+                theme.body(),
+            );
+        }
+        LaunchTakeoverRow::Blank => {}
+        LaunchTakeoverRow::Option {
+            label, right_tag, ..
+        } => {
+            if selected {
+                paint_selection_band(buf, area, y, theme);
+            }
+            let primary_style = if selected {
+                theme.selection_primary()
+            } else {
+                theme.body()
+            };
+            let muted_style = if selected {
+                theme.on_selection(theme.muted())
+            } else {
+                theme.muted()
+            };
+            let content_x = area.x + 3;
+            let right_x = area.right().saturating_sub(2);
+            let row_w = usize::from(right_x.saturating_sub(content_x));
+            let tag_w = right_tag.map_or(0, UnicodeWidthStr::width);
+            let show_tag = right_tag.is_some() && row_w >= tag_w + 10;
+            let label_w = if show_tag {
+                row_w.saturating_sub(tag_w + 2)
+            } else {
+                row_w
+            };
+            put_truncated(buf, content_x, y, label_w, label, primary_style);
+            if show_tag && let Some(tag) = right_tag {
+                put_str(
+                    buf,
+                    right_x.saturating_sub(tag_w as u16),
+                    y,
+                    area.right() - 1,
+                    tag,
+                    muted_style,
+                );
+            }
+        }
     }
 }
