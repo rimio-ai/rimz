@@ -382,7 +382,7 @@ junior = ["unowned-model", "sol", "sonnet"]
             levels: ["low", "medium", "high"].map(str::to_owned).to_vec(),
             default: Some("high".to_owned()),
             max_runs_as: Some("high".to_owned()),
-            unlisted_levels_pass_through: false,
+            unlisted_levels_pass_through: true,
         }
     );
 
@@ -859,7 +859,7 @@ fn aliases_sources_and_tier_profiles_behave_as_specified() {
             levels: ["low", "medium", "high"].map(str::to_owned).to_vec(),
             default: Some("high".to_owned()),
             max_runs_as: Some("high".to_owned()),
-            unlisted_levels_pass_through: false,
+            unlisted_levels_pass_through: true,
         }
     );
 
@@ -1065,4 +1065,94 @@ fn describe_peels_nested_bracketed_variants() {
         unlisted_nested.effort.levels,
         ["low", "medium", "high", "xhigh"]
     );
+}
+
+#[test]
+fn pass_through_effort_marks_cached_and_capped_models() {
+    let (_dir, paths) = temp_paths();
+    let mut config = MachineConfig::default();
+    config.agents.profiles.0.insert(
+        "hermes-p".to_owned(),
+        concrete_profile("hermes", "hermes-custom"),
+    );
+    let codex_login = ProviderLogin::default_for(AgentKind::new_unchecked("codex")).key();
+    write_codex_cache(
+        &paths,
+        &codex_login,
+        &[
+            ("gpt-6.2-astra", false, &["medium", "high", "xhigh"]),
+            ("gpt-6-luna", false, &["low", "medium", "high"]),
+        ],
+        &[("astra", "gpt-6.2-astra")],
+    );
+
+    let catalog = ModelCatalog::build(&config, &paths, |kind| {
+        (kind == "codex").then(|| codex_login.clone())
+    });
+
+    let neon = catalog.entry_for("neon").unwrap();
+    assert!(!neon.effort.unlisted_levels_pass_through);
+    assert!(!neon.effort.may_refuse("xhigh"));
+    assert!(!neon.effort.may_refuse("max"));
+
+    let carbon = catalog.entry_for("carbon").unwrap();
+    assert!(carbon.effort.unlisted_levels_pass_through);
+    assert!(!carbon.effort.may_refuse("high"));
+    assert!(carbon.effort.may_refuse("xhigh"));
+
+    let hermes = catalog.entry_for("hermes-custom").unwrap();
+    assert!(!hermes.effort.unlisted_levels_pass_through);
+    assert!(!hermes.effort.may_refuse("ultra"));
+
+    let opus = catalog.entry_for("opus").unwrap();
+    assert!(!opus.effort.unlisted_levels_pass_through);
+    assert!(!opus.effort.may_refuse("ultra"));
+
+    let orch = catalog.entry_for("gemini-pro-orchestrator").unwrap();
+    assert!(!orch.effort.unlisted_levels_pass_through);
+    assert!(!orch.effort.may_refuse("high"));
+
+    let luna = catalog.entry_for("luna").unwrap();
+    assert!(luna.effort.unlisted_levels_pass_through);
+    assert!(!luna.effort.may_refuse("high"));
+    assert!(luna.effort.may_refuse("xhigh"));
+
+    let astra = catalog.entry_for("astra").unwrap();
+    assert!(astra.effort.unlisted_levels_pass_through);
+    assert!(astra.effort.may_refuse("low"));
+    assert!(!astra.effort.may_refuse("xhigh"));
+    assert!(astra.effort.may_refuse("max"));
+
+    let foreign = ModelCatalog::effort_for(&config, None, None, "antigravity", "claude-sonnet-4-6");
+    assert_eq!(foreign.status, EffortAuthority::Authoritative);
+    assert_eq!(foreign.levels, ["low", "medium", "high"]);
+    assert!(foreign.unlisted_levels_pass_through);
+    assert!(!foreign.may_refuse("high"));
+    assert!(foreign.may_refuse("xhigh"));
+
+    let variant = ModelCatalog::effort_for(&config, None, None, "antigravity", "carbon[1m]");
+    assert_eq!(variant.levels, ["low", "medium", "high"]);
+    assert!(variant.unlisted_levels_pass_through);
+    assert!(variant.may_refuse("xhigh"));
+
+    let cached_luna =
+        ModelCatalog::effort_for(&config, Some(&paths), Some(&codex_login), "codex", "luna");
+    assert_eq!(cached_luna.status, EffortAuthority::Authoritative);
+    assert_eq!(cached_luna.levels, ["low", "medium", "high"]);
+    assert!(cached_luna.unlisted_levels_pass_through);
+    assert!(cached_luna.may_refuse("xhigh"));
+
+    let uncached_luna = ModelCatalog::effort_for(&config, None, None, "codex", "luna");
+    assert_eq!(uncached_luna.status, EffortAuthority::Unchecked);
+    assert!(!uncached_luna.unlisted_levels_pass_through);
+
+    let orch_variant = ModelCatalog::effort_for(
+        &config,
+        None,
+        None,
+        "antigravity",
+        "gemini-pro-orchestrator[1m]",
+    );
+    assert_eq!(orch_variant.status, EffortAuthority::None);
+    assert!(!orch_variant.unlisted_levels_pass_through);
 }
