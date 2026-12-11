@@ -313,15 +313,13 @@ pub(super) fn load_catalog(
 
 pub(super) fn effective_catalog(
     globals: &GlobalFlags,
-) -> Result<rimz::config::effective::LaunchAgents> {
+) -> Result<(rimz::config::effective::LaunchAgents, CommandsConfig)> {
     let workspace = WorkspaceResolver::resolve_participant(".", globals.root.clone())
         .context("resolving current workspace")?;
     let machine = rimz::config::MachineConfig::load().context("loading machine config")?;
     report_unknown_config_keys(&machine)?;
-    Ok(rimz::config::effective::load(
-        &machine,
-        &workspace.project_root,
-    )?)
+    let effective = rimz::config::effective::load(&machine, &workspace.project_root)?;
+    Ok((effective, machine.agents.commands))
 }
 
 fn build_catalog(

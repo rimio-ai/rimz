@@ -423,14 +423,10 @@ pub fn run(args: TeamsArgs, globals: &GlobalFlags) -> Result<()> {
     match args.command {
         None => match args.name.filter(|name| !name.trim().is_empty()) {
             Some(name) => {
-                let effective = list::effective_catalog(globals)?;
+                let (effective, commands) = list::effective_catalog(globals)?;
                 effective.block_set_failure()?;
                 let team = name.split_once('#').map_or(name.as_str(), |(team, _)| team);
-                if !effective.teams.0.contains_key(team)
-                    && let Some(detail) = effective.definition_failure_for(team)
-                {
-                    bail!("{detail}");
-                }
+                block_unavailable_team(&effective, &commands, team)?;
                 guard_launch(
                     &name,
                     args.prompt.as_deref(),
@@ -691,20 +687,36 @@ fn ensure_launch_defined(name: &str, globals: &GlobalFlags) -> Result<rimz::conf
     ensure_defined_with(name, globals, true)
 }
 
+pub(super) fn block_unavailable_team(
+    effective: &rimz::config::effective::LaunchAgents,
+    commands: &rimz::config::CommandsConfig,
+    name: &str,
+) -> Result<()> {
+    let team = name.split_once('.').map_or(name, |(team, _)| team);
+    if effective.teams.0.contains_key(team) {
+        return Ok(());
+    }
+    effective.block_untrusted_reference(
+        rimz::config::effective::ProfileScope::Agents,
+        Some(name),
+        commands,
+    )?;
+    if let Some(detail) = effective.definition_failure_for(name) {
+        bail!("{detail}");
+    }
+    Ok(())
+}
+
 fn ensure_defined_with(
     name: &str,
     globals: &GlobalFlags,
     block_set: bool,
 ) -> Result<rimz::config::TeamsConfig> {
-    let effective = list::effective_catalog(globals)?;
+    let (effective, commands) = list::effective_catalog(globals)?;
     if block_set {
         effective.block_set_failure()?;
     }
-    if !effective.teams.0.contains_key(name)
-        && let Some(detail) = effective.definition_failure_for(name)
-    {
-        bail!("{detail}");
-    }
+    block_unavailable_team(&effective, &commands, name)?;
     validate_team_name(name, &effective.teams, &effective.profiles)?;
     Ok(effective.teams)
 }

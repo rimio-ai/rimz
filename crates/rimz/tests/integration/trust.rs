@@ -1950,3 +1950,107 @@ fn agents_explain_strips_internal_repo_prefix_from_grant_subagents() {
     );
     assert_eq!(report["env"]["RIMZ_AGENT_PROFILE"], "~repo-dev", "{report}");
 }
+
+#[test]
+fn held_repo_team_refuses_with_trust_error_under_rimz_teams() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "home-dev",
+        "description: Home dev\nharness: claude\ncapabilities: [read]",
+        "Work.",
+    );
+    crate::common::write_definition(
+        &env,
+        "teams",
+        "forge",
+        "description: Home forge\nlayout: dev\nleader: dev\nstages: [Build]\nroles:\n  - role: dev\n    profile: home-dev\n    owns: [Build]",
+        "Home forge.",
+    );
+
+    let repo_crew = env.project_root.join(".rimz/teams/repo-crew.md");
+    std::fs::create_dir_all(repo_crew.parent().unwrap()).unwrap();
+    std::fs::write(
+        &repo_crew,
+        "---\ndescription: Repo crew\nlayout: dev\nleader: dev\nstages: [Build]\nroles:\n  - role: dev\n    profile: home-dev\n    owns: [Build]\n---\nRepo crew.\n",
+    )
+    .unwrap();
+    let repo_forge = env.project_root.join(".rimz/teams/forge.md");
+    std::fs::write(
+        &repo_forge,
+        "---\ndescription: Repo forge\nlayout: dev\nleader: dev\nstages: [Build]\nroles:\n  - role: dev\n    profile: home-dev\n    owns: [Build]\n---\nRepo forge.\n",
+    )
+    .unwrap();
+
+    for args in [
+        &["teams", "launch", "repo-crew"][..],
+        &["teams", "show", "repo-crew"][..],
+        &["teams", "repo-crew"][..],
+    ] {
+        let output = env.rimz().args(args).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "args={args:?} stderr={stderr}"
+        );
+        assert!(
+            stderr.contains("untrusted") && stderr.contains("rimz trust grant"),
+            "args={args:?} stderr={stderr}"
+        );
+        assert!(
+            !stderr.contains("unknown team") && !stderr.contains("neither a teams command"),
+            "args={args:?} stderr={stderr}"
+        );
+    }
+
+    let home_show = env
+        .rimz()
+        .args(["teams", "show", "forge"])
+        .output()
+        .unwrap();
+    let home_stdout = String::from_utf8_lossy(&home_show.stdout);
+    assert!(
+        home_show.status.success(),
+        "home namesake must still win while untrusted: {}",
+        String::from_utf8_lossy(&home_show.stderr)
+    );
+    assert!(home_stdout.contains("forge.md"), "{home_stdout}");
+    assert!(
+        !home_stdout.contains(&env.project_root.display().to_string()),
+        "{home_stdout}"
+    );
+
+    let grant = env.rimz().args(["trust", "grant"]).output().unwrap();
+    assert!(
+        grant.status.success(),
+        "{}",
+        String::from_utf8_lossy(&grant.stderr)
+    );
+
+    std::fs::write(
+        &repo_crew,
+        "---\ndescription: Repo crew edited\nlayout: dev\nleader: dev\nstages: [Build]\nroles:\n  - role: dev\n    profile: home-dev\n    owns: [Build]\n---\nRepo crew edited.\n",
+    )
+    .unwrap();
+
+    for args in [
+        &["teams", "launch", "repo-crew"][..],
+        &["teams", "show", "repo-crew"][..],
+        &["teams", "repo-crew"][..],
+    ] {
+        let output = env.rimz().args(args).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "stale args={args:?} stderr={stderr}"
+        );
+        assert!(
+            stderr.contains("stale") && stderr.contains("rimz trust grant"),
+            "stale args={args:?} stderr={stderr}"
+        );
+    }
+}

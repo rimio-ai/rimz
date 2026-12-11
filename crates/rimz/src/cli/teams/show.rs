@@ -18,8 +18,9 @@ pub(super) fn run(
 ) -> Result<()> {
     let machine = rimz::config::MachineConfig::load().context("loading machine config")?;
     let (reports, effective) = super::list::load_catalog(globals, lane, &machine)?;
-    let failure_for = |name: &str| effective.definition_failure_for(name);
-    let selected = select_reports(&reports, name, failure_for)?;
+    let block_unavailable =
+        |name: &str| super::block_unavailable_team(&effective, &machine.agents.commands, name);
+    let selected = select_reports(&reports, name, block_unavailable)?;
     let lane = match lane {
         Some(lane) if rimz::address::LaneSelector::parse(Some(lane)).is_trunk() => {
             Some(rimz::ids::LaneName::TRUNK)
@@ -30,7 +31,7 @@ pub(super) fn run(
         && selected[0].instances.is_empty()
     {
         let (all, _) = super::list::load_catalog(globals, None, &machine)?;
-        let report = select_reports(&all, Some(name), failure_for)?[0];
+        let report = select_reports(&all, Some(name), block_unavailable)?[0];
         return Err(missing_cohort(report, lane));
     }
     if json {
@@ -64,7 +65,7 @@ pub(super) fn run(
 fn select_reports<'a>(
     reports: &'a [TeamReport],
     name: Option<&str>,
-    failure_for: impl Fn(&str) -> Option<String>,
+    block_unavailable: impl Fn(&str) -> Result<()>,
 ) -> Result<Vec<&'a TeamReport>> {
     let Some(name) = name else {
         return Ok(reports
@@ -76,9 +77,7 @@ fn select_reports<'a>(
         .iter()
         .find(|report| report.name == name && report.defined)
     else {
-        if let Some(detail) = failure_for(name) {
-            bail!("{detail}");
-        }
+        block_unavailable(name)?;
         let valid = reports
             .iter()
             .filter(|report| report.defined)
@@ -1033,7 +1032,7 @@ mod tests {
         orphan.name = "orphan".into();
         orphan.defined = false;
         let reports = vec![report(vec![live_instance()]), report(vec![]), orphan];
-        let selected = select_reports(&reports, None, |_| None).unwrap();
+        let selected = select_reports(&reports, None, |_| Ok(())).unwrap();
         assert_eq!(
             selected
                 .iter()
@@ -1041,7 +1040,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["forge", "orphan"]
         );
-        let none = |_: &str| None;
+        let none = |_: &str| Ok(());
         assert_eq!(
             select_reports(&reports, Some("forge"), none).unwrap().len(),
             1
@@ -1053,7 +1052,12 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        let failed = |name: &str| (name == "orphan").then(|| "orphan failed".to_owned());
+        let failed = |name: &str| {
+            if name == "orphan" {
+                bail!("orphan failed");
+            }
+            Ok(())
+        };
         assert_eq!(
             select_reports(&reports, Some("orphan"), failed)
                 .unwrap_err()
