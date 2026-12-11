@@ -131,23 +131,6 @@ impl LaunchAvailability {
         keys: BTreeSet<crate::ids::LoginKey>,
     ) -> Self {
         let accounts = read_accounts_cache(&runtime.shared_accounts_path());
-        let now_ms = u64::try_from(now.as_millisecond()).unwrap_or_default();
-        let provider = crate::agents::spending::read_provider_spending_cache(
-            &runtime.shared_provider_spending_path(),
-        );
-        let mut result = Self {
-            defaults,
-            spend: keys
-                .iter()
-                .map(|key| (key.clone(), SpendFacts::read(runtime, key, now)))
-                .collect(),
-            auto_redeem: config.harness.auto_redeem.clone(),
-            login_status: Default::default(),
-            daily_caps: Default::default(),
-            model_pins: config.models.clone(),
-            now,
-        };
-        let catalog = crate::agents::LoginCatalog::room_view(&config.accounts).0;
         let families: BTreeSet<_> = config
             .tiers
             .entries(crate::config::tiers::ModelTier::Intern)
@@ -157,12 +140,38 @@ impl LaunchAvailability {
                     .filter(|kind| crate::agents::runs_other_providers_models(kind)),
             )
             .collect();
-        for login in &keys {
-            if !families.contains(login.kind.as_str()) {
+        let mut result =
+            Self::from_accounts(runtime, state, config, now, &accounts, keys, |login| {
+                families.contains(login.kind.as_str())
+            });
+        result.defaults = defaults;
+        result
+    }
+
+    fn from_accounts(
+        runtime: &RuntimePaths,
+        state: &StatePaths,
+        config: &crate::config::MachineConfig,
+        now: jiff::Timestamp,
+        accounts: &crate::agents::account::AccountsCache,
+        keys: impl IntoIterator<Item = crate::ids::LoginKey>,
+        check_status: impl Fn(&crate::ids::LoginKey) -> bool,
+    ) -> Self {
+        let now_ms = u64::try_from(now.as_millisecond()).unwrap_or_default();
+        let provider = crate::agents::spending::read_provider_spending_cache(
+            &runtime.shared_provider_spending_path(),
+        );
+        let catalog = crate::agents::LoginCatalog::room_view(&config.accounts).0;
+        let mut spend = BTreeMap::new();
+        let mut login_status = BTreeMap::new();
+        let mut daily_caps = BTreeMap::new();
+        for login in keys {
+            spend.insert(login.clone(), SpendFacts::read(runtime, &login, now));
+            if !check_status(&login) {
                 continue;
             }
-            let record = accounts.logins.get(login);
-            result.login_status.insert(
+            let record = accounts.logins.get(&login);
+            login_status.insert(
                 login.clone(),
                 (
                     ProviderStatus::at_launch(record, now_ms),
@@ -170,12 +179,20 @@ impl LaunchAvailability {
                 ),
             );
             if let Some(reason) =
-                daily_cap_for(&catalog, login, runtime, state, config, now, &provider)
+                daily_cap_for(&catalog, &login, runtime, state, config, now, &provider)
             {
-                result.daily_caps.insert(login.clone(), reason);
+                daily_caps.insert(login, reason);
             }
         }
-        result
+        Self {
+            defaults: BTreeMap::new(),
+            spend,
+            auto_redeem: config.harness.auto_redeem.clone(),
+            login_status,
+            daily_caps,
+            model_pins: config.models.clone(),
+            now,
+        }
     }
 
     fn unavailable_for_key(
@@ -240,36 +257,15 @@ impl LaunchAvailability {
         now: jiff::Timestamp,
     ) -> Result<Self> {
         let accounts = read_accounts_cache_strict(&runtime.shared_accounts_path())?;
-        let now_ms = u64::try_from(now.as_millisecond()).unwrap_or_default();
-        let provider = crate::agents::spending::read_provider_spending_cache(
-            &runtime.shared_provider_spending_path(),
-        );
-        let catalog = crate::agents::LoginCatalog::room_view(&config.accounts).0;
-        let record = accounts.logins.get(&key);
-        let mut spend = BTreeMap::new();
-        spend.insert(key.clone(), SpendFacts::read(runtime, &key, now));
-        let mut login_status = BTreeMap::new();
-        login_status.insert(
-            key.clone(),
-            (
-                ProviderStatus::at_launch(record, now_ms),
-                record.and_then(login_checked_at),
-            ),
-        );
-        let mut daily_caps = BTreeMap::new();
-        if let Some(reason) = daily_cap_for(&catalog, &key, runtime, state, config, now, &provider)
-        {
-            daily_caps.insert(key.clone(), reason);
-        }
-        Ok(Self {
-            defaults: BTreeMap::new(),
-            spend,
-            auto_redeem: config.harness.auto_redeem.clone(),
-            login_status,
-            daily_caps,
-            model_pins: config.models.clone(),
+        Ok(Self::from_accounts(
+            runtime,
+            state,
+            config,
             now,
-        })
+            &accounts,
+            std::iter::once(key),
+            |_| true,
+        ))
     }
 
     /// Cached launch availability of one account (`kind`, `login`), optionally scoped to `model`
@@ -2164,16 +2160,11 @@ impl LaunchFinalizeWarning {
         }
     }
 
-    /// Short one-line summary for the palette warning list, or `None` when the warning renders no
-    /// row-list entry (either because the row itself communicates it, such as unsupported fast,
-    /// or because it names no row).
-    pub fn short(&self) -> Option<String> {
-        self.short_at(jiff::Timestamp::now())
-    }
-
-    /// Like [`Self::short`], formatting relative local clock times (for example exhausted-until
-    /// timestamps in `TierMoved`) against `now`.
-    pub fn short_at(&self, now: jiff::Timestamp) -> Option<String> {
+    /// Short one-line summary for the palette warning list evaluated against `now` (used for
+    /// relative local clock times such as exhausted-until timestamps in `TierMoved`), or `None`
+    /// when the warning renders no row-list entry (either because the row itself communicates it,
+    /// such as unsupported fast, or because it names no row).
+    pub fn short(&self, now: jiff::Timestamp) -> Option<String> {
         use crate::agents::definition::SkippedPresetField;
 
         match self {
@@ -2217,11 +2208,7 @@ impl LaunchFinalizeWarning {
                                 cap_usd,
                                 window,
                             } => {
-                                let label = if *window == Some(crate::agents::BudgetWindow::Month) {
-                                    "monthly"
-                                } else {
-                                    "daily"
-                                };
+                                let label = TierSkipReason::cap_window_label(*window);
                                 format!("{label} cap ${spend_usd} of ${cap_usd}")
                             }
                         };

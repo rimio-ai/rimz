@@ -226,6 +226,17 @@ pub enum TierSkipReason {
     },
 }
 
+impl TierSkipReason {
+    /// Window adjective (`"monthly"` or `"daily"`) for a [`Self::DailyCap`] entry.
+    pub const fn cap_window_label(window: Option<super::BudgetWindow>) -> &'static str {
+        if matches!(window, Some(super::BudgetWindow::Month)) {
+            "monthly"
+        } else {
+            "daily"
+        }
+    }
+}
+
 impl std::fmt::Display for TierSkipReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -237,11 +248,7 @@ impl std::fmt::Display for TierSkipReason {
                 cap_usd,
                 window,
             } => {
-                let label = if *window == Some(super::BudgetWindow::Month) {
-                    "monthly"
-                } else {
-                    "daily"
-                };
+                let label = Self::cap_window_label(*window);
                 write!(f, "{label} cap: ${spend_usd} of ${cap_usd}")
             }
         }
