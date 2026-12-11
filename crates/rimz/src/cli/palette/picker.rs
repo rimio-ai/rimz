@@ -417,7 +417,8 @@ fn build_model_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
 
     let show_reset = profile.model.is_empty()
         && (profile.tier.is_some()
-            || row_key.is_none_or(|k| k.model().is_none() && k.tier().is_none()));
+            || (ctx.summary.harness.is_none()
+                && row_key.is_none_or(|k| k.model().is_none() && k.tier().is_none())));
     if show_reset {
         let reset_label = match profile.tier {
             Some(tier) => format!("↺ profile tier {tier}"),
@@ -1382,7 +1383,9 @@ pub(super) fn apply_choice_to_query(
             raw = set_flag(&raw, Slot::Model, None);
             let tier_written = match profile.tier {
                 Some(tier)
-                    if row_key.is_some_and(|k| k.model().is_some() || k.tier() != Some(tier)) =>
+                    if ctx.summary.harness.is_some()
+                        || row_key
+                            .is_some_and(|k| k.model().is_some() || k.tier() != Some(tier)) =>
                 {
                     let tier_str = tier.to_string();
                     raw = set_flag(&raw, Slot::Tier, Some(&tier_str));

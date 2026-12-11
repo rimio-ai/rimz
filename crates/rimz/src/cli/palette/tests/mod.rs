@@ -7752,6 +7752,179 @@ fn confirming_current_model_under_harness_keeps_model_flag() {
 }
 
 #[test]
+fn model_reset_under_harness_omits_row_without_tier_and_writes_tier_with_one() {
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let with_extra_profiles = |history: FoldedHistory| {
+        let mut state = picker_test_state(None, history);
+        let mut setup = state.launch_setup().expect("setup").clone();
+        setup.profiles.push(Profile {
+            name: "open-default".to_owned(),
+            kind: "opencode".to_owned(),
+            brand_kind: Some("opencode".to_owned()),
+            model: String::new(),
+            tier: None,
+            effort: String::new(),
+            fast: false,
+            description: "Provider default profile.".to_owned(),
+        });
+        setup.profiles.push(Profile {
+            name: "tier-claude".to_owned(),
+            kind: "claude".to_owned(),
+            brand_kind: Some("claude".to_owned()),
+            model: String::new(),
+            tier: Some(rimz::config::tiers::ModelTier::Senior),
+            effort: String::new(),
+            fast: false,
+            description: "Tier claude profile.".to_owned(),
+        });
+        setup.profiles.sort_by(|a, b| a.name.cmp(&b.name));
+        state.set_launch_state(LaunchDataState::Ready(Box::new(setup)));
+        state
+    };
+    let has_model_reset = |state: &PaletteState| {
+        let entries = state.entries();
+        let (_, picker) = state.resolve_new_draft_and_picker(&entries);
+        picker
+            .expect("model picker")
+            .choices
+            .iter()
+            .any(|choice| matches!(choice, picker::PickerChoice::ModelReset))
+    };
+
+    let mut typed_no_tier = with_extra_profiles(FoldedHistory::default());
+    press_text(
+        &mut typed_no_tier,
+        "open-default --harness opencode --model opus",
+    );
+    typed_no_tier.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(
+        !has_model_reset(&typed_no_tier),
+        "profile without tier must omit model reset row under typed --harness"
+    );
+
+    let mut control_no_harness = with_extra_profiles(FoldedHistory::default());
+    press_text(&mut control_no_harness, "open-default --model opus");
+    control_no_harness.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(
+        has_model_reset(&control_no_harness),
+        "profile without tier still offers model reset row when no harness is set"
+    );
+
+    let row_harness_key = CombinationKey::new(CombinationFields {
+        profile: "open-default".to_owned(),
+        harness: Some("opencode".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let mut inherited_no_tier = with_extra_profiles(FoldedHistory {
+        pins: Vec::new(),
+        recents: vec![RecentRow {
+            key: row_harness_key.clone(),
+            member_keys: vec![row_harness_key],
+            pinned: false,
+            stats: None,
+        }],
+        config_path: "~/.rimz/config.toml".to_owned(),
+        load_notice: None,
+    });
+    press_text(&mut inherited_no_tier, "open-default --model opus");
+    inherited_no_tier.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(
+        !has_model_reset(&inherited_no_tier),
+        "profile without tier must omit model reset row when harness comes from the row"
+    );
+
+    let mut typed_tier = with_extra_profiles(FoldedHistory::default());
+    press_text(&mut typed_tier, "tier-claude --harness claude --model opus");
+    typed_tier.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(
+        has_model_reset(&typed_tier),
+        "profile with tier must offer model reset row under --harness"
+    );
+    press_text(&mut typed_tier, "profile tier");
+    typed_tier.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(
+        typed_tier.query.contains("--tier senior") && !typed_tier.query.contains("--model"),
+        "picking reset on tier profile under --harness must write --tier and drop --model: {}",
+        typed_tier.query
+    );
+    let typed_tier_args = typed_tier.selected_action().expect("action").args;
+    assert!(
+        typed_tier_args
+            .windows(2)
+            .any(|w| w == ["--harness", "claude"])
+            && typed_tier_args
+                .windows(2)
+                .any(|w| w == ["--tier", "senior"])
+            && !typed_tier_args.iter().any(|arg| arg == "--model"),
+        "expected --harness claude --tier senior without --model: {typed_tier_args:?}"
+    );
+
+    let mut confirm_tier = with_extra_profiles(FoldedHistory::default());
+    press_text(
+        &mut confirm_tier,
+        "tier-claude --harness claude --tier senior",
+    );
+    confirm_tier.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    confirm_tier.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(
+        confirm_tier.query.contains("--tier senior"),
+        "confirming checked tier reset under --harness must keep --tier senior: {}",
+        confirm_tier.query
+    );
+    let confirm_tier_args = confirm_tier.selected_action().expect("action").args;
+    assert!(
+        confirm_tier_args
+            .windows(2)
+            .any(|w| w == ["--harness", "claude"])
+            && confirm_tier_args
+                .windows(2)
+                .any(|w| w == ["--tier", "senior"]),
+        "expected --harness claude --tier senior: {confirm_tier_args:?}"
+    );
+
+    let row_tier_key = CombinationKey::new(CombinationFields {
+        profile: "tier-claude".to_owned(),
+        harness: Some("claude".to_owned()),
+        tier: Some(rimz::config::tiers::ModelTier::Senior),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let mut inherited_tier = with_extra_profiles(FoldedHistory {
+        pins: Vec::new(),
+        recents: vec![RecentRow {
+            key: row_tier_key.clone(),
+            member_keys: vec![row_tier_key],
+            pinned: false,
+            stats: None,
+        }],
+        config_path: "~/.rimz/config.toml".to_owned(),
+        load_notice: None,
+    });
+    press_text(&mut inherited_tier, "tier-claude --model opus");
+    inherited_tier.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut inherited_tier, "profile tier");
+    inherited_tier.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(
+        inherited_tier.query.contains("--tier senior") && !inherited_tier.query.contains("--model"),
+        "picking reset on tier recent under inherited harness must write --tier: {}",
+        inherited_tier.query
+    );
+    let inherited_tier_args = inherited_tier.selected_action().expect("action").args;
+    assert!(
+        inherited_tier_args
+            .windows(2)
+            .any(|w| w == ["--harness", "claude"])
+            && inherited_tier_args
+                .windows(2)
+                .any(|w| w == ["--tier", "senior"])
+            && !inherited_tier_args.iter().any(|arg| arg == "--model"),
+        "expected --harness claude --tier senior without --model: {inherited_tier_args:?}"
+    );
+}
+
+#[test]
 fn where_picker_checked_named_new_worktree_keeps_name_on_enter() {
     let mut state = picker_test_state(None, FoldedHistory::default());
     press_text(&mut state, "brainstormer -w feature --from-trunk");
