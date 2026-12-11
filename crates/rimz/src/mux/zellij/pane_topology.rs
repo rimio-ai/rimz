@@ -237,7 +237,7 @@ impl PaneTopologyCache {
             .filter(|pane| pane.is_listed_pane())
             .map(|pane| {
                 (
-                    format!("tab_{}", pane.view_position()),
+                    format!("tab_{}", pane.tab_position),
                     ViewNaming {
                         automatic: false,
                         owner: pane.stable_tab_id.and_then(|id| owners.get(&id)).cloned(),
@@ -294,8 +294,8 @@ impl PaneTopologyCache {
                 .iter()
                 .filter(|pane| pane.is_listed_pane())
                 .filter_map(|pane| {
-                    let position = u32::try_from(pane.view_position()).ok()?;
-                    Some((format!("tab_{}", pane.view_position()), position))
+                    let position = u32::try_from(pane.tab_position).ok()?;
+                    Some((format!("tab_{}", pane.tab_position), position))
                 })
                 .collect::<BTreeSet<_>>()
                 .into_iter()
@@ -310,7 +310,7 @@ impl PaneTopologyCache {
                     Some(PaneRef {
                         pane_id: PaneId::from(pane.native_id()),
                         session_name: session_name.clone(),
-                        view_id: Some(format!("tab_{}", pane.view_position())),
+                        view_id: Some(format!("tab_{}", pane.tab_position)),
                         view_kind: Some(crate::mux::view_kind(MuxName::Zellij)),
                         view_name: pane.tab_name.take(),
                         title: pane.title.take(),
@@ -627,10 +627,6 @@ impl PaneTopologyPane {
             return Some(SIDEBAR_CHROME_TITLE.to_owned());
         }
         self.foreground_command().map(str::to_owned)
-    }
-
-    pub(super) fn view_position(&self) -> u64 {
-        self.tab_position
     }
 }
 

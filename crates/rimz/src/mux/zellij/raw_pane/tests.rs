@@ -432,7 +432,6 @@ fn raw_pane_position_metadata_accepts_live_and_topology_shapes() {
         ]"#;
     let parsed: Vec<PaneTopologyPane> = serde_json::from_str(json).unwrap();
     assert_eq!(parsed[0].tab_position, 1);
-    assert_eq!(parsed[0].view_position(), 1);
     assert_eq!(parsed[0].tab_name.as_deref(), Some("rimzd"));
     assert_eq!(parsed[0].pane_x, Some(60));
     assert_eq!(parsed[0].pane_columns, Some(118));
@@ -452,7 +451,6 @@ fn raw_pane_position_metadata_accepts_live_and_topology_shapes() {
     assert_eq!(cache.panes[0].tab_position, 3);
     let panes = cache.panes;
     assert_eq!(panes[0].tab_position, 3);
-    assert_eq!(panes[0].view_position(), 3);
 }
 
 #[test]

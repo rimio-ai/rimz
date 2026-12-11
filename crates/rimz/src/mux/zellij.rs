@@ -33,7 +33,9 @@ pub(in crate::mux) use pane_pid::zellij_server_pid;
 #[cfg(test)]
 pub(crate) use parse::parse_client_view;
 pub(crate) use presence::PresenceUpgrade;
-pub use presence::{ensure_presence_plugin_artifact, presence_plugin_build, presence_plugin_path};
+#[cfg(any(test, feature = "testkit"))]
+pub use presence::presence_plugin_build;
+pub use presence::{ensure_presence_plugin_artifact, presence_plugin_path};
 pub(crate) use session::PresenceProbe;
 
 #[cfg(feature = "testkit")]
