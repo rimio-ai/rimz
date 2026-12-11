@@ -2484,3 +2484,123 @@ fn home_workflow_team_call_isolates_from_repo_while_repo_workflow_prefers_repo()
     .to_string();
     assert!(repo_err.contains("repo_ghost"), "{repo_err}");
 }
+
+#[test]
+fn workflow_team_call_resolves_team_ahead_of_same_named_agent_and_refuses_non_teams() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(home.join("agents")).unwrap();
+    std::fs::create_dir_all(home.join("teams")).unwrap();
+    std::fs::create_dir_all(home.join("workflows/ship/agents")).unwrap();
+    std::fs::create_dir_all(project.join(".rimz/agents")).unwrap();
+    std::fs::create_dir_all(project.join(".rimz/workflows/repo_ship")).unwrap();
+    std::fs::write(
+        home.join("agents/claude_dev.md"),
+        "---\ndescription: Claude dev\nharness: claude\n---\nClaude dev.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("teams/forge.md"),
+        "---\ndescription: Home forge\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: claude_dev\n    owns: [Build]\n  - role: helper\n    profile: claude_dev\n---\nHome forge.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("workflows/ship/workflow.js"),
+        "export default async function () {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("workflows/ship/agents/forge.md"),
+        "---\ndescription: Embedded forge agent\nharness: codex\n---\nEmbedded forge.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".rimz/agents/forge.md"),
+        "---\ndescription: Repo forge agent\nharness: codex\n---\nRepo forge.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".rimz/agents/solo.md"),
+        "---\ndescription: Repo solo agent\nharness: claude\n---\nRepo solo.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".rimz/workflows/repo_ship/workflow.js"),
+        "export default async function () {}\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(&project, &home).unwrap();
+
+    let machine =
+        crate::config::MachineConfig::parse_text(&home.join("config.toml"), "", &home).unwrap();
+    assert!(
+        machine.notices.definition_errors.is_empty(),
+        "{:?}",
+        machine.notices.definition_errors
+    );
+    let effective = crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
+    let forge_call = serde_json::json!({
+        "team": "forge",
+        "worktree": "feat",
+        "prompt": "build it",
+    });
+
+    let repo_wf_seats = seats(
+        &effective,
+        &machine,
+        BlockName::Team,
+        &forge_call,
+        Some("repo_ship"),
+    )
+    .unwrap();
+    assert_eq!(
+        repo_wf_seats
+            .iter()
+            .map(|seat| seat.kind.as_str())
+            .collect::<Vec<_>>(),
+        vec!["claude", "claude"],
+        "repo workflow team(forge) must resolve home team forge ahead of repo agent ~forge"
+    );
+
+    let home_wf_seats = seats(
+        &effective,
+        &machine,
+        BlockName::Team,
+        &forge_call,
+        Some("ship"),
+    )
+    .unwrap();
+    assert_eq!(
+        home_wf_seats
+            .iter()
+            .map(|seat| seat.kind.as_str())
+            .collect::<Vec<_>>(),
+        vec!["claude", "claude"],
+        "home workflow team(forge) must resolve home team forge ahead of embedded agent ship~forge"
+    );
+
+    let solo_err = seats(
+        &effective,
+        &machine,
+        BlockName::Team,
+        &serde_json::json!({ "team": "solo", "worktree": "feat", "prompt": "p" }),
+        Some("repo_ship"),
+    )
+    .err()
+    .expect("team() call naming solo agent must fail")
+    .to_string();
+    assert!(solo_err.contains("unknown team `solo`"), "{solo_err}");
+
+    let kind_err = seats(
+        &effective,
+        &machine,
+        BlockName::Team,
+        &serde_json::json!({ "team": "claude", "worktree": "feat", "prompt": "p" }),
+        Some("ship"),
+    )
+    .err()
+    .expect("team() call naming provider kind must fail")
+    .to_string();
+    assert!(kind_err.contains("unknown team `claude`"), "{kind_err}");
+}

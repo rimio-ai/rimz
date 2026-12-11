@@ -65,6 +65,7 @@ pub fn resolve_finalized_layout(
         room,
         None,
         embedded,
+        false,
         &[],
     )
 }
@@ -84,6 +85,7 @@ pub(super) fn forecast_layout(
     lane: Option<&LaneName>,
     enforce_name_cardinality: bool,
     embedded: EmbeddedAdmission<'_>,
+    team_only: bool,
 ) -> Result<(ResolvedLaunch, Option<String>)> {
     let selection = selection_of(machine_config, overrides);
     let (resolved, _, qualified_spec) = qualify_and_resolve(
@@ -95,6 +97,7 @@ pub(super) fn forecast_layout(
         lane,
         &selection,
         embedded,
+        team_only,
     )?;
     let spec = qualified_spec.as_deref().or(spec);
     validate_resolved_launch_inputs(
@@ -129,6 +132,7 @@ pub(super) fn resolve_finalized_layout_with_amendments(
     room: Option<(&crate::RuntimePaths, &crate::StatePaths)>,
     project_root: Option<&Path>,
     embedded: EmbeddedAdmission<'_>,
+    team_only: bool,
     amendments: &[AccountAmendment],
 ) -> Result<FinalizedLaunch> {
     if amendments.is_empty() {
@@ -147,6 +151,7 @@ pub(super) fn resolve_finalized_layout_with_amendments(
             enforce_name_cardinality,
             &selection,
             embedded,
+            team_only,
             &[],
         );
     }
@@ -160,6 +165,7 @@ pub(super) fn resolve_finalized_layout_with_amendments(
         lane,
         &unrouted_selection,
         embedded,
+        team_only,
     )?;
     let effective_spec = qualified_spec.as_deref().or(spec);
     let preset = validate_resolved_launch_inputs(
@@ -208,6 +214,7 @@ pub(super) fn resolve_finalized_layout_with_amendments(
             enforce_name_cardinality,
             &selection,
             embedded,
+            team_only,
             &[],
         );
     }
@@ -222,6 +229,7 @@ pub(super) fn resolve_finalized_layout_with_amendments(
             lane,
             &selection,
             embedded,
+            team_only,
         )?;
         let mut agent_index = 0usize;
         for (first_row, routed_row) in first_pick
@@ -333,6 +341,7 @@ pub fn routable_kinds(
             enforce_name_cardinality,
             &selection,
             EmbeddedAdmission::None,
+            false,
             &[],
         )?;
         let found = kinds.len();
@@ -369,7 +378,18 @@ fn qualify_and_resolve(
     lane: Option<&LaneName>,
     selection: &crate::config::Selection,
     embedded: EmbeddedAdmission<'_>,
+    team_only: bool,
 ) -> Result<(ResolvedLaunch, Option<LaneName>, Option<String>)> {
+    if team_only {
+        let resolved = crate::harness::plan::resolve_team_launch(
+            effective,
+            &machine_config.agents.commands,
+            spec,
+            selection,
+            embedded,
+        )?;
+        return Ok((resolved, None, None));
+    }
     // A bare role in a team's lane names that team's role, not a global profile.
     let mut qualified_spec = None;
     let mut inferred_lane = None;
@@ -419,6 +439,7 @@ fn resolve_routed(
     enforce_name_cardinality: bool,
     selection: &crate::config::Selection,
     embedded: EmbeddedAdmission<'_>,
+    team_only: bool,
     matched_amendments: &[Option<&AccountAmendment>],
 ) -> Result<FinalizedLaunch> {
     let (resolved, inferred_lane, qualified_spec) = qualify_and_resolve(
@@ -430,6 +451,7 @@ fn resolve_routed(
         lane,
         selection,
         embedded,
+        team_only,
     )?;
     let spec = qualified_spec.as_deref().or(spec);
     let preset = validate_resolved_launch_inputs(

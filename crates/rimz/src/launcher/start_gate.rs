@@ -122,6 +122,7 @@ pub(super) fn forecast_layout_groups(
         request.launch.qualifying_lane(lane),
         request.launch.name.is_some(),
         embedded,
+        request.launch.teams_scene,
     )?;
     let spec = request.launch.spec.as_deref().unwrap_or_default();
     if request.launch.one_seat {

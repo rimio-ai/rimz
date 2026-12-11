@@ -71,16 +71,27 @@ fn seats(
         }
         _ => (None, None),
     };
-    let resolved = crate::harness::plan::resolve_launch(
-        effective,
-        crate::config::effective::ProfileScope::Agents,
-        &machine.agents.commands,
-        Some(raw_spec),
-        &crate::config::Selection::new(&machine.tiers)
-            .harness(harness)
-            .model(model.as_deref()),
-        embedded,
-    )?;
+    let selection = crate::config::Selection::new(&machine.tiers)
+        .harness(harness)
+        .model(model.as_deref());
+    let resolved = if block == BlockName::Team {
+        crate::harness::plan::resolve_team_launch(
+            effective,
+            &machine.agents.commands,
+            Some(raw_spec),
+            &selection,
+            embedded,
+        )?
+    } else {
+        crate::harness::plan::resolve_launch(
+            effective,
+            crate::config::effective::ProfileScope::Agents,
+            &machine.agents.commands,
+            Some(raw_spec),
+            &selection,
+            embedded,
+        )?
+    };
     let seats = resolved
         .layout
         .agent_cells()

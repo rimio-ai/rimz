@@ -543,7 +543,7 @@ pub enum SpecKind {
 impl UnknownSpec {
     fn closest(&self) -> Vec<&SpecCandidate> {
         crate::utils::suggest::nearest_names(
-            &self.word,
+            crate::config::public_profile_name(&self.word),
             self.candidates
                 .iter()
                 .map(|candidate| candidate.name.as_str()),
@@ -612,7 +612,7 @@ impl std::fmt::Display for UnknownSpec {
         write!(
             f,
             "no team, profile, or command named `{}`\n{}",
-            self.word,
+            crate::config::public_profile_name(&self.word),
             self.suggestions()
         )
     }
@@ -666,7 +666,11 @@ pub enum LayoutErr {
     EmptyCell(String),
     #[error("a layout column uses `+` (tile) or `/` (stack), not both: `{column}`")]
     MixedRowOperators { column: String },
-    #[error("unknown layout cell `{}`\n{}", .0.word, .0.suggestions())]
+    #[error(
+        "unknown layout cell `{}`\n{}",
+        crate::config::public_profile_name(&.0.word),
+        .0.suggestions()
+    )]
     UnknownCell(Box<UnknownSpec>),
     #[error("{0}")]
     UnknownSpec(Box<UnknownSpec>),
@@ -931,7 +935,7 @@ pub(crate) fn validate_team(
     commands: &CommandsConfig,
 ) -> Result<()> {
     validate_team_name(name, profiles, commands)?;
-    validate_team_roster(name, team, profiles, commands)
+    validate_team_roster(name, team, profiles, commands, &|_| false)
 }
 
 /// The checks of a team's name alone, which the namespace check makes for every team.
@@ -971,10 +975,18 @@ pub(crate) fn validate_team_roster(
     team: &Team,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
+    repo_claims_team: &(impl Fn(&str) -> bool + ?Sized),
 ) -> Result<()> {
     let prepared = prepare_team(name, team, profiles, no_flags(), None)?;
     if team.layout.is_some() {
-        compile_team(name, prepared, profiles, commands, no_flags())?;
+        compile_team(
+            name,
+            prepared,
+            profiles,
+            commands,
+            no_flags(),
+            repo_claims_team,
+        )?;
     }
     Ok(())
 }
@@ -1273,7 +1285,12 @@ fn resolve_team_with_selection(
             .harness
             .flip_compact,
     )?;
-    Ok(compile_team(name, prepared, profiles, commands, selection)?.layout)
+    Ok(
+        compile_team(name, prepared, profiles, commands, selection, &|team| {
+            teams.0.get(team).is_some_and(Team::is_repo)
+        })?
+        .layout,
+    )
 }
 
 /// Resolve the one agent cell that receives a trailing launch prompt: a team's leader seat, the
@@ -1388,6 +1405,7 @@ fn mark_team_leader(
     layout: &mut LayoutSpec,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
+    repo_claims_team: &(impl Fn(&str) -> bool + ?Sized),
 ) -> Result<()> {
     let seats = if team.roles.is_empty() {
         // `validate_team_header` refuses a team with neither roles nor a layout.
@@ -1395,7 +1413,7 @@ fn mark_team_leader(
             .cells()
             .map(|word| {
                 let target = if team.is_repo() {
-                    qualify_repo_layout_cell(word, profiles, commands)
+                    qualify_repo_layout_cell(word, profiles, commands, repo_claims_team)
                 } else {
                     Cow::Borrowed(word)
                 };
@@ -1463,7 +1481,14 @@ fn resolve_team_role(
     )?;
     // The layout-only cells are built but not started, so no flag reaches them.
     let unlaunched = selection.without_flags();
-    let mut compiled = compile_team(team_name, prepared, profiles, commands, &unlaunched)?;
+    let mut compiled = compile_team(
+        team_name,
+        prepared,
+        profiles,
+        commands,
+        &unlaunched,
+        &|team| teams.0.get(team).is_some_and(Team::is_repo),
+    )?;
     let Some(mut cell) = compiled.roles.remove(role_name) else {
         return Err(LayoutErr::UnknownRoleInTeam {
             team: team_name.to_owned(),
@@ -1507,6 +1532,7 @@ fn compile_team(
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
     selection: &Selection,
+    repo_claims_team: &(impl Fn(&str) -> bool + ?Sized),
 ) -> Result<CompiledTeam> {
     let mut role_cells = BTreeMap::new();
     for mut role in prepared.roles {
@@ -1525,11 +1551,11 @@ fn compile_team(
         compile_team_layout(
             team_name,
             raw,
-            prepared.team.is_repo(),
             &role_cells,
             profiles,
             commands,
             selection,
+            prepared.team.is_repo().then_some(repo_claims_team),
         )?
     } else {
         LayoutSpec {
@@ -1557,6 +1583,7 @@ fn compile_team(
             &mut layout,
             profiles,
             commands,
+            repo_claims_team,
         )?;
     }
     Ok(CompiledTeam {
@@ -1612,24 +1639,35 @@ fn qualify_repo_layout_cell<'a>(
     cell_name: &'a str,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
+    repo_claims_team: &(impl Fn(&str) -> bool + ?Sized),
 ) -> Cow<'a, str> {
     qualify_cell(
         crate::config::ProfileReferrer::Repo,
         cell_name,
         profiles,
         commands,
-        |key| profiles.0.contains_key(key) || profiles.failed(key).is_some(),
+        |key| {
+            profiles.0.contains_key(key)
+                || profiles.failed(key).is_some()
+                || matches!(
+                    crate::config::split_profile_key(key),
+                    crate::config::ProfileKey::Repo(bare)
+                        if bare
+                            .split_once('.')
+                            .is_some_and(|(team, _)| repo_claims_team(team))
+                )
+        },
     )
 }
 
 fn compile_team_layout(
     team_name: &str,
     raw: &str,
-    is_repo: bool,
     role_cells: &BTreeMap<String, AgentCell>,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
     selection: &Selection,
+    repo_claims_team: Option<&(impl Fn(&str) -> bool + ?Sized)>,
 ) -> Result<LayoutSpec> {
     let structure = parse_layout_structure(raw)?;
     let mut placements: BTreeMap<&str, usize> = role_cells
@@ -1643,10 +1681,9 @@ fn compile_team_layout(
                 .expect("placement map mirrors role cells") += 1;
             return Ok(Cell::Agent(cell.clone()));
         }
-        let target = if is_repo {
-            qualify_repo_layout_cell(cell_name, profiles, commands)
-        } else {
-            Cow::Borrowed(cell_name)
+        let target = match repo_claims_team {
+            Some(claims) => qualify_repo_layout_cell(cell_name, profiles, commands, claims),
+            None => Cow::Borrowed(cell_name),
         };
         parse_cell(target.as_ref(), profiles, commands, selection).map_err(|err| match err {
             LayoutErr::UnknownCell(_) => LayoutErr::UnknownRoleInLayout {

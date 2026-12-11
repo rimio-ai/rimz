@@ -766,6 +766,10 @@ impl LaunchAgents {
         &self.repo_workflow_definition_errors
     }
 
+    pub(super) fn repo_claims_team(&self, team: &str) -> bool {
+        self.repo_teams.0.contains_key(team) || self.repo_failed_teams.contains_key(team)
+    }
+
     pub fn is_repo_workflow(&self, workflow: &str) -> bool {
         self.repo_workflow_failures.contains_key(workflow)
     }
