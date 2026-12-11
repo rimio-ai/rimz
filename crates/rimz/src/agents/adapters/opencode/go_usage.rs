@@ -1,5 +1,7 @@
 //! Read-only Zen Go usage with best-effort Console OAuth tier enrichment.
 
+use std::collections::BTreeMap;
+
 use jiff::Timestamp;
 use serde_json::{Map, Value};
 
@@ -41,8 +43,9 @@ type Result<T> = std::result::Result<T, GoUsageErr>;
 pub(in crate::agents) fn fetch_usage_with_token(
     access_token: &str,
     org_id: Option<&str>,
+    login_env: &BTreeMap<String, String>,
 ) -> Result<AccountUsageSnapshot> {
-    let url = resolve_usage_url(crate::utils::env::var(URL_ENV).ok().as_deref())?;
+    let url = resolve_usage_url(login_env.get(URL_ENV).map(String::as_str))?;
     fetch_usage_with_url(&url, access_token.trim(), org_id)
 }
 
@@ -55,15 +58,16 @@ fn fetch_usage_with_url(
     if let Some(org_id) = org_id.filter(|id| !id.is_empty()) {
         headers.push(("x-opencode-org-id", org_id.to_owned()));
     }
-    // Query freshness precedes I/O; expiry is checked after it.
-    let observed_at = Timestamp::now();
+    let observed_at = crate::agents::account::probe_now();
     let body = oauth_http_get(url, &headers, "OpenCode Go usage fetch")
         .map_err(|error| GoUsageErr::Http { kind: error.kind })?;
     let mut snapshot = parse_response(&body, observed_at)?;
     snapshot.plan = fetch_plan(url, access_token, org_id);
-    // The tier read is the last I/O before publication, so it can outlast
-    // the running window's remaining time.
-    clear_inactive_five_hour(&mut snapshot, observed_at, Timestamp::now());
+    clear_inactive_five_hour(
+        &mut snapshot,
+        observed_at,
+        crate::agents::account::probe_now(),
+    );
     Ok(snapshot)
 }
 

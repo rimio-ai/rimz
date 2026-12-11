@@ -565,7 +565,7 @@ pub(super) fn replay_sample_with_prices_json(
         None => seed_replay_pricing_cache(&pricing_cache_path)?,
     }
 
-    let login_env = provider_login_env(agent, &provider_home);
+    let login_env = provider_login_env(agent, &provider_home, &fake_home);
     let mut trust_login_env = login_env.clone();
     trust_login_env.insert("HOME".to_owned(), fake_home.to_string_lossy().into_owned());
     let kind_id = agent.spec().kind_id();
@@ -1047,6 +1047,7 @@ pub(super) fn replay_sample_with_prices_json(
                         agent,
                         sample,
                         &provider_home,
+                        &fake_home,
                         state_root.path(),
                         &runtime_paths,
                         &login_env,
@@ -2139,11 +2140,18 @@ fn apply_provider_rest(
     Ok(())
 }
 
-fn provider_login_env(agent: &AgentDefinition, provider_home: &Path) -> BTreeMap<String, String> {
+fn provider_login_env(
+    agent: &AgentDefinition,
+    provider_home: &Path,
+    fake_home: &Path,
+) -> BTreeMap<String, String> {
     let provider_dir = provider_home.to_string_lossy().into_owned();
     let mut env = BTreeMap::new();
     for &key in agent.config_home_env_keys() {
         env.insert(key.to_owned(), provider_dir.clone());
+    }
+    if env.is_empty() {
+        env.insert("HOME".to_owned(), fake_home.to_string_lossy().into_owned());
     }
     env
 }
@@ -2206,6 +2214,7 @@ fn project_history_for_replay(
     agent: &'static AgentDefinition,
     sample: &Sample,
     provider_home: &Path,
+    fake_home: &Path,
     state_root: &Path,
     runtime_paths: &RuntimePaths,
     login_env: &BTreeMap<String, String>,
@@ -2240,7 +2249,7 @@ fn project_history_for_replay(
             .and_then(|state| agent.session_transcript(state.agent_id.as_str(), None, login_env))
             .filter(|path| path.is_file())
             .as_deref()
-            .map(|path| relative_provider_path(provider_home, path))
+            .map(|path| relative_staged_home_path(provider_home, fake_home, path))
             .transpose()?;
     }
 
@@ -2722,23 +2731,31 @@ fn entry_display_tokens(entry: &spending::CachedEntry) -> u64 {
         .saturating_add(entry.cache_read)
 }
 
-fn relative_provider_path(provider_home: &Path, path: &Path) -> Result<String, String> {
-    let rel = path
-        .strip_prefix(provider_home)
+fn strip_staged_root(root: &Path, path: &Path) -> Option<PathBuf> {
+    if let Ok(rel) = path.strip_prefix(root) {
+        return Some(rel.to_path_buf());
+    }
+    let canon_root = fs::canonicalize(root).ok()?;
+    let canon_path = fs::canonicalize(path).ok()?;
+    canon_path
+        .strip_prefix(&canon_root)
+        .ok()
         .map(Path::to_path_buf)
-        .or_else(|_| {
-            let canon_home = fs::canonicalize(provider_home).map_err(|_| ())?;
-            let canon_path = fs::canonicalize(path).map_err(|_| ())?;
-            canon_path
-                .strip_prefix(&canon_home)
-                .map(Path::to_path_buf)
-                .map_err(|_| ())
-        })
-        .map_err(|()| {
+}
+
+fn relative_staged_home_path(
+    provider_home: &Path,
+    fake_home: &Path,
+    path: &Path,
+) -> Result<String, String> {
+    let rel = strip_staged_root(provider_home, path)
+        .or_else(|| strip_staged_root(fake_home, path))
+        .ok_or_else(|| {
             format!(
-                "session_transcript returned path `{}` outside isolated provider home `{}`",
+                "session_transcript returned path `{}` outside isolated provider home `{}` and staged home `{}`",
                 path.display(),
-                provider_home.display()
+                provider_home.display(),
+                fake_home.display()
             )
         })?;
     let parts: Vec<&str> = rel

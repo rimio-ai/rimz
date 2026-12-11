@@ -1925,3 +1925,280 @@ fn decode_hook_reads_database_from_passed_login_env() {
     );
     assert_eq!(decoded.final_message(), Some("named reply"));
 }
+
+#[test]
+fn account_probe_uses_login_env_database_and_ignores_ambient() {
+    let homes = crate::agents::testkit::AccountHomes::new("RIMZ_OPENCODE_DATA_DIR");
+
+    let ambient_db =
+        crate::testkit::opencode::OpenCodeDb::new(&homes.ambient.join("opencode.db"), false, true);
+    ambient_db.credential(
+        "ambient-anthropic",
+        "anthropic",
+        Some(true),
+        (100, 100),
+        r#"{"type":"key","key":"sk-ambient"}"#,
+    );
+    ambient_db.message(
+        "msg-ambient",
+        "ses_ambient",
+        "assistant",
+        1_780_590_150_000,
+        r#"{"model":{"providerID":"anthropic","id":"claude-sonnet-4-6"}}"#,
+    );
+
+    let named_db =
+        crate::testkit::opencode::OpenCodeDb::new(&homes.named.join("opencode.db"), false, true);
+    named_db.credential(
+        "named-anthropic",
+        "anthropic",
+        None,
+        (100, 100),
+        r#"{"type":"key","key":"sk-named"}"#,
+    );
+    named_db.credential(
+        "named-openai",
+        "openai",
+        Some(true),
+        (200, 200),
+        r#"{"type":"oauth","access":"tok-named","refresh":"ref-named","expires":4102444800000,"metadata":{"accountID":"acct-named"}}"#,
+    );
+    named_db.message(
+        "msg-named",
+        "ses_named",
+        "assistant",
+        1_780_590_160_000,
+        r#"{"model":{"providerID":"openai","id":"gpt-5.4"}}"#,
+    );
+
+    let crate::agents::account::AccountProbe::Found(account) =
+        OpencodeAdapter.probe_account(&homes.named_env)
+    else {
+        panic!("named login_env must read the named OpenCode database");
+    };
+    assert_eq!(account.sub_provider.as_deref(), Some("openai"));
+    assert_eq!(account.metered, Some(true));
+    assert_eq!(account.account_key.as_deref(), Some("acct-named"));
+    assert!(account.credentials.contains_key("openai"));
+
+    assert!(
+        matches!(
+            OpencodeAdapter.probe_account(&BTreeMap::new()),
+            crate::agents::account::AccountProbe::LoggedOut
+        ),
+        "empty login_env must read nothing and ignore ambient RIMZ_OPENCODE_DATA_DIR"
+    );
+
+    let home_dir = tempfile::tempdir().unwrap();
+    let home_opencode_dir = home_dir.path().join(".local/share/opencode");
+    std::fs::create_dir_all(&home_opencode_dir).unwrap();
+    let home_db = crate::testkit::opencode::OpenCodeDb::new(
+        &home_opencode_dir.join("opencode.db"),
+        false,
+        true,
+    );
+    home_db.credential(
+        "home-console",
+        "opencode",
+        Some(true),
+        (300, 300),
+        r#"{"type":"oauth","access":"tok-home","refresh":"ref-home","expires":4102444800000,"metadata":{"orgID":"org-home"}}"#,
+    );
+    let home_env = BTreeMap::from([(
+        "HOME".to_owned(),
+        home_dir.path().to_string_lossy().into_owned(),
+    )]);
+    let crate::agents::account::AccountProbe::Found(home_account) =
+        OpencodeAdapter.probe_account(&home_env)
+    else {
+        panic!("HOME in login_env must resolve ~/.local/share/opencode/opencode.db");
+    };
+    assert_eq!(home_account.sub_provider.as_deref(), Some("opencode"));
+    assert_eq!(home_account.metered, Some(true));
+}
+
+#[test]
+fn usage_probe_uses_login_env_database_and_go_url_override() {
+    use crate::agents::AccountUsageProbe;
+    use crate::agents::credits::http_replay::{CapturedHttp, enter};
+
+    let mut homes = crate::agents::testkit::AccountHomes::new("RIMZ_OPENCODE_DATA_DIR");
+    homes.bind_path("RIMZ_OPENCODE_GO_USAGE_URL", "ambient-url");
+
+    let ambient_db =
+        crate::testkit::opencode::OpenCodeDb::new(&homes.ambient.join("opencode.db"), false, true);
+    ambient_db.credential(
+        "ambient-console",
+        "opencode",
+        Some(true),
+        (100, 100),
+        r#"{"type":"oauth","access":"tok-ambient-go","refresh":"ref-ambient-go","expires":4102444800000,"metadata":{"orgID":"org-ambient"}}"#,
+    );
+    ambient_db.message(
+        "msg-ambient",
+        "ses_ambient",
+        "assistant",
+        1_780_590_150_000,
+        r#"{"model":{"providerID":"opencode-go","id":"claude-sonnet-4-6"}}"#,
+    );
+
+    let named_db =
+        crate::testkit::opencode::OpenCodeDb::new(&homes.named.join("opencode.db"), false, true);
+    named_db.credential(
+        "named-anthropic",
+        "anthropic",
+        None,
+        (100, 100),
+        r#"{"type":"key","key":"sk-named"}"#,
+    );
+    named_db.credential(
+        "named-console",
+        "opencode",
+        Some(true),
+        (200, 200),
+        r#"{"type":"oauth","access":"tok-named-go","refresh":"ref-named-go","expires":4102444800000,"metadata":{"orgID":"org-named"}}"#,
+    );
+    named_db.message(
+        "msg-named",
+        "ses_named",
+        "assistant",
+        1_780_590_160_000,
+        r#"{"model":{"providerID":"opencode-go","id":"claude-sonnet-4-6"}}"#,
+    );
+
+    let now = Timestamp::now();
+    let rolling_reset = (now + jiff::SignedDuration::from_hours(3)).to_string();
+    let weekly_reset = (now + jiff::SignedDuration::from_hours(120)).to_string();
+    let monthly_reset = (now + jiff::SignedDuration::from_hours(480)).to_string();
+    let usage_body = |rolling: f64| {
+        json!({
+            "usage": {
+                "rolling": { "status": "ok", "percent": rolling, "resetsAt": rolling_reset },
+                "weekly": { "status": "ok", "percent": 51.0, "resetsAt": weekly_reset },
+                "monthly": { "status": "ok", "percent": 12.0, "resetsAt": monthly_reset },
+            }
+        })
+        .to_string()
+    };
+
+    let loopback_url = "http://127.0.0.1:41234/zen/go/v1/usage";
+    let _http = enter(BTreeMap::from([
+        (
+            loopback_url.to_owned(),
+            CapturedHttp {
+                status: 200,
+                body: usage_body(33.4),
+            },
+        ),
+        (
+            "http://127.0.0.1:41234/console/api/go/status".to_owned(),
+            CapturedHttp {
+                status: 200,
+                body: r#"{"product":"go-plus"}"#.to_owned(),
+            },
+        ),
+        (
+            "https://opencode.ai/zen/go/v1/usage".to_owned(),
+            CapturedHttp {
+                status: 200,
+                body: usage_body(77.2),
+            },
+        ),
+        (
+            "https://opencode.ai/console/api/go/status".to_owned(),
+            CapturedHttp {
+                status: 200,
+                body: r#"{"product":"go"}"#.to_owned(),
+            },
+        ),
+    ]));
+
+    let mut named_env_no_override = homes.named_env.clone();
+    named_env_no_override.remove("RIMZ_OPENCODE_GO_USAGE_URL");
+
+    let mut named_env_loopback = named_env_no_override.clone();
+    named_env_loopback.insert(
+        "RIMZ_OPENCODE_GO_USAGE_URL".to_owned(),
+        loopback_url.to_owned(),
+    );
+
+    let mut named_env_untrusted = named_env_no_override.clone();
+    named_env_untrusted.insert(
+        "RIMZ_OPENCODE_GO_USAGE_URL".to_owned(),
+        "https://opencode.ai.evil.test/zen/go/v1/usage".to_owned(),
+    );
+
+    let mut ambient_env_loopback = homes.ambient_env.clone();
+    ambient_env_loopback.insert(
+        "RIMZ_OPENCODE_GO_USAGE_URL".to_owned(),
+        loopback_url.to_owned(),
+    );
+
+    let AccountUsageProbe::Found {
+        identity: named_identity,
+        snapshot: loopback_snapshot,
+    } = OpencodeAdapter.probe_account_usage(&named_env_loopback)
+    else {
+        panic!("named login_env with loopback Go override must succeed");
+    };
+    assert_eq!(loopback_snapshot.plan.as_deref(), Some("go-plus"));
+    assert_eq!(
+        loopback_snapshot
+            .rate_limits
+            .as_ref()
+            .and_then(|limits| limits.windows.first())
+            .and_then(|window| window.used_percentage),
+        Some(33)
+    );
+    assert_eq!(named_identity.credentials_stamp, Some(200));
+    assert!(named_identity.account_key.is_some());
+
+    let AccountUsageProbe::Found {
+        identity: ambient_identity,
+        ..
+    } = OpencodeAdapter.probe_account_usage(&ambient_env_loopback)
+    else {
+        panic!("ambient_env with loopback override must resolve ambient credential");
+    };
+    assert_ne!(
+        named_identity.account_key, ambient_identity.account_key,
+        "named login_env must select named database credentials instead of ambient"
+    );
+
+    let AccountUsageProbe::Found {
+        identity: default_identity,
+        snapshot: default_snapshot,
+    } = OpencodeAdapter.probe_account_usage_for(&named_env_no_override, Some("opencode"))
+    else {
+        panic!("login_env without URL override must ignore ambient override and hit default URL");
+    };
+    assert_eq!(default_snapshot.plan.as_deref(), Some("go"));
+    assert_eq!(
+        default_snapshot
+            .rate_limits
+            .as_ref()
+            .and_then(|limits| limits.windows.first())
+            .and_then(|window| window.used_percentage),
+        Some(77)
+    );
+    assert_eq!(default_identity.account_key, named_identity.account_key);
+
+    let AccountUsageProbe::NoCredentials(untrusted_identity) =
+        OpencodeAdapter.probe_account_usage_for(&named_env_untrusted, Some("opencode"))
+    else {
+        panic!("untrusted RIMZ_OPENCODE_GO_USAGE_URL in login_env must be refused");
+    };
+    assert_eq!(untrusted_identity.account_key, named_identity.account_key);
+    assert_eq!(untrusted_identity.credentials_stamp, Some(200));
+
+    for probe in [
+        OpencodeAdapter.probe_account_usage(&BTreeMap::new()),
+        OpencodeAdapter.probe_account_usage_for(&BTreeMap::new(), Some("opencode")),
+    ] {
+        let AccountUsageProbe::NoCredentials(empty_identity) = probe else {
+            panic!("empty login_env must return NoCredentials");
+        };
+        assert_eq!(empty_identity.account_key, None);
+        assert_eq!(empty_identity.credentials_stamp, None);
+    }
+}
