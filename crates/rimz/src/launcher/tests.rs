@@ -3023,3 +3023,127 @@ fn lane_bare_role_resolves_against_home_cohort_when_repo_shadows_team() {
         Some(crate::agents::PermissionMode::Ask)
     );
 }
+
+#[test]
+fn machine_referrer_prompt_matching_repo_team_does_not_trip_spec_typo_check() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::create_dir_all(home.path().join("workflows/ship")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/teams")).unwrap();
+    std::fs::write(
+        home.path().join("agents/claude_dev.md"),
+        "---\ndescription: Claude dev\nharness: claude\n---\nClaude dev.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("workflows/ship/workflow.js"),
+        "export default async function () {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".rimz/teams/deploy.md"),
+        "---\ndescription: Repo deploy team\nleader: lead\nstages: [Ship]\nroles:\n  - role: lead\n    profile: claude_dev\n    owns: [Ship]\n  - role: helper\n    profile: claude_dev\n---\nRepo deploy.\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+
+    let machine =
+        crate::config::MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path())
+            .unwrap();
+    let effective =
+        crate::config::effective::load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert!(effective.teams.0.contains_key("deploy"));
+    assert!(!effective.machine_teams.0.contains_key("deploy"));
+
+    for admission in [
+        crate::harness::plan::EmbeddedAdmission::Machine,
+        crate::harness::plan::EmbeddedAdmission::Workflow("ship"),
+    ] {
+        resolve::resolve_finalized_layout(
+            None,
+            &machine,
+            &effective,
+            crate::config::effective::ProfileScope::Agents,
+            Some("claude"),
+            Some("deploy"),
+            &LaunchOverrides::default(),
+            None,
+            None,
+            None,
+            false,
+            None,
+            admission,
+        )
+        .expect("machine referrer prompt matching repo-only team must not trip spec typo check");
+    }
+
+    let doorway_err = resolve::resolve_finalized_layout(
+        None,
+        &machine,
+        &effective,
+        crate::config::effective::ProfileScope::Agents,
+        Some("claude"),
+        Some("deploy"),
+        &LaunchOverrides::default(),
+        None,
+        None,
+        None,
+        false,
+        None,
+        crate::harness::plan::EmbeddedAdmission::None,
+    )
+    .expect_err("doorway prompt matching repo team should still trip spec typo check")
+    .to_string();
+    assert!(
+        doorway_err.contains("looks like another spec cell"),
+        "{doorway_err}"
+    );
+
+    let workspace =
+        crate::workspace::WorkspaceResolver::resolve_under(project.path(), None, home.path())
+            .unwrap();
+    let sup_request = crate::harness::run::SupervisedRunRequest::new(
+        "claude".to_owned(),
+        "deploy".to_owned(),
+        None,
+        crate::agents::ManagedLaunchState::PendingResolution,
+    );
+    for admission in [
+        crate::harness::plan::EmbeddedAdmission::Machine,
+        crate::harness::plan::EmbeddedAdmission::Workflow("ship"),
+    ] {
+        crate::harness::plan::plan_supervised_launch(
+            &sup_request,
+            None,
+            None,
+            None,
+            &workspace,
+            &machine,
+            effective.clone(),
+            |_| crate::store::writer::LaunchLogin::RoomDefault,
+            &mut Vec::new(),
+            admission,
+        )
+        .expect("supervised machine referrer prompt matching repo-only team must succeed");
+    }
+
+    let sup_doorway_err = crate::harness::plan::plan_supervised_launch(
+        &sup_request,
+        None,
+        None,
+        None,
+        &workspace,
+        &machine,
+        effective,
+        |_| crate::store::writer::LaunchLogin::RoomDefault,
+        &mut Vec::new(),
+        crate::harness::plan::EmbeddedAdmission::None,
+    )
+    .expect_err("supervised doorway prompt matching repo team should still trip spec typo check")
+    .to_string();
+    assert!(
+        sup_doorway_err.contains("looks like another spec cell"),
+        "{sup_doorway_err}"
+    );
+}

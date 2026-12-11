@@ -13,7 +13,7 @@ use crate::harness::plan::{
     EmbeddedAdmission, LaunchFinalizeOptions, LaunchFinalizeWarning, PermissionModeChoice,
     ResolvedLaunch,
 };
-use crate::harness::spec::{Cell, LayoutSpec};
+use crate::harness::spec::Cell;
 use crate::harness::throttle::AccountAmendment;
 use crate::ids::LaneName;
 use crate::store::snapshot::SidebarSnapshot;
@@ -107,7 +107,7 @@ pub(super) fn forecast_layout(
         effective,
         scope,
         &machine_config.agents.commands,
-        &resolved.layout,
+        &resolved,
         enforce_name_cardinality,
     )?;
     Ok((resolved, qualified_spec))
@@ -175,7 +175,7 @@ pub(super) fn resolve_finalized_layout_with_amendments(
         effective,
         scope,
         &machine_config.agents.commands,
-        &first_pick.layout,
+        &first_pick,
         enforce_name_cardinality,
     )?;
     let matched: Vec<Option<&AccountAmendment>> =
@@ -461,7 +461,7 @@ fn resolve_routed(
         effective,
         scope,
         &machine_config.agents.commands,
-        &resolved.layout,
+        &resolved,
         enforce_name_cardinality,
     )?;
     finalize_resolved_layout(
@@ -597,7 +597,7 @@ fn validate_resolved_launch_inputs(
     effective: &crate::config::effective::LaunchAgents,
     scope: ProfileScope,
     commands: &crate::config::CommandsConfig,
-    layout: &LayoutSpec,
+    resolved: &ResolvedLaunch,
     enforce_name_cardinality: bool,
 ) -> Result<crate::agents::LaunchPreset> {
     crate::harness::plan::reject_prompt_that_looks_like_spec(
@@ -605,13 +605,14 @@ fn validate_resolved_launch_inputs(
         prompt,
         effective.profiles_for(scope),
         commands,
-        &effective.teams,
+        &resolved.teams,
     )?;
-    if enforce_name_cardinality && layout.agent_kinds().count() != 1 {
+    if enforce_name_cardinality && resolved.layout.agent_kinds().count() != 1 {
         bail!("--name requires a layout with exactly one agent cell");
     }
     if overrides.login.is_some() {
-        let kinds = layout
+        let kinds = resolved
+            .layout
             .agent_kinds()
             .collect::<std::collections::BTreeSet<_>>();
         if kinds.len() > 1 {
