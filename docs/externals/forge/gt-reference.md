@@ -51,7 +51,7 @@ Three resolution rules affect non-interactive callers (verified on 2.1.0):
 {"error":{"code":2,"kind":"usage","message":"repository URLs must not embed credentials"}}
 ```
 
-SSH forms (`ssh://git@host:22/org/repo.git` and `git@host:org/repo.git`) pass URL validation and proceed to `ssh_host` lookup.
+SSH forms (`ssh://git@host:22/org/repo.git` and `git@host:org/repo.git`) pass URL validation and proceed to `ssh_host` lookup. An `ssh://` URL with a password (`ssh://git:secret@host:22/org/repo.git`) fails with the same message, and the `git+ssh://` and `ssh+git://` schemes that git accepts fail with `invalid repository URL`, each with exit code 2 (2.1.0 probe).
 
 ## Non-interactive execution and update notifier
 
@@ -106,7 +106,7 @@ gt api <endpoint> -R <url> --no-input
 - `<endpoint>` is a path under `/api/v1` (such as `repos/org/repo/pulls/1` or `repos/org/repo/commits/feature/status`) or a full API URL on the selected instance. `{owner}`, `{repo}`, and `{branch}` placeholders resolve from `-R` or the checkout (`gt api --help`).
 - Default HTTP method is `GET` (switches to `POST` when `-f`, `-F`, or `--input` supplies a body).
 - On 2xx responses, `gt api` prints the raw Gitea REST API response body to stdout (compact single-line JSON when piped).
-- On non-2xx responses, `gt api` prints the response body to stdout, writes the HTTP error status to stderr, and exits 1 (`gt api --help`).
+- On non-2xx responses, `gt api` prints the response body to stdout and an error naming the failure to stderr. Against a loopback server with `GITEA_TOKEN` set (2.1.0), a 401 exits 4, and a 403 (also one whose body names a missing token scope), a 404, and a 500 exit 1.
 
 Two Gitea REST API endpoints have quirks in their raw payloads (observed through `gt api` 2.1.0):
 
