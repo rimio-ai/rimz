@@ -110,26 +110,35 @@ fn load_installed(agents_home: &Path) -> Result<crate::packs::InstalledWorkflows
 
 fn resolve_installed_name(name: &str, project_root: &Path) -> Result<Option<ResolvedName>> {
     let repo = crate::trust::repo_workflows(project_root)?;
-    if let Some(reason) = repo.refused.get(name) {
-        bail!("{}: {reason}", crate::packs::one_line(name));
-    }
-    let held_state = match repo.folders.get(name) {
-        Some(dir) if repo.state == crate::trust::TrustState::Trusted => {
+    let refused_link = repo.refused.get(name);
+    if repo.state == crate::trust::TrustState::Trusted {
+        if let Some(reason) = refused_link {
+            bail!("{}: {reason}", crate::packs::one_line(name));
+        }
+        if let Some(dir) = repo.folders.get(name) {
             return Ok(Some(ResolvedName {
                 dir: dir.clone(),
                 from_repo: true,
                 held_repo: None,
             }));
         }
-        Some(_) => Some(repo.state),
-        None => None,
+    }
+    let held_state = if repo.folders.contains_key(name)
+        || (refused_link.is_some()
+            && matches!(
+                repo.state,
+                crate::trust::TrustState::Untrusted | crate::trust::TrustState::Stale
+            )) {
+        Some(repo.state)
+    } else {
+        None
     };
     let installed = load_installed(&paths::agents_home())?;
     let found = installed
         .find(name)
         .map_err(|conflict| anyhow!("{conflict}"))?;
-    match (found, held_state) {
-        (Some(dir), Some(state)) => {
+    match (found, held_state, refused_link) {
+        (Some(dir), Some(state), _) => {
             let source = installed
                 .entries()
                 .find(|(entry_name, ..)| *entry_name == name)
@@ -147,13 +156,14 @@ fn resolve_installed_name(name: &str, project_root: &Path) -> Result<Option<Reso
                 held_repo: Some((state, source)),
             }))
         }
-        (Some(dir), None) => Ok(Some(ResolvedName {
+        (Some(dir), None, _) => Ok(Some(ResolvedName {
             dir: dir.to_owned(),
             from_repo: false,
             held_repo: None,
         })),
-        (None, Some(state)) => bail!("{}", held_refusal(name, state)),
-        (None, None) => {
+        (None, _, Some(reason)) => bail!("{}: {reason}", crate::packs::one_line(name)),
+        (None, Some(state), None) => bail!("{}", held_refusal(name, state)),
+        (None, None, None) => {
             if let Some(reason) = &repo.refused_dir {
                 bail!("{}: {reason}", crate::packs::one_line(name));
             }
@@ -266,43 +276,65 @@ pub fn catalog(project_root: &Path) -> Result<Vec<CatalogEntry>> {
         .chain(repo.folders.keys().map(String::as_str))
         .chain(repo.refused.keys().map(String::as_str))
         .collect();
+    let repo_overrides =
+        |machine_entry: Option<&(&crate::packs::ClaimResolution, Vec<&crate::packs::PackName>)>| {
+            match machine_entry {
+                None => (false, Vec::new()),
+                Some((crate::packs::ClaimResolution::Home(_), pack_overrides)) => (
+                    true,
+                    pack_overrides.iter().map(|pack| (*pack).clone()).collect(),
+                ),
+                Some((crate::packs::ClaimResolution::Pack(claim), _)) => {
+                    (false, vec![claim.pack.clone()])
+                }
+                Some((crate::packs::ClaimResolution::Conflict { claims, .. }, _)) => {
+                    let mut packs: Vec<_> = claims.iter().map(|claim| claim.pack.clone()).collect();
+                    packs.sort();
+                    packs.dedup();
+                    (false, packs)
+                }
+            }
+        };
     let mut rows = Vec::with_capacity(names.len());
     for name in names {
-        if let Some(reason) = repo.refused.get(name) {
-            rows.push(CatalogEntry {
-                name: name.to_owned(),
-                origin: CatalogOrigin::Repo {
+        let refused_reason = repo.refused.get(name);
+        let repo_dir = repo.folders.get(name);
+        let machine_entry = machine.get(name);
+        let (origin, repo_held, status) = match (refused_reason, repo_dir, machine_entry) {
+            (Some(reason), _, machine_entry) if repo.state == crate::trust::TrustState::Trusted => {
+                let (overrides_home, overrides) = repo_overrides(machine_entry);
+                (
+                    CatalogOrigin::Repo {
+                        overrides_home,
+                        overrides,
+                    },
+                    None,
+                    CatalogStatus::Error {
+                        error: reason.clone(),
+                    },
+                )
+            }
+            (Some(_), _, Some((resolution, overrides))) => {
+                let (origin, status) = machine_catalog_row(resolution, overrides);
+                let held = matches!(
+                    repo.state,
+                    crate::trust::TrustState::Untrusted | crate::trust::TrustState::Stale
+                )
+                .then_some(repo.state);
+                (origin, held, status)
+            }
+            (Some(reason), _, None) => (
+                CatalogOrigin::Repo {
                     overrides_home: false,
                     overrides: Vec::new(),
                 },
-                repo_held: None,
-                status: CatalogStatus::Error {
+                None,
+                CatalogStatus::Error {
                     error: reason.clone(),
                 },
-            });
-            continue;
-        }
-        let repo_dir = repo.folders.get(name);
-        let machine_entry = machine.get(name);
-        let (origin, repo_held, status) = match (repo_dir, machine_entry) {
-            (Some(dir), machine_entry) if repo.state == crate::trust::TrustState::Trusted => {
-                let (overrides_home, overrides) = match machine_entry {
-                    None => (false, Vec::new()),
-                    Some((crate::packs::ClaimResolution::Home(_), pack_overrides)) => (
-                        true,
-                        pack_overrides.iter().map(|pack| (*pack).clone()).collect(),
-                    ),
-                    Some((crate::packs::ClaimResolution::Pack(claim), _)) => {
-                        (false, vec![claim.pack.clone()])
-                    }
-                    Some((crate::packs::ClaimResolution::Conflict { claims, .. }, _)) => {
-                        let mut packs: Vec<_> =
-                            claims.iter().map(|claim| claim.pack.clone()).collect();
-                        packs.sort();
-                        packs.dedup();
-                        (false, packs)
-                    }
-                };
+            ),
+            (None, Some(dir), machine_entry) if repo.state == crate::trust::TrustState::Trusted => {
+                let (overrides_home, overrides) = repo_overrides(machine_entry);
                 (
                     CatalogOrigin::Repo {
                         overrides_home,
@@ -312,11 +344,11 @@ pub fn catalog(project_root: &Path) -> Result<Vec<CatalogEntry>> {
                     read_catalog_status(dir),
                 )
             }
-            (Some(_), Some((resolution, overrides))) => {
+            (None, Some(_), Some((resolution, overrides))) => {
                 let (origin, status) = machine_catalog_row(resolution, overrides);
                 (origin, Some(repo.state), status)
             }
-            (Some(_), None) => (
+            (None, Some(_), None) => (
                 CatalogOrigin::Repo {
                     overrides_home: false,
                     overrides: Vec::new(),
@@ -326,11 +358,11 @@ pub fn catalog(project_root: &Path) -> Result<Vec<CatalogEntry>> {
                     error: held_catalog_error(repo.state),
                 },
             ),
-            (None, Some((resolution, overrides))) => {
+            (None, None, Some((resolution, overrides))) => {
                 let (origin, status) = machine_catalog_row(resolution, overrides);
                 (origin, None, status)
             }
-            (None, None) => unreachable!("names is the union of repo and machine keys"),
+            (None, None, None) => unreachable!("names is the union of repo and machine keys"),
         };
         rows.push(CatalogEntry {
             name: name.to_owned(),
@@ -374,9 +406,6 @@ pub(super) fn installed_with_origin(
         .map(|resolved| (resolved.dir, resolved.from_repo)))
 }
 
-/// The reader for `rimz workflow try`: reads nested `workflow` calls in place against `base` (the
-/// root script's directory) and `project_root`, applying the same folder confinement to repository
-/// workflows reached through `workflow({ name })` as a run does.
 pub fn replay_reader(
     base: Option<PathBuf>,
     project_root: PathBuf,

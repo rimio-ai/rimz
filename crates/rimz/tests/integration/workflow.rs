@@ -3074,7 +3074,6 @@ fn repo_workflow_relative_child_call_reads_sealed_copy_and_refuses_leaving_or_ab
     //      `../sub/sibling`)
     //    - `./added` (added to the live folder only while paused)
     //    - `../other` (leaves `ship`'s folder into sibling `.rimz/workflows/other/`)
-    //    - an absolute path pointing back inside `ship/land`
     let repo_ship = env.project_root.join(".rimz/workflows/ship");
     let abs_ship_land =
         serde_json::to_string(&repo_ship.join("land").to_string_lossy().into_owned()).unwrap();
@@ -3303,8 +3302,6 @@ fn repo_workflow_relative_child_call_reads_sealed_copy_and_refuses_leaving_or_ab
         "{cross_result:#}"
     );
 
-    // 4. `rimz workflow try` applies the same confinement when a called repo workflow invokes
-    //    `workflow({ path })`.
     let try_caller = env.project_root.join("try-caller.js");
     fs::write(
         &try_caller,
@@ -3402,7 +3399,6 @@ fn repo_workflow_escaping_symlink_opens_room_and_refuses_start_naming_link() {
     )
     .unwrap();
 
-    // Even when home also defines `escape`, an escaping repo symlink refuses `escape`.
     install(&env, "escape", "return 'home-escape'");
     install_repo_workflow(
         &env.project_root,
@@ -3411,7 +3407,6 @@ fn repo_workflow_escaping_symlink_opens_room_and_refuses_start_naming_link() {
     );
     symlink(&outside_wf, env.project_root.join(".rimz/workflows/escape")).unwrap();
 
-    // Trust status and grant see only `good`, never reading or hashing `escape`.
     let status = command(&env, &["trust", "status", "--json"]);
     assert!(status.status.success(), "{}", text(&status));
     let parsed: Value = serde_json::from_slice(&status.stdout).unwrap();
@@ -3420,7 +3415,6 @@ fn repo_workflow_escaping_symlink_opens_room_and_refuses_start_naming_link() {
     let grant = command(&env, &["trust", "grant"]);
     assert!(grant.status.success(), "{}", text(&grant));
 
-    // Starting `escape` refuses and names the link.
     let run_escape = command(&env, &["workflow", "run", "escape"]);
     assert!(!run_escape.status.success(), "{}", text(&run_escape));
     let stderr = String::from_utf8_lossy(&run_escape.stderr);
@@ -3431,7 +3425,6 @@ fn repo_workflow_escaping_symlink_opens_room_and_refuses_start_naming_link() {
         "expected link refusal naming escape and target: {stderr}"
     );
 
-    // `good` still runs normally.
     let good_id = start(&env, "good");
     let (code, waited) = wait(&env, &good_id, "60s");
     assert_eq!(code, Some(0), "{waited}");
@@ -3440,8 +3433,6 @@ fn repo_workflow_escaping_symlink_opens_room_and_refuses_start_naming_link() {
         "good-ok"
     );
 
-    // Replacing `.rimz/workflows` itself with an escaping symlink still lets trust open and
-    // refuses starting a workflow name while naming `.rimz/workflows` and its target.
     fs::remove_dir_all(env.project_root.join(".rimz/workflows")).unwrap();
     let outside_dir = outside.path().join("outside_workflows");
     fs::create_dir_all(outside_dir.join("stolen")).unwrap();
@@ -3481,7 +3472,7 @@ fn repo_workflow_embedded_definitions_allow_privilege_and_machine_extends_and_re
         "ship",
         &workflow_script(
             "ship",
-            "Repo ship testing D5-D7 embedded definitions",
+            "Repo ship testing embedded definitions",
             None,
             "return await agent({ profile: 'bad_env', prompt: 'hi', timeout: '1m' })",
         ),
@@ -3686,4 +3677,95 @@ fn workflow_run_worktree_unattended_refusals_exit_3() {
         "{cross_stderr}"
     );
     assert_eq!(homes(&env), 0, "refused starts must write no run home");
+}
+
+#[cfg(unix)]
+#[test]
+fn repo_workflow_escaping_symlink_steps_aside_when_held_and_refuses_when_trusted() {
+    use std::os::unix::fs::symlink;
+
+    let env = room();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_wf = outside.path().join("escape_wf");
+    fs::create_dir_all(&outside_wf).unwrap();
+    fs::write(
+        outside_wf.join("workflow.js"),
+        workflow_script("ship", "Outside workflow", None, "return 'outside'"),
+    )
+    .unwrap();
+
+    install(&env, "ship", "return 'home-ship'");
+    fs::create_dir_all(env.project_root.join(".rimz/workflows")).unwrap();
+    fs::write(
+        env.project_root.join(".rimz/config.toml"),
+        "[[hooks]]\nevent = \"after_launch\"\ncommand = \"echo hi\"\n",
+    )
+    .unwrap();
+    symlink(&outside_wf, env.project_root.join(".rimz/workflows/ship")).unwrap();
+
+    let held_catalog = command(&env, &["workflow", "catalog", "--json"]);
+    assert!(held_catalog.status.success(), "{}", text(&held_catalog));
+    let held_rows: Value = serde_json::from_slice(&held_catalog.stdout).unwrap();
+    let held_ship = held_rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "ship")
+        .unwrap();
+    assert_eq!(held_ship["origin"], "home", "{held_ship:#}");
+    assert_eq!(held_ship["repo_held"], "untrusted", "{held_ship:#}");
+    assert!(held_ship.get("error").is_none(), "{held_ship:#}");
+
+    let held_run = command(&env, &["workflow", "run", "ship"]);
+    let held_stderr = String::from_utf8_lossy(&held_run.stderr);
+    assert!(held_run.status.success(), "{}", text(&held_run));
+    assert!(
+        held_stderr.contains("is held (project trust is untrusted)")
+            && held_stderr.contains("using the home copy instead"),
+        "{held_stderr}"
+    );
+    let run_id = receipt_id(&held_run);
+    let (code, waited) = wait(&env, &run_id, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    assert_eq!(
+        show(&env, &run_id)["record"]["ended"]["ending"]["result"],
+        "home-ship"
+    );
+
+    let grant = command(&env, &["trust", "grant"]);
+    assert!(grant.status.success(), "{}", text(&grant));
+
+    let trusted_catalog = command(&env, &["workflow", "catalog", "--json"]);
+    assert!(
+        trusted_catalog.status.success(),
+        "{}",
+        text(&trusted_catalog)
+    );
+    let trusted_rows: Value = serde_json::from_slice(&trusted_catalog.stdout).unwrap();
+    let trusted_ship = trusted_rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "ship")
+        .unwrap();
+    assert_eq!(trusted_ship["origin"], "repo", "{trusted_ship:#}");
+    assert_eq!(trusted_ship["overrides_home"], true, "{trusted_ship:#}");
+    assert!(trusted_ship.get("repo_held").is_none(), "{trusted_ship:#}");
+    assert!(
+        trusted_ship["error"]
+            .as_str()
+            .is_some_and(|msg| msg.contains(".rimz/workflows/ship")
+                && msg.contains(&outside_wf.display().to_string())),
+        "{trusted_ship:#}"
+    );
+
+    let trusted_run = command(&env, &["workflow", "run", "ship"]);
+    assert!(!trusted_run.status.success(), "{}", text(&trusted_run));
+    let trusted_stderr = String::from_utf8_lossy(&trusted_run.stderr);
+    assert!(
+        trusted_stderr.contains("ship")
+            && trusted_stderr.contains(".rimz/workflows/ship")
+            && trusted_stderr.contains(&outside_wf.display().to_string()),
+        "{trusted_stderr}"
+    );
 }
