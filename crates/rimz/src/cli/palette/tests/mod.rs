@@ -17258,3 +17258,147 @@ fn team_plan_view_explains_every_seat_renders_blocks_and_launches() {
         other => panic!("stale team plan must revalidate all 3 seats, got {other:?}"),
     }
 }
+
+#[test]
+fn team_repeat_record_writes_kind_replays_options_and_keeps_legacy_records_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("last-launch.json");
+
+    let team_args: Vec<String> = [
+        "teams",
+        "launch",
+        "forge",
+        "-w",
+        "stage-file",
+        "--bg",
+        "--budget",
+        "5",
+        "ship it",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    record_last_launch_if_succeeded(&path, &team_args, &LaunchChildOutcome::Success);
+    let raw_team: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(raw_team["kind"], "team", "{raw_team}");
+    let team_record = read_last_launch_record(&path).expect("team record");
+    assert_eq!(team_record.kind, LastLaunchKind::Team);
+    assert_eq!(team_record.args, team_args);
+    assert_eq!(
+        read_last_launch(&path).as_deref(),
+        Some(team_args.as_slice())
+    );
+
+    record_last_launch_if_succeeded(
+        &path,
+        &["teams".into(), "launch".into(), "other".into()],
+        &LaunchChildOutcome::Declined,
+    );
+    record_last_launch_if_succeeded(
+        &path,
+        &["teams".into(), "launch".into(), "other".into()],
+        &LaunchChildOutcome::from_exit(Some(1), "error: boom\n".to_owned()),
+    );
+    assert_eq!(
+        read_last_launch(&path).as_deref(),
+        Some(team_args.as_slice()),
+        "declined and failed team launches must leave last-launch.json untouched"
+    );
+
+    let root = Path::new("/workspace/main");
+    let other_wt = Path::new("/workspace/worktrees/other");
+    let replayed =
+        prepare_repeat(&team_args, root, Some(other_wt)).expect("team repeat must prepare");
+    assert_eq!(
+        replayed.query,
+        "+forge -w stage-file --bg --budget 5 'ship it'"
+    );
+    assert_eq!(replayed.args, team_args);
+    assert_eq!(replayed.summary.profile, "forge");
+    assert_eq!(replayed.summary.place, "stage-file");
+
+    let lane_args: Vec<String> = ["teams", "launch", "forge#stage-file"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let lane_replay = prepare_repeat(&lane_args, root, Some(other_wt)).expect("lane team repeat");
+    assert_eq!(lane_replay.query, "+forge#stage-file");
+    assert_eq!(lane_replay.args, lane_args);
+    assert_eq!(lane_replay.summary.place, "stage-file");
+
+    let new_wt_args: Vec<String> = ["teams", "launch", "forge", "--worktree=", "ship it"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let new_wt_replay = prepare_repeat(&new_wt_args, root, None).expect("new worktree team repeat");
+    assert_eq!(new_wt_replay.query, "+forge --worktree='' 'ship it'");
+    assert_eq!(new_wt_replay.args, new_wt_args);
+    assert_eq!(new_wt_replay.summary.place, "new worktree");
+
+    let hyphen_args: Vec<String> = ["teams", "launch", "forge", "--", "-v check"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let hyphen_replay = prepare_repeat(&hyphen_args, root, Some(other_wt)).expect("hyphen prompt");
+    assert_eq!(hyphen_replay.query, "+forge -- '-v check'");
+    assert_eq!(hyphen_replay.args, hyphen_args);
+    assert_eq!(hyphen_replay.summary.place, "main");
+
+    let ch_args: Vec<String> = ["teams", "launch", "forge", "--channel", "alpha"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let ch_replay = prepare_repeat(&ch_args, root, None).expect("channel team repeat");
+    assert_eq!(ch_replay.query, "+forge --channel alpha");
+    assert_eq!(ch_replay.summary.place, "#alpha");
+
+    let mut s = setup();
+    s.profiles.push(Profile {
+        name: "forge".to_owned(),
+        kind: "claude".to_owned(),
+        brand_kind: Some("claude".to_owned()),
+        model: "opus".to_owned(),
+        tier: None,
+        effort: "high".to_owned(),
+        fast: false,
+        description: "Solo forge profile.".to_owned(),
+    });
+    s.teams = vec![forge_team_spec()];
+    let mut state = PaletteState::new(Mode::New, None, "rimz-7552");
+    state.set_repeat_query(replayed.query.clone(), replayed.args.clone());
+    state.set_launch_state(LaunchDataState::Ready(Box::new(s)));
+    assert_eq!(
+        state.entries()[state.selected].id,
+        "team:forge",
+        "repeat must select the team row even when a profile shares its name"
+    );
+    state.set_repeat_query(lane_replay.query.clone(), lane_replay.args.clone());
+    assert_eq!(state.entries()[state.selected].id, "team:forge");
+
+    let agent_args: Vec<String> = ["agents", "launch", "coder", "-w", "feat"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    record_last_launch_if_succeeded(&path, &agent_args, &LaunchChildOutcome::Success);
+    let raw_agent: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(raw_agent["kind"], "agent", "{raw_agent}");
+
+    std::fs::write(
+        &path,
+        r#"{"args":["agents","launch","coder","-w","feat"],"launched_at":1700000000000}"#,
+    )
+    .unwrap();
+    let legacy_record =
+        read_last_launch_record(&path).expect("legacy record without kind must still parse");
+    assert_eq!(legacy_record.kind, LastLaunchKind::Agent);
+    assert_eq!(legacy_record.args, agent_args);
+    let legacy_replay =
+        prepare_repeat_record(&legacy_record, root, None).expect("legacy agent replay");
+    assert_eq!(legacy_replay.query, "+coder -w feat");
+    assert_eq!(legacy_replay.args, agent_args);
+    let team_replay_via_record =
+        prepare_repeat_record(&team_record, root, Some(other_wt)).expect("team record replay");
+    assert_eq!(team_replay_via_record.args, team_args);
+}
