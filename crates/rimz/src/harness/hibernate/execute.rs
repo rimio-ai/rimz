@@ -249,7 +249,7 @@ fn hibernate_swap_agent_with(
             );
             if fresh_scope.scope.as_ref() != Some(path) || fresh_scope.provider_pid != provider_pid
             {
-                refused = Some(Hold::NoScope);
+                refused = Some(Hold::ScopeChanged);
                 return Ok(false);
             }
             if let Some(hold) = check_swap_holds(
@@ -640,7 +640,7 @@ fn hibernate_unload_agent(
             &fresh_agent.kind,
             &fresh_agent.agent_id,
         );
-        return Ok(HibernateOutcome::Refused(Hold::NoWrapper));
+        return Ok(HibernateOutcome::Refused(Hold::WrapperNudgeFailed));
     }
     // Release hibernate.lock before polling so the wrapper can publish Stage::Unloaded
     // under the lock and concurrent wakes on other panes are never stalled.
@@ -855,9 +855,24 @@ pub(super) fn run_request_with_swap(
     };
     let keep_warm = SeatPolicy::load(config, Some(&project_root));
     let policy = Policy::lenient(config, &keep_warm);
+    let default_slot = if admission.available {
+        StageSlot::Swap
+    } else {
+        StageSlot::Unload
+    };
+    let now = jiff::Timestamp::now();
     let Some(agent) =
         crate::store::snapshot::find_agent(&snapshot.agents, &request.kind, &request.agent_id)
     else {
+        record_transient_verdict(
+            store.runtime_paths(),
+            &request.kind,
+            &request.agent_id,
+            default_slot,
+            "agent missing from snapshot",
+            None,
+            now,
+        );
         return Ok(());
     };
     if !snapshot.agent_panes.iter().any(|pane| {
@@ -866,6 +881,15 @@ pub(super) fn run_request_with_swap(
             && pane.pane_id == request.pane_id
             && pane.pane_pid == Some(request.root_pid)
     }) {
+        record_transient_verdict(
+            store.runtime_paths(),
+            &request.kind,
+            &request.agent_id,
+            default_slot,
+            "pane or root pid changed",
+            Some(rested_at(agent)),
+            now,
+        );
         return Ok(());
     }
     let entries = crate::store::hibernate::read(store.paths());
@@ -873,7 +897,12 @@ pub(super) fn run_request_with_swap(
         .iter()
         .find(|entry| entry.kind == request.kind && entry.agent_id == request.agent_id);
     let focused = pane_focused(store.runtime_paths(), snapshot, &request.pane_id);
-    let now = jiff::Timestamp::now();
+    let identity = StructuralIdentity::from_agent(
+        agent,
+        &request.pane_id,
+        request.root_pid,
+        crate::build_id::current(),
+    );
     let Some(action) = plan_agent_action(
         agent,
         &snapshot.agents,
@@ -883,8 +912,25 @@ pub(super) fn run_request_with_swap(
         &policy,
         &admission,
         store.runtime_paths(),
+        &identity,
         now,
     ) else {
+        let existing = read_verdict_record(&verdict_record_path(
+            store.runtime_paths(),
+            &request.kind,
+            &request.agent_id,
+        ));
+        if !existing.suppresses(default_slot, &identity, rested_at(agent), now) {
+            record_transient_verdict(
+                store.runtime_paths(),
+                &request.kind,
+                &request.agent_id,
+                default_slot,
+                "no longer due on re-plan",
+                Some(rested_at(agent)),
+                now,
+            );
+        }
         return Ok(());
     };
     let target = HibernateTarget {
@@ -914,7 +960,8 @@ pub(super) fn run_request_with_swap(
         let fresh_focused = pane_focused(store.runtime_paths(), &fresh, &request.pane_id);
         Ok(Some((fresh_agent.clone(), fresh_focused)))
     };
-    let idle_secs = now.duration_since(rested_at(agent)).as_secs().max(0) as u64;
+    let agent_rested_at = rested_at(agent);
+    let idle_secs = now.duration_since(agent_rested_at).as_secs().max(0) as u64;
     let swap = match action {
         ProducerAction::Swap(swap) => swap,
         ProducerAction::Unload => {
@@ -927,7 +974,12 @@ pub(super) fn run_request_with_swap(
                 &mut recheck,
             ) {
                 Ok(HibernateOutcome::Entered(EnteredStage::Unloaded { reclaimed_bytes })) => {
-                    clear_hold_pacing(store.runtime_paths(), &request.kind, &request.agent_id);
+                    clear_verdict_slot(
+                        store.runtime_paths(),
+                        &request.kind,
+                        &request.agent_id,
+                        StageSlot::Unload,
+                    );
                     if let Some(assist) = claim_unload_assist(
                         store.runtime_paths(),
                         &request.kind,
@@ -944,20 +996,32 @@ pub(super) fn run_request_with_swap(
                     | Hold::SupervisedRun
                     | Hold::ResumePreflight { .. }),
                 )) => {
-                    report_hold_with(
-                        store.runtime_paths(),
-                        request,
-                        &hold.reason(),
-                        None,
-                        &mut append_assist,
-                    );
-                    record_unload_refusal(
+                    let reason = hold.reason();
+                    let class = match hold {
+                        Hold::NoWrapper | Hold::SessionPersistenceDisabled { .. } => {
+                            VerdictClass::Structural {
+                                identity: identity.clone(),
+                            }
+                        }
+                        Hold::SupervisedRun | Hold::ResumePreflight { .. } => {
+                            VerdictClass::RestScoped
+                        }
+                        // Outer match arm restricts `hold` to these four variants.
+                        _ => unreachable!(),
+                    };
+                    if record_verdict_slot(
                         store.runtime_paths(),
                         &request.kind,
                         &request.agent_id,
-                        now,
-                    );
-                    // A refused unload may have thawed and withdrawn a swap entry.
+                        StageSlot::Unload,
+                        StageVerdict {
+                            reason: reason.clone(),
+                            recorded_at: now,
+                            class,
+                        },
+                    ) {
+                        append_hold_assist(request, idle_secs, &reason, None, &mut append_assist);
+                    }
                     let entries = crate::store::hibernate::read(store.paths());
                     let entry = entries.iter().find(|entry| {
                         entry.kind == request.kind && entry.agent_id == request.agent_id
@@ -971,24 +1035,53 @@ pub(super) fn run_request_with_swap(
                         &policy,
                         &admission,
                         store.runtime_paths(),
+                        &identity,
                         now,
                     ) else {
                         return Ok(());
                     };
                     swap
                 }
-                Ok(
-                    HibernateOutcome::Entered(EnteredStage::Swap { .. })
-                    | HibernateOutcome::Refused(_),
-                ) => return Ok(()),
-                Err(error) => {
-                    report_hold_with(
+                Ok(HibernateOutcome::Entered(EnteredStage::Swap { .. })) => {
+                    clear_verdict_slot(
                         store.runtime_paths(),
-                        request,
-                        &error.to_string(),
-                        Some(error.to_string()),
-                        &mut append_assist,
+                        &request.kind,
+                        &request.agent_id,
+                        StageSlot::Swap,
                     );
+                    return Ok(());
+                }
+                Ok(HibernateOutcome::Refused(hold)) => {
+                    record_transient_verdict(
+                        store.runtime_paths(),
+                        &request.kind,
+                        &request.agent_id,
+                        StageSlot::Unload,
+                        &format!("{hold:?}"),
+                        Some(agent_rested_at),
+                        now,
+                    );
+                    return Ok(());
+                }
+                Err(error) => {
+                    let reason = error.to_string();
+                    if record_transient_verdict(
+                        store.runtime_paths(),
+                        &request.kind,
+                        &request.agent_id,
+                        StageSlot::Unload,
+                        &reason,
+                        Some(agent_rested_at),
+                        now,
+                    ) {
+                        append_hold_assist(
+                            request,
+                            idle_secs,
+                            &reason,
+                            Some(reason.clone()),
+                            &mut append_assist,
+                        );
+                    }
                     return Err(error);
                 }
             }
@@ -997,6 +1090,15 @@ pub(super) fn run_request_with_swap(
     match swap {
         SwapAction::Freeze => {
             let Some(schedule) = policy.swap_schedule else {
+                record_transient_verdict(
+                    store.runtime_paths(),
+                    &request.kind,
+                    &request.agent_id,
+                    StageSlot::Swap,
+                    "swap schedule unavailable",
+                    Some(agent_rested_at),
+                    now,
+                );
                 return Ok(());
             };
             match hibernate_swap_agent_with(
@@ -1010,7 +1112,12 @@ pub(super) fn run_request_with_swap(
                 &mut reclaim,
             ) {
                 Ok(HibernateOutcome::Entered(EnteredStage::Swap { reclaimed_bytes })) => {
-                    clear_hold_pacing(store.runtime_paths(), &request.kind, &request.agent_id);
+                    clear_verdict_slot(
+                        store.runtime_paths(),
+                        &request.kind,
+                        &request.agent_id,
+                        StageSlot::Swap,
+                    );
                     append_assist(AssistRecord {
                         at: jiff::Timestamp::now(),
                         assist: Assist::Hibernate {
@@ -1027,49 +1134,134 @@ pub(super) fn run_request_with_swap(
                     });
                     Ok(())
                 }
-                Ok(HibernateOutcome::Entered(EnteredStage::Unloaded { .. })) => Ok(()),
-                Ok(HibernateOutcome::Refused(
-                    hold @ (Hold::NoScope | Hold::ForeignProcess { .. }),
-                )) => {
-                    report_hold_with(
+                Ok(HibernateOutcome::Entered(EnteredStage::Unloaded { .. })) => {
+                    clear_verdict_slot(
                         store.runtime_paths(),
-                        request,
-                        &format!("{hold:?}"),
-                        None,
-                        &mut append_assist,
+                        &request.kind,
+                        &request.agent_id,
+                        StageSlot::Unload,
                     );
                     Ok(())
                 }
-                Ok(HibernateOutcome::Refused(_)) => Ok(()),
-                Err(error) => {
-                    let reason = if matches!(error, HibernateErr::Cgroup(CgroupErr::FreezeTimeout))
-                    {
-                        "FreezeTimeout".into()
-                    } else {
-                        error.to_string()
-                    };
-                    report_hold_with(
+                Ok(HibernateOutcome::Refused(Hold::NoScope)) => {
+                    if record_verdict_slot(
                         store.runtime_paths(),
-                        request,
+                        &request.kind,
+                        &request.agent_id,
+                        StageSlot::Swap,
+                        StageVerdict {
+                            reason: "NoScope".into(),
+                            recorded_at: now,
+                            class: VerdictClass::Structural { identity },
+                        },
+                    ) {
+                        append_hold_assist(request, idle_secs, "NoScope", None, &mut append_assist);
+                    }
+                    Ok(())
+                }
+                Ok(HibernateOutcome::Refused(hold @ Hold::ForeignProcess { .. })) => {
+                    let reason = format!("{hold:?}");
+                    if record_transient_verdict(
+                        store.runtime_paths(),
+                        &request.kind,
+                        &request.agent_id,
+                        StageSlot::Swap,
                         &reason,
-                        Some(error.to_string()),
-                        &mut append_assist,
+                        Some(agent_rested_at),
+                        now,
+                    ) {
+                        append_hold_assist(request, idle_secs, &reason, None, &mut append_assist);
+                    }
+                    Ok(())
+                }
+                Ok(HibernateOutcome::Refused(hold)) => {
+                    record_transient_verdict(
+                        store.runtime_paths(),
+                        &request.kind,
+                        &request.agent_id,
+                        StageSlot::Swap,
+                        &format!("{hold:?}"),
+                        Some(agent_rested_at),
+                        now,
                     );
+                    Ok(())
+                }
+                Err(error) => {
+                    let reason = swap_error_reason(&error);
+                    if record_transient_verdict(
+                        store.runtime_paths(),
+                        &request.kind,
+                        &request.agent_id,
+                        StageSlot::Swap,
+                        &reason,
+                        Some(agent_rested_at),
+                        now,
+                    ) {
+                        append_hold_assist(
+                            request,
+                            idle_secs,
+                            &reason,
+                            Some(error.to_string()),
+                            &mut append_assist,
+                        );
+                    }
                     Err(error)
                 }
             }
         }
         SwapAction::Deepen { .. } => {
             let Some(schedule) = policy.swap_schedule else {
+                record_transient_verdict(
+                    store.runtime_paths(),
+                    &request.kind,
+                    &request.agent_id,
+                    StageSlot::Swap,
+                    "swap schedule unavailable",
+                    Some(agent_rested_at),
+                    now,
+                );
                 return Ok(());
             };
             let Some(entry) = crate::store::hibernate::read(store.paths())
                 .into_iter()
                 .find(|entry| entry.kind == request.kind && entry.agent_id == request.agent_id)
             else {
+                record_transient_verdict(
+                    store.runtime_paths(),
+                    &request.kind,
+                    &request.agent_id,
+                    StageSlot::Swap,
+                    "hibernation entry withdrawn",
+                    Some(agent_rested_at),
+                    now,
+                );
                 return Ok(());
             };
-            let path = super::wake::recorded_scope(Path::new("/sys/fs/cgroup"), &entry.scope)?;
+            let path = match super::wake::recorded_scope(Path::new("/sys/fs/cgroup"), &entry.scope)
+            {
+                Ok(path) => path,
+                Err(error) => {
+                    let reason = swap_error_reason(&error);
+                    if record_transient_verdict(
+                        store.runtime_paths(),
+                        &request.kind,
+                        &request.agent_id,
+                        StageSlot::Swap,
+                        &reason,
+                        Some(agent_rested_at),
+                        now,
+                    ) {
+                        append_hold_assist(
+                            request,
+                            idle_secs,
+                            &reason,
+                            Some(error.to_string()),
+                            &mut append_assist,
+                        );
+                    }
+                    return Err(error);
+                }
+            };
             let result = deepen_and_record_with(
                 store.paths(),
                 &entry,
@@ -1079,9 +1271,25 @@ pub(super) fn run_request_with_swap(
                 |bytes| reclaim(&path, bytes),
             );
             match result {
-                Ok(None) => Ok(()),
+                Ok(None) => {
+                    record_transient_verdict(
+                        store.runtime_paths(),
+                        &request.kind,
+                        &request.agent_id,
+                        StageSlot::Swap,
+                        "deepen skipped",
+                        Some(agent_rested_at),
+                        now,
+                    );
+                    Ok(())
+                }
                 Ok(Some(report)) => {
-                    clear_hold_pacing(store.runtime_paths(), &request.kind, &request.agent_id);
+                    clear_verdict_slot(
+                        store.runtime_paths(),
+                        &request.kind,
+                        &request.agent_id,
+                        StageSlot::Swap,
+                    );
                     append_assist(AssistRecord {
                         at: jiff::Timestamp::now(),
                         assist: Assist::Hibernate {
@@ -1099,19 +1307,24 @@ pub(super) fn run_request_with_swap(
                     Ok(())
                 }
                 Err(error) => {
-                    let reason = if matches!(error, HibernateErr::Cgroup(CgroupErr::FreezeTimeout))
-                    {
-                        "FreezeTimeout".into()
-                    } else {
-                        error.to_string()
-                    };
-                    report_hold_with(
+                    let reason = swap_error_reason(&error);
+                    if record_transient_verdict(
                         store.runtime_paths(),
-                        request,
+                        &request.kind,
+                        &request.agent_id,
+                        StageSlot::Swap,
                         &reason,
-                        Some(error.to_string()),
-                        &mut append_assist,
-                    );
+                        Some(agent_rested_at),
+                        now,
+                    ) {
+                        append_hold_assist(
+                            request,
+                            idle_secs,
+                            &reason,
+                            Some(error.to_string()),
+                            &mut append_assist,
+                        );
+                    }
                     Err(error)
                 }
             }
@@ -1119,26 +1332,85 @@ pub(super) fn run_request_with_swap(
     }
 }
 
-fn record_unload_refusal(
-    runtime: &crate::RuntimePaths,
-    kind: &AgentKind,
-    agent_id: &AgentSessionId,
-    at: jiff::Timestamp,
-) {
-    let path = fire_record_path(runtime, kind, agent_id);
-    let mut record = read_fire_record(&path);
-    record.unload_refused_at = Some(at);
-    if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &record) {
-        tracing::debug!(%error, "failed to record the refused unload");
+fn swap_error_reason(error: &HibernateErr) -> String {
+    if matches!(error, HibernateErr::Cgroup(CgroupErr::FreezeTimeout)) {
+        "FreezeTimeout".into()
+    } else {
+        error.to_string()
     }
 }
 
-fn clear_hold_pacing(runtime: &crate::RuntimePaths, kind: &AgentKind, agent_id: &AgentSessionId) {
-    let record_path = fire_record_path(runtime, kind, agent_id);
-    let mut pacing = read_fire_record(&record_path);
-    pacing.hold = None;
-    if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&record_path, &pacing) {
-        tracing::debug!(%error, "failed to clear hibernation hold pacing");
+pub(super) fn record_verdict_slot(
+    runtime: &crate::RuntimePaths,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    slot: StageSlot,
+    verdict: StageVerdict,
+) -> bool {
+    let path = verdict_record_path(runtime, kind, agent_id);
+    let mut record = read_verdict_record(&path);
+    let target = record.slot_mut(slot);
+    let changed = target.as_ref().map(|prev| prev.reason.as_str()) != Some(verdict.reason.as_str());
+    *target = Some(verdict);
+    if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &record) {
+        tracing::debug!(%error, "failed to record hibernation verdict");
+    }
+    changed
+}
+
+pub(super) fn record_transient_verdict(
+    runtime: &crate::RuntimePaths,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    slot: StageSlot,
+    reason: &str,
+    agent_rested_at: Option<jiff::Timestamp>,
+    now: jiff::Timestamp,
+) -> bool {
+    let path = verdict_record_path(runtime, kind, agent_id);
+    let mut record = read_verdict_record(&path);
+    let target = record.slot_mut(slot);
+    let changed = target.as_ref().map(|prev| prev.reason.as_str()) != Some(reason);
+    let attempts = match target.as_ref() {
+        Some(StageVerdict {
+            recorded_at,
+            class: VerdictClass::Transient { attempts, .. },
+            ..
+        }) if agent_rested_at.is_none_or(|rested| *recorded_at >= rested) => {
+            attempts.saturating_add(1)
+        }
+        _ => 1,
+    };
+    let retry_at = now
+        .checked_add(transient_backoff(attempts))
+        .unwrap_or(jiff::Timestamp::MAX);
+    *target = Some(StageVerdict {
+        reason: reason.to_owned(),
+        recorded_at: now,
+        class: VerdictClass::Transient { attempts, retry_at },
+    });
+    if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &record) {
+        tracing::debug!(%error, "failed to record hibernation verdict");
+    }
+    changed
+}
+
+pub(super) fn clear_verdict_slot(
+    runtime: &crate::RuntimePaths,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    slot: StageSlot,
+) {
+    let path = verdict_record_path(runtime, kind, agent_id);
+    let mut record = read_verdict_record(&path);
+    if record.slot(slot).is_none() {
+        return;
+    }
+    *record.slot_mut(slot) = None;
+    if record.is_empty() {
+        let _ = std::fs::remove_file(&path);
+    } else if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &record) {
+        tracing::debug!(%error, "failed to clear hibernation verdict");
     }
 }
 
@@ -1150,23 +1422,20 @@ fn pane_focused(
     snapshot.focused_pane.as_ref() == Some(pane) || pane_focus_anchor_active(runtime, pane)
 }
 
-fn report_hold_with(
-    runtime: &crate::RuntimePaths,
+fn append_hold_assist(
     request: &HibernateHelperRequest,
+    idle_secs: u64,
     reason: &str,
     error: Option<String>,
     append_assist: &mut impl FnMut(AssistRecord),
 ) {
-    if !hold_changed(runtime, request, reason) {
-        return;
-    }
     append_assist(AssistRecord {
         at: jiff::Timestamp::now(),
         assist: Assist::Hibernate {
             kind: request.kind.clone(),
             agent_id: request.agent_id.clone(),
             label: request.label.clone(),
-            idle_secs: request.idle_secs,
+            idle_secs,
             frozen: false,
             unloaded: false,
             reclaimed_bytes: None,
@@ -1250,446 +1519,5 @@ fn deepen_and_record_with(
     Ok(Some(report))
 }
 
-fn hold_changed(
-    runtime: &crate::RuntimePaths,
-    request: &HibernateHelperRequest,
-    reason: &str,
-) -> bool {
-    let path = fire_record_path(runtime, &request.kind, &request.agent_id);
-    let mut record = read_fire_record(&path);
-    if record.hold.as_deref() == Some(reason) {
-        return false;
-    }
-    record.hold = Some(reason.into());
-    if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &record) {
-        tracing::debug!(%error, "failed to record hibernation hold pacing");
-    }
-    true
-}
-
 #[cfg(all(test, target_os = "linux"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn exec_wrapper_argv_names_rimz_by_any_path() {
-        let argv = |program: &str| -> Vec<String> {
-            [program, "agents", "exec", "--", "claude"]
-                .map(String::from)
-                .to_vec()
-        };
-        for program in [
-            "rimz",
-            "/usr/local/bin/rimz",
-            "./target/debug/rimz",
-            "target/debug/rimz",
-        ] {
-            assert!(is_rimz_exec_argv(&argv(program)), "{program}");
-        }
-        assert!(!is_rimz_exec_argv(&argv("./target/debug/rimz-dev")));
-    }
-
-    #[test]
-    fn an_automatic_unloads_assist_is_claimed_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let id = WorkspaceId::from_project_root(dir.path());
-        let runtime = crate::RuntimePaths::under(id, dir.path()).unwrap();
-        let kind = AgentKind::new_unchecked("claude");
-        let agent_id = AgentSessionId::from("sess-1");
-        assert!(
-            claim_unload_assist(&runtime, &kind, &agent_id, 500).is_none(),
-            "a manual unload records no claim"
-        );
-        crate::disk::atomic::write_temp_then_rename_cache(
-            &unload_count_path(&runtime, &kind, &agent_id),
-            &UnloadCount {
-                kind: kind.clone(),
-                agent_id: agent_id.clone(),
-                label: "@worker".into(),
-                idle_secs: 60,
-                prior_reclaimed: 200,
-            },
-        )
-        .unwrap();
-        let assist = claim_unload_assist(&runtime, &kind, &agent_id, 500).expect("first claim");
-        assert!(matches!(
-            assist.assist,
-            Assist::Hibernate {
-                unloaded: true,
-                reclaimed_bytes: Some(300),
-                ..
-            }
-        ));
-        assert!(
-            claim_unload_assist(&runtime, &kind, &agent_id, 500).is_none(),
-            "the wrapper and the helper never both count one unload"
-        );
-    }
-
-    #[test]
-    fn current_focus_intent_holds_before_the_published_frame_catches_up() {
-        use crate::mux::focus_anchor::{FocusAnchor, FocusIntentState, FocusOrigin};
-        let dir = tempfile::tempdir().unwrap();
-        let id = WorkspaceId::from_project_root(dir.path());
-        let runtime = crate::RuntimePaths::under(id.clone(), dir.path()).unwrap();
-        let pane: PaneId = "tmux:%3".parse().unwrap();
-        let now = crate::utils::time::unix_now_ms();
-        let snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
-            id,
-            vec![],
-            jiff::Timestamp::now(),
-        );
-        let anchor = FocusAnchor {
-            nonce: crate::ids::FocusNonce::new(),
-            session_name: "room".into(),
-            pane_id: pane.clone(),
-            origin: FocusOrigin::User,
-            repair_generation: None,
-            input_at_ms: None,
-            issued_at_ms: now,
-            applied_at_ms: None,
-            state: FocusIntentState::Requested,
-            pre_action: vec![],
-            source_pane: None,
-            placement: None,
-            order: None,
-        };
-        crate::mux::focus_anchor::store(&runtime, &anchor).unwrap();
-        assert!(
-            pane_focused(&runtime, &snapshot, &pane),
-            "locked decision must see focus intent absent from the raw store snapshot"
-        );
-    }
-
-    fn fixture() -> (
-        tempfile::TempDir,
-        crate::StatePaths,
-        crate::RuntimePaths,
-        ScopePath,
-        Entry,
-        HibernateHelperRequest,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        let id = WorkspaceId::from_project_root(dir.path());
-        let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
-        let runtime = crate::RuntimePaths::under(id.clone(), &dir.path().join("runtime")).unwrap();
-        let uid = nix::unistd::Uid::current().as_raw();
-        let scope = ScopePath::from_cgroup(
-            dir.path(),
-            &format!(
-                "0::/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{}test.scope",
-                scope_prefix(&id)
-            ),
-        )
-        .unwrap();
-        std::fs::create_dir_all(scope.as_path()).unwrap();
-        std::fs::write(scope.as_path().join("cgroup.freeze"), "0").unwrap();
-        std::fs::write(scope.as_path().join("cgroup.events"), "frozen 1\n").unwrap();
-        std::fs::write(
-            scope.as_path().join("memory.stat"),
-            "anon 600\nfile 20\nworkingset_refault_anon 0\nworkingset_refault_file 0\n",
-        )
-        .unwrap();
-        let request = HibernateHelperRequest {
-            workspace_id: id,
-            kind: AgentKind::new_unchecked("claude"),
-            agent_id: "session".into(),
-            pane_id: "tmux:%3".parse().unwrap(),
-            label: "@coder".into(),
-            root_pid: 10,
-            idle_secs: 600,
-        };
-        let entry = Entry {
-            kind: request.kind.clone(),
-            agent_id: request.agent_id.clone(),
-            pane_id: request.pane_id.clone(),
-            scope: scope.as_path().into(),
-            provider_pid: 10,
-            frozen_at: jiff::Timestamp::UNIX_EPOCH,
-            anon_at_freeze: 0,
-            step: 0,
-            wake_error: None,
-            reclaimed_bytes: 0,
-            stage: Stage::Swap,
-            unloaded_at: None,
-            wrapper_pid: None,
-            wrapper_start: None,
-        };
-        (dir, paths, runtime, scope, entry, request)
-    }
-
-    #[test]
-    fn wake_during_reclaim_waits_for_publication_and_thaws() {
-        let (dir, paths, _runtime, scope, entry, _request) = fixture();
-        std::thread::scope(|threads| {
-            let (started_tx, started_rx) = std::sync::mpsc::channel();
-            let (done_tx, done_rx) = std::sync::mpsc::channel();
-            let pane = entry.pane_id.clone();
-            freeze_and_record_with(
-                &paths,
-                entry,
-                &scope,
-                HibernateConfig::default().schedule().unwrap(),
-                || Ok(true),
-                |_| {
-                    let paths = &paths;
-                    let root = dir.path();
-                    threads.spawn(move || {
-                        started_tx.send(()).unwrap();
-                        let result = super::super::wake::wake_pane_in(paths, &pane, root);
-                        done_tx.send(result).unwrap();
-                    });
-                    started_rx.recv().unwrap();
-                    // Let the wake reach the transaction while reclaim is still in flight.
-                    assert!(
-                        done_rx
-                            .recv_timeout(std::time::Duration::from_millis(100))
-                            .is_err()
-                    );
-                    Ok(ReclaimReport {
-                        before: 400,
-                        after: 100,
-                    })
-                },
-            )
-            .unwrap();
-            assert!(matches!(
-                done_rx.recv().unwrap().unwrap(),
-                super::super::wake::Woken::Thawed { .. }
-            ));
-        });
-        assert_eq!(
-            std::fs::read_to_string(scope.as_path().join("cgroup.freeze")).unwrap(),
-            "0"
-        );
-        assert!(crate::store::hibernate::read(&paths).is_empty());
-    }
-
-    #[test]
-    fn record_is_published_only_after_freeze_and_successful_reclaim() {
-        let (_dir, paths, _runtime, scope, entry, _request) = fixture();
-        let report = freeze_and_record_with(
-            &paths,
-            entry,
-            &scope,
-            HibernateConfig::default().schedule().unwrap(),
-            || Ok(true),
-            |bytes| {
-                assert_eq!(bytes, 300);
-                assert_eq!(
-                    std::fs::read_to_string(scope.as_path().join("cgroup.freeze")).unwrap(),
-                    "1"
-                );
-                assert!(crate::store::hibernate::read(&paths).is_empty());
-                Ok(ReclaimReport {
-                    before: 400,
-                    after: 100,
-                })
-            },
-        )
-        .unwrap()
-        .unwrap();
-        let records = crate::store::hibernate::read(&paths);
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].reclaimed_bytes, 300);
-        assert_eq!(records[0].anon_at_freeze, 600);
-        assert_eq!(records[0].step, 0);
-        assert!(records[0].frozen_at > jiff::Timestamp::UNIX_EPOCH);
-        assert_eq!(
-            report,
-            ReclaimReport {
-                before: 400,
-                after: 100
-            }
-        );
-    }
-
-    #[test]
-    fn reclaim_and_publication_failures_thaw_without_a_record() {
-        for publication in [false, true] {
-            let (_dir, paths, _runtime, scope, entry, _request) = fixture();
-            if publication {
-                std::fs::create_dir_all(&paths.hibernation).unwrap();
-            }
-            let result = freeze_and_record_with(
-                &paths,
-                entry,
-                &scope,
-                HibernateConfig::default().schedule().unwrap(),
-                || Ok(true),
-                |_| {
-                    if publication {
-                        Ok(ReclaimReport {
-                            before: 400,
-                            after: 100,
-                        })
-                    } else {
-                        Err(std::io::Error::other("reclaim failed").into())
-                    }
-                },
-            );
-            assert!(result.is_err());
-            assert_eq!(
-                std::fs::read_to_string(scope.as_path().join("cgroup.freeze")).unwrap(),
-                "0"
-            );
-            assert!(crate::store::hibernate::read(&paths).is_empty());
-        }
-    }
-
-    #[test]
-    fn assists_for_holds_are_paced_by_changes_in_reason() {
-        let (_dir, _paths, runtime, _scope, _entry, request) = fixture();
-        assert!(hold_changed(&runtime, &request, "NoScope"));
-        assert!(!hold_changed(&runtime, &request, "NoScope"));
-        assert!(hold_changed(&runtime, &request, "ForeignProcess"));
-        assert!(!hold_changed(&runtime, &request, "ForeignProcess"));
-        assert!(hold_changed(&runtime, &request, "NoScope"));
-    }
-
-    #[test]
-    fn deepen_advances_once_per_due_step_and_preserves_the_stretch() {
-        let (_dir, paths, _runtime, scope, mut entry, _request) = fixture();
-        entry.anon_at_freeze = 600;
-        entry.reclaimed_bytes = 300;
-        crate::store::hibernate::record(&paths, entry.clone()).unwrap();
-        let schedule = HibernateConfig::default().schedule().unwrap();
-        for (step, seconds, bytes) in [(1, 1800, 400), (2, 3600, 500), (3, 5400, 600)] {
-            let now = jiff::Timestamp::from_second(seconds).unwrap();
-            assert!(
-                deepen_and_record_with(&paths, &entry, &scope, schedule, now, |requested| {
-                    assert_eq!(requested, bytes);
-                    Ok(ReclaimReport {
-                        before: 100,
-                        after: 50,
-                    })
-                })
-                .unwrap()
-                .is_some()
-            );
-            let recorded = crate::store::hibernate::read(&paths).remove(0);
-            assert_eq!(recorded.step, step);
-            assert_eq!(recorded.reclaimed_bytes, 300 + 50 * u64::from(step));
-            assert_eq!(recorded.frozen_at, entry.frozen_at);
-            assert!(
-                deepen_and_record_with(&paths, &entry, &scope, schedule, now, |_| panic!(
-                    "duplicate step"
-                ))
-                .unwrap()
-                .is_none()
-            );
-        }
-    }
-
-    #[test]
-    fn equal_schedule_reclaims_all_at_freeze_and_zero_requests_advance() {
-        let (_dir, paths, _runtime, scope, entry, _request) = fixture();
-        let immediate = HibernateConfig {
-            after: "30m".into(),
-            deep_after: "30m".into(),
-            ..Default::default()
-        }
-        .schedule()
-        .unwrap();
-        freeze_and_record_with(
-            &paths,
-            entry,
-            &scope,
-            immediate,
-            || Ok(true),
-            |bytes| {
-                assert_eq!(bytes, 600);
-                Ok(ReclaimReport {
-                    before: 600,
-                    after: 0,
-                })
-            },
-        )
-        .unwrap();
-        let mut entry = crate::store::hibernate::read(&paths).remove(0);
-        entry.frozen_at = jiff::Timestamp::UNIX_EPOCH;
-        crate::store::hibernate::record(&paths, entry.clone()).unwrap();
-        std::fs::write(
-            scope.as_path().join("memory.stat"),
-            "anon 0\nfile 20\nworkingset_refault_anon 0\nworkingset_refault_file 0\n",
-        )
-        .unwrap();
-        assert!(
-            deepen_and_record_with(
-                &paths,
-                &entry,
-                &scope,
-                HibernateConfig::default().schedule().unwrap(),
-                jiff::Timestamp::from_second(1800).unwrap(),
-                |bytes| {
-                    assert_eq!(bytes, 0);
-                    Ok(ReclaimReport {
-                        before: 20,
-                        after: 20,
-                    })
-                }
-            )
-            .unwrap()
-            .is_some()
-        );
-        assert_eq!(crate::store::hibernate::read(&paths)[0].step, 1);
-    }
-
-    #[test]
-    fn deepen_does_not_republish_after_a_wake_during_reclaim() {
-        let (_dir, paths, _runtime, scope, entry, _request) = fixture();
-        crate::store::hibernate::record(&paths, entry.clone()).unwrap();
-        let result = deepen_and_record_with(
-            &paths,
-            &entry,
-            &scope,
-            HibernateConfig::default().schedule().unwrap(),
-            jiff::Timestamp::from_second(5400).unwrap(),
-            |_| {
-                std::fs::write(scope.as_path().join("cgroup.events"), "frozen 0\n").unwrap();
-                crate::store::hibernate::withdraw(&paths, &entry.kind, &entry.agent_id).unwrap();
-                Ok(ReclaimReport {
-                    before: 600,
-                    after: 0,
-                })
-            },
-        )
-        .unwrap();
-        assert!(
-            result.is_none(),
-            "a thawed scope must not complete a deepen"
-        );
-        assert!(crate::store::hibernate::read(&paths).is_empty());
-    }
-
-    #[test]
-    fn deepen_withdraws_stale_entries_and_never_recreates_a_woken_entry() {
-        for state in ["thawed", "missing", "withdrawn"] {
-            let (_dir, paths, _runtime, scope, entry, _request) = fixture();
-            crate::store::hibernate::record(&paths, entry.clone()).unwrap();
-            match state {
-                "thawed" => {
-                    std::fs::write(scope.as_path().join("cgroup.events"), "frozen 0\n").unwrap()
-                }
-                "missing" => std::fs::remove_dir_all(scope.as_path()).unwrap(),
-                _ => {
-                    crate::store::hibernate::withdraw(&paths, &entry.kind, &entry.agent_id)
-                        .unwrap();
-                }
-            }
-            assert!(
-                deepen_and_record_with(
-                    &paths,
-                    &entry,
-                    &scope,
-                    HibernateConfig::default().schedule().unwrap(),
-                    jiff::Timestamp::from_second(1800).unwrap(),
-                    |_| panic!("stale entry reclaimed")
-                )
-                .unwrap()
-                .is_none()
-            );
-            assert!(crate::store::hibernate::read(&paths).is_empty(), "{state}");
-        }
-    }
-}
+mod tests;
