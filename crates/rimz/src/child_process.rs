@@ -41,7 +41,9 @@ pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
             cmd.env(crate::config::Isolation::HOST_MNT_NS_ENV, ns);
         }
     }
-    cmd.env_remove(LAUNCH_ANSWERS_ENV);
+    if crate::utils::env::var_os(LAUNCH_ANSWERS_ENV).is_some() {
+        cmd.env_remove(LAUNCH_ANSWERS_ENV);
+    }
     cmd
 }
 
