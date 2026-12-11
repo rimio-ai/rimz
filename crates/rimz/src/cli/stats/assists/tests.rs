@@ -98,14 +98,10 @@ fn category_modes_distinguish_requests_from_effects_and_label_parked_time() {
     assert_eq!(timeline["Auto-redeem:"], "1,002 (1,001 resets)");
     assert_eq!(timeline["Auto-resume:"], "2 (1,240 agents)");
 
-    let stats = AssistStats {
-        rollup,
-        ..Default::default()
-    };
     let mut lines = Vec::new();
     panel_lines(
         &mut lines,
-        &stats,
+        &rollup,
         113,
         "Assists",
         render::palette::header(),

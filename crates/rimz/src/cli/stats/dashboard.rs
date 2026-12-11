@@ -105,25 +105,31 @@ const LADDER: [Fit; 14] = ladder();
 
 #[derive(Default)]
 pub(super) struct TabAssists {
-    pub(super) tabs: [AssistStats; 4],
+    pub(super) tabs: [assists::AssistRollup; 4],
     pub(super) earliest: Option<Timestamp>,
     pub(super) starts: [Option<Timestamp>; 4],
 }
 
 impl TabAssists {
-    pub(super) fn from_records(records: Vec<AssistRecord>, now: Timestamp, timezone: &str) -> Self {
-        let starts = Window::TABS.map(|window| window.assist_since(now, timezone));
+    pub(super) fn window_starts(now: Timestamp, timezone: &str) -> [Option<Timestamp>; 4] {
+        Window::TABS.map(|window| window.assist_since(now, timezone))
+    }
+
+    pub(super) fn from_records(records: &[AssistRecord], starts: [Option<Timestamp>; 4]) -> Self {
+        let offsets = starts.map(|start| {
+            records.partition_point(|record| start.is_some_and(|start| record.at < start))
+        });
+        let base = offsets.into_iter().min().unwrap_or(records.len());
+        let events = records[base..]
+            .iter()
+            .cloned()
+            .map(assists::AssistEvent::from_record)
+            .collect::<Vec<_>>();
         Self {
             earliest: records.first().map(|record| record.at),
             starts,
-            tabs: std::array::from_fn(|index| {
-                let start = starts[index];
-                let record_start =
-                    records.partition_point(|record| start.is_some_and(|start| record.at < start));
-                AssistStats::from_records(
-                    Window::TABS[index].label(),
-                    records[record_start..].to_vec(),
-                )
+            tabs: offsets.map(|offset| {
+                assists::AssistRollup::from_newest_first(events[offset - base..].iter().rev())
             }),
         }
     }
@@ -849,10 +855,8 @@ impl Dashboard<'_> {
             .iter()
             .position(|tab| *tab == active)
             .unwrap_or(0);
-        let entries = assists::category_rows(
-            &self.assists.tabs[index].rollup,
-            assists::CategoryMode::Dashboard,
-        );
+        let entries =
+            assists::category_rows(&self.assists.tabs[index], assists::CategoryMode::Dashboard);
         if entries.is_empty() {
             return Vec::new();
         }

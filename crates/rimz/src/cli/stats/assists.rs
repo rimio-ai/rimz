@@ -472,8 +472,39 @@ impl AssistStats {
         events.sort_by_key(AssistEvent::at);
         events.reverse();
 
-        let mut rollup = AssistRollup::default();
-        for event in &events {
+        let rollup = AssistRollup::from_newest_first(&events);
+        Self {
+            window: window.into(),
+            rollup,
+            events,
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    pub(super) fn timeline(&self, limit: usize, all: bool) -> (Vec<&AssistEvent>, usize) {
+        let mut events: Vec<_> = self
+            .events
+            .iter()
+            .filter(|event| all || event.outcome() == AssistOutcome::TookEffect)
+            .collect();
+        let shown = if limit == 0 {
+            events.len()
+        } else {
+            limit.min(events.len())
+        };
+        let older = events.len() - shown;
+        events.truncate(shown);
+        (events, older)
+    }
+}
+
+impl AssistRollup {
+    pub(super) fn from_newest_first<'a>(events: impl IntoIterator<Item = &'a AssistEvent>) -> Self {
+        let mut rollup = Self::default();
+        for event in events {
             if let AssistEvent::Hibernate {
                 kind,
                 agent_id,
@@ -566,31 +597,7 @@ impl AssistStats {
                 }
             }
         }
-        Self {
-            window: window.into(),
-            rollup,
-            events,
-        }
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.events.is_empty()
-    }
-
-    pub(super) fn timeline(&self, limit: usize, all: bool) -> (Vec<&AssistEvent>, usize) {
-        let mut events: Vec<_> = self
-            .events
-            .iter()
-            .filter(|event| all || event.outcome() == AssistOutcome::TookEffect)
-            .collect();
-        let shown = if limit == 0 {
-            events.len()
-        } else {
-            limit.min(events.len())
-        };
-        let older = events.len() - shown;
-        events.truncate(shown);
-        (events, older)
+        rollup
     }
 }
 
@@ -697,7 +704,7 @@ impl AssistEvent {
         }
     }
 
-    fn from_record(record: AssistRecord) -> Self {
+    pub(super) fn from_record(record: AssistRecord) -> Self {
         match record.assist {
             Assist::UntrustedCwdFallback {
                 kind,
@@ -1341,12 +1348,12 @@ impl Window {
 
 pub(super) fn panel_lines(
     lines: &mut Vec<String>,
-    stats: &AssistStats,
+    rollup: &AssistRollup,
     panel_width: usize,
     title: &str,
     title_style: anstyle::Style,
 ) {
-    let rows = category_rows(&stats.rollup, CategoryMode::Dashboard);
+    let rows = category_rows(rollup, CategoryMode::Dashboard);
     if rows.is_empty() {
         return;
     }
