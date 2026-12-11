@@ -2541,7 +2541,7 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 26,
+          "supplied": 27,
           "applicable": 39
         },
         "live_figures": {
@@ -2549,7 +2549,7 @@
           "applicable": 15
         },
         "history": {
-          "supplied": 12,
+          "supplied": 13,
           "applicable": 14
         },
         "account": {
@@ -2557,11 +2557,11 @@
           "applicable": 14
         },
         "asks": {
-          "supplied": 18,
+          "supplied": 20,
           "applicable": 25
         },
         "subagents": {
-          "supplied": 2,
+          "supplied": 19,
           "applicable": 22
         },
         "control": {
@@ -2743,6 +2743,26 @@
               "unmet": []
             },
             {
+              "scenario": "background_script",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "background_shells",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "child_compaction",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "child_permission",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "clean_exit",
               "provenance": "captured",
               "unmet": []
@@ -2778,6 +2798,11 @@
               "unmet": []
             },
             {
+              "scenario": "interrupted_subagent",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "manual_compact",
               "provenance": "captured",
               "unmet": []
@@ -2798,6 +2823,11 @@
               "unmet": []
             },
             {
+              "scenario": "native_subagent",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "network_permission",
               "provenance": "captured",
               "unmet": []
@@ -2813,7 +2843,17 @@
               "unmet": []
             },
             {
+              "scenario": "overload_pause",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "parent_parked_child",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "parked_keeps_ask",
               "provenance": "captured",
               "unmet": []
             },
@@ -2869,6 +2909,11 @@
             },
             {
               "scenario": "spend_project_origin",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "subagent_turn_dedup",
               "provenance": "captured",
               "unmet": []
             },
@@ -3062,7 +3107,9 @@
               "state": "untested"
             },
             "state.overload_pauses": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "overload_pause",
+              "provenance": "captured"
             },
             "state.late_tool_ignored": {
               "state": "untested"
@@ -3214,7 +3261,9 @@
               "provenance": "captured"
             },
             "history.subagent_historical_spend": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "captured"
             },
             "history.stats_tool_counts": {
               "state": "observed",
@@ -3345,7 +3394,9 @@
               "state": "untested"
             },
             "asks.parked_keeps_ask": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "parked_keeps_ask",
+              "provenance": "captured"
             },
             "asks.resume_clears_stale_ask": {
               "state": "observed",
@@ -3353,7 +3404,9 @@
               "provenance": "captured"
             },
             "asks.child_permission_attributed": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "child_permission",
+              "provenance": "captured"
             },
             "asks.child_question_ask_id": {
               "state": "untested"
@@ -3370,28 +3423,44 @@
               "state": "untested"
             },
             "subagents.child_appears_at_start": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "captured"
             },
             "subagents.child_settles_on_stop": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "captured"
             },
             "subagents.interrupted_child_stops": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "interrupted_subagent",
+              "provenance": "captured"
             },
             "subagents.child_name_or_type": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "captured"
             },
             "subagents.child_task_description": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "captured"
             },
             "subagents.child_model": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "captured"
             },
             "subagents.child_effort": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "captured"
             },
             "subagents.child_own_tokens": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "captured"
             },
             "subagents.child_lifecycle_states": {
               "state": "untested"
@@ -3400,16 +3469,24 @@
               "state": "untested"
             },
             "subagents.child_tool_credit": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "captured"
             },
             "subagents.child_compacting_isolated": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "child_compaction",
+              "provenance": "captured"
             },
             "subagents.replayed_turn_deduped": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "subagent_turn_dedup",
+              "provenance": "captured"
             },
             "subagents.child_dollar_cost": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "captured"
             },
             "subagents.parent_parked_on_child": {
               "state": "observed",
@@ -3422,19 +3499,29 @@
               "provenance": "captured"
             },
             "subagents.background_shells_listed": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "background_shells",
+              "provenance": "captured"
             },
             "subagents.background_shell_removed": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "background_shells",
+              "provenance": "captured"
             },
             "subagents.background_script_shown": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "background_script",
+              "provenance": "captured"
             },
             "subagents.heading_count_and_cost": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "captured"
             },
             "subagents.child_compaction_count": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "child_compaction",
+              "provenance": "captured"
             },
             "subagents.child_clears_parent_wait": {
               "state": "untested"

@@ -1,0 +1,1983 @@
+{
+  "adapter": "claude",
+  "version": "2.1.345",
+  "scenario": "background_script",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #schema, #field-reference, #transcript-jsonl); captured 2026-12-11 from Claude Code 2.1.345, an interactive code-mode session (CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1, --tools Bash,Read,Grep,Glob,LS,Edit,Write,Skill,REPL,Poll,ToolSearch,AskUserQuestion) on model claude-haiku-5-5 (--model haiku), --permission-mode auto. One REPL script awaited a 33 s shell command and then called AskUserQuestion; the question was answered in the pane with its first option (Red) about 84 s after it opened, and the turn then ended on its own. The checkpoint that follows statusline frame 5 carries its own clock, 30.3 s after that frame, while the script was still running and before the next event. A SubagentStop hook with an empty agent_type follows a Stop: it names an agent transcript file that never reached the disk, so no step stages that file. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Transcript rows keep the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
+  "clock_epoch": "2026-12-11T19:34:09Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 256,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "effort": {
+            "level": "medium"
+          },
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0,
+            "total_duration_ms": 1187,
+            "total_api_duration_ms": 0,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "context_window_size": 1000000,
+            "current_usage": null,
+            "used_percentage": null,
+            "remaining_percentage": null
+          },
+          "exceeds_200k_tokens": false,
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 260,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "hook_event_name": "SessionStart",
+          "source": "startup",
+          "model": "claude-haiku-5-5"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1268,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045002",
+          "permission_mode": "auto",
+          "hook_event_name": "UserPromptSubmit",
+          "prompt": "Call REPL once with code: await $`sleep 33`; await tools.AskUserQuestion({questions:[{question:'Which color?',header:'Color',options:[{label:'Red',description:'Choose red.'},{label:'Blue',description:'Choose blue.'}],multiSelect:false}]}) -- then reply only the word done."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1422,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+        "rows": [
+          {
+            "parentUuid": null,
+            "isSidechain": false,
+            "promptId": "00000000-0000-4000-8000-000000045002",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": "Call REPL once with code: await $`sleep 33`; await tools.AskUserQuestion({questions:[{question:'Which color?',header:'Color',options:[{label:'Red',description:'Choose red.'},{label:'Blue',description:'Choose blue.'}],multiSelect:false}]}) -- then reply only the word done."
+            },
+            "uuid": "00000000-0000-4000-8000-000000045003",
+            "timestamp": "2026-12-11T19:34:10.250Z",
+            "permissionMode": "auto",
+            "origin": {
+              "kind": "human"
+            },
+            "promptSource": "typed",
+            "turnOrigin": "human",
+            "turnPromptId": "00000000-0000-4000-8000-000000045002",
+            "turnPosition": {
+              "promptIndex": 1,
+              "turnIndex": 1
+            },
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000045001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "type": "api-request",
+            "sessionId": "00000000-0000-4000-8000-000000045001",
+            "id": "00000000-0000-4000-8000-000000045004",
+            "timestamp": "2026-12-11T19:34:10.352Z",
+            "version": "2.1.345",
+            "querySource": "repl_main_thread",
+            "shapeHash": "0000000000000000000000000000000000000000000000000000000000000005",
+            "params": {
+              "model": "claude-haiku-5-5",
+              "betas": [
+                "oauth-2025-04-20",
+                "interleaved-thinking-2025-05-14",
+                "context-management-2025-06-27",
+                "prompt-caching-scope-2026-01-05",
+                "claude-code-20250219",
+                "per-turn-control-2026-07-01",
+                "mid-conversation-tool-changes-2026-07-01",
+                "inline-tools-2026-09-15",
+                "advisor-tool-2026-03-01",
+                "thinking-token-count-2026-05-13",
+                "mid-conversation-system-clear-at-2026-08-21",
+                "effort-2025-11-24",
+                "dangerous-tool-use-2026-09-03",
+                "thinking-binding-controls-2026-08-01",
+                "thinking-display-updates-2026-08-18",
+                "afk-mode-2026-01-31",
+                "extended-cache-ttl-2025-04-11",
+                "cache-diagnosis-2026-04-07",
+                "message-threads-2026-12-01"
+              ],
+              "max_tokens": 128000,
+              "thinking": {
+                "type": "adaptive",
+                "display": "updates"
+              },
+              "context_management": {
+                "edits": [
+                  {
+                    "type": "clear_thinking_20251015",
+                    "keep": "all"
+                  }
+                ]
+              },
+              "output_config": {
+                "effort": "medium"
+              }
+            },
+            "thread": {
+              "type": "create"
+            },
+            "echoWireToolInputs": true,
+            "keep": 0,
+            "tail": [
+              "0000000000000000000000000000000000000000000000000000000000000006",
+              "0000000000000000000000000000000000000000000000000000000000000007"
+            ],
+            "account": "<redacted>",
+            "cacheControl": [
+              {
+                "path": [
+                  "system",
+                  1
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h",
+                  "scope": "global"
+                }
+              },
+              {
+                "path": [
+                  "system",
+                  2
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              },
+              {
+                "path": [
+                  "messages",
+                  1,
+                  "content",
+                  0
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              }
+            ],
+            "requestDigest": "0000000000000000000000000000000000000000000000000000000000000008"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2317,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045002",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "REPL AskUserQuestion color test",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.0001416,
+            "total_duration_ms": 3277,
+            "total_api_duration_ms": 697,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "context_window_size": 1000000,
+            "current_usage": null,
+            "used_percentage": null,
+            "remaining_percentage": null
+          },
+          "exceeds_200k_tokens": false,
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4362,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045002",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "REPL AskUserQuestion color test",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.0001416,
+            "total_duration_ms": 5323,
+            "total_api_duration_ms": 697,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 17462,
+            "total_output_tokens": 4,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 4,
+              "cache_creation_input_tokens": 17460,
+              "cache_read_input_tokens": 0
+            },
+            "used_percentage": 4,
+            "remaining_percentage": 96
+          },
+          "exceeds_200k_tokens": false,
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4540,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045002",
+          "permission_mode": "auto",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "PreToolUse",
+          "tool_name": "REPL",
+          "tool_input": {
+            "code": "await $`sleep 33`;\nawait tools.AskUserQuestion({questions:[{question:'Which color?',header:'Color',options:[{label:'Red',description:'Choose red.'},{label:'Blue',description:'Choose blue.'}],multiSelect:false}]});",
+            "description": "Wait 33 seconds then ask the color question"
+          },
+          "tool_use_id": "toolu_sample_0009"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "shown_scripts": []
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4839,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045002",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "REPL AskUserQuestion color test",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.0001416,
+            "total_duration_ms": 5800,
+            "total_api_duration_ms": 697,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 17462,
+            "total_output_tokens": 4,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 4,
+              "cache_creation_input_tokens": 17460,
+              "cache_read_input_tokens": 0
+            },
+            "used_percentage": 4,
+            "remaining_percentage": 96
+          },
+          "exceeds_200k_tokens": false,
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4900,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045002",
+          "permission_mode": "auto",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "PreToolUse",
+          "tool_name": "Bash",
+          "tool_input": {
+            "command": "sleep 33"
+          },
+          "tool_use_id": "repl_00000000-0000-4000-8000-000000045010"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4985,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+        "rows": [
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000045011",
+            "isSidechain": false,
+            "message": {
+              "model": "claude-haiku-5-5",
+              "id": "msg_sample_0012",
+              "type": "message",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "thinking",
+                  "thinking": "",
+                  "signature": "sample-signature"
+                }
+              ],
+              "container": null,
+              "stop_reason": "tool_use",
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 2,
+                "cache_creation_input_tokens": 17460,
+                "cache_read_input_tokens": 0,
+                "output_tokens": 329,
+                "output_tokens_details": {
+                  "thinking_tokens": 154
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 17460,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "global",
+                "iterations": [
+                  {
+                    "input_tokens": 2,
+                    "output_tokens": 329,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 17460,
+                    "cache_creation": {
+                      "ephemeral_5m_input_tokens": 0,
+                      "ephemeral_1h_input_tokens": 17460
+                    },
+                    "type": "message"
+                  }
+                ],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "input_transformations": [],
+              "diagnostics": null,
+              "context_management": null
+            },
+            "thinkingDurationMs": 836,
+            "thinkingDisplay": "updates",
+            "serverClassifierRequest": "00000000-0000-4000-8000-000000045013",
+            "apiBlockIndex": 0,
+            "requestId": "req_sample_0014",
+            "requestRef": "00000000-0000-4000-8000-000000045004",
+            "requestedModel": "claude-haiku-5-5",
+            "promptCacheRequested": "1h",
+            "type": "assistant",
+            "uuid": "00000000-0000-4000-8000-000000045015",
+            "timestamp": "2026-12-11T19:34:13.051Z",
+            "advisorModel": "claude-opus-5-5",
+            "effort": "medium",
+            "perTurnEffort": "medium",
+            "madeBy": "model",
+            "session_id": "00000000-0000-4000-8000-000000045001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000045001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000045015",
+            "isSidechain": false,
+            "message": {
+              "model": "claude-haiku-5-5",
+              "id": "msg_sample_0012",
+              "type": "message",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_sample_0009",
+                  "name": "REPL",
+                  "input": {
+                    "code": "await $`sleep 33`;\nawait tools.AskUserQuestion({questions:[{question:'Which color?',header:'Color',options:[{label:'Red',description:'Choose red.'},{label:'Blue',description:'Choose blue.'}],multiSelect:false}]});",
+                    "description": "Wait 33 seconds then ask the color question"
+                  },
+                  "caller": {
+                    "type": "direct"
+                  }
+                }
+              ],
+              "container": null,
+              "stop_reason": "tool_use",
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 2,
+                "cache_creation_input_tokens": 17460,
+                "cache_read_input_tokens": 0,
+                "output_tokens": 329,
+                "output_tokens_details": {
+                  "thinking_tokens": 154
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 17460,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "global",
+                "iterations": [
+                  {
+                    "input_tokens": 2,
+                    "output_tokens": 329,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 17460,
+                    "cache_creation": {
+                      "ephemeral_5m_input_tokens": 0,
+                      "ephemeral_1h_input_tokens": 17460
+                    },
+                    "type": "message"
+                  }
+                ],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "input_transformations": [],
+              "diagnostics": null,
+              "context_management": null
+            },
+            "toolInputStreamMs": 474,
+            "wireToolInputs": {
+              "toolu_sample_0009": {
+                "code": "await $`sleep 33`;\nawait tools.AskUserQuestion({questions:[{question:'Which color?',header:'Color',options:[{label:'Red',description:'Choose red.'},{label:'Blue',description:'Choose blue.'}],multiSelect:false}]});",
+                "description": "Wait 33 seconds then ask the color question"
+              }
+            },
+            "serverClassifierRequest": "00000000-0000-4000-8000-000000045013",
+            "apiBlockIndex": 1,
+            "requestId": "req_sample_0014",
+            "requestRef": "00000000-0000-4000-8000-000000045004",
+            "requestedModel": "claude-haiku-5-5",
+            "promptCacheRequested": "1h",
+            "type": "assistant",
+            "uuid": "00000000-0000-4000-8000-000000045016",
+            "timestamp": "2026-12-11T19:34:13.527Z",
+            "advisorModel": "claude-opus-5-5",
+            "effort": "medium",
+            "perTurnEffort": "medium",
+            "madeBy": "model",
+            "session_id": "00000000-0000-4000-8000-000000045001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000045001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000045016",
+            "isSidechain": false,
+            "promptId": "00000000-0000-4000-8000-000000045002",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "tool_use_id": "toolu_sample_0009",
+                  "type": "tool_result",
+                  "content": "(dispatched #1)",
+                  "is_error": false
+                }
+              ]
+            },
+            "uuid": "00000000-0000-4000-8000-000000045017",
+            "timestamp": "2026-12-11T19:34:13.885Z",
+            "toolUseResult": {
+              "code": "await $`sleep 33`;\nawait tools.AskUserQuestion({questions:[{question:'Which color?',header:'Color',options:[{label:'Red',description:'Choose red.'},{label:'Blue',description:'Choose blue.'}],multiSelect:false}]});",
+              "result": "(dispatched #1)",
+              "stdout": "",
+              "stderr": "",
+              "evalId": 1,
+              "asyncDispatched": true
+            },
+            "serverClassifierContext": {
+              "request": "00000000-0000-4000-8000-000000045013",
+              "context": {
+                "git_state": {
+                  "cwd": "/workspace/sample",
+                  "root": null,
+                  "branch": null,
+                  "default_branch": null,
+                  "status": null,
+                  "visibility": {
+                    "origin": null,
+                    "push_remote": null,
+                    "remotes": [],
+                    "visibility_cache": []
+                  },
+                  "error": "not_a_repo"
+                },
+                "live_cwd": "/workspace/sample",
+                "platform": "linux"
+              }
+            },
+            "sourceToolAssistantUUID": "00000000-0000-4000-8000-000000045016",
+            "toolResultScreened": false,
+            "detachedToolUseIds": [
+              "toolu_sample_0009"
+            ],
+            "permissionDecision": {
+              "decision": "accept",
+              "source": "config",
+              "reasonType": "classifier"
+            },
+            "session_id": "00000000-0000-4000-8000-000000045001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000045001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5200,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045002",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "REPL AskUserQuestion color test",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.0037983,
+            "total_duration_ms": 6161,
+            "total_api_duration_ms": 4241,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 17462,
+            "total_output_tokens": 329,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 329,
+              "cache_creation_input_tokens": 17460,
+              "cache_read_input_tokens": 0
+            },
+            "used_percentage": 4,
+            "remaining_percentage": 96
+          },
+          "exceeds_200k_tokens": false,
+          "prompt_cache": {
+            "warm": true,
+            "caching_observed": true,
+            "ttl": "1h",
+            "expires_at": 1797021251,
+            "requests": 1,
+            "misses": 0,
+            "expected_rebuilds": 0,
+            "hit_ratio": 0,
+            "cache_write_tokens": 17460,
+            "miss_recache_tokens": 0,
+            "last_miss_at": null,
+            "last_miss_cause": null,
+            "miss_causes": {},
+            "recache_tokens_if_cold": 17462
+          },
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 35500,
+      "status": "running",
+      "shown_scripts": [
+        {
+          "label": "Wait 33 seconds then ask the color question",
+          "started_at_offset_ms": 4540
+        }
+      ]
+    },
+    {
+      "kind": "input",
+      "offset_ms": 38061,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045002",
+          "permission_mode": "auto",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "PostToolUse",
+          "tool_name": "Bash",
+          "tool_input": {
+            "command": "sleep 33"
+          },
+          "tool_response": {
+            "stdout": "",
+            "stderr": "",
+            "interrupted": false,
+            "isImage": false,
+            "noOutputExpected": false
+          },
+          "tool_use_id": "repl_00000000-0000-4000-8000-000000045010",
+          "duration_ms": 33110
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 38109,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045002",
+          "permission_mode": "auto",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "PreToolUse",
+          "tool_name": "AskUserQuestion",
+          "tool_input": {
+            "questions": [
+              {
+                "question": "Which color?",
+                "header": "Color",
+                "options": [
+                  {
+                    "label": "Red",
+                    "description": "Choose red."
+                  },
+                  {
+                    "label": "Blue",
+                    "description": "Choose blue."
+                  }
+                ],
+                "multiSelect": false
+              }
+            ]
+          },
+          "tool_use_id": "repl_00000000-0000-4000-8000-000000045018"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "waiting",
+      "open_ask": {
+        "state": "present",
+        "kind": "question",
+        "ordinal": 1
+      },
+      "shown_scripts": [],
+      "yielding_scripts": 1
+    },
+    {
+      "kind": "input",
+      "offset_ms": 38163,
+      "channel": {
+        "type": "hook",
+        "event": "PermissionRequest",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045002",
+          "permission_mode": "auto",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "PermissionRequest",
+          "tool_name": "AskUserQuestion",
+          "tool_input": {
+            "questions": [
+              {
+                "question": "Which color?",
+                "header": "Color",
+                "options": [
+                  {
+                    "label": "Red",
+                    "description": "Choose red."
+                  },
+                  {
+                    "label": "Blue",
+                    "description": "Choose blue."
+                  }
+                ],
+                "multiSelect": false
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 44161,
+      "channel": {
+        "type": "hook",
+        "event": "Notification",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045002",
+          "hook_event_name": "Notification",
+          "message": "Claude needs your permission",
+          "notification_type": "permission_prompt"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 122231,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045002",
+          "permission_mode": "auto",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "PostToolUse",
+          "tool_name": "AskUserQuestion",
+          "tool_input": {
+            "questions": [
+              {
+                "question": "Which color?",
+                "header": "Color",
+                "options": [
+                  {
+                    "label": "Red",
+                    "description": "Choose red."
+                  },
+                  {
+                    "label": "Blue",
+                    "description": "Choose blue."
+                  }
+                ],
+                "multiSelect": false
+              }
+            ],
+            "answers": {
+              "Which color?": "Red"
+            },
+            "annotations": {}
+          },
+          "tool_response": {
+            "questions": [
+              {
+                "question": "Which color?",
+                "header": "Color",
+                "options": [
+                  {
+                    "label": "Red",
+                    "description": "Choose red."
+                  },
+                  {
+                    "label": "Blue",
+                    "description": "Choose blue."
+                  }
+                ],
+                "multiSelect": false
+              }
+            ],
+            "answers": {
+              "Which color?": "Red"
+            },
+            "annotations": {}
+          },
+          "tool_use_id": "repl_00000000-0000-4000-8000-000000045018",
+          "duration_ms": 1
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "open_ask": {
+        "state": "absent"
+      },
+      "open_ask_event": "retired_other",
+      "retired_ask_ordinal": 1
+    },
+    {
+      "kind": "input",
+      "offset_ms": 122232,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045002",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "REPL AskUserQuestion color test",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.0037983,
+            "total_duration_ms": 123192,
+            "total_api_duration_ms": 4241,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 17462,
+            "total_output_tokens": 329,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 329,
+              "cache_creation_input_tokens": 17460,
+              "cache_read_input_tokens": 0
+            },
+            "used_percentage": 4,
+            "remaining_percentage": 96
+          },
+          "exceeds_200k_tokens": false,
+          "prompt_cache": {
+            "warm": true,
+            "caching_observed": true,
+            "ttl": "1h",
+            "expires_at": 1797021251,
+            "requests": 1,
+            "misses": 0,
+            "expected_rebuilds": 0,
+            "hit_ratio": 0,
+            "cache_write_tokens": 17460,
+            "miss_recache_tokens": 0,
+            "last_miss_at": null,
+            "last_miss_cause": null,
+            "miss_causes": {},
+            "recache_tokens_if_cold": 17462
+          },
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 122281,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045002",
+          "permission_mode": "auto",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "PostToolUse",
+          "tool_name": "REPL",
+          "tool_input": {
+            "code": "await $`sleep 33`;\nawait tools.AskUserQuestion({questions:[{question:'Which color?',header:'Color',options:[{label:'Red',description:'Choose red.'},{label:'Blue',description:'Choose blue.'}],multiSelect:false}]});",
+            "description": "Wait 33 seconds then ask the color question"
+          },
+          "tool_response": {
+            "code": "await $`sleep 33`;\nawait tools.AskUserQuestion({questions:[{question:'Which color?',header:'Color',options:[{label:'Red',description:'Choose red.'},{label:'Blue',description:'Choose blue.'}],multiSelect:false}]});",
+            "result": "{\n  questions: [\n    {\n      question: 'Which color?',\n      header: 'Color',\n      options: [\n        { label: 'Red', description: 'Choose red.' },\n        { label: 'Blue', description: 'Choose blue.' }\n      ],\n      multiSelect: false\n    }\n  ],\n  answers: { 'Which color?': 'Red' },\n  annotations: {}\n}",
+            "stdout": "",
+            "stderr": "",
+            "toolsUsed": [
+              "AskUserQuestion",
+              "Bash"
+            ]
+          },
+          "tool_use_id": "toolu_sample_0009",
+          "duration_ms": 117408
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 122422,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+        "rows": [
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000045019",
+            "isSidechain": false,
+            "type": "assistant",
+            "uuid": "00000000-0000-4000-8000-000000045020",
+            "timestamp": "2026-12-11T19:36:11.324Z",
+            "message": {
+              "diagnostics": null,
+              "id": "00000000-0000-4000-8000-000000045021",
+              "container": null,
+              "model": "<synthetic>",
+              "role": "assistant",
+              "stop_details": null,
+              "stop_reason": "stop_sequence",
+              "stop_sequence": "",
+              "type": "message",
+              "usage": {
+                "output_tokens_details": null,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": null,
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 0,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": null,
+                "iterations": null,
+                "speed": null,
+                "fallback_credit": null
+              },
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "repl_00000000-0000-4000-8000-000000045010",
+                  "name": "Bash",
+                  "input": {
+                    "command": "sleep 33"
+                  }
+                }
+              ],
+              "context_management": null
+            },
+            "isApiErrorMessage": false,
+            "isVirtual": true,
+            "visibleToRemoteClients": true,
+            "session_id": "00000000-0000-4000-8000-000000045001",
+            "madeBy": "other",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000045001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000045020",
+            "isSidechain": false,
+            "promptId": "00000000-0000-4000-8000-000000045002",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "repl_00000000-0000-4000-8000-000000045010",
+                  "content": "",
+                  "is_error": false
+                }
+              ]
+            },
+            "turnCompanion": true,
+            "isVirtual": true,
+            "uuid": "00000000-0000-4000-8000-000000045022",
+            "timestamp": "2026-12-11T19:36:11.324Z",
+            "toolUseResult": {
+              "stdout": "",
+              "stderr": "",
+              "interrupted": false,
+              "isImage": false,
+              "noOutputExpected": false
+            },
+            "permissionDecision": {
+              "decision": "accept",
+              "source": "config",
+              "reasonType": "subcommandResults"
+            },
+            "sandboxed": false,
+            "visibleToRemoteClients": true,
+            "remoteToolResult": {
+              "kind": "built",
+              "toolName": "Bash",
+              "from": "toolOutput"
+            },
+            "toolResultScreened": false,
+            "session_id": "00000000-0000-4000-8000-000000045001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000045001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000045022",
+            "isSidechain": false,
+            "type": "assistant",
+            "uuid": "00000000-0000-4000-8000-000000045023",
+            "timestamp": "2026-12-11T19:36:11.324Z",
+            "message": {
+              "diagnostics": null,
+              "id": "00000000-0000-4000-8000-000000045024",
+              "container": null,
+              "model": "<synthetic>",
+              "role": "assistant",
+              "stop_details": null,
+              "stop_reason": "stop_sequence",
+              "stop_sequence": "",
+              "type": "message",
+              "usage": {
+                "output_tokens_details": null,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": null,
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 0,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": null,
+                "iterations": null,
+                "speed": null,
+                "fallback_credit": null
+              },
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "repl_00000000-0000-4000-8000-000000045018",
+                  "name": "AskUserQuestion",
+                  "input": {
+                    "questions": [
+                      {
+                        "question": "Which color?",
+                        "header": "Color",
+                        "options": [
+                          {
+                            "label": "Red",
+                            "description": "Choose red."
+                          },
+                          {
+                            "label": "Blue",
+                            "description": "Choose blue."
+                          }
+                        ],
+                        "multiSelect": false
+                      }
+                    ]
+                  }
+                }
+              ],
+              "context_management": null
+            },
+            "isApiErrorMessage": false,
+            "isVirtual": true,
+            "visibleToRemoteClients": true,
+            "session_id": "00000000-0000-4000-8000-000000045001",
+            "madeBy": "other",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000045001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000045023",
+            "isSidechain": false,
+            "promptId": "00000000-0000-4000-8000-000000045002",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "repl_00000000-0000-4000-8000-000000045018",
+                  "content": "",
+                  "is_error": false
+                }
+              ]
+            },
+            "turnCompanion": true,
+            "isVirtual": true,
+            "uuid": "00000000-0000-4000-8000-000000045025",
+            "timestamp": "2026-12-11T19:36:11.324Z",
+            "toolUseResult": {
+              "questions": [
+                {
+                  "question": "Which color?",
+                  "header": "Color",
+                  "options": [
+                    {
+                      "label": "Red",
+                      "description": "Choose red."
+                    },
+                    {
+                      "label": "Blue",
+                      "description": "Choose blue."
+                    }
+                  ],
+                  "multiSelect": false
+                }
+              ],
+              "answers": {
+                "Which color?": "Red"
+              },
+              "annotations": {}
+            },
+            "permissionDecision": {
+              "decision": "accept",
+              "source": "user_temporary",
+              "grantScope": "once",
+              "reasonCode": "unknown"
+            },
+            "visibleToRemoteClients": true,
+            "remoteToolResult": {
+              "kind": "built",
+              "toolName": "AskUserQuestion",
+              "from": "toolOutput"
+            },
+            "toolResultScreened": false,
+            "session_id": "00000000-0000-4000-8000-000000045001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000045001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "type": "api-request",
+            "sessionId": "00000000-0000-4000-8000-000000045001",
+            "id": "00000000-0000-4000-8000-000000045026",
+            "timestamp": "2026-12-11T19:36:11.347Z",
+            "version": "2.1.345",
+            "querySource": "repl_main_thread",
+            "shapeHash": "0000000000000000000000000000000000000000000000000000000000000005",
+            "params": {
+              "model": "claude-haiku-5-5",
+              "betas": [
+                "oauth-2025-04-20",
+                "interleaved-thinking-2025-05-14",
+                "context-management-2025-06-27",
+                "prompt-caching-scope-2026-01-05",
+                "claude-code-20250219",
+                "per-turn-control-2026-07-01",
+                "mid-conversation-tool-changes-2026-07-01",
+                "inline-tools-2026-09-15",
+                "advisor-tool-2026-03-01",
+                "thinking-token-count-2026-05-13",
+                "mid-conversation-system-clear-at-2026-08-21",
+                "effort-2025-11-24",
+                "dangerous-tool-use-2026-09-03",
+                "thinking-binding-controls-2026-08-01",
+                "thinking-display-updates-2026-08-18",
+                "afk-mode-2026-01-31",
+                "extended-cache-ttl-2025-04-11",
+                "cache-diagnosis-2026-04-07",
+                "message-threads-2026-12-01"
+              ],
+              "max_tokens": 128000,
+              "thinking": {
+                "type": "adaptive",
+                "display": "updates"
+              },
+              "context_management": {
+                "edits": [
+                  {
+                    "type": "clear_thinking_20251015",
+                    "keep": "all"
+                  }
+                ]
+              },
+              "output_config": {
+                "effort": "medium"
+              }
+            },
+            "thread": {
+              "type": "create"
+            },
+            "echoWireToolInputs": true,
+            "base": "00000000-0000-4000-8000-000000045004",
+            "keep": 2,
+            "tail": [
+              "0000000000000000000000000000000000000000000000000000000000000027",
+              "0000000000000000000000000000000000000000000000000000000000000028",
+              "0000000000000000000000000000000000000000000000000000000000000029"
+            ],
+            "account": "<redacted>",
+            "cacheControl": [
+              {
+                "path": [
+                  "system",
+                  1
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h",
+                  "scope": "global"
+                }
+              },
+              {
+                "path": [
+                  "system",
+                  2
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              },
+              {
+                "path": [
+                  "messages",
+                  4,
+                  "content",
+                  0
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              }
+            ],
+            "requestDigest": "0000000000000000000000000000000000000000000000000000000000000030"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 122649,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045002",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "REPL AskUserQuestion color test",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.0037983,
+            "total_duration_ms": 123610,
+            "total_api_duration_ms": 4241,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 17462,
+            "total_output_tokens": 329,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 329,
+              "cache_creation_input_tokens": 17460,
+              "cache_read_input_tokens": 0
+            },
+            "used_percentage": 4,
+            "remaining_percentage": 96
+          },
+          "exceeds_200k_tokens": false,
+          "prompt_cache": {
+            "warm": true,
+            "caching_observed": true,
+            "ttl": "1h",
+            "expires_at": 1797021251,
+            "requests": 1,
+            "misses": 0,
+            "expected_rebuilds": 0,
+            "hit_ratio": 0,
+            "cache_write_tokens": 17460,
+            "miss_recache_tokens": 0,
+            "last_miss_at": null,
+            "last_miss_cause": null,
+            "miss_causes": {},
+            "recache_tokens_if_cold": 17462
+          },
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 125504,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045002",
+          "permission_mode": "auto",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "Stop",
+          "stop_hook_active": false,
+          "last_assistant_message": "done",
+          "background_tasks": [],
+          "session_crons": []
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success",
+      "phase": "idle",
+      "shown_scripts": []
+    },
+    {
+      "kind": "input",
+      "offset_ms": 125601,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+        "rows": [
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000045031",
+            "isSidechain": false,
+            "message": {
+              "model": "claude-haiku-5-5",
+              "id": "msg_sample_0032",
+              "type": "message",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "thinking",
+                  "thinking": "",
+                  "signature": "sample-signature"
+                }
+              ],
+              "container": null,
+              "stop_reason": "end_turn",
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 2,
+                "cache_creation_input_tokens": 1784,
+                "cache_read_input_tokens": 17460,
+                "output_tokens": 249,
+                "output_tokens_details": {
+                  "thinking_tokens": 246
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 1784,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "global",
+                "iterations": [
+                  {
+                    "input_tokens": 2,
+                    "output_tokens": 249,
+                    "cache_read_input_tokens": 17460,
+                    "cache_creation_input_tokens": 1784,
+                    "cache_creation": {
+                      "ephemeral_5m_input_tokens": 0,
+                      "ephemeral_1h_input_tokens": 1784
+                    },
+                    "type": "message"
+                  }
+                ],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "input_transformations": [],
+              "diagnostics": null,
+              "context_management": null
+            },
+            "thinkingDurationMs": 1207,
+            "thinkingDisplay": "updates",
+            "serverClassifierRequest": "00000000-0000-4000-8000-000000045033",
+            "apiBlockIndex": 0,
+            "requestId": "req_sample_0034",
+            "requestRef": "00000000-0000-4000-8000-000000045026",
+            "requestedModel": "claude-haiku-5-5",
+            "promptCacheRequested": "1h",
+            "type": "assistant",
+            "uuid": "00000000-0000-4000-8000-000000045035",
+            "timestamp": "2026-12-11T19:36:14.451Z",
+            "advisorModel": "claude-opus-5-5",
+            "effort": "medium",
+            "perTurnEffort": "medium",
+            "madeBy": "model",
+            "session_id": "00000000-0000-4000-8000-000000045001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000045001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000045035",
+            "isSidechain": false,
+            "message": {
+              "model": "claude-haiku-5-5",
+              "id": "msg_sample_0032",
+              "type": "message",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "done"
+                }
+              ],
+              "container": null,
+              "stop_reason": "end_turn",
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 2,
+                "cache_creation_input_tokens": 1784,
+                "cache_read_input_tokens": 17460,
+                "output_tokens": 249,
+                "output_tokens_details": {
+                  "thinking_tokens": 246
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 1784,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "global",
+                "iterations": [
+                  {
+                    "input_tokens": 2,
+                    "output_tokens": 249,
+                    "cache_read_input_tokens": 17460,
+                    "cache_creation_input_tokens": 1784,
+                    "cache_creation": {
+                      "ephemeral_5m_input_tokens": 0,
+                      "ephemeral_1h_input_tokens": 1784
+                    },
+                    "type": "message"
+                  }
+                ],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "input_transformations": [],
+              "diagnostics": null,
+              "context_management": null
+            },
+            "serverClassifierRequest": "00000000-0000-4000-8000-000000045033",
+            "apiBlockIndex": 1,
+            "requestId": "req_sample_0034",
+            "requestRef": "00000000-0000-4000-8000-000000045026",
+            "requestedModel": "claude-haiku-5-5",
+            "promptCacheRequested": "1h",
+            "type": "assistant",
+            "uuid": "00000000-0000-4000-8000-000000045036",
+            "timestamp": "2026-12-11T19:36:14.478Z",
+            "advisorModel": "claude-opus-5-5",
+            "effort": "medium",
+            "perTurnEffort": "medium",
+            "madeBy": "model",
+            "session_id": "00000000-0000-4000-8000-000000045001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000045001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000045037",
+            "isSidechain": false,
+            "type": "system",
+            "subtype": "turn_duration",
+            "durationMs": 40241,
+            "messageCount": 29,
+            "timestamp": "2026-12-11T19:36:14.545Z",
+            "uuid": "00000000-0000-4000-8000-000000045038",
+            "isMeta": false,
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000045001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 125803,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045002",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "REPL AskUserQuestion color test",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.0044544,
+            "total_duration_ms": 126763,
+            "total_api_duration_ms": 7396,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 19246,
+            "total_output_tokens": 249,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 249,
+              "cache_creation_input_tokens": 1784,
+              "cache_read_input_tokens": 17460
+            },
+            "used_percentage": 5,
+            "remaining_percentage": 95
+          },
+          "exceeds_200k_tokens": false,
+          "prompt_cache": {
+            "warm": true,
+            "caching_observed": true,
+            "ttl": "1h",
+            "expires_at": 1797021372,
+            "requests": 2,
+            "misses": 0,
+            "expected_rebuilds": 0,
+            "hit_ratio": 0.4756456358287022,
+            "cache_write_tokens": 19244,
+            "miss_recache_tokens": 0,
+            "last_miss_at": null,
+            "last_miss_cause": null,
+            "miss_causes": {},
+            "recache_tokens_if_cold": 19246
+          },
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 127606,
+      "channel": {
+        "type": "hook",
+        "event": "SubagentStop",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045002",
+          "permission_mode": "auto",
+          "agent_id": "a0000000000000001",
+          "agent_type": "",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "SubagentStop",
+          "stop_hook_active": false,
+          "agent_transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001/subagents/agent-a0000000000000001.jsonl",
+          "background_tasks": [],
+          "session_crons": []
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 132214,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045039",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "REPL AskUserQuestion color test",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.00477074,
+            "total_duration_ms": 133173,
+            "total_api_duration_ms": 9501,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 19246,
+            "total_output_tokens": 249,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 249,
+              "cache_creation_input_tokens": 1784,
+              "cache_read_input_tokens": 17460
+            },
+            "used_percentage": 5,
+            "remaining_percentage": 95
+          },
+          "exceeds_200k_tokens": false,
+          "prompt_cache": {
+            "warm": true,
+            "caching_observed": true,
+            "ttl": "1h",
+            "expires_at": 1797021375,
+            "requests": 2,
+            "misses": 0,
+            "expected_rebuilds": 0,
+            "hit_ratio": 0.4756456358287022,
+            "cache_write_tokens": 19244,
+            "miss_recache_tokens": 0,
+            "last_miss_at": null,
+            "last_miss_cause": null,
+            "miss_causes": {},
+            "recache_tokens_if_cold": 19246
+          },
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 132257,
+      "channel": {
+        "type": "hook",
+        "event": "SessionEnd",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000045001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000045001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000045039",
+          "hook_event_name": "SessionEnd",
+          "reason": "prompt_input_exit"
+        }
+      }
+    }
+  ]
+}

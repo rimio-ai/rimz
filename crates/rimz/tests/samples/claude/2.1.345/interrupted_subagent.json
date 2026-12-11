@@ -1,0 +1,2709 @@
+{
+  "adapter": "claude",
+  "version": "2.1.345",
+  "scenario": "interrupted_subagent",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #full-event-catalog, #schema, #field-reference, #transcript-jsonl); captured 2026-12-11 from Claude Code 2.1.345, an interactive session on model claude-haiku-5-5 (--model haiku), --permission-mode default, --allowedTools Bash; the prompt asked for one general-purpose Agent call that runs a slow Bash command in the foreground. The Agent call launched in the background and the turn ended parked on the running child; while the child's command was still running, the background agent was stopped from the pane (ctrl+x ctrl+k, twice). The stop sent a UserPromptSubmit whose prompt says the background agent was stopped by the user, then the next Stop, and neither a SubagentStop nor a PostToolUse for the child's command; the child's transcript ends with a request-interrupted row and its .meta.json gained stoppedByUser. The mod reported the stopped child twice (tool.call, then turn.complete with reason aborted), listing it with status killed. A SubagentStop hook with an empty agent_type follows each Stop: it names an agent transcript file that never reached the disk, so no step stages that file. Captured with the RimZ mod 1.2.0 that `rimz hooks install claude` writes (docs/internals/agents/adapter_claude.md#rimz-mod-reports), loaded through CLAUDE_CODE_PLUGIN_DIRS. Holds every installed hook event, statusline frame and RimZ mod report of the capture in receive order; a mod report is the envelope the mod sent to `rimz mod feed`. Statusline frames leave out the rate_limits key and mod reports the usage.rateLimits key. Transcript rows of the session and of the child keep the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk; the child's rows are staged under the session's subagents directory, beside each version of its .meta.json sidecar. Paths, session, message, request and agent ids, and request digests are placeholders; account values read <redacted>.",
+  "clock_epoch": "2026-12-11T21:43:44Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 435,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "effort": {
+            "level": "medium"
+          },
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0,
+            "total_duration_ms": 960,
+            "total_api_duration_ms": 0,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "context_window_size": 1000000,
+            "current_usage": null,
+            "used_percentage": null,
+            "remaining_percentage": null
+          },
+          "exceeds_200k_tokens": false,
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 437,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "hook_event_name": "SessionStart",
+          "source": "startup",
+          "model": "claude-haiku-5-5"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 514,
+      "channel": {
+        "type": "mod",
+        "payload": {
+          "v": "1.2.0",
+          "event": "session.start",
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "claude_version": "2.1.345",
+          "agents": [],
+          "usage": {
+            "startedAt": 1797025423428,
+            "context": {
+              "window": 1000000
+            },
+            "cost": {
+              "usd": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 775,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "effort": {
+            "level": "medium"
+          },
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0,
+            "total_duration_ms": 1340,
+            "total_api_duration_ms": 0,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "context_window_size": 1000000,
+            "current_usage": null,
+            "used_percentage": null,
+            "remaining_percentage": null
+          },
+          "exceeds_200k_tokens": false,
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1841,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000052002",
+          "permission_mode": "default",
+          "hook_event_name": "UserPromptSubmit",
+          "prompt": "Use the Agent tool (subagent_type general-purpose, description: Slow runner) to run the Bash command `bash slow.sh` in the foreground (never in the background) and report its last line. Then reply only the word done."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1996,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+        "rows": [
+          {
+            "parentUuid": null,
+            "isSidechain": false,
+            "promptId": "00000000-0000-4000-8000-000000052002",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": "Use the Agent tool (subagent_type general-purpose, description: Slow runner) to run the Bash command `bash slow.sh` in the foreground (never in the background) and report its last line. Then reply only the word done."
+            },
+            "uuid": "00000000-0000-4000-8000-000000052003",
+            "timestamp": "2026-12-11T21:43:45.826Z",
+            "permissionMode": "default",
+            "origin": {
+              "kind": "human"
+            },
+            "promptSource": "typed",
+            "turnOrigin": "human",
+            "turnPromptId": "00000000-0000-4000-8000-000000052002",
+            "turnPosition": {
+              "promptIndex": 1,
+              "turnIndex": 1
+            },
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000052001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "type": "api-request",
+            "sessionId": "00000000-0000-4000-8000-000000052001",
+            "id": "00000000-0000-4000-8000-000000052004",
+            "timestamp": "2026-12-11T21:43:45.917Z",
+            "version": "2.1.345",
+            "querySource": "repl_main_thread",
+            "shapeHash": "0000000000000000000000000000000000000000000000000000000000000005",
+            "params": {
+              "model": "claude-haiku-5-5",
+              "betas": [
+                "oauth-2025-04-20",
+                "interleaved-thinking-2025-05-14",
+                "context-management-2025-06-27",
+                "prompt-caching-scope-2026-01-05",
+                "claude-code-20250219",
+                "per-turn-control-2026-07-01",
+                "mid-conversation-tool-changes-2026-07-01",
+                "inline-tools-2026-09-15",
+                "advisor-tool-2026-03-01",
+                "thinking-token-count-2026-05-13",
+                "advanced-tool-use-2025-11-20",
+                "mid-conversation-system-clear-at-2026-08-21",
+                "effort-2025-11-24",
+                "thinking-binding-controls-2026-08-01",
+                "thinking-display-updates-2026-08-18",
+                "extended-cache-ttl-2025-04-11",
+                "cache-diagnosis-2026-04-07",
+                "message-threads-2026-12-01"
+              ],
+              "max_tokens": 128000,
+              "thinking": {
+                "type": "adaptive",
+                "display": "updates"
+              },
+              "context_management": {
+                "edits": [
+                  {
+                    "type": "clear_thinking_20251015",
+                    "keep": "all"
+                  }
+                ]
+              },
+              "output_config": {
+                "effort": "medium"
+              }
+            },
+            "thread": {
+              "type": "create"
+            },
+            "echoWireToolInputs": true,
+            "keep": 0,
+            "tail": [
+              "0000000000000000000000000000000000000000000000000000000000000006",
+              "0000000000000000000000000000000000000000000000000000000000000007"
+            ],
+            "account": "<redacted>",
+            "cacheControl": [
+              {
+                "path": [
+                  "system",
+                  1
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h",
+                  "scope": "global"
+                }
+              },
+              {
+                "path": [
+                  "system",
+                  2
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              },
+              {
+                "path": [
+                  "messages",
+                  1,
+                  "content",
+                  0
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              }
+            ],
+            "requestDigest": "0000000000000000000000000000000000000000000000000000000000000008"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2796,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000052002",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "Slow runner agent",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.00013440000000000001,
+            "total_duration_ms": 3362,
+            "total_api_duration_ms": 606,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "context_window_size": 1000000,
+            "current_usage": null,
+            "used_percentage": null,
+            "remaining_percentage": null
+          },
+          "exceeds_200k_tokens": false,
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3866,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000052002",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "PreToolUse",
+          "tool_name": "Agent",
+          "tool_input": {
+            "description": "Slow runner",
+            "prompt": "Run the Bash command `bash slow.sh` in the foreground (do not run it in the background). The working directory is /workspace/sample. Once it finishes, report its last line of output as your final message, and nothing else.",
+            "subagent_type": "general-purpose"
+          },
+          "tool_use_id": "toolu_sample_0009"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3875,
+      "channel": {
+        "type": "mod",
+        "payload": {
+          "v": "1.2.0",
+          "event": "turn.step",
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "claude_version": "2.1.345",
+          "agents": [],
+          "usage": {
+            "startedAt": 1797025423428,
+            "context": {
+              "tokens": 30121,
+              "window": 1000000,
+              "percent": 3
+            },
+            "cost": {
+              "usd": 0.00261456
+            },
+            "promptCache": {
+              "isWarm": true,
+              "expiresAt": 1797029025913,
+              "ttl": "1h",
+              "recacheTokens": 30121
+            }
+          },
+          "step": {
+            "input_tokens": 2,
+            "output_tokens": 184,
+            "cache_read_input_tokens": 19136,
+            "cache_creation_input_tokens": 10983,
+            "ephemeral_5m_input_tokens": 0,
+            "ephemeral_1h_input_tokens": 10983,
+            "model": "claude-haiku-5-5"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3929,
+      "channel": {
+        "type": "hook",
+        "event": "SubagentStart",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000052002",
+          "agent_id": "a0000000000000001",
+          "agent_type": "general-purpose",
+          "hook_event_name": "SubagentStart"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "sub_agents": [
+        {
+          "id": "a0000000000000001",
+          "provider_native": true,
+          "name": "general-purpose",
+          "status": "running",
+          "phase": "reasoning"
+        }
+      ]
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3930,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000052002",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "PostToolUse",
+          "tool_name": "Agent",
+          "tool_input": {
+            "description": "Slow runner",
+            "prompt": "Run the Bash command `bash slow.sh` in the foreground (do not run it in the background). The working directory is /workspace/sample. Once it finishes, report its last line of output as your final message, and nothing else.",
+            "subagent_type": "general-purpose"
+          },
+          "tool_response": {
+            "isAsync": true,
+            "status": "async_launched",
+            "agentId": "a0000000000000001",
+            "description": "Slow runner",
+            "resolvedModel": "claude-haiku-5-5",
+            "prompt": "Run the Bash command `bash slow.sh` in the foreground (do not run it in the background). The working directory is /workspace/sample. Once it finishes, report its last line of output as your final message, and nothing else.",
+            "outputFile": "/scratch/claude-1000/-workspace-sample/00000000-0000-4000-8000-000000052001/tasks/a0000000000000001.output",
+            "canReadOutputFile": true,
+            "canContinueAgent": true
+          },
+          "tool_use_id": "toolu_sample_0009",
+          "duration_ms": 11
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3933,
+      "channel": {
+        "type": "mod",
+        "payload": {
+          "v": "1.2.0",
+          "event": "agent.spawn",
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "claude_version": "2.1.345",
+          "agent_id": "a0000000000000001",
+          "agents": [
+            {
+              "id": "a0000000000000001",
+              "description": "Slow runner",
+              "type": "general-purpose",
+              "status": "running",
+              "kind": "local_agent",
+              "taskStatus": "running",
+              "label": "Slow runner",
+              "startTime": 1797025427916,
+              "cwd": "/workspace/sample",
+              "model": "claude-haiku-5-5",
+              "contextWindowSize": 1000000,
+              "tokenCount": 0,
+              "tokenSamples": [
+                0
+              ],
+              "cost": {
+                "usd": 0
+              },
+              "hasRow": true
+            }
+          ],
+          "usage": {
+            "startedAt": 1797025423428,
+            "context": {
+              "tokens": 30121,
+              "window": 1000000,
+              "percent": 3
+            },
+            "cost": {
+              "usd": 0.00261456
+            },
+            "promptCache": {
+              "isWarm": true,
+              "expiresAt": 1797029025913,
+              "ttl": "1h",
+              "recacheTokens": 30121
+            }
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3989,
+      "channel": {
+        "type": "file",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000052001/subagents/agent-a0000000000000001.meta.json",
+        "content": "{\"agentType\":\"general-purpose\",\"isBuiltIn\":true,\"launchedWithDefaults\":true,\"description\":\"Slow runner\",\"toolUseId\":\"toolu_sample_0009\",\"spawnDepth\":1,\"requestShape\":\"background\",\"requestNonInteractive\":true,\"model\":\"claude-haiku-5-5\",\"modelNotNamed\":true,\"pickedEffortModel\":\"claude-haiku-5-5\"}"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3997,
+      "channel": {
+        "type": "mod",
+        "payload": {
+          "v": "1.2.0",
+          "event": "tool.call",
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "claude_version": "2.1.345",
+          "agents": [
+            {
+              "id": "a0000000000000001",
+              "description": "Slow runner",
+              "type": "general-purpose",
+              "status": "running",
+              "kind": "local_agent",
+              "taskStatus": "running",
+              "label": "Slow runner",
+              "startTime": 1797025427916,
+              "cwd": "/workspace/sample",
+              "model": "claude-haiku-5-5",
+              "contextWindowSize": 1000000,
+              "tokenCount": 0,
+              "tokenSamples": [
+                0
+              ],
+              "cost": {
+                "usd": 0
+              },
+              "hasRow": true
+            }
+          ],
+          "usage": {
+            "startedAt": 1797025423428,
+            "context": {
+              "tokens": 30121,
+              "window": 1000000,
+              "percent": 3
+            },
+            "cost": {
+              "usd": 0.00261456
+            },
+            "promptCache": {
+              "isWarm": true,
+              "expiresAt": 1797029025913,
+              "ttl": "1h",
+              "recacheTokens": 30121
+            }
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4016,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+        "rows": [
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000052010",
+            "isSidechain": false,
+            "message": {
+              "model": "claude-haiku-5-5",
+              "id": "msg_sample_0011",
+              "type": "message",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_sample_0009",
+                  "name": "Agent",
+                  "input": {
+                    "description": "Slow runner",
+                    "subagent_type": "general-purpose",
+                    "prompt": "Run the Bash command `bash slow.sh` in the foreground (do not run it in the background). The working directory is /workspace/sample. Once it finishes, report its last line of output as your final message, and nothing else."
+                  },
+                  "caller": {
+                    "type": "direct"
+                  }
+                }
+              ],
+              "container": null,
+              "stop_reason": "tool_use",
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 2,
+                "cache_creation_input_tokens": 10983,
+                "cache_read_input_tokens": 19136,
+                "output_tokens": 184,
+                "output_tokens_details": {
+                  "thinking_tokens": 0
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 10983,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "global",
+                "iterations": [
+                  {
+                    "input_tokens": 2,
+                    "output_tokens": 184,
+                    "cache_read_input_tokens": 19136,
+                    "cache_creation_input_tokens": 10983,
+                    "cache_creation": {
+                      "ephemeral_5m_input_tokens": 0,
+                      "ephemeral_1h_input_tokens": 10983
+                    },
+                    "type": "message"
+                  }
+                ],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "input_transformations": [],
+              "diagnostics": null,
+              "context_management": null
+            },
+            "toolInputStreamMs": 504,
+            "wireToolInputs": {
+              "toolu_sample_0009": {
+                "description": "Slow runner",
+                "subagent_type": "general-purpose",
+                "prompt": "Run the Bash command `bash slow.sh` in the foreground (do not run it in the background). The working directory is /workspace/sample. Once it finishes, report its last line of output as your final message, and nothing else."
+              }
+            },
+            "apiBlockIndex": 0,
+            "requestId": "req_sample_0012",
+            "requestRef": "00000000-0000-4000-8000-000000052004",
+            "requestedModel": "claude-haiku-5-5",
+            "promptCacheRequested": "1h",
+            "type": "assistant",
+            "uuid": "00000000-0000-4000-8000-000000052013",
+            "timestamp": "2026-12-11T21:43:47.852Z",
+            "advisorModel": "claude-opus-5-5",
+            "effort": "medium",
+            "perTurnEffort": "medium",
+            "madeBy": "model",
+            "session_id": "00000000-0000-4000-8000-000000052001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000052001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4016,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000052001/subagents/agent-a0000000000000001.jsonl",
+        "rows": [
+          {
+            "parentUuid": null,
+            "isSidechain": true,
+            "promptId": "00000000-0000-4000-8000-000000052002",
+            "agentId": "a0000000000000001",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": "Run the Bash command `bash slow.sh` in the foreground (do not run it in the background). The working directory is /workspace/sample. Once it finishes, report its last line of output as your final message, and nothing else."
+            },
+            "rowSource": "recorded",
+            "uuid": "00000000-0000-4000-8000-000000052014",
+            "timestamp": "2026-12-11T21:43:47.914Z",
+            "brief": "asked",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000052001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true,
+            "toolLimits": {
+              "tools": [
+                "*"
+              ]
+            }
+          },
+          {
+            "type": "api-request",
+            "sessionId": "00000000-0000-4000-8000-000000052001",
+            "agentId": "a0000000000000001",
+            "id": "00000000-0000-4000-8000-000000052015",
+            "timestamp": "2026-12-11T21:43:47.992Z",
+            "version": "2.1.345",
+            "querySource": "agent:builtin:general-purpose",
+            "shapeHash": "0000000000000000000000000000000000000000000000000000000000000016",
+            "params": {
+              "model": "claude-haiku-5-5",
+              "betas": [
+                "oauth-2025-04-20",
+                "interleaved-thinking-2025-05-14",
+                "context-management-2025-06-27",
+                "prompt-caching-scope-2026-01-05",
+                "claude-code-20250219",
+                "per-turn-control-2026-07-01",
+                "mid-conversation-tool-changes-2026-07-01",
+                "inline-tools-2026-09-15",
+                "advisor-tool-2026-03-01",
+                "thinking-token-count-2026-05-13",
+                "advanced-tool-use-2025-11-20",
+                "mid-conversation-system-clear-at-2026-08-21",
+                "effort-2025-11-24",
+                "thinking-binding-controls-2026-08-01",
+                "thinking-display-updates-2026-08-18",
+                "cache-diagnosis-2026-04-07",
+                "message-threads-2026-12-01"
+              ],
+              "max_tokens": 128000,
+              "thinking": {
+                "type": "adaptive",
+                "display": "updates"
+              },
+              "context_management": {
+                "edits": [
+                  {
+                    "type": "clear_thinking_20251015",
+                    "keep": "all"
+                  }
+                ]
+              },
+              "output_config": {
+                "effort": "medium"
+              }
+            },
+            "thread": {
+              "type": "create"
+            },
+            "echoWireToolInputs": true,
+            "keep": 0,
+            "tail": [
+              "0000000000000000000000000000000000000000000000000000000000000017",
+              "0000000000000000000000000000000000000000000000000000000000000018"
+            ],
+            "cacheControl": [
+              {
+                "path": [
+                  "system",
+                  0
+                ],
+                "value": {
+                  "type": "ephemeral"
+                }
+              },
+              {
+                "path": [
+                  "system",
+                  1
+                ],
+                "value": {
+                  "type": "ephemeral"
+                }
+              },
+              {
+                "path": [
+                  "messages",
+                  1,
+                  "content",
+                  3
+                ],
+                "value": {
+                  "type": "ephemeral"
+                }
+              }
+            ],
+            "requestDigest": "0000000000000000000000000000000000000000000000000000000000000019"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4143,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+        "rows": [
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000052013",
+            "isSidechain": false,
+            "promptId": "00000000-0000-4000-8000-000000052002",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "tool_use_id": "toolu_sample_0009",
+                  "type": "tool_result",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Async agent launched successfully. (This tool result is internal metadata — never quote or paste any part of it, including the agentId below, into a user-facing reply.)\nagentId: a0000000000000001 (internal ID - do not mention to user. Use SendMessage with to: 'a0000000000000001', summary: '<5-10 word recap>' to continue this agent.)\nThe agent is working in the background. You will be notified automatically when it completes. You know nothing about its results until that notification arrives — do not report, assume, or predict them; continue other work or respond to the user in the meantime.\nDo not duplicate this agent's work — avoid working with the same files or topics it is using.\noutput_file: /scratch/claude-1000/-workspace-sample/00000000-0000-4000-8000-000000052001/tasks/a0000000000000001.output\nDo NOT Read or tail this file via the shell tool — it is the full subagent JSONL transcript and reading it will overflow your context. If the user asks for progress, say the agent is still running; you'll get a completion notification."
+                    }
+                  ]
+                }
+              ]
+            },
+            "uuid": "00000000-0000-4000-8000-000000052020",
+            "timestamp": "2026-12-11T21:43:47.984Z",
+            "toolUseResult": {
+              "isAsync": true,
+              "status": "async_launched",
+              "agentId": "a0000000000000001",
+              "description": "Slow runner",
+              "resolvedModel": "claude-haiku-5-5",
+              "prompt": "Run the Bash command `bash slow.sh` in the foreground (do not run it in the background). The working directory is /workspace/sample. Once it finishes, report its last line of output as your final message, and nothing else.",
+              "outputFile": "/scratch/claude-1000/-workspace-sample/00000000-0000-4000-8000-000000052001/tasks/a0000000000000001.output",
+              "canReadOutputFile": true,
+              "canContinueAgent": true
+            },
+            "sourceToolAssistantUUID": "00000000-0000-4000-8000-000000052013",
+            "toolResultScreened": false,
+            "permissionDecision": {
+              "decision": "accept",
+              "source": "config"
+            },
+            "session_id": "00000000-0000-4000-8000-000000052001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000052001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "type": "api-request",
+            "sessionId": "00000000-0000-4000-8000-000000052001",
+            "id": "00000000-0000-4000-8000-000000052021",
+            "timestamp": "2026-12-11T21:43:48.051Z",
+            "version": "2.1.345",
+            "querySource": "repl_main_thread",
+            "shapeHash": "0000000000000000000000000000000000000000000000000000000000000005",
+            "params": {
+              "model": "claude-haiku-5-5",
+              "betas": [
+                "oauth-2025-04-20",
+                "interleaved-thinking-2025-05-14",
+                "context-management-2025-06-27",
+                "prompt-caching-scope-2026-01-05",
+                "claude-code-20250219",
+                "per-turn-control-2026-07-01",
+                "mid-conversation-tool-changes-2026-07-01",
+                "inline-tools-2026-09-15",
+                "advisor-tool-2026-03-01",
+                "thinking-token-count-2026-05-13",
+                "advanced-tool-use-2025-11-20",
+                "mid-conversation-system-clear-at-2026-08-21",
+                "effort-2025-11-24",
+                "thinking-binding-controls-2026-08-01",
+                "thinking-display-updates-2026-08-18",
+                "extended-cache-ttl-2025-04-11",
+                "cache-diagnosis-2026-04-07",
+                "message-threads-2026-12-01"
+              ],
+              "max_tokens": 128000,
+              "thinking": {
+                "type": "adaptive",
+                "display": "updates"
+              },
+              "context_management": {
+                "edits": [
+                  {
+                    "type": "clear_thinking_20251015",
+                    "keep": "all"
+                  }
+                ]
+              },
+              "output_config": {
+                "effort": "medium"
+              }
+            },
+            "thread": {
+              "type": "continue",
+              "previous_message_id": "msg_sample_0011"
+            },
+            "echoWireToolInputs": true,
+            "base": "00000000-0000-4000-8000-000000052004",
+            "keep": 2,
+            "tail": [
+              "0000000000000000000000000000000000000000000000000000000000000022",
+              "0000000000000000000000000000000000000000000000000000000000000023",
+              "0000000000000000000000000000000000000000000000000000000000000024"
+            ],
+            "account": "<redacted>",
+            "cacheControl": [
+              {
+                "path": [
+                  "system",
+                  1
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h",
+                  "scope": "global"
+                }
+              },
+              {
+                "path": [
+                  "system",
+                  2
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              },
+              {
+                "path": [
+                  "messages",
+                  4,
+                  "content",
+                  3
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              }
+            ],
+            "requestDigest": "0000000000000000000000000000000000000000000000000000000000000025"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4219,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000052002",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "Slow runner agent",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.00261456,
+            "total_duration_ms": 4785,
+            "total_api_duration_ms": 2559,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 30121,
+            "total_output_tokens": 184,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 184,
+              "cache_creation_input_tokens": 10983,
+              "cache_read_input_tokens": 19136
+            },
+            "used_percentage": 8,
+            "remaining_percentage": 92
+          },
+          "exceeds_200k_tokens": false,
+          "prompt_cache": {
+            "warm": true,
+            "caching_observed": true,
+            "ttl": "1h",
+            "expires_at": 1797029026,
+            "requests": 1,
+            "misses": 0,
+            "expected_rebuilds": 0,
+            "hit_ratio": 0.6353042727665085,
+            "cache_write_tokens": 10983,
+            "miss_recache_tokens": 0,
+            "last_miss_at": null,
+            "last_miss_cause": null,
+            "miss_causes": {},
+            "recache_tokens_if_cold": 30121
+          },
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5078,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000052002",
+          "permission_mode": "default",
+          "agent_id": "a0000000000000001",
+          "agent_type": "general-purpose",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "PreToolUse",
+          "tool_name": "Bash",
+          "tool_input": {
+            "command": "bash slow.sh",
+            "description": "Run slow.sh in the foreground"
+          },
+          "tool_use_id": "toolu_sample_0026"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5187,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000052001/subagents/agent-a0000000000000001.jsonl",
+        "rows": [
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000052027",
+            "isSidechain": true,
+            "agentId": "a0000000000000001",
+            "message": {
+              "model": "claude-haiku-5-5",
+              "id": "msg_sample_0028",
+              "type": "message",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_sample_0026",
+                  "name": "Bash",
+                  "input": {
+                    "command": "bash slow.sh",
+                    "description": "Run slow.sh in the foreground"
+                  },
+                  "caller": {
+                    "type": "direct"
+                  }
+                }
+              ],
+              "container": null,
+              "stop_reason": "tool_use",
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 2,
+                "cache_creation_input_tokens": 5946,
+                "cache_read_input_tokens": 12695,
+                "output_tokens": 110,
+                "output_tokens_details": {
+                  "thinking_tokens": 0
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 0,
+                  "ephemeral_5m_input_tokens": 5946
+                },
+                "inference_geo": "global",
+                "iterations": [
+                  {
+                    "input_tokens": 2,
+                    "output_tokens": 110,
+                    "cache_read_input_tokens": 12695,
+                    "cache_creation_input_tokens": 5946,
+                    "cache_creation": {
+                      "ephemeral_5m_input_tokens": 5946,
+                      "ephemeral_1h_input_tokens": 0
+                    },
+                    "type": "message"
+                  }
+                ],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "input_transformations": [],
+              "diagnostics": null,
+              "context_management": null
+            },
+            "toolInputStreamMs": 273,
+            "wireToolInputs": {
+              "toolu_sample_0026": {
+                "command": "cd /workspace/sample && bash slow.sh",
+                "description": "Run slow.sh in the foreground"
+              }
+            },
+            "wireIngestContext": {
+              "toolu_sample_0026": {
+                "cwd": "/workspace/sample"
+              }
+            },
+            "apiBlockIndex": 0,
+            "requestId": "req_sample_0029",
+            "requestRef": "00000000-0000-4000-8000-000000052015",
+            "requestedModel": "claude-haiku-5-5",
+            "promptCacheRequested": "5m",
+            "attributionAgent": "general-purpose",
+            "type": "assistant",
+            "uuid": "00000000-0000-4000-8000-000000052030",
+            "timestamp": "2026-12-11T21:43:49.066Z",
+            "advisorModel": "claude-opus-5-5",
+            "effort": "medium",
+            "perTurnEffort": "medium",
+            "madeBy": "model",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000052001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true,
+            "toolLimits": {
+              "tools": [
+                "*"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5926,
+      "channel": {
+        "type": "mod",
+        "payload": {
+          "v": "1.2.0",
+          "event": "turn.step",
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "claude_version": "2.1.345",
+          "agents": [
+            {
+              "id": "a0000000000000001",
+              "description": "Slow runner",
+              "type": "general-purpose",
+              "status": "running",
+              "kind": "local_agent",
+              "taskStatus": "running",
+              "label": "Slow runner",
+              "startTime": 1797025427916,
+              "cwd": "/workspace/sample",
+              "model": "claude-haiku-5-5",
+              "contextWindowSize": 1000000,
+              "tokenCount": 18753,
+              "tokenSamples": [
+                18753
+              ],
+              "lastRequest": {
+                "at": 1797025427988,
+                "model": "claude-haiku-5-5",
+                "effort": "medium",
+                "cacheTtl": "5m"
+              },
+              "usage": [
+                {
+                  "input_tokens": 2,
+                  "output_tokens": 110,
+                  "cache_read_input_tokens": 12695,
+                  "cache_creation_input_tokens": 5946,
+                  "ephemeral_5m_input_tokens": 5946,
+                  "ephemeral_1h_input_tokens": 0,
+                  "model": "claude-haiku-5-5"
+                }
+              ],
+              "cost": {
+                "usd": 0.0009254
+              },
+              "hasRow": true
+            }
+          ],
+          "usage": {
+            "startedAt": 1797025423428,
+            "context": {
+              "tokens": 32579,
+              "window": 1000000,
+              "percent": 3
+            },
+            "cost": {
+              "usd": 0.00443845
+            },
+            "promptCache": {
+              "isWarm": true,
+              "expiresAt": 1797029028046,
+              "ttl": "1h",
+              "recacheTokens": 32579
+            }
+          },
+          "step": {
+            "input_tokens": 2,
+            "output_tokens": 211,
+            "cache_read_input_tokens": 30119,
+            "cache_creation_input_tokens": 2458,
+            "ephemeral_5m_input_tokens": 0,
+            "ephemeral_1h_input_tokens": 2458,
+            "model": "claude-haiku-5-5"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5935,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000052002",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "Stop",
+          "stop_hook_active": false,
+          "last_assistant_message": "The slow runner agent is still running, so I don't have its result yet. I'll reply once its completion notification arrives.",
+          "background_tasks": [
+            {
+              "id": "a0000000000000001",
+              "type": "subagent",
+              "status": "running",
+              "description": "Slow runner",
+              "agent_type": "general-purpose"
+            }
+          ],
+          "session_crons": []
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "phase": "parked",
+      "sub_agents": [
+        {
+          "id": "a0000000000000001",
+          "provider_native": true,
+          "name": "general-purpose",
+          "status": "running",
+          "phase": "reasoning"
+        }
+      ]
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5994,
+      "channel": {
+        "type": "mod",
+        "payload": {
+          "v": "1.2.0",
+          "event": "turn.complete",
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "claude_version": "2.1.345",
+          "agents": [
+            {
+              "id": "a0000000000000001",
+              "description": "Slow runner",
+              "type": "general-purpose",
+              "status": "running",
+              "kind": "local_agent",
+              "taskStatus": "running",
+              "label": "Slow runner",
+              "startTime": 1797025427916,
+              "cwd": "/workspace/sample",
+              "model": "claude-haiku-5-5",
+              "contextWindowSize": 1000000,
+              "tokenCount": 18753,
+              "tokenSamples": [
+                18753
+              ],
+              "lastRequest": {
+                "at": 1797025427988,
+                "model": "claude-haiku-5-5",
+                "effort": "medium",
+                "cacheTtl": "5m"
+              },
+              "usage": [
+                {
+                  "input_tokens": 2,
+                  "output_tokens": 110,
+                  "cache_read_input_tokens": 12695,
+                  "cache_creation_input_tokens": 5946,
+                  "ephemeral_5m_input_tokens": 5946,
+                  "ephemeral_1h_input_tokens": 0,
+                  "model": "claude-haiku-5-5"
+                }
+              ],
+              "cost": {
+                "usd": 0.0009254
+              },
+              "hasRow": true
+            }
+          ],
+          "usage": {
+            "startedAt": 1797025423428,
+            "context": {
+              "tokens": 32579,
+              "window": 1000000,
+              "percent": 3
+            },
+            "cost": {
+              "usd": 0.00443845
+            },
+            "promptCache": {
+              "isWarm": true,
+              "expiresAt": 1797029028046,
+              "ttl": "1h",
+              "recacheTokens": 32579
+            }
+          },
+          "reason": "answer"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6034,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+        "rows": [
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000052031",
+            "isSidechain": false,
+            "message": {
+              "model": "claude-haiku-5-5",
+              "id": "msg_sample_0032",
+              "type": "message",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "thinking",
+                  "thinking": "",
+                  "signature": "sample-signature"
+                }
+              ],
+              "container": null,
+              "stop_reason": "end_turn",
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 2,
+                "cache_creation_input_tokens": 2458,
+                "cache_read_input_tokens": 30119,
+                "output_tokens": 211,
+                "output_tokens_details": {
+                  "thinking_tokens": 173
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 2458,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "global",
+                "iterations": [
+                  {
+                    "input_tokens": 2,
+                    "output_tokens": 211,
+                    "cache_read_input_tokens": 30119,
+                    "cache_creation_input_tokens": 2458,
+                    "cache_creation": {
+                      "ephemeral_5m_input_tokens": 0,
+                      "ephemeral_1h_input_tokens": 2458
+                    },
+                    "type": "message"
+                  }
+                ],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "input_transformations": [],
+              "diagnostics": null,
+              "context_management": null
+            },
+            "thinkingDurationMs": 815,
+            "thinkingDisplay": "updates",
+            "apiBlockIndex": 0,
+            "requestId": "req_sample_0033",
+            "requestRef": "00000000-0000-4000-8000-000000052021",
+            "requestedModel": "claude-haiku-5-5",
+            "promptCacheRequested": "1h",
+            "type": "assistant",
+            "uuid": "00000000-0000-4000-8000-000000052034",
+            "timestamp": "2026-12-11T21:43:49.693Z",
+            "advisorModel": "claude-opus-5-5",
+            "effort": "medium",
+            "perTurnEffort": "medium",
+            "madeBy": "model",
+            "session_id": "00000000-0000-4000-8000-000000052001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000052001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000052034",
+            "isSidechain": false,
+            "message": {
+              "model": "claude-haiku-5-5",
+              "id": "msg_sample_0032",
+              "type": "message",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The slow runner agent is still running, so I don't have its result yet. I'll reply once its completion notification arrives."
+                }
+              ],
+              "container": null,
+              "stop_reason": "end_turn",
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 2,
+                "cache_creation_input_tokens": 2458,
+                "cache_read_input_tokens": 30119,
+                "output_tokens": 211,
+                "output_tokens_details": {
+                  "thinking_tokens": 173
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 2458,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "global",
+                "iterations": [
+                  {
+                    "input_tokens": 2,
+                    "output_tokens": 211,
+                    "cache_read_input_tokens": 30119,
+                    "cache_creation_input_tokens": 2458,
+                    "cache_creation": {
+                      "ephemeral_5m_input_tokens": 0,
+                      "ephemeral_1h_input_tokens": 2458
+                    },
+                    "type": "message"
+                  }
+                ],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "input_transformations": [],
+              "diagnostics": null,
+              "context_management": null
+            },
+            "apiBlockIndex": 1,
+            "requestId": "req_sample_0033",
+            "requestRef": "00000000-0000-4000-8000-000000052021",
+            "requestedModel": "claude-haiku-5-5",
+            "promptCacheRequested": "1h",
+            "type": "assistant",
+            "uuid": "00000000-0000-4000-8000-000000052035",
+            "timestamp": "2026-12-11T21:43:49.906Z",
+            "advisorModel": "claude-opus-5-5",
+            "effort": "medium",
+            "perTurnEffort": "medium",
+            "madeBy": "model",
+            "session_id": "00000000-0000-4000-8000-000000052001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000052001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000052036",
+            "isSidechain": false,
+            "type": "system",
+            "subtype": "turn_duration",
+            "durationMs": 4161,
+            "messageCount": 22,
+            "pendingBackgroundAgentCount": 1,
+            "timestamp": "2026-12-11T21:43:49.977Z",
+            "uuid": "00000000-0000-4000-8000-000000052037",
+            "isMeta": false,
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000052001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6235,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000052002",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "Slow runner agent",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.00443845,
+            "total_duration_ms": 6801,
+            "total_api_duration_ms": 5530,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 32579,
+            "total_output_tokens": 211,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 211,
+              "cache_creation_input_tokens": 2458,
+              "cache_read_input_tokens": 30119
+            },
+            "used_percentage": 8,
+            "remaining_percentage": 92
+          },
+          "exceeds_200k_tokens": false,
+          "prompt_cache": {
+            "warm": true,
+            "caching_observed": true,
+            "ttl": "1h",
+            "expires_at": 1797029029,
+            "requests": 2,
+            "misses": 0,
+            "expected_rebuilds": 0,
+            "hit_ratio": 0.7855661881977671,
+            "cache_write_tokens": 13441,
+            "miss_recache_tokens": 0,
+            "last_miss_at": null,
+            "last_miss_cause": null,
+            "miss_causes": {},
+            "recache_tokens_if_cold": 32579
+          },
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6933,
+      "channel": {
+        "type": "hook",
+        "event": "SubagentStop",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000052002",
+          "permission_mode": "default",
+          "agent_id": "a0000000000000002",
+          "agent_type": "",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "SubagentStop",
+          "stop_hook_active": false,
+          "agent_transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001/subagents/agent-a0000000000000002.jsonl",
+          "last_assistant_message": "wait for the slow runner",
+          "background_tasks": [
+            {
+              "id": "a0000000000000001",
+              "type": "subagent",
+              "status": "running",
+              "description": "Slow runner",
+              "agent_type": "general-purpose"
+            }
+          ],
+          "session_crons": []
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10368,
+      "channel": {
+        "type": "file",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000052001/subagents/agent-a0000000000000001.meta.json",
+        "content": "{\"agentType\":\"general-purpose\",\"isBuiltIn\":true,\"launchedWithDefaults\":true,\"description\":\"Slow runner\",\"toolUseId\":\"toolu_sample_0009\",\"spawnDepth\":1,\"requestShape\":\"background\",\"requestNonInteractive\":true,\"model\":\"claude-haiku-5-5\",\"modelNotNamed\":true,\"pickedEffortModel\":\"claude-haiku-5-5\",\"stoppedByUser\":true}"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10370,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000052038",
+          "permission_mode": "default",
+          "hook_event_name": "UserPromptSubmit",
+          "prompt": "Background agent \"Slow runner\" was stopped by the user."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "phase": "reasoning"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10391,
+      "channel": {
+        "type": "mod",
+        "payload": {
+          "v": "1.2.0",
+          "event": "tool.call",
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "claude_version": "2.1.345",
+          "agent_id": "a0000000000000001",
+          "agents": [
+            {
+              "id": "a0000000000000001",
+              "description": "Slow runner",
+              "type": "general-purpose",
+              "status": "killed",
+              "kind": "local_agent",
+              "taskStatus": "killed",
+              "label": "Slow runner",
+              "startTime": 1797025427916,
+              "cwd": "/workspace/sample",
+              "model": "claude-haiku-5-5",
+              "contextWindowSize": 1000000,
+              "tokenCount": 18753,
+              "tokenSamples": [
+                0,
+                18753
+              ],
+              "lastRequest": {
+                "at": 1797025427988,
+                "model": "claude-haiku-5-5",
+                "effort": "medium",
+                "cacheTtl": "5m"
+              },
+              "usage": [
+                {
+                  "input_tokens": 2,
+                  "output_tokens": 110,
+                  "cache_read_input_tokens": 12695,
+                  "cache_creation_input_tokens": 5946,
+                  "ephemeral_5m_input_tokens": 5946,
+                  "ephemeral_1h_input_tokens": 0,
+                  "model": "claude-haiku-5-5"
+                }
+              ],
+              "cost": {
+                "usd": 0.0009254
+              },
+              "hasRow": true
+            }
+          ],
+          "usage": {
+            "startedAt": 1797025423428,
+            "context": {
+              "tokens": 32579,
+              "window": 1000000,
+              "percent": 3
+            },
+            "cost": {
+              "usd": 0.00486202
+            },
+            "promptCache": {
+              "isWarm": true,
+              "expiresAt": 1797029029930,
+              "ttl": "1h",
+              "recacheTokens": 32579
+            }
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10448,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+        "rows": [
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000052037",
+            "isSidechain": false,
+            "type": "system",
+            "subtype": "agents_killed",
+            "timestamp": "2026-12-11T21:43:54.348Z",
+            "uuid": "00000000-0000-4000-8000-000000052039",
+            "isMeta": false,
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000052001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000052039",
+            "isSidechain": false,
+            "promptId": "00000000-0000-4000-8000-000000052038",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": "Background agent \"Slow runner\" was stopped by the user."
+            },
+            "uuid": "00000000-0000-4000-8000-000000052040",
+            "timestamp": "2026-12-11T21:43:54.361Z",
+            "permissionMode": "default",
+            "origin": {
+              "kind": "task-notification"
+            },
+            "promptSource": "system",
+            "sentAtMs": 1797025434348,
+            "rowSource": "harness",
+            "turnOrigin": "task_notification",
+            "turnPromptId": "00000000-0000-4000-8000-000000052038",
+            "turnPosition": {
+              "promptIndex": 1,
+              "turnIndex": 2
+            },
+            "queuePriority": "later",
+            "queueSkipAttachments": true,
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000052001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "type": "api-request",
+            "sessionId": "00000000-0000-4000-8000-000000052001",
+            "id": "00000000-0000-4000-8000-000000052041",
+            "timestamp": "2026-12-11T21:43:54.442Z",
+            "version": "2.1.345",
+            "querySource": "repl_main_thread",
+            "shapeHash": "0000000000000000000000000000000000000000000000000000000000000005",
+            "params": {
+              "model": "claude-haiku-5-5",
+              "betas": [
+                "oauth-2025-04-20",
+                "interleaved-thinking-2025-05-14",
+                "context-management-2025-06-27",
+                "prompt-caching-scope-2026-01-05",
+                "claude-code-20250219",
+                "per-turn-control-2026-07-01",
+                "mid-conversation-tool-changes-2026-07-01",
+                "inline-tools-2026-09-15",
+                "advisor-tool-2026-03-01",
+                "thinking-token-count-2026-05-13",
+                "advanced-tool-use-2025-11-20",
+                "mid-conversation-system-clear-at-2026-08-21",
+                "effort-2025-11-24",
+                "thinking-binding-controls-2026-08-01",
+                "thinking-display-updates-2026-08-18",
+                "extended-cache-ttl-2025-04-11",
+                "cache-diagnosis-2026-04-07",
+                "message-threads-2026-12-01"
+              ],
+              "max_tokens": 128000,
+              "thinking": {
+                "type": "adaptive",
+                "display": "updates"
+              },
+              "context_management": {
+                "edits": [
+                  {
+                    "type": "clear_thinking_20251015",
+                    "keep": "all"
+                  }
+                ]
+              },
+              "output_config": {
+                "effort": "medium"
+              }
+            },
+            "thread": {
+              "type": "continue",
+              "previous_message_id": "msg_sample_0032"
+            },
+            "echoWireToolInputs": true,
+            "base": "00000000-0000-4000-8000-000000052021",
+            "keep": 5,
+            "tail": [
+              "0000000000000000000000000000000000000000000000000000000000000042",
+              "0000000000000000000000000000000000000000000000000000000000000043",
+              "0000000000000000000000000000000000000000000000000000000000000044"
+            ],
+            "account": "<redacted>",
+            "cacheControl": [
+              {
+                "path": [
+                  "system",
+                  1
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h",
+                  "scope": "global"
+                }
+              },
+              {
+                "path": [
+                  "system",
+                  2
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              },
+              {
+                "path": [
+                  "messages",
+                  7,
+                  "content",
+                  0
+                ],
+                "value": {
+                  "type": "ephemeral",
+                  "ttl": "1h"
+                }
+              }
+            ],
+            "requestDigest": "0000000000000000000000000000000000000000000000000000000000000045"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10449,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000052001/subagents/agent-a0000000000000001.jsonl",
+        "rows": [
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000052030",
+            "isSidechain": true,
+            "promptId": "00000000-0000-4000-8000-000000052038",
+            "agentId": "a0000000000000001",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "content": "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.",
+                  "is_error": true,
+                  "tool_use_id": "toolu_sample_0026"
+                }
+              ]
+            },
+            "uuid": "00000000-0000-4000-8000-000000052046",
+            "timestamp": "2026-12-11T21:43:54.432Z",
+            "toolUseResult": "User rejected tool use",
+            "toolDenialKind": "user-rejected",
+            "toolCallEnded": "stopped_during_run",
+            "sourceToolAssistantUUID": "00000000-0000-4000-8000-000000052030",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000052001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true,
+            "toolLimits": {
+              "tools": [
+                "*"
+              ]
+            }
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000052047",
+            "isSidechain": true,
+            "promptId": "00000000-0000-4000-8000-000000052038",
+            "agentId": "a0000000000000001",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "[Request interrupted by user for tool use]"
+                }
+              ]
+            },
+            "rowSource": "harness",
+            "uuid": "00000000-0000-4000-8000-000000052048",
+            "timestamp": "2026-12-11T21:43:54.433Z",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000052001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true,
+            "toolLimits": {
+              "tools": [
+                "*"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10449,
+      "channel": {
+        "type": "mod",
+        "payload": {
+          "v": "1.2.0",
+          "event": "turn.complete",
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "claude_version": "2.1.345",
+          "agent_id": "a0000000000000001",
+          "agents": [
+            {
+              "id": "a0000000000000001",
+              "description": "Slow runner",
+              "type": "general-purpose",
+              "status": "killed",
+              "kind": "local_agent",
+              "taskStatus": "killed",
+              "label": "Slow runner",
+              "startTime": 1797025427916,
+              "cwd": "/workspace/sample",
+              "model": "claude-haiku-5-5",
+              "contextWindowSize": 1000000,
+              "tokenCount": 18753,
+              "tokenSamples": [
+                0,
+                18753
+              ],
+              "lastRequest": {
+                "at": 1797025427988,
+                "model": "claude-haiku-5-5",
+                "effort": "medium",
+                "cacheTtl": "5m"
+              },
+              "usage": [
+                {
+                  "input_tokens": 2,
+                  "output_tokens": 110,
+                  "cache_read_input_tokens": 12695,
+                  "cache_creation_input_tokens": 5946,
+                  "ephemeral_5m_input_tokens": 5946,
+                  "ephemeral_1h_input_tokens": 0,
+                  "model": "claude-haiku-5-5"
+                }
+              ],
+              "cost": {
+                "usd": 0.0009254
+              },
+              "hasRow": true
+            }
+          ],
+          "usage": {
+            "startedAt": 1797025423428,
+            "context": {
+              "tokens": 32579,
+              "window": 1000000,
+              "percent": 3
+            },
+            "cost": {
+              "usd": 0.00486202
+            },
+            "promptCache": {
+              "isWarm": true,
+              "expiresAt": 1797029029930,
+              "ttl": "1h",
+              "recacheTokens": 32579
+            }
+          },
+          "reason": "aborted"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 12346,
+      "channel": {
+        "type": "mod",
+        "payload": {
+          "v": "1.2.0",
+          "event": "turn.step",
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "claude_version": "2.1.345",
+          "agents": [
+            {
+              "id": "a0000000000000001",
+              "description": "Slow runner",
+              "type": "general-purpose",
+              "status": "killed",
+              "kind": "local_agent",
+              "taskStatus": "killed",
+              "label": "Slow runner",
+              "startTime": 1797025427916,
+              "cwd": "/workspace/sample",
+              "model": "claude-haiku-5-5",
+              "contextWindowSize": 1000000,
+              "tokenCount": 18753,
+              "tokenSamples": [
+                0,
+                18753,
+                18753
+              ],
+              "lastRequest": {
+                "at": 1797025427988,
+                "model": "claude-haiku-5-5",
+                "effort": "medium",
+                "cacheTtl": "5m"
+              },
+              "usage": [
+                {
+                  "input_tokens": 2,
+                  "output_tokens": 110,
+                  "cache_read_input_tokens": 12695,
+                  "cache_creation_input_tokens": 5946,
+                  "ephemeral_5m_input_tokens": 5946,
+                  "ephemeral_1h_input_tokens": 0,
+                  "model": "claude-haiku-5-5"
+                }
+              ],
+              "cost": {
+                "usd": 0.0009254
+              },
+              "hasRow": true
+            }
+          ],
+          "usage": {
+            "startedAt": 1797025423428,
+            "context": {
+              "tokens": 33238,
+              "window": 1000000,
+              "percent": 3
+            },
+            "cost": {
+              "usd": 0.0053907
+            },
+            "promptCache": {
+              "isWarm": true,
+              "expiresAt": 1797029034437,
+              "ttl": "1h",
+              "recacheTokens": 33238
+            }
+          },
+          "step": {
+            "input_tokens": 2,
+            "output_tokens": 222,
+            "cache_read_input_tokens": 32788,
+            "cache_creation_input_tokens": 448,
+            "ephemeral_5m_input_tokens": 0,
+            "ephemeral_1h_input_tokens": 448,
+            "model": "claude-haiku-5-5"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 12357,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000052038",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "Stop",
+          "stop_hook_active": false,
+          "last_assistant_message": "The slow runner agent was stopped before it finished, so I have no last line to report. I haven't rerun the command. Tell me if you want me to run `bash slow.sh` again.",
+          "background_tasks": [],
+          "session_crons": []
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success",
+      "phase": "idle",
+      "interrupted_native_children": [
+        "a0000000000000001"
+      ],
+      "sub_agents": [
+        {
+          "id": "a0000000000000001",
+          "provider_native": true,
+          "name": "general-purpose",
+          "status": "success",
+          "phase": "idle"
+        }
+      ]
+    },
+    {
+      "kind": "input",
+      "offset_ms": 12418,
+      "channel": {
+        "type": "mod",
+        "payload": {
+          "v": "1.2.0",
+          "event": "turn.complete",
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "claude_version": "2.1.345",
+          "agents": [
+            {
+              "id": "a0000000000000001",
+              "description": "Slow runner",
+              "type": "general-purpose",
+              "status": "killed",
+              "kind": "local_agent",
+              "taskStatus": "killed",
+              "label": "Slow runner",
+              "startTime": 1797025427916,
+              "cwd": "/workspace/sample",
+              "model": "claude-haiku-5-5",
+              "contextWindowSize": 1000000,
+              "tokenCount": 18753,
+              "tokenSamples": [
+                0,
+                18753,
+                18753
+              ],
+              "lastRequest": {
+                "at": 1797025427988,
+                "model": "claude-haiku-5-5",
+                "effort": "medium",
+                "cacheTtl": "5m"
+              },
+              "usage": [
+                {
+                  "input_tokens": 2,
+                  "output_tokens": 110,
+                  "cache_read_input_tokens": 12695,
+                  "cache_creation_input_tokens": 5946,
+                  "ephemeral_5m_input_tokens": 5946,
+                  "ephemeral_1h_input_tokens": 0,
+                  "model": "claude-haiku-5-5"
+                }
+              ],
+              "cost": {
+                "usd": 0.0009254
+              },
+              "hasRow": true
+            }
+          ],
+          "usage": {
+            "startedAt": 1797025423428,
+            "context": {
+              "tokens": 33238,
+              "window": 1000000,
+              "percent": 3
+            },
+            "cost": {
+              "usd": 0.0053907
+            },
+            "promptCache": {
+              "isWarm": true,
+              "expiresAt": 1797029034437,
+              "ttl": "1h",
+              "recacheTokens": 33238
+            }
+          },
+          "reason": "answer"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 12450,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+        "rows": [
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000052049",
+            "isSidechain": false,
+            "message": {
+              "model": "claude-haiku-5-5",
+              "id": "msg_sample_0050",
+              "type": "message",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "thinking",
+                  "thinking": "",
+                  "signature": "sample-signature"
+                }
+              ],
+              "container": null,
+              "stop_reason": "end_turn",
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 2,
+                "cache_creation_input_tokens": 448,
+                "cache_read_input_tokens": 32788,
+                "output_tokens": 222,
+                "output_tokens_details": {
+                  "thinking_tokens": 164
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 448,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "global",
+                "iterations": [
+                  {
+                    "input_tokens": 2,
+                    "output_tokens": 222,
+                    "cache_read_input_tokens": 32788,
+                    "cache_creation_input_tokens": 448,
+                    "cache_creation": {
+                      "ephemeral_5m_input_tokens": 0,
+                      "ephemeral_1h_input_tokens": 448
+                    },
+                    "type": "message"
+                  }
+                ],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "input_transformations": [],
+              "diagnostics": null,
+              "context_management": null
+            },
+            "thinkingDurationMs": 843,
+            "thinkingDisplay": "updates",
+            "apiBlockIndex": 0,
+            "requestId": "req_sample_0051",
+            "requestRef": "00000000-0000-4000-8000-000000052041",
+            "requestedModel": "claude-haiku-5-5",
+            "promptCacheRequested": "1h",
+            "type": "assistant",
+            "uuid": "00000000-0000-4000-8000-000000052052",
+            "timestamp": "2026-12-11T21:43:56.068Z",
+            "advisorModel": "claude-opus-5-5",
+            "effort": "medium",
+            "perTurnEffort": "medium",
+            "madeBy": "model",
+            "session_id": "00000000-0000-4000-8000-000000052001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000052001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000052052",
+            "isSidechain": false,
+            "message": {
+              "model": "claude-haiku-5-5",
+              "id": "msg_sample_0050",
+              "type": "message",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The slow runner agent was stopped before it finished, so I have no last line to report. I haven't rerun the command. Tell me if you want me to run `bash slow.sh` again."
+                }
+              ],
+              "container": null,
+              "stop_reason": "end_turn",
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 2,
+                "cache_creation_input_tokens": 448,
+                "cache_read_input_tokens": 32788,
+                "output_tokens": 222,
+                "output_tokens_details": {
+                  "thinking_tokens": 164
+                },
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 448,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "global",
+                "iterations": [
+                  {
+                    "input_tokens": 2,
+                    "output_tokens": 222,
+                    "cache_read_input_tokens": 32788,
+                    "cache_creation_input_tokens": 448,
+                    "cache_creation": {
+                      "ephemeral_5m_input_tokens": 0,
+                      "ephemeral_1h_input_tokens": 448
+                    },
+                    "type": "message"
+                  }
+                ],
+                "speed": "standard",
+                "fallback_credit": null
+              },
+              "input_transformations": [],
+              "diagnostics": null,
+              "context_management": null
+            },
+            "apiBlockIndex": 1,
+            "requestId": "req_sample_0051",
+            "requestRef": "00000000-0000-4000-8000-000000052041",
+            "requestedModel": "claude-haiku-5-5",
+            "promptCacheRequested": "1h",
+            "type": "assistant",
+            "uuid": "00000000-0000-4000-8000-000000052053",
+            "timestamp": "2026-12-11T21:43:56.327Z",
+            "advisorModel": "claude-opus-5-5",
+            "effort": "medium",
+            "perTurnEffort": "medium",
+            "madeBy": "model",
+            "session_id": "00000000-0000-4000-8000-000000052001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000052001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000052054",
+            "isSidechain": false,
+            "type": "system",
+            "subtype": "turn_duration",
+            "durationMs": 10585,
+            "messageCount": 29,
+            "timestamp": "2026-12-11T21:43:56.401Z",
+            "uuid": "00000000-0000-4000-8000-000000052055",
+            "isMeta": false,
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000052001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "dataFlowOn": true
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 12655,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000052038",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "Slow runner agent",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.0053907,
+            "total_duration_ms": 13221,
+            "total_api_duration_ms": 8435,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 33238,
+            "total_output_tokens": 222,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 222,
+              "cache_creation_input_tokens": 448,
+              "cache_read_input_tokens": 32788
+            },
+            "used_percentage": 8,
+            "remaining_percentage": 92
+          },
+          "exceeds_200k_tokens": false,
+          "prompt_cache": {
+            "warm": true,
+            "caching_observed": true,
+            "ttl": "1h",
+            "expires_at": 1797029035,
+            "requests": 3,
+            "misses": 0,
+            "expected_rebuilds": 0,
+            "hit_ratio": 0.8551668786091017,
+            "cache_write_tokens": 13889,
+            "miss_recache_tokens": 0,
+            "last_miss_at": null,
+            "last_miss_cause": null,
+            "miss_causes": {},
+            "recache_tokens_if_cold": 33238
+          },
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 16434,
+      "channel": {
+        "type": "hook",
+        "event": "SubagentStop",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000052038",
+          "permission_mode": "default",
+          "agent_id": "a0000000000000003",
+          "agent_type": "",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "SubagentStop",
+          "stop_hook_active": false,
+          "agent_transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001/subagents/agent-a0000000000000003.jsonl",
+          "last_assistant_message": "run slow.sh again",
+          "background_tasks": [],
+          "session_crons": []
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 16979,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000052056",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "Slow runner agent",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.00582256,
+            "total_duration_ms": 17545,
+            "total_api_duration_ms": 12515,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 33238,
+            "total_output_tokens": 222,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 2,
+              "output_tokens": 222,
+              "cache_creation_input_tokens": 448,
+              "cache_read_input_tokens": 32788
+            },
+            "used_percentage": 8,
+            "remaining_percentage": 92
+          },
+          "exceeds_200k_tokens": false,
+          "prompt_cache": {
+            "warm": true,
+            "caching_observed": true,
+            "ttl": "1h",
+            "expires_at": 1797029037,
+            "requests": 3,
+            "misses": 0,
+            "expected_rebuilds": 0,
+            "hit_ratio": 0.8551668786091017,
+            "cache_write_tokens": 13889,
+            "miss_recache_tokens": 0,
+            "last_miss_at": null,
+            "last_miss_cause": null,
+            "miss_causes": {},
+            "recache_tokens_if_cold": 33238
+          },
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 17121,
+      "channel": {
+        "type": "hook",
+        "event": "SessionEnd",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000052001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000052001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000052056",
+          "hook_event_name": "SessionEnd",
+          "reason": "prompt_input_exit"
+        }
+      }
+    }
+  ]
+}
