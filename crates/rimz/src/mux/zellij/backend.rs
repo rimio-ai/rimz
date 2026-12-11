@@ -610,14 +610,16 @@ impl ZellijBackend {
             return None;
         };
         let panes = match workspace_id {
-            Some(workspace_id) => self
-                .topology_panes_for_workspace(
+            Some(workspace_id) => {
+                self.topology_listing(
                     session_name,
-                    workspace_id,
+                    Some(workspace_id),
                     Some(crate::utils::time::unix_now_ms()),
                     super::super::COMMAND_TIMEOUT,
                 )
-                .ok()?,
+                .ok()?
+                .panes
+            }
             None => self
                 .raw_listed_panes(session_name, super::super::COMMAND_TIMEOUT)
                 .ok()?
@@ -1572,7 +1574,15 @@ impl MuxBackend for ZellijBackend {
                 self.create_session_with_sidebar(opts, background_views)
             }
             SessionLiveness::Live => {
-                match self.inspect_session_panes(&opts.session_name, &opts.workspace_id) {
+                match self
+                    .topology_listing(
+                        &opts.session_name,
+                        Some(&opts.workspace_id),
+                        None,
+                        self.health_probe_timeout(),
+                    )
+                    .map(drop)
+                {
                     Ok(()) => {
                         self.delete_session(&opts.session_name)?;
                         self.create_session_with_sidebar(opts, background_views)
@@ -2009,8 +2019,7 @@ impl MuxBackend for ZellijBackend {
         let view_cols = (|| {
             let cache = self
                 .topology_listing(
-                    Some(&opts.sidebar.session_name),
-                    None,
+                    &opts.sidebar.session_name,
                     Some(&opts.sidebar.workspace_id),
                     None,
                     RECONCILE_LIST_TIMEOUT,
@@ -2162,7 +2171,9 @@ impl MuxBackend for ZellijBackend {
 
     fn close_view_floating_panes(&self, session: &str, anchor: &PaneId) -> Result<Vec<PaneId>> {
         ensure_pane_backend(anchor, MuxName::Zellij)?;
-        let panes = self.topology_panes(session, None, super::super::COMMAND_TIMEOUT)?;
+        let panes = self
+            .topology_listing(session, None, None, super::super::COMMAND_TIMEOUT)?
+            .panes;
         let mut closed = Vec::new();
         for pane_id in floating_panes_in_anchor_view(&panes, anchor) {
             match self.close_pane(session, &pane_id) {
