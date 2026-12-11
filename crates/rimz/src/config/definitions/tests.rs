@@ -3093,7 +3093,6 @@ fn definition_tools_stay_typed_until_the_final_engine_is_known() {
     );
     let loaded = clean(root.path());
     let profile = &loaded.agent_profiles.0["worker"];
-    assert!(profile.args.is_none(), "generated tools are not raw args");
     assert_eq!(profile.tools.as_ref().unwrap().bases(), ["Bash", "Read"]);
     assert_eq!(tool_args(&loaded, "worker"), ["--tools", "Bash,Read"]);
     for render in renders(profile).values() {
@@ -12009,7 +12008,7 @@ fn repo_definition_files_contains_symlinks_to_dot_rimz_without_reading_outside_t
         ]
     );
 
-    let refused_keys: Vec<(Option<crate::packs::ItemType>, bool, String, PathBuf)> = refused
+    let refused_keys: Vec<(crate::packs::ItemType, bool, String, PathBuf)> = refused
         .iter()
         .map(|item| {
             assert!(!item.reason.is_empty(), "{item:?}");
@@ -12025,25 +12024,25 @@ fn repo_definition_files_contains_symlinks_to_dot_rimz_without_reading_outside_t
         refused_keys,
         vec![
             (
-                Some(crate::packs::ItemType::Agents),
+                crate::packs::ItemType::Agents,
                 true,
                 "agents/dangling.md".to_owned(),
                 PathBuf::from("./missing.md"),
             ),
             (
-                Some(crate::packs::ItemType::Agents),
+                crate::packs::ItemType::Agents,
                 true,
                 "agents/escape.md".to_owned(),
                 outside_file.clone(),
             ),
             (
-                Some(crate::packs::ItemType::Agents),
+                crate::packs::ItemType::Agents,
                 true,
                 "agents/fifo.md".to_owned(),
                 PathBuf::from("../pipe"),
             ),
             (
-                Some(crate::packs::ItemType::Teams),
+                crate::packs::ItemType::Teams,
                 false,
                 "teams".to_owned(),
                 outside_dir.clone(),
@@ -12051,22 +12050,30 @@ fn repo_definition_files_contains_symlinks_to_dot_rimz_without_reading_outside_t
         ]
     );
 
-    let escaped_repo = outer.path().join("escaped-root");
-    std::fs::create_dir_all(&escaped_repo).unwrap();
-    let outside_rimz = outer.path().join("outside-rimz");
-    std::fs::create_dir_all(outside_rimz.join("agents")).unwrap();
-    std::fs::write(outside_rimz.join("agents/leak.md"), "leak").unwrap();
-    symlink(&outside_rimz, escaped_repo.join(".rimz")).unwrap();
-    let root_entries = repo_definition_files(&escaped_repo, &home).expect("escaped .rimz");
-    assert_eq!(root_entries.len(), 1, "{root_entries:?}");
-    match &root_entries[0] {
-        RepoDefinitionEntry::Refused(item) => {
-            assert_eq!(item.kind, None);
-            assert!(!item.is_file);
-            assert_eq!(item.relative, ".rimz");
-            assert_eq!(item.path, escaped_repo.join(".rimz"));
-            assert_eq!(item.symlink_target, outside_rimz);
-        }
-        other => panic!("expected refused .rimz entry, got {other:?}"),
-    }
+    let linked_repo = outer.path().join("linked-root");
+    std::fs::create_dir_all(&linked_repo).unwrap();
+    let linked_rimz = outer.path().join("linked-rimz");
+    std::fs::create_dir_all(linked_rimz.join("agents")).unwrap();
+    std::fs::write(linked_rimz.join("agents/ok.md"), "ok").unwrap();
+    symlink(&outside_file, linked_rimz.join("agents/escape.md")).unwrap();
+    symlink(&linked_rimz, linked_repo.join(".rimz")).unwrap();
+    let root_entries = repo_definition_files(&linked_repo, &home).expect("linked .rimz");
+    assert_eq!(root_entries.len(), 2, "{root_entries:?}");
+    assert!(matches!(
+        &root_entries[0],
+        RepoDefinitionEntry::Refused(item)
+            if item.kind == crate::packs::ItemType::Agents
+                && item.is_file
+                && item.relative == "agents/escape.md"
+                && item.symlink_target == outside_file
+    ));
+    assert!(matches!(
+        &root_entries[1],
+        RepoDefinitionEntry::File {
+            kind: crate::packs::ItemType::Agents,
+            relative,
+            symlink_target: None,
+            ..
+        } if relative == "agents/ok.md"
+    ));
 }

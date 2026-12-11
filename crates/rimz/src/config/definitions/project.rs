@@ -1,17 +1,19 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(any(test, feature = "testkit"))]
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::packs::{ClaimResolution, ItemType};
 
+#[cfg(any(test, feature = "testkit"))]
+use super::{BaseLoad, SharedLoadState, SkillCatalog, SkillCheck};
 use super::{
-    BaseLoad, CommandsConfig, DefinitionCause, DefinitionErr, DefinitionOrigin,
-    EmbeddedFolderTarget, EmbeddedLoadError, EmbeddedScope, LoadContext, LoadContexts, LoadScope,
-    Namespace, Profile, ProfilesConfig, RepoDefinitionEntry, SharedLoadState, SkillCatalog,
-    SkillCheck, SubagentCheck, TextRead, agent, frontmatter, load_embedded_workflow_folder,
-    load_ordinary_definition, repo_definition_files, team,
+    CommandsConfig, DefinitionCause, DefinitionErr, DefinitionOrigin, EmbeddedFolderTarget,
+    EmbeddedLoadError, EmbeddedScope, LoadContext, LoadContexts, LoadScope, Namespace, Profile,
+    ProfilesConfig, RepoDefinitionEntry, SubagentCheck, TextRead, agent, frontmatter,
+    load_embedded_workflow_folder, load_ordinary_definition, repo_definition_files, team,
 };
 
 struct TextCache(RefCell<BTreeMap<PathBuf, TextRead>>);
@@ -34,11 +36,13 @@ impl TextCache {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 enum ResolvedContexts<'a> {
     Borrowed(&'a LoadContexts),
     Owned(LoadContexts),
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl Deref for ResolvedContexts<'_> {
     type Target = LoadContexts;
 
@@ -50,6 +54,7 @@ impl Deref for ResolvedContexts<'_> {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 fn resolve_contexts<'a>(
     contexts: Option<&'a LoadContexts>,
     agents_home: &Path,
@@ -68,6 +73,19 @@ fn resolve_contexts<'a>(
             machine_subagent_profiles,
         )),
     }
+}
+
+#[cfg(not(any(test, feature = "testkit")))]
+fn resolve_contexts<'a>(
+    contexts: Option<&'a LoadContexts>,
+    _agents_home: &Path,
+    _tiers: &super::super::tiers::TierConfig,
+    _auto_compact_default: Option<super::super::AutoCompactDefault>,
+    _machine_agents: &ProfilesConfig,
+    _machine_subagent_profiles: &ProfilesConfig,
+) -> &'a LoadContexts {
+    // Every production MachineConfig reaching effective::load goes through load_definitions.
+    contexts.expect("machine config loaded without definition contexts")
 }
 
 fn file_stem_string(path: &Path) -> String {
@@ -141,11 +159,14 @@ pub(in crate::config) fn probe_repo_claimed_names(
                 (kind, repo_claim(kind, Some(&stem), &name, commands))
             }
             RepoDefinitionEntry::Refused(refused) => {
-                let (true, Some(kind)) = (refused.is_file, refused.kind) else {
+                if !refused.is_file {
                     continue;
-                };
+                }
                 let stem = file_stem_string(&refused.path);
-                (kind, repo_claim(kind, Some(&stem), &stem, commands))
+                (
+                    refused.kind,
+                    repo_claim(refused.kind, Some(&stem), &stem, commands),
+                )
             }
         };
         if let Some(name) = claim {
@@ -324,6 +345,7 @@ fn in_project(
     row
 }
 
+#[cfg(any(test, feature = "testkit"))]
 fn fallback_contexts(
     agents_home: &Path,
     tiers: &super::super::tiers::TierConfig,
@@ -478,15 +500,14 @@ pub(in crate::config) fn resolve_repo_definitions(
                 }
                 let stem = file_stem_string(&refused.path);
                 match refused.kind {
-                    Some(ItemType::Agents) | Some(ItemType::Subagents) | Some(ItemType::Teams) => {
-                        let (kind, claim_kind) = match refused.kind {
-                            Some(ItemType::Agents) => (ItemType::Agents, RepoClaimKind::Agent),
-                            Some(ItemType::Subagents) => {
-                                (ItemType::Subagents, RepoClaimKind::Subagent)
-                            }
-                            _ => (ItemType::Teams, RepoClaimKind::Team),
+                    ItemType::Agents | ItemType::Subagents | ItemType::Teams => {
+                        let claim_kind = match refused.kind {
+                            ItemType::Agents => RepoClaimKind::Agent,
+                            ItemType::Subagents => RepoClaimKind::Subagent,
+                            _ => RepoClaimKind::Team,
                         };
-                        let Some(name) = repo_claim(kind, Some(&stem), &stem, input.commands)
+                        let Some(name) =
+                            repo_claim(refused.kind, Some(&stem), &stem, input.commands)
                         else {
                             errors.push(err);
                             continue;
@@ -515,7 +536,7 @@ pub(in crate::config) fn resolve_repo_definitions(
                             );
                         }
                     }
-                    Some(ItemType::Traits) => {
+                    ItemType::Traits => {
                         let message = err.to_string();
                         errors.push(err);
                         repo_first_traits.insert(
@@ -526,7 +547,7 @@ pub(in crate::config) fn resolve_repo_definitions(
                             },
                         );
                     }
-                    None | Some(ItemType::Skills | ItemType::Workflows) => errors.push(err),
+                    ItemType::Skills | ItemType::Workflows => errors.push(err),
                 }
             }
             RepoDefinitionEntry::File { kind, path, .. } => {
