@@ -106,6 +106,7 @@ antigravity 1.5.29 scenario turn_ends
 antigravity 1.5.29 scenario turn_error
 antigravity 1.5.29 scenario turn_starts
 antigravity 1.5.29 scenario untrusted_folder
+claude 2.1.345 element account.signed_out_status
 claude 2.1.345 element asks.edit_permission_listed
 claude 2.1.345 element asks.extra_questions_count
 claude 2.1.345 element asks.multi_select_marked
@@ -116,8 +117,10 @@ claude 2.1.345 element asks.plain_reply_not_ask
 claude 2.1.345 element asks.plan_approval_waiting
 claude 2.1.345 element asks.question_options_shown
 claude 2.1.345 element asks.question_waiting
+claude 2.1.345 element asks.resume_clears_stale_ask
 claude 2.1.345 element asks.shell_permission_listed
 claude 2.1.345 element asks.unrelated_tool_keeps_ask
+claude 2.1.345 element asks.untrusted_folder_guidance
 claude 2.1.345 element asks.waiting_clears
 claude 2.1.345 element control.interrupt_confirmed
 claude 2.1.345 element history.details_effort_tokens
@@ -190,10 +193,12 @@ claude 2.1.345 scenario permission_waiting
 claude 2.1.345 scenario plan_approval
 claude 2.1.345 scenario pre_tool_progress
 claude 2.1.345 scenario question_waiting
+claude 2.1.345 scenario resume_clears_ask
 claude 2.1.345 scenario resume_session
 claude 2.1.345 scenario same_pane_fork
 claude 2.1.345 scenario session_startup
 claude 2.1.345 scenario session_title
+claude 2.1.345 scenario signed_out
 claude 2.1.345 scenario spend_project_origin
 claude 2.1.345 scenario thinking_mode
 claude 2.1.345 scenario tool_loop
@@ -203,6 +208,7 @@ claude 2.1.345 scenario turn_error
 claude 2.1.345 scenario turn_limit
 claude 2.1.345 scenario turn_starts
 claude 2.1.345 scenario unrelated_tool_wait
+claude 2.1.345 scenario untrusted_folder
 codex 0.163.0 element asks.permission_waiting
 codex 0.163.0 element asks.plain_reply_not_ask
 codex 0.163.0 element asks.question_options_shown

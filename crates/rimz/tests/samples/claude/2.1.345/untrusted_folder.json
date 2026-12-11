@@ -1,0 +1,43 @@
+{
+  "adapter": "claude",
+  "version": "2.1.345",
+  "scenario": "untrusted_folder",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/claude-reference.md (#folder-trust); captured 2026-12-11 from Claude Code 2.1.345 on an isolated home (HOME and CLAUDE_CONFIG_DIR in a fresh directory whose only setting was an apiKeyHelper that prints a placeholder key; no real login, key or account surface was read): a home with no login stops at the login screen before the folder-trust dialog. claude --model haiku --permission-mode default was started in a workspace the home had not seen. The first .claude.json is the file as it stood while the folder-trust dialog was open, the second after the dialog was answered \"No, exit\". The session never started, so no hook fired and no statusline frame or transcript was written. The machineID and userID digests are placeholders.",
+  "clock_epoch": "2026-12-11T18:24:45Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 653,
+      "channel": {
+        "type": "file",
+        "path": ".claude.json",
+        "content": "{\n  \"firstStartTime\": \"2026-12-11T18:24:29.383Z\",\n  \"firstStartVersion\": \"2.1.345\",\n  \"machineID\": \"0000000000000000000000000000000000000000000000000000000000000001\",\n  \"seenNotifications\": {},\n  \"hasResetAutoModeOptInForDefaultOffer\": true,\n  \"migrationVersion\": 15,\n  \"userID\": \"0000000000000000000000000000000000000000000000000000000000000002\",\n  \"changelogLastFetched\": 1797013469570,\n  \"hasCompletedOnboarding\": true,\n  \"lastOnboardingVersion\": \"2.1.345\"\n}"
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "folder_trust": {
+        "state": "undecided",
+        "answer_location": "/workspace/sample"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4421,
+      "channel": {
+        "type": "file",
+        "path": ".claude.json",
+        "content": "{\n  \"firstStartTime\": \"2026-12-11T18:24:29.383Z\",\n  \"firstStartVersion\": \"2.1.345\",\n  \"machineID\": \"0000000000000000000000000000000000000000000000000000000000000001\",\n  \"seenNotifications\": {},\n  \"hasResetAutoModeOptInForDefaultOffer\": true,\n  \"migrationVersion\": 15,\n  \"userID\": \"0000000000000000000000000000000000000000000000000000000000000002\",\n  \"changelogLastFetched\": 1797013469570,\n  \"hasCompletedOnboarding\": true,\n  \"lastOnboardingVersion\": \"2.1.345\"\n}"
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "folder_trust": {
+        "state": "undecided",
+        "answer_location": "/workspace/sample"
+      }
+    }
+  ]
+}
