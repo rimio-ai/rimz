@@ -53,7 +53,14 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
         .transpose()?;
     let (room, machine, effective) = caller_room(tools, "an agent")?;
     let spec = args.profile.trim();
-    if effective.teams.0.contains_key(spec) {
+    let qualified = crate::config::qualify_profile_spec(
+        crate::config::ProfileReferrer::Repo,
+        crate::config::effective::ProfileScope::Agents,
+        spec,
+        &effective,
+        &machine.agents.commands,
+    );
+    if effective.teams.0.contains_key(qualified.as_ref()) {
         return Err(Failure::new(format!(
             "`{spec}` is a team; launch it with `team`"
         )));
