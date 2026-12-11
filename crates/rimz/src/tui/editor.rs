@@ -55,20 +55,20 @@ impl Drop for ScratchFile {
 
 impl EditorCommand {
     pub fn from_env() -> Result<Option<Self>, EditorErr> {
-        let visual = std::env::var("VISUAL").ok();
-        let editor = std::env::var("EDITOR").ok();
+        let visual = crate::utils::env::var("VISUAL").ok();
+        let editor = crate::utils::env::var("EDITOR").ok();
         Self::parse(visual.as_deref(), editor.as_deref())
     }
 
     pub fn command_for_paths(&self, paths: &[PathBuf]) -> Command {
-        let mut command = Command::new(&self.program);
+        let mut command = crate::child_process::command(&self.program);
         command.args(&self.args).args(paths);
         command
     }
 
     fn from_env_or_vi() -> Result<Self, EditorErr> {
-        let visual = std::env::var("VISUAL").ok();
-        let editor = std::env::var("EDITOR").ok();
+        let visual = crate::utils::env::var("VISUAL").ok();
+        let editor = crate::utils::env::var("EDITOR").ok();
         Self::parse_or_vi(visual.as_deref(), editor.as_deref())
     }
 

@@ -243,7 +243,7 @@ impl AnswerChannel {
         if is_agent {
             return None;
         }
-        let raw = std::env::var(LAUNCH_ANSWERS_ENV).ok();
+        let raw = crate::utils::env::var(LAUNCH_ANSWERS_ENV).ok();
         Self::adopt_from_raw(false, raw.as_deref())
     }
 
