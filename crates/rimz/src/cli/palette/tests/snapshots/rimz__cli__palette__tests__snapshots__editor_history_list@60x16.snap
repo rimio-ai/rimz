@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                     rimz-7552
+ + brain --model astra › prompt › history: hand█          3
+ PROMPT HISTORY                                          3
+▶  Read the handoff at ~/.rimz/notes/handoff…  → coder  2h
+   Read the handoff report at /home/example/not…  → ux  1d
+   Pick up the handoff for the stage-file wo…  → forge  6d
+
+
+
+
+
+
+
+
+ → coder · 2h ago · 4 lines
+ $ rimz agents launch brai…--model astra --prompt '…'  ⏎ use

@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                     rimz-7552
+ + brain › prompt
+ PROMPT                                            9 lines
+ Fix the flaky test in cli::hooks::lifecycle::context.
+ It fails about one run in twenty with a broken pipe:
+
+ thread panicked at probes.rs:212:
+   called `Result::unwrap()` on an `Err` value: Os {
+     code: 32, kind: BrokenPipe, message: "Broken pipe"
+ }
+
+ Find the cause first; do not retry around it.█
+
+
+ pasted 9 lines into the prompt
+ $ rimz agents launch brainstormer --prompt 'Fi…'  ⏎ launch

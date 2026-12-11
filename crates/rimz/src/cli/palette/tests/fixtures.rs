@@ -779,6 +779,48 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_plan_view_error,
     },
     PaletteFixture {
+        name: "editor_empty",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: true,
+        build: build_editor_empty,
+    },
+    PaletteFixture {
+        name: "editor_three_paragraphs",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: true,
+        build: build_editor_three_paragraphs,
+    },
+    PaletteFixture {
+        name: "editor_history_list",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: true,
+        build: build_editor_history_list,
+    },
+    PaletteFixture {
+        name: "editor_paste_into_query",
+        sizes: &[FixtureSize::S],
+        isolated_home: true,
+        build: build_editor_paste_into_query,
+    },
+    PaletteFixture {
+        name: "editor_back_from_external",
+        sizes: &[FixtureSize::S],
+        isolated_home: true,
+        build: build_editor_back_from_external,
+    },
+    PaletteFixture {
+        name: "editor_external_failed",
+        sizes: &[FixtureSize::S],
+        isolated_home: true,
+        build: build_editor_external_failed,
+    },
+    PaletteFixture {
+        name: "editor_over_cap",
+        sizes: &[FixtureSize::L],
+        isolated_home: true,
+        build: build_editor_over_cap,
+    },
+    PaletteFixture {
         name: "too-small",
         sizes: &[FixtureSize::TooSmall],
         isolated_home: false,
@@ -3105,5 +3147,162 @@ fn build_answered_no() -> PaletteState {
         KeyOutcome::AnswerLaunch(false)
     );
     state.finish_launch(LaunchChildOutcome::Declined);
+    state
+}
+
+fn build_editor_preview_base(
+    prompt_history: Vec<rimz::prompt_history::PromptEntry>,
+) -> PaletteState {
+    let mut setup = places8(seed_history6());
+    setup.prompt_history = prompt_history;
+    let mut state = PaletteState::new(Mode::New, Some(pane(1)), SESSION).with_launch(setup);
+    state.refresh(room16(), true);
+    type_chars(&mut state, "brain --model astra");
+    let env = FixturePreviewEnv::new(
+        "auto-approve",
+        &[("codex", "rimio")],
+        &[("codex", "rimio")],
+        &[],
+        None,
+    );
+    env.write_accounts_cache(&[("codex@rimio", RecordedLogin::LoggedIn, None)]);
+    run_fixture_preview(&mut state, &env);
+    state
+}
+
+fn run_fixture_fake_editor(
+    initial: &str,
+    script_body: &str,
+) -> Result<rimz::tui::editor::EditOutcome, rimz::tui::editor::EditorErr> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir for fixture fake editor");
+    let cwd = tmp.path().join("room");
+    std::fs::create_dir_all(&cwd).expect("create fixture editor cwd");
+    let workspace_id = WorkspaceId::from_project_root(&cwd);
+    let runtime = RuntimePaths::under(workspace_id, tmp.path()).expect("fixture runtime paths");
+    let script = tmp.path().join("nvim");
+    std::fs::write(&script, format!("#!/bin/sh\n{script_body}\n")).expect("write fake nvim");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))
+        .expect("chmod fake nvim");
+    rimz::utils::env::with_frame(
+        BTreeMap::from([("VISUAL".to_owned(), script.display().to_string())]),
+        cwd.clone(),
+        || rimz::tui::editor::edit_text(initial, &cwd, &runtime),
+    )
+}
+
+const THREE_PARAGRAPH_PROMPT: &str = "\
+Read the handoff at ~/.rimz/notes/handoff/20261209/palette-overhaul.md, then design m3: resolution preview, prompt editor, teams and in-palette worktree questions.
+
+Write it to ux/round3.md and keep every mock at 100x30 and 60x16.";
+
+fn build_editor_empty() -> PaletteState {
+    assert_isolated_test_home();
+    for idx in (1..=23).rev() {
+        rimz::prompt_history::record(
+            &format!("Earlier prompt {idx}"),
+            "coder",
+            hours_ago(idx + 1),
+        )
+        .expect("seed prompt history for editor_empty");
+    }
+    let entries = rimz::prompt_history::load().expect("load prompt history for editor_empty");
+    assert_eq!(entries.len(), 23);
+    let mut state = build_editor_preview_base(entries);
+    press_key(&mut state, KeyCode::BackTab, KeyModifiers::SHIFT);
+    state
+}
+
+fn build_editor_three_paragraphs() -> PaletteState {
+    let mut state = build_editor_preview_base(Vec::new());
+    press_key(&mut state, KeyCode::BackTab, KeyModifiers::SHIFT);
+    state.handle_paste(THREE_PARAGRAPH_PROMPT);
+    state
+}
+
+fn build_editor_history_list() -> PaletteState {
+    assert_isolated_test_home();
+    rimz::prompt_history::record(
+        "Pick up the handoff for the stage-file worktree refusal and verify the retry row.",
+        "forge",
+        hours_ago(144),
+    )
+    .expect("seed oldest history entry");
+    rimz::prompt_history::record(
+        "Read the handoff report at /home/example/notes/round3.md and check every 60x16 frame.",
+        "ux",
+        hours_ago(24),
+    )
+    .expect("seed middle history entry");
+    rimz::prompt_history::record(
+        "Read the handoff at ~/.rimz/notes/handoff/20261209/engine-dedup.md and take the plan from section 3.\nGate before you hand off.\n\nReport the PR number.",
+        "coder",
+        hours_ago(2),
+    )
+    .expect("seed newest history entry");
+    let entries = rimz::prompt_history::load().expect("load prompt history for history list");
+    assert_eq!(entries.len(), 3);
+    let mut state = build_editor_preview_base(entries);
+    press_key(&mut state, KeyCode::BackTab, KeyModifiers::SHIFT);
+    press_key(&mut state, KeyCode::Char('r'), KeyModifiers::CONTROL);
+    type_chars(&mut state, "hand");
+    state
+}
+
+fn build_editor_paste_into_query() -> PaletteState {
+    let mut state = ready_new_with(FoldedHistory::default());
+    type_chars(&mut state, "brain");
+    let env = FixturePreviewEnv::new(
+        "auto",
+        &[("claude", "hooloovoo")],
+        &[],
+        &[("claude", "hooloovoo")],
+        None,
+    );
+    env.write_accounts_cache(&[("claude@hooloovoo", RecordedLogin::LoggedIn, None)]);
+    run_fixture_preview(&mut state, &env);
+    state.handle_paste(
+        "Fix the flaky test in cli::hooks::lifecycle::context.\nIt fails about one run in twenty with a broken pipe:\n\nthread panicked at probes.rs:212:\n  called `Result::unwrap()` on an `Err` value: Os {\n    code: 32, kind: BrokenPipe, message: \"Broken pipe\"\n}\n\nFind the cause first; do not retry around it.",
+    );
+    state
+}
+
+fn build_editor_back_from_external() -> PaletteState {
+    let mut state = build_editor_preview_base(Vec::new());
+    press_key(&mut state, KeyCode::BackTab, KeyModifiers::SHIFT);
+    let initial = state.prompt_editor_text().unwrap_or_default();
+    let outcome = run_fixture_fake_editor(
+        &initial,
+        "cat <<'EOF' > \"$1\"\nRead the handoff at ~/.rimz/notes/handoff/20261209/palette-overhaul.md, then design m3: resolution preview, prompt editor, teams and in-palette worktree questions.\n\nWrite it to ux/round3.md and keep every mock at 100x30 and 60x16.\n\nCheck every state against the m2 frames first.\nEOF",
+    );
+    state.apply_external_editor_outcome(outcome);
+    state
+}
+
+fn build_editor_external_failed() -> PaletteState {
+    let mut state = build_editor_three_paragraphs();
+    let initial = state.prompt_editor_text().unwrap_or_default();
+    let outcome = run_fixture_fake_editor(&initial, "exit 1");
+    state.apply_external_editor_outcome(outcome);
+    state
+}
+
+fn build_editor_over_cap() -> PaletteState {
+    let mut state = build_editor_preview_base(Vec::new());
+    press_key(&mut state, KeyCode::BackTab, KeyModifiers::SHIFT);
+    let mut lines = Vec::with_capacity(1600);
+    for idx in 1..=1600 {
+        let mut line =
+            format!("Review palette module section {idx:04} and verify every boundary condition.");
+        while line.len() < 79 {
+            line.push('.');
+        }
+        lines.push(line);
+    }
+    let mut huge = lines.join("\n");
+    huge.push('.');
+    assert_eq!(huge.len(), 125 * 1024);
+    state.handle_paste(&huge);
     state
 }
