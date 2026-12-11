@@ -1193,43 +1193,71 @@ impl PaletteState {
         &self,
         entries: &[Entry],
     ) -> (Option<NewDraftView>, Option<PickerView>) {
-        let Some(base) = self.resolve_committed_new_draft(entries) else {
+        if self.mode() != Mode::New {
+            return (None, None);
+        }
+        let Some(setup) = self.launch.ready() else {
             return (None, None);
         };
-        let Some(active) = self.field.as_ref() else {
+        let Some(selected) = self.selected_new_row(entries) else {
+            return (None, None);
+        };
+        let Some(opener_place) = self.opener_place_option() else {
+            return (None, None);
+        };
+        let raw = self.query.strip_prefix('+').unwrap_or("");
+        let (_, rest) = split_new_query(raw);
+        let base_omit = self.omit_opener_place();
+        let active = self.field.as_ref();
+        let base = self.resolve_draft_for_row(
+            setup,
+            &selected,
+            &opener_place,
+            rest,
+            active.map(|field| field.kind),
+            base_omit,
+        );
+        let Some(active) = active else {
             return (Some(base), None);
         };
-        let Some(resolved) = self.with_picker_context(entries, &base.summary, |ctx| {
-            let picker = build_picker_view(ctx, active);
-            let raw = self.query.strip_prefix('+').unwrap_or("");
-            let preview_raw = if active.kind.is_text() {
-                if active.touched {
-                    apply_text_field_to_query(raw, active.kind, &active.text)
-                } else {
-                    raw.to_owned()
-                }
-            } else if let Some(choice) = picker.selected_choice() {
-                apply_choice_to_query(raw, ctx, choice).0
+        let ctx = PickerContext {
+            setup,
+            selected_row: &selected,
+            summary: &base.summary,
+            opener_place: &opener_place,
+            cards: &self.cards,
+        };
+        let picker = build_picker_view(&ctx, active);
+        let preview_raw = if active.kind.is_text() {
+            if active.touched {
+                apply_text_field_to_query(raw, active.kind, &active.text)
             } else {
                 raw.to_owned()
-            };
-            let (_, preview_rest) = split_new_query(&preview_raw);
-            let mut preview = self.resolve_draft_for_row(
-                ctx.setup,
-                ctx.selected_row,
-                ctx.opener_place,
+            }
+        } else if let Some(choice) = picker.selected_choice() {
+            apply_choice_to_query(raw, &ctx, choice).0
+        } else {
+            raw.to_owned()
+        };
+        let (_, preview_rest) = split_new_query(&preview_raw);
+        let preview_omit = base_omit && !active.touched;
+        let mut preview = if preview_rest.trim_end() == rest.trim_end() && preview_omit == base_omit
+        {
+            base
+        } else {
+            self.resolve_draft_for_row(
+                setup,
+                &selected,
+                &opener_place,
                 preview_rest,
                 Some(active.kind),
-                self.omit_opener_place() && !active.touched,
-            );
-            if !active.kind.is_text() && picker.selectable_count() == 0 {
-                preview.footer.enabled = false;
-            }
-            (preview, picker)
-        }) else {
-            return (Some(base), None);
+                preview_omit,
+            )
         };
-        (Some(resolved.0), Some(resolved.1))
+        if !active.kind.is_text() && picker.selectable_count() == 0 {
+            preview.footer.enabled = false;
+        }
+        (Some(preview), Some(picker))
     }
 
     pub(super) fn resolve_new_draft(&self, entries: &[Entry]) -> Option<NewDraftView> {
