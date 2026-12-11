@@ -45,11 +45,11 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 98);
+    assert_eq!(FIXTURES.len(), 105);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 98);
+    assert_eq!(unique.len(), 105);
     let total_renders: usize = FIXTURES.iter().map(|f| f.sizes.len()).sum();
-    assert_eq!(total_renders, 142);
+    assert_eq!(total_renders, 152);
 }
 
 #[test]
@@ -792,6 +792,72 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(plan_error[(plan_err_x, 3)].fg, alarm);
             let plan_err_footer_x = find_substring_x(&plan_error, 29, "$ rimz agents explain");
             assert_eq!(plan_error[(plan_err_footer_x, 29)].fg, muted);
+        }
+    }
+
+    for no_color in [false, true] {
+        let ed_empty = render_fixture_buffer(fixture("editor_empty"), FixtureSize::L, no_color);
+        let ed_hist =
+            render_fixture_buffer(fixture("editor_history_list"), FixtureSize::L, no_color);
+        let ed_paste =
+            render_fixture_buffer(fixture("editor_paste_into_query"), FixtureSize::S, no_color);
+        let ed_back = render_fixture_buffer(
+            fixture("editor_back_from_external"),
+            FixtureSize::S,
+            no_color,
+        );
+        let ed_fail =
+            render_fixture_buffer(fixture("editor_external_failed"), FixtureSize::S, no_color);
+        let ed_cap = render_fixture_buffer(fixture("editor_over_cap"), FixtureSize::L, no_color);
+        if no_color {
+            assert_all_reset(&ed_empty);
+            assert_all_reset(&ed_hist);
+            assert_all_reset(&ed_paste);
+            assert_all_reset(&ed_back);
+            assert_all_reset(&ed_fail);
+            assert_all_reset(&ed_cap);
+        } else {
+            let prompt_hdr_x = find_substring_x(&ed_empty, 3, "PROMPT");
+            assert!(
+                ed_empty[(prompt_hdr_x, 3)]
+                    .modifier
+                    .contains(Modifier::BOLD)
+            );
+            assert_eq!(ed_empty[(prompt_hdr_x, 3)].fg, muted);
+            let hint_y = (3..ed_empty.area.height)
+                .find(|&row| row_text(&ed_empty, row).contains("Type the task for"))
+                .expect("editor_empty must render muted empty hint");
+            let hint_x = find_substring_x(&ed_empty, hint_y, "Type the task for");
+            assert_eq!(ed_empty[(hint_x, hint_y)].fg, muted);
+            let ed_footer_x = find_substring_x(&ed_empty, 29, "$ rimz");
+            assert_eq!(ed_empty[(ed_footer_x, 29)].fg, accent);
+
+            let hist_hdr_x = find_substring_x(&ed_hist, 3, "PROMPT HISTORY");
+            assert!(ed_hist[(hist_hdr_x, 3)].modifier.contains(Modifier::BOLD));
+            assert_eq!(ed_hist[(hist_hdr_x, 3)].fg, muted);
+            assert_eq!(ed_hist[(0, 4)].symbol(), "▶");
+            assert_eq!(ed_hist[(0, 4)].fg, selection);
+            assert_eq!(ed_hist[(0, 4)].bg, selection_bg);
+            assert_eq!(ed_hist[(0, 5)].bg, Color::Reset);
+
+            let paste_x = find_substring_x(&ed_paste, 14, "pasted 9 lines into the prompt");
+            assert_eq!(ed_paste[(paste_x, 14)].fg, muted);
+
+            let back_x = find_substring_x(&ed_back, 14, "prompt from nvim: 5 lines");
+            assert_eq!(ed_back[(back_x, 14)].fg, muted);
+
+            let fail_x = find_substring_x(&ed_fail, 14, "⚠");
+            assert_eq!(ed_fail[(fail_x, 14)].fg, warn);
+
+            let cap_notice_x = find_substring_x(&ed_cap, 28, "✗");
+            assert_eq!(ed_cap[(cap_notice_x, 28)].fg, alarm);
+            let cap_footer_x = find_substring_x(&ed_cap, 29, "$ rimz");
+            assert_eq!(ed_cap[(cap_footer_x, 29)].fg, muted);
+            let cap_row_y = (3..ed_cap.area.height)
+                .find(|&row| row_text(&ed_cap, row).contains("125 KB ✗"))
+                .expect("editor_over_cap must mark prompt row over limit");
+            let cap_mark_x = find_substring_x(&ed_cap, cap_row_y, "✗");
+            assert_eq!(ed_cap[(cap_mark_x, cap_row_y)].fg, alarm);
         }
     }
 }

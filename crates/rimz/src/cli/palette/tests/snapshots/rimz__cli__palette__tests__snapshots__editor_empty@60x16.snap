@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                     rimz-7552
+ + brain --model astra › prompt
+ PROMPT
+ █
+
+   Type the task for brainstormer.
+   ⏎ launches · ^j or alt-⏎ adds a line
+   ↑ or ^r: 23 earlier prompts · ^g: edit in nvim
+
+
+
+
+
+
+ ⚠ auto-approve is not on codex; runs in auto mode
+ $ rimz agents launch brainstormer --model astra   ⏎ launch

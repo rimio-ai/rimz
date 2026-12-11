@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                     rimz-7552
+ + brain --model astra › prompt
+ PROMPT                                            3 lines
+ Read the handoff at
+ ~/.rimz/notes/handoff/20261209/palette-overhaul.md, then
+ design m3: resolution preview, prompt editor, teams and
+ in-palette worktree questions.
+
+ Write it to ux/round3.md and keep every mock at 100x30
+ and 60x16.█
+
+
+
+
+ ⚠ auto-approve is not on codex; runs in auto mode
+ $ rimz agents launch bra…model astra --prompt '…'  ⏎ launch
