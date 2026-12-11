@@ -1763,7 +1763,6 @@ fn definitions_only_project_trust_lifecycle_and_stale_diff() {
         "{parsed}"
     );
 
-    // Editing a definition file turns the grant stale and names the file.
     std::fs::write(
         &coder,
         "---\ndescription: edited-body\nharness: claude\n---\n",
@@ -1780,7 +1779,6 @@ fn definitions_only_project_trust_lifecycle_and_stale_diff() {
         "{entries:?}"
     );
 
-    // Adding a definition file enters the diff; re-granting then removing it also drifts to stale.
     grant_with_roots(project.path(), config.path()).expect("regrant");
     let team = write_definition_file(
         project.path(),
@@ -1811,7 +1809,6 @@ fn definitions_only_project_trust_lifecycle_and_stale_diff() {
         "{entries:?}"
     );
 
-    // Revoking returns a definitions-only project to untrusted, not no_config.
     let revoked = revoke_with_roots(project.path(), config.path()).expect("revoke");
     assert_eq!(revoked.state, TrustState::Untrusted);
     assert_eq!(
@@ -1819,13 +1816,11 @@ fn definitions_only_project_trust_lifecycle_and_stale_diff() {
         vec!["agents/coder.md".to_owned(), "traits/concise.md".to_owned()]
     );
 
-    // When `<project>/.rimz` is the RimZ home itself, definitions belong to home, not the repo.
     let home_status =
         status_with_roots(project.path(), &project.path().join(".rimz")).expect("home status");
     assert_eq!(home_status.state, TrustState::NoConfig);
     assert!(home_status.definitions.is_empty());
 
-    // Removing all definition files returns the project to no_config.
     std::fs::remove_file(&coder).expect("remove coder");
     std::fs::remove_file(project.path().join(".rimz/traits/concise.md")).expect("remove concise");
     let empty = status_with_roots(project.path(), config.path()).expect("empty status");
@@ -1884,7 +1879,6 @@ fn repo_definitions_hash_allowed_symlinks_and_refused_links_without_reading_outs
     );
     assert!(defs.get("teams/leak.md").is_none(), "{defs}");
 
-    // Editing the outside target of a refused link does not change the hash (never read).
     std::fs::write(&outside_a, "outside-v1-edited").expect("edit outside");
     assert_eq!(
         status_with_roots(&project, home.path())
@@ -1893,7 +1887,6 @@ fn repo_definitions_hash_allowed_symlinks_and_refused_links_without_reading_outs
         TrustState::Trusted
     );
 
-    // Editing the target of an in-`.rimz/` symlink stales the grant.
     std::fs::write(&real, "v2").expect("edit real");
     assert_eq!(
         status_with_roots(&project, home.path())
@@ -1903,7 +1896,6 @@ fn repo_definitions_hash_allowed_symlinks_and_refused_links_without_reading_outs
     );
     grant_with_roots(&project, home.path()).expect("regrant");
 
-    // Repointing an in-`.rimz/` symlink to an identical-bytes sibling still stales the grant.
     std::fs::write(&real, "v1").expect("restore v1");
     grant_with_roots(&project, home.path()).expect("regrant v1");
     std::fs::remove_file(rimz_dir.join("agents/alias.md")).expect("unlink alias");
@@ -1916,7 +1908,6 @@ fn repo_definitions_hash_allowed_symlinks_and_refused_links_without_reading_outs
     );
     grant_with_roots(&project, home.path()).expect("regrant after repoint");
 
-    // Repointing a refused outside link changes its link text and stales the grant.
     std::fs::remove_file(rimz_dir.join("agents/escape.md")).expect("unlink escape");
     symlink(&outside_b, rimz_dir.join("agents/escape.md")).expect("repoint escape");
     let stale_escape = status_with_roots(&project, home.path()).expect("stale after escape");
@@ -1953,8 +1944,6 @@ fn repo_workflows_never_read_or_hash_folders_escaping_dot_rimz() {
     )
     .expect("mkfifo");
 
-    // 1. Escaping and dangling workflow folder symlinks are refused without reading targets; an
-    //    in-`.rimz/` workflow folder symlink stays allowed.
     let project = outer.path().join("repo");
     let wf_dir = project.join(".rimz/workflows");
     std::fs::create_dir_all(&wf_dir).expect("mkdir workflows");
@@ -1965,7 +1954,6 @@ fn repo_workflows_never_read_or_hash_folders_escaping_dot_rimz() {
     symlink(&outside_wf, wf_dir.join("escape")).expect("escape symlink");
     symlink("./missing", wf_dir.join("dangling")).expect("dangling symlink");
 
-    // With only refused links, status is NoConfig (nothing hashed) and refused entries are kept.
     let project_path = project.clone();
     let home_path = home.path().to_path_buf();
     let (tx, rx) = mpsc::channel();
@@ -1992,17 +1980,6 @@ fn repo_workflows_never_read_or_hash_folders_escaping_dot_rimz() {
         "{only_refused:?}"
     );
 
-    // Defensive check: `hash_workflow_folders` itself refuses to read/hash a folder outside
-    // canonical `.rimz/`.
-    let canon_rimz = project.join(".rimz").canonicalize().expect("canon rimz");
-    let direct_hashed = hash_workflow_folders(
-        Some(&canon_rimz),
-        &BTreeMap::from([("escape".to_owned(), wf_dir.join("escape"))]),
-    )
-    .expect("direct hash_workflow_folders");
-    assert!(direct_hashed.is_empty(), "{direct_hashed:?}");
-
-    // Adding an in-`.rimz/` symlinked folder discovers and hashes only that folder.
     symlink("../shared-wf/in_rimz", wf_dir.join("in_rimz")).expect("in-rimz symlink");
     let granted = grant_with_roots(&project, home.path()).expect("grant");
     assert_eq!(granted.state, TrustState::Trusted);
@@ -2019,8 +1996,6 @@ fn repo_workflows_never_read_or_hash_folders_escaping_dot_rimz() {
     crate::config::effective::load_with_roots(&machine, &project, home.path())
         .expect("room still opens with escaping workflow link");
 
-    // 2. `.rimz/workflows` itself linking outside `.rimz/` is never read; room opens; `refused_dir`
-    //    names the link.
     let dir_escape = outer.path().join("repo-dir-escape");
     let outside_all = outer.path().join("outside-workflows");
     std::fs::create_dir_all(outside_all.join("steal")).expect("mkdir outside workflows");
@@ -2043,4 +2018,89 @@ fn repo_workflows_never_read_or_hash_folders_escaping_dot_rimz() {
     );
     crate::config::effective::load_with_roots(&machine, &dir_escape, home.path())
         .expect("room still opens when .rimz/workflows links outside");
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_dot_rimz_keeps_trunk_hash_workflows_and_contains_definitions_against_target() {
+    use std::os::unix::fs::symlink;
+
+    let outer = tempfile::tempdir().expect("outer");
+    let home = tempfile::tempdir().expect("home");
+    let project = outer.path().join("project");
+    let target = outer.path().join("shared-rimz");
+    std::fs::create_dir_all(&project).expect("project");
+    std::fs::create_dir_all(target.join("workflows/ship")).expect("target workflows");
+    std::fs::write(
+        target.join("config.toml"),
+        "[[hooks]]\nevent = \"after_launch\"\ncommand = \"echo hi\"\n",
+    )
+    .expect("config.toml");
+    std::fs::write(
+        target.join("workflows/ship/workflow.js"),
+        "export default () => 1;\n",
+    )
+    .expect("workflow.js");
+    symlink(&target, project.join(".rimz")).expect("symlink .rimz");
+
+    let report = status_with_roots(&project, home.path()).expect("inspect linked .rimz");
+    assert_eq!(report.state, TrustState::Untrusted);
+    assert_eq!(report.workflows, vec!["ship".to_owned()]);
+    assert!(report.definitions.is_empty(), "{report:?}");
+    assert_eq!(
+        report.current_hash.as_deref(),
+        Some("sha256:cefc2aa0af06938290e205c7baf8c62456c665b2b485c9aa1361c5f8d9e26f80"),
+        "linked .rimz without definitions must keep the literal trunk trust hash"
+    );
+
+    let outside_def = outer.path().join("outside-agent.md");
+    std::fs::write(
+        &outside_def,
+        "---\ndescription: Outside\nharness: claude\n---\nOutside.\n",
+    )
+    .expect("outside def");
+    std::fs::create_dir_all(target.join("agents")).expect("agents dir");
+    std::fs::write(
+        target.join("agents/helper.md"),
+        "---\ndescription: Helper\nharness: claude\n---\nHelper.\n",
+    )
+    .expect("helper def");
+    symlink(&outside_def, target.join("agents/escape.md")).expect("escape symlink");
+
+    let entries = crate::config::definitions::repo_definition_files(&project, home.path())
+        .expect("repo_definition_files");
+    assert!(
+        !entries.iter().any(|entry| matches!(
+            entry,
+            crate::config::definitions::RepoDefinitionEntry::Refused(refused)
+                if refused.relative == ".rimz"
+        )),
+        "{entries:?}"
+    );
+    assert!(
+        entries.iter().any(|entry| matches!(
+            entry,
+            crate::config::definitions::RepoDefinitionEntry::File { relative, .. }
+                if relative == "agents/helper.md"
+        )),
+        "{entries:?}"
+    );
+    assert!(
+        entries.iter().any(|entry| matches!(
+            entry,
+            crate::config::definitions::RepoDefinitionEntry::Refused(refused)
+                if refused.relative == "agents/escape.md"
+        )),
+        "{entries:?}"
+    );
+
+    let with_defs = status_with_roots(&project, home.path()).expect("inspect with defs");
+    assert!(
+        with_defs
+            .definitions
+            .iter()
+            .any(|d| d == "agents/helper.md")
+            && !with_defs.definitions.iter().any(|d| d == ".rimz"),
+        "{with_defs:?}"
+    );
 }

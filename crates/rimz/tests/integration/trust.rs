@@ -1097,8 +1097,6 @@ fn trust_status_loads_retired_toml_profile_rows_with_legacy_inner_keys() {
 fn config_without_retired_prompt_field_keeps_legacy_surface_hash() {
     let config: rimz::trust::ProjectConfig =
         toml::from_str("[profiles.x]\nagent = \"claude\"\n").expect("config");
-    // Retired TOML profile rows left the executable surface, so a repo that
-    // carried rows re-keys once to the row-less hash.
     assert_eq!(
         rimz::trust::executable_surface_hash(&config),
         rimz::trust::executable_surface_hash(&rimz::trust::ProjectConfig::default()),
@@ -1866,8 +1864,6 @@ fn definitions_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclu
         "{revoke_stdout}"
     );
 
-    // When RIMZ_AGENTS_HOME points at `<project_root>/.rimz`, its definitions are home
-    // definitions, never repo definitions.
     let home_override = env
         .rimz()
         .env("RIMZ_AGENTS_HOME", env.project_root.join(".rimz"))

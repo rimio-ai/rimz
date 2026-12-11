@@ -847,7 +847,6 @@ struct ProjectSurfaceLoad {
 
 #[derive(Default)]
 struct DiscoveredWorkflows {
-    canon_rimz: Option<PathBuf>,
     folders: BTreeMap<String, PathBuf>,
     refused: BTreeMap<String, String>,
     refused_dir: Option<String>,
@@ -892,7 +891,7 @@ fn load_project_surface(project_root: &Path, config_root: &Path) -> Result<Proje
         });
     }
     let definitions = hash_definition_files(&definition_entries)?;
-    let workflows = hash_workflow_folders(discovered.canon_rimz.as_deref(), &discovered.folders)?;
+    let workflows = hash_workflow_folders(&discovered.folders)?;
     let snapshot = match config.as_ref() {
         Some(config) => surface_snapshot(config, &definitions, &workflows),
         None => surface_snapshot(&ProjectConfig::default(), &definitions, &workflows),
@@ -945,86 +944,11 @@ fn hash_definition_files(
     Ok(hashed)
 }
 
-/// The one listing of claiming repository workflow folders at `project_root`.
-///
-/// Mirrors `packs::workflows::InstalledWorkflows::from_packs`: a subfolder
-/// `<project_root>/.rimz/workflows/<name>/` claims `<name>` when `<name>` is
-/// UTF-8, does not start with `.`, resolves inside the canonical repo `.rimz/`,
-/// and holds `workflow.js` or `workflow.toml`. A `.rimz/workflows` directory or
-/// folder symlink that resolves outside the canonical repo `.rimz/` (or dangles)
-/// is recorded as refused without reading its target. Excluded when
-/// `<project_root>/.rimz` is the RimZ home or its workflows directory is the
-/// agents home's own workflows directory.
 fn discover_repo_workflows(project_root: &Path, config_root: &Path) -> Result<DiscoveredWorkflows> {
-    if crate::disk::paths::holds_rimz_home(project_root, config_root)
-        || crate::disk::paths::holds_rimz_home(project_root, &crate::disk::paths::agents_home())
-    {
-        return Ok(DiscoveredWorkflows::default());
-    }
-    let dot_rimz = project_root.join(".rimz");
-    let dot_meta = match std::fs::symlink_metadata(&dot_rimz) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(DiscoveredWorkflows::default());
-        }
-        Err(source) => {
-            return Err(TrustErr::Io {
-                path: dot_rimz,
-                source,
-            });
-        }
-    };
-    let canon_rimz = if dot_meta.file_type().is_symlink() {
-        let link_target = std::fs::read_link(&dot_rimz).map_err(|source| TrustErr::Io {
-            path: dot_rimz.clone(),
-            source,
-        })?;
-        let canon_project = project_root.canonicalize().map_err(|source| TrustErr::Io {
-            path: project_root.to_path_buf(),
-            source,
-        })?;
-        match dot_rimz.canonicalize() {
-            Ok(target) if target.starts_with(&canon_project) => match std::fs::metadata(&target) {
-                Ok(meta) if meta.is_dir() => target,
-                Ok(_) => return Ok(DiscoveredWorkflows::default()),
-                Err(error) => {
-                    return Ok(DiscoveredWorkflows {
-                        refused_dir: Some(format_refused_workflow_link(
-                            &dot_rimz,
-                            &link_target,
-                            &format!("symlink does not resolve inside the repository: {error}"),
-                        )),
-                        ..DiscoveredWorkflows::default()
-                    });
-                }
-            },
-            Ok(_) => {
-                return Ok(DiscoveredWorkflows {
-                    refused_dir: Some(format_refused_workflow_link(
-                        &dot_rimz,
-                        &link_target,
-                        "links outside the repository; keep .rimz/ inside the repository",
-                    )),
-                    ..DiscoveredWorkflows::default()
-                });
-            }
-            Err(error) => {
-                return Ok(DiscoveredWorkflows {
-                    refused_dir: Some(format_refused_workflow_link(
-                        &dot_rimz,
-                        &link_target,
-                        &format!("symlink does not resolve inside the repository: {error}"),
-                    )),
-                    ..DiscoveredWorkflows::default()
-                });
-            }
-        }
-    } else if dot_meta.file_type().is_dir() {
-        dot_rimz.canonicalize().map_err(|source| TrustErr::Io {
-            path: dot_rimz.clone(),
-            source,
-        })?
-    } else {
+    let Some((_, canon_rimz)) =
+        crate::config::definitions::repo_dot_rimz(project_root, config_root)
+            .map_err(|(path, source)| TrustErr::Io { path, source })?
+    else {
         return Ok(DiscoveredWorkflows::default());
     };
 
@@ -1032,64 +956,27 @@ fn discover_repo_workflows(project_root: &Path, config_root: &Path) -> Result<Di
     let dir_meta = match std::fs::symlink_metadata(&dir) {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(DiscoveredWorkflows {
-                canon_rimz: Some(canon_rimz),
-                ..DiscoveredWorkflows::default()
-            });
+            return Ok(DiscoveredWorkflows::default());
         }
         Err(source) => return Err(TrustErr::Io { path: dir, source }),
     };
     let read_target = if dir_meta.file_type().is_symlink() {
-        let link_target = std::fs::read_link(&dir).map_err(|source| TrustErr::Io {
-            path: dir.clone(),
-            source,
-        })?;
-        match dir.canonicalize() {
-            Ok(target) if target.starts_with(&canon_rimz) => match std::fs::metadata(&target) {
-                Ok(meta) if meta.is_dir() => target,
-                Ok(_) => {
-                    return Ok(DiscoveredWorkflows {
-                        canon_rimz: Some(canon_rimz),
-                        refused_dir: Some(format_refused_workflow_link(
-                            &dir,
-                            &link_target,
-                            "links to a non-directory; keep repository workflows in a directory \
-                             inside .rimz/",
-                        )),
-                        ..DiscoveredWorkflows::default()
-                    });
-                }
-                Err(error) => {
-                    return Ok(DiscoveredWorkflows {
-                        canon_rimz: Some(canon_rimz),
-                        refused_dir: Some(format_refused_workflow_link(
-                            &dir,
-                            &link_target,
-                            &format!("symlink does not resolve inside .rimz/: {error}"),
-                        )),
-                        ..DiscoveredWorkflows::default()
-                    });
-                }
-            },
-            Ok(_) => {
+        match crate::config::definitions::contained_symlink(
+            &dir,
+            &canon_rimz,
+            Some(true),
+            ".rimz/",
+            "repository workflows",
+        )
+        .map_err(|(path, source)| TrustErr::Io { path, source })?
+        {
+            crate::config::definitions::ContainedSymlink::Contained { target, .. } => target,
+            crate::config::definitions::ContainedSymlink::Refused {
+                link_target,
+                reason,
+            } => {
                 return Ok(DiscoveredWorkflows {
-                    canon_rimz: Some(canon_rimz),
-                    refused_dir: Some(format_refused_workflow_link(
-                        &dir,
-                        &link_target,
-                        "links outside .rimz/; keep repository workflows inside .rimz/",
-                    )),
-                    ..DiscoveredWorkflows::default()
-                });
-            }
-            Err(error) => {
-                return Ok(DiscoveredWorkflows {
-                    canon_rimz: Some(canon_rimz),
-                    refused_dir: Some(format_refused_workflow_link(
-                        &dir,
-                        &link_target,
-                        &format!("symlink does not resolve inside .rimz/: {error}"),
-                    )),
+                    refused_dir: Some(format_refused_workflow_link(&dir, &link_target, &reason)),
                     ..DiscoveredWorkflows::default()
                 });
             }
@@ -1102,18 +989,12 @@ fn discover_repo_workflows(project_root: &Path, config_root: &Path) -> Result<Di
         &read_target,
         &crate::disk::paths::workflows_dir_under(&crate::disk::paths::agents_home()),
     ) {
-        return Ok(DiscoveredWorkflows {
-            canon_rimz: Some(canon_rimz),
-            ..DiscoveredWorkflows::default()
-        });
+        return Ok(DiscoveredWorkflows::default());
     }
     let entries = match std::fs::read_dir(&read_target) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(DiscoveredWorkflows {
-                canon_rimz: Some(canon_rimz),
-                ..DiscoveredWorkflows::default()
-            });
+            return Ok(DiscoveredWorkflows::default());
         }
         Err(source) => return Err(TrustErr::Io { path: dir, source }),
     };
@@ -1133,12 +1014,16 @@ fn discover_repo_workflows(project_root: &Path, config_root: &Path) -> Result<Di
             source,
         })?;
         if file_type.is_symlink() {
-            let link_target = std::fs::read_link(&path).map_err(|source| TrustErr::Io {
-                path: path.clone(),
-                source,
-            })?;
-            match path.canonicalize() {
-                Ok(target) if target.starts_with(&canon_rimz) => {
+            match crate::config::definitions::contained_symlink(
+                &path,
+                &canon_rimz,
+                None,
+                ".rimz/",
+                "repository workflows",
+            )
+            .map_err(|(path, source)| TrustErr::Io { path, source })?
+            {
+                crate::config::definitions::ContainedSymlink::Contained { target, .. } => {
                     if !target.is_dir() {
                         continue;
                     }
@@ -1149,24 +1034,13 @@ fn discover_repo_workflows(project_root: &Path, config_root: &Path) -> Result<Di
                     }
                     folders.insert(name, path);
                 }
-                Ok(_) => {
+                crate::config::definitions::ContainedSymlink::Refused {
+                    link_target,
+                    reason,
+                } => {
                     refused.insert(
                         name,
-                        format_refused_workflow_link(
-                            &path,
-                            &link_target,
-                            "links outside .rimz/; keep repository workflows inside .rimz/",
-                        ),
-                    );
-                }
-                Err(error) => {
-                    refused.insert(
-                        name,
-                        format_refused_workflow_link(
-                            &path,
-                            &link_target,
-                            &format!("symlink does not resolve inside .rimz/: {error}"),
-                        ),
+                        format_refused_workflow_link(&path, &link_target, &reason),
                     );
                 }
             }
@@ -1180,7 +1054,6 @@ fn discover_repo_workflows(project_root: &Path, config_root: &Path) -> Result<Di
         }
     }
     Ok(DiscoveredWorkflows {
-        canon_rimz: Some(canon_rimz),
         folders,
         refused,
         refused_dir: None,
@@ -1193,7 +1066,6 @@ fn repo_workflow_name(path: &Path) -> Option<String> {
 }
 
 fn hash_workflow_folders(
-    canon_rimz: Option<&Path>,
     folders: &BTreeMap<String, PathBuf>,
 ) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
     let mut hashed = BTreeMap::new();
@@ -1202,11 +1074,6 @@ fn hash_workflow_folders(
             path: dir.clone(),
             source,
         })?;
-        if let Some(rimz) = canon_rimz
-            && !root.starts_with(rimz)
-        {
-            continue;
-        }
         let mut files = BTreeMap::new();
         hash_workflow_tree(&root, &root, "", &mut Vec::new(), &mut files)?;
         hashed.insert(name.clone(), files);
@@ -1236,7 +1103,7 @@ fn hash_workflow_tree(
             source,
         })?;
         let path = entry.path();
-        let component = encode_workflow_component(&entry.file_name());
+        let component = crate::config::definitions::encode_path_component(&entry.file_name());
         let rel = if rel_prefix.is_empty() {
             component
         } else {
@@ -1299,16 +1166,6 @@ fn hash_workflow_tree(
     }
     seen.pop();
     Ok(())
-}
-
-/// Encode one directory-entry name injectively for the `/`-joined workflow file key. Real entry
-/// names never contain `/` and are non-empty, so a leading `/raw:<hex>` marks non-UTF-8 bytes
-/// without colliding with any literal UTF-8 name at any depth.
-fn encode_workflow_component(name: &std::ffi::OsStr) -> String {
-    match name.to_str() {
-        Some(valid) => valid.to_owned(),
-        None => format!("/raw:{}", hex::encode(name.as_encoded_bytes())),
-    }
 }
 
 fn format_symlink(prefix: &str, value: Option<&str>, target: &Path) -> String {
@@ -1467,8 +1324,6 @@ pub enum ProjectAgents {
     Empty,
 }
 
-/// Lenient marker for table-shaped `[agents]` sections (such as `env-reminder` or retired
-/// `[agents.teams.*]` rows) so trust status accepts them without hashing removed TOML rows.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ProjectAgentsTable {}
@@ -1530,8 +1385,6 @@ struct ExecutableSurface<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     lsp_servers: Vec<ExecutableLspServer<'a>>,
     agents: Vec<ExecutableAgent<'a>>,
-    // Kept as empty arrays after TOML profile and team rows retired so
-    // existing row-less grants keep their pinned hash.
     profiles: [(); 0],
     teams: [(); 0],
     tasks: Vec<ExecutableTask<'a>>,
