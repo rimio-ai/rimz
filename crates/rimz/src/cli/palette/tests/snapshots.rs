@@ -220,7 +220,7 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_all_reset(&pinned);
             assert_all_reset(&forgot);
         } else {
-            let load_footer_x = find_substring_x(&loading, 29, "$ rimz");
+            let load_footer_x = find_substring_x(&loading, 29, "nothing to run");
             assert_eq!(loading[(load_footer_x, 29)].fg, muted);
             let nomatch_footer_x = find_substring_x(&no_match, 29, "nothing to run");
             assert_eq!(no_match[(nomatch_footer_x, 29)].fg, muted);
