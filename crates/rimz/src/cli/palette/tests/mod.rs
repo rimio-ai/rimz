@@ -6683,12 +6683,12 @@ fn switched_model_keeps_effort_default_baseline_under_explicit_effort() {
         req_low.query,
         "rimz agents launch brainstormer --model neon --effort low"
     );
+    let mut low_preview =
+        fixtures::minimal_resolution_preview("antigravity", Some("neon"), Some("low"));
+    low_preview.effort_baseline = Some("high".to_owned());
     cached.apply_preview_result(super::new_draft::PreviewResult {
         key: req_low.key,
-        outcome: PreviewOutcome::resolved_with_baseline(
-            fixtures::minimal_resolution_preview("antigravity", Some("neon"), Some("low")),
-            Some("high".to_owned()),
-        ),
+        outcome: PreviewOutcome::resolved(low_preview),
         resolved_at: std::time::Instant::now(),
     });
     assert_eq!(cached.preview_request_needed(), None);
@@ -6714,12 +6714,12 @@ fn switched_model_keeps_effort_default_baseline_under_explicit_effort() {
         typed_req.query,
         "rimz agents launch brainstormer --model neon --effort low"
     );
+    let mut typed_preview =
+        fixtures::minimal_resolution_preview("antigravity", Some("neon"), Some("low"));
+    typed_preview.effort_baseline = Some("high".to_owned());
     typed.apply_preview_result(super::new_draft::PreviewResult {
         key: typed_req.key,
-        outcome: PreviewOutcome::resolved_with_baseline(
-            fixtures::minimal_resolution_preview("antigravity", Some("neon"), Some("low")),
-            Some("high".to_owned()),
-        ),
+        outcome: PreviewOutcome::resolved(typed_preview),
         resolved_at: std::time::Instant::now(),
     });
     assert_eq!(typed.preview_request_needed(), None);
@@ -11824,12 +11824,9 @@ fn preview_worker_resolves_effort_baseline_under_explicit_effort() {
 
     let result = state.current_preview().expect("resolved preview");
     match &result.outcome {
-        PreviewOutcome::Resolved {
-            preview,
-            effort_baseline,
-        } => {
+        PreviewOutcome::Resolved(preview) => {
             assert_eq!(preview.effort.as_deref(), Some("low"));
-            assert_eq!(effort_baseline.as_deref(), Some("high"));
+            assert_eq!(preview.effort_baseline.as_deref(), Some("high"));
         }
         other => panic!("expected resolved preview, got {other:?}"),
     }

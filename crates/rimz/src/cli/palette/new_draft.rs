@@ -82,10 +82,7 @@ impl PreviewTrigger {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum PreviewOutcome {
-    Resolved {
-        preview: Box<ResolutionPreview>,
-        effort_baseline: Option<String>,
-    },
+    Resolved(Box<ResolutionPreview>),
     Refused(String),
     Failed(String),
 }
@@ -93,21 +90,7 @@ pub(super) enum PreviewOutcome {
 impl PreviewOutcome {
     #[cfg(test)]
     pub(super) fn resolved(preview: ResolutionPreview) -> Self {
-        let effort_baseline = preview.effort.clone();
-        Self::Resolved {
-            preview: Box::new(preview),
-            effort_baseline,
-        }
-    }
-
-    pub(super) fn resolved_with_baseline(
-        preview: ResolutionPreview,
-        effort_baseline: Option<String>,
-    ) -> Self {
-        Self::Resolved {
-            preview: Box::new(preview),
-            effort_baseline,
-        }
+        Self::Resolved(Box::new(preview))
     }
 }
 
@@ -164,7 +147,7 @@ impl PreviewState {
             return;
         }
         if let Some(prev) = self.result.take()
-            && matches!(prev.outcome, PreviewOutcome::Resolved { .. })
+            && matches!(prev.outcome, PreviewOutcome::Resolved(_))
         {
             self.last_resolved = Some(prev);
         }
@@ -209,7 +192,7 @@ impl PreviewState {
         self.resolving_since = None;
         self.resolving_slow = false;
         let changed = self.result.as_ref() != Some(&result);
-        if matches!(result.outcome, PreviewOutcome::Resolved { .. }) {
+        if matches!(result.outcome, PreviewOutcome::Resolved(_)) {
             self.last_resolved = Some(result.clone());
         }
         self.result = Some(result);
@@ -247,25 +230,6 @@ struct PreviewShared {
 
 type PreviewRunner =
     Box<dyn FnMut(&PreviewRequest, Option<&SidebarSnapshot>) -> PreviewOutcome + Send>;
-
-fn resolve_effort_baseline(
-    draft: &LaunchDraft,
-    query: &str,
-    preview: &ResolutionPreview,
-    ctx: &PreviewContext<'_>,
-) -> Option<String> {
-    if draft.slots().effort.is_none() {
-        return preview.effort.clone();
-    }
-    let baseline_query = set_flag(query, Slot::Effort, None);
-    match LaunchDraft::parse(&baseline_query) {
-        DraftParse::Ready(baseline_draft) => baseline_draft
-            .preview(ctx)
-            .ok()
-            .and_then(|baseline| baseline.effort),
-        DraftParse::Pending(_) | DraftParse::Error(_) => None,
-    }
-}
 
 pub(super) struct PreviewWorker {
     shared: Arc<(Mutex<PreviewShared>, Condvar)>,
@@ -315,11 +279,7 @@ impl PreviewWorker {
                 now: jiff::Timestamp::now(),
             };
             match draft.preview(&ctx) {
-                Ok(preview) => {
-                    let effort_baseline =
-                        resolve_effort_baseline(&draft, &req.query, &preview, &ctx);
-                    PreviewOutcome::resolved_with_baseline(preview, effort_baseline)
-                }
+                Ok(preview) => PreviewOutcome::Resolved(Box::new(preview)),
                 Err(PreviewError::Refused(msg)) => PreviewOutcome::Refused(msg),
                 Err(PreviewError::Failed(msg)) => PreviewOutcome::Failed(msg),
             }
@@ -1329,15 +1289,13 @@ fn build_ready_view(
         .as_ref()
         .filter(|prev| prev.key.row_id == key.row_id);
     let previous_resolved = previous_entry.and_then(|prev| match &prev.outcome {
-        PreviewOutcome::Resolved { preview, .. } => Some(preview.as_ref()),
+        PreviewOutcome::Resolved(preview) => Some(preview.as_ref()),
         PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_) => None,
     });
     let previous_effort_baseline = previous_entry
         .filter(|prev| argv_without_effort(&prev.key.argv) == argv_without_effort(&key.argv))
         .and_then(|prev| match &prev.outcome {
-            PreviewOutcome::Resolved {
-                effort_baseline, ..
-            } => effort_baseline.as_deref(),
+            PreviewOutcome::Resolved(preview) => preview.effort_baseline.as_deref(),
             PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_) => None,
         });
     let resolving_slow =
@@ -1345,7 +1303,7 @@ fn build_ready_view(
     let resolving = matched_result.is_none()
         && (previous_resolved.is_some() || input.preview.last_resolved.is_some() || resolving_slow);
     let preview_place = match preview_outcome {
-        Some(PreviewOutcome::Resolved { preview, .. }) => preview.place,
+        Some(PreviewOutcome::Resolved(preview)) => preview.place,
         None if resolving => previous_resolved.and_then(|prev| prev.place),
         _ => None,
     };
@@ -1387,18 +1345,9 @@ fn build_ready_view(
         .combination_key(&profile.name)
         .map(|key| canonicalize_pin_key(&key, profile, &input.setup.catalog));
     match preview_outcome {
-        Some(PreviewOutcome::Resolved {
-            preview,
-            effort_baseline,
-        }) => {
-            let (warnings, strip_warning) = apply_preview_fresh(
-                input,
-                profile,
-                fields,
-                preview,
-                effort_baseline.as_deref(),
-                &mut projected,
-            );
+        Some(PreviewOutcome::Resolved(preview)) => {
+            let (warnings, strip_warning) =
+                apply_preview_fresh(input, profile, fields, preview, &mut projected);
             let warning = compute_unknown_model_warning(&input.setup.catalog, fields);
             NewDraftView {
                 form: projected.form,
@@ -1851,9 +1800,7 @@ fn project_effort(
     } else {
         needs_preview = true;
         match preview_outcome {
-            Some(PreviewOutcome::Resolved {
-                effort_baseline, ..
-            }) => effort_baseline.clone(),
+            Some(PreviewOutcome::Resolved(preview)) => preview.effort_baseline.clone(),
             Some(PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_)) | None => None,
         }
     };
@@ -1889,7 +1836,7 @@ fn project_effort(
     } else {
         needs_preview = true;
         match preview_outcome {
-            Some(PreviewOutcome::Resolved { preview, .. }) => match preview.effort.as_deref() {
+            Some(PreviewOutcome::Resolved(preview)) => match preview.effort.as_deref() {
                 Some(resolved) => {
                     let mark = (!model_is_profiles_own)
                         .then(|| override_mark(resolved))
@@ -2374,7 +2321,6 @@ fn apply_preview_fresh(
     profile: &Profile,
     fields: &ResolvedFields,
     preview: &ResolutionPreview,
-    effort_baseline: Option<&str>,
     projected: &mut ProjectedForm,
 ) -> (PreviewWarningsView, Option<StripWarning>) {
     let catalog = &input.setup.catalog;
@@ -2512,7 +2458,7 @@ fn apply_preview_fresh(
     } else {
         projected.summary.effective_effort = preview.effort.clone();
         if projected.summary.baseline_effort.is_none() {
-            projected.summary.baseline_effort = effort_baseline.map(str::to_owned);
+            projected.summary.baseline_effort = preview.effort_baseline.clone();
         }
     }
 
@@ -2826,7 +2772,7 @@ fn project_form_and_strip(
 
     let account_in_form = matches!(
         preview_outcome,
-        Some(PreviewOutcome::Resolved { preview, .. }) if preview.account.is_some()
+        Some(PreviewOutcome::Resolved(preview)) if preview.account.is_some()
     );
     let also_extras = extras_for_also(
         &fields.extras,

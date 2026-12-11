@@ -1128,7 +1128,7 @@ impl PaletteState {
                 .current_preview()
                 .filter(|res| res.key == target.key)
                 .is_some_and(|res| {
-                    matches!(res.outcome, PreviewOutcome::Resolved { .. })
+                    matches!(res.outcome, PreviewOutcome::Resolved(_))
                         && now.saturating_duration_since(res.resolved_at) < PREVIEW_FRESH_MAX_AGE
                 });
             if plan_fresh || preview_fresh {
@@ -1141,7 +1141,7 @@ impl PaletteState {
                 .current_preview()
                 .filter(|res| res.key == target.key)
                 .and_then(|res| match &res.outcome {
-                    PreviewOutcome::Resolved { preview, .. } => Some(preview.warnings.clone()),
+                    PreviewOutcome::Resolved(preview) => Some(preview.warnings.clone()),
                     PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_) => None,
                 })
                 .unwrap_or_default();
@@ -1180,7 +1180,7 @@ impl PaletteState {
         };
         let key = request.key.clone();
         if let Some(current) = self.current_preview().filter(|res| res.key == key)
-            && matches!(current.outcome, PreviewOutcome::Resolved { .. })
+            && matches!(current.outcome, PreviewOutcome::Resolved(_))
             && now.saturating_duration_since(current.resolved_at) < PREVIEW_FRESH_MAX_AGE
         {
             self.new_warning_ack = None;
@@ -1190,7 +1190,7 @@ impl PaletteState {
             .current_preview()
             .filter(|res| res.key == key)
             .and_then(|res| match &res.outcome {
-                PreviewOutcome::Resolved { preview, .. } => Some(preview.warnings.clone()),
+                PreviewOutcome::Resolved(preview) => Some(preview.warnings.clone()),
                 PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_) => None,
             })
             .unwrap_or_default();
@@ -1286,7 +1286,7 @@ impl PaletteState {
             .ready()
             .map_or_else(jiff::Timestamp::now, |setup| setup.now);
         match &result.outcome {
-            PreviewOutcome::Resolved { preview, .. } => {
+            PreviewOutcome::Resolved(preview) => {
                 if let Some(unseen) = first_unseen_warning(&preview.warnings, &check.shown_warnings)
                 {
                     let short_text =
@@ -1555,9 +1555,7 @@ impl PaletteState {
             })
             .collect();
         let resolved_effort = match &result.outcome {
-            PreviewOutcome::Resolved { preview, .. } => {
-                Some(preview.effort.clone().unwrap_or_default())
-            }
+            PreviewOutcome::Resolved(preview) => Some(preview.effort.clone().unwrap_or_default()),
             PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_) => None,
         };
         let mut changed = self.preview.apply_result(result, current_key.as_ref());
