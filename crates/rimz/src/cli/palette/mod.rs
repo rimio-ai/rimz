@@ -840,13 +840,14 @@ fn load_launch(
     match MachineConfig::load_with_agent_spec_sources() {
         Ok((machine, sources)) => {
             let machine = Arc::new(machine);
+            let now = Timestamp::now();
             let setup = launch_setup(
                 &machine,
                 &sources,
                 &workspace.project_root,
                 runtime_paths,
                 state_paths,
-                Timestamp::now(),
+                now,
             );
             let repo_root = setup
                 .trees
@@ -858,6 +859,7 @@ fn load_launch(
                 repo_root,
                 runtime_paths: runtime_paths.clone(),
                 state_paths: state_paths.clone(),
+                now,
             });
             (LaunchDataState::Ready(Box::new(setup)), Some(preview_env))
         }
