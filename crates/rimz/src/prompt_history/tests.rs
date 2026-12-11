@@ -466,3 +466,38 @@ fn errors_do_not_leak_prompt_text_and_report_dir_failure() {
     assert!(!err.to_string().contains(sentinel), "{err}");
     assert!(!format!("{err:?}").contains(sentinel), "{err:?}");
 }
+
+#[test]
+fn delete_removes_leftover_temp_siblings_under_lock_without_touching_other_files() {
+    let home = tempfile::tempdir().unwrap();
+    let path = paths::prompt_history_path_under(home.path());
+    let dir = path.parent().unwrap();
+
+    assert!(record_under(home.path(), "secret prompt", "coder", ts(100)).unwrap());
+    let sibling = dir.join("prompts.jsonl.tmp.42424.0123456789abcdef0123456789abcdef");
+    let unrelated = dir.join("combinations.json");
+    std::fs::write(
+        &sibling,
+        b"{\"at\":100,\"text\":\"secret\",\"to\":\"coder\"}\n",
+    )
+    .unwrap();
+    std::fs::write(&unrelated, b"{}\n").unwrap();
+
+    assert!(delete_under(home.path()).unwrap());
+    assert!(!path.exists());
+    assert!(!sibling.exists(), "leftover temp sibling must be removed");
+    assert!(unrelated.exists(), "unrelated files must remain untouched");
+
+    let orphan_only = dir.join("prompts.jsonl.tmp.99999.fedcba9876543210fedcba9876543210");
+    std::fs::write(
+        &orphan_only,
+        b"{\"at\":200,\"text\":\"orphan\",\"to\":\"coder\"}\n",
+    )
+    .unwrap();
+    assert!(delete_under(home.path()).unwrap());
+    assert!(
+        !orphan_only.exists(),
+        "orphan temp sibling without prompts.jsonl must also be removed"
+    );
+    assert!(unrelated.exists());
+}
