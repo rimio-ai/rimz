@@ -88,6 +88,7 @@ pub(super) enum PreviewOutcome {
 }
 
 impl PreviewOutcome {
+    #[cfg(test)]
     pub(super) fn resolved(preview: ResolutionPreview) -> Self {
         let effort_baseline = preview.effort.clone();
         Self::Resolved {
