@@ -462,7 +462,7 @@ The account probe reads `$CODEX_HOME/auth.json` first, so a readable file decide
 | --- | --- |
 | `Not logged in` | `LoggedOut` |
 | `Logged in using ChatGPT` | logged in, metered |
-| `Logged in using` an API key, an Amazon Bedrock API key, or Amazon Bedrock AWS access keys | logged in, unmetered |
+| `API key configured - <masked>`, or `Logged in using` an API key, an Amazon Bedrock API key, or Amazon Bedrock AWS access keys | logged in, unmetered |
 | `Logged in using` any other mode | logged in, metering unknown |
 | no recognized line, a timeout, or a binary that does not start | `Unavailable` |
 

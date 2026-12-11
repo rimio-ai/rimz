@@ -184,17 +184,6 @@ fn probe_login_status_with(command: &mut Command) -> AccountProbe {
     probe
 }
 
-/// Map `codex login status` output onto a probe outcome. Codex prints one line
-/// per auth mode (`run_login_status`): `Logged in using ChatGPT` (a metered
-/// subscription), `Logged in using an API key - <masked>` and `Logged in using
-/// Amazon Bedrock API key` / `Logged in using Amazon Bedrock AWS access keys`
-/// (token/AWS-billed, so unmetered by subscription windows), `Logged in using
-/// access token` / `Logged in using personal access token` / `Logged in using
-/// workload identity` (logged in, metering unknown — the dashboard infers it
-/// from window presence), or `Not logged in`. Any other recognized `Logged in
-/// using …` mode is authoritatively logged in with unknown metering rather
-/// than a retried `Unavailable`; only output with no recognizable login line
-/// is transient.
 fn parse_login_status(text: &str) -> AccountProbe {
     let normalized = text.trim().to_ascii_lowercase();
     let mut metered = None;
@@ -202,6 +191,10 @@ fn parse_login_status(text: &str) -> AccountProbe {
         let line = line.trim();
         if line == "not logged in" {
             return AccountProbe::LoggedOut;
+        }
+        if line.starts_with("api key configured - ") {
+            metered = Some(Some(false));
+            continue;
         }
         let Some(mode) = line.strip_prefix("logged in using ") else {
             continue;
@@ -420,6 +413,32 @@ mod tests {
             parse_login_status("Error checking login status: boom\n"),
             AccountProbe::Unavailable(AccountProbeError::UnparseableOutput)
         ));
+    }
+
+    #[test]
+    fn parses_codex_0_177_1_api_key_and_signed_out_login_status() {
+        for text in [
+            "API key configured - sk-dummy***56789\nAuthentication is checked when you send a request.\n",
+            "API key configured - ***\nAuthentication is checked when you send a request.\n",
+        ] {
+            assert_eq!(found(parse_login_status(text), text).metered, Some(false));
+        }
+        assert!(matches!(
+            parse_login_status("Not logged in\n"),
+            AccountProbe::LoggedOut
+        ));
+        for text in [
+            "Authentication is checked when you send a request.\n",
+            "API key configured\n",
+        ] {
+            assert!(
+                matches!(
+                    parse_login_status(text),
+                    AccountProbe::Unavailable(AccountProbeError::UnparseableOutput)
+                ),
+                "{text}"
+            );
+        }
     }
 
     #[cfg(unix)]
