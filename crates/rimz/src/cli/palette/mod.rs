@@ -39,7 +39,7 @@ use rimz::launcher::answer_channel::{
 use rimz::mux::{ClientFocusOptions, ClientView, PopupRequest};
 use rimz::sidebar::consumer::{PublishedSnapshotReader, published_frame_exists};
 use rimz::store::snapshot::SidebarSnapshot;
-use rimz::tui::{MouseCapture, Screen, TerminalModeGuard};
+use rimz::tui::{BracketedPaste, MouseCapture, Screen, TerminalModeGuard};
 use rimz::workspace::ResolvedWorkspace;
 use serde::{Deserialize, Serialize};
 
@@ -519,19 +519,34 @@ impl LoopDriver {
         Ok((true, preview_needed))
     }
 
+    #[cfg(test)]
     fn apply_event(
         &mut self,
         event: Option<Event>,
         state: &mut PaletteState,
+    ) -> Option<KeyOutcome> {
+        self.apply_event_at(event, state, None)
+    }
+
+    fn apply_event_at(
+        &mut self,
+        event: Option<Event>,
+        state: &mut PaletteState,
+        now: Option<Instant>,
     ) -> Option<KeyOutcome> {
         match event {
             Some(Event::Resize(_, _)) => {
                 self.dirty = true;
                 None
             }
+            Some(Event::Paste(text)) => {
+                state.handle_paste(&text);
+                self.dirty = true;
+                None
+            }
             Some(Event::Key(key)) if key.kind != KeyEventKind::Release => {
                 self.dirty = true;
-                Some(state.handle_key(key.code, key.modifiers, self.page_size))
+                Some(state.handle_key_at(key.code, key.modifiers, self.page_size, now))
             }
             _ => None,
         }
@@ -546,9 +561,10 @@ fn run_terminal(
     new_worktree: bool,
     repeat: bool,
 ) -> Result<()> {
-    let mut guard = Some(TerminalModeGuard::enable(
+    let mut guard = Some(TerminalModeGuard::enable_with_paste(
         MouseCapture::Off,
         Screen::Alternate,
+        BracketedPaste::On,
     )?);
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     // Clear directly instead of calling `terminal.clear()`, which queries cursor position with
@@ -707,7 +723,7 @@ fn run_terminal(
         } else {
             None
         };
-        let Some(outcome) = driver.apply_event(event, &mut state) else {
+        let Some(outcome) = driver.apply_event_at(event, &mut state, Some(Instant::now())) else {
             continue;
         };
         match outcome {
@@ -1228,7 +1244,8 @@ fn run_child(ctx: &Ctx, action: &Action) -> ChildOutcome {
 
 fn wait_for_key() -> Result<()> {
     writeln!(super::render::out(), "\nPress any key to close")?;
-    let _guard = TerminalModeGuard::enable(MouseCapture::Off, Screen::Main)?;
+    let _guard =
+        TerminalModeGuard::enable_with_paste(MouseCapture::Off, Screen::Main, BracketedPaste::On)?;
     loop {
         if matches!(event::read()?, Event::Key(key) if key.kind != KeyEventKind::Release) {
             return Ok(());
