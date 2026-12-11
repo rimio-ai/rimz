@@ -9997,12 +9997,15 @@ fn subagent_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                     "kind": "input",
                     "offset_ms": 1000,
                     "channel": {
-                        "type": "subagent_statusline",
+                        "type": "mod",
                         "payload": {
-                            "columns": 80,
-                            "tasks": [{
+                            "v": "1.2.0",
+                            "event": "agent.spawn",
+                            "session_id": "00000000-0000-4000-8000-000000004103",
+                            "agent_id": "child-b5",
+                            "agents": [{
                                 "id": "child-b5",
-                                "agentType": "Explore",
+                                "type": "Explore",
                                 "model": "claude-haiku-4-5",
                                 "effort": "medium",
                                 "description": "Audit store lifecycle parity",
@@ -10123,21 +10126,23 @@ fn subagent_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                     "kind": "input",
                     "offset_ms": 1000,
                     "channel": {
-                        "type": "subagent_statusline",
+                        "type": "mod",
                         "payload": {
-                            "columns": 80,
+                            "v": "1.2.0",
+                            "event": "tool.call",
+                            "session_id": "00000000-0000-4000-8000-000000004104",
                             "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000004104.jsonl",
-                            "tasks": [
+                            "agents": [
                                 {
                                     "id": "child-cost-1",
-                                    "agentType": "Explore",
+                                    "type": "Explore",
                                     "effort": "medium",
                                     "description": "Audit cost cursor advance",
                                     "startTime": "2026-10-09T12:00:00.5Z"
                                 },
                                 {
                                     "id": "child-cost-2",
-                                    "agentType": "Plan",
+                                    "type": "Plan",
                                     "effort": "high",
                                     "description": "Sum heading spend",
                                     "startTime": "2026-10-09T12:00:00.6Z"
@@ -10172,21 +10177,23 @@ fn subagent_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                     "kind": "input",
                     "offset_ms": 1500,
                     "channel": {
-                        "type": "subagent_statusline",
+                        "type": "mod",
                         "payload": {
-                            "columns": 80,
+                            "v": "1.2.0",
+                            "event": "tool.call",
+                            "session_id": "00000000-0000-4000-8000-000000004104",
                             "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000004104.jsonl",
-                            "tasks": [
+                            "agents": [
                                 {
                                     "id": "child-cost-1",
-                                    "agentType": "Explore",
+                                    "type": "Explore",
                                     "effort": "medium",
                                     "description": "Audit cost cursor advance",
                                     "startTime": "2026-10-09T12:00:00.5Z"
                                 },
                                 {
                                     "id": "child-cost-2",
-                                    "agentType": "Plan",
+                                    "type": "Plan",
                                     "effort": "high",
                                     "description": "Sum heading spend",
                                     "startTime": "2026-10-09T12:00:00.6Z"
@@ -12669,12 +12676,15 @@ fn subagent_witness_failing_evidence_leaves_elements_untested() {
                     "kind": "input",
                     "offset_ms": 1000,
                     "channel": {
-                        "type": "subagent_statusline",
+                        "type": "mod",
                         "payload": {
-                            "columns": 80,
-                            "tasks": [{
+                            "v": "1.2.0",
+                            "event": "agent.spawn",
+                            "session_id": "00000000-0000-4000-8000-000000006020",
+                            "agent_id": "child-no-cost",
+                            "agents": [{
                                 "id": "child-no-cost",
-                                "agentType": "Explore",
+                                "type": "Explore",
                                 "description": "No transcript path",
                                 "startTime": "2026-10-09T12:00:00.5Z"
                             }]
@@ -12756,13 +12766,15 @@ fn subagent_witness_failing_evidence_leaves_elements_untested() {
                     "kind": "input",
                     "offset_ms": 1000,
                     "channel": {
-                        "type": "subagent_statusline",
+                        "type": "mod",
                         "payload": {
-                            "columns": 80,
+                            "v": "1.2.0",
+                            "event": "tool.call",
+                            "session_id": "00000000-0000-4000-8000-000000006021",
                             "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006021.jsonl",
-                            "tasks": [{
+                            "agents": [{
                                 "id": "child-unpriced",
-                                "agentType": "Explore",
+                                "type": "Explore",
                                 "description": "Unpriced model",
                                 "startTime": "2026-10-09T12:00:00.5Z"
                             }]
@@ -12838,13 +12850,15 @@ fn subagent_witness_failing_evidence_leaves_elements_untested() {
                     "kind": "input",
                     "offset_ms": 1000,
                     "channel": {
-                        "type": "subagent_statusline",
+                        "type": "mod",
                         "payload": {
-                            "columns": 80,
+                            "v": "1.2.0",
+                            "event": "tool.call",
+                            "session_id": "00000000-0000-4000-8000-000000006022",
                             "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006022.jsonl",
-                            "tasks": [{
+                            "agents": [{
                                 "id": "child-zero-cost",
-                                "agentType": "Explore",
+                                "type": "Explore",
                                 "description": "Zero usage",
                                 "startTime": "2026-10-09T12:00:00.5Z"
                             }]
@@ -13653,6 +13667,120 @@ fn subagent_witness_fixtures_are_deterministic_and_stable_under_clock_shift() {
             "subagent witness fixtures must replay identically when shifted to {year}"
         );
     }
+}
+
+#[test]
+fn mod_replay_folds_listed_children_without_merging_root_readings() {
+    let dir = TempDir::new().unwrap();
+    write_fixture_sample(
+        dir.path(),
+        "claude",
+        "2.1.394",
+        "native_subagent",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "UserPromptSubmit",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000006024",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "UserPromptSubmit",
+                        "prompt": "Check mod replay scope."
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 500,
+                "channel": {
+                    "type": "hook",
+                    "event": "SubagentStart",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000006024",
+                        "agent_id": "child-mod-scope",
+                        "subagent_type": "Explore",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "SubagentStart"
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 1000,
+                "channel": {
+                    "type": "mod",
+                    "payload": {
+                        "v": "1.2.0",
+                        "event": "agent.spawn",
+                        "session_id": "00000000-0000-4000-8000-000000006024",
+                        "agent_id": "child-mod-scope",
+                        "usage": {
+                            "context": {
+                                "tokens": 80000,
+                                "window": 200000,
+                                "percent": 40
+                            },
+                            "cost": {
+                                "usd": 1.25
+                            }
+                        },
+                        "agents": [{
+                            "id": "child-mod-scope",
+                            "type": "Explore",
+                            "model": "claude-haiku-4-5",
+                            "effort": "medium",
+                            "description": "Verify children-only mod replay",
+                            "startTime": "2026-10-09T12:00:00.5Z"
+                        }]
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "sub_agents": [{
+                    "id": "child-mod-scope",
+                    "provider_native": true,
+                    "name": "Explore",
+                    "description": "Verify children-only mod replay",
+                    "model": "claude-haiku-4-5",
+                    "effort": "medium",
+                    "status": "running",
+                    "phase": "reasoning"
+                }]
+            },
+            {
+                "kind": "checkpoint",
+                "context_fill_pct": 40,
+                "cost_usd_micros": 1250000
+            }
+        ]),
+    );
+
+    let loaded = corpus_from(dir.path()).expect("mod scope fixture loads");
+    let replayed = super::replay_sample(&loaded[0].sample).expect("mod scope fixture replays");
+    assert_eq!(
+        replayed.unmet.len(),
+        1,
+        "child checkpoint must pass while root-reading checkpoint stays unmet: {:#?}",
+        replayed.unmet
+    );
+    assert_eq!(replayed.unmet[0].checkpoint, 1);
+    let projected = &replayed.unmet[0].projected;
+    assert_eq!(
+        projected.context_fill_pct, None,
+        "mod replay must not populate root context_fill_pct: {projected:#?}"
+    );
+    assert_eq!(
+        projected.reported_context_window, None,
+        "mod replay must not populate root reported_context_window: {projected:#?}"
+    );
+    assert_eq!(
+        projected.cost_usd_micros, None,
+        "mod replay must not populate root cost_usd_micros: {projected:#?}"
+    );
 }
 
 #[test]

@@ -1378,7 +1378,7 @@ fn check_sample_sanitization(sample: &Sample) -> Result<(), String> {
         match &input.channel {
             ChannelInput::Hook { payload, .. }
             | ChannelInput::Statusline { payload }
-            | ChannelInput::SubagentStatusline { payload } => {
+            | ChannelInput::Mod { payload } => {
                 walk_strings(payload, &mut check_text);
             }
             ChannelInput::Transcript { rows, .. } | ChannelInput::SessionFile { rows, .. } => {
@@ -2200,13 +2200,13 @@ fn parses_remaining_account_and_prompt_cache_checkpoint_fields() {
 }
 
 #[test]
-fn subagent_statusline_channel_validates_payload_and_provider_paths() {
+fn mod_channel_validates_payload_and_provider_paths() {
     let valid = json!({
         "adapter": "claude",
-        "version": "2.1.300",
+        "version": "2.1.362",
         "scenario": "native_subagent",
         "provenance": "synthetic",
-        "citation": "synthetic subagent_statusline schema test",
+        "citation": "synthetic mod schema test",
         "clock_epoch": "2026-10-09T12:00:00Z",
         "workspace": "/workspace/sample",
         "steps": [
@@ -2214,12 +2214,15 @@ fn subagent_statusline_channel_validates_payload_and_provider_paths() {
                 "kind": "input",
                 "offset_ms": 0,
                 "channel": {
-                    "type": "subagent_statusline",
+                    "type": "mod",
                     "payload": {
-                        "columns": 80,
-                        "tasks": [{
+                        "v": "1.2.0",
+                        "event": "agent.spawn",
+                        "session_id": "00000000-0000-4000-8000-000000004103",
+                        "agent_id": "child-1",
+                        "agents": [{
                             "id": "child-1",
-                            "agentType": "Explore",
+                            "type": "Explore",
                             "description": "Inspect lifecycle transitions"
                         }]
                     }
@@ -2231,14 +2234,22 @@ fn subagent_statusline_channel_validates_payload_and_provider_paths() {
             }
         ]
     });
-    parse_value(&valid).expect("valid subagent_statusline sample parses");
+    parse_value(&valid).expect("valid mod sample parses");
 
-    let mut bad_path = valid;
+    let mut bad_path = valid.clone();
     bad_path["steps"][0]["channel"]["payload"]["transcript_path"] =
         json!("/abs/host/transcript.jsonl");
     let err = parse_value(&bad_path).expect_err("literal absolute transcript_path must fail");
     assert!(
         err.contains(PROVIDER_HOME_TOKEN),
         "expected provider_home rejection, got: {err}"
+    );
+
+    let mut retired = valid;
+    retired["steps"][0]["channel"]["type"] = json!("subagent_statusline");
+    let err = parse_value(&retired).expect_err("retired subagent_statusline channel must fail");
+    assert!(
+        err.contains("unknown variant `subagent_statusline`"),
+        "expected unknown variant rejection, got: {err}"
     );
 }
