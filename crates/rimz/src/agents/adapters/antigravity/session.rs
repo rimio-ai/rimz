@@ -1239,9 +1239,16 @@ pub(super) fn resumed_session_id(cmdline: &str) -> Option<AgentSessionId> {
     let mut index = 1;
     while index < tokens.len() {
         let token = &tokens[index];
-        let candidate = if let Some(id) = token.strip_prefix("--conversation=") {
+        if token == "--" || is_prompt_flag(token) {
+            break;
+        }
+        let candidate = if let Some(id) = token
+            .strip_prefix("--conversation=")
+            .or_else(|| token.strip_prefix("--resume="))
+            .or_else(|| token.strip_prefix("-r="))
+        {
             Some(id)
-        } else if token == "--conversation" {
+        } else if matches!(token.as_str(), "--conversation" | "--resume" | "-r") {
             index += 1;
             tokens.get(index).map(String::as_str)
         } else {
@@ -1253,6 +1260,14 @@ pub(super) fn resumed_session_id(cmdline: &str) -> Option<AgentSessionId> {
         index += 1;
     }
     None
+}
+
+fn is_prompt_flag(token: &str) -> bool {
+    let flag = token.split_once('=').map_or(token, |(name, _)| name);
+    matches!(
+        flag,
+        "-p" | "--print" | "--prompt" | "-i" | "--prompt-interactive"
+    )
 }
 
 pub(super) fn valid_conversation_id(id: &str) -> bool {

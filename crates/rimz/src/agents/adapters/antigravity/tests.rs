@@ -9487,6 +9487,83 @@ fn launch_resume_permissions_and_model_preset_match_agy() {
         assert_eq!(resumed.as_deref(), expected);
     }
 }
+
+#[test]
+fn resumed_session_id_parses_agy_1_5_29_resume_aliases() {
+    for (command, expected) in [
+        (
+            "agy --conversation 11111111-1111-4111-8111-111111111111",
+            Some(SESSION_ID),
+        ),
+        (
+            "/home/user/.local/bin/agy --conversation=11111111-1111-4111-8111-111111111111",
+            Some(SESSION_ID),
+        ),
+        (
+            "agy --resume 11111111-1111-4111-8111-111111111111",
+            Some(SESSION_ID),
+        ),
+        (
+            "/home/user/.local/bin/agy --resume=11111111-1111-4111-8111-111111111111",
+            Some(SESSION_ID),
+        ),
+        (
+            "agy -r 11111111-1111-4111-8111-111111111111",
+            Some(SESSION_ID),
+        ),
+        (
+            "/home/user/.local/bin/agy -r=11111111-1111-4111-8111-111111111111",
+            Some(SESSION_ID),
+        ),
+        (
+            "agy --mode plan -r 11111111-1111-4111-8111-111111111111",
+            Some(SESSION_ID),
+        ),
+        (
+            "agy --conversation 11111111-1111-4111-8111-111111111111 --prompt-interactive hi",
+            Some(SESSION_ID),
+        ),
+        (
+            "agy -r 11111111-1111-4111-8111-111111111111 -i hi",
+            Some(SESSION_ID),
+        ),
+        (
+            "agy --resume=11111111-1111-4111-8111-111111111111 -p=hi",
+            Some(SESSION_ID),
+        ),
+        ("agy --prompt-interactive cp -r old new", None),
+        ("agy --prompt-interactive=cp -r old new", None),
+        ("agy -i clean up with rm -r build", None),
+        ("agy -i=clean up with rm -r build", None),
+        ("agy -p grep -r foo", None),
+        ("agy -p=grep -r foo", None),
+        ("agy --print grep --resume foo", None),
+        ("agy --print=grep --resume foo", None),
+        (
+            "agy --prompt check --conversation 11111111-1111-4111-8111-111111111111",
+            None,
+        ),
+        (
+            "agy --prompt=check --conversation 11111111-1111-4111-8111-111111111111",
+            None,
+        ),
+        ("agy -r", None),
+        ("agy -r=", None),
+        ("agy -r --mode plan", None),
+        ("agy --resume", None),
+        ("agy --resume=", None),
+        ("agy --resume --mode plan", None),
+        ("agy -r11111111-1111-4111-8111-111111111111", None),
+        ("agy -- -r 11111111-1111-4111-8111-111111111111", None),
+        (
+            "echo agy --resume 11111111-1111-4111-8111-111111111111",
+            None,
+        ),
+    ] {
+        let resumed = AntigravityAdapter.resumed_session_id_from_cmdline(command);
+        assert_eq!(resumed.as_deref(), expected, "command: {command}");
+    }
+}
 mod usage_probe {
     use super::super::usage::{self, Quota, Read};
     use super::*;
