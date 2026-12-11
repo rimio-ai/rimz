@@ -2557,7 +2557,7 @@
           "applicable": 14
         },
         "asks": {
-          "supplied": 8,
+          "supplied": 16,
           "applicable": 25
         },
         "subagents": {
@@ -2738,6 +2738,11 @@
           "version": "2.1.345",
           "scenarios": [
             {
+              "scenario": "ask_answered",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "clean_exit",
               "provenance": "captured",
               "unmet": []
@@ -2754,6 +2759,11 @@
             },
             {
               "scenario": "denial_vs_interrupt",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "edit_permission",
               "provenance": "captured",
               "unmet": []
             },
@@ -2783,6 +2793,16 @@
               "unmet": []
             },
             {
+              "scenario": "multi_question",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "network_permission",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "no_request_alert",
               "provenance": "captured",
               "unmet": []
@@ -2794,6 +2814,11 @@
             },
             {
               "scenario": "permission_waiting",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "plan_approval",
               "provenance": "captured",
               "unmet": []
             },
@@ -2864,6 +2889,11 @@
             },
             {
               "scenario": "turn_starts",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "unrelated_tool_wait",
               "provenance": "captured",
               "unmet": []
             }
@@ -3216,7 +3246,9 @@
               "state": "untested"
             },
             "asks.waiting_clears": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "ask_answered",
+              "provenance": "captured"
             },
             "asks.permission_waiting": {
               "state": "observed",
@@ -3229,16 +3261,22 @@
               "provenance": "captured"
             },
             "asks.edit_permission_listed": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "edit_permission",
+              "provenance": "captured"
             },
             "asks.network_permission_listed": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "network_permission",
+              "provenance": "captured"
             },
             "asks.auto_review_settles": {
               "state": "not_applicable"
             },
             "asks.plan_approval_waiting": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "plan_approval",
+              "provenance": "captured"
             },
             "asks.question_waiting": {
               "state": "observed",
@@ -3254,10 +3292,14 @@
               "provenance": "captured"
             },
             "asks.multi_select_marked": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "multi_question",
+              "provenance": "captured"
             },
             "asks.extra_questions_count": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "multi_question",
+              "provenance": "captured"
             },
             "asks.queued_questions_listed": {
               "state": "untested"
@@ -3268,10 +3310,14 @@
               "provenance": "captured"
             },
             "asks.unrelated_tool_keeps_ask": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "unrelated_tool_wait",
+              "provenance": "captured"
             },
             "asks.pane_answers_recorded": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "ask_answered",
+              "provenance": "captured"
             },
             "asks.error_retires_ask": {
               "state": "untested"
