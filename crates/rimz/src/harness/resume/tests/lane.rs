@@ -2360,3 +2360,110 @@ fn lane_resume_restores_repo_team_with_non_role_cell_as_one_repo_tab() {
     assert_eq!(lead_cell.launch.profile.as_deref(), Some("~crew.lead"));
     assert_eq!(lead_cell.launch.mode, Some(PermissionMode::Yolo));
 }
+
+#[test]
+fn lane_resume_refuses_home_fallback_when_repo_cohort_team_is_held_or_removed() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::create_dir_all(home.path().join("teams")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/teams")).unwrap();
+    std::fs::write(
+        home.path().join("agents/reviewer.md"),
+        "---\ndescription: Home reviewer\nharness: claude\n---\nHome reviewer.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("teams/crew.md"),
+        "---\ndescription: Home crew\nleader: lead\nstages: [HomeStage]\nroles:\n  - role: lead\n    profile: reviewer\n    mode: ask\n    owns: [HomeStage]\n  - role: helper\n    profile: reviewer\n---\nHome crew body.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".rimz/teams/crew.md"),
+        "---\ndescription: Repo crew\nleader: lead\nstages: [RepoStage]\nroles:\n  - role: lead\n    profile: reviewer\n    mode: yolo\n    owns: [RepoStage]\n  - role: helper\n    profile: reviewer\n---\nRepo crew body.\n",
+    )
+    .unwrap();
+    let machine =
+        crate::config::MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path())
+            .unwrap();
+    assert!(
+        machine.notices.definition_errors.is_empty(),
+        "{:?}",
+        machine.notices.definition_errors
+    );
+    let cwd = project.path().to_string_lossy().into_owned();
+    let mut repo_lead = agent("claude", "repo-lead", &cwd, 1);
+    repo_lead.profile = Some("~crew.lead".into());
+    repo_lead.team = Some("crew".into());
+    repo_lead.role = Some("lead".into());
+    repo_lead.lane = Some(checkout_lane(&cwd));
+    repo_lead.record = Some(Box::default());
+    let agents = [repo_lead];
+
+    let held_cfg =
+        LaneRestoreConfig::load_with_roots(&machine, project.path(), home.path(), |_, _, _| None)
+            .expect("held lane restore config");
+    let held_action = LaneCase::new(LaneResumeSelector::Current, &agents)
+        .current_root(&cwd)
+        .restore(move || Ok(held_cfg))
+        .run()
+        .expect("plan held lane resume");
+    let LaneResumeAction::RestoreClosed {
+        plan: held_plan, ..
+    } = held_action
+    else {
+        panic!("expected RestoreClosed while held, got {held_action:?}");
+    };
+    assert!(
+        held_plan
+            .recovery
+            .entries
+            .iter()
+            .all(|entry| !matches!(entry, RecoveryEntry::Team(_))),
+        "held repo cohort must not restore as home team: {:?}",
+        held_plan.recovery.entries
+    );
+    assert!(
+        held_plan
+            .recovery
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("untrusted") && warning.contains("rimz trust")),
+        "expected trust warning for held repo cohort, got: {:?}",
+        held_plan.recovery.warnings
+    );
+
+    std::fs::remove_file(project.path().join(".rimz/teams/crew.md")).unwrap();
+    let gone_cfg =
+        LaneRestoreConfig::load_with_roots(&machine, project.path(), home.path(), |_, _, _| None)
+            .expect("gone lane restore config");
+    let gone_action = LaneCase::new(LaneResumeSelector::Current, &agents)
+        .current_root(&cwd)
+        .restore(move || Ok(gone_cfg))
+        .run()
+        .expect("plan gone lane resume");
+    let LaneResumeAction::RestoreClosed {
+        plan: gone_plan, ..
+    } = gone_action
+    else {
+        panic!("expected RestoreClosed after removal, got {gone_action:?}");
+    };
+    assert!(
+        gone_plan
+            .recovery
+            .entries
+            .iter()
+            .all(|entry| !matches!(entry, RecoveryEntry::Team(_))),
+        "removed repo cohort must not restore as home team: {:?}",
+        gone_plan.recovery.entries
+    );
+    assert!(
+        gone_plan
+            .recovery
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("repository team `crew`")),
+        "expected missing repository team warning, got: {:?}",
+        gone_plan.recovery.warnings
+    );
+}

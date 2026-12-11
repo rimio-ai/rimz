@@ -1454,10 +1454,10 @@ pub(crate) fn qualify_spec_in_lane<'a>(
     )?;
     match qualified {
         Cow::Owned(qualified) => {
-            let next_embedded = if std::ptr::eq(lane_teams, &effective.teams) {
-                embedded
-            } else {
+            let next_embedded = if std::ptr::eq(lane_teams, &effective.machine_teams) {
                 EmbeddedAdmission::Machine
+            } else {
+                embedded
             };
             Ok((Cow::Owned(qualified), Some(channel.clone()), next_embedded))
         }

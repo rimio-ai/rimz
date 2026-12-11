@@ -5520,10 +5520,24 @@ fn load_team_leader_seat_resolves_written_seat_and_respects_project_trust_and_er
         Some(untrusted_override.path()),
         config.path(),
         "peer",
-        [],
+        [Some("~peer.lead")],
     )
-    .expect_err("untrusted project override of peer must refuse");
+    .expect_err("untrusted project override of peer must refuse a repo-tier cohort");
     assert!(err.contains("untrusted"), "{err}");
+    assert_eq!(
+        super::load_team_leader_seat_with_roots(
+            &machine,
+            Some(untrusted_override.path()),
+            config.path(),
+            "peer",
+            [],
+        )
+        .unwrap(),
+        Some(super::TeamLeaderSeat::Ordinal {
+            label: "claude".to_owned(),
+            index: 0,
+        })
+    );
 
     let untrusted_other = tempdir().unwrap();
     write_test_file(
@@ -5531,6 +5545,15 @@ fn load_team_leader_seat_resolves_written_seat_and_respects_project_trust_and_er
         ".rimz/teams/other.md",
         "---\nstages: [Plan]\nroles:\n  - { role: lead, profile: p, owns: [Plan] }\n---\nOther.\n",
     );
+    let err = super::load_team_leader_seat_with_roots(
+        &machine,
+        Some(untrusted_other.path()),
+        config.path(),
+        "other",
+        [],
+    )
+    .expect_err("held repo-only team must refuse");
+    assert!(err.contains("untrusted"), "{err}");
     assert_eq!(
         super::load_team_leader_seat_with_roots(
             &machine,
@@ -7803,4 +7826,105 @@ fn cross_namespace_repo_collision_reports_one_finding_per_collision() {
     assert!(launch.subagent_profiles.failed("~dup").is_some());
     assert!(launch.profiles.failed("~dup2").is_some());
     assert!(launch.definition_failure_for("dup2").is_some());
+}
+
+#[test]
+fn held_and_missing_repo_team_respects_cohort_tier_and_doorway_step_aside() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    seed_definition_home(home.path());
+    write_test_file(
+        home.path(),
+        "agents/home_worker.md",
+        "---\ndescription: Home worker\nharness: claude\n---\nHome worker.\n",
+    );
+    write_test_file(
+        home.path(),
+        "teams/crew.md",
+        "---\ndescription: Home crew\nleader: lead\nstages: [HomeStage]\nroles:\n  - role: lead\n    profile: home_worker\n    owns: [HomeStage]\n  - role: helper\n    profile: home_worker\n---\nHome crew.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/crew.md",
+        "---\ndescription: Repo crew\nleader: helper\nstages: [RepoStage]\nroles:\n  - role: lead\n    profile: home_worker\n  - role: helper\n    profile: home_worker\n    owns: [RepoStage]\n---\nRepo crew.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/repo_only.md",
+        "---\ndescription: Repo only\nleader: lead\nstages: [RepoStage]\nroles:\n  - role: lead\n    profile: home_worker\n    owns: [RepoStage]\n---\nRepo only.\n",
+    );
+
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let untrusted = load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert_eq!(untrusted.state, TrustState::Untrusted);
+
+    untrusted
+        .block_untrusted_reference(ProfileScope::Agents, Some("crew"), &machine.agents.commands)
+        .expect("doorway probe must step aside when a machine team owns the name");
+    assert!(matches!(
+        untrusted.block_untrusted_reference(
+            ProfileScope::Agents,
+            Some("repo_only"),
+            &machine.agents.commands,
+        ),
+        Err(EffectiveConfigErr::Blocked {
+            state: "untrusted",
+            ..
+        })
+    ));
+
+    assert_eq!(
+        super::load_team_leader_seat_with_roots(
+            &machine,
+            Some(project.path()),
+            home.path(),
+            "crew",
+            [Some("crew.lead")],
+        )
+        .expect("home cohort must not be blocked by a held repo team namesake"),
+        Some(super::TeamLeaderSeat::Role("lead".to_owned()))
+    );
+
+    let held_repo_err = super::load_team_leader_seat_with_roots(
+        &machine,
+        Some(project.path()),
+        home.path(),
+        "crew",
+        [Some("~crew.helper")],
+    )
+    .expect_err("repo cohort must refuse with trust message while its repo team is held");
+    assert!(
+        held_repo_err.contains("untrusted") && held_repo_err.contains("rimz trust"),
+        "expected trust refusal for held repo cohort, got: {held_repo_err}"
+    );
+
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    std::fs::remove_file(project.path().join(".rimz/teams/crew.md")).unwrap();
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+
+    assert_eq!(
+        super::load_team_leader_seat_with_roots(
+            &machine,
+            Some(project.path()),
+            home.path(),
+            "crew",
+            [Some("crew.lead")],
+        )
+        .expect("home cohort keeps home team after repo team removal"),
+        Some(super::TeamLeaderSeat::Role("lead".to_owned()))
+    );
+
+    let missing_repo_err = super::load_team_leader_seat_with_roots(
+        &machine,
+        Some(project.path()),
+        home.path(),
+        "crew",
+        [Some("~crew.helper")],
+    )
+    .expect_err("repo cohort whose repo team is gone must not bind home namesake");
+    assert!(
+        missing_repo_err.contains("repository team `crew`"),
+        "expected missing repository team error, got: {missing_repo_err}"
+    );
 }

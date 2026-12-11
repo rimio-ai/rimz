@@ -331,11 +331,6 @@ pub fn flip_cohort(request: CohortFlipRequest<'_>) -> Result<CohortFlip, CohortF
     let team_name = cohort.team();
     let machine = MachineConfig::load()?;
     let effective = crate::config::effective::load(&machine, &request.workspace.project_root)?;
-    effective.block_untrusted_reference(
-        crate::config::effective::ProfileScope::Agents,
-        Some(team_name),
-        &machine.agents.commands,
-    )?;
     let teams = effective.teams_for_cohort(
         Some(team_name),
         cohort
@@ -343,15 +338,11 @@ pub fn flip_cohort(request: CohortFlipRequest<'_>) -> Result<CohortFlip, CohortF
             .iter()
             .map(|member| member.profile.as_deref()),
     );
-    let include_repo = std::ptr::eq(teams, &effective.teams);
-    let team = teams.0.get(team_name).ok_or_else(|| {
-        let detail = effective
-            .block_failed_team_with_repo(team_name, include_repo)
-            .err()
-            .map(|err| err.to_string())
-            .unwrap_or_else(|| format!("team `{team_name}` is no longer configured"));
-        CohortFlipErr::TeamUnconfigured(detail)
-    })?;
+    let team = effective
+        .cohort_team(team_name, teams, &machine.agents.commands)?
+        .ok_or_else(|| {
+            CohortFlipErr::TeamUnconfigured(format!("team `{team_name}` is no longer configured"))
+        })?;
     let by = match request.member {
         Some(agent) => {
             let role = agent.role.as_deref().ok_or(CohortFlipErr::NoRole)?;
