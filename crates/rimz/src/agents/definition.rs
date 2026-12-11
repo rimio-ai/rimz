@@ -566,8 +566,10 @@ impl LaunchSpec {
     /// and tool lists it cannot apply, warn and launch without that setting (OMP ignores tool
     /// lists silently). Refusals remain for an adapter's own limits (an effort outside Hermes's or
     /// Antigravity's level list, or a model on Droid; Antigravity instead warns and launches `max`
-    /// at the model's highest level), for settings that define or limit the agent (a system prompt
-    /// or `--max-turns`), and for invalid auto-compact counts and relative effort in definitions.
+    /// at the model's highest level, and a profile-inherited effort outside a flag-switched
+    /// model's catalog range clamps to that range with the same warning), for settings that define
+    /// or limit the agent (a system prompt or `--max-turns`), and for invalid auto-compact counts
+    /// and relative effort in definitions.
     pub(crate) fn normalize_preset(
         self,
         mut preset: LaunchPreset,
@@ -639,6 +641,58 @@ impl LaunchSpec {
                     .find(|(prefix, _)| model.starts_with(prefix))
                     .map(|(_, ceiling)| *ceiling)
             })
+    }
+
+    pub(super) fn effort_range(self, model: Option<&str>) -> Option<&'static [&'static str]> {
+        let Some(StaticPresetMatcher::ValueFlag { values, .. }) =
+            self.static_preset_matcher(PresetField::Effort)
+        else {
+            return None;
+        };
+        let slice = match self
+            .effort_ceiling(model)
+            .and_then(|cap| values.iter().position(|level| *level == cap))
+        {
+            Some(idx) => &values[..=idx],
+            None => values,
+        };
+        (!slice.is_empty()).then_some(slice)
+    }
+
+    pub(crate) fn clamp_effort_to_range(
+        self,
+        preset: &mut LaunchPreset,
+        model: Option<&str>,
+    ) -> Option<SkippedPresetField> {
+        const CANONICAL_EFFORT_SCALE: &[&str] = &[
+            "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+        ];
+
+        let range = self.effort_range(model)?;
+        let current = preset.effort.as_deref()?;
+        if range.contains(&current) {
+            return None;
+        }
+        let current_rank = CANONICAL_EFFORT_SCALE
+            .iter()
+            .position(|level| *level == current)?;
+        let target = range
+            .iter()
+            .copied()
+            .filter_map(|level| {
+                CANONICAL_EFFORT_SCALE
+                    .iter()
+                    .position(|known| *known == level)
+                    .filter(|&rank| rank <= current_rank)
+                    .map(|rank| (rank, level))
+            })
+            .max_by_key(|(rank, _)| *rank)
+            .map_or(range[0], |(_, level)| level);
+        let value = preset.effort.replace(target.to_owned())?;
+        Some(SkippedPresetField::EffortLowered {
+            value,
+            level: target,
+        })
     }
 
     /// What `max` effort launches as when the kind's checked effort list lacks `max`:

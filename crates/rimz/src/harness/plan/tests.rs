@@ -9706,3 +9706,300 @@ fn inspect_admission_admits_embedded_layout_and_refuses_raw_repo_key() {
         "expected embedded key refusal, got: {err:?}"
     );
 }
+
+#[test]
+fn profile_inherited_effort_clamps_on_model_and_tier_switch() {
+    use crate::agents::definition::SkippedPresetField;
+    use crate::config::effective::ProfileScope;
+    use crate::config::tiers::{ModelTier, TierConfig};
+    use crate::harness::spec::TuningSource;
+
+    let dir = tempfile::tempdir().unwrap();
+    let agents_dir = dir.path().join("agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    std::fs::write(
+        agents_dir.join("hermes-ultra.md"),
+        "---\ndescription: Hermes ultra\nharness: hermes\neffort: ultra\n---\n",
+    )
+    .unwrap();
+    std::fs::write(
+        agents_dir.join("hermes-minimal.md"),
+        "---\ndescription: Hermes minimal\nharness: hermes\neffort: minimal\n---\n",
+    )
+    .unwrap();
+    let machine =
+        MachineConfig::parse_text(&dir.path().join("config.toml"), "", dir.path()).unwrap();
+    let mut launch = effective_launch(&machine, dir.path());
+    launch.profiles.0.insert(
+        "hydro".to_owned(),
+        crate::config::Profile {
+            agent: "antigravity".to_owned(),
+            model: Some("hydrogen".to_owned()),
+            effort: Some("xhigh".to_owned()),
+            ..Default::default()
+        },
+    );
+    launch.profiles.0.insert(
+        "carbon-xhigh".to_owned(),
+        crate::config::Profile {
+            agent: "antigravity".to_owned(),
+            model: Some("carbon".to_owned()),
+            effort: Some("xhigh".to_owned()),
+            ..Default::default()
+        },
+    );
+    let commands = crate::config::CommandsConfig::default();
+    let tiers: TierConfig = toml::from_str("senior = [\"carbon\"]\n").unwrap();
+
+    let run = |spec: &str,
+               model_flag: Option<&str>,
+               tier_flag: Option<ModelTier>,
+               effort_flag: Option<&str>| {
+        let selection = crate::config::Selection::new(&tiers)
+            .model(model_flag)
+            .tier(tier_flag);
+        let mut resolved = super::resolve_launch(
+            &launch,
+            ProfileScope::Agents,
+            &commands,
+            Some(spec),
+            &selection,
+            EmbeddedAdmission::None,
+        )
+        .unwrap();
+        let preset = crate::agents::LaunchPreset {
+            model: model_flag.map(str::to_owned),
+            effort: effort_flag.map(str::to_owned),
+            ..Default::default()
+        };
+        let warnings = finalize_launch_layout(
+            &mut resolved.layout,
+            LaunchFinalizeOptions {
+                smart_compact: None,
+                harness: None,
+                permission_mode: None,
+                isolation: None,
+                preset: &preset,
+                passthrough: &[],
+                budget: None,
+                max_turns: None,
+                machine_config: None,
+            },
+        )
+        .unwrap();
+        let cell = resolved.layout.agent_cells().next().unwrap().clone();
+        (cell, warnings)
+    };
+
+    let (cell, warnings) = run("hydro", Some("carbon"), None, None);
+    assert_eq!(cell.launch.model.as_deref(), Some("carbon"));
+    assert_eq!(cell.launch.effort.as_deref(), Some("high"));
+    assert_eq!(cell.tuning.model, Some(TuningSource::Flag("--model")));
+    assert_eq!(
+        cell.tuning.effort,
+        Some(TuningSource::Profile("hydro".to_owned()))
+    );
+    assert!(cell.args.windows(2).any(|w| w == ["--effort", "high"]));
+    assert_eq!(
+        warnings,
+        vec![LaunchFinalizeWarning::SkippedField {
+            profile: "hydro".to_owned(),
+            agent: "antigravity",
+            field: SkippedPresetField::EffortLowered {
+                value: "xhigh".to_owned(),
+                level: "high",
+            },
+        }]
+    );
+
+    let (cell, warnings) = run("hydro", None, Some(ModelTier::Senior), None);
+    assert_eq!(cell.launch.model.as_deref(), Some("carbon"));
+    assert_eq!(cell.launch.effort.as_deref(), Some("high"));
+    assert_eq!(cell.tuning.model, Some(TuningSource::Flag("--tier")));
+    assert_eq!(
+        cell.tuning.effort,
+        Some(TuningSource::Profile("hydro".to_owned()))
+    );
+    assert!(warnings.iter().any(|w| matches!(
+        w,
+        LaunchFinalizeWarning::SkippedField {
+            field: SkippedPresetField::EffortLowered { value, level: "high" },
+            ..
+        } if value == "xhigh"
+    )));
+
+    let (cell, warnings) = run("hermes-ultra", Some("neon"), None, None);
+    assert_eq!(cell.kind.as_str(), "antigravity");
+    assert_eq!(cell.launch.effort.as_deref(), Some("xhigh"));
+    assert!(warnings.iter().any(|w| matches!(
+        w,
+        LaunchFinalizeWarning::SkippedField {
+            field: SkippedPresetField::EffortLowered { value, level: "xhigh" },
+            ..
+        } if value == "ultra"
+    )));
+
+    let (cell, warnings) = run("hermes-minimal", Some("neon"), None, None);
+    assert_eq!(cell.kind.as_str(), "antigravity");
+    assert_eq!(cell.launch.effort.as_deref(), Some("low"));
+    assert!(warnings.iter().any(|w| matches!(
+        w,
+        LaunchFinalizeWarning::SkippedField {
+            field: SkippedPresetField::EffortLowered { value, level: "low" },
+            ..
+        } if value == "minimal"
+    )));
+
+    let (cell, warnings) = run("hydro", Some("carbon"), None, Some("xhigh"));
+    assert_eq!(cell.launch.effort.as_deref(), Some("xhigh"));
+    assert_eq!(cell.tuning.effort, Some(TuningSource::Flag("--effort")));
+    assert!(warnings.is_empty());
+
+    let (cell, warnings) = run("carbon-xhigh", None, None, None);
+    assert_eq!(cell.launch.effort.as_deref(), Some("xhigh"));
+    assert_eq!(
+        cell.tuning.model,
+        Some(TuningSource::Profile("carbon-xhigh".to_owned()))
+    );
+    assert!(warnings.is_empty());
+}
+
+#[test]
+fn tuning_sources_track_model_and_mode_layers() {
+    use crate::config::effective::ProfileScope;
+    use crate::harness::spec::TuningSource;
+
+    let dir = tempfile::tempdir().unwrap();
+    let agents_dir = dir.path().join("agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    std::fs::write(
+        agents_dir.join("claude.md"),
+        "---\ndescription: Claude base\nmodel: sonnet\nmode: ask\ntools: [Read]\n---\nBase prompt.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        agents_dir.join("from-base.md"),
+        "---\ndescription: From base\nharness: claude\n---\nInherits base.\n",
+    )
+    .unwrap();
+    let machine =
+        MachineConfig::parse_text(&dir.path().join("config.toml"), "", dir.path()).unwrap();
+    let mut launch = effective_launch(&machine, dir.path());
+    launch.profiles.0.insert(
+        "coder".to_owned(),
+        crate::config::Profile {
+            agent: "claude".to_owned(),
+            model: Some("opus".to_owned()),
+            mode: Some(PermissionMode::AutoApprove),
+            ..Default::default()
+        },
+    );
+    let commands = crate::config::CommandsConfig::default();
+    let empty_preset = crate::agents::LaunchPreset::default();
+    let plain_opts = |permission_mode, preset| LaunchFinalizeOptions {
+        smart_compact: None,
+        harness: None,
+        permission_mode,
+        isolation: None,
+        preset,
+        passthrough: &[],
+        budget: None,
+        max_turns: None,
+        machine_config: None,
+    };
+
+    let mut resolved = super::resolve_launch(
+        &launch,
+        ProfileScope::Agents,
+        &commands,
+        Some("coder"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
+    )
+    .unwrap();
+    finalize_launch_layout(&mut resolved.layout, plain_opts(None, &empty_preset)).unwrap();
+    let cell = resolved.layout.agent_cells().next().unwrap();
+    assert_eq!(
+        cell.tuning.model,
+        Some(TuningSource::Profile("coder".to_owned()))
+    );
+    assert_eq!(
+        cell.tuning.mode,
+        Some(TuningSource::Profile("coder".to_owned()))
+    );
+
+    let mut from_base = super::resolve_launch(
+        &launch,
+        ProfileScope::Agents,
+        &commands,
+        Some("from-base"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
+    )
+    .unwrap();
+    finalize_launch_layout(&mut from_base.layout, plain_opts(None, &empty_preset)).unwrap();
+    let cell = from_base.layout.agent_cells().next().unwrap();
+    assert_eq!(
+        cell.tuning.model,
+        Some(TuningSource::KindBase(AgentKind::new_unchecked("claude")))
+    );
+    assert_eq!(
+        cell.tuning.mode,
+        Some(TuningSource::KindBase(AgentKind::new_unchecked("claude")))
+    );
+
+    let mut overridden = super::resolve_launch(
+        &launch,
+        ProfileScope::Agents,
+        &commands,
+        Some("coder"),
+        &crate::config::Selection::default().model(Some("sonnet")),
+        EmbeddedAdmission::None,
+    )
+    .unwrap();
+    let preset = crate::agents::LaunchPreset {
+        model: Some("sonnet".to_owned()),
+        ..Default::default()
+    };
+    finalize_launch_layout(
+        &mut overridden.layout,
+        plain_opts(
+            Some(PermissionModeChoice::Explicit(PermissionMode::Yolo)),
+            &preset,
+        ),
+    )
+    .unwrap();
+    let cell = overridden.layout.agent_cells().next().unwrap();
+    assert_eq!(cell.tuning.model, Some(TuningSource::Flag("--model")));
+    assert_eq!(cell.tuning.mode, Some(TuningSource::Flag("--yolo")));
+
+    let mut bare = super::resolve_launch(
+        &launch,
+        ProfileScope::Agents,
+        &commands,
+        Some("codex"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
+    )
+    .unwrap();
+    finalize_launch_layout(&mut bare.layout, plain_opts(None, &empty_preset)).unwrap();
+    let cell = bare.layout.agent_cells().next().unwrap();
+    assert_eq!(cell.tuning.model, None);
+    assert_eq!(cell.tuning.mode, None);
+
+    let mut virt = super::resolve_launch(
+        &launch,
+        ProfileScope::Agents,
+        &commands,
+        Some("codex-yolo"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
+    )
+    .unwrap();
+    finalize_launch_layout(&mut virt.layout, plain_opts(None, &empty_preset)).unwrap();
+    let cell = virt.layout.agent_cells().next().unwrap();
+    assert_eq!(
+        cell.tuning.mode,
+        Some(TuningSource::Target("codex-yolo".to_owned()))
+    );
+}
