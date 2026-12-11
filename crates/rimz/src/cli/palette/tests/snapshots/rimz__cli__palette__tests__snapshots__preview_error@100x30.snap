@@ -30,5 +30,5 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
                                                           │
- ⚠ preview failed: accounts cache unreadable; ⏎ still launches
+ ⚠ preview failed: parsing account cache `run/rimz/shared/accounts.json`; ⏎ still launches
  $ rimz agents launch brainstormer              ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s pin  esc for j/k

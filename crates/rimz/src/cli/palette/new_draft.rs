@@ -49,9 +49,6 @@ pub(super) fn open_picker_no_pane_info() -> String {
 
 pub(super) type DraftParser = Arc<dyn Fn(&str) -> DraftParse + Send + Sync>;
 
-pub(super) type WarningShortFormatter =
-    Arc<dyn Fn(&PreviewWarning, Timestamp) -> Option<String> + Send + Sync>;
-
 pub(super) const PREVIEW_RESOLVING_SLOW_AFTER: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -843,7 +840,6 @@ pub(super) struct ResolveInput<'a> {
     pub(super) rest: &'a str,
     pub(super) preview: &'a PreviewState,
     pub(super) parser: Option<&'a DraftParser>,
-    pub(super) warning_short: Option<&'a WarningShortFormatter>,
     pub(super) active_field: Option<FormField>,
 }
 
@@ -2164,16 +2160,8 @@ pub(super) fn first_unseen_warning<'a>(
         })
 }
 
-pub(super) fn format_revalidation_warning(
-    warning: &PreviewWarning,
-    now: Timestamp,
-    formatter: Option<&WarningShortFormatter>,
-) -> String {
-    let short = match formatter {
-        Some(fmt) => fmt(warning, now),
-        None => warning.short(now),
-    };
-    if let Some(text) = short {
+pub(super) fn format_revalidation_warning(warning: &PreviewWarning, now: Timestamp) -> String {
+    if let Some(text) = warning.short(now) {
         return text;
     }
     let rendered = warning.to_string();
@@ -2186,7 +2174,6 @@ pub(super) fn format_revalidation_warning(
 fn build_preview_warnings(
     warnings: &[PreviewWarning],
     now: Timestamp,
-    formatter: Option<&WarningShortFormatter>,
     faint: bool,
 ) -> (PreviewWarningsView, Option<StripWarning>) {
     let mut row_items: Vec<(WarningRow, usize, String)> = Vec::new();
@@ -2194,11 +2181,7 @@ fn build_preview_warnings(
     for (idx, warning) in warnings.iter().enumerate() {
         match warning.row() {
             Some(row) => {
-                let short = match formatter {
-                    Some(fmt) => fmt(warning, now),
-                    None => warning.short(now),
-                };
-                if let Some(text) = short {
+                if let Some(text) = warning.short(now) {
                     row_items.push((row, idx, text));
                 }
             }
@@ -2509,12 +2492,7 @@ fn apply_preview_fresh(
         input.active_field,
     );
 
-    build_preview_warnings(
-        &preview.warnings,
-        input.setup.now,
-        input.warning_short,
-        false,
-    )
+    build_preview_warnings(&preview.warnings, input.setup.now, false)
 }
 
 fn argv_without_effort(argv: &[String]) -> Vec<&str> {
@@ -2601,8 +2579,7 @@ fn apply_preview_resolving(
                 account_segments_and_mark(prev.account.as_ref(), has_acct_warn);
             set_account_row(&mut projected.form, acct_segs, acct_mark, true);
         }
-        let (warnings, strip_warn) =
-            build_preview_warnings(&prev.warnings, input.setup.now, input.warning_short, true);
+        let (warnings, strip_warn) = build_preview_warnings(&prev.warnings, input.setup.now, true);
         warnings_out = warnings;
         strip_warn_out = strip_warn;
     }

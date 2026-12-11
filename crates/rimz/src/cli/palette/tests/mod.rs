@@ -11258,7 +11258,6 @@ fn preview_worker_discards_stale_results_and_cancels_when_query_pending_or_error
 
 #[test]
 fn preview_resolving_shows_faint_previous_values_and_resolving_after_150ms() {
-    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use rimz::agents::definition::PermissionMode;
@@ -11270,8 +11269,7 @@ fn preview_resolving_shows_faint_previous_values_and_resolving_after_150ms() {
         AccountLayer, PreviewAccount, PreviewFast, PreviewFastState, PreviewMode, PreviewWarning,
     };
 
-    let mut state = picker_test_state(None, FoldedHistory::default())
-        .with_warning_short_formatter(Arc::new(fixtures::fixture_warning_short));
+    let mut state = picker_test_state(None, FoldedHistory::default());
     press_text(&mut state, "brain --model neon");
     let t0 = Instant::now();
     let req1 = state.preview_request_needed().expect("req1");
@@ -11353,7 +11351,6 @@ fn preview_resolving_shows_faint_previous_values_and_resolving_after_150ms() {
 
 #[test]
 fn preview_form_renders_account_row_sources_warnings_and_skips_account_on_tab() {
-    use std::sync::Arc;
     use std::time::Instant;
 
     use rimz::agents::definition::{PermissionMode, SkippedPresetField};
@@ -11367,8 +11364,7 @@ fn preview_form_renders_account_row_sources_warnings_and_skips_account_on_tab() 
         AccountLayer, PreviewAccount, PreviewFast, PreviewFastState, PreviewMode, PreviewWarning,
     };
 
-    let mut state = picker_test_state(None, FoldedHistory::default())
-        .with_warning_short_formatter(Arc::new(fixtures::fixture_warning_short));
+    let mut state = picker_test_state(None, FoldedHistory::default());
     press_text(&mut state, "brain --tier junior");
     let req = state.preview_request_needed().expect("req");
     let mut preview = fixtures::minimal_resolution_preview("codex", Some("sol"), Some("high"));
@@ -11527,15 +11523,13 @@ fn preview_form_renders_account_row_sources_warnings_and_skips_account_on_tab() 
 
 #[test]
 fn preview_effort_may_refuse_follows_resolved_effort_from_profile_and_flag() {
-    use std::sync::Arc;
     use std::time::Instant;
 
     use rimz::harness::spec::TuningSource;
 
     use crate::cli::agents_cmd::draft::PreviewWarning;
 
-    let mut state = picker_test_state(None, FoldedHistory::default())
-        .with_warning_short_formatter(Arc::new(fixtures::fixture_warning_short));
+    let mut state = picker_test_state(None, FoldedHistory::default());
     press_text(&mut state, "brain --model carbon");
     let req = state.preview_request_needed().expect("req");
     let mut preview =
@@ -11703,7 +11697,6 @@ fn preview_draft_not_ready_draws_faint_without_sources_and_hides_warnings() {
 
 #[test]
 fn preview_narrow_strip_shows_first_warning_plus_count_and_yields_to_notice() {
-    use std::sync::Arc;
     use std::time::Instant;
 
     use jiff::SignedDuration;
@@ -11714,8 +11707,7 @@ fn preview_narrow_strip_shows_first_warning_plus_count_and_yields_to_notice() {
 
     use crate::cli::agents_cmd::draft::{AccountLayer, PreviewAccount, PreviewWarning};
 
-    let mut state = picker_test_state(None, FoldedHistory::default())
-        .with_warning_short_formatter(Arc::new(fixtures::fixture_warning_short));
+    let mut state = picker_test_state(None, FoldedHistory::default());
     press_text(&mut state, "brain --model neon --account default");
     let req = state.preview_request_needed().expect("req");
     let mut preview =
@@ -11898,7 +11890,6 @@ fn enter_revalidation_fresh_preview_launches_without_check() {
 
 #[test]
 fn enter_revalidation_stale_same_or_fewer_warnings_launches() {
-    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use jiff::SignedDuration;
@@ -11910,8 +11901,7 @@ fn enter_revalidation_stale_same_or_fewer_warnings_launches() {
     use super::model::{PreviewApplyOutcome, RevalidationDecision};
     use crate::cli::agents_cmd::draft::PreviewWarning;
 
-    let mut state = picker_test_state(None, FoldedHistory::default())
-        .with_warning_short_formatter(Arc::new(fixtures::fixture_warning_short));
+    let mut state = picker_test_state(None, FoldedHistory::default());
     press_text(&mut state, "brain --model astra");
     let t0 = Instant::now();
     let req = state.preview_request_needed().expect("req");
@@ -11974,7 +11964,6 @@ fn enter_revalidation_stale_same_or_fewer_warnings_launches() {
 
 #[test]
 fn enter_revalidation_new_warning_stops_once_and_second_enter_launches() {
-    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use rimz::agents::TierSkipReason;
@@ -11983,8 +11972,7 @@ fn enter_revalidation_new_warning_stops_once_and_second_enter_launches() {
     use super::model::{PreviewApplyOutcome, RevalidationDecision};
     use crate::cli::agents_cmd::draft::PreviewWarning;
 
-    let mut state = picker_test_state(None, FoldedHistory::default())
-        .with_warning_short_formatter(Arc::new(fixtures::fixture_warning_short));
+    let mut state = picker_test_state(None, FoldedHistory::default());
     press_text(&mut state, "brain");
     let t0 = Instant::now();
     let req = state.preview_request_needed().expect("req");
