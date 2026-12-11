@@ -54,7 +54,7 @@ Agent and cohort path matches stay lexical, after `normalize_path_lexical`. Remo
 | [`worktree/hooks.rs`](../../../crates/rimz/src/worktree/hooks.rs) | Machine-local lifecycle command execution and bounded failure tails. |
 | [`worktree/exclude.rs`](../../../crates/rimz/src/worktree/exclude.rs) | `info/exclude` registration for linked directories and team scratch patterns. |
 | [`worktree/own_lane.rs`](../../../crates/rimz/src/worktree/own_lane.rs) | Deriving a checkout's own lane channel identity from the project root and checkout path. |
-| [`worktree/status.rs`](../../../crates/rimz/src/worktree/status.rs) | Read-only checkout status combining live local Git reads, ownership marker metadata, `RemoteRepo` forge identity, and the room's cached `pr-state.json`. |
+| [`worktree/status.rs`](../../../crates/rimz/src/worktree/status.rs) | Read-only checkout and `--branch` status combining live local Git reads (including trunk, comparison ref, and ahead/behind counts), ownership marker metadata, `RemoteRepo` forge identity, and the room's cached `pr-state.json`. |
 | [`cli/worktree.rs`](../../../crates/rimz/src/cli/worktree.rs) | The `rimz worktree` commands and the hidden `cleanup` helper. |
 | [`cli/worktree_protection.rs`](../../../crates/rimz/src/cli/worktree_protection.rs) | Gathering pane, agent, loop-task, team-board, and workflow-run facts for each removal caller. Explicit removal and merge delegate to the launcher builders below. |
 | [`launcher/worktree_entry.rs`](../../../crates/rimz/src/launcher/worktree_entry.rs) | The named-worktree entry check, `EntryRefusal`, relaunch command formatting, and the room-spanning protection builders (`runtime_protections`, `occupancy_protections`, `explicit_removal_protections`). |
@@ -229,11 +229,13 @@ Worktree operations read through `crates/rimz/src/worktree.rs::resolve_trunk`. T
 
 ### Choosing the comparison ref
 
-`comparison_ref` picks what to prove against, taking the first that applies:
+`crates/rimz/src/worktree.rs::checkout_comparison_ref` owns the comparison-ref rule for both marked and unmarked checkouts, and `comparison_ref` delegates to it for marked trees. For a marked tree it takes the first that applies:
 
 1. The marker's `base_branch`, while it resolves and has not been superseded.
 2. The [repository trunk](#resolving-the-repository-trunk) (`resolve_trunk`).
 3. The marker's `base_ref`, when it still resolves to that exact commit.
+
+For a checkout with no marker, `checkout_comparison_ref` returns the repository trunk ref when one resolves, or none.
 
 A base branch is superseded once it is not an ancestor of the trunk and is itself content-landed on the trunk. This serves stacked work: a feature cut from another feature branch is measured against that branch while it is a live destination, and against the trunk once that branch has merged. A base branch that is an ancestor of the trunk stays the comparison.
 
