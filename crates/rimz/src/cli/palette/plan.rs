@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Instant;
@@ -128,31 +129,88 @@ pub(super) struct ExplainPlan {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PlanSeatTarget {
+    pub(super) role: String,
+    pub(super) is_leader: bool,
+    pub(super) explain_argv: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PlanSpec {
+    Agent {
+        explain_argv: Vec<String>,
+    },
+    Team {
+        team: String,
+        seats: Vec<PlanSeatTarget>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PlanTarget {
     pub(super) key: PreviewKey,
     pub(super) launch: PendingLaunch,
-    pub(super) preview_request: PreviewRequest,
+    pub(super) preview_requests: Vec<PreviewRequest>,
     pub(super) model_label: Option<String>,
-    pub(super) explain_argv: Vec<String>,
+    pub(super) spec: PlanSpec,
     pub(super) explain_cwd: PathBuf,
     pub(super) prompt_bytes: Option<usize>,
     pub(super) preview_error_detail: Option<String>,
 }
 
+fn append_json_flag(argv: &[String]) -> Vec<String> {
+    let mut args = argv.to_vec();
+    if let Some(pos) = args.iter().position(|arg| arg == "--") {
+        args.insert(pos, "--json".to_owned());
+    } else {
+        args.push("--json".to_owned());
+    }
+    args
+}
+
 impl PlanTarget {
     pub(super) fn explain_command_line(&self) -> String {
-        format!("$ {}", command_line(&self.explain_argv))
+        match &self.spec {
+            PlanSpec::Agent { explain_argv } => format!("$ {}", command_line(explain_argv)),
+            PlanSpec::Team { team, seats } => {
+                if seats.len() == 1 {
+                    return format!("$ {}", command_line(&seats[0].explain_argv));
+                }
+                let mut text = format!("$ rimz agents explain {team}.<role>");
+                if let Some(first) = seats.first() {
+                    for arg in first.explain_argv.iter().skip(3) {
+                        text.push(' ');
+                        text.push_str(&quote_word(arg));
+                    }
+                }
+                text
+            }
+        }
     }
 
-    pub(super) fn explain_json_args(&self) -> Vec<String> {
-        let mut args = self.explain_argv.clone();
-        if let Some(pos) = args.iter().position(|arg| arg == "--") {
-            args.insert(pos, "--json".to_owned());
-        } else {
-            args.push("--json".to_owned());
+    pub(super) fn explain_json_argvs(&self) -> Vec<Vec<String>> {
+        match &self.spec {
+            PlanSpec::Agent { explain_argv } => vec![append_json_flag(explain_argv)],
+            PlanSpec::Team { seats, .. } => seats
+                .iter()
+                .map(|seat| append_json_flag(&seat.explain_argv))
+                .collect(),
         }
-        args
     }
+
+    #[cfg(test)]
+    pub(super) fn agent_explain_argv(&self) -> Option<&[String]> {
+        match &self.spec {
+            PlanSpec::Agent { explain_argv } => Some(explain_argv.as_slice()),
+            PlanSpec::Team { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PlanContent {
+    Agent(Box<ExplainPlan>),
+    Team(Vec<ExplainPlan>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,7 +220,7 @@ pub(super) enum PlanLoadState {
         frame: usize,
     },
     Loaded {
-        plan: Box<ExplainPlan>,
+        content: PlanContent,
         resolved_at: Instant,
     },
     Error {
@@ -196,7 +254,15 @@ impl PlanViewState {
 
     pub(super) fn set_loaded(&mut self, plan: ExplainPlan, now: Instant) {
         self.load = PlanLoadState::Loaded {
-            plan: Box::new(plan),
+            content: PlanContent::Agent(Box::new(plan)),
+            resolved_at: now,
+        };
+        self.scroll = ScrollState::default();
+    }
+
+    pub(super) fn set_loaded_team(&mut self, plans: Vec<ExplainPlan>, now: Instant) {
+        self.load = PlanLoadState::Loaded {
+            content: PlanContent::Team(plans),
             resolved_at: now,
         };
         self.scroll = ScrollState::default();
@@ -243,38 +309,21 @@ impl PlanViewState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ExplainChildOutcome {
     Loaded(Box<ExplainPlan>),
+    LoadedTeam(Vec<ExplainPlan>),
     Failed {
         message: String,
         detail: Option<String>,
     },
 }
 
-pub(super) struct RunningExplain {
+struct ExplainChild {
     child: Child,
     stdout: std::fs::File,
     stderr: std::fs::File,
 }
 
-impl RunningExplain {
-    pub(super) fn spawn(
-        program: &Path,
-        workspace: &ResolvedWorkspace,
-        target: &PlanTarget,
-    ) -> Result<Self, String> {
-        let cwd = if target.explain_cwd.is_dir() {
-            target.explain_cwd.as_path()
-        } else {
-            workspace.project_root.as_path()
-        };
-        let mut command = super::child_command(program, workspace, &target.explain_json_args());
-        command
-            .current_dir(cwd)
-            .env_remove("TMUX_PANE")
-            .env_remove("ZELLIJ_PANE_ID");
-        Self::spawn_command(command)
-    }
-
-    pub(super) fn spawn_command(mut command: Command) -> Result<Self, String> {
+impl ExplainChild {
+    fn spawn(mut command: Command) -> Result<Self, String> {
         let stdout = create_capture_file("explain-out").map_err(|err| err.to_string())?;
         let stdout_stdio = stdout.try_clone().map_err(|err| err.to_string())?;
         let stderr = create_capture_file("explain-err").map_err(|err| err.to_string())?;
@@ -291,38 +340,118 @@ impl RunningExplain {
         })
     }
 
-    pub(super) fn poll(&mut self) -> Option<ExplainChildOutcome> {
+    fn poll(&mut self) -> Option<Result<ExplainPlan, (String, Option<String>)>> {
         match self.child.try_wait() {
             Ok(Some(status)) => {
                 if status.success() {
                     let stdout = read_captured_text(&mut self.stdout);
                     match serde_json::from_str::<ExplainPlan>(&stdout) {
-                        Ok(plan) => Some(ExplainChildOutcome::Loaded(Box::new(plan))),
-                        Err(err) => Some(ExplainChildOutcome::Failed {
-                            message: format!("invalid explain JSON: {err}"),
-                            detail: None,
-                        }),
+                        Ok(plan) => Some(Ok(plan)),
+                        Err(err) => Some(Err((format!("invalid explain JSON: {err}"), None))),
                     }
                 } else {
                     let stderr = read_captured_text(&mut self.stderr);
-                    let (message, detail) = split_explain_error(&stderr, status.code());
-                    Some(ExplainChildOutcome::Failed { message, detail })
+                    Some(Err(split_explain_error(&stderr, status.code())))
                 }
             }
             Ok(None) => None,
-            Err(err) => Some(ExplainChildOutcome::Failed {
-                message: err.to_string(),
-                detail: None,
-            }),
+            Err(err) => Some(Err((err.to_string(), None))),
         }
     }
 }
 
-impl Drop for RunningExplain {
+impl Drop for ExplainChild {
     fn drop(&mut self) {
         if matches!(self.child.try_wait(), Ok(None)) {
             let _ = self.child.kill();
             let _ = self.child.wait();
+        }
+    }
+}
+
+pub(super) struct RunningExplain {
+    current: ExplainChild,
+    remaining: VecDeque<Command>,
+    collected: Vec<ExplainPlan>,
+    is_team: bool,
+}
+
+impl RunningExplain {
+    pub(super) fn spawn(
+        program: &Path,
+        workspace: &ResolvedWorkspace,
+        target: &PlanTarget,
+    ) -> Result<Self, String> {
+        let cwd = if target.explain_cwd.is_dir() {
+            target.explain_cwd.as_path()
+        } else {
+            workspace.project_root.as_path()
+        };
+        let is_team = matches!(target.spec, PlanSpec::Team { .. });
+        let commands: Vec<Command> = target
+            .explain_json_argvs()
+            .into_iter()
+            .map(|argv| {
+                let mut command = super::child_command(program, workspace, &argv);
+                command
+                    .current_dir(cwd)
+                    .env_remove("TMUX_PANE")
+                    .env_remove("ZELLIJ_PANE_ID");
+                command
+            })
+            .collect();
+        Self::spawn_sequence(commands, is_team)
+    }
+
+    #[cfg(test)]
+    pub(super) fn spawn_command(command: Command) -> Result<Self, String> {
+        Self::spawn_sequence(vec![command], false)
+    }
+
+    #[cfg(test)]
+    pub(super) fn spawn_commands(commands: Vec<Command>) -> Result<Self, String> {
+        Self::spawn_sequence(commands, true)
+    }
+
+    fn spawn_sequence(commands: Vec<Command>, is_team: bool) -> Result<Self, String> {
+        let mut remaining: VecDeque<Command> = commands.into();
+        let Some(first) = remaining.pop_front() else {
+            return Err("no explain command to run".to_owned());
+        };
+        let current = ExplainChild::spawn(first)?;
+        Ok(Self {
+            current,
+            remaining,
+            collected: Vec::new(),
+            is_team,
+        })
+    }
+
+    pub(super) fn poll(&mut self) -> Option<ExplainChildOutcome> {
+        match self.current.poll()? {
+            Ok(plan) => {
+                if !self.is_team {
+                    return Some(ExplainChildOutcome::Loaded(Box::new(plan)));
+                }
+                self.collected.push(plan);
+                if let Some(next_cmd) = self.remaining.pop_front() {
+                    match ExplainChild::spawn(next_cmd) {
+                        Ok(child) => {
+                            self.current = child;
+                            None
+                        }
+                        Err(message) => Some(ExplainChildOutcome::Failed {
+                            message,
+                            detail: None,
+                        }),
+                    }
+                } else {
+                    Some(ExplainChildOutcome::LoadedTeam(std::mem::take(
+                        &mut self.collected,
+                    )))
+                }
+            }
+            Err((message, detail)) => Some(ExplainChildOutcome::Failed { message, detail }),
         }
     }
 }
@@ -352,6 +481,7 @@ fn split_explain_error(stderr: &str, code: Option<i32>) -> (String, Option<Strin
 }
 
 const CLOSING_LINE: &str = "where, name, open and prompt do not change a plan";
+const TEAM_CLOSING_LINE: &str = "where, open and prompt do not change a plan";
 
 pub(super) fn format_byte_size(bytes: u64) -> String {
     if bytes < 1024 {
@@ -615,7 +745,6 @@ fn build_plan_lines(
     theme: &PaletteTheme,
 ) -> Vec<PlanLine> {
     let mut lines = Vec::new();
-    let model_text = plan.model.as_deref().unwrap_or("provider default");
     let header_subject = match plan.model.as_deref() {
         Some(model) => format!("{} on {model}", plan.target),
         None => plan.target.clone(),
@@ -632,7 +761,85 @@ fn build_plan_lines(
         ],
         right_align: false,
     });
+    push_plan_body_lines(&mut lines, plan, prompt_bytes, content_w, wide, true, theme);
+    lines
+}
 
+fn build_team_plan_lines(
+    team: &str,
+    seats: &[PlanSeatTarget],
+    plans: &[ExplainPlan],
+    prompt_bytes: Option<usize>,
+    content_w: usize,
+    wide: bool,
+    theme: &PaletteTheme,
+) -> Vec<PlanLine> {
+    let mut lines = Vec::new();
+    let seat_count = plans.len();
+    let seat_noun = if seat_count == 1 { "seat" } else { "seats" };
+    let header_tail = if wide {
+        format!("{team} ({seat_count} {seat_noun}), as rimz agents explain resolves them now")
+    } else {
+        format!("{team} · {seat_count} {seat_noun}")
+    };
+    lines.push(PlanLine {
+        segments: vec![
+            ("PLAN  ".to_owned(), theme.header()),
+            (header_tail, theme.muted()),
+        ],
+        right_align: false,
+    });
+
+    for (idx, plan) in plans.iter().enumerate() {
+        if idx > 0 {
+            if wide {
+                lines.push(PlanLine::blank());
+            }
+            lines.push(PlanLine::plain("─".repeat(content_w), theme.rule()));
+        }
+        if wide {
+            lines.push(PlanLine::blank());
+        }
+        let seat = seats.get(idx);
+        let role_label = seat.map_or_else(|| plan.target.clone(), |s| format!("@{}", s.role));
+        let mut header_segs = vec![(role_label, theme.title())];
+        if seat.is_some_and(|s| s.is_leader) {
+            header_segs.push((" ".to_owned(), theme.body()));
+            header_segs.push(("★".to_owned(), theme.accent()));
+        }
+        header_segs.push((format!("  {}", plan.target), theme.muted()));
+        lines.push(PlanLine {
+            segments: header_segs,
+            right_align: false,
+        });
+        let seat_prompt_bytes = seat
+            .is_some_and(|s| s.is_leader)
+            .then_some(prompt_bytes)
+            .flatten();
+        push_plan_body_lines(
+            &mut lines,
+            plan,
+            seat_prompt_bytes,
+            content_w,
+            wide,
+            false,
+            theme,
+        );
+    }
+
+    lines
+}
+
+fn push_plan_body_lines(
+    lines: &mut Vec<PlanLine>,
+    plan: &ExplainPlan,
+    prompt_bytes: Option<usize>,
+    content_w: usize,
+    wide: bool,
+    leading_blank: bool,
+    theme: &PaletteTheme,
+) {
+    let model_text = plan.model.as_deref().unwrap_or("provider default");
     let harness_style = provider_brand_key(&plan.kind)
         .map_or_else(|| theme.body(), |brand| theme.brand(&brand, false));
     let isolation_val = with_source(&plan.isolation, Some(&plan.isolation_source));
@@ -658,7 +865,9 @@ fn build_plan_lines(
         .map(|tokens| with_source(&tokens.to_string(), plan.auto_compact_source.as_deref()));
 
     if wide {
-        lines.push(PlanLine::blank());
+        if leading_blank {
+            lines.push(PlanLine::blank());
+        }
         let label_w = 14usize;
         let left_col_w = (content_w / 2).max(40).min(content_w);
         lines.push(kv_two_col_line(
@@ -931,8 +1140,6 @@ fn build_plan_lines(
         ],
         right_align: false,
     });
-
-    lines
 }
 
 pub(super) fn render_plan_view(
@@ -1011,12 +1218,36 @@ pub(super) fn render_plan_view(
                 theme,
             );
         }
-        PlanLoadState::Loaded { plan, .. } => {
+        PlanLoadState::Loaded { content, .. } => {
             let wide = area.width >= 80;
             let content_w = usize::from(area.width.saturating_sub(3)).max(1);
-            let mut lines =
-                build_plan_lines(plan, plan_state.target.prompt_bytes, content_w, wide, theme);
-            let closing = PlanLine::right_aligned(CLOSING_LINE.to_owned(), theme.muted());
+            let (mut lines, closing_text) = match content {
+                PlanContent::Agent(plan) => (
+                    build_plan_lines(plan, plan_state.target.prompt_bytes, content_w, wide, theme),
+                    CLOSING_LINE,
+                ),
+                PlanContent::Team(plans) => {
+                    let (team_name, seats) = match &plan_state.target.spec {
+                        PlanSpec::Team { team, seats } => (team.as_str(), seats.as_slice()),
+                        PlanSpec::Agent { .. } => {
+                            (plan_state.target.launch.summary.profile.as_str(), &[][..])
+                        }
+                    };
+                    (
+                        build_team_plan_lines(
+                            team_name,
+                            seats,
+                            plans,
+                            plan_state.target.prompt_bytes,
+                            content_w,
+                            wide,
+                            theme,
+                        ),
+                        TEAM_CLOSING_LINE,
+                    )
+                }
+            };
+            let closing = PlanLine::right_aligned(closing_text.to_owned(), theme.muted());
             if lines.len() + 1 < viewport {
                 let pad = viewport - lines.len() - 1;
                 for _ in 0..pad {

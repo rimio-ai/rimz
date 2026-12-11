@@ -2273,6 +2273,7 @@ fn build_new_picker_effort_resolved() -> PaletteState {
         .expect("switched model requests preview");
     state.apply_preview_result(PreviewResult {
         key: req.key,
+        seat: None,
         outcome: PreviewOutcome::resolved(minimal_resolution_preview(
             "antigravity",
             Some("neon"),
@@ -2853,6 +2854,7 @@ fn run_fixture_preview(state: &mut PaletteState, env: &FixturePreviewEnv) {
     let outcome = env.preview_outcome(&req.query, now);
     state.apply_preview_result(PreviewResult {
         key: req.key,
+        seat: req.seat,
         outcome,
         resolved_at: Instant::now(),
     });
@@ -2989,9 +2991,13 @@ fn build_enter_new_warning() -> PaletteState {
     env.write_accounts_cache(&[("claude@hooloovoo", RecordedLogin::LoggedIn, None)]);
     run_fixture_preview(&mut state, &env);
     let stale_now = Instant::now() + Duration::from_secs(31);
-    let RevalidationDecision::Check(req) = state.request_launch(stale_now) else {
+    let RevalidationDecision::Check(reqs) = state.request_launch(stale_now) else {
         panic!("enter_new_warning fixture must trigger revalidation check");
     };
+    let req = reqs
+        .into_iter()
+        .next()
+        .expect("enter_new_warning must produce a preview request");
     env.write_accounts_cache(&[("claude@hooloovoo", RecordedLogin::LoggedOut, None)]);
     let now = state
         .launch_setup()
@@ -2999,6 +3005,7 @@ fn build_enter_new_warning() -> PaletteState {
         .now;
     let outcome = state.apply_preview_result_checked(PreviewResult {
         key: req.key,
+        seat: req.seat,
         outcome: env.preview_outcome(&req.query, now),
         resolved_at: stale_now + Duration::from_millis(40),
     });

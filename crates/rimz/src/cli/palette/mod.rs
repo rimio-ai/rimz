@@ -577,14 +577,14 @@ impl LoopDriver {
         terminal: &mut Terminal<B>,
         state: &mut PaletteState,
         theme: &PaletteTheme,
-    ) -> Result<(bool, Option<PreviewRequest>)>
+    ) -> Result<(bool, Vec<PreviewRequest>)>
     where
         B::Error: std::error::Error + Send + Sync + 'static,
     {
         if !self.dirty {
-            return Ok((false, None));
+            return Ok((false, Vec::new()));
         }
-        let mut preview_needed = None;
+        let mut preview_needed = Vec::new();
         terminal.draw(|frame| {
             self.page_size = ui::body_height(frame.area());
             preview_needed = render(frame, state, theme);
@@ -777,13 +777,17 @@ fn run_terminal(
         }
         if drew {
             let sync_now = Instant::now();
-            let drawn_key = state.last_drawn_preview_key().cloned();
-            state.sync_preview_key(drawn_key.clone(), sync_now);
+            let drawn = state.last_drawn_preview().cloned();
+            state.sync_preview(drawn.clone(), sync_now);
             if !state.is_checking() {
-                if state.is_launching() || drawn_key.is_none() {
+                if state.is_launching() || drawn.is_none() {
                     preview_worker.cancel_pending();
-                } else if let Some(req) = preview_needed {
-                    preview_worker.schedule(req, state.preview_trigger(), sync_now);
+                } else if !preview_needed.is_empty() {
+                    preview_worker.schedule_batch(
+                        preview_needed,
+                        state.preview_trigger(),
+                        sync_now,
+                    );
                 }
             }
         }
@@ -897,8 +901,8 @@ fn run_terminal(
                                 );
                                 driver.mark_dirty(true);
                             }
-                            RevalidationDecision::Check(req) => {
-                                if !preview_worker.request_immediate(req)
+                            RevalidationDecision::Check(reqs) => {
+                                if !preview_worker.request_immediate_batch(reqs)
                                     && let Some(launch) = state.fail_revalidation_to_launch()
                                 {
                                     running_launch = spawn_launch_in_frame(

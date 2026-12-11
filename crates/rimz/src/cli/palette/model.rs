@@ -35,15 +35,15 @@ use super::launch::{
 };
 use super::new_draft::{
     DefaultPlace, DraftBlock, DraftParser, DraftSummary, LaunchingSummary, NewDraftView,
-    OwnedPlace, PREVIEW_FRESH_MAX_AGE, PreviewKey, PreviewOutcome, PreviewRequest, PreviewResult,
-    PreviewState, PreviewTrigger, PreviewViewState, REVALIDATION_TIMEOUT, ResolveInput,
-    first_unseen_warning, format_revalidation_warning, resolve_new_draft,
+    OwnedPlace, PreviewKey, PreviewOutcome, PreviewRequest, PreviewResult, PreviewState,
+    PreviewTrigger, PreviewViewState, REVALIDATION_TIMEOUT, ResolveInput, first_unseen_warning,
+    format_revalidation_warning, resolve_new_draft,
 };
 use super::picker::{
     ActiveField, FormField, PickerChoice, PickerContext, PickerView, apply_choice_to_query,
     apply_text_field_to_query, build_picker_view,
 };
-use super::plan::{ExplainChildOutcome, PlanTarget, PlanViewState};
+use super::plan::{ExplainChildOutcome, PlanSeatTarget, PlanSpec, PlanTarget, PlanViewState};
 use super::prompt_editor::{
     PromptEditorState, PromptHistoryState, line_count_label, matching_history_indices,
 };
@@ -364,7 +364,7 @@ impl CheckingStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum RevalidationDecision {
     Launch(PendingLaunch),
-    Check(PreviewRequest),
+    Check(Vec<PreviewRequest>),
     Blocked,
 }
 
@@ -1261,7 +1261,10 @@ struct RevalidationState {
     key: PreviewKey,
     launch: PendingLaunch,
     model_label: Option<String>,
+    expected_seats: Vec<String>,
     shown_warnings: Vec<crate::cli::agents_cmd::draft::PreviewWarning>,
+    shown_seat_warnings: HashMap<String, Vec<crate::cli::agents_cmd::draft::PreviewWarning>>,
+    collected_seats: HashMap<String, PreviewOutcome>,
     started_at: Instant,
     frame: usize,
 }
@@ -1318,7 +1321,7 @@ pub(super) struct PaletteState {
     draft_parser: Option<DraftParser>,
     preview: PreviewState,
     preview_trigger: PreviewTrigger,
-    last_drawn_preview_key: Option<PreviewKey>,
+    last_drawn_preview: Option<(PreviewKey, usize)>,
     pending_pin_efforts: HashMap<rimz::config::CombinationKey, PreviewKey>,
     last_key_at: Option<Instant>,
     burst_anchor: Option<BurstAnchor>,
@@ -1356,7 +1359,7 @@ impl PaletteState {
             draft_parser: None,
             preview: PreviewState::default(),
             preview_trigger: PreviewTrigger::ListSelection,
-            last_drawn_preview_key: None,
+            last_drawn_preview: None,
             pending_pin_efforts: HashMap::new(),
             last_key_at: None,
             burst_anchor: None,
@@ -1533,10 +1536,39 @@ impl PaletteState {
         if action.effect != Effect::Launch {
             return None;
         }
-        let request = draft.preview_request?;
-        let explain_argv = match LaunchDraft::parse(&request.query) {
-            DraftParse::Ready(parsed) => parsed.explain_argv(),
-            DraftParse::Pending(_) | DraftParse::Error(_) => return None,
+        let first_request = draft.preview_requests.first()?;
+        let selected = self.selected_new_row(&entries)?;
+        let spec = match selected {
+            SelectedNewRow::Team(team) => {
+                let parsed = match TeamDraft::parse(&first_request.query) {
+                    TeamDraftParse::Ready(parsed) => parsed,
+                    TeamDraftParse::Pending(_) | TeamDraftParse::Error(_) => return None,
+                };
+                let seats: Vec<PlanSeatTarget> = team
+                    .seats
+                    .iter()
+                    .filter(|seat| seat.previewable)
+                    .map(|seat| PlanSeatTarget {
+                        role: seat.role.clone(),
+                        is_leader: seat.is_leader,
+                        explain_argv: parsed.seat_explain_argv(&seat.role),
+                    })
+                    .collect();
+                if seats.is_empty() {
+                    return None;
+                }
+                PlanSpec::Team {
+                    team: team.name.clone(),
+                    seats,
+                }
+            }
+            SelectedNewRow::Recent { .. } | SelectedNewRow::Profile(_) => {
+                let explain_argv = match LaunchDraft::parse(&first_request.query) {
+                    DraftParse::Ready(parsed) => parsed.explain_argv(),
+                    DraftParse::Pending(_) | DraftParse::Error(_) => return None,
+                };
+                PlanSpec::Agent { explain_argv }
+            }
         };
         let setup = self.launch.ready()?;
         let opener = opener_place(setup, self.current_checkout().as_deref());
@@ -1552,15 +1584,16 @@ impl PaletteState {
             .as_deref()
             .filter(|text| !text.is_empty())
             .map(str::len);
+        let key = first_request.key.clone();
         let target = PlanTarget {
-            key: request.key.clone(),
+            key,
             launch: PendingLaunch {
                 args: action.args,
                 summary: draft.launch_summary,
             },
-            preview_request: request,
+            preview_requests: draft.preview_requests,
             model_label,
-            explain_argv,
+            spec,
             explain_cwd,
             prompt_bytes,
             preview_error_detail: draft.preview_error_detail,
@@ -1584,6 +1617,7 @@ impl PaletteState {
         };
         match outcome {
             ExplainChildOutcome::Loaded(report) => plan.set_loaded(*report, now),
+            ExplainChildOutcome::LoadedTeam(plans) => plan.set_loaded_team(plans, now),
             ExplainChildOutcome::Failed { message, detail } => plan.set_error(message, detail),
         }
         true
@@ -1597,6 +1631,17 @@ impl PaletteState {
     ) {
         if let Some(view) = self.plan_view_mut() {
             view.set_loaded(plan, now);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_plan_loaded_team_for_test(
+        &mut self,
+        plans: Vec<super::plan::ExplainPlan>,
+        now: Instant,
+    ) {
+        if let Some(view) = self.plan_view_mut() {
+            view.set_loaded_team(plans, now);
         }
     }
 
@@ -1630,6 +1675,31 @@ impl PaletteState {
         (key == Some(&ack.key)).then_some(ack.short_text.as_str())
     }
 
+    fn shown_seat_warnings_for(
+        &self,
+        key: &PreviewKey,
+        seats: &[String],
+    ) -> HashMap<String, Vec<crate::cli::agents_cmd::draft::PreviewWarning>> {
+        if self.preview.active_key.as_ref() != Some(key) {
+            return HashMap::new();
+        }
+        seats
+            .iter()
+            .filter_map(|role| {
+                let res = self.preview.seat_results.get(role)?;
+                if res.key != *key {
+                    return None;
+                }
+                match &res.outcome {
+                    PreviewOutcome::Resolved(preview) => {
+                        Some((role.clone(), preview.warnings.clone()))
+                    }
+                    PreviewOutcome::Refused(_) | PreviewOutcome::Failed { .. } => None,
+                }
+            })
+            .collect()
+    }
+
     pub(super) fn request_launch(&mut self, now: Instant) -> RevalidationDecision {
         if self.mode() != Mode::New || self.launch.is_loading() || self.is_launching() {
             return RevalidationDecision::Blocked;
@@ -1639,39 +1709,48 @@ impl PaletteState {
                 return RevalidationDecision::Blocked;
             }
             let target = plan.target.clone();
+            let expected_seats: Vec<String> = target
+                .preview_requests
+                .iter()
+                .filter_map(|req| req.seat.clone())
+                .collect();
             let plan_fresh = plan.loaded_fresh_at(now);
             let preview_fresh = self
-                .current_preview()
-                .filter(|res| res.key == target.key)
-                .is_some_and(|res| {
-                    matches!(res.outcome, PreviewOutcome::Resolved(_))
-                        && now.saturating_duration_since(res.resolved_at) < PREVIEW_FRESH_MAX_AGE
-                });
+                .preview
+                .is_fresh(&target.key, expected_seats.len(), now);
             if plan_fresh || preview_fresh {
                 self.takeover = None;
                 self.field = None;
                 self.new_warning_ack = None;
                 return RevalidationDecision::Launch(target.launch);
             }
-            let shown_warnings = self
-                .current_preview()
-                .filter(|res| res.key == target.key)
-                .and_then(|res| match &res.outcome {
-                    PreviewOutcome::Resolved(preview) => Some(preview.warnings.clone()),
-                    PreviewOutcome::Refused(_) | PreviewOutcome::Failed { .. } => None,
-                })
-                .unwrap_or_default();
+            let shown_warnings = if expected_seats.is_empty() {
+                self.current_preview()
+                    .filter(|res| res.key == target.key)
+                    .and_then(|res| match &res.outcome {
+                        PreviewOutcome::Resolved(preview) => Some(preview.warnings.clone()),
+                        PreviewOutcome::Refused(_) | PreviewOutcome::Failed { .. } => None,
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let shown_seat_warnings = self.shown_seat_warnings_for(&target.key, &expected_seats);
             self.new_warning_ack = None;
-            self.preview.sync_key(Some(target.key.clone()), now);
+            self.preview
+                .sync_key(Some(target.key.clone()), expected_seats.len(), now);
             self.revalidation = Some(RevalidationState {
                 key: target.key,
                 launch: target.launch,
                 model_label: target.model_label,
+                expected_seats,
                 shown_warnings,
+                shown_seat_warnings,
+                collected_seats: HashMap::new(),
                 started_at: now,
                 frame: 0,
             });
-            return RevalidationDecision::Check(target.preview_request);
+            return RevalidationDecision::Check(target.preview_requests);
         }
         let entries = self.entries();
         let Some(draft) = self.resolve_new_draft(&entries) else {
@@ -1690,42 +1769,52 @@ impl PaletteState {
             args: action.args,
             summary: draft.launch_summary,
         };
-        let Some(request) = draft.preview_request else {
-            self.new_warning_ack = None;
-            return RevalidationDecision::Launch(pending);
-        };
-        let key = request.key.clone();
-        if let Some(current) = self.current_preview().filter(|res| res.key == key)
-            && matches!(current.outcome, PreviewOutcome::Resolved(_))
-            && now.saturating_duration_since(current.resolved_at) < PREVIEW_FRESH_MAX_AGE
-        {
+        if draft.preview_requests.is_empty() {
             self.new_warning_ack = None;
             return RevalidationDecision::Launch(pending);
         }
-        let shown_warnings = self
-            .current_preview()
-            .filter(|res| res.key == key)
-            .and_then(|res| match &res.outcome {
-                PreviewOutcome::Resolved(preview) => Some(preview.warnings.clone()),
-                PreviewOutcome::Refused(_) | PreviewOutcome::Failed { .. } => None,
-            })
-            .unwrap_or_default();
+        let key = draft.preview_requests[0].key.clone();
+        let expected_seats: Vec<String> = draft
+            .preview_requests
+            .iter()
+            .filter_map(|req| req.seat.clone())
+            .collect();
+        if self.preview.is_fresh(&key, expected_seats.len(), now) {
+            self.new_warning_ack = None;
+            return RevalidationDecision::Launch(pending);
+        }
+        let shown_warnings = if expected_seats.is_empty() {
+            self.current_preview()
+                .filter(|res| res.key == key)
+                .and_then(|res| match &res.outcome {
+                    PreviewOutcome::Resolved(preview) => Some(preview.warnings.clone()),
+                    PreviewOutcome::Refused(_) | PreviewOutcome::Failed { .. } => None,
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let shown_seat_warnings = self.shown_seat_warnings_for(&key, &expected_seats);
         let model_label = if draft.summary.effective_model_label.is_empty() {
             pending.summary.model.clone()
         } else {
             Some(draft.summary.effective_model_label)
         };
         self.new_warning_ack = None;
-        self.preview.sync_key(Some(key.clone()), now);
+        self.preview
+            .sync_key(Some(key.clone()), expected_seats.len(), now);
         self.revalidation = Some(RevalidationState {
             key,
             launch: pending,
             model_label,
+            expected_seats,
             shown_warnings,
+            shown_seat_warnings,
+            collected_seats: HashMap::new(),
             started_at: now,
             frame: 0,
         });
-        RevalidationDecision::Check(request)
+        RevalidationDecision::Check(draft.preview_requests)
     }
 
     pub(super) fn cancel_revalidation(&mut self) -> bool {
@@ -1792,6 +1881,78 @@ impl PaletteState {
             } else {
                 PreviewApplyOutcome::Ignored
             };
+        }
+        let is_team_check = self
+            .revalidation
+            .as_ref()
+            .is_some_and(|check| !check.expected_seats.is_empty());
+        if is_team_check {
+            let Some(role) = result.seat.clone() else {
+                return PreviewApplyOutcome::Ignored;
+            };
+            let matches_seat = self
+                .revalidation
+                .as_ref()
+                .is_some_and(|check| check.expected_seats.iter().any(|s| s == &role));
+            if !matches_seat {
+                return PreviewApplyOutcome::Ignored;
+            }
+            let outcome_clone = result.outcome.clone();
+            self.apply_preview_result(result);
+            let all_collected = {
+                let check = self
+                    .revalidation
+                    .as_mut()
+                    .expect("revalidation present right after seat check");
+                check.collected_seats.insert(role, outcome_clone);
+                check.collected_seats.len() >= check.expected_seats.len()
+            };
+            if !all_collected {
+                return PreviewApplyOutcome::Updated;
+            }
+            let check = self
+                .revalidation
+                .take()
+                .expect("revalidation present right after seat collection");
+            let now_ts = self
+                .launch
+                .ready()
+                .map_or_else(jiff::Timestamp::now, |setup| setup.now);
+            let any_refused = check.expected_seats.iter().any(|seat| {
+                matches!(
+                    check.collected_seats.get(seat),
+                    Some(PreviewOutcome::Refused(_))
+                )
+            });
+            if any_refused {
+                self.takeover = None;
+                self.field = None;
+                self.new_warning_ack = None;
+                return PreviewApplyOutcome::Updated;
+            }
+            for seat in &check.expected_seats {
+                if let Some(PreviewOutcome::Resolved(preview)) = check.collected_seats.get(seat) {
+                    let shown = check
+                        .shown_seat_warnings
+                        .get(seat)
+                        .map_or(&[][..], Vec::as_slice);
+                    if let Some(unseen) = first_unseen_warning(&preview.warnings, shown) {
+                        let short_text =
+                            format!("@{seat}: {}", format_revalidation_warning(unseen, now_ts));
+                        self.takeover = None;
+                        self.field = None;
+                        self.new_warning_ack = Some(NewWarningAck {
+                            key: check.key,
+                            short_text,
+                        });
+                        return PreviewApplyOutcome::Updated;
+                    }
+                }
+            }
+            self.takeover = None;
+            self.field = None;
+            self.new_warning_ack = None;
+            return PreviewApplyOutcome::Launch(check.launch);
         }
         let check = self
             .revalidation
@@ -2026,13 +2187,19 @@ impl PaletteState {
     }
 
     #[cfg(test)]
-    pub(super) fn preview_request_needed(&self) -> Option<PreviewRequest> {
+    pub(super) fn preview_requests_needed(&self) -> Vec<PreviewRequest> {
         if self.mode() != Mode::New {
-            return None;
+            return Vec::new();
         }
         let entries = self.entries();
         self.resolve_new_draft(&entries)
-            .and_then(|draft| draft.preview_needed)
+            .map(|draft| draft.preview_needed)
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(super) fn preview_request_needed(&self) -> Option<PreviewRequest> {
+        self.preview_requests_needed().into_iter().next()
     }
 
     pub(super) fn current_preview(&self) -> Option<&PreviewResult> {
@@ -2043,25 +2210,44 @@ impl PaletteState {
         self.preview_trigger
     }
 
-    pub(super) fn set_last_drawn_preview_key(&mut self, key: Option<PreviewKey>) {
-        self.last_drawn_preview_key = key;
+    pub(super) fn set_last_drawn_preview(&mut self, target: Option<(PreviewKey, usize)>) {
+        self.last_drawn_preview = target;
     }
 
-    pub(super) fn last_drawn_preview_key(&self) -> Option<&PreviewKey> {
-        self.last_drawn_preview_key.as_ref()
+    pub(super) fn last_drawn_preview(&self) -> Option<&(PreviewKey, usize)> {
+        self.last_drawn_preview.as_ref()
     }
 
-    fn current_preview_key(&self) -> Option<PreviewKey> {
+    fn current_preview_target(&self) -> Option<(PreviewKey, usize)> {
         if self.mode() != Mode::New {
             return None;
         }
         let entries = self.entries();
-        self.resolve_new_draft(&entries)
-            .and_then(|draft| draft.preview_key)
+        self.resolve_new_draft(&entries).and_then(|draft| {
+            draft
+                .preview_key
+                .map(|key| (key, draft.expected_preview_seats))
+        })
     }
 
+    pub(super) fn sync_preview(&mut self, target: Option<(PreviewKey, usize)>, now: Instant) {
+        match target {
+            Some((key, seats)) => self.preview.sync_key(Some(key), seats, now),
+            None => self.preview.sync_key(None, 0, now),
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn sync_preview_key(&mut self, key: Option<PreviewKey>, now: Instant) {
-        self.preview.sync_key(key, now);
+        let seats = key
+            .as_ref()
+            .and_then(|k| {
+                self.current_preview_target()
+                    .filter(|(ck, _)| ck == k)
+                    .map(|(_, s)| s)
+            })
+            .unwrap_or(0);
+        self.preview.sync_key(key, seats, now);
     }
 
     pub(super) fn tick_preview_resolving(&mut self, now: Instant) -> bool {
@@ -2073,7 +2259,7 @@ impl PaletteState {
     }
 
     pub(super) fn apply_preview_result(&mut self, result: PreviewResult) -> bool {
-        let current_key = self.current_preview_key();
+        let current = self.current_preview_target();
         let matched_pins: Vec<rimz::config::CombinationKey> = self
             .pending_pin_efforts
             .iter()
@@ -2085,7 +2271,9 @@ impl PaletteState {
             PreviewOutcome::Resolved(preview) => Some(preview.effort.clone().unwrap_or_default()),
             PreviewOutcome::Refused(_) | PreviewOutcome::Failed { .. } => None,
         };
-        let mut changed = self.preview.apply_result(result, current_key.as_ref());
+        let mut changed = self
+            .preview
+            .apply_result(result, current.as_ref().map(|(k, s)| (k, *s)));
         for pin_key in matched_pins {
             self.pending_pin_efforts.remove(&pin_key);
             if let Some(value) = &resolved_effort
@@ -3613,7 +3801,7 @@ impl PaletteState {
                     .action
                     .as_ref()
                     .is_some_and(|action| action.effect == Effect::Launch)
-                && view.preview_request.is_some()
+                && !view.preview_requests.is_empty()
         })
     }
 
@@ -4313,7 +4501,7 @@ impl PaletteState {
                     .or_insert(effort);
             } else if pin_key.effort().is_none()
                 && !setup.resolved_efforts.contains_key(&pin_key)
-                && let Some(req) = draft.preview_needed
+                && let Some(req) = draft.preview_needed.into_iter().next()
             {
                 pending_pin_key = Some((pin_key.clone(), req.key));
             }
