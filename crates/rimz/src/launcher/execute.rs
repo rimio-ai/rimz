@@ -109,10 +109,7 @@ pub(super) struct FreshLaunch {
     pub(super) throttle_turn: Option<crate::harness::throttle::Turn>,
     pub(super) fallback_assist: Option<crate::harness::assist_log::Assist>,
     pub(super) call: Option<crate::harness::call::CallSpec>,
-    pub(super) history: Option<(
-        crate::config::CombinationKey,
-        crate::launch_history::LaunchOrigin,
-    )>,
+    pub(super) history: Option<super::history::HistoryCandidate>,
 }
 
 pub struct OpenedRun {

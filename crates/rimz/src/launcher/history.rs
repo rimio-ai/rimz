@@ -21,6 +21,12 @@ use super::{Selection as LaunchSelection, Starter};
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum HistoryCandidate {
+    Combination(CombinationKey, LaunchOrigin),
+    Team(String, LaunchOrigin),
+}
+
 pub(super) struct CandidateInputs<'a> {
     pub(super) origin: Option<LaunchOrigin>,
     pub(super) effective: &'a LaunchAgents,
@@ -45,12 +51,11 @@ pub(super) struct CandidateInputs<'a> {
     pub(super) typed_mode: Option<PermissionMode>,
 }
 
-/// Compute and canonicalize the launch-history candidate for one fresh single-agent launch.
-/// Returns `None` for any excluded origin, multi-seat layout, team launch, or unlisted profile.
-/// Performs no baseline resolution when no `model`, `effort`, or `fast` override was typed.
-pub(super) fn compute_candidate(
-    inputs: CandidateInputs<'_>,
-) -> Option<(CombinationKey, LaunchOrigin)> {
+/// Compute and canonicalize the launch-history candidate for one fresh human launch (either a
+/// single-agent combination or a whole team launch). Returns `None` for any excluded origin,
+/// multi-seat non-team layout, single team role, or unlisted profile. Performs no baseline
+/// resolution when no `model`, `effort`, or `fast` override was typed.
+pub(super) fn compute_candidate(inputs: CandidateInputs<'_>) -> Option<HistoryCandidate> {
     let origin = inputs.origin?;
     if !matches!(inputs.starter, Starter::Human)
         || inputs.selection != LaunchSelection::Fresh
@@ -58,11 +63,21 @@ pub(super) fn compute_candidate(
         || inputs.automation.is_some()
         || inputs.loop_fire.is_some()
         || inputs.loop_task.is_some()
-        || inputs.team_name.is_some()
-        || inputs.teams_scene
         || inputs.subagent
         || inputs.subagent_profile
     {
+        return None;
+    }
+
+    if let Some(team) = inputs.team_name {
+        return (inputs
+            .raw_spec
+            .is_some_and(|spec| crate::harness::plan::names_team(spec, Some(team)))
+            && inputs.effective.teams.0.contains_key(team))
+        .then(|| HistoryCandidate::Team(team.to_owned(), origin));
+    }
+
+    if inputs.teams_scene {
         return None;
     }
 
@@ -104,7 +119,7 @@ pub(super) fn compute_candidate(
             mode: effective_mode,
         })
         .ok()
-        .map(|key| (key, origin));
+        .map(|key| HistoryCandidate::Combination(key, origin));
     }
 
     // Model canonicalization compares verbatim strings (no alias folding). Under `--harness`,
@@ -181,7 +196,7 @@ pub(super) fn compute_candidate(
         mode: effective_mode,
     })
     .ok()
-    .map(|key| (key, origin))
+    .map(|key| HistoryCandidate::Combination(key, origin))
 }
 
 /// Whether `name` is a machine-tier standalone agent profile (excluding repository `~<name>` and
@@ -282,15 +297,33 @@ fn resolve_baseline_cell(
 /// failure (including a lock timeout) at debug with the record path (matching
 /// `disk::rotating::append` used by `record_tier_fallbacks`), and skips recording without failing
 /// the launch.
-pub(super) fn record_launch_history(candidate: Option<(CombinationKey, LaunchOrigin)>) {
-    let Some((key, origin)) = candidate else {
+pub(super) fn record_launch_history(candidate: Option<HistoryCandidate>) {
+    let Some(candidate) = candidate else {
         return;
     };
-    if let Err(err) = crate::launch_history::record(&key, origin, jiff::Timestamp::now()) {
-        tracing::debug!(
-            path = %crate::disk::paths::launch_history_path().display(),
-            error = %err,
-            "launch history record failed",
-        );
+    match candidate {
+        HistoryCandidate::Combination(key, origin) => {
+            if let Err(err) = crate::launch_history::record(&key, origin, jiff::Timestamp::now()) {
+                tracing::debug!(
+                    path = %crate::disk::paths::launch_history_path().display(),
+                    error = %err,
+                    "launch history record failed",
+                );
+            }
+        }
+        HistoryCandidate::Team(team, origin) => {
+            if let Err(err) =
+                crate::launch_history::record_team(&team, origin, jiff::Timestamp::now())
+            {
+                tracing::debug!(
+                    path = %crate::disk::paths::team_launch_history_path_under(
+                        &crate::disk::paths::rimz_home(),
+                    )
+                    .display(),
+                    error = %err,
+                    "team launch history record failed",
+                );
+            }
+        }
     }
 }

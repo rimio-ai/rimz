@@ -951,7 +951,10 @@ fn open_fresh_records_history_once_on_interactive_and_supervised_branches_and_sk
             let fixture = Fixture::new();
             let mut fresh = fixture.fresh.clone();
             fresh.name = Some("first".into());
-            fresh.history = Some((key.clone(), crate::launch_history::LaunchOrigin::Palette));
+            fresh.history = Some(super::history::HistoryCandidate::Combination(
+                key.clone(),
+                crate::launch_history::LaunchOrigin::Palette,
+            ));
             let backend = fake_backend::Backend::default();
             let LaunchOutcome::Opened(_) =
                 open_fresh(fresh, None, &mut Unattended, &backend).unwrap()
@@ -961,8 +964,10 @@ fn open_fresh_records_history_once_on_interactive_and_supervised_branches_and_sk
 
             let mut supervised_fresh = fixture.fresh.clone();
             supervised_fresh.name = Some("second".into());
-            supervised_fresh.history =
-                Some((key.clone(), crate::launch_history::LaunchOrigin::Shell));
+            supervised_fresh.history = Some(super::history::HistoryCandidate::Combination(
+                key.clone(),
+                crate::launch_history::LaunchOrigin::Shell,
+            ));
             let LaunchOutcome::Opened(opened) = open_fresh(
                 supervised_fresh,
                 Some(fixture.leader()),
@@ -1015,7 +1020,10 @@ fn open_fresh_records_nothing_on_placement_or_bind_failure_and_ignores_history_w
             let fixture = Fixture::new();
             let mut fresh = fixture.fresh.clone();
             fresh.name = Some("fail-one".into());
-            fresh.history = Some((key.clone(), crate::launch_history::LaunchOrigin::Shell));
+            fresh.history = Some(super::history::HistoryCandidate::Combination(
+                key.clone(),
+                crate::launch_history::LaunchOrigin::Shell,
+            ));
             let failing = fake_backend::Backend::default();
             *failing.tab_error.lock().unwrap() = Some(crate::mux::MuxErr::Command {
                 program: "fake".into(),
@@ -1042,10 +1050,82 @@ fn open_fresh_records_nothing_on_placement_or_bind_failure_and_ignores_history_w
 
             let mut fresh = fixture.fresh.clone();
             fresh.name = Some("corrupt-ok".into());
-            fresh.history = Some((key, crate::launch_history::LaunchOrigin::Palette));
+            fresh.history = Some(super::history::HistoryCandidate::Combination(
+                key,
+                crate::launch_history::LaunchOrigin::Palette,
+            ));
             let ok_backend = fake_backend::Backend::default();
             assert!(matches!(
                 open_fresh(fresh, None, &mut Unattended, &ok_backend),
+                Ok(LaunchOutcome::Opened(_))
+            ));
+        },
+    );
+}
+
+#[test]
+fn open_fresh_records_team_history_once_for_multi_seat_layout_and_skips_failure_and_corrupt_file() {
+    run_with_isolated_rimz_home(
+        "launcher::execute::tests::open_fresh_records_team_history_once_for_multi_seat_layout_and_skips_failure_and_corrupt_file",
+        "RIMZ_TEST_TEAM_HISTORY_OPEN_FRESH",
+        || {
+            let fixture = Fixture::new();
+            let mut two_seat_layout = fixture.fresh.layout.clone();
+            let second_cell = two_seat_layout.columns[0].rows[0].clone();
+            two_seat_layout.columns[0].rows.push(second_cell);
+
+            let mut fresh = fixture.fresh.clone();
+            fresh.layout = two_seat_layout;
+            fresh.history = Some(super::history::HistoryCandidate::Team(
+                "duo".to_owned(),
+                crate::launch_history::LaunchOrigin::Shell,
+            ));
+            let backend = fake_backend::Backend::default();
+            let LaunchOutcome::Opened(_) =
+                open_fresh(fresh.clone(), None, &mut Unattended, &backend).unwrap()
+            else {
+                panic!("team launch did not open");
+            };
+
+            let teams =
+                crate::launch_history::view_teams(jiff::Timestamp::now(), |_| true).unwrap();
+            assert_eq!(teams.len(), 1);
+            assert_eq!(teams[0].team, "duo");
+            assert_eq!(teams[0].stats.count, 1);
+            assert_eq!(
+                teams[0].stats.by_origin,
+                crate::launch_history::OriginCounts {
+                    palette: 0,
+                    shell: 1,
+                }
+            );
+            assert!(
+                !crate::disk::paths::launch_history_path().exists(),
+                "team launch must not create combinations.json"
+            );
+
+            let failing = fake_backend::Backend::default();
+            *failing.tab_error.lock().unwrap() = Some(crate::mux::MuxErr::Command {
+                program: "fake".into(),
+                args: "new-window".into(),
+                stderr: "mux down".into(),
+            });
+            assert!(open_fresh(fresh.clone(), None, &mut Unattended, &failing).is_err());
+            let after_fail =
+                crate::launch_history::view_teams(jiff::Timestamp::now(), |_| true).unwrap();
+            assert_eq!(after_fail[0].stats.count, 1);
+
+            let teams_path = crate::disk::paths::team_launch_history_path_under(
+                &crate::disk::paths::rimz_home(),
+            );
+            std::fs::write(&teams_path, r#"{"version": 99, "teams": []}"#).unwrap();
+            let mut corrupt_fresh = fresh;
+            corrupt_fresh.history = Some(super::history::HistoryCandidate::Team(
+                "duo".to_owned(),
+                crate::launch_history::LaunchOrigin::Palette,
+            ));
+            assert!(matches!(
+                open_fresh(corrupt_fresh, None, &mut Unattended, &backend),
                 Ok(LaunchOutcome::Opened(_))
             ));
         },

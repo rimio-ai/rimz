@@ -1,5 +1,6 @@
-//! Machine-wide durable launch combination history (`~/.rimz/launch-history/combinations.json`),
-//! frecency ranking, eviction, read view, and pin / unpin / forget API.
+//! Machine-wide durable launch history (`~/.rimz/launch-history/combinations.json` for single-agent
+//! combinations and `~/.rimz/launch-history/teams.json` for teams), frecency ranking, eviction,
+//! read views, and pin / unpin / forget API.
 //!
 //! Reads treat a missing file as empty and refuse a corrupt, unreadable, or newer-version file.
 //! Every write is one read-modify-write under the sibling `combinations.lock`, publishing through
@@ -188,6 +189,68 @@ impl CombinationRecord {
             current_score: decayed_score(self.score, self.score_at, now),
         }
     }
+
+    fn record_hit(&mut self, origin: LaunchOrigin, now: Timestamp) {
+        advance_score(&mut self.score, &mut self.score_at, now);
+        self.count = self.count.saturating_add(1);
+        self.by_origin.increment(origin);
+        if now < self.first_used {
+            self.first_used = now;
+        }
+        if now > self.last_used {
+            self.last_used = now;
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct TeamHistoryFile {
+    version: u32,
+    teams: Vec<TeamRecord>,
+}
+
+impl TeamHistoryFile {
+    fn empty() -> Self {
+        Self {
+            version: FORMAT_VERSION,
+            teams: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct TeamRecord {
+    team: String,
+    count: u64,
+    by_origin: OriginCounts,
+    first_used: Timestamp,
+    last_used: Timestamp,
+    score: f64,
+    score_at: Timestamp,
+}
+
+impl TeamRecord {
+    fn stats_at(&self, now: Timestamp) -> CombinationStats {
+        CombinationStats {
+            count: self.count,
+            by_origin: self.by_origin,
+            first_used: self.first_used,
+            last_used: self.last_used,
+            current_score: decayed_score(self.score, self.score_at, now),
+        }
+    }
+
+    fn record_hit(&mut self, origin: LaunchOrigin, now: Timestamp) {
+        advance_score(&mut self.score, &mut self.score_at, now);
+        self.count = self.count.saturating_add(1);
+        self.by_origin.increment(origin);
+        if now < self.first_used {
+            self.first_used = now;
+        }
+        if now > self.last_used {
+            self.last_used = now;
+        }
+    }
 }
 
 /// Record one opened launch of `key` with `origin` at `now` in
@@ -227,15 +290,14 @@ pub fn forget(key: &CombinationKey) -> Result<ForgetOutcome, LaunchHistoryErr> {
     forget_with(&paths::rimz_home(), &ConfigEditor::machine(), key)
 }
 
-/// Record one opened human launch of team `team` with `origin` at `now` in the machine-wide team
-/// history file beside `combinations.json`.
+/// Record one opened human launch of team `team` with `origin` at `now` in
+/// `~/.rimz/launch-history/teams.json`, waiting at most 1 s for `combinations.lock`.
 pub fn record_team(
     team: &str,
     origin: LaunchOrigin,
     now: Timestamp,
 ) -> Result<(), LaunchHistoryErr> {
-    let _ = (team, origin, now);
-    Ok(())
+    record_team_under(&paths::rimz_home(), team, origin, now)
 }
 
 /// Read recorded teams that satisfy `team_exists`, ranked by frecency at `now` using the same
@@ -244,8 +306,80 @@ pub fn view_teams(
     now: Timestamp,
     team_exists: impl Fn(&str) -> bool,
 ) -> Result<Vec<RecentTeam>, LaunchHistoryErr> {
-    let _ = (now, team_exists);
-    Ok(Vec::new())
+    view_teams_under(&paths::rimz_home(), now, team_exists)
+}
+
+fn record_team_under(
+    home: &Path,
+    team: &str,
+    origin: LaunchOrigin,
+    now: Timestamp,
+) -> Result<(), LaunchHistoryErr> {
+    let path = paths::team_launch_history_path_under(home);
+    if !is_valid_team_name(team) {
+        return Err(LaunchHistoryErr::Invalid {
+            path,
+            reason: format!("invalid team name `{team}`"),
+        });
+    }
+    mutate_file_under(
+        home,
+        &path,
+        Some(RECORD_LOCK_TIMEOUT),
+        load_teams_from,
+        |file| {
+            if let Some(entry) = file.teams.iter_mut().find(|entry| entry.team == team) {
+                entry.record_hit(origin, now);
+            } else {
+                let mut by_origin = OriginCounts::default();
+                by_origin.increment(origin);
+                file.teams.push(TeamRecord {
+                    team: team.to_owned(),
+                    count: 1,
+                    by_origin,
+                    first_used: now,
+                    last_used: now,
+                    score: 1.0,
+                    score_at: now,
+                });
+            }
+            while file.teams.len() > MAX_COMBINATIONS {
+                let Some((victim, _)) = file
+                    .teams
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, entry)| entry.team != team)
+                    .min_by(|(_, left), (_, right)| team_eviction_order(left, right, now))
+                else {
+                    break;
+                };
+                file.teams.remove(victim);
+            }
+            ((), true)
+        },
+    )
+}
+
+fn view_teams_under(
+    home: &Path,
+    now: Timestamp,
+    team_exists: impl Fn(&str) -> bool,
+) -> Result<Vec<RecentTeam>, LaunchHistoryErr> {
+    let record_path = paths::team_launch_history_path_under(home);
+    let history = load_teams_from(&record_path)?;
+    let mut recents: Vec<RecentTeam> = history
+        .teams
+        .iter()
+        .filter(|entry| team_exists(&entry.team))
+        .map(|entry| RecentTeam {
+            team: entry.team.clone(),
+            stats: entry.stats_at(now),
+        })
+        .collect();
+    recents.sort_by(|left, right| {
+        ranking_stats_cmp(&left.stats, &right.stats).then_with(|| left.team.cmp(&right.team))
+    });
+    Ok(recents)
 }
 
 fn record_under(
@@ -256,20 +390,7 @@ fn record_under(
 ) -> Result<(), LaunchHistoryErr> {
     mutate_under(home, Some(RECORD_LOCK_TIMEOUT), |file| {
         if let Some(entry) = file.combinations.iter_mut().find(|entry| entry.key == *key) {
-            if now < entry.score_at {
-                entry.score += decayed_score(1.0, now, entry.score_at);
-            } else {
-                entry.score = decayed_score(entry.score, entry.score_at, now) + 1.0;
-                entry.score_at = now;
-            }
-            entry.count = entry.count.saturating_add(1);
-            entry.by_origin.increment(origin);
-            if now < entry.first_used {
-                entry.first_used = now;
-            }
-            if now > entry.last_used {
-                entry.last_used = now;
-            }
+            entry.record_hit(origin, now);
         } else {
             let mut by_origin = OriginCounts::default();
             by_origin.increment(origin);
@@ -352,12 +473,7 @@ fn view_under(
         })
         .collect();
     recents.sort_by(|(left_text, left), (right_text, right)| {
-        right
-            .stats
-            .current_score
-            .total_cmp(&left.stats.current_score)
-            .then_with(|| right.stats.last_used.cmp(&left.stats.last_used))
-            .then_with(|| right.stats.count.cmp(&left.stats.count))
+        ranking_stats_cmp(&left.stats, &right.stats)
             .then_with(|| left_text.cmp(right_text))
             .then_with(|| canonical_key_cmp(&left.key, &right.key))
     });
@@ -395,6 +511,19 @@ fn mutate_under<T>(
     edit: impl FnOnce(&mut LaunchHistoryFile) -> (T, bool),
 ) -> Result<T, LaunchHistoryErr> {
     let path = paths::launch_history_path_under(home);
+    mutate_file_under(home, &path, lock_timeout, load_from, edit)
+}
+
+fn mutate_file_under<F, T>(
+    home: &Path,
+    path: &Path,
+    lock_timeout: Option<Duration>,
+    load: impl FnOnce(&Path) -> Result<F, LaunchHistoryErr>,
+    edit: impl FnOnce(&mut F) -> (T, bool),
+) -> Result<T, LaunchHistoryErr>
+where
+    F: Serialize,
+{
     let lock_path = paths::launch_history_lock_under(home);
     let lock = match lock_timeout {
         Some(timeout) => {
@@ -406,12 +535,12 @@ fn mutate_under<T>(
         path: lock_path,
         source,
     })?;
-    let mut file = load_from(&path)?;
+    let mut file = load(path)?;
     let (result, changed) = edit(&mut file);
     if changed {
-        crate::disk::atomic::write_temp_then_rename(&path, &file).map_err(|source| {
+        crate::disk::atomic::write_temp_then_rename(path, &file).map_err(|source| {
             LaunchHistoryErr::Write {
-                path: path.clone(),
+                path: path.to_owned(),
                 source,
             }
         })?;
@@ -419,11 +548,14 @@ fn mutate_under<T>(
     Ok(result)
 }
 
-fn load_from(path: &Path) -> Result<LaunchHistoryFile, LaunchHistoryErr> {
+fn load_versioned<T>(path: &Path, empty: impl FnOnce() -> T) -> Result<T, LaunchHistoryErr>
+where
+    T: serde::de::DeserializeOwned,
+{
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(LaunchHistoryFile::empty());
+            return Ok(empty());
         }
         Err(source) => {
             return Err(LaunchHistoryErr::Read {
@@ -454,7 +586,11 @@ fn load_from(path: &Path) -> Result<LaunchHistoryFile, LaunchHistoryErr> {
             reason: "format version must be >= 1".to_owned(),
         });
     }
-    let parsed: LaunchHistoryFile = serde_json::from_slice(&bytes).map_err(decode)?;
+    serde_json::from_slice(&bytes).map_err(decode)
+}
+
+fn load_from(path: &Path) -> Result<LaunchHistoryFile, LaunchHistoryErr> {
+    let parsed = load_versioned(path, LaunchHistoryFile::empty)?;
     let mut seen = HashSet::with_capacity(parsed.combinations.len());
     for entry in &parsed.combinations {
         if !entry.score.is_finite() || entry.score < 0.0 {
@@ -471,6 +607,53 @@ fn load_from(path: &Path) -> Result<LaunchHistoryFile, LaunchHistoryErr> {
         }
     }
     Ok(parsed)
+}
+
+fn load_teams_from(path: &Path) -> Result<TeamHistoryFile, LaunchHistoryErr> {
+    let parsed = load_versioned(path, TeamHistoryFile::empty)?;
+    let mut seen = HashSet::with_capacity(parsed.teams.len());
+    for entry in &parsed.teams {
+        if !is_valid_team_name(&entry.team) {
+            return Err(LaunchHistoryErr::Invalid {
+                path: path.to_owned(),
+                reason: format!("invalid team name `{}`", entry.team),
+            });
+        }
+        if !entry.score.is_finite() || entry.score < 0.0 {
+            return Err(LaunchHistoryErr::Invalid {
+                path: path.to_owned(),
+                reason: format!("invalid score {} for `{}`", entry.score, entry.team),
+            });
+        }
+        if !seen.insert(entry.team.as_str()) {
+            return Err(LaunchHistoryErr::Invalid {
+                path: path.to_owned(),
+                reason: format!("duplicate team `{}`", entry.team),
+            });
+        }
+    }
+    Ok(parsed)
+}
+
+fn is_valid_team_name(team: &str) -> bool {
+    !team.is_empty() && team.trim() == team
+}
+
+fn advance_score(score: &mut f64, score_at: &mut Timestamp, now: Timestamp) {
+    if now < *score_at {
+        *score += decayed_score(1.0, now, *score_at);
+    } else {
+        *score = decayed_score(*score, *score_at, now) + 1.0;
+        *score_at = now;
+    }
+}
+
+fn ranking_stats_cmp(left: &CombinationStats, right: &CombinationStats) -> Ordering {
+    right
+        .current_score
+        .total_cmp(&left.current_score)
+        .then_with(|| right.last_used.cmp(&left.last_used))
+        .then_with(|| right.count.cmp(&left.count))
 }
 
 fn decayed_score(score: f64, score_at: Timestamp, now: Timestamp) -> f64 {
@@ -491,6 +674,14 @@ fn eviction_order(left: &CombinationRecord, right: &CombinationRecord, now: Time
         .then_with(|| left.count.cmp(&right.count))
         .then_with(|| right.key.display_text().cmp(&left.key.display_text()))
         .then_with(|| canonical_key_cmp(&right.key, &left.key))
+}
+
+fn team_eviction_order(left: &TeamRecord, right: &TeamRecord, now: Timestamp) -> Ordering {
+    decayed_score(left.score, left.score_at, now)
+        .total_cmp(&decayed_score(right.score, right.score_at, now))
+        .then_with(|| left.last_used.cmp(&right.last_used))
+        .then_with(|| left.count.cmp(&right.count))
+        .then_with(|| right.team.cmp(&left.team))
 }
 
 fn canonical_key_cmp(left: &CombinationKey, right: &CombinationKey) -> Ordering {
