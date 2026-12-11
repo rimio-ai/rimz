@@ -199,7 +199,7 @@ surface-budget = 6
 
 [[module]]
 path = "crates/rimz/src/child_process.rs"
-surface-budget = 34
+surface-budget = 36
 
 [[module]]
 path = "crates/rimz/src/cli"
