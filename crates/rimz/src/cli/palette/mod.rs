@@ -240,11 +240,30 @@ pub(super) struct PaletteArgs {
     repeat: bool,
 }
 
-/// The room's last palette launch: `args` follow `rimz` exactly as they ran.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LastLaunchKind {
+    #[default]
+    Agent,
+    Team,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct LastLaunch {
+    #[serde(default)]
+    kind: LastLaunchKind,
     args: Vec<String>,
     launched_at: u64,
+}
+
+fn last_launch_kind(args: &[String]) -> LastLaunchKind {
+    if args.first().map(String::as_str) == Some("teams")
+        && args.get(1).map(String::as_str) == Some("launch")
+    {
+        LastLaunchKind::Team
+    } else {
+        LastLaunchKind::Agent
+    }
 }
 
 fn check_new_worktree(mode: Mode, new_worktree: bool) -> Result<()> {
@@ -254,17 +273,22 @@ fn check_new_worktree(mode: Mode, new_worktree: bool) -> Result<()> {
     Ok(())
 }
 
-fn read_last_launch(path: &Path) -> Option<Vec<String>> {
+fn read_last_launch_record(path: &Path) -> Option<LastLaunch> {
     std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<LastLaunch>(&bytes).ok())
-        .map(|record| record.args)
-        .filter(|args| !args.is_empty())
+        .filter(|record| !record.args.is_empty())
+}
+
+#[cfg(test)]
+fn read_last_launch(path: &Path) -> Option<Vec<String>> {
+    read_last_launch_record(path).map(|record| record.args)
 }
 
 fn record_last_launch_if_succeeded(path: &Path, args: &[String], outcome: &LaunchChildOutcome) {
     if matches!(outcome, LaunchChildOutcome::Success) {
         let record = LastLaunch {
+            kind: last_launch_kind(args),
             args: args.to_vec(),
             launched_at: rimz::utils::time::unix_now_ms(),
         };
@@ -671,9 +695,9 @@ fn run_terminal(
         }
         next_refresh = Instant::now() + REFRESH_INTERVAL;
         let opener_checkout = state.current_checkout();
-        let prepared = read_last_launch(&last_launch).and_then(|recorded| {
-            prepare_repeat(
-                &recorded,
+        let prepared = read_last_launch_record(&last_launch).and_then(|record| {
+            prepare_repeat_record(
+                &record,
                 &ctx.workspace.project_root,
                 opener_checkout.as_deref(),
             )
@@ -1123,7 +1147,32 @@ struct RepeatLaunch {
     summary: LaunchingSummary,
 }
 
+#[cfg(test)]
 fn prepare_repeat(
+    recorded: &[String],
+    project_root: &Path,
+    opener_checkout: Option<&Path>,
+) -> Option<RepeatLaunch> {
+    let record = LastLaunch {
+        kind: last_launch_kind(recorded),
+        args: recorded.to_vec(),
+        launched_at: 0,
+    };
+    prepare_repeat_record(&record, project_root, opener_checkout)
+}
+
+fn prepare_repeat_record(
+    record: &LastLaunch,
+    project_root: &Path,
+    opener_checkout: Option<&Path>,
+) -> Option<RepeatLaunch> {
+    match record.kind {
+        LastLaunchKind::Agent => prepare_agent_repeat(&record.args, project_root, opener_checkout),
+        LastLaunchKind::Team => prepare_team_repeat(&record.args, project_root),
+    }
+}
+
+fn prepare_agent_repeat(
     recorded: &[String],
     project_root: &Path,
     opener_checkout: Option<&Path>,
@@ -1158,6 +1207,25 @@ fn prepare_repeat(
     let cmd_line = draft.command_line();
     let body = cmd_line.strip_prefix("rimz agents launch ")?;
     let summary = LaunchingSummary::from_draft(&draft, project_root);
+    Some(RepeatLaunch {
+        query: format!("+{body}"),
+        args,
+        summary,
+    })
+}
+
+fn prepare_team_repeat(recorded: &[String], project_root: &Path) -> Option<RepeatLaunch> {
+    if last_launch_kind(recorded) != LastLaunchKind::Team {
+        return None;
+    }
+    let raw = command_line(recorded);
+    let TeamDraftParse::Ready(draft) = TeamDraft::parse(&raw) else {
+        return None;
+    };
+    let args = draft.argv();
+    let cmd_line = draft.command_line();
+    let body = cmd_line.strip_prefix("rimz teams launch ")?;
+    let summary = LaunchingSummary::from_team_draft(&draft, project_root);
     Some(RepeatLaunch {
         query: format!("+{body}"),
         args,

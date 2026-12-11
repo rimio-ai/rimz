@@ -874,6 +874,30 @@ impl LaunchingSummary {
         }
     }
 
+    pub(super) fn from_team_draft(draft: &TeamDraft, project_root: &Path) -> Self {
+        let slots = draft.slots();
+        let root_name = root_checkout_name(project_root);
+        let (place, short_place) = match slots.place.or(slots.lane) {
+            None => match extra_flag_value(slots.extras, "--channel") {
+                Some(channel) => {
+                    let stripped = channel.strip_prefix('#').unwrap_or(channel);
+                    let label = format!("#{stripped}");
+                    (label.clone(), label)
+                }
+                None => (root_name.clone(), root_name),
+            },
+            Some("") => worktree_launch_place_labels("", true),
+            Some(name) => worktree_launch_place_labels(name, false),
+        };
+        Self {
+            profile: slots.team.to_owned(),
+            model: None,
+            place,
+            short_place,
+            verb: LaunchingVerb::Launch,
+        }
+    }
+
     pub(super) fn for_resume(target: String, place: String) -> Self {
         Self {
             profile: target,

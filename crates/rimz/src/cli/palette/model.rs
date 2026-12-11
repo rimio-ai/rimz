@@ -2379,6 +2379,21 @@ impl PaletteState {
                 return idx;
             }
         }
+        if replayed_args.first().map(String::as_str) == Some("teams") {
+            let target_team = replayed_args
+                .get(2)
+                .map(|raw| raw.split('#').next().unwrap_or(raw.as_str()));
+            return entries
+                .iter()
+                .position(|entry| {
+                    matches!(
+                        entry.new_row,
+                        Some(NewRowRef::Team(idx))
+                            if setup.teams.get(idx).map(|t| t.name.as_str()) == target_team
+                    )
+                })
+                .unwrap_or(0);
+        }
         let target_profile = replayed_args.get(2).map(String::as_str);
         entries
             .iter()
@@ -5307,6 +5322,12 @@ impl PaletteState {
     pub(super) fn set_repeat_query(&mut self, query: String, args: Vec<String>) {
         self.set_query(query);
         self.repeat_args = Some(args);
+        if matches!(self.launch, LaunchDataState::Ready(_))
+            && let Some(replayed_args) = self.repeat_args.as_deref()
+        {
+            self.selected = self.select_repeat_row(replayed_args);
+            self.scroll = 0;
+        }
     }
 
     pub(super) fn refresh(&mut self, cards: Vec<Candidate>, published: bool) -> bool {
