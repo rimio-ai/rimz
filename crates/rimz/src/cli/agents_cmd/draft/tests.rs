@@ -5293,6 +5293,67 @@ mod team_draft {
     }
 
     #[test]
+    fn set_team_flag_prompt_after_trailing_end_of_options() {
+        let cases: &[(&str, &str, Option<&str>, &str, Option<&str>)] = &[
+            (
+                "append hyphen prompt after trailing --",
+                "forge --",
+                Some("-hi"),
+                "forge -- -hi",
+                Some("-hi"),
+            ),
+            (
+                "append plain prompt after trailing --",
+                "forge --",
+                Some("hi"),
+                "forge -- hi",
+                Some("hi"),
+            ),
+            (
+                "relocate hyphen prompt after trailing --",
+                "forge old --",
+                Some("-hi"),
+                "forge -- -hi",
+                Some("-hi"),
+            ),
+            (
+                "relocate hyphen prompt after flags and trailing --",
+                "forge old --bg --",
+                Some("-hi"),
+                "forge --bg -- -hi",
+                Some("-hi"),
+            ),
+            (
+                "relocate plain prompt after trailing --",
+                "forge old --",
+                Some("hi"),
+                "forge -- hi",
+                Some("hi"),
+            ),
+        ];
+
+        let mut actual = Vec::new();
+        let mut expected = Vec::new();
+        for &(label, query, value, exp_query, exp_prompt) in cases {
+            let edited = set_team_flag(query, TeamSlot::Prompt, value);
+            let parsed = match TeamDraft::parse(&edited) {
+                TeamDraftParse::Ready(draft) => {
+                    let s = draft.slots();
+                    Ok((s.team.to_owned(), s.prompt.map(str::to_owned)))
+                }
+                other => Err(format!("{other:?}")),
+            };
+            actual.push((label, edited, parsed));
+            expected.push((
+                label,
+                exp_query.to_owned(),
+                Ok(("forge".to_owned(), exp_prompt.map(str::to_owned))),
+            ));
+        }
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
     fn seats_lists_roles_in_definition_order_with_leader_marked_from_config_only() {
         let fixture = PreviewFixture::new();
         std::fs::write(
@@ -5623,27 +5684,56 @@ mod team_draft {
 
         #[test]
         fn set_team_flag_prompt_round_trips_arbitrary_strings(
-            query in proptest::sample::select(vec![
-                "forge  --budget 5.123  --bg",
-                "--bg forge",
-                "--budget 5.123 --bg forge",
-                "-w feat forge",
+            (query, exact_prefix) in proptest::sample::select(vec![
+                ("forge  --budget 5.123  --bg", true),
+                ("--bg forge", true),
+                ("--budget 5.123 --bg forge", true),
+                ("-w feat forge", true),
+                ("forge --", false),
+                ("forge old --", false),
             ]),
             value in proptest::string::string_regex("[\\x01-\\x1f\\x7fa-zA-Z0-9 _'\"\\\\$#~\\[\\]\\-=:./é]{0,24}")
                 .unwrap(),
         ) {
             let edited = set_team_flag(query, TeamSlot::Prompt, Some(&value));
-            prop_assert!(
-                edited.starts_with(query),
-                "prefix changed: query={:?} edited={:?}",
-                query,
-                edited
-            );
-            prop_assert_eq!(set_team_flag(&edited, TeamSlot::Prompt, Some(&value)), edited.clone());
-            let draft = parse_team_ready(&edited);
+            let draft = match TeamDraft::parse(&edited) {
+                TeamDraftParse::Ready(draft) => draft,
+                other => {
+                    prop_assert!(
+                        false,
+                        "expected Ready for query={:?} value={:?} edited={:?}, got {:?}",
+                        query,
+                        value,
+                        edited,
+                        other
+                    );
+                    unreachable!();
+                }
+            };
             prop_assert_eq!(draft.slots().team, "forge");
             prop_assert_eq!(draft.slots().prompt, Some(value.as_str()));
-            prop_assert_eq!(set_team_flag(&edited, TeamSlot::Prompt, None), query);
+            if exact_prefix {
+                prop_assert!(
+                    edited.starts_with(query),
+                    "prefix changed: query={:?} edited={:?}",
+                    query,
+                    edited
+                );
+                prop_assert_eq!(set_team_flag(&edited, TeamSlot::Prompt, Some(&value)), edited.clone());
+                prop_assert_eq!(set_team_flag(&edited, TeamSlot::Prompt, None), query);
+            } else {
+                let re_edited = set_team_flag(&edited, TeamSlot::Prompt, Some(&value));
+                let re_draft = parse_team_ready(&re_edited);
+                prop_assert_eq!(re_draft.slots().team, "forge");
+                prop_assert_eq!(re_draft.slots().prompt, Some(value.as_str()));
+                prop_assert_eq!(
+                    set_team_flag(&re_edited, TeamSlot::Prompt, Some(&value)),
+                    re_edited.clone()
+                );
+                let cleared = parse_team_ready(&set_team_flag(&edited, TeamSlot::Prompt, None));
+                prop_assert_eq!(cleared.slots().team, "forge");
+                prop_assert_eq!(cleared.slots().prompt, None);
+            }
         }
     }
 }

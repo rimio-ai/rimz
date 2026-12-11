@@ -3049,14 +3049,12 @@ fn set_team_prompt(
         let quoted = quote_word(raw);
         let mut edits = Vec::new();
 
-        if let Some(eoo) = scanned.end_of_options_idx
-            && eoo + 1 < words.len()
-        {
+        if scanned.end_of_options_idx.is_some() {
             push_insert_edit(&mut edits, query, words, words.len(), quoted);
             return apply_edits(query, edits);
         }
 
-        let insert_before = flag_insert_before(words, &scanned.items, scanned.end_of_options_idx);
+        let insert_before = flag_insert_before(words, &scanned.items, None);
         if !needs_separator
             && insert_before > 0
             && let Some(prev_item) = scanned
@@ -3071,7 +3069,7 @@ fn set_team_prompt(
                 "--worktree=".to_owned(),
             ));
         }
-        let text = if needs_separator && scanned.end_of_options_idx.is_none() {
+        let text = if needs_separator {
             format!("-- {quoted}")
         } else {
             quoted
@@ -3110,14 +3108,16 @@ fn set_team_prompt(
         Some(raw) => {
             let needs_separator = raw.starts_with('-');
             let quoted = quote_word(raw);
+            let trailing_bare_eoo = scanned.end_of_options_idx == words.len().checked_sub(1);
             let relocate_after_flags = !first.after_end_of_options
-                && needs_separator
-                && ((first.last_idx + 1)..words.len()).any(|idx| {
-                    !matched[1..].iter().any(|&item_idx| {
-                        let item = &scanned.items[item_idx];
-                        item.first_idx <= idx && idx <= item.last_idx
-                    })
-                });
+                && (trailing_bare_eoo
+                    || (needs_separator
+                        && ((first.last_idx + 1)..words.len()).any(|idx| {
+                            !matched[1..].iter().any(|&item_idx| {
+                                let item = &scanned.items[item_idx];
+                                item.first_idx <= idx && idx <= item.last_idx
+                            })
+                        })));
 
             if relocate_after_flags {
                 for &item_idx in &matched {
@@ -3129,12 +3129,12 @@ fn set_team_prompt(
                         cut_range_for_word_span(words, &survives, item.first_idx, item.last_idx);
                     edits.push((cut_start, cut_end, String::new()));
                 }
-                let insert_before =
-                    flag_insert_before(words, &scanned.items, scanned.end_of_options_idx);
-                let text = if scanned.end_of_options_idx.is_none() {
-                    format!("-- {quoted}")
-                } else {
-                    quoted
+                let (insert_before, text) = match scanned.end_of_options_idx {
+                    Some(eoo) => (eoo + 1, quoted),
+                    None => (
+                        flag_insert_before(words, &scanned.items, None),
+                        format!("-- {quoted}"),
+                    ),
                 };
                 push_insert_edit(&mut edits, query, words, insert_before, text);
             } else {
