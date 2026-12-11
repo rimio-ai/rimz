@@ -921,20 +921,26 @@ impl SeatLoader<'_> {
             fm.harness = Some(variant.name.to_owned());
         }
         fm.description = definition.frontmatter.description.clone();
-        let mut traits = Vec::new();
-        for name in definition
-            .frontmatter
-            .traits
-            .iter()
-            .flatten()
-            .chain(role.traits.iter().flatten())
-            .chain(seat_team.traits)
-        {
-            if !traits.contains(name) {
-                traits.push(name.clone());
+        let team_scope = if self.is_repo {
+            traits::TraitScope::Repo
+        } else {
+            traits::TraitScope::Machine
+        };
+        let mut seat_traits = Vec::new();
+        for entry in definition.traits.iter().cloned().chain(
+            role.traits
+                .iter()
+                .flatten()
+                .chain(seat_team.traits)
+                .map(|name| traits::ScopedTrait {
+                    name: name.clone(),
+                    scope: team_scope,
+                }),
+        ) {
+            if !seat_traits.contains(&entry) {
+                seat_traits.push(entry);
             }
         }
-        fm.traits = Some(traits);
         let seat_profile_name = if self.is_repo {
             crate::config::repo_profile_key(&format!("{name}.{handle}"))
         } else {
@@ -975,6 +981,7 @@ impl SeatLoader<'_> {
                     pack: None,
                     workflow: None,
                     body: definition.body.clone(),
+                    traits: seat_traits,
                     frontmatter: fm,
                 },
             )]),

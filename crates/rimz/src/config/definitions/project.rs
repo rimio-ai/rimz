@@ -7,9 +7,9 @@ use crate::packs::{ClaimResolution, ItemType};
 
 use super::{
     CommandsConfig, DefinitionCause, DefinitionErr, DefinitionOrigin, EmbeddedFolderTarget,
-    EmbeddedLoadError, EmbeddedScope, LoadContext, LoadContexts, LoadScope, Namespace, Profile,
-    ProfilesConfig, RepoDefinitionEntry, TextRead, agent, frontmatter,
-    load_embedded_workflow_folder, load_ordinary_definition, repo_definition_files, team,
+    EmbeddedLoadError, EmbeddedScope, LoadContext, LoadContexts, LoadScope, Namespace,
+    OrdinaryOrigin, Profile, ProfilesConfig, RepoDefinitionEntry, TextRead, agent, frontmatter,
+    load_embedded_workflow_folder, load_ordinary_definition, repo_definition_files, team, traits,
 };
 
 struct TextCache(RefCell<BTreeMap<PathBuf, TextRead>>);
@@ -529,9 +529,12 @@ pub(in crate::config) fn resolve_repo_definitions(
                                 );
                                 Ok(())
                             },
-                            Some("repo"),
-                            None,
-                            None,
+                            OrdinaryOrigin {
+                                non_home_env_tier: Some("repo"),
+                                pack: None,
+                                workflow: None,
+                                trait_scope: traits::TraitScope::Repo,
+                            },
                         );
                         match result {
                             Ok(definition) => {

@@ -487,6 +487,7 @@ struct Definition {
     pack: Option<PackName>,
     workflow: Option<String>,
     body: String,
+    traits: Vec<traits::ScopedTrait>,
     frontmatter: AgentFrontmatter,
 }
 
@@ -1133,6 +1134,7 @@ impl BaseLoad<'_> {
                     pack: pack.cloned(),
                     workflow: None,
                     body: body.trim().to_owned(),
+                    traits: traits::scoped(fm.traits.as_deref(), traits::TraitScope::Machine),
                     frontmatter: fm.clone(),
                 },
             )]),
@@ -1335,20 +1337,25 @@ fn check_definition_name(path: &Path, name: &str) -> Result<(), DefinitionErr> {
     Ok(())
 }
 
+struct OrdinaryOrigin {
+    non_home_env_tier: Option<&'static str>,
+    pack: Option<PackName>,
+    workflow: Option<String>,
+    trait_scope: traits::TraitScope,
+}
+
 fn load_ordinary_definition(
     path: &Path,
     name: &str,
     read_text: impl FnOnce(&Path) -> TextRead,
     check_collision: impl FnOnce() -> Result<(), DefinitionErr>,
-    non_home_env_tier: Option<&str>,
-    pack: Option<PackName>,
-    workflow: Option<String>,
+    origin: OrdinaryOrigin,
 ) -> Result<Definition, DefinitionErr> {
     check_definition_name(path, name)?;
     check_collision()?;
     let text = read_text(path).map_err(|error| DefinitionErr::new(path, error.to_string()))?;
     let (yaml, body) = frontmatter::split(path, &text)?;
-    if let Some(tier) = non_home_env_tier {
+    if let Some(tier) = origin.non_home_env_tier {
         refuse_non_home_env(path, yaml, tier)?;
     }
     let fm: AgentFrontmatter = frontmatter::parse(path, yaml)?;
@@ -1356,11 +1363,13 @@ fn load_ordinary_definition(
         .map_err(|message| DefinitionErr::new(path, message))?;
     frontmatter::description(path, fm.description.as_deref())?;
     refuse_embedded_frontmatter(path, &fm)?;
+    let traits = traits::scoped(fm.traits.as_deref(), origin.trait_scope);
     Ok(Definition {
         path: path.to_owned(),
-        pack,
-        workflow,
+        pack: origin.pack,
+        workflow: origin.workflow,
         body: body.trim().to_owned(),
+        traits,
         frontmatter: fm,
     })
 }
@@ -1540,9 +1549,15 @@ fn load_embedded_workflow_folder(
                         target.names.insert(stored_key.clone(), path.clone());
                         Ok(())
                     },
-                    Some("workflow-embedded"),
-                    None,
-                    Some(workflow.to_owned()),
+                    OrdinaryOrigin {
+                        non_home_env_tier: Some("workflow-embedded"),
+                        pack: None,
+                        workflow: Some(workflow.to_owned()),
+                        trait_scope: match scope {
+                            EmbeddedScope::Machine => traits::TraitScope::Machine,
+                            EmbeddedScope::Repo => traits::TraitScope::Repo,
+                        },
+                    },
                 )?;
                 tree.definitions.insert(stored_key.clone(), definition);
                 Ok(())
@@ -1853,9 +1868,12 @@ fn load_resolved(
                         }
                         Ok(())
                     },
-                    item.pack.is_some().then_some("pack"),
-                    item.pack.clone(),
-                    None,
+                    OrdinaryOrigin {
+                        non_home_env_tier: item.pack.is_some().then_some("pack"),
+                        pack: item.pack.clone(),
+                        workflow: None,
+                        trait_scope: traits::TraitScope::Machine,
+                    },
                 )?;
                 for key in &keys {
                     tree.definitions.insert(key.clone(), definition.clone());

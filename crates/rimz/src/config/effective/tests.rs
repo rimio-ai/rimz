@@ -8511,3 +8511,145 @@ fn repo_team_name_colliding_with_repo_profile_fast_variant_is_refused() {
     assert_eq!(cell.launch.profile.as_deref(), Some("~writer"));
     assert_eq!(cell.launch.fast, Some(true));
 }
+
+#[test]
+fn repo_team_seating_home_profile_resolves_profile_traits_in_machine_scope() {
+    use crate::config::PromptSource;
+
+    let project = tempdir().unwrap();
+    let config = tempdir().unwrap();
+    seed_definition_home(config.path());
+    write_test_file(config.path(), "traits/style.md", "HOME STYLE");
+    write_test_file(config.path(), "traits/extra.md", "HOME EXTRA");
+    write_test_file(config.path(), "traits/team-note.md", "HOME TEAM NOTE");
+    write_test_file(config.path(), "traits/only-home.md", "ONLY HOME");
+    write_test_file(
+        config.path(),
+        "agents/coder.md",
+        "---\ndescription: Home coder\nharness: claude\ntraits: [style]\n---\n${traits}\n\nCoder body.\n",
+    );
+    write_test_file(
+        config.path(),
+        "agents/shared.md",
+        "---\ndescription: Home shared\nharness: claude\ntraits: [style, only-home]\n---\n${traits}\n\nShared body.\n",
+    );
+    write_test_file(project.path(), ".rimz/traits/style.md", "REPO STYLE");
+    write_test_file(project.path(), ".rimz/traits/extra.md", "REPO EXTRA");
+    write_test_file(
+        project.path(),
+        ".rimz/traits/team-note.md",
+        "REPO TEAM NOTE",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/repo-coder.md",
+        "---\ndescription: Repo coder\nharness: claude\ntraits: [style]\n---\n${traits}\n\nRepo coder body.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/crew.md",
+        "---\nstages: [Build]\ntraits: [team-note]\nroles:\n  - profile: coder\n    role: coder\n    traits: [extra]\n    owns: [Build]\n  - profile: shared\n    role: both\n    traits: [style, only-home]\n  - profile: repo-coder\n    role: repo-coder\n---\nPipeline for @coder.\n",
+    );
+
+    let (_, effective) = load_trusted_project(config.path(), project.path(), "", "");
+    let prompt_text = |key: &str| {
+        effective
+            .profiles
+            .0
+            .get(key)
+            .unwrap_or_else(|| panic!("missing profile {key}"))
+            .append_system_prompt_files
+            .iter()
+            .filter_map(|source| match source {
+                PromptSource::Text { text, .. } => Some(text.as_str()),
+                PromptSource::File(_) => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n---\n")
+    };
+
+    let coder_prompt = prompt_text("~crew.coder");
+    assert!(
+        coder_prompt.contains("HOME STYLE"),
+        "home profile trait in repo team seat must resolve in machine scope: {coder_prompt}"
+    );
+    assert!(
+        !coder_prompt.contains("REPO STYLE"),
+        "home profile trait in repo team seat must not pick repo trait: {coder_prompt}"
+    );
+    assert!(
+        coder_prompt.contains("REPO EXTRA") && !coder_prompt.contains("HOME EXTRA"),
+        "repo role trait must resolve repo first: {coder_prompt}"
+    );
+    assert!(
+        coder_prompt.contains("REPO TEAM NOTE") && !coder_prompt.contains("HOME TEAM NOTE"),
+        "repo team trait must resolve repo first: {coder_prompt}"
+    );
+
+    let both_prompt = prompt_text("~crew.both");
+    assert!(
+        both_prompt.contains("HOME STYLE") && both_prompt.contains("REPO STYLE"),
+        "home profile trait and repo role trait of the same name must both render when distinct: {both_prompt}"
+    );
+    assert_eq!(
+        both_prompt.matches("ONLY HOME").count(),
+        1,
+        "shared fallback trait pointing to the same home file must deduplicate: {both_prompt}"
+    );
+
+    let repo_coder_prompt = prompt_text("~crew.repo-coder");
+    assert!(
+        repo_coder_prompt.contains("REPO STYLE") && !repo_coder_prompt.contains("HOME STYLE"),
+        "repo profile seated in repo team must keep resolving its own traits repo first: {repo_coder_prompt}"
+    );
+    assert!(
+        repo_coder_prompt.contains("REPO TEAM NOTE"),
+        "repo team trait must apply to repo profile seat too: {repo_coder_prompt}"
+    );
+
+    #[cfg(unix)]
+    {
+        let project_esc = tempdir().unwrap();
+        let config_esc = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        seed_definition_home(config_esc.path());
+        write_test_file(outside.path(), "leak.md", "OUTSIDE");
+        write_test_file(config_esc.path(), "traits/style.md", "HOME STYLE");
+        write_test_file(
+            config_esc.path(),
+            "agents/coder.md",
+            "---\ndescription: Home coder\nharness: claude\ntraits: [style]\n---\n${traits}\n\nCoder body.\n",
+        );
+        std::fs::create_dir_all(project_esc.path().join(".rimz/traits")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("leak.md"),
+            project_esc.path().join(".rimz/traits/style.md"),
+        )
+        .unwrap();
+        write_test_file(
+            project_esc.path(),
+            ".rimz/teams/crew.md",
+            "---\nstages: [Build]\nroles:\n  - profile: coder\n    role: coder\n    owns: [Build]\n---\nPipeline for @coder.\n",
+        );
+        let (_, effective_esc) =
+            load_trusted_project(config_esc.path(), project_esc.path(), "", "");
+        assert!(
+            effective_esc.teams.0.contains_key("crew"),
+            "refused repo trait of the same name must not break a repo team seating a home profile: {:?}",
+            effective_esc.project_definition_errors()
+        );
+        let esc_prompt: String = effective_esc.profiles.0["~crew.coder"]
+            .append_system_prompt_files
+            .iter()
+            .filter_map(|source| match source {
+                PromptSource::Text { text, .. } => Some(text.as_str()),
+                PromptSource::File(_) => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n---\n");
+        assert!(
+            esc_prompt.contains("HOME STYLE"),
+            "home profile seat must still render home trait despite refused repo symlink: {esc_prompt}"
+        );
+    }
+}
