@@ -33,3 +33,27 @@ fn heading_slugs_skip_fenced_code() {
     assert!(slugs.contains("real-heading"));
     assert!(!slugs.contains("not-a-heading"));
 }
+
+#[test]
+fn heading_slugs_numbers_only_real_repeats() {
+    let single = heading_slugs("## Hooks\n");
+    let repeated = heading_slugs("## Hooks\n## Hooks\n## Hooks\n");
+    assert_eq!(
+        vec![
+            ("single: hooks", single.contains("hooks")),
+            ("single: hooks-1", single.contains("hooks-1")),
+            ("repeated: hooks", repeated.contains("hooks")),
+            ("repeated: hooks-1", repeated.contains("hooks-1")),
+            ("repeated: hooks-2", repeated.contains("hooks-2")),
+            ("repeated: hooks-3", repeated.contains("hooks-3")),
+        ],
+        vec![
+            ("single: hooks", true),
+            ("single: hooks-1", false),
+            ("repeated: hooks", true),
+            ("repeated: hooks-1", true),
+            ("repeated: hooks-2", true),
+            ("repeated: hooks-3", false),
+        ],
+    );
+}

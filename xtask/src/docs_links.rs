@@ -114,9 +114,10 @@ fn link_targets_in_line(line: &str) -> Vec<&str> {
 }
 
 /// GitHub-style heading anchors for one markdown document, fenced code skipped.
-/// Duplicate headings get the `-1`..`-6` disambiguation suffixes GitHub appends.
+/// The first occurrence of a base slug gets `base`, and the Nth repeat gets `base-N`.
 fn heading_slugs(text: &str) -> BTreeSet<String> {
     let mut slugs = BTreeSet::new();
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut in_fence = false;
     for line in text.lines() {
         let trimmed = line.trim_start();
@@ -139,10 +140,14 @@ fn heading_slugs(text: &str) -> BTreeSet<String> {
         if base.is_empty() {
             continue;
         }
-        for suffix in 1..=6 {
-            slugs.insert(format!("{base}-{suffix}"));
-        }
-        slugs.insert(base);
+        let repeats = seen.entry(base.clone()).or_insert(0);
+        let slug = if *repeats == 0 {
+            base
+        } else {
+            format!("{base}-{repeats}")
+        };
+        *repeats += 1;
+        slugs.insert(slug);
     }
     slugs
 }
