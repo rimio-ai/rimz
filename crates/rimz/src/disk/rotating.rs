@@ -15,8 +15,6 @@ pub(crate) struct IncrementalFold<S> {
     generations: Option<[Option<Generation>; 2]>,
     offsets: [u64; 2],
     state: S,
-    #[cfg(test)]
-    opens: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,9 +45,11 @@ impl<S: Default> IncrementalFold<S> {
             generations: None,
             offsets: [0; 2],
             state: S::default(),
-            #[cfg(test)]
-            opens: 0,
         }
+    }
+
+    pub(crate) fn state(&self) -> &S {
+        &self.state
     }
 
     pub(crate) fn refresh<T: DeserializeOwned>(&mut self, mut fold: impl FnMut(&mut S, T)) -> &S {
@@ -78,10 +78,8 @@ impl<S: Default> IncrementalFold<S> {
             let Ok(mut file) = std::fs::File::open(&self.paths[i]) else {
                 continue;
             };
-            #[cfg(test)]
-            {
-                self.opens += 1;
-            }
+            #[cfg(any(test, feature = "testkit"))]
+            testkit::record_open();
             let Ok(metadata) = file.metadata() else {
                 continue;
             };
@@ -122,6 +120,8 @@ pub(crate) fn visit_records<T: DeserializeOwned>(path: &Path, mut visit: impl Fn
         let Ok(file) = std::fs::File::open(path) else {
             continue;
         };
+        #[cfg(any(test, feature = "testkit"))]
+        testkit::record_open();
         for line in std::io::BufReader::new(file).lines() {
             let Ok(line) = line else {
                 break;
@@ -245,6 +245,23 @@ impl Drop for RotationLock {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) mod testkit {
+    use std::cell::Cell;
+
+    thread_local! {
+        static OPENS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn record_open() {
+        OPENS.set(OPENS.get() + 1);
+    }
+
+    pub fn open_count() -> usize {
+        OPENS.get()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,17 +278,18 @@ mod tests {
         std::fs::write(rotated_path(&path), b"1\n").unwrap();
         std::fs::write(&path, b"2\n").unwrap();
         let mut reader = IncrementalFold::new(path.clone());
+        let base = testkit::open_count();
         assert_eq!(refresh(&mut reader), [1, 2]);
-        assert_eq!(reader.opens, 2);
+        assert_eq!(testkit::open_count() - base, 2);
         for _ in 0..3 {
             assert_eq!(refresh(&mut reader), [1, 2]);
         }
-        assert_eq!(reader.opens, 2);
+        assert_eq!(testkit::open_count() - base, 2);
         append(&path, 1024, &3);
         assert_eq!(refresh(&mut reader), [1, 2, 3]);
-        assert_eq!(reader.opens, 3);
+        assert_eq!(testkit::open_count() - base, 3);
         assert_eq!(refresh(&mut reader), [1, 2, 3]);
-        assert_eq!(reader.opens, 3);
+        assert_eq!(testkit::open_count() - base, 3);
     }
 
     #[test]
@@ -366,12 +384,14 @@ mod tests {
             .write_all(b"not-json\n{\"n\":4}\n")
             .unwrap();
 
+        let base = testkit::open_count();
         let mut seen = Vec::new();
         visit_records::<serde_json::Value>(&path, |record| {
             seen.push(record["n"].as_u64().unwrap());
         });
 
         assert_eq!(seen, vec![1, 2, 3, 4]);
+        assert_eq!(testkit::open_count() - base, 2);
     }
 
     #[test]
@@ -380,12 +400,14 @@ mod tests {
         let path = dir.path().join("binding.log.jsonl");
         append(&path, 1024, &serde_json::json!({ "n": 1 }));
 
+        let base = testkit::open_count();
         let mut seen = Vec::new();
         visit_records::<serde_json::Value>(&path, |record| {
             seen.push(record["n"].as_u64().unwrap());
         });
 
         assert_eq!(seen, vec![1]);
+        assert_eq!(testkit::open_count() - base, 1);
     }
 
     #[test]

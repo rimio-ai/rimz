@@ -483,6 +483,33 @@ pub fn record_tier_fallback(
     });
 }
 
+pub struct HeldAssistLog {
+    reader: crate::disk::rotating::IncrementalFold<Vec<AssistRecord>>,
+}
+
+impl HeldAssistLog {
+    pub fn new(state_root: &Path) -> Self {
+        Self {
+            reader: crate::disk::rotating::IncrementalFold::new(log_path(state_root)),
+        }
+    }
+
+    pub fn refresh(&mut self) -> bool {
+        let before = self.reader.state().len();
+        let mut folded = false;
+        let records = self.reader.refresh(|records, record: AssistRecord| {
+            folded = true;
+            let at = records.partition_point(|existing| existing.at <= record.at);
+            records.insert(at, record);
+        });
+        folded || records.len() != before
+    }
+
+    pub fn records(&self) -> &[AssistRecord] {
+        self.reader.state()
+    }
+}
+
 pub fn recent(state_root: &Path, since: Option<Timestamp>) -> Vec<AssistRecord> {
     let mut records = Vec::new();
     crate::disk::rotating::visit_records(&log_path(state_root), |record: AssistRecord| {
