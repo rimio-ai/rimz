@@ -13,6 +13,7 @@ use std::panic::{self, PanicHookInfo};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::queue;
 use ratatui::crossterm::style::Print;
@@ -135,8 +136,22 @@ pub enum BracketedPaste {
     On,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ActiveModes {
+    mouse: MouseCapture,
+    screen: Screen,
+    paste: BracketedPaste,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GuardState {
+    Active(ActiveModes),
+    Suspended(ActiveModes),
+    Restored,
+}
+
 pub struct TerminalModeGuard {
-    modes: Option<(MouseCapture, Screen)>,
+    state: GuardState,
     saved_hook: Option<SharedPanicHook>,
 }
 
@@ -253,69 +268,63 @@ fn tput_capability(
 
 impl TerminalModeGuard {
     pub fn enable(mouse: MouseCapture, screen: Screen) -> io::Result<Self> {
-        begin_log_capture();
-        if let Err(err) = terminal::enable_raw_mode() {
-            end_log_capture_flush();
-            return Err(err);
-        }
-        if screen == Screen::Alternate
-            && let Err(err) = execute!(
-                io::stdout(),
-                terminal::EnterAlternateScreen,
-                cursor::Hide,
-                terminal::DisableLineWrap
-            )
-        {
-            restore_terminal(MouseCapture::Off, screen);
-            return Err(err);
-        }
-        if let Err(err) = write_mouse_mode(mouse, ENABLE_CLICK_WHEEL_CAPTURE) {
-            restore_terminal(mouse, screen);
-            return Err(err);
-        }
-        let saved_hook = Arc::new(Mutex::new(Some(panic::take_hook())));
-        let hook_for_panic = Arc::clone(&saved_hook);
-        panic::set_hook(Box::new(move |info| {
-            restore_terminal(mouse, screen);
-            if let Some(previous) = hook_for_panic
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .as_ref()
-            {
-                previous(info);
-            }
-        }));
-        Ok(Self {
-            modes: Some((mouse, screen)),
-            saved_hook: Some(saved_hook),
-        })
+        Self::enable_with_paste(mouse, screen, BracketedPaste::Off)
     }
 
     pub fn enable_with_paste(
         mouse: MouseCapture,
         screen: Screen,
-        _paste: BracketedPaste,
+        paste: BracketedPaste,
     ) -> io::Result<Self> {
-        Self::enable(mouse, screen)
+        let modes = ActiveModes {
+            mouse,
+            screen,
+            paste,
+        };
+        begin_log_capture();
+        if let Err(err) = apply_terminal_modes(modes) {
+            end_log_capture_flush();
+            return Err(err);
+        }
+        let saved_hook = install_panic_hook(modes);
+        Ok(Self {
+            state: GuardState::Active(modes),
+            saved_hook: Some(saved_hook),
+        })
     }
 
     pub fn suspend(&mut self) -> io::Result<()> {
-        Ok(())
+        let GuardState::Active(modes) = self.state else {
+            return Ok(());
+        };
+        self.state = GuardState::Suspended(modes);
+        self.restore_hook();
+        restore_terminal_modes_checked(modes)
     }
 
     pub fn resume(&mut self) -> io::Result<()> {
+        let GuardState::Suspended(modes) = self.state else {
+            return Ok(());
+        };
+        apply_terminal_modes(modes)?;
+        self.saved_hook = Some(install_panic_hook(modes));
+        self.state = GuardState::Active(modes);
         Ok(())
     }
 
     pub(crate) fn preserve_for_handoff(mut self) {
+        if let GuardState::Active(modes) = self.state {
+            let _ = write_paste_mode(modes.paste, false);
+        }
         end_log_capture_flush();
         self.restore_hook();
         std::mem::forget(self);
     }
 
     pub fn restore_modes_keep_capture(&mut self) {
-        if let Some((mouse, screen)) = self.modes.take() {
-            restore_terminal_modes(mouse, screen);
+        if let GuardState::Active(modes) = self.state {
+            restore_terminal_modes(modes);
+            self.state = GuardState::Restored;
         }
         self.restore_hook();
     }
@@ -328,10 +337,14 @@ impl TerminalModeGuard {
     }
 
     pub fn handoff_keep_screen(mut self) -> io::Result<Self> {
-        if let Some((_, Screen::Alternate)) = self.modes {
-            execute!(io::stdout(), terminal::EnableLineWrap, cursor::Show)?;
+        if let GuardState::Active(ref mut modes) = self.state {
+            write_paste_mode(modes.paste, false)?;
+            modes.paste = BracketedPaste::Off;
+            if modes.screen == Screen::Alternate {
+                execute!(io::stdout(), terminal::EnableLineWrap, cursor::Show)?;
+            }
+            terminal::disable_raw_mode()?;
         }
-        terminal::disable_raw_mode()?;
         self.restore_hook();
         Ok(self)
     }
@@ -343,7 +356,9 @@ impl TerminalModeGuard {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .take()
         });
-        if let Some(hook) = hook {
+        if let Some(hook) = hook
+            && !std::thread::panicking()
+        {
             panic::set_hook(hook);
         }
     }
@@ -351,12 +366,61 @@ impl TerminalModeGuard {
 
 impl Drop for TerminalModeGuard {
     fn drop(&mut self) {
-        if let Some((mouse, screen)) = self.modes.take() {
-            restore_terminal_modes(mouse, screen);
+        if let GuardState::Active(modes) = self.state {
+            restore_terminal_modes(modes);
         }
+        self.state = GuardState::Restored;
         end_log_capture_flush();
         self.restore_hook();
     }
+}
+
+fn install_panic_hook(modes: ActiveModes) -> SharedPanicHook {
+    let saved_hook = Arc::new(Mutex::new(Some(panic::take_hook())));
+    let hook_for_panic = Arc::clone(&saved_hook);
+    panic::set_hook(Box::new(move |info| {
+        restore_terminal(modes);
+        if let Some(previous) = hook_for_panic
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+        {
+            previous(info);
+        }
+    }));
+    saved_hook
+}
+
+fn apply_terminal_modes(modes: ActiveModes) -> io::Result<()> {
+    terminal::enable_raw_mode()?;
+    if modes.screen == Screen::Alternate
+        && let Err(err) = execute!(
+            io::stdout(),
+            terminal::EnterAlternateScreen,
+            cursor::Hide,
+            terminal::DisableLineWrap
+        )
+    {
+        restore_terminal_modes(ActiveModes {
+            mouse: MouseCapture::Off,
+            screen: modes.screen,
+            paste: BracketedPaste::Off,
+        });
+        return Err(err);
+    }
+    if let Err(err) = write_mouse_mode(modes.mouse, ENABLE_CLICK_WHEEL_CAPTURE) {
+        restore_terminal_modes(ActiveModes {
+            mouse: modes.mouse,
+            screen: modes.screen,
+            paste: BracketedPaste::Off,
+        });
+        return Err(err);
+    }
+    if let Err(err) = write_paste_mode(modes.paste, true) {
+        restore_terminal_modes(modes);
+        return Err(err);
+    }
+    Ok(())
 }
 
 fn write_mouse_mode(mouse: MouseCapture, sequence: &str) -> io::Result<()> {
@@ -366,269 +430,45 @@ fn write_mouse_mode(mouse: MouseCapture, sequence: &str) -> io::Result<()> {
     }
 }
 
-fn restore_terminal(mouse: MouseCapture, screen: Screen) {
-    restore_terminal_modes(mouse, screen);
+fn write_paste_mode(paste: BracketedPaste, enable: bool) -> io::Result<()> {
+    match (paste, enable) {
+        (BracketedPaste::Off, _) => Ok(()),
+        (BracketedPaste::On, true) => execute!(io::stdout(), EnableBracketedPaste),
+        (BracketedPaste::On, false) => execute!(io::stdout(), DisableBracketedPaste),
+    }
+}
+
+fn restore_terminal(modes: ActiveModes) {
+    restore_terminal_modes(modes);
     end_log_capture_flush();
 }
 
-fn restore_terminal_modes(mouse: MouseCapture, screen: Screen) {
-    let _ = write_mouse_mode(mouse, DISABLE_CLICK_WHEEL_CAPTURE);
-    if screen == Screen::Alternate {
-        let _ = execute!(
+fn restore_terminal_modes(modes: ActiveModes) {
+    let _ = restore_terminal_modes_checked(modes);
+}
+
+fn restore_terminal_modes_checked(modes: ActiveModes) -> io::Result<()> {
+    let mut first_err = None;
+    let mut record = |res: io::Result<()>| {
+        if let Err(err) = res
+            && first_err.is_none()
+        {
+            first_err = Some(err);
+        }
+    };
+    record(write_paste_mode(modes.paste, false));
+    record(write_mouse_mode(modes.mouse, DISABLE_CLICK_WHEEL_CAPTURE));
+    if modes.screen == Screen::Alternate {
+        record(execute!(
             io::stdout(),
             terminal::EnableLineWrap,
             cursor::Show,
             terminal::LeaveAlternateScreen
-        );
+        ));
     }
-    let _ = terminal::disable_raw_mode();
+    record(terminal::disable_raw_mode());
+    first_err.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Arc, MouseCapture, Screen, TerminalModeGuard, io, log_capture, panic, terminal};
-    use super::{
-        DISABLE_CLICK_WHEEL_CAPTURE, ENABLE_CLICK_WHEEL_CAPTURE, LOG_CAPTURE_CAP, TruecolorSignals,
-        TuiLogWriter, begin_log_capture, end_log_capture, replace_frame, write_crlf,
-    };
-    use std::io::Write;
-    use std::process::Command;
-    use tracing_subscriber::fmt::MakeWriter;
-
-    #[derive(Default)]
-    struct RecordingWriter {
-        bytes: Vec<u8>,
-        flushes: usize,
-    }
-
-    impl Write for RecordingWriter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.bytes.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            self.flushes += 1;
-            Ok(())
-        }
-    }
-
-    fn signals(colorterm: Option<&str>, terminfo: bool) -> TruecolorSignals {
-        TruecolorSignals {
-            colorterm: colorterm.map(str::to_owned),
-            term: None,
-            terminfo,
-        }
-    }
-
-    #[test]
-    fn truecolor_signals_accept_colorterm_or_terminfo() {
-        assert!(signals(Some("truecolor"), false).truecolor());
-        assert!(signals(Some("24bit"), false).truecolor());
-        assert!(signals(None, true).truecolor());
-        assert!(signals(Some("8bit"), true).truecolor());
-        assert!(!signals(Some("8bit"), false).truecolor());
-        assert!(!signals(Some(""), false).truecolor());
-        assert!(!signals(None, false).truecolor());
-    }
-
-    #[test]
-    fn raw_mode_writer_uses_crlf_line_endings_and_clears_each_line() {
-        let mut out = Vec::new();
-
-        write_crlf(&mut out, b"head\nrow\r\ntail").expect("write frame");
-
-        assert_eq!(out, b"\x1b[Khead\r\n\x1b[Krow\r\n\x1b[Jtail");
-    }
-
-    #[test]
-    fn frame_replacement_orders_multiline_output_and_flushes_once() {
-        let mut out = RecordingWriter::default();
-
-        replace_frame(&mut out, b"head\nrow").expect("replace frame");
-
-        assert_eq!(out.bytes, b"\x1b[1;1H\x1b[Khead\r\n\x1b[Jrow");
-        assert_eq!(out.flushes, 1);
-    }
-
-    #[test]
-    fn frame_replacement_preserves_trailing_newline() {
-        let mut out = RecordingWriter::default();
-
-        replace_frame(&mut out, b"head\n").expect("replace frame");
-
-        assert_eq!(out.bytes, b"\x1b[1;1H\x1b[Khead\r\n\x1b[J");
-        assert_eq!(out.flushes, 1);
-    }
-
-    #[test]
-    fn frame_replacement_clears_unterminated_final_line() {
-        let mut out = RecordingWriter::default();
-
-        replace_frame(&mut out, b"head").expect("replace frame");
-
-        assert_eq!(out.bytes, b"\x1b[1;1H\x1b[Jhead");
-        assert_eq!(out.flushes, 1);
-    }
-
-    #[test]
-    fn frame_replacement_preserves_full_width_lines_and_removes_stale_content() {
-        let mut terminal = vt100::Parser::new(4.try_into().unwrap(), 8.try_into().unwrap(), 0);
-        terminal.process(b"old-old!\r\nstale...\r\nremove!!\r\nmore...");
-        let mut out = RecordingWriter::default();
-
-        replace_frame(&mut out, b"12345678\nabcdefgX").expect("replace full-width frame");
-        terminal.process(&out.bytes);
-        assert_eq!(terminal.screen().contents(), "12345678\nabcdefgX");
-        assert_eq!(out.flushes, 1);
-
-        out.bytes.clear();
-        replace_frame(&mut out, b"new\n").expect("replace with shorter frame");
-        terminal.process(&out.bytes);
-        assert_eq!(terminal.screen().contents(), "new");
-        assert_eq!(terminal.screen().cursor_position(), (1, 0));
-
-        out.bytes.clear();
-        replace_frame(&mut out, b"").expect("clear frame");
-        terminal.process(&out.bytes);
-        assert_eq!(terminal.screen().contents(), "");
-    }
-
-    #[test]
-    fn mouse_capture_requests_only_click_wheel_and_sgr_modes() {
-        assert_eq!(ENABLE_CLICK_WHEEL_CAPTURE, "\x1b[?1000h\x1b[?1006h");
-        assert_eq!(DISABLE_CLICK_WHEEL_CAPTURE, "\x1b[?1006l\x1b[?1000l");
-    }
-
-    #[test]
-    fn tracing_writer_captures_and_bounds_full_screen_logs() {
-        let writer = TuiLogWriter;
-        begin_log_capture();
-        let mut output = writer.make_writer();
-        output
-            .write_all(b"\x1b[31mwarning\x1b[0m\nnext\n")
-            .expect("capture log");
-        assert_eq!(
-            end_log_capture().expect("drain capture"),
-            b"\x1b[31mwarning\x1b[0m\nnext\n"
-        );
-        begin_log_capture();
-        assert!(
-            end_log_capture()
-                .expect("drain capture after previous drain")
-                .is_empty()
-        );
-
-        begin_log_capture();
-        let oversized = vec![b'x'; LOG_CAPTURE_CAP + 1];
-        writer
-            .make_writer()
-            .write_all(&oversized)
-            .expect("capture oversized log");
-        assert_eq!(
-            end_log_capture().expect("drain bounded capture").len(),
-            LOG_CAPTURE_CAP
-        );
-    }
-
-    #[test]
-    fn nested_capture_leaves_the_buffer_to_the_outer_release() {
-        let writer = TuiLogWriter;
-        begin_log_capture();
-        begin_log_capture();
-        writer
-            .make_writer()
-            .write_all(b"nested log\n")
-            .expect("capture nested log");
-
-        assert_eq!(end_log_capture(), None);
-        assert_eq!(
-            end_log_capture().expect("outer release drains buffer"),
-            b"nested log\n"
-        );
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn repeated_in_process_handoffs_keep_modes_without_capture_or_hook_leaks() {
-        const CHILD: &str = "RIMZ_TEST_TUI_HANDOFF_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let pty = nix::pty::openpty(None, None).unwrap();
-            let output = std::fs::File::from(pty.slave);
-            let mut child = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "tui::tests::repeated_in_process_handoffs_keep_modes_without_capture_or_hook_leaks", "--nocapture"])
-                .env(CHILD, "1")
-                .stdin(output.try_clone().unwrap())
-                .stdout(output.try_clone().unwrap())
-                .stderr(output)
-                .spawn().unwrap();
-            let mut reader = std::fs::File::from(pty.master);
-            let capture = std::thread::spawn(move || {
-                let mut bytes = Vec::new();
-                let _ = io::Read::read_to_end(&mut reader, &mut bytes);
-                bytes
-            });
-            let status = child.wait().unwrap();
-            let bytes = capture.join().unwrap();
-            assert!(status.success(), "{}", String::from_utf8_lossy(&bytes));
-            assert!(
-                !bytes
-                    .windows(DISABLE_CLICK_WHEEL_CAPTURE.len())
-                    .any(|bytes| bytes == DISABLE_CLICK_WHEEL_CAPTURE.as_bytes()),
-                "handoffs must not drop mouse reporting"
-            );
-            return;
-        }
-
-        let previous = panic::take_hook();
-        let invoked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let observed = invoked.clone();
-        panic::set_hook(Box::new(move |info| {
-            observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let _ = writeln!(io::stderr(), "{info}");
-        }));
-        for _ in 0..3 {
-            let guard = TerminalModeGuard::enable(MouseCapture::Stdout, Screen::Main).unwrap();
-            let installed = Arc::downgrade(guard.saved_hook.as_ref().unwrap());
-            let modes = nix::sys::termios::tcgetattr(io::stdout()).unwrap();
-            guard.preserve_for_handoff();
-            let capture_depth = log_capture().lock().unwrap().depth;
-            assert_eq!(
-                capture_depth, 0,
-                "in-process handoff must release its capture"
-            );
-            assert!(
-                installed.upgrade().is_none(),
-                "in-process handoff must restore its predecessor hook"
-            );
-            assert!(terminal::is_raw_mode_enabled().unwrap());
-            assert_eq!(nix::sys::termios::tcgetattr(io::stdout()).unwrap(), modes);
-        }
-        let mut guard = TerminalModeGuard::enable(MouseCapture::Off, Screen::Main).unwrap();
-        guard.restore_modes_keep_capture();
-        assert!(
-            !terminal::is_raw_mode_enabled().unwrap(),
-            "step-out must restore modes without ending capture"
-        );
-        TuiLogWriter
-            .make_writer()
-            .write_all(b"warning while the room runs\n")
-            .unwrap();
-        assert_eq!(log_capture().lock().unwrap().depth, 1);
-        assert_eq!(
-            guard.into_captured_logs(),
-            b"warning while the room runs\n",
-            "session completion must return logs emitted after step-out"
-        );
-        assert_eq!(log_capture().lock().unwrap().depth, 0);
-        terminal::enable_raw_mode().unwrap();
-        assert!(panic::catch_unwind(|| panic!("test restored hook")).is_err());
-        assert_eq!(invoked.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert!(
-            terminal::is_raw_mode_enabled().unwrap(),
-            "the terminal-restore hook must be gone"
-        );
-        panic::set_hook(previous);
-        terminal::disable_raw_mode().unwrap();
-    }
-}
+mod tests;
