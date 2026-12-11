@@ -148,9 +148,10 @@
 //!   (`slot_effort_breakdown_with_env` over the synthetic pane's session with the replay login env
 //!   and pinned price book), with `cache_write_usd_micros` recording the priced share contributed
 //!   by cache-write tokens.
-//! - `history_transcript_path` (`String`, relative path under the staged home): existing transcript
-//!   file on disk discovered through `SpendingCapability::session_transcript` with no prior path,
-//!   projected relative to the temporary provider home.
+//! - `history_transcript_path` (`String`, relative path under the staged provider home or fake
+//!   home): existing transcript file on disk discovered through
+//!   `SpendingCapability::session_transcript` with no prior path, projected relative to the
+//!   temporary provider home first, else the staged fake home.
 //! - `history_messages` (`[{ role, text }]`): readable `TranscriptMessage` turns returned by
 //!   `TranscriptCapability::read_transcript_messages` on the session's recorded non-empty
 //!   `AgentState::transcript_path` (absent when no transcript path was recorded, matching `rimz

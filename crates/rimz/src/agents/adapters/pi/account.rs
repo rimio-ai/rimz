@@ -19,7 +19,7 @@ const INPUTS_STAMP_DOMAIN: &[u8] = b"rimz/pi-account-inputs/v1";
 const MAX_SESSION_HEADER_BYTES: usize = 1024 * 1024;
 const MAX_PROVIDER_CANDIDATES: usize = 32;
 
-fn config(login_env: &BTreeMap<String, String>) -> Option<Config> {
+fn config(login_env: &BTreeMap<String, String>) -> Option<Config<'static>> {
     let home = super::PiAdapter.config_home(login_env)?;
     let roots = pi_session_roots(login_env);
     Some(Config {
@@ -45,7 +45,9 @@ pub(super) fn probe_usage(
 ) -> AccountUsageProbe {
     config(login_env).map_or(
         AccountUsageProbe::NoCredentials(Default::default()),
-        |config| crate::agents::delegated_account::probe_account_usage(&config, sub_provider),
+        |config| {
+            crate::agents::delegated_account::probe_account_usage(&config, login_env, sub_provider)
+        },
     )
 }
 

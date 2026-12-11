@@ -29,7 +29,7 @@ use crate::store::snapshot::SidebarSnapshot;
 
 /// Adapters whose account probes read ambient process env (`std::env`) outside `login_env`.
 /// Replay refuses them on account assertions rather than probing host state.
-const AMBIENT_ENV_ADAPTERS: &[&str] = &["opencode", "amp", "copilot", "kimi"];
+const AMBIENT_ENV_ADAPTERS: &[&str] = &["amp", "copilot", "kimi"];
 
 /// Captured subprocess and HTTP probe responses accumulated during one sample replay.
 /// A later `probe_response` for the same request key replaces the earlier one.
@@ -942,7 +942,7 @@ fn unmatched_account_probes_fail_offline_without_spawning_or_observing() {
 fn ambient_env_adapters_are_refused_loudly_without_probing() {
     let epoch = "2026-10-09T12:00:00Z".parse::<Timestamp>().unwrap();
     let before_spawns = spawn_count();
-    for kind in ["opencode", "amp", "copilot", "kimi"] {
+    for kind in ["amp", "copilot", "kimi"] {
         let sample = Sample {
             adapter: kind.to_owned(),
             version: "1.0.0".to_owned(),
@@ -3852,5 +3852,343 @@ fn pi_parent_session_token_selects_parent_provider_in_account_replay() {
                 resets_at_offset_ms: Some(WEEKLY_RESET_OFFSET_MS),
             },
         ])
+    );
+}
+
+fn opencode_binary_database_sample(clock_epoch: Timestamp) -> Sample {
+    use base64::Engine as _;
+
+    const MONTHLY_RESET_OFFSET_MS: i64 = 1_728_000_000;
+
+    let temp = tempfile::tempdir().unwrap();
+    let db_path = temp.path().join("opencode.db");
+    let epoch_ms = clock_epoch.as_millisecond();
+    let expires_ms = epoch_ms + 3_600_000;
+    {
+        let db = crate::testkit::opencode::OpenCodeDb::new(&db_path, false, true);
+        db.session("ses_opencode_1", std::path::Path::new("/workspace/sample"));
+        db.message(
+            "msg_opencode_1",
+            "ses_opencode_1",
+            "assistant",
+            epoch_ms,
+            &json!({
+                "model": {
+                    "id": "claude-sonnet-4-6",
+                    "providerID": "opencode-go"
+                },
+                "cost": 0.042,
+                "tokens": {
+                    "input": 1000,
+                    "output": 200,
+                    "cache": {
+                        "read": 1000,
+                        "write": 0
+                    }
+                },
+                "time": {
+                    "created": epoch_ms,
+                    "completed": epoch_ms + 1_000
+                },
+                "finish": "stop",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "verbatim {{home}} {{provider_home}} {{workspace}}"
+                    }
+                ]
+            })
+            .to_string(),
+        );
+        db.credential(
+            "console-go",
+            "opencode",
+            Some(true),
+            (epoch_ms, epoch_ms),
+            &json!({
+                "type": "oauth",
+                "access": "tok-opencode-replay",
+                "refresh": "ref-opencode-replay",
+                "expires": expires_ms,
+                "metadata": {
+                    "orgID": "org-opencode-replay"
+                }
+            })
+            .to_string(),
+        );
+    }
+    let db_bytes = std::fs::read(&db_path).expect("reading OpenCode fixture database");
+    let encoded_db = base64::engine::general_purpose::STANDARD.encode(&db_bytes);
+
+    let five_hour_reset = clock_epoch + SignedDuration::from_millis(FIVE_HOUR_RESET_OFFSET_MS);
+    let weekly_reset = clock_epoch + SignedDuration::from_millis(WEEKLY_RESET_OFFSET_MS);
+    let monthly_reset = clock_epoch + SignedDuration::from_millis(MONTHLY_RESET_OFFSET_MS);
+
+    let doc = json!({
+        "adapter": "opencode",
+        "version": "2.0.27",
+        "scenario": "account_status",
+        "provenance": "synthetic",
+        "citation": "synthetic OpenCode binary sqlite account and history replay fixture",
+        "clock_epoch": clock_epoch.to_string(),
+        "workspace": "/workspace/sample",
+        "steps": [
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "file",
+                    "root": "home",
+                    "path": ".local/share/opencode/opencode.db",
+                    "content": {
+                        "base64": encoded_db
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 500,
+                "channel": {
+                    "type": "probe_response",
+                    "response": {
+                        "transport": "http",
+                        "url": "https://opencode.ai/zen/go/v1/usage",
+                        "status": 200,
+                        "body": json!({
+                            "usage": {
+                                "rolling": {
+                                    "status": "ok",
+                                    "percent": 24.9,
+                                    "resetsAt": five_hour_reset.to_string()
+                                },
+                                "weekly": {
+                                    "status": "ok",
+                                    "percent": 41.2,
+                                    "resetsAt": weekly_reset.to_string()
+                                },
+                                "monthly": {
+                                    "status": "ok",
+                                    "percent": 12.7,
+                                    "resetsAt": monthly_reset.to_string()
+                                }
+                            }
+                        }).to_string()
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 600,
+                "channel": {
+                    "type": "probe_response",
+                    "response": {
+                        "transport": "http",
+                        "url": "https://opencode.ai/console/api/go/status",
+                        "status": 200,
+                        "body": json!({ "product": "go-plus" }).to_string()
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "offset_ms": 10_000,
+                "account_login": {
+                    "status": "logged_in",
+                    "panel_present": true,
+                    "panel_logged_in": true
+                },
+                "account_plan": {
+                    "tier": "go-plus",
+                    "label": "Go Plus"
+                },
+                "account_metered": true,
+                "account_windows": [
+                    {
+                        "duration_mins": 300,
+                        "used_percentage": 24,
+                        "resets_at_offset_ms": FIVE_HOUR_RESET_OFFSET_MS
+                    },
+                    {
+                        "duration_mins": 10_080,
+                        "used_percentage": 41,
+                        "resets_at_offset_ms": WEEKLY_RESET_OFFSET_MS
+                    },
+                    {
+                        "duration_mins": 43_200,
+                        "used_percentage": 12,
+                        "resets_at_offset_ms": MONTHLY_RESET_OFFSET_MS
+                    }
+                ],
+                "history_outside_rimz": true,
+                "history_stats": {
+                    "sessions": 1,
+                    "input": 1000,
+                    "output": 200,
+                    "cache_write": 0,
+                    "cache_read": 1000,
+                    "cache_hit_pct": 50,
+                    "usd_micros": 42_000,
+                    "cache_write_usd_micros": 0
+                },
+                "history_workspace_stats": {
+                    "sessions": 1,
+                    "input": 1000,
+                    "output": 200,
+                    "cache_write": 0,
+                    "cache_read": 1000,
+                    "cache_hit_pct": 50,
+                    "usd_micros": 42_000,
+                    "cache_write_usd_micros": 0
+                },
+                "history_providers": {
+                    "opencode": {
+                        "sessions": 1,
+                        "tokens": 2200,
+                        "usd_micros": 42_000
+                    }
+                }
+            }
+        ]
+    });
+    parse_sample(&doc.to_string()).expect("opencode binary database sample parses")
+}
+
+#[test]
+fn opencode_binary_database_replay_folds_account_and_walks_history() {
+    use crate::agents::samples::CheckpointHistoryMessage;
+    use crate::agents::transcript::TranscriptRole;
+
+    let epoch = "2026-10-09T12:00:00Z".parse::<Timestamp>().unwrap();
+    let before_spawns = spawn_count();
+    let report = build_report(&[loaded(opencode_binary_database_sample(epoch))])
+        .expect("opencode binary database sample replays");
+    assert_eq!(spawn_count(), before_spawns);
+
+    let opencode = report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "opencode")
+        .unwrap();
+    assert!(
+        opencode.versions[0].scenarios[0].unmet.is_empty(),
+        "opencode checkpoints must match: {:#?}",
+        opencode.versions[0].scenarios[0].unmet
+    );
+    for id in [
+        "account.subscription_plan",
+        "account.five_hour_window",
+        "account.weekly_window",
+    ] {
+        assert_eq!(
+            outcome_for(&report, "opencode", id),
+            &ElementOutcome::Observed {
+                scenario: "account_status",
+                provenance: Provenance::Synthetic,
+            },
+            "opencode must observe {id}"
+        );
+    }
+
+    let mut with_hook = opencode_binary_database_sample(epoch);
+    with_hook.steps.push(Step::Input(InputStep {
+        offset_ms: 11_000,
+        channel: ChannelInput::Hook {
+            event: "session_idle".to_owned(),
+            payload: json!({
+                "session_id": "ses_opencode_1",
+                "cwd": "/workspace/sample"
+            }),
+        },
+    }));
+    with_hook.steps.push(Step::Checkpoint(Box::new(Checkpoint {
+        offset_ms: Some(12_000),
+        history_transcript_path: Some(".local/share/opencode/opencode.db".to_owned()),
+        ..Checkpoint::default()
+    })));
+    validate_sample(&with_hook).expect("opencode transcript path sample validates");
+    let with_transcript_path =
+        replay_sample(&with_hook).expect("opencode transcript path sample replays");
+    assert!(
+        with_transcript_path.unmet.is_empty(),
+        "opencode history_transcript_path checkpoint must match: {:#?}",
+        with_transcript_path.unmet
+    );
+
+    with_hook.steps.push(Step::Checkpoint(Box::new(Checkpoint {
+        offset_ms: Some(13_000),
+        history_messages: Some(vec![CheckpointHistoryMessage {
+            role: TranscriptRole::Assistant,
+            text: "sentinel".to_owned(),
+        }]),
+        ..Checkpoint::default()
+    })));
+    validate_sample(&with_hook).expect("opencode verbatim transcript sample validates");
+    let verbatim = replay_sample(&with_hook).expect("opencode verbatim transcript sample replays");
+    assert_eq!(verbatim.unmet.len(), 1);
+    assert_eq!(
+        verbatim.unmet[0].projected.history_messages,
+        Some(vec![CheckpointHistoryMessage {
+            role: TranscriptRole::Assistant,
+            text: "verbatim {{home}} {{provider_home}} {{workspace}}".to_owned(),
+        }])
+    );
+
+    let render_at = |epoch_str: &str| {
+        let shifted = epoch_str.parse::<Timestamp>().unwrap();
+        let report = build_report(&[loaded(opencode_binary_database_sample(shifted))])
+            .expect("shifted opencode replay succeeds");
+        let entry = report
+            .adapters
+            .iter()
+            .find(|entry| entry.summary.kind == "opencode")
+            .unwrap();
+        assert!(
+            entry.versions[0].scenarios[0].unmet.is_empty(),
+            "opencode had unmet checkpoints at {epoch_str}: {:#?}",
+            entry.versions[0].scenarios[0].unmet
+        );
+        render_report_json(&report).expect("report serializes")
+    };
+    let run_2026 = render_at("2026-10-09T12:00:00Z");
+    assert_eq!(run_2026, render_at("2016-10-09T12:00:00Z"));
+    assert_eq!(run_2026, render_at("2036-10-09T12:00:00Z"));
+
+    let unstaged = Sample {
+        adapter: "opencode".to_owned(),
+        version: "2.0.27".to_owned(),
+        scenario: "account_status".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "synthetic opencode empty home isolation fixture".to_owned(),
+        clock_epoch: epoch,
+        workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: ChannelInput::File {
+                    root: FileRoot::ProviderHome,
+                    path: "marker.json".to_owned(),
+                    content: FileContent::Text("{}".to_owned()),
+                },
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(1_000),
+                account_login: Some(CheckpointAccountLogin {
+                    status: CheckpointAccountStatus::LoggedOut,
+                    panel_present: false,
+                    panel_logged_in: false,
+                }),
+                history_outside_rimz: Some(true),
+                history_providers: Some(BTreeMap::new()),
+                ..Checkpoint::default()
+            })),
+        ],
+    };
+    validate_sample(&unstaged).expect("unstaged opencode sample validates");
+    let replayed = replay_sample(&unstaged).expect("unstaged opencode sample must not be refused");
+    assert!(
+        replayed.unmet.is_empty(),
+        "unstaged opencode must fold logged out without reading host state: {:#?}",
+        replayed.unmet
     );
 }

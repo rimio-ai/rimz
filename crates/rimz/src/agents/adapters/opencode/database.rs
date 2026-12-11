@@ -141,8 +141,8 @@ pub(super) struct MessageTime {
     pub(super) created: Option<u64>,
 }
 
-pub(super) fn latest_message_provider() -> Option<String> {
-    files(&crate::agents::ambient_env())
+pub(super) fn latest_message_provider(login_env: &BTreeMap<String, String>) -> Option<String> {
+    files(login_env)
         .into_iter()
         .filter_map(|path| latest_provider_in_file(&path))
         .max_by_key(|(created, _)| *created)
@@ -192,10 +192,12 @@ fn credentials_in_file(
     Ok((credentials, stamp))
 }
 
-pub(super) fn load_credentials() -> crate::agents::delegated_account::Credentials {
+pub(super) fn load_credentials(
+    login_env: &BTreeMap<String, String>,
+) -> crate::agents::delegated_account::Credentials {
     use crate::agents::delegated_account::{Credentials, Error};
 
-    let Some(path) = newest_file(&crate::agents::ambient_env()) else {
+    let Some(path) = newest_file(login_env) else {
         return Credentials {
             stamp: None,
             entries: Err(Error::NoCredentials {

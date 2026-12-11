@@ -35,10 +35,10 @@ impl Adapter {
     }
 }
 
-pub(super) struct Config {
+pub(super) struct Config<'a> {
     pub(crate) adapter: Adapter,
-    pub(crate) load_credentials: Box<dyn Fn() -> Credentials>,
-    pub(crate) used_provider: Box<dyn Fn() -> UsedProvider>,
+    pub(crate) load_credentials: Box<dyn Fn() -> Credentials + 'a>,
+    pub(crate) used_provider: Box<dyn Fn() -> UsedProvider + 'a>,
     pub(crate) api_key_types: &'static [&'static str],
     pub(crate) account_key_domain: &'static [u8],
 }
@@ -155,7 +155,7 @@ impl AccountUsageReportable for Error {
     }
 }
 
-pub(super) fn probe_account(config: &Config) -> AccountProbe {
+pub(super) fn probe_account(config: &Config<'_>) -> AccountProbe {
     let loaded = (config.load_credentials)();
     let credentials = match loaded.entries {
         Ok(credentials) => credentials,
@@ -188,7 +188,11 @@ pub(super) fn probe_account(config: &Config) -> AccountProbe {
     AccountProbe::Found(account)
 }
 
-fn credential_account(config: &Config, provider: &str, credential: &Credential) -> AgentAccount {
+fn credential_account(
+    config: &Config<'_>,
+    provider: &str,
+    credential: &Credential,
+) -> AgentAccount {
     let kind = credential.kind.as_deref();
     let scope = (kind == Some("oauth"))
         .then(|| oauth_scope(config.adapter, provider))
@@ -216,7 +220,8 @@ fn credential_account(config: &Config, provider: &str, credential: &Credential) 
 }
 
 pub(super) fn probe_account_usage(
-    config: &Config,
+    config: &Config<'_>,
+    login_env: &BTreeMap<String, String>,
     sub_provider: Option<&str>,
 ) -> AccountUsageProbe {
     let loaded = (config.load_credentials)();
@@ -261,6 +266,7 @@ pub(super) fn probe_account_usage(
         Some(QuotaSurface::Go) => super::adapters::opencode::go_usage::fetch_usage_with_token(
             &selected.access_token,
             selected.org_id.as_deref(),
+            login_env,
         )
         .map_err(|source| Error::Go {
             adapter: config.adapter.name(),
@@ -331,7 +337,7 @@ pub(super) fn load_auth_file(path: &Path, adapter: Adapter) -> Credentials {
 }
 
 #[cfg(test)]
-fn select_usage(bytes: &[u8], config: &Config) -> Result<SelectedCredential, Error> {
+fn select_usage(bytes: &[u8], config: &Config<'_>) -> Result<SelectedCredential, Error> {
     let credentials: BTreeMap<String, Credential> =
         serde_json::from_slice(bytes).map_err(|source| Error::Parse {
             adapter: config.adapter.name(),
@@ -342,7 +348,7 @@ fn select_usage(bytes: &[u8], config: &Config) -> Result<SelectedCredential, Err
 
 fn select_usage_entries(
     credentials: &BTreeMap<String, Credential>,
-    config: &Config,
+    config: &Config<'_>,
     sub_provider: Option<&str>,
 ) -> Result<SelectedCredential, Error> {
     if credentials.is_empty() {
@@ -407,7 +413,7 @@ fn select_usage_entries(
 }
 
 fn credential_account_key(
-    config: &Config,
+    config: &Config<'_>,
     scope: &ProviderAccountScope,
     credential: &Credential,
 ) -> Option<String> {
@@ -500,7 +506,7 @@ fn oauth_scope(adapter: Adapter, provider: &str) -> Option<ProviderAccountScope>
     })
 }
 
-fn provider_label(config: &Config, provider: &str, kind: Option<&str>) -> String {
+fn provider_label(config: &Config<'_>, provider: &str, kind: Option<&str>) -> String {
     let name = match (config.adapter, provider) {
         (Adapter::OpenCode, "opencode") => "OpenCode",
         (Adapter::OpenCode, "deepseek") => "DeepSeek",

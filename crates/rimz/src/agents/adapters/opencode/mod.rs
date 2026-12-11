@@ -1558,24 +1558,24 @@ impl crate::agents::capabilities::AccountCapability for OpencodeAdapter {
 
     fn probe_account(
         &self,
-        _login_env: &BTreeMap<String, String>,
+        login_env: &BTreeMap<String, String>,
     ) -> crate::agents::account::AccountProbe {
-        account::probe()
+        account::probe(login_env)
     }
 
     fn probe_account_usage(
         &self,
-        _login_env: &BTreeMap<String, String>,
+        login_env: &BTreeMap<String, String>,
     ) -> crate::agents::AccountUsageProbe {
-        account::probe_usage(None)
+        account::probe_usage(login_env, None)
     }
 
     fn probe_account_usage_for(
         &self,
-        _login_env: &BTreeMap<String, String>,
+        login_env: &BTreeMap<String, String>,
         sub_provider: Option<&str>,
     ) -> crate::agents::AccountUsageProbe {
-        account::probe_usage(sub_provider)
+        account::probe_usage(login_env, sub_provider)
     }
 }
 

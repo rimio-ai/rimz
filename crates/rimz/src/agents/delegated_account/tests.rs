@@ -71,7 +71,7 @@ fn reading_expectations_keep_static_windows_and_direct_metered_accounts() {
     }
 }
 
-fn config(adapter: Adapter, used: Option<&str>, domain: &'static [u8]) -> Config {
+fn config(adapter: Adapter, used: Option<&str>, domain: &'static [u8]) -> Config<'static> {
     let used = used.map(str::to_owned);
     Config {
         adapter,
