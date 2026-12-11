@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use jiff::{SignedDuration, Timestamp};
@@ -10,20 +11,16 @@ use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
-use rimz::agents::definition::{PermissionMode, SkippedPresetField};
-use rimz::agents::{ModelCatalog, TierSkipReason};
+use rimz::agents::ModelCatalog;
+use rimz::agents::account::{AccountsCache, ProviderRecord, RecordedLogin};
 use rimz::config::{CombinationFields, CombinationKey, MachineConfig, ThemeConfig};
-use rimz::harness::plan::{CachedAccountStatus, LaunchFinalizeWarning};
-use rimz::harness::spec::TuningSource;
 use rimz::ids::{AgentKind, LoginKey, PaneId, WorkspaceId};
 use rimz::launch_history::{self, LaunchOrigin};
-use rimz::worktree::WorktreeClass;
 use rimz::{RuntimePaths, StatePaths};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::agents_cmd::draft::{
-    AccountLayer, DraftParse, LaunchDraft, PreviewAccount, PreviewContext, PreviewError,
-    PreviewFast, PreviewFastState, PreviewMode, PreviewWarning, ResolutionPreview,
+    DraftParse, LaunchDraft, PreviewContext, PreviewError, ResolutionPreview,
 };
 use crate::cli::palette::launch::{FoldedHistory, LaunchDataState, LaunchSetup, Profile, Tree};
 use crate::cli::palette::model::{
@@ -710,7 +707,7 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
     PaletteFixture {
         name: "preview_error",
         sizes: &[FixtureSize::L, FixtureSize::S],
-        isolated_home: false,
+        isolated_home: true,
         build: build_preview_error,
     },
     PaletteFixture {
@@ -911,6 +908,7 @@ fn render_isolated_fixture_buffer(
     let out_path = tmp.path().join("buffer.json");
     let exe = std::env::current_exe().expect("test executable path");
     let output = Command::new(exe)
+        .current_dir(tmp.path())
         .args(["--exact", worker_name, "--nocapture"])
         .env("HOME", tmp.path())
         .env("RIMZ_HOME", &rimz_home)
@@ -2102,90 +2100,6 @@ fn build_new_picker_effort() -> PaletteState {
     state
 }
 
-pub(super) fn fixture_permission_mode_label(mode: PermissionMode) -> &'static str {
-    match mode {
-        PermissionMode::Auto => "auto",
-        PermissionMode::AutoApprove => "auto-approve",
-        PermissionMode::Ask => "ask",
-        PermissionMode::Yolo => "yolo",
-        PermissionMode::Plan => "plan",
-    }
-}
-
-pub(super) fn fixture_warning_short(warning: &PreviewWarning, now: Timestamp) -> Option<String> {
-    if let Some(short) = warning.short(now) {
-        return Some(short);
-    }
-    match warning {
-        PreviewWarning::Finalize(LaunchFinalizeWarning::SkippedField { agent, field, .. }) => {
-            match field {
-                SkippedPresetField::EffortLowered { value, level } => {
-                    Some(format!("effort {value} is not on {agent}; runs at {level}"))
-                }
-                SkippedPresetField::Effort { value, .. }
-                | SkippedPresetField::EffortNeedsModel(value)
-                | SkippedPresetField::EffortNeedsModelSwitch(value) => Some(format!(
-                    "effort {value} is not on {agent}; runs at its default"
-                )),
-                SkippedPresetField::Fast { .. }
-                | SkippedPresetField::FastOff { .. }
-                | SkippedPresetField::AutoCompact(_)
-                | SkippedPresetField::CodeMode => None,
-            }
-        }
-        PreviewWarning::Finalize(LaunchFinalizeWarning::TierMoved { stamp, .. }) => {
-            let skip = stamp.skipped.first()?;
-            let reason = match &skip.reason {
-                TierSkipReason::LoggedOut => "logged out".to_owned(),
-                TierSkipReason::Exhausted { until: Some(t) } => format!("out until {t}"),
-                TierSkipReason::Exhausted { until: None } => "exhausted".to_owned(),
-                TierSkipReason::DailyCap {
-                    spend_usd, cap_usd, ..
-                } => format!("daily cap ${spend_usd} of ${cap_usd}"),
-            };
-            Some(format!(
-                "tier {} skipped {}: {reason}",
-                stamp.tier, skip.model
-            ))
-        }
-        PreviewWarning::Finalize(LaunchFinalizeWarning::PermissionModeRemapped {
-            agent,
-            requested,
-            effective,
-            ..
-        }) => Some(format!(
-            "{} is not on {agent}; runs in {} mode",
-            fixture_permission_mode_label(*requested),
-            fixture_permission_mode_label(*effective)
-        )),
-        PreviewWarning::Finalize(LaunchFinalizeWarning::AutoApproveRunsAsYolo {
-            agent, ..
-        }) => Some(format!("auto-approve is not on {agent}; runs in yolo mode")),
-        PreviewWarning::AccountUnavailable {
-            login,
-            reason,
-            checked_at,
-        } => match reason {
-            TierSkipReason::LoggedOut => Some(match checked_at {
-                Some(ts) => format!(
-                    "{login} is logged out (checked {})",
-                    rimz::theme::fmt::rel_age(*ts, now)
-                ),
-                None => format!("{login} is logged out"),
-            }),
-            TierSkipReason::Exhausted { until: Some(t) } => {
-                Some(format!("{login} is out until {t}"))
-            }
-            TierSkipReason::Exhausted { until: None } => Some(format!("{login} is exhausted")),
-            TierSkipReason::DailyCap { .. } => Some(format!("{login} is at its daily cap")),
-        },
-        PreviewWarning::ModelMayRefuseEffort { model, effort } => {
-            Some(format!("{model} may refuse effort {effort}"))
-        }
-        PreviewWarning::Finalize(_) => None,
-    }
-}
-
 pub(super) fn minimal_resolution_preview(
     provider: &str,
     model: Option<&str>,
@@ -2603,66 +2517,195 @@ fn build_new_repeat_failed() -> PaletteState {
     state
 }
 
-fn load_fixture_preview_config(brainstormer_mode: &str, junior_tier: &str) -> MachineConfig {
-    assert_isolated_test_home();
-    let rimz_home = PathBuf::from(std::env::var_os("RIMZ_HOME").expect("isolated RIMZ_HOME"));
-    let agents_dir = rimz_home.join("agents");
-    std::fs::create_dir_all(&agents_dir).expect("create isolated agents dir");
-    std::fs::write(
-        rimz_home.join("config.toml"),
-        format!(
-            "[tiers]\nrouting = \"fallback\"\nintern = [\"luna\", \"haiku\"]\njunior = [{junior_tier}]\nsenior = [\"opus\", \"astra\"]\nprincipal = [\"fable\"]\n"
-        ),
-    )
-    .expect("write isolated config.toml");
-    std::fs::write(
-        agents_dir.join("brainstormer.md"),
-        format!(
-            "---\ndescription: Brainstormer fixture.\nharness: claude\nmodel: opus\neffort: high\nmode: {brainstormer_mode}\n---\nTalk through the problem.\n"
-        ),
-    )
-    .expect("write brainstormer.md");
-    std::fs::write(
-        agents_dir.join("debugger.md"),
-        "---\ndescription: Debugger fixture.\nharness: claude\nmodel: opus\neffort: high\nmode: auto\n---\nReproduce and diagnose.\n",
-    )
-    .expect("write debugger.md");
-    MachineConfig::load().expect("load isolated fixture MachineConfig")
+struct FixturePreviewEnv {
+    _dir: tempfile::TempDir,
+    project: PathBuf,
+    config: MachineConfig,
+    effective: rimz::config::effective::LaunchAgents,
+    runtime: RuntimePaths,
+    state_paths: StatePaths,
 }
 
-fn run_fixture_preview(
-    state: &mut PaletteState,
-    config: &MachineConfig,
-    overlay: impl FnOnce(&mut ResolutionPreview),
-) {
+impl FixturePreviewEnv {
+    fn new(
+        brainstormer_mode: &str,
+        declared_accounts: &[(&str, &str)],
+        machine_use: &[(&str, &str)],
+        room_pins: &[(&str, &str)],
+        runtime_root_override: Option<&Path>,
+    ) -> Self {
+        assert_isolated_test_home();
+        let rimz_home = PathBuf::from(std::env::var_os("RIMZ_HOME").expect("isolated RIMZ_HOME"));
+        let agents_dir = rimz_home.join("agents");
+        std::fs::create_dir_all(&agents_dir).expect("create isolated agents dir");
+
+        let mut config_toml = String::from(
+            "[tiers]\nrouting = \"fallback\"\nintern = [\"luna\", \"haiku\"]\njunior = [\"sol\", \"sonnet\"]\nsenior = [\"opus\", \"astra\"]\nprincipal = [\"fable\"]\n",
+        );
+        for &(kind, name) in declared_accounts {
+            let home = rimz_home.join("accounts").join(format!("{kind}-{name}"));
+            std::fs::create_dir_all(&home).expect("create fixture account home");
+            config_toml.push_str(&format!(
+                "\n[accounts.{kind}.{name}]\nhome = '{}'\n",
+                home.display()
+            ));
+        }
+        if !machine_use.is_empty() {
+            config_toml.push_str("\n[accounts.use]\n");
+            for &(kind, name) in machine_use {
+                config_toml.push_str(&format!("{kind} = \"{name}\"\n"));
+            }
+        }
+        std::fs::write(rimz_home.join("config.toml"), &config_toml)
+            .expect("write isolated config.toml");
+        std::fs::write(
+            agents_dir.join("brainstormer.md"),
+            format!(
+                "---\ndescription: Brainstormer fixture.\nharness: claude\nmodel: opus\neffort: high\nmode: {brainstormer_mode}\n---\nTalk through the problem.\n"
+            ),
+        )
+        .expect("write brainstormer.md");
+        std::fs::write(
+            agents_dir.join("debugger.md"),
+            "---\ndescription: Debugger fixture.\nharness: claude\nmodel: opus\neffort: high\nmode: auto\n---\nReproduce and diagnose.\n",
+        )
+        .expect("write debugger.md");
+        let config = MachineConfig::load().expect("load isolated fixture MachineConfig");
+
+        let dir = tempfile::tempdir().expect("tempdir for fixture preview");
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).expect("create fixture project dir");
+        let ws = WorkspaceId::from_project_root(&project);
+        let runtime_root = runtime_root_override.unwrap_or_else(|| dir.path());
+        let runtime = RuntimePaths::under(ws.clone(), runtime_root).expect("fixture runtime paths");
+        let state_paths = StatePaths::under(ws.clone(), runtime_root).expect("fixture state paths");
+        runtime.ensure_dirs().expect("ensure fixture runtime dirs");
+        state_paths
+            .ensure_dirs()
+            .expect("ensure fixture state dirs");
+
+        if !room_pins.is_empty() {
+            let pins: BTreeMap<&str, &str> = room_pins.iter().copied().collect();
+            let record_json = serde_json::json!({
+                "layout": 2,
+                "workspace_id": ws.as_str(),
+                "project_root": project,
+                "session_name": SESSION,
+                "pins": pins,
+                "updated_at": fixture_now().to_string(),
+            });
+            std::fs::write(
+                &state_paths.workspace_record,
+                serde_json::to_vec(&record_json).expect("encode workspace record"),
+            )
+            .expect("write workspace record");
+        }
+
+        let effective =
+            rimz::config::effective::load(&config, &project).expect("fixture effective");
+        Self {
+            _dir: dir,
+            project,
+            config,
+            effective,
+            runtime,
+            state_paths,
+        }
+    }
+
+    fn write_accounts_cache(&self, entries: &[(&str, RecordedLogin, Option<Timestamp>)]) {
+        let mut logins = BTreeMap::new();
+        for &(key, login, checked_at) in entries {
+            let parsed = key.parse::<LoginKey>().expect("fixture login key");
+            let ms = checked_at.map_or(0, |ts| u64::try_from(ts.as_millisecond()).unwrap_or(0));
+            logins.insert(
+                parsed,
+                ProviderRecord {
+                    probed_at_ms: ms,
+                    ok: true,
+                    login: Some(login),
+                    login_at_ms: checked_at.map(|_| ms),
+                    ..Default::default()
+                },
+            );
+        }
+        rimz::disk::atomic::write_temp_then_rename_cache(
+            &self.runtime.shared_accounts_path(),
+            &AccountsCache { logins },
+        )
+        .expect("write fixture accounts cache");
+    }
+
+    fn write_corrupt_accounts_cache(&self) {
+        std::fs::write(self.runtime.shared_accounts_path(), "{corrupt")
+            .expect("write corrupt fixture accounts cache");
+    }
+
+    fn create_unmanaged_worktree(&self, name: &str) {
+        let run_git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(&self.project)
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "Fixture")
+                .env("GIT_AUTHOR_EMAIL", "fixture@example.com")
+                .env("GIT_COMMITTER_NAME", "Fixture")
+                .env("GIT_COMMITTER_EMAIL", "fixture@example.com")
+                .output()
+                .expect("run git for fixture worktree");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&["init", "-q", "-b", "main"]);
+        std::fs::write(self.project.join("README.md"), "fixture\n").expect("write fixture README");
+        run_git(&["add", "README.md"]);
+        run_git(&["commit", "-q", "-m", "init"]);
+        let unmanaged_path =
+            rimz::worktree::worktree_path(&self.project, &self.config.agents.worktree, name)
+                .expect("compute fixture unmanaged worktree path");
+        std::fs::create_dir_all(unmanaged_path.parent().expect("worktree parent"))
+            .expect("create fixture worktree parent");
+        run_git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            name,
+            unmanaged_path.to_str().expect("utf8 worktree path"),
+        ]);
+    }
+
+    fn preview_outcome(&self, query: &str) -> PreviewOutcome {
+        let DraftParse::Ready(draft) = LaunchDraft::parse(query) else {
+            panic!("fixture preview query must parse: {query:?}");
+        };
+        let ctx = PreviewContext {
+            snapshot: None,
+            machine: &self.config,
+            effective: &self.effective,
+            room: Some((&self.runtime, &self.state_paths)),
+            lane: None,
+            cwd: &self.project,
+            repo_root: Some(&self.project),
+        };
+        match draft.preview(&ctx) {
+            Ok(preview) => PreviewOutcome::resolved(preview),
+            Err(PreviewError::Refused(msg)) => PreviewOutcome::Refused(msg),
+            Err(PreviewError::Failed(msg)) => PreviewOutcome::Failed(msg),
+        }
+    }
+}
+
+fn run_fixture_preview(state: &mut PaletteState, env: &FixturePreviewEnv) {
     let req = state
         .preview_request_needed()
         .expect("fixture state must produce a preview request");
-    let dir = tempfile::tempdir().expect("tempdir for fixture preview");
-    let ws = WorkspaceId::from_project_root(dir.path());
-    let runtime = RuntimePaths::under(ws.clone(), dir.path()).expect("fixture runtime paths");
-    let state_paths = StatePaths::under(ws, dir.path()).expect("fixture state paths");
-    let effective = rimz::config::effective::load(config, dir.path()).expect("fixture effective");
-    let DraftParse::Ready(draft) = LaunchDraft::parse(&req.query) else {
-        panic!("fixture preview query must parse: {:?}", req.query);
-    };
-    let ctx = PreviewContext {
-        snapshot: None,
-        machine: config,
-        effective: &effective,
-        room: Some((&runtime, &state_paths)),
-        lane: None,
-        cwd: dir.path(),
-        repo_root: Some(dir.path()),
-    };
-    let outcome = match draft.preview(&ctx) {
-        Ok(mut preview) => {
-            overlay(&mut preview);
-            PreviewOutcome::resolved(preview)
-        }
-        Err(PreviewError::Refused(msg)) => PreviewOutcome::Refused(msg),
-        Err(PreviewError::Failed(msg)) => PreviewOutcome::Failed(msg),
-    };
+    let outcome = env.preview_outcome(&req.query);
     state.apply_preview_result(PreviewResult {
         key: req.key,
         outcome,
@@ -2671,27 +2714,17 @@ fn run_fixture_preview(
 }
 
 fn build_preview_fresh_mode_warning() -> PaletteState {
-    let mut state =
-        build_new_recents().with_warning_short_formatter(Arc::new(fixture_warning_short));
+    let mut state = build_new_recents();
     type_chars(&mut state, "brain --model astra");
-    let config = load_fixture_preview_config("auto-approve", "\"sol\", \"sonnet\"");
-    run_fixture_preview(&mut state, &config, |preview| {
-        preview.account = Some(PreviewAccount {
-            login: "codex@rimio".parse::<LoginKey>().unwrap(),
-            layer: AccountLayer::Machine,
-            status: CachedAccountStatus::Ready,
-            checked_at: None,
-        });
-        preview.mode = Some(PreviewMode {
-            requested: PermissionMode::AutoApprove,
-            effective: PermissionMode::Auto,
-            source: Some(TuningSource::Profile("brainstormer".to_owned())),
-        });
-        preview.fast = Some(PreviewFast {
-            state: PreviewFastState::Off,
-            source: Some(TuningSource::Profile("brainstormer".to_owned())),
-        });
-    });
+    let env = FixturePreviewEnv::new(
+        "auto-approve",
+        &[("codex", "rimio")],
+        &[("codex", "rimio")],
+        &[],
+        None,
+    );
+    env.write_accounts_cache(&[("codex@rimio", RecordedLogin::LoggedIn, None)]);
+    run_fixture_preview(&mut state, &env);
     state
 }
 
@@ -2708,83 +2741,53 @@ fn build_preview_resolving() -> PaletteState {
 }
 
 fn build_preview_tier_moves_provider() -> PaletteState {
-    let mut state = ready_new_with(FoldedHistory::default())
-        .with_warning_short_formatter(Arc::new(fixture_warning_short));
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "debug --tier junior");
-    let config = load_fixture_preview_config("auto", "\"sol\"");
-    run_fixture_preview(&mut state, &config, |preview| {
-        preview.account = Some(PreviewAccount {
-            login: "codex@rimio".parse::<LoginKey>().unwrap(),
-            layer: AccountLayer::Machine,
-            status: CachedAccountStatus::Ready,
-            checked_at: None,
-        });
-        preview.mode = Some(PreviewMode {
-            requested: PermissionMode::Auto,
-            effective: PermissionMode::Auto,
-            source: Some(TuningSource::Profile("debugger".to_owned())),
-        });
-        preview.fast = Some(PreviewFast {
-            state: PreviewFastState::Off,
-            source: Some(TuningSource::Profile("debugger".to_owned())),
-        });
-    });
+    let env = FixturePreviewEnv::new(
+        "auto",
+        &[("codex", "rimio")],
+        &[("codex", "rimio")],
+        &[],
+        None,
+    );
+    env.write_accounts_cache(&[("codex@rimio", RecordedLogin::LoggedIn, None)]);
+    run_fixture_preview(&mut state, &env);
     state
 }
 
 fn build_preview_account_logged_out() -> PaletteState {
-    let mut state =
-        build_new_recents().with_warning_short_formatter(Arc::new(fixture_warning_short));
+    let mut state = build_new_recents();
     type_chars(&mut state, "brain --model astra --account default");
-    let config = load_fixture_preview_config("auto-approve", "\"sol\", \"sonnet\"");
-    let checked = minutes_ago(3);
-    run_fixture_preview(&mut state, &config, |preview| {
-        let login = "codex@default".parse::<LoginKey>().unwrap();
-        preview.account = Some(PreviewAccount {
-            login: login.clone(),
-            layer: AccountLayer::Flag,
-            status: CachedAccountStatus::Unavailable(TierSkipReason::LoggedOut),
-            checked_at: Some(checked),
-        });
-        preview.mode = Some(PreviewMode {
-            requested: PermissionMode::AutoApprove,
-            effective: PermissionMode::Auto,
-            source: Some(TuningSource::Profile("brainstormer".to_owned())),
-        });
-        preview.fast = Some(PreviewFast {
-            state: PreviewFastState::Off,
-            source: Some(TuningSource::Profile("brainstormer".to_owned())),
-        });
-        preview.warnings.push(PreviewWarning::AccountUnavailable {
-            login,
-            reason: TierSkipReason::LoggedOut,
-            checked_at: Some(checked),
-        });
-    });
+    let env = FixturePreviewEnv::new(
+        "auto-approve",
+        &[("codex", "rimio")],
+        &[("codex", "rimio")],
+        &[],
+        None,
+    );
+    env.write_accounts_cache(&[(
+        "codex@default",
+        RecordedLogin::LoggedOut,
+        Some(minutes_ago(3)),
+    )]);
+    run_fixture_preview(&mut state, &env);
     state
 }
 
 fn build_preview_refused() -> PaletteState {
-    let mut state = ready_new_with(FoldedHistory::default())
-        .with_warning_short_formatter(Arc::new(fixture_warning_short));
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "debug --harness claude --model astra");
-    let config = load_fixture_preview_config("auto", "\"sol\", \"sonnet\"");
-    run_fixture_preview(&mut state, &config, |_| {});
+    let env = FixturePreviewEnv::new("auto", &[], &[], &[], None);
+    run_fixture_preview(&mut state, &env);
     state
 }
 
 fn build_preview_error() -> PaletteState {
-    let mut state = ready_new_with(FoldedHistory::default())
-        .with_warning_short_formatter(Arc::new(fixture_warning_short));
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain");
-    let req = state
-        .preview_request_needed()
-        .expect("preview_error fixture request");
-    state.apply_preview_result(PreviewResult {
-        key: req.key,
-        outcome: PreviewOutcome::Failed("accounts cache unreadable".to_owned()),
-        resolved_at: Instant::now(),
-    });
+    let env = FixturePreviewEnv::new("auto", &[], &[], &[], Some(Path::new("run")));
+    env.write_corrupt_accounts_cache();
+    run_fixture_preview(&mut state, &env);
     state
 }
 
@@ -2795,29 +2798,18 @@ fn build_preview_draft_not_ready() -> PaletteState {
 }
 
 fn build_new_where_not_managed() -> PaletteState {
-    let mut state = ready_new_with(FoldedHistory::default())
-        .with_warning_short_formatter(Arc::new(fixture_warning_short));
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain -w old-spike");
-    let config = load_fixture_preview_config("auto", "\"sol\", \"sonnet\"");
-    run_fixture_preview(&mut state, &config, |preview| {
-        preview.model_source = Some(TuningSource::Profile("brainstormer".to_owned()));
-        preview.account = Some(PreviewAccount {
-            login: "claude@hooloovoo".parse::<LoginKey>().unwrap(),
-            layer: AccountLayer::RoomPin,
-            status: CachedAccountStatus::Ready,
-            checked_at: None,
-        });
-        preview.mode = Some(PreviewMode {
-            requested: PermissionMode::Auto,
-            effective: PermissionMode::Auto,
-            source: Some(TuningSource::Profile("brainstormer".to_owned())),
-        });
-        preview.fast = Some(PreviewFast {
-            state: PreviewFastState::Off,
-            source: Some(TuningSource::Profile("brainstormer".to_owned())),
-        });
-        preview.place = Some(WorktreeClass::Unmanaged);
-    });
+    let env = FixturePreviewEnv::new(
+        "auto",
+        &[("claude", "hooloovoo")],
+        &[],
+        &[("claude", "hooloovoo")],
+        None,
+    );
+    env.write_accounts_cache(&[("claude@hooloovoo", RecordedLogin::LoggedIn, None)]);
+    env.create_unmanaged_worktree("old-spike");
+    run_fixture_preview(&mut state, &env);
     state
 }
 
@@ -2833,75 +2825,25 @@ fn build_enter_checking() -> PaletteState {
 }
 
 fn build_enter_new_warning() -> PaletteState {
-    let mut state = ready_new_with(FoldedHistory::default())
-        .with_warning_short_formatter(Arc::new(fixture_warning_short));
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain");
-    let config = load_fixture_preview_config("auto", "\"sol\", \"sonnet\"");
-    let login = "claude@hooloovoo".parse::<LoginKey>().unwrap();
-    run_fixture_preview(&mut state, &config, |preview| {
-        preview.model_source = Some(TuningSource::Profile("brainstormer".to_owned()));
-        preview.account = Some(PreviewAccount {
-            login: login.clone(),
-            layer: AccountLayer::RoomPin,
-            status: CachedAccountStatus::Ready,
-            checked_at: None,
-        });
-        preview.mode = Some(PreviewMode {
-            requested: PermissionMode::Auto,
-            effective: PermissionMode::Auto,
-            source: Some(TuningSource::Profile("brainstormer".to_owned())),
-        });
-        preview.fast = Some(PreviewFast {
-            state: PreviewFastState::Off,
-            source: Some(TuningSource::Profile("brainstormer".to_owned())),
-        });
-    });
+    let env = FixturePreviewEnv::new(
+        "auto",
+        &[("claude", "hooloovoo")],
+        &[],
+        &[("claude", "hooloovoo")],
+        None,
+    );
+    env.write_accounts_cache(&[("claude@hooloovoo", RecordedLogin::LoggedIn, None)]);
+    run_fixture_preview(&mut state, &env);
     let stale_now = Instant::now() + Duration::from_secs(31);
     let RevalidationDecision::Check(req) = state.request_launch(stale_now) else {
         panic!("enter_new_warning fixture must trigger revalidation check");
     };
-    let dir = tempfile::tempdir().expect("tempdir for revalidation preview");
-    let ws = WorkspaceId::from_project_root(dir.path());
-    let runtime = RuntimePaths::under(ws.clone(), dir.path()).expect("fixture runtime paths");
-    let state_paths = StatePaths::under(ws, dir.path()).expect("fixture state paths");
-    let effective = rimz::config::effective::load(&config, dir.path()).expect("fixture effective");
-    let DraftParse::Ready(draft) = LaunchDraft::parse(&req.query) else {
-        panic!("revalidation query must parse");
-    };
-    let ctx = PreviewContext {
-        snapshot: None,
-        machine: &config,
-        effective: &effective,
-        room: Some((&runtime, &state_paths)),
-        lane: None,
-        cwd: dir.path(),
-        repo_root: Some(dir.path()),
-    };
-    let mut preview = draft.preview(&ctx).expect("revalidation preview");
-    preview.model_source = Some(TuningSource::Profile("brainstormer".to_owned()));
-    preview.account = Some(PreviewAccount {
-        login: login.clone(),
-        layer: AccountLayer::RoomPin,
-        status: CachedAccountStatus::Unavailable(TierSkipReason::LoggedOut),
-        checked_at: None,
-    });
-    preview.mode = Some(PreviewMode {
-        requested: PermissionMode::Auto,
-        effective: PermissionMode::Auto,
-        source: Some(TuningSource::Profile("brainstormer".to_owned())),
-    });
-    preview.fast = Some(PreviewFast {
-        state: PreviewFastState::Off,
-        source: Some(TuningSource::Profile("brainstormer".to_owned())),
-    });
-    preview.warnings.push(PreviewWarning::AccountUnavailable {
-        login,
-        reason: TierSkipReason::LoggedOut,
-        checked_at: None,
-    });
+    env.write_accounts_cache(&[("claude@hooloovoo", RecordedLogin::LoggedOut, None)]);
     let outcome = state.apply_preview_result_checked(PreviewResult {
         key: req.key,
-        outcome: PreviewOutcome::resolved(preview),
+        outcome: env.preview_outcome(&req.query),
         resolved_at: stale_now + Duration::from_millis(40),
     });
     assert_eq!(outcome, PreviewApplyOutcome::Updated);

@@ -28,7 +28,7 @@ use super::new_draft::{
     DefaultPlace, DraftBlock, DraftParser, DraftSummary, LaunchingSummary, NewDraftView,
     OwnedPlace, PREVIEW_FRESH_MAX_AGE, PreviewKey, PreviewOutcome, PreviewRequest, PreviewResult,
     PreviewState, PreviewTrigger, PreviewViewState, REVALIDATION_TIMEOUT, ResolveInput,
-    WarningShortFormatter, first_unseen_warning, format_revalidation_warning, resolve_new_draft,
+    first_unseen_warning, format_revalidation_warning, resolve_new_draft,
 };
 use super::picker::{
     ActiveField, FormField, PickerContext, PickerView, apply_choice_to_query,
@@ -937,7 +937,6 @@ pub(super) struct PaletteState {
     new_warning_ack: Option<NewWarningAck>,
     repeat_args: Option<Vec<String>>,
     draft_parser: Option<DraftParser>,
-    warning_short: Option<WarningShortFormatter>,
     preview: PreviewState,
     preview_trigger: PreviewTrigger,
     last_drawn_preview_key: Option<PreviewKey>,
@@ -971,7 +970,6 @@ impl PaletteState {
             new_warning_ack: None,
             repeat_args: None,
             draft_parser: None,
-            warning_short: None,
             preview: PreviewState::default(),
             preview_trigger: PreviewTrigger::ListSelection,
             last_drawn_preview_key: None,
@@ -1289,8 +1287,7 @@ impl PaletteState {
             PreviewOutcome::Resolved(preview) => {
                 if let Some(unseen) = first_unseen_warning(&preview.warnings, &check.shown_warnings)
                 {
-                    let short_text =
-                        format_revalidation_warning(unseen, now_ts, self.warning_short.as_ref());
+                    let short_text = format_revalidation_warning(unseen, now_ts);
                     let key = result.key.clone();
                     self.apply_preview_result(result);
                     self.takeover = None;
@@ -1485,12 +1482,6 @@ impl PaletteState {
         self
     }
 
-    #[cfg(test)]
-    pub(super) fn with_warning_short_formatter(mut self, formatter: WarningShortFormatter) -> Self {
-        self.warning_short = Some(formatter);
-        self
-    }
-
     pub(super) fn seed_new_worktree(&mut self) {
         self.query = "+ -w --from-trunk".to_owned();
         self.cursor = 1;
@@ -1618,7 +1609,6 @@ impl PaletteState {
             rest,
             preview: &self.preview,
             parser: self.draft_parser.as_ref(),
-            warning_short: self.warning_short.as_ref(),
             active_field,
         })
     }
