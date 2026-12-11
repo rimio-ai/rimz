@@ -840,7 +840,7 @@ fn effort_for_model(
         .get(kind)
         .and_then(|pins| pins.get(name))
         .map(String::as_str);
-    let lookup = id.or(pinned).unwrap_or(name);
+    let lookup = id.unwrap_or(name);
     if find_definition_model(launch.definitions.models, lookup)
         .is_some_and(|entry| !entry.takes_effort)
     {
