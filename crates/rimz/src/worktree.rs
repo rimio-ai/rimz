@@ -1333,8 +1333,15 @@ pub fn classify_named(
     config: &WorktreeConfig,
     name: &str,
 ) -> Result<WorktreeClass> {
-    let _ = (repo_root, config, name);
-    Ok(WorktreeClass::New)
+    match resolve_owned(repo_root, config, name) {
+        Ok(_) => Ok(WorktreeClass::Managed),
+        Err(WorktreeErr::Missing { .. }) => {
+            admit_fresh_name(name)?;
+            Ok(WorktreeClass::New)
+        }
+        Err(WorktreeErr::Unmarked { .. }) => Ok(WorktreeClass::Unmanaged),
+        Err(err) => Err(err),
+    }
 }
 
 /// Resolve a local landing branch from the status comparison and its checkout.

@@ -461,6 +461,107 @@ fn unmanaged_launch_checkout_preserves_ownership_and_local_work() {
 }
 
 #[test]
+fn classify_named_reports_new_managed_unmanaged_and_probe_errors() {
+    if git_missing() {
+        return;
+    }
+    let env = Env::new();
+    let config = rimz::config::WorktreeConfig::default();
+
+    assert!(matches!(
+        rimz::worktree::classify_named(&env.project_root, &config, "feat-new"),
+        Err(rimz::worktree::WorktreeErr::NotRepo)
+    ));
+
+    init_repo(&env.project_root);
+
+    let new_path =
+        rimz::worktree::worktree_path(&env.project_root, &config, "feat-new").expect("new path");
+    assert_eq!(
+        rimz::worktree::classify_named(&env.project_root, &config, "feat-new")
+            .expect("classify new"),
+        rimz::worktree::WorktreeClass::New
+    );
+    assert!(!new_path.exists());
+
+    let managed = rimz::worktree::create(
+        &env.project_root,
+        &config,
+        Some("feat-managed"),
+        None,
+        None,
+        false,
+        rimz::worktree::LaunchBase::Configured,
+    )
+    .expect("create managed worktree");
+    assert_eq!(
+        rimz::worktree::classify_named(&env.project_root, &config, "feat-managed")
+            .expect("classify managed"),
+        rimz::worktree::WorktreeClass::Managed
+    );
+    assert!(managed.marker.worktree_path.exists());
+
+    let unmanaged_tree =
+        rimz::worktree::worktree_path(&env.project_root, &config, "feat-unmanaged")
+            .expect("unmanaged path");
+    std::fs::create_dir_all(unmanaged_tree.parent().expect("parent")).expect("parent dir");
+    git_stdout(
+        &env.project_root,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feat-unmanaged",
+            unmanaged_tree.to_str().expect("utf8 path"),
+        ],
+    );
+    assert_eq!(
+        rimz::worktree::classify_named(&env.project_root, &config, "feat-unmanaged")
+            .expect("classify unmanaged linked tree"),
+        rimz::worktree::WorktreeClass::Unmanaged
+    );
+
+    let plain_dir = rimz::worktree::worktree_path(&env.project_root, &config, "feat-plain")
+        .expect("plain dir path");
+    std::fs::create_dir_all(&plain_dir).expect("plain dir");
+    assert_eq!(
+        rimz::worktree::classify_named(&env.project_root, &config, "feat-plain")
+            .expect("classify plain dir"),
+        rimz::worktree::WorktreeClass::Unmanaged
+    );
+
+    assert_eq!(
+        rimz::worktree::classify_named(&env.project_root, &config, "feat/nested")
+            .expect("classify missing slash name"),
+        rimz::worktree::WorktreeClass::New
+    );
+    rimz::worktree::create(
+        &env.project_root,
+        &config,
+        Some("feat/nested"),
+        None,
+        None,
+        false,
+        rimz::worktree::LaunchBase::Configured,
+    )
+    .expect("create nested managed worktree");
+    assert_eq!(
+        rimz::worktree::classify_named(&env.project_root, &config, "feat/nested")
+            .expect("classify managed slash name"),
+        rimz::worktree::WorktreeClass::Managed
+    );
+
+    assert!(matches!(
+        rimz::worktree::classify_named(&env.project_root, &config, "root"),
+        Err(rimz::worktree::WorktreeErr::TrunkName)
+    ));
+    assert!(matches!(
+        rimz::worktree::classify_named(&env.project_root, &config, "#feat"),
+        Err(rimz::worktree::WorktreeErr::InvalidName(_))
+    ));
+}
+
+#[test]
 fn unmanaged_launch_checkout_rejects_non_worktrees_and_other_repositories() {
     if git_missing() {
         return;
