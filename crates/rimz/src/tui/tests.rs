@@ -576,3 +576,86 @@ fn suspend_and_resume_restore_exact_modes_and_drop_while_suspended_avoids_double
         other => panic!("unexpected case: {other}"),
     }
 }
+
+#[test]
+#[cfg(unix)]
+fn panic_hook_survives_caught_panic_when_guard_drops_unwinding() {
+    const CASE_ENV: &str = "RIMZ_TEST_TUI_CAUGHT_PANIC_HOOK_CASE";
+    const TEST_NAME: &str =
+        "tui::tests::panic_hook_survives_caught_panic_when_guard_drops_unwinding";
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        let _ = run_in_pty(TEST_NAME, CASE_ENV, "1");
+        return;
+    }
+
+    let previous = panic::take_hook();
+    let invoked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = invoked.clone();
+    panic::set_hook(Box::new(move |_| {
+        observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }));
+    let first = panic::catch_unwind(|| {
+        let _guard = TerminalModeGuard::enable_with_paste(
+            MouseCapture::Off,
+            Screen::Main,
+            BracketedPaste::On,
+        )
+        .unwrap();
+        panic!("first caught panic");
+    });
+    assert!(first.is_err());
+    assert_eq!(invoked.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let second = panic::catch_unwind(|| panic!("second caught panic"));
+    assert!(second.is_err());
+    assert_eq!(
+        invoked.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "predecessor panic hook must still run after caught panic dropped guard"
+    );
+    panic::set_hook(previous);
+}
+
+#[test]
+#[cfg(unix)]
+fn failed_suspend_remains_active_for_retry_and_drop_restore() {
+    const CASE_ENV: &str = "RIMZ_TEST_TUI_FAILED_SUSPEND_CASE";
+    const TEST_NAME: &str = "tui::tests::failed_suspend_remains_active_for_retry_and_drop_restore";
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        let failed = run_in_pty(TEST_NAME, CASE_ENV, "1");
+        let after_retry = slice_between(&failed, "FAILED_SUSPEND", "AFTER_DROP");
+        assert_eq!(count_seq(after_retry, DISABLE_BRACKETED_PASTE_SEQ), 1);
+        assert_eq!(count_seq(after_retry, LEAVE_ALT_SCREEN_SEQ), 1);
+        return;
+    }
+
+    let mut guard = TerminalModeGuard::enable_with_paste(
+        MouseCapture::Off,
+        Screen::Alternate,
+        BracketedPaste::On,
+    )
+    .unwrap();
+    assert!(terminal::is_raw_mode_enabled().unwrap());
+    let err = guard
+        .suspend_with(|_| Err(io::Error::other("injected restore error")))
+        .expect_err("injected failure must surface");
+    assert_eq!(err.kind(), io::ErrorKind::Other);
+    assert!(guard.saved_hook.is_some());
+
+    let mut retried = false;
+    let retry_err = guard
+        .suspend_with(|_| {
+            retried = true;
+            Err(io::Error::other("still failing"))
+        })
+        .expect_err("retry must invoke restore again");
+    assert_eq!(retry_err.kind(), io::ErrorKind::Other);
+    assert!(retried, "failed suspend must leave guard active for retry");
+
+    emit_marker("FAILED_SUSPEND");
+    drop(guard);
+    assert!(!terminal::is_raw_mode_enabled().unwrap());
+    emit_marker("AFTER_DROP");
+}
