@@ -10121,6 +10121,92 @@ fn tuning_sources_track_model_and_mode_layers() {
 }
 
 #[test]
+fn repo_profile_tuning_sources_use_public_name_across_model_mode_and_effort() {
+    use crate::config::effective::ProfileScope;
+    use crate::harness::spec::TuningSource;
+
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::write(
+        home.path().join("agents/claude.md"),
+        "---\ndescription: Claude base\ntools: [Read]\n---\nClaude.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
+    std::fs::write(
+        project.path().join(".rimz/agents/reviewer.md"),
+        "---\ndescription: Reviewer\nharness: claude\nmodel: opus\nmode: ask\neffort: high\ntools: [Read]\n---\nReview.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".rimz/agents/tiered-reviewer.md"),
+        "---\ndescription: Tiered reviewer\nharness: claude\ntier: senior\nmode: ask\neffort: high\ntools: [Read]\n---\nReview.\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let config_toml = "[tiers]\nsenior = [\"opus\"]\n";
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), config_toml, home.path())
+            .unwrap();
+    let launch =
+        crate::config::effective::load_with_roots(&machine, project.path(), home.path()).unwrap();
+    let selection = crate::config::Selection::new(&machine.tiers);
+    let empty_preset = crate::agents::LaunchPreset::default();
+
+    let mut actual = Vec::new();
+    for name in ["reviewer", "tiered-reviewer"] {
+        let mut resolved = super::resolve_launch(
+            &launch,
+            ProfileScope::Agents,
+            &machine.agents.commands,
+            Some(name),
+            &selection,
+            EmbeddedAdmission::None,
+        )
+        .unwrap();
+        finalize_launch_layout(
+            &mut resolved.layout,
+            LaunchFinalizeOptions {
+                smart_compact: None,
+                harness: None,
+                permission_mode: None,
+                isolation: None,
+                preset: &empty_preset,
+                passthrough: &[],
+                budget: None,
+                max_turns: None,
+                machine_config: Some(&machine),
+            },
+        )
+        .unwrap();
+        let cell = resolved.layout.agent_cells().next().unwrap();
+        actual.push((
+            name,
+            cell.tuning.model.clone(),
+            cell.tuning.mode.clone(),
+            cell.tuning.effort.clone(),
+        ));
+    }
+
+    let expected = vec![
+        (
+            "reviewer",
+            Some(TuningSource::Profile("reviewer".to_owned())),
+            Some(TuningSource::Profile("reviewer".to_owned())),
+            Some(TuningSource::Profile("reviewer".to_owned())),
+        ),
+        (
+            "tiered-reviewer",
+            Some(TuningSource::Profile("tiered-reviewer".to_owned())),
+            Some(TuningSource::Profile("tiered-reviewer".to_owned())),
+            Some(TuningSource::Profile("tiered-reviewer".to_owned())),
+        ),
+    ];
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn finalize_warning_short_matches_palette_wording_and_keeps_display() {
     use crate::agents::definition::SkippedPresetField;
     use crate::agents::{BudgetWindow, TierSkip, TierStamp, TierUnbuildable};
