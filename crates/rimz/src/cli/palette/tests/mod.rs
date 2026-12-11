@@ -10572,6 +10572,7 @@ fn picker_choices_across_row_kinds_and_draft_states_parse_ready_and_preview_ok()
         lane: None,
         cwd: &project,
         repo_root: None,
+        now: fixtures::fixture_now(),
     };
     let mut previewed_commands = std::collections::HashSet::new();
     let mut checked_combinations = 0usize;
