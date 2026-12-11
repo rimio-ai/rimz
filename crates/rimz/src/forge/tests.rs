@@ -222,6 +222,8 @@ fn maps_remote_hosts_to_forge_cli() {
         "https://example.test/org/repo.git",
         "/tmp/gitea.example.test/org/repo.git",
         "https:///gitea.example.test/org/repo.git",
+        "codeberg/repo",
+        "https://gitea.example.test/repo.git",
         "not-a-remote",
     ] {
         assert_eq!(
@@ -307,7 +309,7 @@ fn parses_gh_pr_heads() {
 }
 
 #[test]
-fn remote_repo_origin_url_strips_http_userinfo_only() {
+fn remote_repo_origin_url_takes_a_form_gt_accepts() {
     let cases = [
         (
             "https://gitea.example.test/org/repo.git",
@@ -344,6 +346,18 @@ fn remote_repo_origin_url_strips_http_userinfo_only() {
         (
             "ssh://git@gitea.example.test:2222/org/repo.git",
             "ssh://git@gitea.example.test:2222/org/repo.git",
+        ),
+        (
+            "ssh://git:secret@gitea.example.test:22/org/repo.git",
+            "ssh://git@gitea.example.test:22/org/repo.git",
+        ),
+        (
+            "git+ssh://git@gitea.example.test/org/repo.git",
+            "ssh://git@gitea.example.test/org/repo.git",
+        ),
+        (
+            "ssh+git://git:secret@gitea.example.test/org/repo.git",
+            "ssh://git@gitea.example.test/org/repo.git",
         ),
     ];
     let actual: Vec<(&str, String)> = cases
