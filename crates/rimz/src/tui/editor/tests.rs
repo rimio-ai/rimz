@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -89,7 +90,12 @@ fn resolution_order_prefers_visual_then_editor_and_vi_fallback_only_for_round_tr
             .is_none()
     );
 
-    let fallback = EditorCommand::parse_or_vi(None, None).unwrap();
+    let fallback = crate::utils::env::with_frame(
+        BTreeMap::new(),
+        PathBuf::from("/"),
+        EditorCommand::from_env_or_vi,
+    )
+    .unwrap();
     assert_eq!(fallback.display_name(), "vi");
     assert_eq!(
         fallback.command_for_paths(paths).get_program(),
@@ -101,7 +107,14 @@ fn resolution_order_prefers_visual_then_editor_and_vi_fallback_only_for_round_tr
         Err(EditorErr::InvalidQuoting)
     ));
     assert!(matches!(
-        EditorCommand::parse_or_vi(Some("'unfinished"), Some("vi")),
+        crate::utils::env::with_frame(
+            BTreeMap::from([
+                ("VISUAL".to_owned(), "'unfinished".to_owned()),
+                ("EDITOR".to_owned(), "vi".to_owned()),
+            ]),
+            PathBuf::from("/"),
+            EditorCommand::from_env_or_vi,
+        ),
         Err(EditorErr::InvalidQuoting)
     ));
     assert!(matches!(
