@@ -1,42 +1,3 @@
-//! Durable at-most-once auto-approve claim marks and helper-recorded focus
-//! clock restarts keyed by [`AskId`].
-//!
-//! Each detached `agents auto-approve` helper handles a `seen` request by
-//! recording a settled unsent claim (`provisional: false`, `keys_sent: false`)
-//! via [`claim`], or reserves a `due` ask under the workspace lock before
-//! draining ingress, rechecking the ask, and sampling holds. A reservation
-//! starts `provisional: true` so a racing host fold does not cache it while a
-//! transient decline or live focus may still drop it. Non-excluded pane input
-//! at or after the ask opened (or live focus off Linux, where pane input does
-//! not outlive the viewer) settles the claim unsent via [`settle`]
-//! (`provisional: false`, `keys_sent: false`) while still holding the pane
-//! write lock, leaving that ask to the user for good. On Linux, live focus
-//! (`Focused`, `UnplacedViewer`, or `FocusAnchor`) drops the provisional
-//! reservation and records a monotonic restart floor under `restarts[ask_id]`
-//! atomically via [`release`] with `Some(at)` under the pane write lock (both
-//! before and after [`mark_sent`], before the first keystroke), so both the
-//! room host and later helpers wait a fresh 5 minutes from that sighting
-//! without settling a claim. Any other decline before a key is sent releases
-//! the provisional reservation via [`release`] with `None` so a later pass can
-//! retry (still under the pane write lock whenever a gate closure declined).
-//! Under the pane write lock, [`mark_sent`] persists `keys_sent: true` while
-//! keeping `provisional: true` immediately before the post-lock focus re-sample
-//! and first keystroke: racing hook transcript writers attribute RimZ origin,
-//! while a racing host fold cannot cache the still-abortable reservation if
-//! that re-sample aborts and clears `keys_sent` before the pane lock drops.
-//! Once keystrokes are sent, confirmation and transcript recording complete
-//! before [`settle`] with `keys_sent = true` clears `provisional` and removes
-//! any restart floor for the ask; if the first keystroke fails with nothing
-//! typed, [`settle`] with `keys_sent = false` clears `keys_sent` while keeping
-//! the settled claim durable so the ask is never pressed and a later human
-//! answer keeps human origin. Readers fail closed on unreadable or
-//! unknown-version records.
-//!
-//! Claims and restart floors are pruned by age alone (`CLAIM_RETENTION`, 30
-//! days) on subsequent writes. An ask left open for the user past 30 days
-//! therefore loses its durable claim after the next write and becomes eligible
-//! on a subsequent observation pass.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -88,11 +49,6 @@ pub struct AutoApproveClaim {
     /// only when this marker is true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keys_sent: bool,
-    /// Set on a helper's pre-send reservation until the claim settles via
-    /// [`settle`] (input since ask, failed first keystroke, or after keys are
-    /// sent), so the room host caches only settled claims and never strands an
-    /// ask whose pre-send reservation is later released or turned into a clock
-    /// restart.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub provisional: bool,
 }
@@ -250,12 +206,6 @@ pub fn mark_sent(paths: &StatePaths, ask_id: &AskId) -> Result<bool, AutoApprove
     Ok(true)
 }
 
-/// Permanently settle an existing claim for `ask_id` (`provisional: false`,
-/// `keys_sent`), removing any prior focus restart floor for the ask. Pass
-/// `keys_sent = true` once keystrokes have been sent, or `keys_sent = false`
-/// when pane input landed at or after the ask opened, live focus was sampled
-/// off Linux, or the first keystroke failed with nothing typed so the ask is
-/// never retried while a later human answer keeps human origin.
 pub fn settle(
     paths: &StatePaths,
     ask_id: &AskId,

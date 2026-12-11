@@ -1,12 +1,3 @@
-//! Shared native-ask answer delivery and fail-closed focus/typing hold checks.
-//!
-//! Both `rimz answer` and the detached `rimz agents auto-approve` helper drive
-//! native prompts through [`deliver_native_answer`], which opens the pane write
-//! lock via [`crate::launcher::agent_pane::open_writer`], verifies the pane
-//! holder and current ask under that lock, runs an optional pre-send gate,
-//! paces the adapter's steps, waits for lifecycle confirmation, and appends
-//! the id-deduplicated transcript answer entry.
-
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -15,7 +6,6 @@ use anyhow::{Context, Result};
 use crate::agents::{AgentState, AnswerStep};
 use crate::ids::{AgentKind, AgentSessionId, AskId, MuxName, PaneId};
 use crate::launcher::agent_pane::{AgentPane, FindErr};
-use crate::mux::typing::{InputSource, TypingDeadlineErr};
 use crate::mux::{ClientFocusOptions, ClientView, MuxBackend, MuxErr};
 use crate::transcript::{AskAnswer, TranscriptEntry, TranscriptKind};
 use crate::{ResolvedWorkspace, RuntimePaths, StatePaths, Store};
@@ -92,13 +82,6 @@ pub enum NativeAnswerErr<H> {
     Send { err: MuxErr, sent_any: bool },
 }
 
-/// Drive a native prompt under its pane write lock, rechecking the pane holder
-/// and open ask immediately before the first keystroke. `before_send` runs
-/// under that pane lock on the fresh `AgentState`, so callers such as
-/// `auto-approve` can verify focus/typing holds right before pressing.
-/// `commit_send` runs under the same pane lock after every check (including the
-/// second pending-ingress check) has passed and immediately before the first
-/// keystroke; if it returns `Err`, no keys are sent.
 pub fn deliver_native_answer<H>(
     delivery: NativeAnswerDelivery<'_>,
     notices: &mut Vec<String>,
@@ -296,16 +279,8 @@ pub enum PaneHoldReason {
     UnplacedViewer,
     /// A fresh RimZ focus jump is in flight to this pane.
     FocusAnchor,
-    /// Non-excluded pane input landed at or after the ask opened (widened by
-    /// the platform input source's granularity), so the ask stays the user's.
-    InputSinceAsk,
-    /// The pane has recent user typing from before the ask, still within
-    /// `harness.typing_hold`.
-    RecentTyping,
     /// Live focus could not be read from the multiplexer (fail-closed).
     FocusUnreadable,
-    /// Typing-hold state or recorded tty could not be read (fail-closed).
-    TypingUnreadable,
 }
 
 fn has_unplaced_viewer(view: &ClientView) -> bool {
@@ -323,22 +298,16 @@ fn has_unplaced_viewer(view: &ClientView) -> bool {
     view.presence.human_clients > routed_clients.len()
 }
 
-/// Fail-closed check of whether a user is viewing, jumping to, has sent input
-/// since `ask_since`, or is within `typing_hold` on `pane_id`.
 pub fn check_pane_hold(
     backend: &dyn MuxBackend,
     runtime: &RuntimePaths,
     session_name: &str,
     pane_id: &PaneId,
-    ask_since: jiff::Timestamp,
-    typing_hold: Option<Duration>,
 ) -> Option<PaneHoldReason> {
     check_pane_hold_with(
         runtime,
         session_name,
         pane_id,
-        ask_since,
-        typing_hold,
         crate::utils::time::unix_now_ms(),
         || {
             backend.client_view(ClientFocusOptions {
@@ -353,37 +322,11 @@ fn check_pane_hold_with(
     runtime: &RuntimePaths,
     session_name: &str,
     pane_id: &PaneId,
-    ask_since: jiff::Timestamp,
-    typing_hold: Option<Duration>,
     now_ms: u64,
-    mut read_view: impl FnMut() -> Result<ClientView, MuxErr>,
+    read_view: impl FnOnce() -> Result<ClientView, MuxErr>,
 ) -> Option<PaneHoldReason> {
-    let mut cached_view = None;
-    let observed = match InputSource::observe_input(runtime, pane_id, now_ms, || {
-        let view = read_view()?;
-        cached_view = Some(view.clone());
-        Ok(view)
-    }) {
-        Ok(observed) => Ok(observed),
-        Err(TypingDeadlineErr::View(_)) => return Some(PaneHoldReason::FocusUnreadable),
-        Err(err) => Err(err),
-    };
-
-    // Pane input at or after `ask_since` permanently hands the ask to the user
-    // and must win over live focus/unplaced-viewer/anchor holds, which restart
-    // the delay clock on Linux and hand over off Linux.
-    if let Ok(observed) = observed
-        && observed.input_at_or_after(ask_since.as_millisecond())
-    {
-        return Some(PaneHoldReason::InputSinceAsk);
-    }
-
-    let view = match cached_view {
-        Some(view) => view,
-        None => match read_view() {
-            Ok(view) => view,
-            Err(_) => return Some(PaneHoldReason::FocusUnreadable),
-        },
+    let Ok(view) = read_view() else {
+        return Some(PaneHoldReason::FocusUnreadable);
     };
     if view.viewed_panes.contains(pane_id)
         || view.clients.iter().any(|client| &client.pane_id == pane_id)
@@ -405,23 +348,6 @@ fn check_pane_hold_with(
         return Some(PaneHoldReason::FocusAnchor);
     }
 
-    let observed = match observed {
-        Ok(observed) => observed,
-        Err(TypingDeadlineErr::View(_)) => return Some(PaneHoldReason::FocusUnreadable),
-        Err(
-            TypingDeadlineErr::Record(_)
-            | TypingDeadlineErr::Sample(_)
-            | TypingDeadlineErr::Update(_),
-        ) => return Some(PaneHoldReason::TypingUnreadable),
-    };
-
-    if observed
-        .deadline(typing_hold)
-        .is_some_and(|until| until > now_ms)
-    {
-        return Some(PaneHoldReason::RecentTyping);
-    }
-
     None
 }
 
@@ -431,7 +357,6 @@ mod tests {
     use crate::ids::{FocusNonce, MuxClientId, MuxName, WorkspaceId};
     use crate::mux::ClientPresence;
     use crate::mux::focus_anchor::{FocusAnchor, FocusIntentState, FocusOrigin};
-    use crate::mux::typing::TypingRecord;
     use crate::pane::ClientPaneView;
 
     fn test_runtime(dir: &std::path::Path) -> RuntimePaths {
@@ -453,12 +378,8 @@ mod tests {
         }
     }
 
-    fn ts(ms: i64) -> jiff::Timestamp {
-        jiff::Timestamp::from_millisecond(ms).expect("ts")
-    }
-
     #[test]
-    fn unfocused_pane_with_no_anchor_or_recent_typing_clears_hold() {
+    fn unfocused_pane_with_no_anchor_clears_hold() {
         let dir = tempfile::tempdir().expect("tempdir");
         let runtime = test_runtime(dir.path());
         for (mux, target, other) in [
@@ -473,21 +394,13 @@ mod tests {
                 pane(MuxName::Zellij, "terminal_2"),
             ),
         ] {
-            let hold = check_pane_hold_with(
-                &runtime,
-                "room",
-                &target,
-                ts(49_000),
-                Some(Duration::from_secs(30)),
-                50_000,
-                || {
-                    Ok(ClientView {
-                        viewed_panes: vec![other.clone()],
-                        clients: vec![client(mux, &other)],
-                        presence: ClientPresence::default(),
-                    })
-                },
-            );
+            let hold = check_pane_hold_with(&runtime, "room", &target, 50_000, || {
+                Ok(ClientView {
+                    viewed_panes: vec![other.clone()],
+                    clients: vec![client(mux, &other)],
+                    presence: ClientPresence::default(),
+                })
+            });
             assert_eq!(hold, None, "unfocused {mux:?} pane should clear hold");
         }
     }
@@ -500,28 +413,26 @@ mod tests {
             (MuxName::Tmux, pane(MuxName::Tmux, "%1")),
             (MuxName::Zellij, pane(MuxName::Zellij, "terminal_1")),
         ] {
-            let in_viewed =
-                check_pane_hold_with(&runtime, "room", &target, ts(49_000), None, 50_000, || {
-                    Ok(ClientView {
-                        viewed_panes: vec![target.clone()],
-                        clients: Vec::new(),
-                        presence: ClientPresence::default(),
-                    })
-                });
+            let in_viewed = check_pane_hold_with(&runtime, "room", &target, 50_000, || {
+                Ok(ClientView {
+                    viewed_panes: vec![target.clone()],
+                    clients: Vec::new(),
+                    presence: ClientPresence::default(),
+                })
+            });
             assert_eq!(
                 in_viewed,
                 Some(PaneHoldReason::Focused),
                 "{mux:?} viewed_panes"
             );
 
-            let in_clients =
-                check_pane_hold_with(&runtime, "room", &target, ts(49_000), None, 50_000, || {
-                    Ok(ClientView {
-                        viewed_panes: Vec::new(),
-                        clients: vec![client(mux, &target)],
-                        presence: ClientPresence::default(),
-                    })
-                });
+            let in_clients = check_pane_hold_with(&runtime, "room", &target, 50_000, || {
+                Ok(ClientView {
+                    viewed_panes: Vec::new(),
+                    clients: vec![client(mux, &target)],
+                    presence: ClientPresence::default(),
+                })
+            });
             assert_eq!(in_clients, Some(PaneHoldReason::Focused), "{mux:?} clients");
         }
     }
@@ -540,15 +451,9 @@ mod tests {
         );
         assert!(!readonly_view.presence.unrouted_clients.is_empty());
         assert_eq!(
-            check_pane_hold_with(
-                &runtime,
-                "room",
-                &tmux_target,
-                ts(49_000),
-                None,
-                50_000,
-                || Ok(readonly_view.clone())
-            ),
+            check_pane_hold_with(&runtime, "room", &tmux_target, 50_000, || Ok(
+                readonly_view.clone()
+            )),
             Some(PaneHoldReason::UnplacedViewer)
         );
 
@@ -558,15 +463,9 @@ mod tests {
         );
         assert!(headless_view.presence.unrouted_clients.is_empty());
         assert_eq!(
-            check_pane_hold_with(
-                &runtime,
-                "room",
-                &tmux_target,
-                ts(49_000),
-                None,
-                50_000,
-                || Ok(headless_view.clone())
-            ),
+            check_pane_hold_with(&runtime, "room", &tmux_target, 50_000, || Ok(
+                headless_view.clone()
+            )),
             None
         );
 
@@ -580,15 +479,9 @@ mod tests {
         assert_eq!(dash_view.presence.human_clients, 2);
         assert_eq!(dash_view.clients.len(), 1);
         assert_eq!(
-            check_pane_hold_with(
-                &runtime,
-                "room",
-                &zellij_target,
-                ts(49_000),
-                None,
-                50_000,
-                || Ok(dash_view.clone())
-            ),
+            check_pane_hold_with(&runtime, "room", &zellij_target, 50_000, || Ok(
+                dash_view.clone()
+            )),
             Some(PaneHoldReason::UnplacedViewer)
         );
 
@@ -599,15 +492,9 @@ mod tests {
         )
         .expect("zellij client view");
         assert_eq!(
-            check_pane_hold_with(
-                &runtime,
-                "room",
-                &zellij_target,
-                ts(49_000),
-                None,
-                50_000,
-                || Ok(placed_view.clone())
-            ),
+            check_pane_hold_with(&runtime, "room", &zellij_target, 50_000, || Ok(
+                placed_view.clone()
+            )),
             None
         );
     }
@@ -620,21 +507,13 @@ mod tests {
             pane(MuxName::Tmux, "%1"),
             pane(MuxName::Zellij, "terminal_1"),
         ] {
-            let hold = check_pane_hold_with(
-                &runtime,
-                "room",
-                &target,
-                ts(49_000),
-                Some(Duration::from_secs(30)),
-                50_000,
-                || {
-                    Err(MuxErr::Command {
-                        program: "mux".to_owned(),
-                        args: "list-clients".to_owned(),
-                        stderr: "server down".to_owned(),
-                    })
-                },
-            );
+            let hold = check_pane_hold_with(&runtime, "room", &target, 50_000, || {
+                Err(MuxErr::Command {
+                    program: "mux".to_owned(),
+                    args: "list-clients".to_owned(),
+                    stderr: "server down".to_owned(),
+                })
+            });
             assert_eq!(hold, Some(PaneHoldReason::FocusUnreadable));
         }
     }
@@ -666,7 +545,7 @@ mod tests {
         crate::mux::focus_anchor::store(&runtime, &make_anchor("room", &target, now_ms - 500))
             .expect("store fresh anchor");
         assert_eq!(
-            check_pane_hold_with(&runtime, "room", &target, ts(49_000), None, now_ms, || Ok(
+            check_pane_hold_with(&runtime, "room", &target, now_ms, || Ok(
                 ClientView::default()
             )),
             Some(PaneHoldReason::FocusAnchor)
@@ -675,7 +554,7 @@ mod tests {
         crate::mux::focus_anchor::store(&runtime, &make_anchor("room", &target, now_ms - 10_000))
             .expect("store stale anchor");
         assert_eq!(
-            check_pane_hold_with(&runtime, "room", &target, ts(49_000), None, now_ms, || Ok(
+            check_pane_hold_with(&runtime, "room", &target, now_ms, || Ok(
                 ClientView::default()
             )),
             None
@@ -684,211 +563,10 @@ mod tests {
         crate::mux::focus_anchor::store(&runtime, &make_anchor("room", &other, now_ms - 100))
             .expect("store other pane anchor");
         assert_eq!(
-            check_pane_hold_with(&runtime, "room", &target, ts(49_000), None, now_ms, || Ok(
+            check_pane_hold_with(&runtime, "room", &target, now_ms, || Ok(
                 ClientView::default()
             )),
             None
-        );
-    }
-
-    #[test]
-    fn recent_typing_record_holds_even_after_viewer_leaves_and_corrupt_record_fails_closed() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let runtime = test_runtime(dir.path());
-        let target = pane(MuxName::Tmux, "%1");
-        let now_ms = 50_000u64;
-
-        // Seed a recorded input_ms at 40_000ms (with no live viewer and no tty needed to
-        // preserve the already-recorded deadline), within the 30s typing hold.
-        std::fs::create_dir_all(runtime.typing_path().parent().expect("parent")).expect("dir");
-        let raw = serde_json::json!({
-            "panes": {
-                target.to_string(): {
-                    "tty": null,
-                    "atime_s": null,
-                    "viewers": [],
-                    "quiet_until_ms": 0,
-                    "input_ms": 40_000
-                }
-            }
-        });
-        std::fs::write(
-            runtime.typing_path(),
-            serde_json::to_vec(&raw).expect("json"),
-        )
-        .expect("write typing");
-
-        if crate::mux::typing::InputSource::uses_tty() {
-            // Ask opened at 49_000ms (outside 8s granularity of input at 40_000ms):
-            // inside 30s typing_hold -> transient RecentTyping.
-            assert_eq!(
-                check_pane_hold_with(
-                    &runtime,
-                    "room",
-                    &target,
-                    ts(49_000),
-                    Some(Duration::from_secs(30)),
-                    now_ms,
-                    || Ok(ClientView::default())
-                ),
-                Some(PaneHoldReason::RecentTyping)
-            );
-
-            // Once typing hold expires (now_ms >= 70_000), input from before the ask clears.
-            assert_eq!(
-                check_pane_hold_with(
-                    &runtime,
-                    "room",
-                    &target,
-                    ts(49_000),
-                    Some(Duration::from_secs(30)),
-                    75_000,
-                    || Ok(ClientView::default())
-                ),
-                None
-            );
-
-            // Disabling typing_hold (None) clears input that landed before the ask.
-            assert_eq!(
-                check_pane_hold_with(&runtime, "room", &target, ts(49_000), None, now_ms, || Ok(
-                    ClientView::default()
-                )),
-                None
-            );
-
-            // Ask opened at or before input (35_000ms) or inside the 8s atime granularity
-            // window (45_000ms) returns InputSinceAsk even with typing_hold expired or off.
-            for ask_since in [ts(35_000), ts(45_000)] {
-                assert_eq!(
-                    check_pane_hold_with(
-                        &runtime,
-                        "room",
-                        &target,
-                        ask_since,
-                        Some(Duration::from_secs(30)),
-                        75_000,
-                        || Ok(ClientView::default())
-                    ),
-                    Some(PaneHoldReason::InputSinceAsk)
-                );
-                assert_eq!(
-                    check_pane_hold_with(
-                        &runtime,
-                        "room",
-                        &target,
-                        ask_since,
-                        None,
-                        75_000,
-                        || Ok(ClientView::default())
-                    ),
-                    Some(PaneHoldReason::InputSinceAsk)
-                );
-            }
-
-            // Corrupt typing.json fails closed even when typing_hold is disabled.
-            std::fs::write(runtime.typing_path(), b"not-json").expect("corrupt typing");
-            assert_eq!(
-                check_pane_hold_with(&runtime, "room", &target, ts(49_000), None, now_ms, || Ok(
-                    ClientView::default()
-                )),
-                Some(PaneHoldReason::TypingUnreadable)
-            );
-            // Missing recorded tty fails closed even when typing_hold is disabled.
-            TypingRecord::update(&runtime, |record| {
-                record.set_tty(&target, dir.path().join("missing-tty"));
-            })
-            .expect("write missing tty");
-            assert_eq!(
-                check_pane_hold_with(&runtime, "room", &target, ts(49_000), None, now_ms, || Ok(
-                    ClientView::default()
-                )),
-                Some(PaneHoldReason::TypingUnreadable)
-            );
-        }
-    }
-
-    #[test]
-    fn input_since_ask_wins_over_focus_unplaced_viewer_and_focus_anchor() {
-        if !crate::mux::typing::InputSource::uses_tty() {
-            return;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let runtime = test_runtime(dir.path());
-        let target = pane(MuxName::Tmux, "%1");
-        let (ask_since, now_ms) = (ts(35_000), 50_000u64);
-        std::fs::create_dir_all(runtime.typing_path().parent().expect("parent")).expect("dir");
-        let write_input = |input_ms: u64| {
-            let raw = serde_json::json!({ "panes": { target.to_string(): {
-                "tty": null, "atime_s": null, "viewers": [], "quiet_until_ms": 0, "input_ms": input_ms
-            }}});
-            std::fs::write(runtime.typing_path(), serde_json::to_vec(&raw).unwrap()).unwrap();
-        };
-        let focused = || ClientView {
-            viewed_panes: vec![target.clone()],
-            clients: vec![client(MuxName::Tmux, &target)],
-            presence: ClientPresence::default(),
-        };
-        let readonly = crate::mux::tmux::parse_client_view(
-            b"human|%2|1|root||focused\nreadonly|%2|1|root||ignore-size,read-only\n",
-        );
-
-        write_input(40_000);
-        assert_eq!(
-            check_pane_hold_with(&runtime, "room", &target, ask_since, None, now_ms, || Ok(
-                focused()
-            )),
-            Some(PaneHoldReason::InputSinceAsk),
-            "InputSinceAsk must win over Focused"
-        );
-        assert_eq!(
-            check_pane_hold_with(&runtime, "room", &target, ask_since, None, now_ms, || Ok(
-                readonly.clone()
-            )),
-            Some(PaneHoldReason::InputSinceAsk),
-            "InputSinceAsk must win over UnplacedViewer"
-        );
-        crate::mux::focus_anchor::store(
-            &runtime,
-            &FocusAnchor {
-                nonce: FocusNonce::new(),
-                session_name: "room".to_owned(),
-                pane_id: target.clone(),
-                origin: FocusOrigin::User,
-                repair_generation: None,
-                input_at_ms: None,
-                issued_at_ms: now_ms - 500,
-                applied_at_ms: None,
-                state: FocusIntentState::Requested,
-                pre_action: Vec::new(),
-                source_pane: None,
-                placement: None,
-                order: None,
-            },
-        )
-        .expect("store fresh anchor");
-        assert_eq!(
-            check_pane_hold_with(&runtime, "room", &target, ask_since, None, now_ms, || Ok(
-                ClientView::default()
-            )),
-            Some(PaneHoldReason::InputSinceAsk),
-            "InputSinceAsk must win over FocusAnchor"
-        );
-
-        // Pre-ask typing + focused pane: Focused wins over RecentTyping so focus restarts the
-        // clock.
-        write_input(20_000);
-        assert_eq!(
-            check_pane_hold_with(
-                &runtime,
-                "room",
-                &target,
-                ask_since,
-                Some(Duration::from_secs(60)),
-                now_ms,
-                || Ok(focused())
-            ),
-            Some(PaneHoldReason::Focused),
-            "Focused must still win over pre-ask RecentTyping"
         );
     }
 }

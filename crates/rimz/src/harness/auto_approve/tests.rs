@@ -200,20 +200,12 @@ fn due_permission_ask_selects_only_eligible_auto_approve_native_permission_past_
 }
 
 fn recording(observed_since: Timestamp) -> (AutoApprover, Arc<Mutex<Vec<AutoApproveRequest>>>) {
-    recording_with_focus_restart(observed_since, true)
-}
-
-fn recording_with_focus_restart(
-    observed_since: Timestamp,
-    focus_restarts_clock: bool,
-) -> (AutoApprover, Arc<Mutex<Vec<AutoApproveRequest>>>) {
     let spawned = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&spawned);
-    let mut approver = AutoApprover::with_spawner(observed_since, move |request| {
+    let approver = AutoApprover::with_spawner(observed_since, move |request| {
         sink.lock().expect("spawned").push(request.clone());
         true
     });
-    approver.set_focus_restarts_clock(focus_restarts_clock);
     (approver, spawned)
 }
 
@@ -221,13 +213,6 @@ fn take(spawned: &Mutex<Vec<AutoApproveRequest>>) -> Vec<AskId> {
     std::mem::take(&mut *spawned.lock().expect("spawned"))
         .into_iter()
         .map(|request| request.ask_id)
-        .collect()
-}
-
-fn take_with_reason(spawned: &Mutex<Vec<AutoApproveRequest>>) -> Vec<(AskId, AutoApproveReason)> {
-    std::mem::take(&mut *spawned.lock().expect("spawned"))
-        .into_iter()
-        .map(|request| (request.ask_id, request.reason))
         .collect()
 }
 
@@ -296,104 +281,11 @@ fn approver_restarts_delay_on_client_focus_at_or_after_open_and_yields_no_claim(
     );
     assert_eq!(take(&spawned), [], "1s before focus2 + 5m must wait");
 
-    // Once focus2 + 5m elapses, the ask becomes due.
     approver.run(&snapshot, &state, &runtime, focus2 + AUTO_APPROVE_DELAY);
     assert_eq!(
-        take_with_reason(&spawned),
-        [(ask_id("0000000000000002"), AutoApproveReason::Due)],
+        take(&spawned),
+        [ask_id("0000000000000002")],
         "ask becomes due 5 minutes after the latest focus"
-    );
-}
-
-#[test]
-fn approver_hands_over_with_seen_immediately_on_focus_when_input_does_not_outlive_viewer() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let pre_existing_since = Timestamp::from_millisecond(1_700_000_000_000).expect("ts");
-    let observed_since = pre_existing_since + Duration::from_secs(60);
-    let opened_since = observed_since + Duration::from_secs(10);
-    let young = opened_since + Duration::from_secs(60);
-
-    let pre_existing = claude_with_permission_ask(
-        "sess-pre-non-tty",
-        "0000000000000050",
-        pre_existing_since,
-        Some(PermissionMode::AutoApprove),
-    );
-    let focused = claude_with_permission_ask(
-        "sess-seen-non-tty",
-        "0000000000000051",
-        opened_since,
-        Some(PermissionMode::AutoApprove),
-    );
-    let (snapshot, state, runtime) = snapshot_with(
-        dir.path(),
-        vec![pre_existing, focused],
-        &["sess-pre-non-tty", "sess-seen-non-tty"],
-        young,
-    );
-    let focused_pane = snapshot
-        .live_agent_pane(
-            &AgentKind::new_unchecked("claude"),
-            &"sess-seen-non-tty".into(),
-        )
-        .expect("bound pane");
-    let (mut approver, spawned) = recording_with_focus_restart(observed_since, false);
-
-    // Focus that ended before the ask opened does not hand over; pre-existing
-    // ask opened before observation does NOT yield Seen either (AC9).
-    approver.saw(&focused_pane, opened_since.as_millisecond() as u64 - 1);
-    approver.run(&snapshot, &state, &runtime, young);
-    assert_eq!(
-        take_with_reason(&spawned),
-        [],
-        "focus before open and pre-observation asks must not yield Seen"
-    );
-
-    // Focus at or after open yields a Seen request immediately while the ask
-    // is still young (no 5-minute wait).
-    approver.saw(&focused_pane, opened_since.as_millisecond() as u64);
-    approver.run(&snapshot, &state, &runtime, young);
-    assert_eq!(
-        take_with_reason(&spawned),
-        [(ask_id("0000000000000051"), AutoApproveReason::Seen)],
-        "focus at or after open off Linux must yield Seen immediately"
-    );
-
-    // Settling that Seen claim keeps the focused ask quiet while the
-    // pre-observation ask stays on its observation + 5m Due clock.
-    claim(
-        &state,
-        AutoApproveClaim {
-            ask_id: ask_id("0000000000000051"),
-            kind: AgentKind::new_unchecked("claude"),
-            agent_id: "sess-seen-non-tty".into(),
-            claimed_at: young,
-            keys_sent: false,
-            provisional: false,
-        },
-    )
-    .expect("settle seen claim");
-    approver.run(
-        &snapshot,
-        &state,
-        &runtime,
-        observed_since + AUTO_APPROVE_DELAY - Duration::from_secs(1),
-    );
-    assert_eq!(
-        take_with_reason(&spawned),
-        [],
-        "pre-observation ask still waits until observed_since + 5m off Linux"
-    );
-    approver.run(
-        &snapshot,
-        &state,
-        &runtime,
-        observed_since + AUTO_APPROVE_DELAY,
-    );
-    assert_eq!(
-        take_with_reason(&spawned),
-        [(ask_id("0000000000000050"), AutoApproveReason::Due)],
-        "pre-observation ask becomes Due at observed_since + 5m off Linux"
     );
 }
 
