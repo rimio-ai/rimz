@@ -1110,10 +1110,10 @@ fn producer_requires_unfocused_due_pane_and_paces_without_recording() {
     )
     .unwrap();
     assert!(spawned(&snapshot).is_empty());
-    assert!(!fire_record_path(runtime, &agent.kind, &agent.agent_id).exists());
+    assert!(!verdict_record_path(runtime, &agent.kind, &agent.agent_id).exists());
     snapshot.now = jiff::Timestamp::from_second(1_184).unwrap();
     assert!(spawned(&snapshot).is_empty());
-    assert!(!fire_record_path(runtime, &agent.kind, &agent.agent_id).exists());
+    assert!(!verdict_record_path(runtime, &agent.kind, &agent.agent_id).exists());
     snapshot.now = jiff::Timestamp::from_second(1_185).unwrap();
     assert_eq!(spawned(&snapshot).len(), 1);
     crate::disk::atomic::write_temp_then_rename_cache(
@@ -1124,7 +1124,7 @@ fn producer_requires_unfocused_due_pane_and_paces_without_recording() {
     snapshot.now = jiff::Timestamp::from_second(1_199).unwrap();
     assert!(spawned(&snapshot).is_empty());
     assert_eq!(
-        read_fire_record(&fire_record_path(runtime, &agent.kind, &agent.agent_id))
+        read_verdict_record(&verdict_record_path(runtime, &agent.kind, &agent.agent_id))
             .fired_at
             .unwrap()
             .as_second(),
@@ -2379,7 +2379,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
         wrapper_start: None,
     };
 
-    // 1. Linux with swap: freeze at 30m, deepen to 120m, thaw+unload at 6h.
+    let identity = StructuralIdentity::from_agent(&agent, &pane, 42, Some("b1"));
     let linux_swap = Admission {
         available: true,
         reason: None,
@@ -2396,6 +2396,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             &policy,
             &linux_swap,
             runtime,
+            &identity,
             t(1_799)
         ),
         None
@@ -2410,6 +2411,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             &policy,
             &linux_swap,
             runtime,
+            &identity,
             t(1_800)
         ),
         Some(ProducerAction::Swap(SwapAction::Freeze))
@@ -2424,6 +2426,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             &policy,
             &linux_swap,
             runtime,
+            &identity,
             t(3_600),
         ),
         Some(ProducerAction::Swap(SwapAction::Deepen { step: 1 }))
@@ -2438,6 +2441,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             &policy,
             &linux_swap,
             runtime,
+            &identity,
             t(21_599),
         ),
         None
@@ -2452,11 +2456,11 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             &policy,
             &linux_swap,
             runtime,
+            &identity,
             t(21_600),
         ),
         Some(ProducerAction::Unload)
     );
-    // Deepest due stage wins even without a prior swap entry.
     assert_eq!(
         plan_agent_action(
             &agent,
@@ -2467,12 +2471,12 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             &policy,
             &linux_swap,
             runtime,
+            &identity,
             t(21_600)
         ),
         Some(ProducerAction::Unload)
     );
 
-    // unload_after < after unloads directly without freezing first.
     let mut unload_first = config.clone();
     unload_first.agents.hibernate.unload_after = "10m".into();
     let unload_first_policy = Policy::new(&unload_first, &SeatPolicy::default()).unwrap();
@@ -2486,12 +2490,12 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             &unload_first_policy,
             &linux_swap,
             runtime,
+            &identity,
             t(600),
         ),
         Some(ProducerAction::Unload)
     );
 
-    // unload_after = "off" keeps swap freezing/deepening and never unloads.
     let mut off_cfg = config.clone();
     off_cfg.agents.hibernate.unload_after = "off".into();
     let off_policy = Policy::new(&off_cfg, &SeatPolicy::default()).unwrap();
@@ -2511,6 +2515,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             &off_policy,
             &swap_only,
             runtime,
+            &identity,
             t(21_600)
         ),
         Some(ProducerAction::Swap(SwapAction::Freeze))
@@ -2525,12 +2530,12 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             &off_policy,
             &swap_only,
             runtime,
+            &identity,
             t(21_600),
         ),
         None
     );
 
-    // 2 & 3. Swapless Linux and off-Linux: never freeze; unload at unload_after.
     for reason in ["swap is absent", "Linux cgroup freezing is unavailable"] {
         let unload_only = Admission {
             available: false,
@@ -2548,6 +2553,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
                 &policy,
                 &unload_only,
                 runtime,
+                &identity,
                 t(1_800)
             ),
             None,
@@ -2563,6 +2569,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
                 &policy,
                 &unload_only,
                 runtime,
+                &identity,
                 t(21_599)
             ),
             None,
@@ -2578,6 +2585,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
                 &policy,
                 &unload_only,
                 runtime,
+                &identity,
                 t(21_600)
             ),
             Some(ProducerAction::Unload),
@@ -2585,7 +2593,6 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
         );
     }
 
-    // Already-unloaded entry and active UnloadWakePending marker are skipped.
     let mut unloaded_entry = swap_entry(0);
     unloaded_entry.stage = crate::store::hibernate::Stage::Unloaded;
     unloaded_entry.unloaded_at = Some(t(21_600));
@@ -2599,6 +2606,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             &policy,
             &linux_swap,
             runtime,
+            &identity,
             t(25_000),
         ),
         None
@@ -2621,6 +2629,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             &policy,
             &linux_swap,
             runtime,
+            &identity,
             jiff::Timestamp::now(),
         ),
         None,
@@ -2792,8 +2801,24 @@ fn automatic_unload_via_run_request_enforces_unload_after_and_appends_assist() {
     .unwrap();
     assert!(assists.is_empty());
     assert!(crate::store::hibernate::read(&paths).is_empty());
+    assert!(matches!(
+        read_verdict_record(&verdict_record_path(
+            &runtime,
+            &request.kind,
+            &request.agent_id
+        ))
+        .unload,
+        Some(StageVerdict {
+            class: VerdictClass::Transient { .. },
+            ..
+        })
+    ));
+    let _ = std::fs::remove_file(verdict_record_path(
+        &runtime,
+        &request.kind,
+        &request.agent_id,
+    ));
 
-    // unload_after = "off" blocks automatic unload, while manual --unload still runs.
     let mut off_cfg = config.clone();
     off_cfg.agents.hibernate.unload_after = "off".into();
     let due_agent = make_agent(rested_long);
@@ -2811,6 +2836,11 @@ fn automatic_unload_via_run_request_enforces_unload_after_and_appends_assist() {
     .unwrap();
     assert!(assists.is_empty());
     assert!(crate::store::hibernate::read(&paths).is_empty());
+    let _ = std::fs::remove_file(verdict_record_path(
+        &runtime,
+        &request.kind,
+        &request.agent_id,
+    ));
 
     // Seed a prior swap entry with 4096 bytes reclaimed so we verify delta reporting on transition.
     crate::store::hibernate::record(
@@ -2989,7 +3019,10 @@ fn refused_automatic_unload_falls_through_to_swap_until_the_next_rest() {
     );
 
     let policy = Policy::lenient(&config, &SeatPolicy::default());
-    let plan = |agent: &AgentState, at: jiff::Timestamp| {
+    let pid = std::process::id();
+    let build = crate::build_id::current();
+    let plan = |agent: &AgentState, pane_pid: u32, at: jiff::Timestamp| {
+        let identity = StructuralIdentity::from_agent(agent, &pane, pane_pid, build);
         plan_agent_action(
             agent,
             &[],
@@ -2999,13 +3032,29 @@ fn refused_automatic_unload_falls_through_to_swap_until_the_next_rest() {
             &policy,
             &admission,
             &runtime,
+            &identity,
             at,
         )
     };
+    let verdict = read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+    assert!(matches!(
+        verdict.unload,
+        Some(StageVerdict {
+            class: VerdictClass::Structural { .. },
+            ..
+        })
+    ));
+    assert!(matches!(
+        verdict.swap,
+        Some(StageVerdict {
+            class: VerdictClass::Structural { .. },
+            ..
+        })
+    ));
     assert_eq!(
-        plan(&agent, now),
-        Some(ProducerAction::Swap(SwapAction::Freeze)),
-        "the planner offers the swap stage for the rest of this rest"
+        plan(&agent, pid, now),
+        None,
+        "both unload (NoWrapper) and swap (NoScope) are structurally suppressed"
     );
     let mut rested_again = agent.clone();
     rested_again.last_activity = now + std::time::Duration::from_secs(1);
@@ -3013,10 +3062,26 @@ fn refused_automatic_unload_falls_through_to_swap_until_the_next_rest() {
     assert_eq!(
         plan(
             &rested_again,
+            pid,
+            now + std::time::Duration::from_secs(7 * 3600)
+        ),
+        None,
+        "structural NoWrapper and NoScope stay suppressed on a new rest until identity changes"
+    );
+    assert_eq!(
+        plan(
+            &rested_again,
+            pid + 1,
             now + std::time::Duration::from_secs(7 * 3600)
         ),
         Some(ProducerAction::Unload),
-        "a new rest tries the unload again"
+        "an identity change voids the structural NoWrapper verdict"
+    );
+    execute::clear_verdict_slot(&runtime, &agent.kind, &agent.agent_id, StageSlot::Swap);
+    assert_eq!(
+        plan(&agent, pid, now),
+        Some(ProducerAction::Swap(SwapAction::Freeze)),
+        "when swap is not refused, structural NoWrapper falls through to swap"
     );
 }
 
@@ -3173,9 +3238,15 @@ fn open_session_run_refuses_automatic_unload_as_supervised_run_and_freezes_in_sa
 
         let frozen_flag = std::fs::read_to_string(scope.as_path().join("cgroup.freeze")).unwrap();
         let entries = crate::store::hibernate::read(&paths);
-        let fire_record =
-            read_fire_record(&fire_record_path(&runtime, &agent.kind, &agent.agent_id));
+        let verdict =
+            read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
         let policy = Policy::lenient(&config, &SeatPolicy::default());
+        let identity = StructuralIdentity::from_agent(
+            &agent,
+            &pane,
+            std::process::id(),
+            crate::build_id::current(),
+        );
         let next_plan = plan_agent_action(
             &agent,
             &[],
@@ -3185,12 +3256,13 @@ fn open_session_run_refuses_automatic_unload_as_supervised_run_and_freezes_in_sa
             &policy,
             &admission,
             &runtime,
+            &identity,
             now + std::time::Duration::from_secs(60 * 60),
         );
-        (assists, frozen_flag, entries, fire_record, next_plan)
+        (assists, frozen_flag, entries, verdict, next_plan)
     };
 
-    let (assists, frozen_flag, entries, fire_record, next_plan) = run_case(RunLifecycle::Session);
+    let (assists, frozen_flag, entries, verdict, next_plan) = run_case(RunLifecycle::Session);
     assert_eq!(
         assists.len(),
         2,
@@ -3225,10 +3297,16 @@ fn open_session_run_refuses_automatic_unload_as_supervised_run_and_freezes_in_sa
         "second assist must record the swap freeze: {assists:?}"
     );
     assert!(
-        fire_record.unload_refused_at.is_some(),
-        "unload refusal timestamp must be recorded"
+        matches!(
+            verdict.unload,
+            Some(StageVerdict {
+                class: VerdictClass::RestScoped,
+                ..
+            })
+        ),
+        "unload SupervisedRun must be recorded as RestScoped: {verdict:?}"
     );
-    assert_eq!(fire_record.hold, None);
+    assert_eq!(verdict.swap, None);
     assert_eq!(frozen_flag, "1");
     assert_eq!(entries.len(), 1, "{entries:?}");
     assert_eq!(entries[0].stage(), Stage::Swap);
@@ -3241,13 +3319,23 @@ fn open_session_run_refuses_automatic_unload_as_supervised_run_and_freezes_in_sa
         "after SupervisedRun refusal and freeze, the next due pass deepens instead of retrying unload"
     );
 
-    let (turn_assists, turn_frozen_flag, turn_entries, turn_fire_record, _) =
+    let (turn_assists, turn_frozen_flag, turn_entries, turn_verdict, _) =
         run_case(RunLifecycle::Turn);
     assert!(
         turn_assists.is_empty(),
-        "open Turn run refuses silently as OpenRun without SupervisedRun or freeze: {turn_assists:?}"
+        "open Turn run refuses as OpenRun without an assist: {turn_assists:?}"
     );
-    assert_eq!(turn_fire_record.unload_refused_at, None);
+    assert!(
+        matches!(
+            turn_verdict.unload,
+            Some(StageVerdict {
+                class: VerdictClass::Transient { attempts: 1, .. },
+                ..
+            })
+        ),
+        "open Turn run must record a transient verdict in unload slot: {turn_verdict:?}"
+    );
+    assert_eq!(turn_verdict.swap, None);
     assert_eq!(turn_frozen_flag, "0");
     assert!(turn_entries.is_empty(), "{turn_entries:?}");
 }
@@ -3648,5 +3736,754 @@ fn decide_holds_on_active_focus_anchor_without_focused_scope() {
         decision(&store, &agent, &policy, &scope, 2_000),
         Verdict::Hold(Hold::Focused),
         "decide must honor an active focus anchor even when ScopeView::focused is false"
+    );
+}
+
+#[test]
+fn transient_backoff_doubles_from_initial_and_caps_at_max() {
+    let cases = [
+        (0, 60),
+        (1, 60),
+        (2, 120),
+        (3, 240),
+        (4, 480),
+        (5, 900),
+        (6, 900),
+        (u32::MAX, 900),
+    ];
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|&(attempts, _)| (attempts, transient_backoff(attempts).as_secs()))
+        .collect();
+    assert_eq!(actual, cases);
+}
+
+#[test]
+fn verdict_classes_suppress_and_clear_by_identity_backoff_and_rest() {
+    let (_dir, store, mut agent, _policy, _scope) = decision_fixture();
+    let runtime = store.runtime_paths();
+    let pane: PaneId = "tmux:%3".parse().unwrap();
+    let mut pane_ref = crate::pane::PaneRef::from_id(pane.clone());
+    pane_ref.pane_process_start = Some(jiff::Timestamp::from_second(500).unwrap());
+    agent.pane = Some(pane_ref);
+    agent.runtime_owner = Some(crate::pane::RuntimeOwner::new(
+        crate::pane::RuntimeOwnerKind::Agent,
+        "owner-1",
+        700,
+        Some("ns:1:100".into()),
+    ));
+    let mut config = MachineConfig::default();
+    config.agents.hibernate.after = "30m".into();
+    config.agents.hibernate.deep_after = "120m".into();
+    config.agents.hibernate.unload_after = "6h".into();
+    let policy = Policy::new(&config, &SeatPolicy::default()).unwrap();
+    let both = Admission {
+        available: true,
+        reason: None,
+        unload_available: true,
+        unload_reason: None,
+    };
+    let t = |secs: i64| jiff::Timestamp::from_second(1_000 + secs).unwrap();
+    let base_id = StructuralIdentity::from_agent(&agent, &pane, 42, Some("build-a"));
+
+    execute::record_verdict_slot(
+        runtime,
+        &agent.kind,
+        &agent.agent_id,
+        StageSlot::Swap,
+        StageVerdict {
+            reason: "NoScope".into(),
+            recorded_at: t(1_800),
+            class: VerdictClass::Structural {
+                identity: base_id.clone(),
+            },
+        },
+    );
+    assert_eq!(
+        plan_agent_action(
+            &agent,
+            &[],
+            None,
+            &pane,
+            false,
+            &policy,
+            &both,
+            runtime,
+            &base_id,
+            t(1_800),
+        ),
+        None,
+        "swap-structural NoScope must suppress freeze"
+    );
+    assert_eq!(
+        plan_agent_action(
+            &agent,
+            &[],
+            None,
+            &pane,
+            false,
+            &policy,
+            &both,
+            runtime,
+            &base_id,
+            t(21_600),
+        ),
+        Some(ProducerAction::Unload),
+        "swap-structural NoScope must still unload at unload_after"
+    );
+
+    let mut new_rest = agent.clone();
+    new_rest.last_activity = t(2_000);
+    new_rest.turn_ended_at = Some(t(2_000));
+    let new_rest_id = StructuralIdentity::from_agent(&new_rest, &pane, 42, Some("build-a"));
+    assert_eq!(
+        plan_agent_action(
+            &new_rest,
+            &[],
+            None,
+            &pane,
+            false,
+            &policy,
+            &both,
+            runtime,
+            &new_rest_id,
+            t(3_800),
+        ),
+        None,
+        "a new rest alone must not void a structural verdict"
+    );
+
+    let mut daemon_owner_agent = agent.clone();
+    daemon_owner_agent.runtime_owner = Some(crate::pane::RuntimeOwner::new(
+        crate::pane::RuntimeOwnerKind::Daemon,
+        "daemon-1",
+        999,
+        Some("ns:1:999".into()),
+    ));
+    let daemon_id_1 =
+        StructuralIdentity::from_agent(&daemon_owner_agent, &pane, 42, Some("build-a"));
+    daemon_owner_agent.runtime_owner = Some(crate::pane::RuntimeOwner::new(
+        crate::pane::RuntimeOwnerKind::Daemon,
+        "daemon-2",
+        1000,
+        Some("ns:1:1000".into()),
+    ));
+    let daemon_id_2 =
+        StructuralIdentity::from_agent(&daemon_owner_agent, &pane, 42, Some("build-a"));
+    assert_eq!(
+        daemon_id_1, daemon_id_2,
+        "non-Agent runtime owners must not enter structural identity"
+    );
+
+    let identity_mutations: [(&str, StructuralIdentity); 7] = [
+        ("pane_id", {
+            let other_pane: PaneId = "tmux:%99".parse().unwrap();
+            StructuralIdentity::from_agent(&agent, &other_pane, 42, Some("build-a"))
+        }),
+        (
+            "pane_pid",
+            StructuralIdentity::from_agent(&agent, &pane, 43, Some("build-a")),
+        ),
+        ("epoch", {
+            let mut a = agent.clone();
+            a.epoch += 1;
+            StructuralIdentity::from_agent(&a, &pane, 42, Some("build-a"))
+        }),
+        ("owner_pid", {
+            let mut a = agent.clone();
+            a.runtime_owner.as_mut().unwrap().pid = 701;
+            StructuralIdentity::from_agent(&a, &pane, 42, Some("build-a"))
+        }),
+        ("owner_process_start", {
+            let mut a = agent.clone();
+            a.runtime_owner.as_mut().unwrap().process_start = Some("ns:1:200".into());
+            StructuralIdentity::from_agent(&a, &pane, 42, Some("build-a"))
+        }),
+        ("pane_process_start", {
+            let mut a = agent.clone();
+            a.pane.as_mut().unwrap().pane_process_start =
+                Some(jiff::Timestamp::from_second(501).unwrap());
+            StructuralIdentity::from_agent(&a, &pane, 42, Some("build-a"))
+        }),
+        (
+            "build_id",
+            StructuralIdentity::from_agent(&agent, &pane, 42, Some("build-b")),
+        ),
+    ];
+    let mut mutation_results = Vec::new();
+    for (field, mutated) in &identity_mutations {
+        let planned = plan_agent_action(
+            &agent,
+            &[],
+            None,
+            &pane,
+            false,
+            &policy,
+            &both,
+            runtime,
+            mutated,
+            t(1_800),
+        );
+        mutation_results.push((*field, planned));
+    }
+    let expected_mutations: Vec<_> = identity_mutations
+        .iter()
+        .map(|(field, _)| (*field, Some(ProducerAction::Swap(SwapAction::Freeze))))
+        .collect();
+    assert_eq!(mutation_results, expected_mutations);
+
+    execute::clear_verdict_slot(runtime, &agent.kind, &agent.agent_id, StageSlot::Swap);
+    execute::record_verdict_slot(
+        runtime,
+        &agent.kind,
+        &agent.agent_id,
+        StageSlot::Unload,
+        StageVerdict {
+            reason: Hold::SupervisedRun.reason(),
+            recorded_at: t(21_600),
+            class: VerdictClass::RestScoped,
+        },
+    );
+    assert_eq!(
+        plan_agent_action(
+            &agent,
+            &[],
+            None,
+            &pane,
+            false,
+            &policy,
+            &both,
+            runtime,
+            &base_id,
+            t(21_600),
+        ),
+        Some(ProducerAction::Swap(SwapAction::Freeze)),
+        "unload-rest-scoped suppresses unload and falls through to swap"
+    );
+    let mut rested_later = agent.clone();
+    rested_later.last_activity = t(21_601);
+    rested_later.turn_ended_at = Some(t(21_601));
+    assert_eq!(
+        plan_agent_action(
+            &rested_later,
+            &[],
+            None,
+            &pane,
+            false,
+            &policy,
+            &both,
+            runtime,
+            &base_id,
+            t(43_201),
+        ),
+        Some(ProducerAction::Unload),
+        "new rest clears rest-scoped unload verdict"
+    );
+
+    execute::clear_verdict_slot(runtime, &agent.kind, &agent.agent_id, StageSlot::Unload);
+    let expected_delays = [60_i64, 120, 240, 480, 900, 900];
+    let mut now = t(1_800);
+    let mut observed = Vec::new();
+    for (idx, &delay) in expected_delays.iter().enumerate() {
+        execute::record_transient_verdict(
+            runtime,
+            &agent.kind,
+            &agent.agent_id,
+            StageSlot::Swap,
+            "ForeignProcess",
+            Some(rested_at(&agent)),
+            now,
+        );
+        let before = plan_agent_action(
+            &agent,
+            &[],
+            None,
+            &pane,
+            false,
+            &policy,
+            &both,
+            runtime,
+            &base_id,
+            now + std::time::Duration::from_secs((delay - 1) as u64),
+        );
+        let at_due = plan_agent_action(
+            &agent,
+            &[],
+            None,
+            &pane,
+            false,
+            &policy,
+            &both,
+            runtime,
+            &base_id,
+            now + std::time::Duration::from_secs(delay as u64),
+        );
+        observed.push((idx + 1, before.is_none(), at_due.is_some()));
+        now += std::time::Duration::from_secs(delay as u64);
+    }
+    let expected_backoff: Vec<_> = (1..=expected_delays.len())
+        .map(|attempt| (attempt, true, true))
+        .collect();
+    assert_eq!(observed, expected_backoff);
+
+    let mut reset_agent = agent.clone();
+    reset_agent.last_activity = now + std::time::Duration::from_secs(1);
+    reset_agent.turn_ended_at = Some(reset_agent.last_activity);
+    let after_rest = reset_agent.last_activity + std::time::Duration::from_secs(1_800);
+    assert_eq!(
+        plan_agent_action(
+            &reset_agent,
+            &[],
+            None,
+            &pane,
+            false,
+            &policy,
+            &both,
+            runtime,
+            &base_id,
+            after_rest,
+        ),
+        Some(ProducerAction::Swap(SwapAction::Freeze)),
+        "new rest voids transient verdict"
+    );
+    execute::record_transient_verdict(
+        runtime,
+        &reset_agent.kind,
+        &reset_agent.agent_id,
+        StageSlot::Swap,
+        "ForeignProcess",
+        Some(rested_at(&reset_agent)),
+        after_rest,
+    );
+    let record = read_verdict_record(&verdict_record_path(
+        runtime,
+        &reset_agent.kind,
+        &reset_agent.agent_id,
+    ));
+    assert!(
+        matches!(
+            record.swap,
+            Some(StageVerdict {
+                class: VerdictClass::Transient { attempts: 1, retry_at },
+                ..
+            }) if retry_at == after_rest + std::time::Duration::from_secs(60)
+        ),
+        "new rest resets transient backoff attempts to 1 (60s): {record:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
+    use crate::proc::cgroup::{CgroupErr, ReclaimReport};
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let id = WorkspaceId::from_project_root(&project);
+    let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+    let runtime = crate::RuntimePaths::under(id.clone(), &dir.path().join("rt")).unwrap();
+    let store = Store::open(paths.clone(), runtime.clone()).unwrap();
+    let pane: PaneId = "tmux:%30".parse().unwrap();
+    let now = jiff::Timestamp::now();
+    let rested = now - std::time::Duration::from_secs(3_600);
+    let mut agent = AgentState::seed(
+        AgentKind::new_unchecked("claude"),
+        "verdict-outcomes".into(),
+        crate::agents::AgentStatus::Idle,
+        rested,
+    );
+    agent.turn_ended_at = Some(rested);
+    let mut config = MachineConfig::default();
+    config.agents.hibernate.after = "1m".into();
+    config.agents.hibernate.deep_after = "2m".into();
+    config.agents.hibernate.unload_after = "off".into();
+    Admission {
+        available: true,
+        reason: None,
+        unload_available: false,
+        unload_reason: Some("off".into()),
+    }
+    .publish(&runtime)
+    .unwrap();
+
+    let make_snap = |agents: Vec<AgentState>, pid: Option<u32>| {
+        let mut snap =
+            crate::store::snapshot::SidebarSnapshot::build_with_agents(id.clone(), agents, now);
+        snap.project_root = Some(project.clone());
+        if let Some(pid) = pid {
+            std::sync::Arc::make_mut(&mut snap.agent_panes).push(
+                crate::store::snapshot::PaneAgent {
+                    checkout: None,
+                    root_lane: false,
+                    lane: None,
+                    kind: agent.kind.clone(),
+                    kind_ordinal: None,
+                    name: None,
+                    name_explicit: false,
+                    profile: None,
+                    role: None,
+                    channel: None,
+                    agent_id: Some(agent.agent_id.clone()),
+                    pane_id: pane.clone(),
+                    pane_pid: Some(pid),
+                    worktree_path: None,
+                    worktree_branch: None,
+                },
+            );
+        }
+        snap
+    };
+    let request = HibernateHelperRequest {
+        workspace_id: id.clone(),
+        kind: agent.kind.clone(),
+        agent_id: agent.agent_id.clone(),
+        pane_id: pane.clone(),
+        label: "@worker".into(),
+        root_pid: 42,
+        idle_secs: 3_600,
+    };
+    let clear = || {
+        let _ = std::fs::remove_file(verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+    };
+
+    let uid = nix::unistd::Uid::current().as_raw();
+    let scope = ScopePath::from_cgroup(
+        dir.path(),
+        &format!(
+            "0::/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{}verdict.scope",
+            scope_prefix(&id)
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(scope.as_path()).unwrap();
+    std::fs::write(scope.as_path().join("cgroup.freeze"), "0").unwrap();
+    std::fs::write(scope.as_path().join("cgroup.events"), "frozen 1\n").unwrap();
+    std::fs::write(
+        scope.as_path().join("memory.stat"),
+        "anon 600\nfile 20\nworkingset_refault_anon 0\nworkingset_refault_file 0\n",
+    )
+    .unwrap();
+
+    let mut summary = Vec::new();
+
+    clear();
+    let missing_snap = make_snap(vec![], None);
+    let mut assists = Vec::new();
+    execute::run_request_with_swap(
+        &store,
+        Some(&project),
+        &missing_snap,
+        &request,
+        &config,
+        None,
+        || Ok(missing_snap.clone()),
+        |r| assists.push(r),
+        |_, _, _, _| unreachable!(),
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    let v = read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+    summary.push((
+        "agent_missing",
+        matches!(
+            v.swap,
+            Some(StageVerdict {
+                class: VerdictClass::Transient { .. },
+                ..
+            })
+        ),
+        assists.len(),
+    ));
+
+    clear();
+    let mismatch_snap = make_snap(vec![agent.clone()], Some(99));
+    let mut assists = Vec::new();
+    execute::run_request_with_swap(
+        &store,
+        Some(&project),
+        &mismatch_snap,
+        &request,
+        &config,
+        None,
+        || Ok(mismatch_snap.clone()),
+        |r| assists.push(r),
+        |_, _, _, _| unreachable!(),
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    let v = read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+    summary.push((
+        "pane_mismatch",
+        matches!(
+            v.swap,
+            Some(StageVerdict {
+                class: VerdictClass::Transient { .. },
+                ..
+            })
+        ),
+        assists.len(),
+    ));
+
+    clear();
+    let snap = make_snap(vec![agent.clone()], Some(42));
+    let mut assists = Vec::new();
+    execute::run_request_with_swap(
+        &store,
+        Some(&project),
+        &snap,
+        &request,
+        &config,
+        None,
+        || Ok(snap.clone()),
+        |r| assists.push(r),
+        |_, _, _, focused| ScopeView {
+            scope: None,
+            provider_pid: 0,
+            members: vec![],
+            parents: Default::default(),
+            focused,
+        },
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    let v = read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+    summary.push((
+        "no_scope",
+        matches!(
+            v.swap,
+            Some(StageVerdict {
+                class: VerdictClass::Structural { .. },
+                ..
+            })
+        ),
+        assists.len(),
+    ));
+
+    clear();
+    let mut assists = Vec::new();
+    execute::run_request_with_swap(
+        &store,
+        Some(&project),
+        &snap,
+        &request,
+        &config,
+        None,
+        || Ok(snap.clone()),
+        |r| assists.push(r),
+        |_, _, _, focused| ScopeView {
+            scope: Some(scope.clone()),
+            provider_pid: 42,
+            members: vec![42, 99],
+            parents: [(42, ("claude".into(), 1)), (99, ("stray".into(), 1))].into(),
+            focused,
+        },
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    let v = read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+    summary.push((
+        "foreign_process",
+        matches!(
+            v.swap,
+            Some(StageVerdict {
+                class: VerdictClass::Transient { .. },
+                ..
+            })
+        ),
+        assists.len(),
+    ));
+
+    clear();
+    let mut focused_snap = snap.clone();
+    focused_snap.focused_pane = Some(pane.clone());
+    let mut assists = Vec::new();
+    execute::run_request_with_swap(
+        &store,
+        Some(&project),
+        &snap,
+        &request,
+        &config,
+        None,
+        || Ok(focused_snap.clone()),
+        |r| assists.push(r),
+        |_, _, _, focused| ScopeView {
+            scope: Some(scope.clone()),
+            provider_pid: 42,
+            members: vec![42],
+            parents: [(42, ("claude".into(), 1))].into(),
+            focused,
+        },
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    let v = read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+    summary.push((
+        "recheck_focused",
+        matches!(
+            v.swap,
+            Some(StageVerdict {
+                class: VerdictClass::Transient { .. },
+                ..
+            })
+        ),
+        assists.len(),
+    ));
+
+    clear();
+    let mut assists = Vec::new();
+    let err = execute::run_request_with_swap(
+        &store,
+        Some(&project),
+        &snap,
+        &request,
+        &config,
+        None,
+        || Ok(snap.clone()),
+        |r| assists.push(r),
+        |_, _, _, focused| ScopeView {
+            scope: Some(scope.clone()),
+            provider_pid: 42,
+            members: vec![42],
+            parents: [(42, ("claude".into(), 1))].into(),
+            focused,
+        },
+        |_, _| Err(CgroupErr::FreezeTimeout),
+    );
+    assert!(err.is_err());
+    let v = read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+    summary.push((
+        "freeze_error",
+        matches!(
+            v.swap,
+            Some(StageVerdict {
+                class: VerdictClass::Transient { .. },
+                ..
+            })
+        ),
+        assists.len(),
+    ));
+
+    clear();
+    crate::store::hibernate::record(
+        &paths,
+        crate::store::hibernate::Entry {
+            kind: agent.kind.clone(),
+            agent_id: agent.agent_id.clone(),
+            pane_id: pane.clone(),
+            scope: PathBuf::from("/invalid/scope/path"),
+            provider_pid: 42,
+            frozen_at: rested,
+            anon_at_freeze: 600,
+            step: 0,
+            wake_error: None,
+            reclaimed_bytes: 300,
+            stage: crate::store::hibernate::Stage::Swap,
+            unloaded_at: None,
+            wrapper_pid: None,
+            wrapper_start: None,
+        },
+    )
+    .unwrap();
+    let mut assists = Vec::new();
+    let err = execute::run_request_with_swap(
+        &store,
+        Some(&project),
+        &snap,
+        &request,
+        &config,
+        None,
+        || Ok(snap.clone()),
+        |r| assists.push(r),
+        |_, _, _, _| unreachable!(),
+        |_, _| {
+            Ok(ReclaimReport {
+                before: 100,
+                after: 50,
+            })
+        },
+    );
+    assert!(err.is_err());
+    let v = read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+    summary.push((
+        "recorded_scope_err",
+        matches!(
+            v.swap,
+            Some(StageVerdict {
+                class: VerdictClass::Transient { .. },
+                ..
+            })
+        ),
+        assists.len(),
+    ));
+
+    clear();
+    let valid_scope = ScopePath::from_cgroup(
+        Path::new("/sys/fs/cgroup"),
+        &format!(
+            "0::/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{}missing.scope",
+            scope_prefix(&id)
+        ),
+    )
+    .unwrap();
+    crate::store::hibernate::record(
+        &paths,
+        crate::store::hibernate::Entry {
+            kind: agent.kind.clone(),
+            agent_id: agent.agent_id.clone(),
+            pane_id: pane.clone(),
+            scope: valid_scope.as_path().to_path_buf(),
+            provider_pid: 42,
+            frozen_at: rested,
+            anon_at_freeze: 600,
+            step: 0,
+            wake_error: None,
+            reclaimed_bytes: 300,
+            stage: crate::store::hibernate::Stage::Swap,
+            unloaded_at: None,
+            wrapper_pid: None,
+            wrapper_start: None,
+        },
+    )
+    .unwrap();
+    let mut assists = Vec::new();
+    execute::run_request_with_swap(
+        &store,
+        Some(&project),
+        &snap,
+        &request,
+        &config,
+        None,
+        || Ok(snap.clone()),
+        |r| assists.push(r),
+        |_, _, _, _| unreachable!(),
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    let v = read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+    summary.push((
+        "deepen_none",
+        matches!(
+            v.swap,
+            Some(StageVerdict {
+                class: VerdictClass::Transient { .. },
+                ..
+            })
+        ),
+        assists.len(),
+    ));
+
+    assert_eq!(
+        summary,
+        vec![
+            ("agent_missing", true, 0),
+            ("pane_mismatch", true, 0),
+            ("no_scope", true, 1),
+            ("foreign_process", true, 1),
+            ("recheck_focused", true, 0),
+            ("freeze_error", true, 1),
+            ("recorded_scope_err", true, 1),
+            ("deepen_none", true, 0),
+        ]
     );
 }

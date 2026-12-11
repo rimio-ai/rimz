@@ -1,0 +1,500 @@
+use super::*;
+
+#[test]
+fn exec_wrapper_argv_names_rimz_by_any_path() {
+    let argv = |program: &str| -> Vec<String> {
+        [program, "agents", "exec", "--", "claude"]
+            .map(String::from)
+            .to_vec()
+    };
+    for program in [
+        "rimz",
+        "/usr/local/bin/rimz",
+        "./target/debug/rimz",
+        "target/debug/rimz",
+    ] {
+        assert!(is_rimz_exec_argv(&argv(program)), "{program}");
+    }
+    assert!(!is_rimz_exec_argv(&argv("./target/debug/rimz-dev")));
+}
+
+#[test]
+fn an_automatic_unloads_assist_is_claimed_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = WorkspaceId::from_project_root(dir.path());
+    let runtime = crate::RuntimePaths::under(id, dir.path()).unwrap();
+    let kind = AgentKind::new_unchecked("claude");
+    let agent_id = AgentSessionId::from("sess-1");
+    assert!(
+        claim_unload_assist(&runtime, &kind, &agent_id, 500).is_none(),
+        "a manual unload records no claim"
+    );
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &unload_count_path(&runtime, &kind, &agent_id),
+        &UnloadCount {
+            kind: kind.clone(),
+            agent_id: agent_id.clone(),
+            label: "@worker".into(),
+            idle_secs: 60,
+            prior_reclaimed: 200,
+        },
+    )
+    .unwrap();
+    let assist = claim_unload_assist(&runtime, &kind, &agent_id, 500).expect("first claim");
+    assert!(matches!(
+        assist.assist,
+        Assist::Hibernate {
+            unloaded: true,
+            reclaimed_bytes: Some(300),
+            ..
+        }
+    ));
+    assert!(
+        claim_unload_assist(&runtime, &kind, &agent_id, 500).is_none(),
+        "the wrapper and the helper never both count one unload"
+    );
+}
+
+#[test]
+fn current_focus_intent_holds_before_the_published_frame_catches_up() {
+    use crate::mux::focus_anchor::{FocusAnchor, FocusIntentState, FocusOrigin};
+    let dir = tempfile::tempdir().unwrap();
+    let id = WorkspaceId::from_project_root(dir.path());
+    let runtime = crate::RuntimePaths::under(id.clone(), dir.path()).unwrap();
+    let pane: PaneId = "tmux:%3".parse().unwrap();
+    let now = crate::utils::time::unix_now_ms();
+    let snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        id,
+        vec![],
+        jiff::Timestamp::now(),
+    );
+    let anchor = FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "room".into(),
+        pane_id: pane.clone(),
+        origin: FocusOrigin::User,
+        repair_generation: None,
+        input_at_ms: None,
+        issued_at_ms: now,
+        applied_at_ms: None,
+        state: FocusIntentState::Requested,
+        pre_action: vec![],
+        source_pane: None,
+        placement: None,
+        order: None,
+    };
+    crate::mux::focus_anchor::store(&runtime, &anchor).unwrap();
+    assert!(
+        pane_focused(&runtime, &snapshot, &pane),
+        "locked decision must see focus intent absent from the raw store snapshot"
+    );
+}
+
+fn fixture() -> (
+    tempfile::TempDir,
+    crate::StatePaths,
+    crate::RuntimePaths,
+    ScopePath,
+    Entry,
+    HibernateHelperRequest,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let id = WorkspaceId::from_project_root(dir.path());
+    let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+    let runtime = crate::RuntimePaths::under(id.clone(), &dir.path().join("runtime")).unwrap();
+    let uid = nix::unistd::Uid::current().as_raw();
+    let scope = ScopePath::from_cgroup(
+        dir.path(),
+        &format!(
+            "0::/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{}test.scope",
+            scope_prefix(&id)
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(scope.as_path()).unwrap();
+    std::fs::write(scope.as_path().join("cgroup.freeze"), "0").unwrap();
+    std::fs::write(scope.as_path().join("cgroup.events"), "frozen 1\n").unwrap();
+    std::fs::write(
+        scope.as_path().join("memory.stat"),
+        "anon 600\nfile 20\nworkingset_refault_anon 0\nworkingset_refault_file 0\n",
+    )
+    .unwrap();
+    let request = HibernateHelperRequest {
+        workspace_id: id,
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "session".into(),
+        pane_id: "tmux:%3".parse().unwrap(),
+        label: "@coder".into(),
+        root_pid: 10,
+        idle_secs: 600,
+    };
+    let entry = Entry {
+        kind: request.kind.clone(),
+        agent_id: request.agent_id.clone(),
+        pane_id: request.pane_id.clone(),
+        scope: scope.as_path().into(),
+        provider_pid: 10,
+        frozen_at: jiff::Timestamp::UNIX_EPOCH,
+        anon_at_freeze: 0,
+        step: 0,
+        wake_error: None,
+        reclaimed_bytes: 0,
+        stage: Stage::Swap,
+        unloaded_at: None,
+        wrapper_pid: None,
+        wrapper_start: None,
+    };
+    (dir, paths, runtime, scope, entry, request)
+}
+
+#[test]
+fn wake_during_reclaim_waits_for_publication_and_thaws() {
+    let (dir, paths, _runtime, scope, entry, _request) = fixture();
+    std::thread::scope(|threads| {
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let pane = entry.pane_id.clone();
+        freeze_and_record_with(
+            &paths,
+            entry,
+            &scope,
+            HibernateConfig::default().schedule().unwrap(),
+            || Ok(true),
+            |_| {
+                let paths = &paths;
+                let root = dir.path();
+                threads.spawn(move || {
+                    started_tx.send(()).unwrap();
+                    let result = super::super::wake::wake_pane_in(paths, &pane, root);
+                    done_tx.send(result).unwrap();
+                });
+                started_rx.recv().unwrap();
+                assert!(
+                    done_rx
+                        .recv_timeout(std::time::Duration::from_millis(100))
+                        .is_err()
+                );
+                Ok(ReclaimReport {
+                    before: 400,
+                    after: 100,
+                })
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            done_rx.recv().unwrap().unwrap(),
+            super::super::wake::Woken::Thawed { .. }
+        ));
+    });
+    assert_eq!(
+        std::fs::read_to_string(scope.as_path().join("cgroup.freeze")).unwrap(),
+        "0"
+    );
+    assert!(crate::store::hibernate::read(&paths).is_empty());
+}
+
+#[test]
+fn record_is_published_only_after_freeze_and_successful_reclaim() {
+    let (_dir, paths, _runtime, scope, entry, _request) = fixture();
+    let report = freeze_and_record_with(
+        &paths,
+        entry,
+        &scope,
+        HibernateConfig::default().schedule().unwrap(),
+        || Ok(true),
+        |bytes| {
+            assert_eq!(bytes, 300);
+            assert_eq!(
+                std::fs::read_to_string(scope.as_path().join("cgroup.freeze")).unwrap(),
+                "1"
+            );
+            assert!(crate::store::hibernate::read(&paths).is_empty());
+            Ok(ReclaimReport {
+                before: 400,
+                after: 100,
+            })
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let records = crate::store::hibernate::read(&paths);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].reclaimed_bytes, 300);
+    assert_eq!(records[0].anon_at_freeze, 600);
+    assert_eq!(records[0].step, 0);
+    assert!(records[0].frozen_at > jiff::Timestamp::UNIX_EPOCH);
+    assert_eq!(
+        report,
+        ReclaimReport {
+            before: 400,
+            after: 100
+        }
+    );
+}
+
+#[test]
+fn reclaim_and_publication_failures_thaw_without_a_record() {
+    for publication in [false, true] {
+        let (_dir, paths, _runtime, scope, entry, _request) = fixture();
+        if publication {
+            std::fs::create_dir_all(&paths.hibernation).unwrap();
+        }
+        let result = freeze_and_record_with(
+            &paths,
+            entry,
+            &scope,
+            HibernateConfig::default().schedule().unwrap(),
+            || Ok(true),
+            |_| {
+                if publication {
+                    Ok(ReclaimReport {
+                        before: 400,
+                        after: 100,
+                    })
+                } else {
+                    Err(std::io::Error::other("reclaim failed").into())
+                }
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read_to_string(scope.as_path().join("cgroup.freeze")).unwrap(),
+            "0"
+        );
+        assert!(crate::store::hibernate::read(&paths).is_empty());
+    }
+}
+
+#[test]
+fn assists_for_holds_are_paced_by_changes_in_reason() {
+    let (_dir, _paths, runtime, _scope, _entry, request) = fixture();
+    let now = jiff::Timestamp::from_second(1_000).unwrap();
+    let id = StructuralIdentity {
+        pane_id: request.pane_id.clone(),
+        pane_pid: request.root_pid,
+        epoch: 0,
+        owner_pid: None,
+        owner_process_start: None,
+        pane_process_start: None,
+        build_id: Some("b1".into()),
+    };
+    let swap_noscope = || StageVerdict {
+        reason: "NoScope".into(),
+        recorded_at: now,
+        class: VerdictClass::Structural {
+            identity: id.clone(),
+        },
+    };
+    let unload_nowrapper = || StageVerdict {
+        reason: Hold::NoWrapper.reason(),
+        recorded_at: now,
+        class: VerdictClass::Structural {
+            identity: id.clone(),
+        },
+    };
+    assert!(record_verdict_slot(
+        &runtime,
+        &request.kind,
+        &request.agent_id,
+        StageSlot::Swap,
+        swap_noscope()
+    ));
+    assert!(!record_verdict_slot(
+        &runtime,
+        &request.kind,
+        &request.agent_id,
+        StageSlot::Swap,
+        swap_noscope()
+    ));
+    assert!(record_verdict_slot(
+        &runtime,
+        &request.kind,
+        &request.agent_id,
+        StageSlot::Unload,
+        unload_nowrapper()
+    ));
+    assert!(!record_verdict_slot(
+        &runtime,
+        &request.kind,
+        &request.agent_id,
+        StageSlot::Swap,
+        swap_noscope()
+    ));
+    assert!(!record_verdict_slot(
+        &runtime,
+        &request.kind,
+        &request.agent_id,
+        StageSlot::Unload,
+        unload_nowrapper()
+    ));
+    assert!(record_transient_verdict(
+        &runtime,
+        &request.kind,
+        &request.agent_id,
+        StageSlot::Swap,
+        "ForeignProcess",
+        None,
+        now
+    ));
+    assert!(!record_transient_verdict(
+        &runtime,
+        &request.kind,
+        &request.agent_id,
+        StageSlot::Swap,
+        "ForeignProcess",
+        None,
+        now
+    ));
+    assert!(record_verdict_slot(
+        &runtime,
+        &request.kind,
+        &request.agent_id,
+        StageSlot::Swap,
+        swap_noscope()
+    ));
+}
+
+#[test]
+fn deepen_advances_once_per_due_step_and_preserves_the_stretch() {
+    let (_dir, paths, _runtime, scope, mut entry, _request) = fixture();
+    entry.anon_at_freeze = 600;
+    entry.reclaimed_bytes = 300;
+    crate::store::hibernate::record(&paths, entry.clone()).unwrap();
+    let schedule = HibernateConfig::default().schedule().unwrap();
+    for (step, seconds, bytes) in [(1, 1800, 400), (2, 3600, 500), (3, 5400, 600)] {
+        let now = jiff::Timestamp::from_second(seconds).unwrap();
+        assert!(
+            deepen_and_record_with(&paths, &entry, &scope, schedule, now, |requested| {
+                assert_eq!(requested, bytes);
+                Ok(ReclaimReport {
+                    before: 100,
+                    after: 50,
+                })
+            })
+            .unwrap()
+            .is_some()
+        );
+        let recorded = crate::store::hibernate::read(&paths).remove(0);
+        assert_eq!(recorded.step, step);
+        assert_eq!(recorded.reclaimed_bytes, 300 + 50 * u64::from(step));
+        assert_eq!(recorded.frozen_at, entry.frozen_at);
+        assert!(
+            deepen_and_record_with(&paths, &entry, &scope, schedule, now, |_| panic!(
+                "duplicate step"
+            ))
+            .unwrap()
+            .is_none()
+        );
+    }
+}
+
+#[test]
+fn equal_schedule_reclaims_all_at_freeze_and_zero_requests_advance() {
+    let (_dir, paths, _runtime, scope, entry, _request) = fixture();
+    let immediate = HibernateConfig {
+        after: "30m".into(),
+        deep_after: "30m".into(),
+        ..Default::default()
+    }
+    .schedule()
+    .unwrap();
+    freeze_and_record_with(
+        &paths,
+        entry,
+        &scope,
+        immediate,
+        || Ok(true),
+        |bytes| {
+            assert_eq!(bytes, 600);
+            Ok(ReclaimReport {
+                before: 600,
+                after: 0,
+            })
+        },
+    )
+    .unwrap();
+    let mut entry = crate::store::hibernate::read(&paths).remove(0);
+    entry.frozen_at = jiff::Timestamp::UNIX_EPOCH;
+    crate::store::hibernate::record(&paths, entry.clone()).unwrap();
+    std::fs::write(
+        scope.as_path().join("memory.stat"),
+        "anon 0\nfile 20\nworkingset_refault_anon 0\nworkingset_refault_file 0\n",
+    )
+    .unwrap();
+    assert!(
+        deepen_and_record_with(
+            &paths,
+            &entry,
+            &scope,
+            HibernateConfig::default().schedule().unwrap(),
+            jiff::Timestamp::from_second(1800).unwrap(),
+            |bytes| {
+                assert_eq!(bytes, 0);
+                Ok(ReclaimReport {
+                    before: 20,
+                    after: 20,
+                })
+            }
+        )
+        .unwrap()
+        .is_some()
+    );
+    assert_eq!(crate::store::hibernate::read(&paths)[0].step, 1);
+}
+
+#[test]
+fn deepen_does_not_republish_after_a_wake_during_reclaim() {
+    let (_dir, paths, _runtime, scope, entry, _request) = fixture();
+    crate::store::hibernate::record(&paths, entry.clone()).unwrap();
+    let result = deepen_and_record_with(
+        &paths,
+        &entry,
+        &scope,
+        HibernateConfig::default().schedule().unwrap(),
+        jiff::Timestamp::from_second(5400).unwrap(),
+        |_| {
+            std::fs::write(scope.as_path().join("cgroup.events"), "frozen 0\n").unwrap();
+            crate::store::hibernate::withdraw(&paths, &entry.kind, &entry.agent_id).unwrap();
+            Ok(ReclaimReport {
+                before: 600,
+                after: 0,
+            })
+        },
+    )
+    .unwrap();
+    assert!(
+        result.is_none(),
+        "a thawed scope must not complete a deepen"
+    );
+    assert!(crate::store::hibernate::read(&paths).is_empty());
+}
+
+#[test]
+fn deepen_withdraws_stale_entries_and_never_recreates_a_woken_entry() {
+    for state in ["thawed", "missing", "withdrawn"] {
+        let (_dir, paths, _runtime, scope, entry, _request) = fixture();
+        crate::store::hibernate::record(&paths, entry.clone()).unwrap();
+        match state {
+            "thawed" => {
+                std::fs::write(scope.as_path().join("cgroup.events"), "frozen 0\n").unwrap()
+            }
+            "missing" => std::fs::remove_dir_all(scope.as_path()).unwrap(),
+            _ => {
+                crate::store::hibernate::withdraw(&paths, &entry.kind, &entry.agent_id).unwrap();
+            }
+        }
+        assert!(
+            deepen_and_record_with(
+                &paths,
+                &entry,
+                &scope,
+                HibernateConfig::default().schedule().unwrap(),
+                jiff::Timestamp::from_second(1800).unwrap(),
+                |_| panic!("stale entry reclaimed")
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(crate::store::hibernate::read(&paths).is_empty(), "{state}");
+    }
+}
