@@ -2113,7 +2113,7 @@ fn held_repaint_reads_no_assist_log_and_refreshes_incrementally_on_ok_and_err() 
     append_assist_line(&rotated, &keepalive_record(now));
     append_assist_line(&active, &keepalive_record(now));
 
-    let mut state = HeldStats::new(false, panel_glyphs(), false, Window::Today, dir.path());
+    let mut state = HeldStats::new(false, panel_glyphs(), false, Window::Week, dir.path());
     let mut out = Vec::new();
     let before_init = rimz::testkit::rotating_log_opens();
     state.accept_refresh(Ok(fixture().0), &mut out).unwrap();
