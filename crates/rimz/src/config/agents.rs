@@ -852,6 +852,15 @@ pub(crate) fn resolve_profile_name<'a>(
     std::borrow::Cow::Borrowed(bare)
 }
 
+pub(crate) fn profile_key_claimed(
+    key: &str,
+    profiles: &ProfilesConfig,
+    subagent_profiles: &ProfilesConfig,
+    has_failed: impl Fn(&str) -> bool,
+) -> bool {
+    profiles.0.contains_key(key) || subagent_profiles.0.contains_key(key) || has_failed(key)
+}
+
 pub(crate) fn qualify_profile_spec<'a>(
     referrer: ProfileReferrer<'_>,
     scope: super::effective::ProfileScope,
@@ -864,11 +873,6 @@ pub(crate) fn qualify_profile_spec<'a>(
     }
     let primary = launch.profiles_for(scope);
     let claims = |key: &str| {
-        if split_embedded_profile(key).is_some() {
-            return launch.profiles.0.contains_key(key)
-                || launch.subagent_profiles.0.contains_key(key)
-                || launch.has_profile_failure(key);
-        }
         if let Some(bare) = split_repo_profile(key)
             && let Some((team, _)) = bare.split_once('.')
         {
@@ -876,12 +880,9 @@ pub(crate) fn qualify_profile_spec<'a>(
                 || launch.profiles.failed(key).is_some()
                 || launch.repo_claims_team(team);
         }
-        let table = if key.contains('.') {
-            &launch.profiles
-        } else {
-            primary
-        };
-        table.0.contains_key(key) || table.failed(key).is_some()
+        profile_key_claimed(key, &launch.profiles, &launch.subagent_profiles, |name| {
+            launch.has_profile_failure(name)
+        })
     };
     let Ok(structure) = crate::harness::spec::parse_layout_structure(raw) else {
         return std::borrow::Cow::Borrowed(raw);
@@ -924,7 +925,7 @@ pub fn workflow_claims_profile(
         return false;
     }
     let key = format!("{workflow}~{bare}");
-    profiles.0.contains_key(&key) || subagent_profiles.0.contains_key(&key) || has_failed(&key)
+    profile_key_claimed(&key, profiles, subagent_profiles, has_failed)
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]

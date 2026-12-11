@@ -4415,17 +4415,8 @@ fn launch_first_line(
     })
 }
 
-/// A launch reports only the failures of the tables its scope resolves from, tiered or not: a
-/// healthy project subagent launches under `--subagent-profile` beside a same-named machine agent
-/// that fails in the project, and an agents launch names its failed agents file over a failed
-/// project subagent of the same name. A name only the other table holds refuses with that table's
-/// failure, its project row over the machine file it shadows. A spec the launch resolves (a
-/// `-fast` name, a fast cell, a permission-mode cell) launches beside a failed subagent row that
-/// another reading of the spec names. A healthy row in the other table shadows its broken
-/// machine file there, so a launch of that name gets the wrong-doorway refusal rather than
-/// that file's error.
 #[test]
-fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
+fn doorway_launches_enforce_cross_namespace_repo_claims_and_scope_failures() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     for (rel, content) in [
@@ -4483,11 +4474,6 @@ fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
             .display()
             .to_string()
     };
-    let twin = format!("{}: follows unknown profile 'nosuch'", agents_file("twin"));
-    let bothns = format!(
-        "{}: follows unknown profile 'nosuch'",
-        agents_file("bothns")
-    );
     let only_agent = format!(
         "{}: follows unknown profile 'nosuch'",
         agents_file("only_agent")
@@ -4503,27 +4489,31 @@ fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
     };
     let into_subagents = "profile `ax` is defined in `agents/`, but `rimz subagents` \
          resolves `subagents/`; move or copy the definition to `subagents/`";
-    let into_agents = "profile `sy` is defined in `subagents/`, but `rimz agents` \
-         resolves `agents/`; launch it with `rimz agents sy --subagent-profile`, or move \
-         or copy the definition to `agents/`";
+    let into_agents = |name: &str| {
+        format!(
+            "profile `{name}` is defined in `subagents/`, but `rimz agents` \
+             resolves `agents/`; launch it with `rimz agents {name} --subagent-profile`, \
+             or move or copy the definition to `agents/`"
+        )
+    };
     let cases = [
         (ProfileScope::Subagents, "bothns", Ok(())),
-        (ProfileScope::Agents, "twin", Err(twin)),
-        (ProfileScope::Agents, "bothns", Err(bothns)),
+        (ProfileScope::Agents, "twin", sub_file("twin")),
+        (ProfileScope::Agents, "bothns", Err(into_agents("bothns"))),
         (ProfileScope::Agents, "only_sub", sub_file("only_sub")),
         (ProfileScope::Agents, "fb,only_sub", sub_file("only_sub")),
         (ProfileScope::Subagents, "only_agent", Err(only_agent)),
         (ProfileScope::Agents, "dup", sub_file("dup")),
-        (ProfileScope::Agents, "fa-fast", Ok(())),
-        (ProfileScope::Agents, "fb-fast", Ok(())),
-        (ProfileScope::Agents, "claude-yolo", Ok(())),
+        (ProfileScope::Agents, "fa-fast", sub_file("fa")),
+        (ProfileScope::Agents, "fb-fast", sub_file("fb-fast")),
+        (ProfileScope::Agents, "claude-yolo", sub_file("claude-yolo")),
         (ProfileScope::Agents, "sx", Ok(())),
         (
             ProfileScope::Subagents,
             "ax",
             Err(into_subagents.to_owned()),
         ),
-        (ProfileScope::Agents, "sy", Err(into_agents.to_owned())),
+        (ProfileScope::Agents, "sy", Err(into_agents("sy"))),
     ];
     let (mut outcomes, mut expected) = (Vec::new(), Vec::new());
     for tier in [None, intern] {
@@ -4570,10 +4560,11 @@ fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
             .next()
             .unwrap_or_default()
             .to_owned()),
-        Err(format!(
-            "{}: follows unknown profile 'nosuch'",
-            home.path().join("subagents/sx.md").display()
-        )),
+        Err(
+            "--subagent-profile takes one profile name defined in subagents/, and \
+             `sx` is defined only in agents/; drop --subagent-profile to launch it"
+                .to_owned()
+        ),
     );
 }
 
@@ -8090,5 +8081,222 @@ fn repo_team_claim_blocks_shadowed_home_seats_at_doorway_and_in_repo_layouts() {
             .next()
             .and_then(|cell| cell.launch.profile.as_deref()),
         Some("other.helper")
+    );
+}
+
+#[test]
+fn repo_profile_claim_is_cross_namespace_at_both_doorways_and_catalog() {
+    use crate::harness::plan::{EmbeddedAdmission, ResolveLaunchError};
+    use crate::harness::spec::LayoutErr;
+    use crate::harness::subagent_policy::{SubagentCatalog, catalog};
+
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    write_test_file(
+        home.path(),
+        "subagents/worker.md",
+        "---\ndescription: Home subagent worker\nharness: claude\n---\nHome worker.\n",
+    );
+    write_test_file(
+        home.path(),
+        "agents/scout.md",
+        "---\ndescription: Home agent scout\nharness: claude\n---\nHome scout.\n",
+    );
+    write_test_file(
+        home.path(),
+        "subagents/broken_a.md",
+        "---\ndescription: Home subagent broken_a\nharness: claude\n---\nHome broken_a.\n",
+    );
+    write_test_file(
+        home.path(),
+        "agents/broken_s.md",
+        "---\ndescription: Home agent broken_s\nharness: claude\n---\nHome broken_s.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/worker.md",
+        "---\ndescription: Repo agent worker\nharness: codex\n---\nRepo worker.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/scout.md",
+        "---\ndescription: Repo subagent scout\nharness: codex\n---\nRepo scout.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/broken_a.md",
+        "---\ndescription: Broken repo agent\nextends: no_such_parent\n---\nBroken.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/broken_s.md",
+        "---\ndescription: Broken repo subagent\nextends: no_such_parent\n---\nBroken.\n",
+    );
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+
+    let machine = MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path())
+        .expect("machine config");
+    let effective = super::load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    let visible = match catalog(
+        None,
+        None,
+        ProfileScope::Agents,
+        &effective.profiles,
+        &effective.subagent_profiles,
+        |key| effective.has_profile_failure(key),
+        |workflow| effective.is_repo_workflow(workflow),
+    ) {
+        SubagentCatalog::Available(rows) => rows.into_iter().map(|r| r.name).collect::<Vec<_>>(),
+        other => panic!("expected available catalog, got {other:?}"),
+    };
+    assert!(!visible.iter().any(|name| name == "worker"), "{visible:?}");
+    assert!(
+        !visible.iter().any(|name| name == "broken_a"),
+        "{visible:?}"
+    );
+    assert!(visible.iter().any(|name| name == "scout"), "{visible:?}");
+
+    assert_eq!(
+        crate::config::qualify_profile_spec(
+            crate::config::ProfileReferrer::Repo,
+            ProfileScope::Subagents,
+            "worker",
+            &effective,
+            &machine.agents.commands,
+        )
+        .as_ref(),
+        "~worker"
+    );
+    assert_eq!(
+        crate::config::qualify_profile_spec(
+            crate::config::ProfileReferrer::Repo,
+            ProfileScope::Agents,
+            "scout",
+            &effective,
+            &machine.agents.commands,
+        )
+        .as_ref(),
+        "~scout"
+    );
+
+    let subagent_err = crate::harness::plan::resolve_launch(
+        &effective,
+        ProfileScope::Subagents,
+        &machine.agents.commands,
+        Some("worker"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
+    )
+    .expect_err("subagent doorway worker must give wrong-doorway refusal");
+    assert!(
+        matches!(
+            subagent_err,
+            ResolveLaunchError::Layout(LayoutErr::ProfileWrongDoorway {
+                ref name,
+                defined_in: "agents",
+                expected_in: "subagents",
+                ..
+            }) if name == "worker"
+        ),
+        "unexpected subagent doorway error: {subagent_err}"
+    );
+
+    let flag_err = crate::harness::plan::check_subagent_profile_spec(
+        &effective,
+        &machine.agents.commands,
+        Some("worker"),
+        EmbeddedAdmission::None,
+    )
+    .expect_err("--subagent-profile worker must refuse as defined only in agents/")
+    .to_string();
+    assert!(flag_err.contains("defined only in agents/"), "{flag_err}");
+
+    let agent_err = crate::harness::plan::resolve_launch(
+        &effective,
+        ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("scout"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
+    )
+    .expect_err("agent doorway scout must give wrong-doorway refusal");
+    assert!(
+        matches!(
+            agent_err,
+            ResolveLaunchError::Layout(LayoutErr::ProfileWrongDoorway {
+                ref name,
+                defined_in: "subagents",
+                expected_in: "agents",
+                ..
+            }) if name == "scout"
+        ),
+        "unexpected agent doorway error: {agent_err}"
+    );
+
+    let broken_sub_err = crate::harness::plan::resolve_launch(
+        &effective,
+        ProfileScope::Subagents,
+        &machine.agents.commands,
+        Some("broken_a"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
+    )
+    .expect_err("broken repo agent must block home subagent namesake at subagent doorway")
+    .to_string();
+    assert!(
+        broken_sub_err.contains("no_such_parent"),
+        "{broken_sub_err}"
+    );
+
+    let broken_agent_err = crate::harness::plan::resolve_launch(
+        &effective,
+        ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("broken_s"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
+    )
+    .expect_err("broken repo subagent must block home agent namesake at agent doorway")
+    .to_string();
+    assert!(
+        broken_agent_err.contains("no_such_parent"),
+        "{broken_agent_err}"
+    );
+
+    let home_sub = crate::harness::plan::resolve_launch(
+        &effective,
+        ProfileScope::Subagents,
+        &machine.agents.commands,
+        Some("worker"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::Machine,
+    )
+    .expect("machine referrer must still reach home subagent worker");
+    assert_eq!(
+        home_sub
+            .layout
+            .agent_cells()
+            .next()
+            .and_then(|cell| cell.launch.profile.as_deref()),
+        Some("worker")
+    );
+
+    let home_agent = crate::harness::plan::resolve_launch(
+        &effective,
+        ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("scout"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::Machine,
+    )
+    .expect("machine referrer must still reach home agent scout");
+    assert_eq!(
+        home_agent
+            .layout
+            .agent_cells()
+            .next()
+            .and_then(|cell| cell.launch.profile.as_deref()),
+        Some("scout")
     );
 }

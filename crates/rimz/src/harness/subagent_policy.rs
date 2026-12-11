@@ -53,7 +53,7 @@ pub fn catalog(
     let referrer =
         crate::config::ProfileReferrer::for_caller(caller_profile, caller_kind, is_repo_workflow);
     let claims = |key: &str| {
-        profiles.0.contains_key(key) || subagent_profiles.0.contains_key(key) || has_failed(key)
+        crate::config::profile_key_claimed(key, profiles, subagent_profiles, &has_failed)
     };
     let admits = |list: &[String], key: &str| {
         list.iter()
