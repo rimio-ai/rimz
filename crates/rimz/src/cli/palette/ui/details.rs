@@ -481,7 +481,7 @@ fn render_new_details(
     }
     cur.rule(buf, theme);
 
-    let active_field = state.field.as_ref().map(|f| f.kind);
+    let active_field = state.active_form_field();
     if let Some(draft) = new_draft {
         for row in &draft.form.rows {
             let active = row.field.is_some() && row.field == active_field;
@@ -599,6 +599,7 @@ fn form_tone_style(tone: &FormTone, theme: &PaletteTheme) -> Style {
         FormTone::Muted => theme.muted(),
         FormTone::Faint => theme.faint(),
         FormTone::Warn => theme.warn(),
+        FormTone::Alarm => theme.alarm(),
         FormTone::Brand(kind) => theme.brand(kind, false),
     }
 }

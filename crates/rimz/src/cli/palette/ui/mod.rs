@@ -290,6 +290,35 @@ pub(super) fn render(
         list::render_launch_ask(buf, layout.list_area, ask, theme);
     } else if let Some(refused) = state.launch_refused_mut() {
         list::render_launch_refused(buf, layout.list_area, refused, theme);
+    } else if state.prompt_editor().is_some() {
+        let profile_name = state
+            .selected_new_row(view.entries)
+            .map(|row| row.profile().name.clone())
+            .unwrap_or_default();
+        let (history_enabled, history_count, editor_name, use_zellij_chord) = state
+            .launch_setup()
+            .map(|setup| {
+                (
+                    setup.prompt_history_enabled,
+                    setup.prompt_history.len(),
+                    setup.editor_name.clone(),
+                    setup.use_zellij_editor_chord,
+                )
+            })
+            .unwrap_or_else(|| (true, 0, "vi".to_owned(), false));
+        let show_cursor = !(state.is_launching() || state.is_checking());
+        let meta = super::prompt_editor::EditorRenderMeta {
+            profile_name: &profile_name,
+            history_enabled,
+            history_count,
+            editor_name: &editor_name,
+            use_zellij_chord,
+            show_cursor,
+            large: layout.large,
+        };
+        if let Some(editor) = state.prompt_editor_mut() {
+            super::prompt_editor::render_prompt_editor(buf, layout.list_area, editor, &meta, theme);
+        }
     } else {
         list::render_list(buf, layout.list_area, state, &view, theme);
     }
@@ -416,6 +445,22 @@ fn render_input(
             "+",
             query_body,
             "plan",
+            0,
+            theme,
+        );
+        return;
+    }
+    if state.prompt_editor().is_some() {
+        let left_limit = area.right().saturating_sub(1);
+        let query_body = state.query.strip_prefix('+').unwrap_or("").trim();
+        render_query_breadcrumb(
+            buf,
+            area.x + 1,
+            y,
+            left_limit,
+            "+",
+            query_body,
+            "prompt",
             0,
             theme,
         );
@@ -903,6 +948,28 @@ fn footer_hints(
                 hint("⏎", "launch"),
             ];
         }
+    }
+    if state.prompt_editor().is_some() {
+        if let Some(block) = new_draft.and_then(|draft| draft.block.as_ref()) {
+            return vec![
+                ("", Cow::Owned(block.hint().to_owned())),
+                hint("esc", "done"),
+            ];
+        }
+        let (use_zellij_chord, history_enabled) =
+            state.launch_setup().map_or((false, true), |setup| {
+                (setup.use_zellij_editor_chord, setup.prompt_history_enabled)
+            });
+        let editor_key = super::prompt_editor::editor_key_label(use_zellij_chord);
+        let mut hints = vec![
+            hint("⏎", "launch"),
+            hint("^j", "newline"),
+            hint(editor_key, "editor"),
+        ];
+        if history_enabled {
+            hints.push(hint("^r", "history"));
+        }
+        return hints;
     }
     if state.is_direct_esc_close() {
         return vec![hint("esc", "close")];

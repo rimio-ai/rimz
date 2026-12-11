@@ -176,7 +176,6 @@ pub(super) enum PickerDisplayRow {
         right_indices: Vec<usize>,
     },
     Info(String),
-    PromptText(String),
 }
 
 impl PickerDisplayRow {
@@ -188,7 +187,7 @@ impl PickerDisplayRow {
             | Self::Effort { selectable_idx, .. }
             | Self::Where { selectable_idx, .. }
             | Self::Option { selectable_idx, .. } => Some(*selectable_idx),
-            Self::Header { .. } | Self::Info(_) | Self::PromptText(_) => None,
+            Self::Header { .. } | Self::Info(_) => None,
         }
     }
 
@@ -251,26 +250,16 @@ pub(super) fn build_picker_view(ctx: &PickerContext<'_>, active: &ActiveField) -
             empty_message: None,
             details_extra: Vec::new(),
         },
-        FormField::Prompt => {
-            let mut rows = vec![PickerDisplayRow::Header {
-                label: "PROMPT".to_owned(),
-                count: None,
-                right_brand: None,
-            }];
-            if !active.text.is_empty() {
-                rows.push(PickerDisplayRow::PromptText(active.text.clone()));
-            }
-            PickerView {
-                rows,
-                choices: Vec::new(),
-                selected: None,
-                checked_index: None,
-                notice: None,
-                invalid_where_name: false,
-                empty_message: None,
-                details_extra: Vec::new(),
-            }
-        }
+        FormField::Prompt => PickerView {
+            rows: Vec::new(),
+            choices: Vec::new(),
+            selected: None,
+            checked_index: None,
+            notice: None,
+            invalid_where_name: false,
+            empty_message: None,
+            details_extra: Vec::new(),
+        },
     }
 }
 

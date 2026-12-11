@@ -942,14 +942,13 @@ fn render_profile_row(
 enum ExpandedPickerRow<'a> {
     Row(&'a PickerDisplayRow),
     WrappedInfo(String),
-    WrappedPrompt(String),
 }
 
 impl ExpandedPickerRow<'_> {
     fn selectable_idx(&self) -> Option<usize> {
         match self {
             Self::Row(row) => row.selectable_idx(),
-            Self::WrappedInfo(_) | Self::WrappedPrompt(_) => None,
+            Self::WrappedInfo(_) => None,
         }
     }
 
@@ -975,11 +974,6 @@ fn render_picker_list(
             PickerDisplayRow::Info(text) => {
                 for line in wrap_lines(text, wrap_w) {
                     expanded.push(ExpandedPickerRow::WrappedInfo(line));
-                }
-            }
-            PickerDisplayRow::PromptText(text) => {
-                for line in wrap_lines(text, wrap_w) {
-                    expanded.push(ExpandedPickerRow::WrappedPrompt(line));
                 }
             }
             other => expanded.push(ExpandedPickerRow::Row(other)),
@@ -1064,9 +1058,6 @@ fn render_picker_row(
     match row {
         ExpandedPickerRow::WrappedInfo(line) => {
             put_truncated(buf, new_content_x, y, row_w, line, theme.muted());
-        }
-        ExpandedPickerRow::WrappedPrompt(line) => {
-            put_truncated(buf, new_content_x, y, row_w, line, theme.body());
         }
         ExpandedPickerRow::Row(inner) => match inner {
             PickerDisplayRow::Header {
@@ -1360,7 +1351,7 @@ fn render_picker_row(
                     );
                 }
             }
-            PickerDisplayRow::Info(_) | PickerDisplayRow::PromptText(_) => {}
+            PickerDisplayRow::Info(_) => {}
         },
     }
 }

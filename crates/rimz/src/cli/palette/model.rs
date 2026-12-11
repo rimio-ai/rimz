@@ -15,6 +15,7 @@ use rimz::launcher::answer_channel::{LaunchAsk, LaunchRefusal};
 use rimz::store::snapshot::{
     ProcessState, SidebarRow, SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup,
 };
+use rimz::tui::text_area::TextAreaOutcome;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::cli::agents_cmd::draft::{
@@ -38,6 +39,7 @@ use super::picker::{
     apply_text_field_to_query, build_picker_view,
 };
 use super::plan::{ExplainChildOutcome, PlanTarget, PlanViewState};
+use super::prompt_editor::PromptEditorState;
 #[cfg(test)]
 pub(super) use super::score::fuzzy_score;
 use super::score::{
@@ -135,6 +137,32 @@ pub(super) struct FooterCommand {
     pub(super) text: String,
     pub(super) prompt: Option<(String, String)>,
     pub(super) enabled: bool,
+}
+
+impl FooterCommand {
+    pub(super) fn from_action(action: &Action, enabled: bool) -> Self {
+        if let Some((prefix, value)) = action.split_trailing_prompt() {
+            if value.contains('\n') {
+                let first_line = value.split('\n').next().unwrap_or("");
+                let preview = format!("{first_line}…");
+                return Self {
+                    text: format!("{prefix}{}", quote_word(&preview)),
+                    prompt: Some((prefix, first_line.to_owned())),
+                    enabled,
+                };
+            }
+            return Self {
+                text: format!("$ {}", action.command_line()),
+                prompt: Some((prefix, value)),
+                enabled,
+            };
+        }
+        Self {
+            text: format!("$ {}", action.command_line()),
+            prompt: None,
+            enabled,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1035,13 +1063,14 @@ pub(super) enum BodyTakeover {
     Plan(Box<PlanViewState>),
     LaunchAsk(Box<LaunchAskState>),
     LaunchRefused(Box<LaunchRefusedState>),
+    PromptEditor(Box<PromptEditorState>),
 }
 
 impl BodyTakeover {
     pub(super) const fn is_full_width(&self) -> bool {
         match self {
             Self::Plan(_) => true,
-            Self::LaunchAsk(_) | Self::LaunchRefused(_) => false,
+            Self::LaunchAsk(_) | Self::LaunchRefused(_) | Self::PromptEditor(_) => false,
         }
     }
 }
@@ -1260,6 +1289,28 @@ impl PaletteState {
         }
     }
 
+    pub(super) fn prompt_editor(&self) -> Option<&PromptEditorState> {
+        match self.takeover.as_ref() {
+            Some(BodyTakeover::PromptEditor(editor)) => Some(editor),
+            _ => None,
+        }
+    }
+
+    pub(super) fn prompt_editor_mut(&mut self) -> Option<&mut PromptEditorState> {
+        match self.takeover.as_mut() {
+            Some(BodyTakeover::PromptEditor(editor)) => Some(editor),
+            _ => None,
+        }
+    }
+
+    pub(super) fn active_form_field(&self) -> Option<FormField> {
+        if self.prompt_editor().is_some() {
+            Some(FormField::Prompt)
+        } else {
+            self.field.as_ref().map(|f| f.kind)
+        }
+    }
+
     pub(super) fn has_launch_takeover(&self) -> bool {
         self.launch_ask().is_some() || self.launch_refused().is_some()
     }
@@ -1278,11 +1329,7 @@ impl PaletteState {
             args: launch_args.to_vec(),
             effect: Effect::Launch,
         };
-        let footer = FooterCommand {
-            text: format!("$ {}", action.command_line()),
-            prompt: action.split_trailing_prompt(),
-            enabled: true,
-        };
+        let footer = FooterCommand::from_action(&action, true);
         self.takeover = Some(BodyTakeover::LaunchAsk(Box::new(LaunchAskState {
             ask,
             selected: 0,
@@ -1346,6 +1393,7 @@ impl PaletteState {
             prompt_bytes,
             preview_error_detail: draft.preview_error_detail,
         };
+        self.commit_prompt_editor();
         self.new_warning_ack = None;
         self.takeover = Some(BodyTakeover::Plan(Box::new(PlanViewState::loading(
             target.clone(),
@@ -1873,6 +1921,9 @@ impl PaletteState {
             self.scroll = 0;
             if !matches!(self.launch, LaunchDataState::Ready(_)) {
                 self.field = None;
+                if self.prompt_editor().is_some() {
+                    self.takeover = None;
+                }
             }
         }
         if self.is_direct_esc_close() {
@@ -2053,6 +2104,36 @@ impl PaletteState {
         let raw = self.query.strip_prefix('+').unwrap_or("");
         let (_, rest) = split_new_query(raw);
         let base_omit = self.omit_opener_place();
+        if let Some(editor) = self.prompt_editor() {
+            let base = self.resolve_draft_for_row(
+                setup,
+                &selected,
+                &opener_place,
+                rest,
+                Some(FormField::Prompt),
+                base_omit,
+            );
+            if !editor.touched {
+                return (Some(base), None);
+            }
+            let preview_raw = apply_text_field_to_query(raw, FormField::Prompt, editor.area.text());
+            let (_, preview_rest) = split_new_query(&preview_raw);
+            let preview_omit = false;
+            let preview = if preview_rest.trim_end() == rest.trim_end() && preview_omit == base_omit
+            {
+                base
+            } else {
+                self.resolve_draft_for_row(
+                    setup,
+                    &selected,
+                    &opener_place,
+                    preview_rest,
+                    Some(FormField::Prompt),
+                    preview_omit,
+                )
+            };
+            return (Some(preview), None);
+        }
         let active = self.field.as_ref();
         let base = self.resolve_draft_for_row(
             setup,
@@ -2218,6 +2299,9 @@ impl PaletteState {
         if matches!(self.takeover, Some(BodyTakeover::LaunchRefused(_))) {
             return self.handle_refused_key(code, modifiers);
         }
+        if matches!(self.takeover, Some(BodyTakeover::PromptEditor(_))) {
+            return self.handle_prompt_editor_key(code, modifiers);
+        }
         if self.field.is_some() {
             return self.handle_field_key(code, modifiers, page_size);
         }
@@ -2340,6 +2424,15 @@ impl PaletteState {
             _ => None,
         }
         .unwrap_or_default();
+        if kind == FormField::Prompt {
+            self.field = None;
+            self.input_mode = InputMode::Typing;
+            self.takeover = Some(BodyTakeover::PromptEditor(Box::new(
+                PromptEditorState::new(&initial_text, return_input_mode),
+            )));
+            self.preview_trigger = PreviewTrigger::QueryIdle;
+            return;
+        }
         let mut active = ActiveField {
             kind,
             text: initial_text,
@@ -2413,6 +2506,121 @@ impl PaletteState {
         let updated_raw = apply_text_field_to_query(raw, active.kind, &active.text);
         self.commit_raw_query(updated_raw, None);
         self.preview_trigger = PreviewTrigger::Immediate;
+    }
+
+    fn commit_prompt_editor(&mut self) {
+        let Some(text) = self
+            .prompt_editor()
+            .filter(|editor| editor.touched)
+            .map(|editor| editor.area.text().to_owned())
+        else {
+            return;
+        };
+        let raw = self.query.strip_prefix('+').unwrap_or("");
+        let updated_raw = apply_text_field_to_query(raw, FormField::Prompt, &text);
+        self.commit_raw_query(updated_raw, None);
+        if let Some(editor) = self.prompt_editor_mut() {
+            editor.touched = false;
+        }
+        self.preview_trigger = PreviewTrigger::Immediate;
+    }
+
+    fn cycle_prompt_editor(&mut self, forward: bool) {
+        let Some(return_input_mode) = self.prompt_editor().map(|editor| editor.return_input_mode)
+        else {
+            return;
+        };
+        let prev_query = self.query.clone();
+        self.commit_prompt_editor();
+        self.takeover = None;
+        let committed_change = self.query != prev_query;
+        let entries = self.entries();
+        let Some(updated) = self.resolve_committed_new_draft(&entries) else {
+            self.field = None;
+            return;
+        };
+        let next_kind = FormField::Prompt.step(forward, &updated.summary);
+        let next_mode = if next_kind.is_text() {
+            InputMode::Typing
+        } else {
+            return_input_mode
+        };
+        self.open_field(next_kind, return_input_mode, next_mode);
+        if committed_change {
+            self.preview_trigger = PreviewTrigger::Immediate;
+        }
+    }
+
+    fn handle_prompt_editor_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> KeyOutcome {
+        if matches!(
+            (code, modifiers),
+            (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL)
+        ) {
+            return KeyOutcome::Close;
+        }
+        if matches!(
+            (code, modifiers),
+            (KeyCode::Char('o'), mods) if mods.contains(KeyModifiers::CONTROL)
+        ) {
+            return if self.can_open_plan() {
+                KeyOutcome::OpenPlan
+            } else {
+                KeyOutcome::Continue
+            };
+        }
+        match (code, modifiers) {
+            (KeyCode::Esc, _) => {
+                self.commit_prompt_editor();
+                self.takeover = None;
+                self.input_mode = InputMode::Navigating;
+                return KeyOutcome::Continue;
+            }
+            (KeyCode::Tab, _) => {
+                self.cycle_prompt_editor(true);
+                return KeyOutcome::Continue;
+            }
+            (KeyCode::BackTab, _) => {
+                self.cycle_prompt_editor(false);
+                return KeyOutcome::Continue;
+            }
+            (KeyCode::Enter, mods)
+                if !mods.intersects(
+                    KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::CONTROL,
+                ) =>
+            {
+                let entries = self.entries();
+                let blocked = self
+                    .resolve_new_draft(&entries)
+                    .is_none_or(|draft| draft.block.is_some());
+                if blocked {
+                    return KeyOutcome::Continue;
+                }
+                let return_mode = self
+                    .prompt_editor()
+                    .map_or(InputMode::Typing, |editor| editor.return_input_mode);
+                self.commit_prompt_editor();
+                self.takeover = None;
+                self.input_mode = return_mode;
+                return KeyOutcome::Activate;
+            }
+            _ => {}
+        }
+        let outcome = match self.prompt_editor_mut() {
+            Some(editor) => {
+                let wrap_width = editor.last_wrap_width.max(1);
+                editor.area.handle_key(code, modifiers, wrap_width)
+            }
+            None => return KeyOutcome::Continue,
+        };
+        if outcome == TextAreaOutcome::Edited {
+            if let Some(editor) = self.prompt_editor_mut() {
+                editor.touched = true;
+                editor.history_index = None;
+            }
+            self.preview_trigger = PreviewTrigger::QueryIdle;
+            self.clear_transient_notice(true);
+        }
+        KeyOutcome::Continue
     }
 
     fn move_picker_selection(&mut self, delta: isize) {
@@ -3413,11 +3621,7 @@ impl PaletteState {
                     args: args.clone(),
                     effect: Effect::Launch,
                 };
-                FooterCommand {
-                    text: format!("$ {}", action.command_line()),
-                    prompt: action.split_trailing_prompt(),
-                    enabled: true,
-                }
+                FooterCommand::from_action(&action, true)
             }
             Some(RefusalOption::RetryFresh {
                 name,
@@ -3504,11 +3708,7 @@ impl PaletteState {
                     prompt: None,
                     enabled: false,
                 },
-                |action| FooterCommand {
-                    text: format!("$ {}", action.command_line()),
-                    prompt: action.split_trailing_prompt(),
-                    enabled: true,
-                },
+                |action| FooterCommand::from_action(action, true),
             )
     }
 
@@ -3753,6 +3953,9 @@ impl PaletteState {
         let old_mode = self.mode();
         let prev_result_row = self.has_launch_result().then(|| self.selected_entry_id());
         self.field = None;
+        if self.prompt_editor().is_some() {
+            self.takeover = None;
+        }
         self.cursor = query.len();
         self.query = query;
         self.selected = 0;

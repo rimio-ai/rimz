@@ -5,6 +5,7 @@ mod model;
 mod new_draft;
 mod picker;
 mod plan;
+mod prompt_editor;
 mod score;
 mod ui;
 
@@ -847,6 +848,7 @@ fn load_launch(
                 &workspace.project_root,
                 runtime_paths,
                 state_paths,
+                mux,
                 now,
             );
             let repo_root = setup
@@ -876,6 +878,7 @@ fn launch_setup(
     project_root: &Path,
     runtime_paths: &RuntimePaths,
     state_paths: &StatePaths,
+    mux: MuxName,
     now: Timestamp,
 ) -> LaunchSetup {
     let reports = super::profile_report::available_profiles(
@@ -934,6 +937,9 @@ fn launch_setup(
                 })
                 .collect()
         });
+    let editor_name = rimz::tui::editor::display_name();
+    let use_zellij_editor_chord =
+        mux == MuxName::Zellij && machine.room.style == rimz::config::RoomStyle::Native;
     LaunchSetup {
         profiles,
         root: project_root.to_owned(),
@@ -941,6 +947,11 @@ fn launch_setup(
         catalog,
         history,
         resolved_efforts,
+        prompt_history_enabled: machine.palette.prompt_history,
+        prompt_history: Vec::new(),
+        prompt_history_deleted_notice: false,
+        editor_name,
+        use_zellij_editor_chord,
         now,
     }
 }
