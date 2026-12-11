@@ -889,6 +889,7 @@ pub(super) enum KeyOutcome {
     Close,
     Activate,
     OpenPlan,
+    OpenExternalEditor,
     AnswerLaunch(bool),
     ResumeLaunch(Box<PendingLaunch>),
 }
@@ -2386,6 +2387,7 @@ impl PaletteState {
             editor.touched = true;
             editor.history_index = None;
             editor.unsent_draft.clear();
+            editor.pending_ctrl_x = false;
             self.preview_trigger = PreviewTrigger::QueryIdle;
             self.clear_transient_notice(true);
             return;
@@ -2902,11 +2904,37 @@ impl PaletteState {
         modifiers: KeyModifiers,
         in_burst: bool,
     ) -> KeyOutcome {
+        let had_ctrl_x = self
+            .prompt_editor_mut()
+            .is_some_and(|editor| std::mem::take(&mut editor.pending_ctrl_x));
         if matches!(
             (code, modifiers),
             (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL)
         ) {
             return KeyOutcome::Close;
+        }
+        if had_ctrl_x
+            && matches!(
+                (code, modifiers),
+                (KeyCode::Char('e' | 'E'), mods) if mods.contains(KeyModifiers::CONTROL)
+            )
+        {
+            return KeyOutcome::OpenExternalEditor;
+        }
+        if matches!(
+            (code, modifiers),
+            (KeyCode::Char('g' | 'G'), mods) if mods.contains(KeyModifiers::CONTROL)
+        ) {
+            return KeyOutcome::OpenExternalEditor;
+        }
+        if matches!(
+            (code, modifiers),
+            (KeyCode::Char('x' | 'X'), mods) if mods.contains(KeyModifiers::CONTROL)
+        ) {
+            if let Some(editor) = self.prompt_editor_mut() {
+                editor.pending_ctrl_x = true;
+            }
+            return KeyOutcome::Continue;
         }
         if matches!(
             (code, modifiers),
@@ -3027,6 +3055,53 @@ impl PaletteState {
             TextAreaOutcome::Moved | TextAreaOutcome::Ignored => {}
         }
         KeyOutcome::Continue
+    }
+
+    pub(super) fn prompt_editor_text(&self) -> Option<String> {
+        self.prompt_editor()
+            .map(|editor| editor.area.text().to_owned())
+    }
+
+    pub(super) fn apply_external_editor_outcome(
+        &mut self,
+        outcome: Result<rimz::tui::editor::EditOutcome, rimz::tui::editor::EditorErr>,
+    ) {
+        self.history_load_notice = None;
+        self.prompt_history_deleted_notice = None;
+        match outcome {
+            Ok(rimz::tui::editor::EditOutcome::Edited { editor, text }) => {
+                let Some(ed) = self.prompt_editor_mut() else {
+                    return;
+                };
+                ed.area.set_text(text);
+                ed.touched = true;
+                ed.history_index = None;
+                ed.unsent_draft.clear();
+                ed.pending_ctrl_x = false;
+                let lines = ed.area.line_count();
+                self.preview_trigger = PreviewTrigger::QueryIdle;
+                self.notice = Some(Notice {
+                    tone: NoticeTone::Muted,
+                    text: format!("prompt from {editor}: {}", line_count_label(lines)),
+                });
+            }
+            Ok(rimz::tui::editor::EditOutcome::NonZeroExit { editor, code }) => {
+                let text = match code {
+                    Some(code) => format!("{editor} exited {code}; the prompt is unchanged"),
+                    None => format!("{editor} exited abnormally; the prompt is unchanged"),
+                };
+                self.notice = Some(Notice {
+                    tone: NoticeTone::Warn,
+                    text,
+                });
+            }
+            Err(error) => {
+                self.notice = Some(Notice {
+                    tone: NoticeTone::Alarm,
+                    text: error.to_string(),
+                });
+            }
+        }
     }
 
     fn walk_prompt_history(&mut self, older: bool) {
