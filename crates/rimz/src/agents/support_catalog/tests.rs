@@ -3909,3 +3909,921 @@ fn subagent_cost_and_dedup_witnesses_match_and_serialize() {
         assert_eq!(serde_json::to_value(witness).unwrap(), expected_json);
     }
 }
+
+mod reference_docs {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fs;
+    use std::path::Path;
+    use std::sync::OnceLock;
+
+    use pulldown_cmark::{Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd};
+
+    use super::{BUILTINS, OBSERVATION_ELEMENTS, ObservationElement, samples};
+
+    #[derive(Debug)]
+    enum CellPart {
+        Text(String),
+        Code(String),
+        Link {
+            link_type: LinkType,
+            dest_url: String,
+            label: String,
+        },
+    }
+
+    #[derive(Default)]
+    struct ParsedTable {
+        headers: Vec<Vec<CellPart>>,
+        rows: Vec<Vec<Vec<CellPart>>>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum UpstreamSurface {
+        Anchored,
+        NoUpstreamSurface,
+    }
+
+    fn corpus_scenarios_by_adapter() -> &'static BTreeMap<String, BTreeSet<String>> {
+        static BY_ADAPTER: OnceLock<BTreeMap<String, BTreeSet<String>>> = OnceLock::new();
+        BY_ADAPTER.get_or_init(|| {
+            let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for entry in samples::corpus().expect("checked-in sample corpus loads") {
+                map.entry(entry.sample.adapter)
+                    .or_default()
+                    .insert(entry.sample.scenario);
+            }
+            map
+        })
+    }
+
+    fn push_cell_text(cell: &mut Vec<CellPart>, text: &str) {
+        if let Some(CellPart::Text(prev)) = cell.last_mut() {
+            prev.push_str(text);
+        } else {
+            cell.push(CellPart::Text(text.to_owned()));
+        }
+    }
+
+    fn extract_element_sources_tables(markdown: &str) -> (usize, Vec<ParsedTable>) {
+        let mut section_count = 0usize;
+        let mut in_section = false;
+        let mut in_heading: Option<(HeadingLevel, String)> = None;
+        let mut tables = Vec::new();
+        let mut current_table: Option<ParsedTable> = None;
+        let mut in_head = false;
+        let mut current_row: Vec<Vec<CellPart>> = Vec::new();
+        let mut current_cell: Option<Vec<CellPart>> = None;
+        let mut active_link: Option<(LinkType, String, String)> = None;
+
+        for event in Parser::new_ext(markdown, Options::ENABLE_TABLES) {
+            match event {
+                Event::Start(Tag::Heading { level, .. }) => {
+                    if in_section && matches!(level, HeadingLevel::H1 | HeadingLevel::H2) {
+                        in_section = false;
+                    }
+                    in_heading = Some((level, String::new()));
+                    continue;
+                }
+                Event::End(TagEnd::Heading(level)) => {
+                    if let Some((start_level, text)) = in_heading.take()
+                        && start_level == HeadingLevel::H2
+                        && level == HeadingLevel::H2
+                        && text.trim() == "Element sources"
+                    {
+                        section_count += 1;
+                        in_section = true;
+                    }
+                    continue;
+                }
+                other if in_heading.is_some() => {
+                    if let Some((_, heading_text)) = in_heading.as_mut() {
+                        match other {
+                            Event::Text(text) | Event::Code(text) => heading_text.push_str(&text),
+                            Event::SoftBreak | Event::HardBreak => heading_text.push(' '),
+                            _ => {}
+                        }
+                    }
+                    continue;
+                }
+                _ if !in_section => continue,
+                Event::Start(Tag::Table(_)) => {
+                    current_table = Some(ParsedTable::default());
+                }
+                Event::End(TagEnd::Table) => {
+                    if let Some(table) = current_table.take() {
+                        tables.push(table);
+                    }
+                }
+                Event::Start(Tag::TableHead) => {
+                    in_head = true;
+                    current_row.clear();
+                }
+                Event::End(TagEnd::TableHead) => {
+                    if let Some(table) = current_table.as_mut() {
+                        table.headers = std::mem::take(&mut current_row);
+                    }
+                    in_head = false;
+                }
+                Event::Start(Tag::TableRow) => {
+                    current_row.clear();
+                }
+                Event::End(TagEnd::TableRow) => {
+                    if let Some(table) = current_table.as_mut() {
+                        if in_head {
+                            table.headers = std::mem::take(&mut current_row);
+                        } else {
+                            table.rows.push(std::mem::take(&mut current_row));
+                        }
+                    }
+                }
+                Event::Start(Tag::TableCell) => {
+                    current_cell = Some(Vec::new());
+                    active_link = None;
+                }
+                Event::End(TagEnd::TableCell) => {
+                    if let Some(cell) = current_cell.take() {
+                        current_row.push(cell);
+                    }
+                    active_link = None;
+                }
+                other => {
+                    let Some(cell) = current_cell.as_mut() else {
+                        continue;
+                    };
+                    match other {
+                        Event::Start(Tag::Link {
+                            link_type,
+                            dest_url,
+                            ..
+                        }) => {
+                            active_link = Some((link_type, dest_url.into_string(), String::new()));
+                        }
+                        Event::End(TagEnd::Link) => {
+                            if let Some((link_type, dest_url, label)) = active_link.take() {
+                                cell.push(CellPart::Link {
+                                    link_type,
+                                    dest_url,
+                                    label,
+                                });
+                            }
+                        }
+                        Event::Text(text) => {
+                            if let Some((_, _, label)) = active_link.as_mut() {
+                                label.push_str(&text);
+                            } else {
+                                push_cell_text(cell, &text);
+                            }
+                        }
+                        Event::Code(code) => {
+                            if let Some((_, _, label)) = active_link.as_mut() {
+                                label.push_str(&code);
+                            } else {
+                                cell.push(CellPart::Code(code.into_string()));
+                            }
+                        }
+                        Event::SoftBreak | Event::HardBreak => {
+                            if let Some((_, _, label)) = active_link.as_mut() {
+                                label.push(' ');
+                            } else {
+                                push_cell_text(cell, " ");
+                            }
+                        }
+                        Event::Html(html) | Event::InlineHtml(html) => {
+                            if let Some((_, _, label)) = active_link.as_mut() {
+                                label.push_str(&html);
+                            } else {
+                                push_cell_text(cell, &html);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        (section_count, tables)
+    }
+
+    fn cell_plain_text(parts: &[CellPart]) -> String {
+        let mut out = String::new();
+        for part in parts {
+            match part {
+                CellPart::Text(text) | CellPart::Code(text) => out.push_str(text),
+                CellPart::Link { label, .. } => out.push_str(label),
+            }
+        }
+        out.trim().to_owned()
+    }
+
+    fn parse_single_backtick_cell(parts: &[CellPart]) -> Result<Option<&str>, ()> {
+        let mut code_span: Option<&str> = None;
+        for part in parts {
+            match part {
+                CellPart::Text(text) if text.trim().is_empty() => {}
+                CellPart::Code(code) if code_span.is_none() => {
+                    let trimmed = code.trim();
+                    if trimmed.is_empty() || trimmed != code.as_str() {
+                        return Err(());
+                    }
+                    code_span = Some(trimmed);
+                }
+                _ => return Err(()),
+            }
+        }
+        Ok(code_span)
+    }
+
+    fn starts_with_no_upstream_surface(parts: &[CellPart]) -> bool {
+        let Some(first) = parts.iter().find(|part| match part {
+            CellPart::Text(text) => !text.trim().is_empty(),
+            _ => true,
+        }) else {
+            return false;
+        };
+        let CellPart::Text(text) = first else {
+            return false;
+        };
+        let Some(rest) = text.trim_start().strip_prefix("no upstream surface") else {
+            return false;
+        };
+        rest.chars()
+            .next()
+            .is_none_or(|ch| !ch.is_alphanumeric() && ch != '_')
+    }
+
+    fn is_same_doc_anchor_link(link_type: LinkType, dest_url: &str, label: &str) -> bool {
+        link_type == LinkType::Inline
+            && !label.trim().is_empty()
+            && dest_url
+                .strip_prefix('#')
+                .is_some_and(|frag| !frag.is_empty() && !frag.chars().any(char::is_whitespace))
+    }
+
+    fn is_valid_source_link(link_type: LinkType, dest_url: &str, label: &str) -> bool {
+        let url = dest_url.trim();
+        if url.is_empty() || url.chars().any(char::is_whitespace) || label.trim().is_empty() {
+            return false;
+        }
+        match link_type {
+            LinkType::Inline => url.strip_prefix('#').is_none_or(|frag| !frag.is_empty()),
+            LinkType::Autolink => url.starts_with("http://") || url.starts_with("https://"),
+            _ => false,
+        }
+    }
+
+    fn classify_upstream_surface(parts: &[CellPart]) -> Result<UpstreamSurface, &'static str> {
+        let links: Vec<(LinkType, &str, &str)> = parts
+            .iter()
+            .filter_map(|part| match part {
+                CellPart::Link {
+                    link_type,
+                    dest_url,
+                    label,
+                } => Some((*link_type, dest_url.as_str(), label.as_str())),
+                _ => None,
+            })
+            .collect();
+
+        if starts_with_no_upstream_surface(parts) {
+            if !links.is_empty()
+                && links.iter().all(|(link_type, dest_url, label)| {
+                    is_valid_source_link(*link_type, dest_url, label)
+                })
+            {
+                return Ok(UpstreamSurface::NoUpstreamSurface);
+            }
+            return Err("Upstream surface `no upstream surface` must include a cited source link");
+        }
+
+        let has_same_doc_anchor = links.iter().any(|(link_type, dest_url, label)| {
+            is_same_doc_anchor_link(*link_type, dest_url, label)
+        });
+        let all_links_valid = links
+            .iter()
+            .all(|(link_type, dest_url, label)| is_valid_source_link(*link_type, dest_url, label));
+        if has_same_doc_anchor && all_links_valid {
+            Ok(UpstreamSurface::Anchored)
+        } else {
+            Err(
+                "Upstream surface cell must link to a same-doc `#anchor` or state `no upstream surface` with a cited source link",
+            )
+        }
+    }
+
+    fn check_reference_doc_element_sources(kind: &str, markdown: &str) -> Result<(), String> {
+        let doc = format!("docs/externals/agent-adapter/{kind}-reference.md");
+        let (section_count, tables) = extract_element_sources_tables(markdown);
+        if section_count == 0 {
+            return Ok(());
+        }
+        if section_count > 1 {
+            return Err(format!("{doc}: duplicate `## Element sources` section"));
+        }
+        if tables.is_empty() {
+            return Err(format!(
+                "{doc}: `## Element sources` section must contain one table"
+            ));
+        }
+        if tables.len() > 1 {
+            return Err(format!(
+                "{doc}: `## Element sources` section must contain only one table, found {}",
+                tables.len()
+            ));
+        }
+
+        let table = &tables[0];
+        let headers: Vec<String> = table
+            .headers
+            .iter()
+            .map(|cell| cell_plain_text(cell))
+            .collect();
+        if headers.as_slice() != ["Element", "Upstream surface", "Scenario"] {
+            return Err(format!(
+                "{doc}: `## Element sources` header must be `Element | Upstream surface | Scenario`, got `{}`",
+                headers.join(" | ")
+            ));
+        }
+        if table.rows.is_empty() {
+            return Err(format!(
+                "{doc}: `## Element sources` table must contain at least one row"
+            ));
+        }
+
+        let observations: BTreeMap<&'static str, &'static ObservationElement> =
+            OBSERVATION_ELEMENTS
+                .iter()
+                .map(|element| (element.id, element))
+                .collect();
+        let registered_scenarios: BTreeSet<&'static str> =
+            samples::SCENARIOS.iter().map(|spec| spec.slug).collect();
+
+        let mut seen_elements = BTreeSet::new();
+        let mut referenced_scenarios = BTreeSet::new();
+        let mut violations = Vec::new();
+
+        for (row_idx, row) in table.rows.iter().enumerate() {
+            let row_num = row_idx + 1;
+            if row.len() != 3 {
+                violations.push(format!(
+                    "{doc}: row {row_num}: expected 3 columns, got {}",
+                    row.len()
+                ));
+                continue;
+            }
+
+            let raw_label = cell_plain_text(&row[0]);
+            let row_label = if raw_label.is_empty() {
+                "<empty>"
+            } else {
+                raw_label.as_str()
+            };
+
+            let element = match parse_single_backtick_cell(&row[0]) {
+                Ok(Some(id)) => match observations.get(id) {
+                    Some(&obs) => {
+                        if !seen_elements.insert(obs.id) {
+                            violations.push(format!(
+                                "{doc}: row {row_num} ({id}): duplicate catalog observation element id `{id}`"
+                            ));
+                        }
+                        if obs.applicability.excepts(kind) {
+                            violations.push(format!(
+                                "{doc}: row {row_num} ({id}): element `{id}` is not applicable to `{kind}`"
+                            ));
+                            None
+                        } else {
+                            Some(obs)
+                        }
+                    }
+                    None => {
+                        violations.push(format!(
+                            "{doc}: row {row_num} ({id}): element `{id}` is not a catalog observation element id"
+                        ));
+                        None
+                    }
+                },
+                Ok(None) | Err(()) => {
+                    violations.push(format!(
+                        "{doc}: row {row_num} ({row_label}): Element cell must be a single backtick-wrapped catalog observation element id"
+                    ));
+                    None
+                }
+            };
+
+            let surface = classify_upstream_surface(&row[1]);
+            if let Err(reason) = surface {
+                violations.push(format!("{doc}: row {row_num} ({row_label}): {reason}"));
+            }
+
+            match parse_single_backtick_cell(&row[2]) {
+                Err(()) => {
+                    violations.push(format!(
+                        "{doc}: row {row_num} ({row_label}): Scenario cell must be empty or a single backtick-wrapped scenario slug"
+                    ));
+                }
+                Ok(Some(slug)) => {
+                    if !registered_scenarios.contains(slug) {
+                        violations.push(format!(
+                            "{doc}: row {row_num} ({row_label}): scenario `{slug}` is missing from samples::SCENARIOS"
+                        ));
+                    } else if matches!(surface, Ok(UpstreamSurface::NoUpstreamSurface)) {
+                        violations.push(format!(
+                            "{doc}: row {row_num} ({row_label}): Scenario cell must be empty for `no upstream surface`, got `{slug}`"
+                        ));
+                    } else if let Some(obs) = element {
+                        match obs.check {
+                            Some(check) if check.scenario != slug => {
+                                violations.push(format!(
+                                    "{doc}: row {row_num} ({row_label}): scenario `{slug}` does not match catalog check scenario `{}` for `{}`",
+                                    check.scenario, obs.id
+                                ));
+                            }
+                            Some(_) => {
+                                referenced_scenarios.insert(slug.to_owned());
+                            }
+                            None => {
+                                violations.push(format!(
+                                    "{doc}: row {row_num} ({row_label}): element `{}` has no catalog check, so Scenario cell must be empty, got `{slug}`",
+                                    obs.id
+                                ));
+                            }
+                        }
+                    }
+                }
+                Ok(None) => {
+                    if matches!(surface, Ok(UpstreamSurface::Anchored))
+                        && let Some(obs) = element
+                        && let Some(check) = obs.check
+                    {
+                        violations.push(format!(
+                            "{doc}: row {row_num} ({row_label}): Scenario cell is empty, expected `{}` for `{}`",
+                            check.scenario, obs.id
+                        ));
+                    }
+                }
+            }
+        }
+
+        if let Some(sampled) = corpus_scenarios_by_adapter().get(kind) {
+            for scenario in sampled {
+                if !referenced_scenarios.contains(scenario.as_str()) {
+                    violations.push(format!(
+                        "{doc}: checked-in sample scenario `{scenario}` for `{kind}` appears in no `## Element sources` row"
+                    ));
+                }
+            }
+        }
+
+        if violations.is_empty() {
+            Ok(())
+        } else {
+            Err(violations.join("\n"))
+        }
+    }
+
+    struct ClaudeFixtureParts {
+        covered_rows: Vec<(String, &'static str, String)>,
+        extra_checked_for_no_surface: &'static ObservationElement,
+        extra_checked_for_mutation: &'static ObservationElement,
+        excepted_for_claude: &'static ObservationElement,
+    }
+
+    fn claude_fixture_parts() -> ClaudeFixtureParts {
+        let scenarios = corpus_scenarios_by_adapter()
+            .get("claude")
+            .expect("claude has checked-in samples");
+        assert!(
+            !scenarios.is_empty(),
+            "claude must have at least one checked-in sample scenario"
+        );
+
+        let mut used_ids = BTreeSet::new();
+        let mut covered_rows = Vec::new();
+        for (idx, scenario) in scenarios.iter().enumerate() {
+            let element = OBSERVATION_ELEMENTS
+                .iter()
+                .find(|obs| {
+                    !obs.applicability.excepts("claude")
+                        && obs.check.is_some_and(|check| check.scenario == scenario)
+                })
+                .unwrap_or_else(|| panic!("no catalog element checks scenario `{scenario}`"));
+            used_ids.insert(element.id);
+            let surface = if idx == 0 {
+                "[Hooks](#hooks), [Statusline](#statusline)".to_owned()
+            } else {
+                "[Hooks](#hooks)".to_owned()
+            };
+            covered_rows.push((scenario.clone(), element.id, surface));
+        }
+
+        let mut extra_checked = OBSERVATION_ELEMENTS.iter().filter(|obs| {
+            !obs.applicability.excepts("claude")
+                && obs.check.is_some()
+                && !used_ids.contains(obs.id)
+        });
+        let extra_checked_for_no_surface = extra_checked
+            .next()
+            .expect("at least one extra checked element exists");
+        let extra_checked_for_mutation = extra_checked
+            .next()
+            .expect("at least two extra checked elements exist");
+        let excepted_for_claude = OBSERVATION_ELEMENTS
+            .iter()
+            .find(|obs| obs.applicability.excepts("claude"))
+            .expect("at least one observation element excepts claude");
+
+        ClaudeFixtureParts {
+            covered_rows,
+            extra_checked_for_no_surface,
+            extra_checked_for_mutation,
+            excepted_for_claude,
+        }
+    }
+
+    fn build_doc_with_rows(rows: &[String]) -> String {
+        let mut doc = String::from(
+            "# Claude Code protocol reference\n\n\
+             ## Upstream sources\n\n\
+             | Surface | Source |\n\
+             | --- | --- |\n\
+             | Hooks | <https://code.claude.com/docs/en/hooks> |\n\n\
+             ```markdown\n\
+             ## Element sources\n\n\
+             | Not | A | Real table |\n\
+             ```\n\n\
+             ## Hooks\n\n\
+             ## Statusline\n\n\
+             ## Sessions\n\n\
+             ## Element sources\n\n\
+             | Element | Upstream surface | Scenario |\n\
+             | --- | --- | --- |\n",
+        );
+        for row in rows {
+            doc.push_str(row);
+            doc.push('\n');
+        }
+        doc.push_str("\n## Project skills\n\n| Key | Value |\n| --- | --- |\n| a | b |\n");
+        doc
+    }
+
+    fn valid_claude_rows(parts: &ClaudeFixtureParts) -> Vec<String> {
+        let mut rows: Vec<String> = parts
+            .covered_rows
+            .iter()
+            .map(|(scenario, id, surface)| format!("| `{id}` | {surface} | `{scenario}` |"))
+            .collect();
+        rows.push("| `state.hand_started_session` | [Sessions](#sessions) | |".to_owned());
+        rows.push(
+            "| `state.daemon_session_tracked` | no upstream surface (<https://code.claude.com/docs/en/sessions>) | |"
+                .to_owned(),
+        );
+        rows.push(
+            "| `state.closed_daemon_reaped` | no upstream surface ([Hooks](#hooks)) | |".to_owned(),
+        );
+        rows.push(format!(
+            "| `{}` | no upstream surface ([Claude hooks](https://code.claude.com/docs/en/hooks)) | |",
+            parts.extra_checked_for_no_surface.id
+        ));
+        rows
+    }
+
+    #[test]
+    fn reference_doc_element_sources_accepts_valid_fixture_and_absent_section() {
+        let parts = claude_fixture_parts();
+        let valid = build_doc_with_rows(&valid_claude_rows(&parts));
+        assert_eq!(
+            check_reference_doc_element_sources("claude", &valid),
+            Ok(())
+        );
+
+        let absent_with_fenced_example = "# Claude Code protocol reference\n\n\
+             ```markdown\n\
+             ## Element sources\n\n\
+             | Bad | Header |\n\
+             | --- | --- |\n\
+             | x | y |\n\
+             ```\n";
+        assert_eq!(
+            check_reference_doc_element_sources("claude", absent_with_fenced_example),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn reference_doc_element_sources_rejects_every_rule_violation() {
+        let parts = claude_fixture_parts();
+        let base_rows = valid_claude_rows(&parts);
+        let extra_row_num = base_rows.len() + 1;
+        let mutate_obs = parts.extra_checked_for_mutation;
+        let mutate_scenario = mutate_obs
+            .check
+            .expect("mutation element carries check")
+            .scenario;
+        let other_scenario = samples::SCENARIOS
+            .iter()
+            .map(|spec| spec.slug)
+            .find(|slug| *slug != mutate_scenario)
+            .expect("another scenario exists");
+        let first_covered_id = parts.covered_rows[0].1;
+        let dropped_scenario = &parts.covered_rows[0].0;
+        let excepted_obs = parts.excepted_for_claude;
+        let excepted_scenario_cell = excepted_obs
+            .check
+            .map(|check| format!("`{}`", check.scenario))
+            .unwrap_or_default();
+        let doc_path = "docs/externals/agent-adapter/claude-reference.md";
+
+        let with_extra = |extra: String| {
+            let mut rows = base_rows.clone();
+            rows.push(extra);
+            build_doc_with_rows(&rows)
+        };
+
+        let missing_scenario_doc = build_doc_with_rows(&base_rows[1..]);
+        let wrong_header_doc = "# Ref\n\n## Element sources\n\n\
+             | Element | Surface | Scenario |\n\
+             | --- | --- | --- |\n\
+             | `state.turn_starts` | [Hooks](#hooks) | `turn_starts` |\n";
+        let missing_table_doc = "# Ref\n\n## Element sources\n\nNo table here.\n";
+        let duplicate_section_doc = format!(
+            "{}\n## Element sources\n\n| Element | Upstream surface | Scenario |\n| --- | --- | --- |\n| `state.turn_starts` | [Hooks](#hooks) | `turn_starts` |\n",
+            build_doc_with_rows(&base_rows)
+        );
+        let reference_link_doc = format!(
+            "{}\n[hooks]: #hooks\n",
+            with_extra(format!(
+                "| `{}` | [Hooks][hooks] | `{mutate_scenario}` |",
+                mutate_obs.id
+            ))
+        );
+
+        let cases: Vec<(&str, String, String)> = vec![
+            (
+                "unknown observation element id",
+                with_extra(format!(
+                    "| `state.not_a_real_element` | [Hooks](#hooks) | `{mutate_scenario}` |"
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} (state.not_a_real_element): element `state.not_a_real_element` is not a catalog observation element id"
+                ),
+            ),
+            (
+                "action element id instead of observation",
+                with_extra(format!(
+                    "| `deliver.send_now` | [Hooks](#hooks) | `{mutate_scenario}` |"
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} (deliver.send_now): element `deliver.send_now` is not a catalog observation element id"
+                ),
+            ),
+            (
+                "un-backticked element id",
+                with_extra(format!(
+                    "| {} | [Hooks](#hooks) | `{mutate_scenario}` |",
+                    mutate_obs.id
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): Element cell must be a single backtick-wrapped catalog observation element id",
+                    mutate_obs.id
+                ),
+            ),
+            (
+                "duplicate observation element id",
+                with_extra(format!(
+                    "| `{first_covered_id}` | [Hooks](#hooks) | `{}` |",
+                    parts.covered_rows[0].0
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({first_covered_id}): duplicate catalog observation element id `{first_covered_id}`"
+                ),
+            ),
+            (
+                "element excepted for adapter",
+                with_extra(format!(
+                    "| `{}` | [Hooks](#hooks) | {excepted_scenario_cell} |",
+                    excepted_obs.id
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): element `{}` is not applicable to `claude`",
+                    excepted_obs.id, excepted_obs.id
+                ),
+            ),
+            (
+                "upstream surface plain text without link",
+                with_extra(format!(
+                    "| `{}` | Hooks section | `{mutate_scenario}` |",
+                    mutate_obs.id
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): Upstream surface cell must link to a same-doc `#anchor` or state `no upstream surface` with a cited source link",
+                    mutate_obs.id
+                ),
+            ),
+            (
+                "upstream surface external link without no upstream surface",
+                with_extra(format!(
+                    "| `{}` | [Hooks](https://code.claude.com/docs/en/hooks) | `{mutate_scenario}` |",
+                    mutate_obs.id
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): Upstream surface cell must link to a same-doc `#anchor` or state `no upstream surface` with a cited source link",
+                    mutate_obs.id
+                ),
+            ),
+            (
+                "upstream surface cross-file anchor link",
+                with_extra(format!(
+                    "| `{}` | [Hooks](./codex-reference.md#hooks) | `{mutate_scenario}` |",
+                    mutate_obs.id
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): Upstream surface cell must link to a same-doc `#anchor` or state `no upstream surface` with a cited source link",
+                    mutate_obs.id
+                ),
+            ),
+            (
+                "upstream surface reference-style anchor link",
+                reference_link_doc,
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): Upstream surface cell must link to a same-doc `#anchor` or state `no upstream surface` with a cited source link",
+                    mutate_obs.id
+                ),
+            ),
+            (
+                "upstream surface empty hash fragment",
+                with_extra(format!(
+                    "| `{}` | [Hooks](#) | `{mutate_scenario}` |",
+                    mutate_obs.id
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): Upstream surface cell must link to a same-doc `#anchor` or state `no upstream surface` with a cited source link",
+                    mutate_obs.id
+                ),
+            ),
+            (
+                "no upstream surface without cited link",
+                with_extra(format!(
+                    "| `{}` | no upstream surface (verified in binary) | |",
+                    mutate_obs.id
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): Upstream surface `no upstream surface` must include a cited source link",
+                    mutate_obs.id
+                ),
+            ),
+            (
+                "no upstream surface with non-empty scenario",
+                with_extra(format!(
+                    "| `{}` | no upstream surface (<https://code.claude.com/docs/en/hooks>) | `{mutate_scenario}` |",
+                    mutate_obs.id
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): Scenario cell must be empty for `no upstream surface`, got `{mutate_scenario}`",
+                    mutate_obs.id
+                ),
+            ),
+            (
+                "scenario missing from SCENARIOS",
+                with_extra(format!(
+                    "| `{}` | [Hooks](#hooks) | `not_a_registered_scenario` |",
+                    mutate_obs.id
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): scenario `not_a_registered_scenario` is missing from samples::SCENARIOS",
+                    mutate_obs.id
+                ),
+            ),
+            (
+                "scenario mismatching catalog check",
+                with_extra(format!(
+                    "| `{}` | [Hooks](#hooks) | `{other_scenario}` |",
+                    mutate_obs.id
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): scenario `{other_scenario}` does not match catalog check scenario `{mutate_scenario}` for `{}`",
+                    mutate_obs.id, mutate_obs.id
+                ),
+            ),
+            (
+                "scenario populated for element without check",
+                build_doc_with_rows(
+                    &base_rows
+                        .iter()
+                        .map(|row| {
+                            if row.starts_with("| `state.hand_started_session` |") {
+                                format!(
+                                    "| `state.hand_started_session` | [Sessions](#sessions) | `{mutate_scenario}` |"
+                                )
+                            } else {
+                                row.clone()
+                            }
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                format!(
+                    "{doc_path}: row {} (state.hand_started_session): element `state.hand_started_session` has no catalog check, so Scenario cell must be empty, got `{mutate_scenario}`",
+                    parts.covered_rows.len() + 1
+                ),
+            ),
+            (
+                "empty scenario for checked element with anchored surface",
+                with_extra(format!("| `{}` | [Hooks](#hooks) | |", mutate_obs.id)),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): Scenario cell is empty, expected `{mutate_scenario}` for `{}`",
+                    mutate_obs.id, mutate_obs.id
+                ),
+            ),
+            (
+                "un-backticked scenario slug",
+                with_extra(format!(
+                    "| `{}` | [Hooks](#hooks) | {mutate_scenario} |",
+                    mutate_obs.id
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): Scenario cell must be empty or a single backtick-wrapped scenario slug",
+                    mutate_obs.id
+                ),
+            ),
+            (
+                "checked-in sample scenario absent from table",
+                missing_scenario_doc,
+                format!(
+                    "{doc_path}: checked-in sample scenario `{dropped_scenario}` for `claude` appears in no `## Element sources` row"
+                ),
+            ),
+            (
+                "wrong table header columns",
+                wrong_header_doc.to_owned(),
+                format!(
+                    "{doc_path}: `## Element sources` header must be `Element | Upstream surface | Scenario`, got `Element | Surface | Scenario`"
+                ),
+            ),
+            (
+                "missing table in section",
+                missing_table_doc.to_owned(),
+                format!("{doc_path}: `## Element sources` section must contain one table"),
+            ),
+            (
+                "duplicate section",
+                duplicate_section_doc,
+                format!("{doc_path}: duplicate `## Element sources` section"),
+            ),
+        ];
+
+        let actual: Vec<(&str, Result<(), String>)> = cases
+            .iter()
+            .map(|(name, markdown, _)| {
+                (
+                    *name,
+                    check_reference_doc_element_sources("claude", markdown),
+                )
+            })
+            .collect();
+        let expected: Vec<(&str, Result<(), String>)> = cases
+            .iter()
+            .map(|(name, _, err)| (*name, Err(err.clone())))
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn checked_in_reference_docs_satisfy_element_sources_rules() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/externals/agent-adapter");
+        let mut entries: Vec<_> = fs::read_dir(&dir)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", dir.display()))
+            .map(|entry| entry.expect("read_dir entry"))
+            .collect();
+        entries.sort_by_key(|entry| entry.file_name());
+
+        let mut seen_kinds = BTreeSet::new();
+        let mut failures = Vec::new();
+        for entry in entries {
+            let path = entry.path();
+            let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let Some(kind) = file_name.strip_suffix("-reference.md") else {
+                continue;
+            };
+            let markdown = fs::read_to_string(&path)
+                .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+            seen_kinds.insert(kind.to_owned());
+            if let Err(err) = check_reference_doc_element_sources(kind, &markdown) {
+                failures.push(err);
+            }
+        }
+
+        for def in BUILTINS {
+            let kind = def.spec().kind;
+            assert!(
+                seen_kinds.contains(kind),
+                "expected docs/externals/agent-adapter/{kind}-reference.md to exist"
+            );
+        }
+        assert!(
+            failures.is_empty(),
+            "reference-doc element sources check failed:\n{}",
+            failures.join("\n")
+        );
+    }
+}
