@@ -149,7 +149,7 @@ impl LaneRestoreConfig {
         + 'static,
     ) -> anyhow::Result<Self> {
         let launch = crate::config::effective::load_with_roots(machine, project_root, config_root)?;
-        let failed_definitions = launch.all_failed_definitions();
+        let failed_definitions = launch.machine_failed_definitions();
         Ok(Self {
             profiles: launch.profiles.clone(),
             subagent_profiles: launch.subagent_profiles.clone(),

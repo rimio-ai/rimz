@@ -779,14 +779,9 @@ impl LaunchAgents {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// Combined machine and project definition failures, with this project's failures winning
-    /// collisions.
-    pub(crate) fn all_failed_definitions(&self) -> BTreeMap<String, String> {
+    pub(crate) fn machine_failed_definitions(&self) -> BTreeMap<String, String> {
         let mut map = self.failed_definitions.clone();
-        map.extend(self.subagent_profiles.failed_rows().clone());
-        map.extend(self.profiles.failed_rows().clone());
         map.extend(self.failed_teams.clone());
-        map.extend(self.repo_failed_teams.clone());
         map
     }
 

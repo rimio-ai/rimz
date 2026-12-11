@@ -1135,7 +1135,7 @@ fn effective_teams_and_profiles(
         crate::config::effective::load(machine, project_root).map_err(|error| error.to_string());
     match launch {
         Ok(launch) => {
-            let failed_definitions = launch.all_failed_definitions();
+            let failed_definitions = launch.machine_failed_definitions();
             (launch, failed_definitions, None)
         }
         Err(error) => {
