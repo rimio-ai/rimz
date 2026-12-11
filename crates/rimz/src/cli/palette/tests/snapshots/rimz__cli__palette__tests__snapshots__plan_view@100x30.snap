@@ -1,0 +1,35 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+assertion_line: 62
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                                                             rimz-7552
+ + brain --model astra › plan
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ PLAN  brainstormer on astra, as rimz agents explain resolves it now
+
+   target        brainstormer                    harness       codex
+   account       codex@default                   isolation     host (machine policy)
+   profile       brainstormer ← built-in harness base codex
+   model         astra                           overrides     --model astra
+   effort        high (profile brainstormer)     mode          auto
+   fast          auto                            code-mode     on (built-in harness base codex)
+   auto-compact  272000 (machine default)        budget        no cap
+   cwd           /workspace/rimz
+
+ WARNINGS  1
+ ⚠ `brainstormer`: codex does not support auto-approve (no delayed press and no yolo transport)
+   and stays manual; launching in auto mode
+
+ COMMAND
+   program       codex
+   provider argv codex --no-daemon -c tui.question_esc_back=false -c model_reasoning_effort=high …
+   via           bash (55 values)
+
+ PROMPT  system prompt 2.9 KB · reminder 747 B · no task prompt
+ SANDBOX  host
+
+
+                                                 where, name, open and prompt do not change a plan
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ rimz agents explain brainstormer                                   esc back  ↑↓ scroll  ⏎ launch

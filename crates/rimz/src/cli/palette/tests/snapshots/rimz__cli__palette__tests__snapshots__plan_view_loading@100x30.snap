@@ -1,0 +1,35 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+assertion_line: 62
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                                                             rimz-7552
+ + brain --model astra › plan
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ ⠋ resolving the plan…
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ rimz agents launch brainstormer --model astra    ⏎ launch  ⇥ options  ⇧⇥ prompt  ^o plan  ^s pin

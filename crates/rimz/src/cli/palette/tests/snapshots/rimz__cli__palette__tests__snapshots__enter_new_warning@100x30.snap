@@ -1,0 +1,35 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+assertion_line: 62
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                                                             rimz-7552
+ + brain█                                                                                         1
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ PROFILES                                                 │ brainstormer · claude
+▶  brainstormer    claude · opus · high                   │ Talks a fuzzy problem, hunch, or
+                                                          │ direction through with the user,
+                                                          │ arguing its own view, until they can
+                                                          │ say what they want and what to do next.
+                                                          │ For a question not yet a defined…
+                                                          │ ───────────────────────────────────────
+                                                          │   model   opus                  profile
+                                                          │   effort  high                  profile
+                                                          │   account claude@hooloovoo ⚠   room pin
+                                                          │   where   main  current checkout
+                                                          │   open    new tab
+                                                          │   mode    auto                  profile
+                                                          │   fast    off                   profile
+                                                          │   name    generated
+                                                          │   prompt  none
+                                                          │ ───────────────────────────────────────
+                                                          │ ⚠ claude@hooloovoo is logged out
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+ ⚠ new since you looked: claude@hooloovoo is logged out
+ $ rimz agents launch brainstormer                                     ⏎ launch anyway  esc for j/k
