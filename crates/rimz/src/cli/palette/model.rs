@@ -15,7 +15,7 @@ use rimz::launcher::answer_channel::{LaunchAsk, LaunchRefusal};
 use rimz::store::snapshot::{
     ProcessState, SidebarRow, SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup,
 };
-use rimz::tui::text_area::TextAreaOutcome;
+use rimz::tui::text_area::{TextAreaOutcome, sanitize_paste};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::cli::agents_cmd::draft::{
@@ -39,7 +39,7 @@ use super::picker::{
     apply_text_field_to_query, build_picker_view,
 };
 use super::plan::{ExplainChildOutcome, PlanTarget, PlanViewState};
-use super::prompt_editor::PromptEditorState;
+use super::prompt_editor::{PromptEditorState, line_count_label};
 #[cfg(test)]
 pub(super) use super::score::fuzzy_score;
 use super::score::{
@@ -1179,6 +1179,24 @@ struct NewWarningAck {
     short_text: String,
 }
 
+const PASTE_BURST_WINDOW: Duration = Duration::from_millis(8);
+
+#[derive(Clone, Debug)]
+struct BurstAnchor {
+    query: String,
+    cursor: usize,
+    selected: usize,
+    scroll: usize,
+    input_mode: InputMode,
+    inserted_len: usize,
+}
+
+#[derive(Clone, Debug)]
+struct BurstCapture {
+    pasted_lines: usize,
+    started_from_list: bool,
+}
+
 #[derive(Clone)]
 pub(super) struct PaletteState {
     pub(super) query: String,
@@ -1207,6 +1225,9 @@ pub(super) struct PaletteState {
     preview_trigger: PreviewTrigger,
     last_drawn_preview_key: Option<PreviewKey>,
     pending_pin_efforts: HashMap<rimz::config::CombinationKey, PreviewKey>,
+    last_key_at: Option<Instant>,
+    burst_anchor: Option<BurstAnchor>,
+    burst_capture: Option<BurstCapture>,
 }
 
 impl PaletteState {
@@ -1240,6 +1261,9 @@ impl PaletteState {
             preview_trigger: PreviewTrigger::ListSelection,
             last_drawn_preview_key: None,
             pending_pin_efforts: HashMap::new(),
+            last_key_at: None,
+            burst_anchor: None,
+            burst_capture: None,
         }
     }
 
@@ -2270,7 +2294,122 @@ impl PaletteState {
         modifiers: KeyModifiers,
         page_size: usize,
     ) -> KeyOutcome {
+        self.handle_key_at(code, modifiers, page_size, None)
+    }
+
+    pub(super) fn handle_paste(&mut self, raw: &str) {
+        self.burst_anchor = None;
+        self.burst_capture = None;
+        if self.is_launching()
+            || self.is_checking()
+            || matches!(
+                self.takeover,
+                Some(
+                    BodyTakeover::Plan(_)
+                        | BodyTakeover::LaunchAsk(_)
+                        | BodyTakeover::LaunchRefused(_)
+                )
+            )
+        {
+            return;
+        }
+        if let Some(editor) = self.prompt_editor_mut() {
+            editor.area.insert_paste(raw);
+            editor.touched = true;
+            editor.history_index = None;
+            self.preview_trigger = PreviewTrigger::QueryIdle;
+            self.clear_transient_notice(true);
+            return;
+        }
+        if let Some(active) = self.field.as_mut() {
+            let flat = flatten_single_line_paste(raw);
+            if flat.is_empty() {
+                return;
+            }
+            let is_text = active.kind.is_text();
+            active.text.push_str(&flat);
+            active.touched = true;
+            if !is_text {
+                active.selected = 0;
+                active.scroll = 0;
+            }
+            self.input_mode = InputMode::Typing;
+            self.preview_trigger = if is_text {
+                PreviewTrigger::QueryIdle
+            } else {
+                PreviewTrigger::PickerHighlight
+            };
+            self.clear_transient_notice(true);
+            return;
+        }
+
+        let sanitized = sanitize_paste(raw);
+        let joined = sanitized.replace("\\\n", "");
+        let trimmed = joined.trim_end_matches('\n');
+        if trimmed.is_empty() {
+            return;
+        }
+        if trimmed.contains('\n') && self.mode() == Mode::New {
+            let entries = self.entries();
+            if let Some(base) = self.resolve_committed_new_draft(&entries) {
+                let existing = base.summary.prompt.as_deref().unwrap_or("");
+                let mut editor = PromptEditorState::new(existing, self.input_mode);
+                if editor.area.is_empty() {
+                    editor.area.set_text(trimmed);
+                } else {
+                    editor.area.insert_str("\n\n");
+                    editor.area.insert_str(trimmed);
+                }
+                editor.touched = true;
+                self.field = None;
+                self.input_mode = InputMode::Typing;
+                self.takeover = Some(BodyTakeover::PromptEditor(Box::new(editor)));
+                self.preview_trigger = PreviewTrigger::QueryIdle;
+                let lines = trimmed.split('\n').count();
+                self.notice = Some(Notice {
+                    tone: NoticeTone::Muted,
+                    text: format!("pasted {} into the prompt", line_count_label(lines)),
+                });
+                return;
+            }
+        }
+        let flat: String = trimmed
+            .chars()
+            .map(|ch| if matches!(ch, '\n' | '\t') { ' ' } else { ch })
+            .collect();
+        if flat.is_empty() {
+            return;
+        }
+        let mut query = self.query.clone();
+        let pos = self.cursor.min(query.len());
+        query.insert_str(pos, &flat);
+        self.input_mode = InputMode::Typing;
+        self.apply_query_edit(query, pos + flat.len());
+    }
+
+    pub(super) fn handle_key_at(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        page_size: usize,
+        now: Option<Instant>,
+    ) -> KeyOutcome {
+        let in_burst = match (now, self.last_key_at) {
+            (Some(at), Some(prev)) => at.saturating_duration_since(prev) <= PASTE_BURST_WINDOW,
+            _ => false,
+        };
+        self.last_key_at = now;
+        if !in_burst {
+            self.burst_capture = None;
+            self.burst_anchor = None;
+        }
+        let is_bare_enter = code == KeyCode::Enter
+            && !modifiers
+                .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::CONTROL);
         if matches!(self.takeover, Some(BodyTakeover::LaunchAsk(_))) {
+            if is_bare_enter && in_burst {
+                return KeyOutcome::Continue;
+            }
             return self.handle_ask_key(code, modifiers);
         }
         if self.is_launching() {
@@ -2294,16 +2433,44 @@ impl PaletteState {
             };
         }
         if matches!(self.takeover, Some(BodyTakeover::Plan(_))) {
+            if is_bare_enter && in_burst {
+                return KeyOutcome::Continue;
+            }
             return self.handle_plan_key(code, modifiers, page_size);
         }
         if matches!(self.takeover, Some(BodyTakeover::LaunchRefused(_))) {
+            if is_bare_enter && in_burst {
+                return KeyOutcome::Continue;
+            }
             return self.handle_refused_key(code, modifiers);
         }
         if matches!(self.takeover, Some(BodyTakeover::PromptEditor(_))) {
-            return self.handle_prompt_editor_key(code, modifiers);
+            return self.handle_prompt_editor_key(code, modifiers, in_burst);
         }
         if self.field.is_some() {
+            if is_bare_enter && in_burst {
+                if let Some(active) = self.field.as_mut() {
+                    let is_text = active.kind.is_text();
+                    active.text.push(' ');
+                    active.touched = true;
+                    if !is_text {
+                        active.selected = 0;
+                        active.scroll = 0;
+                    }
+                    self.input_mode = InputMode::Typing;
+                    self.preview_trigger = if is_text {
+                        PreviewTrigger::QueryIdle
+                    } else {
+                        PreviewTrigger::PickerHighlight
+                    };
+                    self.clear_transient_notice(true);
+                }
+                return KeyOutcome::Continue;
+            }
             return self.handle_field_key(code, modifiers, page_size);
+        }
+        if is_bare_enter && in_burst {
+            return self.handle_list_burst_enter();
         }
         match (code, modifiers) {
             (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => KeyOutcome::Close,
@@ -2382,6 +2549,7 @@ impl PaletteState {
                 }
             }
             (KeyCode::Backspace, _) => {
+                self.burst_anchor = None;
                 self.input_mode = InputMode::Typing;
                 self.backspace();
                 KeyOutcome::Continue
@@ -2391,21 +2559,107 @@ impl PaletteState {
             {
                 if self.input_mode == InputMode::Navigating {
                     match character {
-                        'j' => self.move_selection(1),
-                        'k' => self.move_selection(-1),
-                        '/' => self.input_mode = InputMode::Typing,
+                        'j' => {
+                            self.burst_anchor = None;
+                            self.move_selection(1);
+                        }
+                        'k' => {
+                            self.burst_anchor = None;
+                            self.move_selection(-1);
+                        }
+                        '/' => {
+                            self.burst_anchor = None;
+                            self.input_mode = InputMode::Typing;
+                        }
                         other => {
+                            if now.is_some() {
+                                self.record_burst_char(other, in_burst);
+                            }
                             self.input_mode = InputMode::Typing;
                             self.type_char(other);
                         }
                     }
                 } else {
+                    if now.is_some() {
+                        self.record_burst_char(character, in_burst);
+                    }
                     self.type_char(character);
                 }
                 KeyOutcome::Continue
             }
-            _ => KeyOutcome::Continue,
+            _ => {
+                self.burst_anchor = None;
+                KeyOutcome::Continue
+            }
         }
+    }
+
+    fn record_burst_char(&mut self, ch: char, in_burst: bool) {
+        if !in_burst || self.burst_anchor.is_none() {
+            self.burst_anchor = Some(BurstAnchor {
+                query: self.query.clone(),
+                cursor: self.cursor,
+                selected: self.selected,
+                scroll: self.scroll,
+                input_mode: self.input_mode,
+                inserted_len: ch.len_utf8(),
+            });
+        } else if let Some(anchor) = self.burst_anchor.as_mut() {
+            anchor.inserted_len += ch.len_utf8();
+        }
+    }
+
+    fn handle_list_burst_enter(&mut self) -> KeyOutcome {
+        let mut prefix = String::new();
+        let mut return_mode = self.input_mode;
+        if let Some(anchor) = self.burst_anchor.take() {
+            let start = anchor.cursor;
+            let end = start.saturating_add(anchor.inserted_len);
+            if end <= self.query.len()
+                && self.query.is_char_boundary(start)
+                && self.query.is_char_boundary(end)
+                && self.query.starts_with(&anchor.query[..start])
+                && self.query[end..] == anchor.query[start..]
+            {
+                prefix = self.query[start..end].to_owned();
+                self.query = anchor.query;
+                self.cursor = anchor.cursor;
+                self.selected = anchor.selected;
+                self.scroll = anchor.scroll;
+                self.input_mode = anchor.input_mode;
+                return_mode = anchor.input_mode;
+            }
+        }
+        if self.mode() != Mode::New {
+            return KeyOutcome::Continue;
+        }
+        let entries = self.entries();
+        let Some(base) = self.resolve_committed_new_draft(&entries) else {
+            return KeyOutcome::Continue;
+        };
+        let existing = base.summary.prompt.as_deref().unwrap_or("");
+        let mut editor = PromptEditorState::new(existing, return_mode);
+        if editor.area.is_empty() {
+            editor.area.set_text(format!("{prefix}\n"));
+        } else {
+            editor.area.insert_str("\n\n");
+            editor.area.insert_str(&prefix);
+            editor.area.insert_newline();
+        }
+        editor.touched = true;
+        self.field = None;
+        self.input_mode = InputMode::Typing;
+        self.takeover = Some(BodyTakeover::PromptEditor(Box::new(editor)));
+        self.preview_trigger = PreviewTrigger::QueryIdle;
+        self.burst_capture = Some(BurstCapture {
+            pasted_lines: 2,
+            started_from_list: true,
+        });
+        self.notice = Some(Notice {
+            tone: NoticeTone::Muted,
+            text: format!("pasted {} into the prompt", line_count_label(2)),
+        });
+        KeyOutcome::Continue
     }
 
     fn open_field(
@@ -2551,7 +2805,12 @@ impl PaletteState {
         }
     }
 
-    fn handle_prompt_editor_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> KeyOutcome {
+    fn handle_prompt_editor_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        in_burst: bool,
+    ) -> KeyOutcome {
         if matches!(
             (code, modifiers),
             (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL)
@@ -2588,6 +2847,29 @@ impl PaletteState {
                     KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::CONTROL,
                 ) =>
             {
+                if in_burst {
+                    if let Some(editor) = self.prompt_editor_mut() {
+                        editor.area.insert_newline();
+                        editor.touched = true;
+                        editor.history_index = None;
+                    }
+                    self.preview_trigger = PreviewTrigger::QueryIdle;
+                    if let Some(capture) = self.burst_capture.as_mut()
+                        && capture.started_from_list
+                    {
+                        capture.pasted_lines += 1;
+                        self.notice = Some(Notice {
+                            tone: NoticeTone::Muted,
+                            text: format!(
+                                "pasted {} into the prompt",
+                                line_count_label(capture.pasted_lines)
+                            ),
+                        });
+                    } else {
+                        self.clear_transient_notice(true);
+                    }
+                    return KeyOutcome::Continue;
+                }
                 let entries = self.entries();
                 let blocked = self
                     .resolve_new_draft(&entries)
@@ -2618,7 +2900,14 @@ impl PaletteState {
                 editor.history_index = None;
             }
             self.preview_trigger = PreviewTrigger::QueryIdle;
-            self.clear_transient_notice(true);
+            let keep_paste_notice = in_burst
+                && self
+                    .burst_capture
+                    .as_ref()
+                    .is_some_and(|capture| capture.started_from_list);
+            if !keep_paste_notice {
+                self.clear_transient_notice(true);
+            }
         }
         KeyOutcome::Continue
     }
@@ -4151,6 +4440,13 @@ impl PaletteState {
             }
         }
     }
+}
+
+fn flatten_single_line_paste(raw: &str) -> String {
+    sanitize_paste(raw)
+        .chars()
+        .map(|ch| if matches!(ch, '\n' | '\t') { ' ' } else { ch })
+        .collect()
 }
 
 fn resolve_explain_cwd(

@@ -14068,3 +14068,236 @@ fn prompt_editor_uses_zellij_chord_hint_on_zellij_native_keymap() {
     );
     assert!(!zellij_rimz.use_zellij_editor_chord);
 }
+
+#[test]
+fn bracketed_paste_in_editor_sanitizes_and_never_launches() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+    let mut state = picker_test_state(opener, FoldedHistory::default());
+    type_text(&mut state, "brain");
+    assert_eq!(
+        state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10),
+        KeyOutcome::Continue
+    );
+
+    let mut driver = LoopDriver::new(false, Instant::now());
+    let outcome = driver.apply_event(
+        Some(Event::Paste(
+            "\x1b[31mhello\r\nworld\rline3\x07\t!\n".to_owned(),
+        )),
+        &mut state,
+    );
+    assert_eq!(outcome, None, "bracketed paste must never launch");
+    let editor = state.prompt_editor().expect("prompt editor stays open");
+    assert_eq!(editor.area.text(), "hello\nworld\nline3\t!\n");
+    assert_eq!(state.query, "+brain");
+}
+
+#[test]
+fn bracketed_paste_into_query_handles_continuations_trailing_newline_and_multiline() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+    let mut driver = LoopDriver::new(false, Instant::now());
+
+    let mut single = picker_test_state(opener.clone(), FoldedHistory::default());
+    type_text(&mut single, "brain ");
+    assert_eq!(
+        driver.apply_event(Some(Event::Paste("--model neon\n".to_owned())), &mut single),
+        None
+    );
+    assert!(single.prompt_editor().is_none());
+    assert_eq!(single.query, "+brain --model neon");
+
+    let mut cont = picker_test_state(opener.clone(), FoldedHistory::default());
+    type_text(&mut cont, "brain ");
+    assert_eq!(
+        driver.apply_event(
+            Some(Event::Paste("--model \\\nneon\n".to_owned())),
+            &mut cont
+        ),
+        None
+    );
+    assert!(cont.prompt_editor().is_none());
+    assert_eq!(cont.query, "+brain --model neon");
+
+    let mut multi = picker_test_state(opener.clone(), FoldedHistory::default());
+    type_text(&mut multi, "brain");
+    assert_eq!(
+        driver.apply_event(
+            Some(Event::Paste("line one\nline two\nline three\n".to_owned())),
+            &mut multi
+        ),
+        None
+    );
+    assert_eq!(multi.query, "+brain");
+    let editor = multi
+        .prompt_editor()
+        .expect("multi-line paste opens editor");
+    assert_eq!(editor.area.text(), "line one\nline two\nline three");
+    let notice = multi.active_notice().expect("paste notice");
+    assert_eq!(notice.tone, NoticeTone::Muted);
+    assert_eq!(notice.text, "pasted 3 lines into the prompt");
+
+    let mut existing = picker_test_state(opener.clone(), FoldedHistory::default());
+    type_text(&mut existing, "brain --prompt 'existing task'");
+    let saved_query = existing.query.clone();
+    assert_eq!(
+        driver.apply_event(
+            Some(Event::Paste("line one\nline two".to_owned())),
+            &mut existing
+        ),
+        None
+    );
+    assert_eq!(existing.query, saved_query);
+    let editor = existing
+        .prompt_editor()
+        .expect("multi-line paste with existing prompt opens editor");
+    assert_eq!(editor.area.text(), "existing task\n\nline one\nline two");
+    let notice = existing.active_notice().expect("paste notice");
+    assert_eq!(notice.text, "pasted 2 lines into the prompt");
+
+    let mut name_field = picker_test_state(opener.clone(), FoldedHistory::default());
+    type_text(&mut name_field, "brain");
+    name_field.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    name_field.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    assert_eq!(
+        driver.apply_event(
+            Some(Event::Paste("my\nagent\r\nname".to_owned())),
+            &mut name_field
+        ),
+        None
+    );
+    assert_eq!(
+        name_field.field.as_ref().expect("name field").text,
+        "my agent name"
+    );
+
+    let mut picker_field = picker_test_state(opener, FoldedHistory::default());
+    type_text(&mut picker_field, "brain");
+    picker_field.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        driver.apply_event(Some(Event::Paste("ne\non".to_owned())), &mut picker_field),
+        None
+    );
+    assert_eq!(
+        picker_field.field.as_ref().expect("model picker").text,
+        "ne on"
+    );
+}
+
+#[test]
+fn paste_burst_guard_handles_both_sides_of_8ms_window() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+    let t0 = Instant::now();
+
+    let mut editor_state = picker_test_state(opener.clone(), FoldedHistory::default());
+    type_text(&mut editor_state, "brain");
+    editor_state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    assert_eq!(
+        editor_state.handle_key_at(KeyCode::Char('a'), KeyModifiers::NONE, 10, Some(t0)),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        editor_state.handle_key_at(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            10,
+            Some(t0 + Duration::from_millis(7))
+        ),
+        KeyOutcome::Continue,
+        "Enter 7 ms after previous key in editor must insert newline, not launch"
+    );
+    assert_eq!(
+        editor_state.handle_key_at(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            10,
+            Some(t0 + Duration::from_millis(15))
+        ),
+        KeyOutcome::Continue,
+        "Enter at exact 8 ms boundary in editor must still count as burst newline"
+    );
+    assert_eq!(
+        editor_state
+            .prompt_editor()
+            .expect("editor open")
+            .area
+            .text(),
+        "a\n\n"
+    );
+    assert_eq!(
+        editor_state.handle_key_at(
+            KeyCode::Char('b'),
+            KeyModifiers::NONE,
+            10,
+            Some(t0 + Duration::from_millis(40))
+        ),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        editor_state.handle_key_at(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            10,
+            Some(t0 + Duration::from_millis(49))
+        ),
+        KeyOutcome::Activate,
+        "Enter 9 ms after previous key in editor must launch"
+    );
+
+    let mut list_state = picker_test_state(opener.clone(), FoldedHistory::default());
+    let mut ts = t0;
+    for ch in "brain".chars() {
+        ts += Duration::from_millis(30);
+        assert_eq!(
+            list_state.handle_key_at(KeyCode::Char(ch), KeyModifiers::NONE, 10, Some(ts)),
+            KeyOutcome::Continue
+        );
+    }
+    ts += Duration::from_millis(50);
+    for (idx, item) in "first line\nsecond line\nthird".chars().enumerate() {
+        if idx > 0 {
+            ts += Duration::from_millis(2);
+        }
+        let code = if item == '\n' {
+            KeyCode::Enter
+        } else {
+            KeyCode::Char(item)
+        };
+        assert_eq!(
+            list_state.handle_key_at(code, KeyModifiers::NONE, 10, Some(ts)),
+            KeyOutcome::Continue,
+            "burst paste into list must never launch"
+        );
+    }
+    assert_eq!(
+        list_state.query, "+brain",
+        "burst paste into New list must restore the query"
+    );
+    assert_eq!(
+        list_state
+            .prompt_editor()
+            .expect("burst paste into list opens editor")
+            .area
+            .text(),
+        "first line\nsecond line\nthird"
+    );
+    let notice = list_state.active_notice().expect("burst paste notice");
+    assert_eq!(notice.tone, NoticeTone::Muted);
+    assert_eq!(notice.text, "pasted 3 lines into the prompt");
+
+    let mut slow_list = picker_test_state(opener, FoldedHistory::default());
+    let mut slow_ts = t0;
+    for ch in "brain".chars() {
+        slow_ts += Duration::from_millis(30);
+        slow_list.handle_key_at(KeyCode::Char(ch), KeyModifiers::NONE, 10, Some(slow_ts));
+    }
+    assert_eq!(
+        slow_list.handle_key_at(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            10,
+            Some(slow_ts + Duration::from_millis(9))
+        ),
+        KeyOutcome::Activate,
+        "Enter 9 ms after typing in list must launch normally"
+    );
+}
