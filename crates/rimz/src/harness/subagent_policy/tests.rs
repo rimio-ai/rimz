@@ -44,7 +44,6 @@ fn caller(allowed: Option<Vec<&str>>) -> (AgentState, ProfilesConfig) {
             skills: None,
             seat_consensus_skill: false,
             mcps: None,
-            args: None,
             env: Default::default(),
         },
     )]));
@@ -293,7 +292,6 @@ fn catalog_lists_subagent_profiles() {
             skills: None,
             seat_consensus_skill: false,
             mcps: None,
-            args: None,
             env: Default::default(),
         },
     )]));
@@ -811,8 +809,6 @@ fn repo_catalog_follows_referrer_tiers() {
             .collect::<Vec<_>>()
     };
 
-    // Doorway (no caller) and repo caller see repo rows shadowing home, and failed repo claims hide
-    // home.
     for (profile, kind) in [(None, None), (Some("~repo_lead"), Some("claude"))] {
         assert_eq!(
             entries(profile, kind),
@@ -825,7 +821,6 @@ fn repo_catalog_follows_referrer_tiers() {
         );
     }
 
-    // Repo workflow caller sees own > repo > machine, and failed repo claims hide home.
     assert_eq!(
         entries(Some("ship~lead"), Some("claude")),
         vec![
@@ -836,7 +831,6 @@ fn repo_catalog_follows_referrer_tiers() {
         ]
     );
 
-    // Home workflow caller sees own > machine ONLY; never repo rows or repo failures.
     assert_eq!(
         entries(Some("homewf~lead"), Some("claude")),
         vec![
@@ -847,7 +841,6 @@ fn repo_catalog_follows_referrer_tiers() {
         ]
     );
 
-    // Home profile and bare kind callers see machine ONLY; never repo rows or repo failures.
     for (profile, kind) in [(Some("home_lead"), Some("claude")), (None, Some("claude"))] {
         assert_eq!(
             entries(profile, kind),
@@ -860,7 +853,6 @@ fn repo_catalog_follows_referrer_tiers() {
         );
     }
 
-    // Refusal text strips `~` so users never see internal keys.
     let mut repo_caller = AgentState::stub("claude", "parent", AgentStatus::Running);
     repo_caller.profile = Some("~repo_lead".to_owned());
     profiles.0.get_mut("~repo_lead").unwrap().subagents = Some(vec!["~repo_only".to_owned()]);

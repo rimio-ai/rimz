@@ -300,7 +300,6 @@ fn antigravity_orchestrator_profile_effort_follows_a_model_override() {
             Some("gemini-pro-orchestrator-neon"),
             Some("low"),
             None,
-            None,
         ),
     );
     let launch = effective_launch(&machine, dir.path());
@@ -853,7 +852,7 @@ fn unsupported_profile_effort_warns_and_leaves_no_launch_stamp() {
     let mut machine = MachineConfig::default();
     machine.agents.profiles.0.insert(
         "worker".into(),
-        configured_profile("kimi", None, None, Some("high"), None, None),
+        configured_profile("kimi", None, None, Some("high"), None),
     );
     let launch = effective_launch(&machine, dir.path());
     let mut resolved = resolve_launch(&launch, &machine.agents.commands, Some("worker"), None)
@@ -1133,7 +1132,7 @@ fn unsupported_auto_compact_launches_without_the_field_and_warns_once() {
         "compact".into(),
         Profile {
             auto_compact: Some("272k".into()),
-            ..configured_profile("amp", None, None, None, None, None)
+            ..configured_profile("amp", None, None, None, None)
         },
     )]));
     let mut layout = LayoutSpec::single(Cell::Agent(
@@ -2630,7 +2629,6 @@ fn configured_profile(
     model: Option<&str>,
     effort: Option<&str>,
     system_prompt_file: Option<PathBuf>,
-    args: Option<&str>,
 ) -> Profile {
     Profile {
         empty_dir: None,
@@ -2668,7 +2666,6 @@ fn configured_profile(
         seat_consensus_skill: false,
         mcps: None,
         allowed_tools: None,
-        args: args.map(str::to_owned),
         env: Default::default(),
     }
 }
@@ -3091,7 +3088,7 @@ fn failed_kind_bases_refuse_bare_cells_and_overrides() {
     for (name, kind) in [("good", "codex"), ("legacy", "amp")] {
         machine.agents.profiles.0.insert(
             name.to_owned(),
-            configured_profile(kind, None, None, None, None, None),
+            configured_profile(kind, None, None, None, None),
         );
     }
     let launch = effective_launch(&machine, root.path());
@@ -3299,10 +3296,9 @@ fn failed_kind_bases_refuse_project_profile_chains_in_each_launch_shape() {
     crate::trust::grant_with_roots(root.path(), &root.path().join("config-home")).unwrap();
     let shadowed = effective_launch(&machine, root.path());
     assert!(
-        shadowed
-            .project_definition_errors()
-            .iter()
-            .any(|e| e.contains("harness base for claude cannot be declared")),
+        shadowed.project_definition_errors().iter().any(|e| e
+            .message
+            .contains("harness base for claude cannot be declared")),
         "{:?}",
         shadowed.project_definition_errors()
     );
@@ -3476,15 +3472,15 @@ fn profile_scope_selects_the_doorway_namespace_and_kind_shadowing() {
     let mut machine = MachineConfig::default();
     machine.agents.profiles.0.insert(
         "shared".to_owned(),
-        configured_profile("claude", None, None, None, None, None),
+        configured_profile("claude", None, None, None, None),
     );
     machine.subagents.profiles.0.insert(
         "shared".to_owned(),
-        configured_profile("codex", None, None, None, None, None),
+        configured_profile("codex", None, None, None, None),
     );
     machine.subagents.profiles.0.insert(
         "claude".to_owned(),
-        configured_profile("codex", None, None, None, None, None),
+        configured_profile("codex", None, None, None, None),
     );
     let launch = effective_launch(&machine, dir.path());
 
@@ -3559,11 +3555,11 @@ fn profile_scope_reports_profiles_configured_for_the_other_doorway() {
     let mut machine = MachineConfig::default();
     machine.agents.profiles.0.insert(
         "main-only".to_owned(),
-        configured_profile("claude", None, None, None, None, None),
+        configured_profile("claude", None, None, None, None),
     );
     machine.subagents.profiles.0.insert(
         "child-only".to_owned(),
-        configured_profile("codex", None, None, None, None, None),
+        configured_profile("codex", None, None, None, None),
     );
     let launch = effective_launch(&machine, dir.path());
 
@@ -3633,16 +3629,16 @@ fn subagent_profile_flag_takes_exactly_one_subagent_profile() {
     for name in ["main-only", "both"] {
         machine.agents.profiles.0.insert(
             name.to_owned(),
-            configured_profile("claude", None, None, None, None, None),
+            configured_profile("claude", None, None, None, None),
         );
     }
     for name in ["scout", "both"] {
         machine.subagents.profiles.0.insert(
             name.to_owned(),
-            configured_profile("codex", None, None, None, None, None),
+            configured_profile("codex", None, None, None, None),
         );
     }
-    let mut kind_base = configured_profile("codex", None, None, None, None, None);
+    let mut kind_base = configured_profile("codex", None, None, None, None);
     kind_base.kind_base = true;
     machine
         .subagents
@@ -3730,7 +3726,7 @@ fn subagent_doorway_keeps_team_roles_on_agent_profiles() {
     let mut machine = MachineConfig::default();
     machine.agents.profiles.0.insert(
         "claude-agent".to_owned(),
-        configured_profile("claude", None, Some("opus"), None, None, None),
+        configured_profile("claude", None, Some("opus"), None, None),
     );
     machine.agents.teams.0.insert(
         "forge".to_owned(),
@@ -3790,7 +3786,7 @@ fn subagent_doorway_keeps_team_roles_on_agent_profiles() {
 
     machine.subagents.profiles.0.insert(
         "reviewer".to_owned(),
-        configured_profile("codex", None, None, None, None, None),
+        configured_profile("codex", None, None, None, None),
     );
     let launch = effective_launch(&machine, dir.path());
     assert!(matches!(
@@ -3814,7 +3810,7 @@ fn profile_prompt_validation_requires_declared_files() {
     let mut machine = MachineConfig::default();
     machine.agents.profiles.0.insert(
         "planner".to_owned(),
-        configured_profile("claude", None, None, None, Some(present), None),
+        configured_profile("claude", None, None, None, Some(present)),
     );
     let launch = effective_launch(&machine, dir.path());
     let resolved = resolve_launch(&launch, &machine.agents.commands, Some("planner"), None)
@@ -3834,7 +3830,6 @@ fn profile_prompt_validation_requires_declared_files() {
             None,
             None,
             Some(dir.path().join("absent.md")),
-            None,
         ),
     );
     let launch = effective_launch(&machine, dir.path());
@@ -3847,7 +3842,7 @@ fn profile_prompt_validation_requires_declared_files() {
     std::fs::write(&invalid, [0xff]).expect("write invalid prompt");
     machine.agents.profiles.0.insert(
         "planner".to_owned(),
-        configured_profile("claude", None, None, None, Some(invalid), None),
+        configured_profile("claude", None, None, None, Some(invalid)),
     );
     let launch = effective_launch(&machine, dir.path());
     let resolved = resolve_launch(&launch, &machine.agents.commands, Some("planner"), None)
@@ -4155,7 +4150,7 @@ fn cli_prompt_replaces_profile_path_and_requires_replacement_support() {
     let mut machine = MachineConfig::default();
     machine.agents.profiles.0.insert(
         "planner".to_owned(),
-        configured_profile("claude", None, None, None, Some(profile_prompt), None),
+        configured_profile("claude", None, None, None, Some(profile_prompt)),
     );
     let launch = effective_launch(&machine, dir.path());
     let mut resolved =
@@ -4229,7 +4224,7 @@ fn cli_fragments_replace_profile_list_and_require_a_base() {
         std::fs::write(path, path.display().to_string()).expect("write prompt");
     }
     let mut machine = MachineConfig::default();
-    let mut profile = configured_profile("claude", None, None, None, Some(base), None);
+    let mut profile = configured_profile("claude", None, None, None, Some(base));
     profile.append_system_prompt_files = vec![profile_fragment.into()];
     machine
         .agents
@@ -4449,14 +4444,7 @@ fn resolved_launch_finalizes_profile_cli_and_passthrough_precedence() {
     let mut machine = MachineConfig::default();
     machine.agents.profiles.0.insert(
         "planner".to_owned(),
-        configured_profile(
-            "codex",
-            None,
-            Some("profile"),
-            Some("high"),
-            None,
-            Some("--model raw-profile --config=model_reasoning_effort=low"),
-        ),
+        configured_profile("codex", None, Some("profile"), Some("high"), None),
     );
     let launch = effective_launch(&machine, dir.path());
     let preset = crate::agents::LaunchPreset {
@@ -4572,53 +4560,50 @@ fn fresh_permission_modes_default_and_map_at_finalization() {
 }
 
 #[test]
-fn raw_permission_flags_in_profiles_and_passthrough_keep_the_mode_unknown() {
+fn raw_permission_flags_in_passthrough_keep_the_mode_unknown() {
     for (kind, raw) in [
         ("codex", "-c approvals_reviewer=user"),
         ("claude", "--permission-mode plan"),
         ("opencode", "--auto"),
     ] {
-        for passthrough in [false, true] {
-            for mode in [None, Some(PermissionMode::Auto)] {
-                let mut machine = MachineConfig::default();
-                machine.agents.profiles.0.insert(
-                    "worker".into(),
-                    configured_profile(kind, mode, None, None, None, (!passthrough).then_some(raw)),
-                );
-                let dir = tempfile::tempdir().unwrap();
-                let launch = effective_launch(&machine, dir.path());
-                let mut resolved =
-                    resolve_launch(&launch, &machine.agents.commands, Some("worker"), None)
-                        .unwrap();
-                let raw = shlex::split(raw).unwrap();
-                finalize_launch_layout(
-                    &mut resolved.layout,
-                    LaunchFinalizeOptions {
-                        smart_compact: None,
-                        harness: None,
-                        permission_mode: Some(PermissionModeChoice::Default(PermissionMode::Auto)),
-                        isolation: None,
-                        preset: &crate::agents::LaunchPreset::default(),
-                        passthrough: if passthrough { &raw } else { &[] },
-                        budget: None,
-                        max_turns: None,
-                        machine_config: None,
-                    },
-                )
-                .unwrap();
-                let cell = resolved.layout.agent_cells().next().unwrap();
-                assert_eq!(cell.launch.mode, None, "{kind} {passthrough} {mode:?}");
-                let mut expected = mode
-                    .map(|mode| {
-                        crate::agents::spec_by_kind(kind)
-                            .unwrap()
-                            .launch
-                            .permission_args(mode)
-                    })
-                    .unwrap_or_default();
-                expected.extend(raw);
-                assert_eq!(cell.args, expected, "{kind} {passthrough} {mode:?}");
-            }
+        for mode in [None, Some(PermissionMode::Auto)] {
+            let mut machine = MachineConfig::default();
+            machine.agents.profiles.0.insert(
+                "worker".into(),
+                configured_profile(kind, mode, None, None, None),
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let launch = effective_launch(&machine, dir.path());
+            let mut resolved =
+                resolve_launch(&launch, &machine.agents.commands, Some("worker"), None).unwrap();
+            let raw = shlex::split(raw).unwrap();
+            finalize_launch_layout(
+                &mut resolved.layout,
+                LaunchFinalizeOptions {
+                    smart_compact: None,
+                    harness: None,
+                    permission_mode: Some(PermissionModeChoice::Default(PermissionMode::Auto)),
+                    isolation: None,
+                    preset: &crate::agents::LaunchPreset::default(),
+                    passthrough: &raw,
+                    budget: None,
+                    max_turns: None,
+                    machine_config: None,
+                },
+            )
+            .unwrap();
+            let cell = resolved.layout.agent_cells().next().unwrap();
+            assert_eq!(cell.launch.mode, None, "{kind} {mode:?}");
+            let mut expected = mode
+                .map(|mode| {
+                    crate::agents::spec_by_kind(kind)
+                        .unwrap()
+                        .launch
+                        .permission_args(mode)
+                })
+                .unwrap_or_default();
+            expected.extend(raw);
+            assert_eq!(cell.args, expected, "{kind} {mode:?}");
         }
     }
 }
@@ -4629,7 +4614,7 @@ fn resolved_launch_retains_profile_mode_and_wires_turn_limits() {
     let mut machine = MachineConfig::default();
     machine.agents.profiles.0.insert(
         "asked".to_owned(),
-        configured_profile("codex", Some(PermissionMode::Ask), None, None, None, None),
+        configured_profile("codex", Some(PermissionMode::Ask), None, None, None),
     );
     let launch = effective_launch(&machine, dir.path());
     let preset = crate::agents::LaunchPreset::default();
@@ -4732,7 +4717,7 @@ fn explicit_permission_mode_replaces_profile_and_virtual_modes() {
             let mut machine = MachineConfig::default();
             machine.agents.profiles.0.insert(
                 "profile".to_owned(),
-                configured_profile(kind, Some(declared), None, None, None, None),
+                configured_profile(kind, Some(declared), None, None, None),
             );
             let launch = effective_launch(&machine, dir.path());
             let mut resolved =
@@ -5229,12 +5214,12 @@ fn auto_compact_reconciles_declared_fields_without_touching_other_args() {
             crate::config::Profile {
                 agent: kind.to_owned(),
                 auto_compact: Some("200k".parse().expect("auto compact window")),
-                args: Some(raw.to_owned()),
-                ..configured_profile(kind, None, None, None, None, None)
+                ..configured_profile(kind, None, None, None, None)
             },
         );
-        let cell = crate::harness::spec::profile_cell("compact", &machine.agents.profiles)
+        let mut cell = crate::harness::spec::profile_cell("compact", &machine.agents.profiles)
             .expect("profile cell");
+        cell.args.extend(shlex::split(raw).unwrap());
         let mut layout = LayoutSpec::single(Cell::Agent(cell));
         let warnings = finalize(&mut layout, &Default::default(), &[]).expect("finalize");
         assert_eq!(
@@ -5306,11 +5291,13 @@ fn finalized_launch_records_only_the_configured_enforced_auto_compact_count() {
             "compact".into(),
             Profile {
                 auto_compact: configured,
-                args: Some(raw.into()),
-                ..configured_profile(kind, None, None, None, None, None)
+                ..configured_profile(kind, None, None, None, None)
             },
         )]));
-        let cell = crate::harness::spec::profile_cell("compact", &profiles).unwrap();
+        let mut cell = crate::harness::spec::profile_cell("compact", &profiles).unwrap();
+        if !raw.is_empty() {
+            cell.args.extend(shlex::split(raw).unwrap());
+        }
         let mut layout = LayoutSpec::single(Cell::Agent(cell));
         let warnings = finalize(
             &mut layout,
@@ -6642,7 +6629,7 @@ fn subagent_profile_print_plan_resolves_the_subagent_table_as_a_top_level_agent(
     let mut machine = MachineConfig::default();
     machine.agents.profiles.0.insert(
         "both".to_owned(),
-        configured_profile("claude", None, Some("opus"), None, None, None),
+        configured_profile("claude", None, Some("opus"), None, None),
     );
     machine.subagents.profiles.0.insert(
         "both".to_owned(),
@@ -6650,7 +6637,6 @@ fn subagent_profile_print_plan_resolves_the_subagent_table_as_a_top_level_agent(
             "codex",
             Some(PermissionMode::Yolo),
             Some("gpt-5"),
-            None,
             None,
             None,
         ),
@@ -7026,7 +7012,7 @@ fn supervised_launch_qualifies_a_bare_role_in_its_team_lane() {
     let mut machine = MachineConfig::default();
     machine.agents.profiles.0.insert(
         "claude-agent".to_owned(),
-        configured_profile("claude", None, Some("opus"), None, None, None),
+        configured_profile("claude", None, Some("opus"), None, None),
     );
     machine.agents.teams.0.insert(
         "forge".to_owned(),
@@ -7078,7 +7064,7 @@ fn supervised_launch_qualifies_a_bare_role_in_its_team_lane() {
     // neither shadows it nor makes it ambiguous; a child launch keeps the qualification.
     machine.subagents.profiles.0.insert(
         "reviewer".to_owned(),
-        configured_profile("codex", None, Some("gpt-5"), None, None, None),
+        configured_profile("codex", None, Some("gpt-5"), None, None),
     );
     let plan = |machine: &MachineConfig, subagent_profile: bool| {
         let mut request = supervised_request("reviewer", "Review the diff.");
@@ -7103,7 +7089,7 @@ fn supervised_launch_qualifies_a_bare_role_in_its_team_lane() {
     let mut same_name = machine.clone();
     same_name.agents.profiles.0.insert(
         "reviewer".to_owned(),
-        configured_profile("claude", None, Some("opus"), None, None, None),
+        configured_profile("claude", None, Some("opus"), None, None),
     );
     same_name.agents.teams.0.get_mut("forge").unwrap().roles[0].profile = "reviewer".to_owned();
     for machine in [&machine, &same_name] {
@@ -7156,7 +7142,7 @@ fn a_fire_stamped_print_run_of_more_than_one_agent_meets_the_ordinary_refusal() 
     let mut machine = MachineConfig::default();
     machine.agents.profiles.0.insert(
         "claude-agent".to_owned(),
-        configured_profile("claude", None, Some("opus"), None, None, None),
+        configured_profile("claude", None, Some("opus"), None, None),
     );
     let team = |roles: &[&str]| Team {
         keep_warm: None,
@@ -7219,7 +7205,7 @@ fn an_agent_calls_run_refuses_a_command_or_a_team_seat_in_the_tools_terms() {
         .insert("logs".to_owned(), "tail -f run.log".to_owned());
     machine.agents.profiles.0.insert(
         "claude-agent".to_owned(),
-        configured_profile("claude", None, Some("opus"), None, None, None),
+        configured_profile("claude", None, Some("opus"), None, None),
     );
     machine.agents.teams.0.insert(
         "pair".to_owned(),
@@ -7295,7 +7281,7 @@ fn supervised_subagent_is_capped_at_its_sandboxed_parent() {
         "worker".to_owned(),
         Profile {
             isolation: Some(Host),
-            ..configured_profile("claude", None, None, None, None, None)
+            ..configured_profile("claude", None, None, None, None)
         },
     );
     let mut request = supervised_request("worker", "work");
@@ -7529,16 +7515,16 @@ fn supervised_permission_cap_identifies_profile_and_mode_cell_defaults() {
     let mut machine = MachineConfig::default();
     machine.subagents.profiles.0.insert(
         "worker".into(),
-        configured_profile("codex", Some(PermissionMode::Yolo), None, None, None, None),
+        configured_profile("codex", Some(PermissionMode::Yolo), None, None, None),
     );
     // A virtual mode cell may itself resolve a configured harness base.
     machine.subagents.profiles.0.insert(
         "codex".into(),
-        configured_profile("codex", None, None, None, None, None),
+        configured_profile("codex", None, None, None, None),
     );
     machine.subagents.profiles.0.insert(
         "claude-yolo".into(),
-        configured_profile("codex", Some(PermissionMode::Yolo), None, None, None, None),
+        configured_profile("codex", Some(PermissionMode::Yolo), None, None, None),
     );
     let caller = crate::agents::AgentState::stub("claude", "parent", AgentStatus::Running);
     for (spec, source) in [
@@ -7659,14 +7645,10 @@ fn supervised_finalize_refusal_keeps_its_warnings() {
     let mut machine = MachineConfig::default();
     machine.agents.profiles.0.insert(
         "coder".to_owned(),
-        configured_profile(
-            "codex",
-            None,
-            None,
-            None,
-            None,
-            Some("--model first --model second"),
-        ),
+        Profile {
+            code_mode: Some(crate::agents::Toggle::On),
+            ..configured_profile("grok", None, None, None, None)
+        },
     );
     let mut request = supervised_request("coder", "work");
     request.max_turns = Some(3);
@@ -7678,11 +7660,11 @@ fn supervised_finalize_refusal_keeps_its_warnings() {
         machine: &machine,
     }
     .run(dir.path());
-    let err = planned.expect_err("codex rejects max turns");
-    assert_eq!(err.to_string(), "codex does not support --max-turns");
+    let err = planned.expect_err("grok rejects max turns");
+    assert_eq!(err.to_string(), "grok does not support --max-turns");
     assert_eq!(
         warnings.iter().map(ToString::to_string).collect::<Vec<_>>(),
-        ["warning: profile `coder` args set --model first; later model second wins"]
+        ["warning: `coder` code-mode is unsupported on grok; launching without it"]
     );
 }
 
@@ -7691,7 +7673,7 @@ fn kind_base_code_mode_on_a_kind_without_it_warns_and_launches_without_it() {
     let base = |agent: &str| Profile {
         kind_base: true,
         code_mode: Some(crate::agents::Toggle::On),
-        ..configured_profile(agent, None, None, None, None, None)
+        ..configured_profile(agent, None, None, None, None)
     };
     let profiles = crate::config::ProfilesConfig::from(std::collections::BTreeMap::from([
         ("copilot".into(), base("copilot")),
@@ -7699,7 +7681,7 @@ fn kind_base_code_mode_on_a_kind_without_it_warns_and_launches_without_it() {
         ("codex".into(), base("codex")),
         (
             "worker".into(),
-            configured_profile("copilot", None, None, None, None, None),
+            configured_profile("copilot", None, None, None, None),
         ),
     ]));
     let mut actual = Vec::new();
@@ -8510,7 +8492,6 @@ fn repo_key_admission_and_doorway_qualification() {
     let commands = &machine.agents.commands;
     let selection = crate::config::Selection::default();
 
-    // Users never type `~name`: `None` and `Machine` refuse raw `~shared`.
     for admission in [EmbeddedAdmission::None, EmbeddedAdmission::Machine] {
         for spec in ["~shared", "claude, ~shared"] {
             let err = super::resolve_launch(
@@ -8527,8 +8508,6 @@ fn repo_key_admission_and_doorway_qualification() {
         }
     }
 
-    // Doorway (`None`) resolves bare `shared` to repo `~shared` (codex), while `Machine` and
-    // stored-key replay (`Any`) keep bare `shared` on home `shared` (claude).
     let doorway = super::resolve_launch(
         &launch,
         crate::config::effective::ProfileScope::Agents,
@@ -8561,7 +8540,6 @@ fn repo_key_admission_and_doorway_qualification() {
         assert_eq!(cell.kind.as_str(), "claude", "{admission:?}");
     }
 
-    // Stored-key replay (`Any`) admits `~shared` and stays on repo `~shared`.
     let replayed = super::resolve_launch(
         &launch,
         crate::config::effective::ProfileScope::Agents,
@@ -8575,7 +8553,6 @@ fn repo_key_admission_and_doorway_qualification() {
     assert_eq!(replayed_cell.launch.profile.as_deref(), Some("~shared"));
     assert_eq!(replayed_cell.kind.as_str(), "codex");
 
-    // `--subagent-profile` accepts bare repo subagent name and refuses raw `~finder`.
     assert!(
         check_subagent_profile_spec(&launch, commands, Some("finder"), EmbeddedAdmission::None,)
             .is_ok()
@@ -8891,11 +8868,11 @@ fn auto_approve_child_ceiling_enforces_rank_between_auto_and_yolo() {
     let mut machine = MachineConfig::default();
     machine.subagents.profiles.0.insert(
         "aa_worker".into(),
-        configured_profile("claude", Some(AutoApprove), None, None, None, None),
+        configured_profile("claude", Some(AutoApprove), None, None, None),
     );
     machine.subagents.profiles.0.insert(
         "yolo_worker".into(),
-        configured_profile("claude", Some(Yolo), None, None, None, None),
+        configured_profile("claude", Some(Yolo), None, None, None),
     );
 
     // Auto parent refuses explicit --auto-approve on Claude and names --auto-approve in the fix.
@@ -9180,11 +9157,11 @@ fn auto_approve_cross_kind_child_ceiling_and_scoped_yolo_notice() {
     machine.agents.isolation = Scoped;
     machine.subagents.profiles.0.insert(
         "claude_yolo".to_owned(),
-        configured_profile("claude", Some(Yolo), None, None, None, None),
+        configured_profile("claude", Some(Yolo), None, None, None),
     );
     machine.subagents.profiles.0.insert(
         "kiro_yolo".to_owned(),
-        configured_profile("kiro", Some(Yolo), None, None, None, None),
+        configured_profile("kiro", Some(Yolo), None, None, None),
     );
 
     let run_case = |parent_kind: &str,
@@ -9574,5 +9551,158 @@ fn harness_alone_falls_back_to_plain_refusal_on_failed_unknown_or_command_specs_
             .kind
             .as_str(),
         "droid"
+    );
+}
+
+#[test]
+fn doorway_repo_profile_shadowing_home_team_carries_no_team_name() {
+    use crate::config::effective::ProfileScope;
+
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::write(
+        home.path().join("agents/reviewer.md"),
+        "---\ndescription: Reviewer\nharness: claude\n---\nReview.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.path().join("teams")).unwrap();
+    std::fs::write(
+        home.path().join("teams/crew.md"),
+        "---\ndescription: Home crew\nleader: lead\nstages: [Work]\nroles:\n  - role: lead\n    profile: reviewer\n    owns: [Work]\n---\nHome crew.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
+    std::fs::write(
+        project.path().join(".rimz/agents/crew.md"),
+        "---\ndescription: Repo crew profile\nharness: claude\n---\nRepo crew.\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    assert!(
+        machine.notices.definition_errors.is_empty(),
+        "{:?}",
+        machine.notices.definition_errors
+    );
+    let launch =
+        crate::config::effective::load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert!(
+        launch.project_definition_errors().is_empty(),
+        "{:?}",
+        launch.project_definition_errors()
+    );
+    assert!(launch.teams.0.contains_key("crew"));
+    let resolved = super::resolve_launch(
+        &launch,
+        ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("crew"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
+    )
+    .expect("repo profile shadowing home team resolves");
+    assert_eq!(resolved.team_name, None);
+    let cells: Vec<_> = resolved.layout.agent_cells().collect();
+    assert_eq!(cells.len(), 1);
+    assert_eq!(cells[0].launch.profile.as_deref(), Some("~crew"));
+}
+
+#[test]
+fn repo_workflow_admission_refuses_raw_repo_key_prefix() {
+    use crate::config::effective::ProfileScope;
+
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/workflows/ship")).unwrap();
+    std::fs::write(
+        project.path().join(".rimz/agents/shared.md"),
+        "---\ndescription: Shared repo profile\nharness: claude\n---\nShared.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".rimz/workflows/ship/workflow.js"),
+        "export default () => 1;\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let launch =
+        crate::config::effective::load_with_roots(&machine, project.path(), home.path()).unwrap();
+    let err = super::resolve_launch(
+        &launch,
+        ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("~shared"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::Workflow("ship"),
+    )
+    .expect_err("raw ~shared must be refused even inside a trusted repo workflow");
+    assert!(
+        matches!(err, ResolveLaunchError::Embedded(ref msg) if msg.contains("reserved for internal and workflow-embedded profile keys")),
+        "expected embedded key refusal, got: {err:?}"
+    );
+}
+
+#[test]
+fn inspect_admission_admits_embedded_layout_and_refuses_raw_repo_key() {
+    use crate::config::effective::ProfileScope;
+
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("workflows/ship/agents")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
+    std::fs::write(
+        home.path().join("workflows/ship/workflow.js"),
+        "export default () => 1;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("workflows/ship/agents/advisor.md"),
+        "---\ndescription: Ship advisor\nharness: claude\n---\nAdvisor.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".rimz/agents/shared.md"),
+        "---\ndescription: Shared repo profile\nharness: codex\n---\nShared.\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let launch =
+        crate::config::effective::load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    let resolved = super::resolve_launch(
+        &launch,
+        ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("shared,ship~advisor:lead"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::Inspect,
+    )
+    .expect("Inspect admits embedded cells in layouts and qualifies bare repo cells");
+    let profiles: Vec<_> = resolved
+        .layout
+        .agent_cells()
+        .map(|cell| cell.launch.profile.as_deref())
+        .collect();
+    assert_eq!(profiles, vec![Some("~shared"), Some("ship~advisor")]);
+
+    let err = super::resolve_launch(
+        &launch,
+        ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("~shared,ship~advisor"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::Inspect,
+    )
+    .expect_err("Inspect still refuses raw repo keys");
+    assert!(
+        matches!(err, ResolveLaunchError::Embedded(ref msg) if msg.contains("reserved for internal and workflow-embedded profile keys")),
+        "expected embedded key refusal, got: {err:?}"
     );
 }

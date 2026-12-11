@@ -94,7 +94,6 @@ fn reflect_copy_text() -> String {
 #[serde(rename_all = "snake_case")]
 pub enum Consensus {
     BuiltIn,
-    File(PathBuf),
 }
 
 /// Composed after the role's base prompt and fragments, in field order.

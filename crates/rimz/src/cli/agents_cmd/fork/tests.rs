@@ -137,9 +137,6 @@ fn fork_posture_refuses_profiles_and_recorded_overrides_on_a_failed_kind() {
         agent: Some("worker".into()),
         ..Default::default()
     }));
-    // Legacy `record.agent` naming a profile is discarded under D6 rather than blocked on the
-    // legacy profile's failed harness base; the launched profile and actual harness base still
-    // refuse.
     let actual = [&direct, &bare, &overridden].map(|seed| {
         super::fork_posture(seed, &effective)
             .err()
@@ -188,7 +185,6 @@ fn fork_posture_replays_full_profile_argv() {
             effort: Some("high".to_owned()),
             system_prompt_file: Some(prompt.path().to_path_buf().into()),
             auto_compact: Some("372k".into()),
-            args: Some("--plugin-dir '/tmp/plugin dir'".to_owned()),
             ..profile("claude")
         },
     );
@@ -206,8 +202,6 @@ fn fork_posture_replays_full_profile_argv() {
             "--autocompact",
             "372000",
             "--dangerously-skip-permissions",
-            "--plugin-dir",
-            "/tmp/plugin dir",
         ]
     );
     assert_eq!(

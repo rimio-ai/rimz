@@ -3280,7 +3280,6 @@ fn profile_model_reminder_flag_reaches_launch_reminders() {
                 seat_consensus_skill: false,
                 mcps: None,
                 allowed_tools: None,
-                args: None,
                 env: Default::default(),
             },
         );
@@ -3324,7 +3323,6 @@ fn profile_model_reminder_flag_reaches_launch_reminders() {
                 seat_consensus_skill: false,
                 mcps: None,
                 allowed_tools: None,
-                args: None,
                 env: Default::default(),
             },
         );

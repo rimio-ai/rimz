@@ -39,23 +39,45 @@ pub struct CacheKeepaliveRequest {
 /// 7.5 s from paste to request) with about 10 s to spare.
 const FORCED_LEAD: Duration = Duration::from_secs(30);
 
-/// Effective teams, roles, and agent profiles: per-field keep-warm resolution and its stage gate.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct SeatPolicy {
     pub teams: TeamsConfig,
     pub profiles: ProfilesConfig,
     pub subagent_profiles: ProfilesConfig,
+    pub(crate) effective: Option<crate::config::effective::LaunchAgents>,
+}
+
+impl std::fmt::Debug for SeatPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SeatPolicy")
+            .field("teams", &self.teams)
+            .field("profiles", &self.profiles)
+            .field("subagent_profiles", &self.subagent_profiles)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SeatPolicy {
-    /// Trusted project definitions over the machine's, falling back to the machine snapshot.
     pub fn load(machine: &MachineConfig, project_root: Option<&Path>) -> Self {
-        let (teams, profiles, subagent_profiles) =
-            crate::config::effective::load_seat_tables(machine, project_root);
+        Self::from_launch(crate::config::effective::load_seat_tables(
+            machine,
+            project_root,
+        ))
+    }
+
+    pub(crate) fn from_launch(launch: crate::config::effective::LaunchAgents) -> Self {
         Self {
-            teams,
-            profiles,
-            subagent_profiles,
+            teams: launch.teams.clone(),
+            profiles: launch.profiles.clone(),
+            subagent_profiles: launch.subagent_profiles.clone(),
+            effective: Some(launch),
+        }
+    }
+
+    fn teams_for(&self, agent: &AgentState) -> &TeamsConfig {
+        match &self.effective {
+            Some(launch) => launch.teams_for_seat(agent.profile.as_deref(), agent.team.as_deref()),
+            None => &self.teams,
         }
     }
 
@@ -65,10 +87,11 @@ impl SeatPolicy {
     /// cap. A `rimz subagents` child has no configured horizon; an explicit session override
     /// also applies to a child.
     pub fn horizon(&self, agent: &AgentState, harness: &HarnessConfig) -> Option<Duration> {
+        let teams = self.teams_for(agent);
         let (horizon, while_clause) = match agent.tune.keep_warm() {
             Some(horizon) => (horizon?, None),
             None => crate::config::effective::KeepWarmSeat::from(agent).declared_horizon(
-                &self.teams,
+                teams,
                 &self.profiles,
                 &self.subagent_profiles,
                 harness,
@@ -99,9 +122,10 @@ impl SeatPolicy {
     /// its `<team>.<role>` profile), else `harness.idle_compact`. A `rimz subagents` child has no
     /// configured floor, but honours an explicit session override.
     pub fn idle_compact_floor(&self, agent: &AgentState, harness: &HarnessConfig) -> Option<u64> {
+        let teams = self.teams_for(agent);
         agent.tune.idle_compact().unwrap_or_else(|| {
             crate::config::effective::IdleCompactSeat::from(agent).resolve(
-                &self.teams,
+                teams,
                 &self.profiles,
                 &self.subagent_profiles,
                 harness,
@@ -115,9 +139,10 @@ impl SeatPolicy {
         agent: &AgentState,
         harness: &HarnessConfig,
     ) -> Option<crate::store::message::AutoCompact> {
+        let teams = self.teams_for(agent);
         agent.tune.smart_compact().unwrap_or_else(|| {
             crate::config::effective::SmartCompactSeat::from(agent).resolve(
-                &self.teams,
+                teams,
                 &self.profiles,
                 &self.subagent_profiles,
                 harness,
@@ -131,24 +156,25 @@ impl SeatPolicy {
         agent: &AgentState,
         harness: &HarnessConfig,
     ) -> ConfiguredValues {
+        let teams = self.teams_for(agent);
         let keep_warm = crate::config::effective::KeepWarmSeat::from(agent);
         let idle_compact = crate::config::effective::IdleCompactSeat::from(agent);
         let smart_compact = crate::config::effective::SmartCompactSeat::from(agent);
         ConfiguredValues {
             keep_warm: keep_warm.declared_horizon(
-                &self.teams,
+                teams,
                 &self.profiles,
                 &self.subagent_profiles,
                 harness,
             ),
             idle_compact: idle_compact.resolve(
-                &self.teams,
+                teams,
                 &self.profiles,
                 &self.subagent_profiles,
                 harness,
             ),
             smart_compact: smart_compact.resolve(
-                &self.teams,
+                teams,
                 &self.profiles,
                 &self.subagent_profiles,
                 harness,

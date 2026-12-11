@@ -353,12 +353,20 @@ fn a_project_team_without_a_leader_defaults_to_the_first_layout_agent() {
             "---\nleader: coder\nstages: [Plan, Build]\nroles:\n  - { role: planner, profile: writer, owns: [Plan] }\n  - { role: coder, profile: writer, owns: [Build] }\n---\nLed.\n",
         ),
         (
+            "blank_leader",
+            "---\nleader: ''\nstages: [Plan, Build]\nroles:\n  - { role: planner, profile: writer, owns: [Plan] }\n  - { role: coder, profile: writer, owns: [Build] }\n---\nBlank.\n",
+        ),
+        (
             "broken_role",
             "---\nstages: [Plan]\nroles:\n  - { role: planner, profile: broken, owns: [Plan] }\n---\nBroken.\n",
         ),
         (
             "layout_only",
             "---\nlayout: 'claude,writer'\n---\nLayout only.\n",
+        ),
+        (
+            "unknown_leader",
+            "---\nleader: ghost\nstages: [Plan]\nroles:\n  - { role: planner, profile: writer, owns: [Plan] }\n---\nUnknown.\n",
         ),
     ] {
         write_test_file(project.path(), &format!(".rimz/teams/{name}.md"), content);
@@ -378,7 +386,12 @@ fn a_project_team_without_a_leader_defaults_to_the_first_layout_agent() {
         .map(drop)
         .map_err(|err| err.to_string())
     };
-    for (team, expected_leader) in [("crew", "planner"), ("ordered", "coder"), ("led", "coder")] {
+    for (team, expected_leader) in [
+        ("crew", "planner"),
+        ("ordered", "coder"),
+        ("led", "coder"),
+        ("blank_leader", "planner"),
+    ] {
         assert_eq!(
             launch
                 .teams
@@ -392,10 +405,36 @@ fn a_project_team_without_a_leader_defaults_to_the_first_layout_agent() {
     }
     assert_eq!(resolve("writer"), Ok(()));
 
-    for failed in ["broken_role", "layout_only"] {
+    for (failed, expected_msg) in [
+        ("broken_role", "broken"),
+        ("layout_only", "lists no roles"),
+        ("unknown_leader", "ghost"),
+    ] {
+        let team_path = project.path().join(format!(".rimz/teams/{failed}.md"));
         assert!(!launch.teams.0.contains_key(failed), "{failed}");
-        assert!(launch.block_failed_team(failed).is_err(), "{failed}");
-        assert!(resolve(failed).is_err(), "{failed}");
+        let blocked = launch
+            .block_failed_team_with_repo(failed, true)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            blocked.contains(expected_msg),
+            "{failed}: expected `{expected_msg}` in `{blocked}`"
+        );
+        let error = resolve(failed).unwrap_err();
+        assert!(
+            error.contains(expected_msg),
+            "{failed}: expected `{expected_msg}` in `{error}`"
+        );
+        assert!(!error.contains("inline role"), "{failed}: {error}");
+        assert!(!error.contains("without a prompt"), "{failed}: {error}");
+        assert!(
+            launch
+                .project_definition_errors()
+                .iter()
+                .any(|err| err.path == team_path && err.message.contains(expected_msg)),
+            "{failed}: {:?}",
+            launch.project_definition_errors()
+        );
     }
 }
 
@@ -509,10 +548,9 @@ fn a_failed_kind_base_is_read_on_every_bare_path_and_refuses_ahead_of_a_tier_err
         "",
     );
     assert!(
-        launch
-            .project_definition_errors()
-            .iter()
-            .any(|err| err.contains("harness base for codex cannot be declared")),
+        launch.project_definition_errors().iter().any(|err| err
+            .message
+            .contains("harness base for codex cannot be declared")),
         "{:?}",
         launch.project_definition_errors()
     );
@@ -553,10 +591,9 @@ fn a_failed_kind_base_is_read_on_every_bare_path_and_refuses_ahead_of_a_tier_err
         "",
     );
     assert!(
-        launch
-            .project_definition_errors()
-            .iter()
-            .any(|err| err.contains("harness base for codex cannot be declared")),
+        launch.project_definition_errors().iter().any(|err| err
+            .message
+            .contains("harness base for codex cannot be declared")),
         "{:?}",
         launch.project_definition_errors()
     );
@@ -1614,7 +1651,7 @@ fn model_aliases_are_machine_only() {
 }
 
 #[test]
-fn model_tiers_are_machine_only_and_project_models_are_concrete() {
+fn model_tiers_are_machine_only() {
     let profile: Profile =
         toml::from_str("agent = 'claude'\nmodel_tier = {tier = 'principal', fell_back = true}")
             .unwrap();
@@ -1710,7 +1747,7 @@ fn load(machine: &AgentsConfig, project_root: &Path, config_root: &Path) -> Resu
     super::load_with_roots(&config, project_root, config_root)
 }
 
-fn profile(agent: &str, args: Option<&str>) -> Profile {
+fn profile(agent: &str) -> Profile {
     Profile {
         empty_dir: None,
         allowed_tools: None,
@@ -1747,7 +1784,6 @@ fn profile(agent: &str, args: Option<&str>) -> Profile {
         skills: None,
         seat_consensus_skill: false,
         mcps: None,
-        args: args.map(ToOwned::to_owned),
         env: Default::default(),
     }
 }
@@ -2088,7 +2124,7 @@ fn trusted_repo_profile_overlays_machine_profile() {
         .agents
         .profiles
         .0
-        .insert("planner".into(), profile("claude", Some("--machine")));
+        .insert("planner".into(), profile("claude"));
 
     let effective = load_with_roots(&machine, project.path(), config.path()).expect("effective");
     assert_eq!(effective.profiles.0["planner"].agent, "claude");
@@ -2447,7 +2483,7 @@ fn project_tasks_refuse_signals_and_reject_machine_only_trigger_fields() {
 fn untrusted_repo_profiles_are_inert_until_referenced() {
     let project = tempdir().expect("project");
     let config = tempdir().expect("config");
-    let machine = profiles([("local", profile("claude", Some("--local")))]);
+    let machine = profiles([("local", profile("claude"))]);
 
     write_project_config(&project, "display_name = \"Query Engine\"\n");
     let effective = effective_profiles(&machine, project.path(), config.path()).expect("effective");
@@ -2613,7 +2649,7 @@ fn repo_profile_typo_reports_unknown_base_not_machine_escape() {
         .agents
         .profiles
         .0
-        .insert("machine-base".into(), profile("claude", Some("--machine")));
+        .insert("machine-base".into(), profile("claude"));
 
     let effective =
         load_with_roots(&machine, project.path(), config.path()).expect("per-row failure loads");
@@ -2645,7 +2681,7 @@ fn trusted_repo_subagent_profile_overlays_machine_profile() {
         .subagents
         .profiles
         .0
-        .insert("reviewer".into(), profile("claude", Some("--machine")));
+        .insert("reviewer".into(), profile("claude"));
 
     let effective = load_with_roots(&machine, project.path(), config.path()).expect("effective");
     assert_eq!(effective.subagent_profiles.0["reviewer"].agent, "claude");
@@ -2727,7 +2763,7 @@ fn untrusted_repo_subagent_profiles_are_inert_and_block_on_reference() {
         ".rimz/subagents/reviewer.md",
         "---\ndescription: Reviewer\nharness: codex\n---\n",
     );
-    let machine = profiles([("local", profile("claude", Some("--local")))]);
+    let machine = profiles([("local", profile("claude"))]);
     let mut machine_config = MachineConfig::default();
     machine_config.subagents.profiles = machine.clone();
     let launch =
@@ -2946,7 +2982,7 @@ fn untrusted_repo_profile_inside_machine_team_layout_is_not_blocked() {
         ".rimz/agents/planner.md",
         "---\ndescription: Planner\nharness: claude\n---\n",
     );
-    let machine_profiles = profiles([("local", profile("codex", None))]);
+    let machine_profiles = profiles([("local", profile("codex"))]);
     let machine_teams = TeamsConfig(BTreeMap::from([(
         "review".to_owned(),
         Team {
@@ -3508,10 +3544,9 @@ fn failed_project_row_shadows_machine_namesake_and_kind_row_keeps_machine_defs_w
         "{shared_err}"
     );
     assert!(
-        launch
-            .project_definition_errors()
-            .iter()
-            .any(|e| e.contains("harness base for claude cannot be declared")),
+        launch.project_definition_errors().iter().any(|e| e
+            .message
+            .contains("harness base for claude cannot be declared")),
         "{:?}",
         launch.project_definition_errors()
     );
@@ -3757,10 +3792,9 @@ fn failed_project_row_and_team_never_fall_through_to_other_readings() {
         );
     }
     assert!(
-        launch
-            .project_definition_errors()
-            .iter()
-            .any(|e| e.contains("harness base for antigravity cannot be declared")),
+        launch.project_definition_errors().iter().any(|e| e
+            .message
+            .contains("harness base for antigravity cannot be declared")),
         "{:?}",
         launch.project_definition_errors()
     );
@@ -3908,7 +3942,7 @@ fn tier_refuses_failed_project_row_team_and_markdown_ahead_of_eligibility() {
 }
 
 #[test]
-fn failed_subagent_kind_named_and_override_never_bypass_guard_on_replay_or_seat_settings() {
+fn failed_repo_subagent_never_falls_back_while_refused_repo_kind_base_claims_nothing() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     seed_definition_home(home.path());
@@ -4101,7 +4135,7 @@ fn subagent_launch_with_harness_ignores_refused_repo_kind_named_subagent() {
         launch
             .project_definition_errors()
             .iter()
-            .any(|e| e.contains("takes the name of an agent runtime")),
+            .any(|e| e.message.contains("takes the name of an agent runtime")),
         "{:?}",
         launch.project_definition_errors()
     );
@@ -4168,8 +4202,7 @@ fn project_subagent_validation_isolates_machine_definitions_and_legacy_replay() 
     let cell = resolved.layout.agent_cells().next().unwrap();
     assert_eq!(cell.kind.as_str(), "claude");
 
-    // Replay of `l` under legacy recorded `record.agent = "x"` discards `"x"` under D6 without
-    // degrading.
+    // Replay of `l` under legacy recorded `record.agent = "x"` discards `"x"` without degrading.
     let record = crate::agents::LaunchRecord {
         agent: Some("x".to_owned()),
         ..Default::default()
@@ -4259,10 +4292,9 @@ fn advisory_project_subagent_shadow_and_kind_named_cause_chain() {
     );
     assert!(launch.profiles.0.contains_key("~caller_k"));
     assert!(
-        launch
-            .project_definition_errors()
-            .iter()
-            .any(|e| e.contains("codex.md") && e.contains("takes the name of an agent runtime")),
+        launch.project_definition_errors().iter().any(|e| {
+            e.path.ends_with("codex.md") && e.message.contains("takes the name of an agent runtime")
+        }),
         "{:?}",
         launch.project_definition_errors()
     );
@@ -4603,11 +4635,10 @@ fn a_subagents_alias_entry_ignores_refused_repo_kind_named_subagent() {
         "",
     );
     assert!(
-        launch
-            .project_definition_errors()
-            .iter()
-            .any(|e| e.contains("antigravity.md")
-                && e.contains("takes the name of an agent runtime")),
+        launch.project_definition_errors().iter().any(|e| {
+            e.path.ends_with("antigravity.md")
+                && e.message.contains("takes the name of an agent runtime")
+        }),
         "{:?}",
         launch.project_definition_errors()
     );
@@ -5253,7 +5284,7 @@ fn repo_markdown_refuses_written_tilde_references() {
         launch
             .project_definition_errors()
             .iter()
-            .any(|e| e.contains("land~own.md") && e.contains("land~own")),
+            .any(|e| e.path.ends_with("land~own.md") && e.message.contains("land~own")),
         "{:?}",
         launch.project_definition_errors()
     );
@@ -5762,7 +5793,7 @@ fn repo_workflow_embedded_definitions_load_in_workflow_only_project_and_override
     assert_eq!(untrusted.profiles.0["ship~triager"].agent, "codex");
     assert!(untrusted.profiles.0.contains_key("ship~home_only"));
     assert!(untrusted.subagent_profiles.0.contains_key("ship~home_sub"));
-    assert!(untrusted.has_definition_failure("ship~home_broken"));
+    assert!(untrusted.has_profile_failure("ship~home_broken"));
     assert!(untrusted.profiles.0.contains_key("other~keeper"));
     assert!(!untrusted.profiles.0.contains_key("only_repo~worker"));
     assert!(!untrusted.subagent_profiles.0.contains_key("ship~repo_sub"));
@@ -5803,7 +5834,7 @@ fn repo_workflow_embedded_definitions_load_in_workflow_only_project_and_override
     assert_eq!(trusted.profiles.0["only_repo~worker"].agent, "pi");
     assert!(!trusted.profiles.0.contains_key("ship~home_only"));
     assert!(!trusted.subagent_profiles.0.contains_key("ship~home_sub"));
-    assert!(!trusted.has_definition_failure("ship~home_broken"));
+    assert!(!trusted.has_profile_failure("ship~home_broken"));
     assert_eq!(trusted.definition_failure_for("ship~home_broken"), None);
     let ship = crate::config::ProfileReferrer::for_workflow("ship", |workflow| {
         trusted.is_repo_workflow(workflow)
@@ -5889,7 +5920,7 @@ fn repo_workflow_embedded_definitions_load_in_workflow_only_project_and_override
     assert_eq!(stale.profiles.0["ship~triager"].agent, "codex");
     assert!(stale.profiles.0.contains_key("ship~home_only"));
     assert!(stale.subagent_profiles.0.contains_key("ship~home_sub"));
-    assert!(stale.has_definition_failure("ship~home_broken"));
+    assert!(stale.has_profile_failure("ship~home_broken"));
     assert!(!stale.profiles.0.contains_key("only_repo~worker"));
     assert!(!stale.subagent_profiles.0.contains_key("ship~repo_sub"));
 }
@@ -6556,7 +6587,7 @@ fn repo_markdown_loads_all_four_namespaces_and_isolates_refused_links() {
         launch
             .project_definition_errors()
             .iter()
-            .any(|err| err.contains("escaped.md") && err.contains("links outside"))
+            .any(|err| err.path.ends_with("escaped.md") && err.message.contains("links outside"))
     );
     let mut sources = AgentSpecSources::default();
     launch.overlay_profile_sources(&mut sources);
@@ -6601,7 +6632,7 @@ fn repo_markdown_loads_all_four_namespaces_and_isolates_refused_links() {
         dir_launch
             .project_definition_errors()
             .iter()
-            .any(|err| err.contains("subagents") && err.contains("links outside"))
+            .any(|err| err.path.ends_with("subagents") && err.message.contains("links outside"))
     );
 
     let home_repo = tempdir().unwrap();
@@ -7140,7 +7171,7 @@ fn repo_harness_base_refused_and_claims_nothing() {
         launch
             .project_definition_errors()
             .iter()
-            .any(|err| err.contains("claude.md") && err.contains("harness base")),
+            .any(|err| err.path.ends_with("claude.md") && err.message.contains("harness base")),
         "{:?}",
         launch.project_definition_errors()
     );
@@ -7377,7 +7408,7 @@ fn repo_agent_named_peer_is_refused_like_home_equivalent() {
         launch
             .project_definition_errors
             .iter()
-            .any(|msg| msg.contains("peer.md")),
+            .any(|err| err.path.ends_with("peer.md")),
         "missing diagnostic: {:?}",
         launch.project_definition_errors
     );

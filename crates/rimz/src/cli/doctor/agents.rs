@@ -1196,7 +1196,19 @@ pub(super) fn collect_trust(ws: &rimz::ResolvedWorkspace) -> Probe<Trust> {
                             effective
                                 .project_definition_errors()
                                 .iter()
-                                .map(|detail| rimz::packs::one_line(detail))
+                                .map(|error| {
+                                    let display = error
+                                        .path
+                                        .strip_prefix(&ws.project_root)
+                                        .unwrap_or(&error.path)
+                                        .display()
+                                        .to_string();
+                                    let path = rimz::packs::one_line(&display);
+                                    super::model::ProjectDefinitionError {
+                                        path: (path != ".rimz/config.toml").then_some(path),
+                                        detail: rimz::packs::one_line(&error.to_string()),
+                                    }
+                                })
                                 .collect(),
                             effective
                                 .repo_workflow_definition_errors()
@@ -1215,7 +1227,13 @@ pub(super) fn collect_trust(ws: &rimz::ResolvedWorkspace) -> Probe<Trust> {
                                 })
                                 .collect(),
                         ),
-                        Err(error) => (vec![error.to_string()], Vec::new()),
+                        Err(error) => (
+                            vec![super::model::ProjectDefinitionError {
+                                path: None,
+                                detail: error.to_string(),
+                            }],
+                            Vec::new(),
+                        ),
                     }
                 } else {
                     (Vec::new(), Vec::new())

@@ -645,12 +645,10 @@ fn replacement_posture(
         );
     let (spec, embedded) = match (agent.team.as_deref(), agent.role.as_deref()) {
         (Some(team), Some(role)) => {
-            let repo_team = agent
-                .profile
-                .as_deref()
-                .is_some_and(|p| crate::config::split_repo_profile(p).is_some())
-                || !effective.machine_teams.0.contains_key(team);
-            let admission = if repo_team {
+            let admission = if std::ptr::eq(
+                effective.teams_for_seat(agent.profile.as_deref(), Some(team)),
+                &effective.teams,
+            ) {
                 crate::harness::plan::EmbeddedAdmission::None
             } else {
                 crate::harness::plan::EmbeddedAdmission::Machine

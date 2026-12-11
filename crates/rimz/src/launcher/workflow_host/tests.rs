@@ -485,14 +485,9 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
         "harness": "pi",
         "prompt": "p",
     });
-    let land_launch = layout_launch(
-        BlockName::Agent,
-        &with_harness,
-        dir.path(),
-        Some(("land", &effective, &machine.agents.commands)),
-    )
-    .unwrap();
-    assert_eq!(land_launch.spec.as_deref(), Some("land~triager"));
+    let land_launch =
+        layout_launch(BlockName::Agent, &with_harness, dir.path(), Some("land")).unwrap();
+    assert_eq!(land_launch.spec.as_deref(), Some("triager"));
     assert_eq!(
         land_launch
             .overrides
@@ -500,15 +495,30 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
             .map(crate::agents::Runtime::name),
         Some("pi")
     );
-
-    let child_launch = layout_launch(
-        BlockName::Agent,
-        &with_harness,
-        dir.path(),
-        Some(("child", &effective, &machine.agents.commands)),
+    let land_resolved = crate::harness::plan::resolve_launch(
+        &effective,
+        crate::config::effective::ProfileScope::Agents,
+        &machine.agents.commands,
+        land_launch.spec.as_deref(),
+        &crate::config::Selection::new(&machine.tiers),
+        crate::harness::plan::EmbeddedAdmission::Workflow("land"),
     )
     .unwrap();
-    assert_eq!(child_launch.spec.as_deref(), Some("child~triager"));
+    assert_eq!(
+        land_resolved
+            .layout
+            .agent_cells()
+            .next()
+            .unwrap()
+            .launch
+            .profile
+            .as_deref(),
+        Some("land~triager")
+    );
+
+    let child_launch =
+        layout_launch(BlockName::Agent, &with_harness, dir.path(), Some("child")).unwrap();
+    assert_eq!(child_launch.spec.as_deref(), Some("triager"));
     assert_eq!(
         child_launch
             .overrides
@@ -516,6 +526,34 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
             .map(crate::agents::Runtime::name),
         Some("pi")
     );
+    let child_resolved = crate::harness::plan::resolve_launch(
+        &effective,
+        crate::config::effective::ProfileScope::Agents,
+        &machine.agents.commands,
+        child_launch.spec.as_deref(),
+        &crate::config::Selection::new(&machine.tiers),
+        crate::harness::plan::EmbeddedAdmission::Workflow("child"),
+    )
+    .unwrap();
+    assert_eq!(
+        child_resolved
+            .layout
+            .agent_cells()
+            .next()
+            .unwrap()
+            .launch
+            .profile
+            .as_deref(),
+        Some("child~triager")
+    );
+
+    for bad_profile in ["~triager", "child~triager"] {
+        let bad = serde_json::json!({ "profile": bad_profile, "prompt": "p" });
+        assert!(
+            layout_launch(BlockName::Agent, &bad, dir.path(), Some("land")).is_err(),
+            "land must refuse {bad_profile}"
+        );
+    }
 
     // An embedded profile name in the harness slot is refused rather than qualified.
     let profile_as_harness = serde_json::json!({
@@ -528,7 +566,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
             BlockName::Agent,
             &profile_as_harness,
             dir.path(),
-            Some(("land", &effective, &machine.agents.commands)),
+            Some("land")
         )
         .is_err(),
         "harness slot must never resolve an embedded profile name"
@@ -573,13 +611,8 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
         assert_eq!(team_seats.len(), 1, "{owner}");
         assert_eq!(team_seats[0].kind.as_str(), "claude", "{owner}");
         assert_eq!(team_seats[0].headroom, None, "{owner}");
-        let team_launch = layout_launch(
-            BlockName::Team,
-            &team_call,
-            dir.path(),
-            Some((owner, &effective, &machine.agents.commands)),
-        )
-        .unwrap();
+        let team_launch =
+            layout_launch(BlockName::Team, &team_call, dir.path(), Some(owner)).unwrap();
         assert_eq!(team_launch.spec.as_deref(), Some("forge"), "{owner}");
     }
 
@@ -600,10 +633,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
     );
 
     // Inline roles keep their role suffix while qualifying the embedded cell word.
-    for (raw, expected_spec) in [
-        ("triager:critic", "land~triager:critic"),
-        ("triager-fast:critic", "land~triager-fast:critic"),
-    ] {
+    for raw in ["triager:critic", "triager-fast:critic"] {
         let with_role = serde_json::json!({ "profile": raw, "prompt": "p" });
         let role_seats = seats(
             &effective,
@@ -620,14 +650,25 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
             Some(("land~triager".to_owned(), "5h.left>=40".to_owned())),
             "{raw}"
         );
-        let role_launch = layout_launch(
-            BlockName::Agent,
-            &with_role,
-            dir.path(),
-            Some(("land", &effective, &machine.agents.commands)),
+        let role_launch =
+            layout_launch(BlockName::Agent, &with_role, dir.path(), Some("land")).unwrap();
+        assert_eq!(role_launch.spec.as_deref(), Some(raw), "{raw}");
+        let resolved = crate::harness::plan::resolve_launch(
+            &effective,
+            crate::config::effective::ProfileScope::Agents,
+            &machine.agents.commands,
+            role_launch.spec.as_deref(),
+            &crate::config::Selection::new(&machine.tiers),
+            crate::harness::plan::EmbeddedAdmission::Workflow("land"),
         )
         .unwrap();
-        assert_eq!(role_launch.spec.as_deref(), Some(expected_spec), "{raw}");
+        let cell = resolved.layout.agent_cells().next().unwrap();
+        assert_eq!(
+            cell.launch.profile.as_deref(),
+            Some("land~triager"),
+            "{raw}"
+        );
+        assert_eq!(cell.launch.role.as_deref(), Some("critic"), "{raw}");
     }
 
     let broken_role = serde_json::json!({ "profile": "broken:critic", "prompt": "p" });

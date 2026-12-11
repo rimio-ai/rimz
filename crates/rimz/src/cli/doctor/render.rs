@@ -3070,12 +3070,10 @@ fn render_trust(w: &mut impl Write, trust: &Probe<Trust>, tally: &mut Tally) -> 
     if let Probe::Ready(Trust { definitions, .. }) = trust
         && !definitions.is_empty()
     {
-        let names = definitions
-            .iter()
-            .map(|name| rimz::packs::one_line(name))
-            .collect::<Vec<_>>()
-            .join(", ");
-        kv.push("definitions", cell(names));
+        kv.push(
+            "definitions",
+            cell(crate::cli::render::one_line_list(definitions)),
+        );
     }
     kv.render(w)?;
     if let Probe::Ready(Trust {
@@ -3086,10 +3084,22 @@ fn render_trust(w: &mut impl Write, trust: &Probe<Trust>, tally: &mut Tally) -> 
     }) = trust
     {
         let (glyph, style) = Severity::Warning.parts();
-        for detail in definition_errors {
-            let (subject, fix) = project_definition_error_subject_and_fix(detail);
-            tally.record_subject(Severity::Warning, detail.clone(), fix, subject);
-            writeln!(w, "    {}", paint(style, &format!("{glyph} {detail}")))?;
+        for error in definition_errors {
+            let subject = error.path.as_deref().unwrap_or(".rimz/config.toml");
+            let fix = format!(
+                "resolve {subject} as reported under TRUST; a launch selecting a definition it fails is refused until then"
+            );
+            tally.record_subject(
+                Severity::Warning,
+                error.detail.clone(),
+                fix,
+                subject.to_owned(),
+            );
+            writeln!(
+                w,
+                "    {}",
+                paint(style, &format!("{glyph} {}", error.detail))
+            )?;
         }
         for error in workflow_definition_errors {
             let detail = format!("{}: {}", error.path, error.message);
@@ -3112,35 +3122,6 @@ fn render_trust(w: &mut impl Write, trust: &Probe<Trust>, tally: &mut Tally) -> 
         }
     }
     Ok(())
-}
-
-/// Extract the `.rimz/<namespace>/...` subject and fix for a repository Markdown definition error,
-/// falling back to `.rimz/config.toml` for retired TOML row or config-level errors.
-fn project_definition_error_subject_and_fix(detail: &str) -> (String, String) {
-    if let Some((prefix, _)) = detail.split_once(": ") {
-        let rel = prefix
-            .rsplit_once("/.rimz/")
-            .map(|(_, tail)| format!(".rimz/{tail}"))
-            .or_else(|| prefix.starts_with(".rimz/").then(|| prefix.to_owned()));
-        if let Some(rel) = rel
-            && matches!(
-                rel.strip_prefix(".rimz/")
-                    .and_then(|rest| rest.split('/').next()),
-                Some("agents" | "subagents" | "teams" | "traits")
-            )
-        {
-            let subject = rimz::packs::one_line(&rel);
-            let fix = format!(
-                "repair {subject}; launches selecting affected definitions are refused until it is fixed"
-            );
-            return (subject, fix);
-        }
-    }
-    (
-        ".rimz/config.toml".to_owned(),
-        "repair the reported row in .rimz/config.toml; launches selecting these definitions are refused until they pass"
-            .to_owned(),
-    )
 }
 
 fn render_agents(w: &mut impl Write, report: &DoctorReport, tally: &mut Tally) -> io::Result<()> {

@@ -508,7 +508,6 @@ pub(super) fn empty_profile(kind: &str) -> Profile {
         auto_compact_default: None,
         system_prompt_file: None,
         append_system_prompt_files: Vec::new(),
-        args: None,
         env: BTreeMap::new(),
     }
 }
@@ -619,17 +618,12 @@ pub(super) fn resolve_namespace(mut resolver: Resolver<'_>, loaded: &mut LoadedD
     }
 }
 
-/// One resolved repository or workflow-embedded profile together with its declaring file and
-/// provenance.
 pub(in crate::config) struct EmbeddedResolved {
     pub path: PathBuf,
     pub origin: super::DefinitionOrigin,
     pub profile: Profile,
 }
 
-/// Resolves every repository (`~<name>`) definition in `resolver`'s tree against repository and
-/// machine parents, returning loaded rows with provenance, per-name errors, and foreign-namespace
-/// errors for repository keys only.
 pub(super) fn resolve_repo_namespace(
     mut resolver: Resolver<'_>,
 ) -> (
@@ -874,9 +868,6 @@ impl SeatEdits {
             if !self.leader {
                 capabilities.retain(|entry| entry.trim() != "ask");
             }
-            // Every Markdown team runs the built-in consensus, which names `rimz(message)`.
-            // Beside `capabilities:`, RimZ capabilities go only in the grant, even beside
-            // `skills: []` where adding one implies `Skill`.
             if !capabilities.iter().any(|entry| {
                 let name = frontmatter::marked_name(entry);
                 name == CONSENSUS_SKILL || name == SERVER_NAME
@@ -918,7 +909,6 @@ pub(super) struct Resolver<'a> {
     /// When resolving an `agents/` parent on behalf of a `subagents/` child, the parent's own
     /// `subagents:` list is dropped and never validated for the child.
     skip_subagents: bool,
-    /// Record per-name resolution errors in `row_errors` (repo and workflow loads).
     collect_row_errors: bool,
     repo_workflows: BTreeSet<String>,
     machine_traits: Option<&'a BTreeMap<String, crate::packs::ClaimResolution>>,
@@ -1040,10 +1030,6 @@ impl Resolver<'_> {
         )
     }
 
-    /// The key a definition named `name` resolves `raw_parent` to via the referrer rule:
-    /// `W~name -> ~name -> name` for repo workflows, `W~name -> name` for machine workflows,
-    /// `~name -> name` for repo definitions, and bare `name` for machine definitions (skipping
-    /// the definition's own tier when `raw_parent` matches its own bare name).
     fn resolve_parent_key(&self, name: &str, raw_parent: &str) -> String {
         let (referrer, bare) = crate::config::ProfileReferrer::for_definition(name, |workflow| {
             self.repo_workflows.contains(workflow)

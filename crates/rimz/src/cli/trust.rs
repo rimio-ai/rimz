@@ -385,22 +385,16 @@ fn print_project_report(
         render::cell(report.record_path.display().to_string()),
     );
     if !report.definitions.is_empty() {
-        let names = report
-            .definitions
-            .iter()
-            .map(|name| rimz::packs::one_line(name))
-            .collect::<Vec<_>>()
-            .join(", ");
-        kv.push("definitions", render::cell(names));
+        kv.push(
+            "definitions",
+            render::cell(render::one_line_list(&report.definitions)),
+        );
     }
     if !report.workflows.is_empty() {
-        let names = report
-            .workflows
-            .iter()
-            .map(|name| rimz::packs::one_line(name))
-            .collect::<Vec<_>>()
-            .join(", ");
-        kv.push("workflows", render::cell(names));
+        kv.push(
+            "workflows",
+            render::cell(render::one_line_list(&report.workflows)),
+        );
     }
     if !stopped_lsp.is_empty() {
         let project_root = std::fs::canonicalize(&report.project_root)
@@ -529,22 +523,18 @@ pub(crate) fn offer_inline_grant(project_root: &Path, question: &str) -> Result<
         render::home_relative(&report.config_path.display().to_string())
     )?;
     if !report.definitions.is_empty() {
-        let names = report
-            .definitions
-            .iter()
-            .map(|name| rimz::packs::one_line(name))
-            .collect::<Vec<_>>()
-            .join(", ");
-        writeln!(out, "  definitions: {names}")?;
+        writeln!(
+            out,
+            "  definitions: {}",
+            render::one_line_list(&report.definitions)
+        )?;
     }
     if !report.workflows.is_empty() {
-        let names = report
-            .workflows
-            .iter()
-            .map(|name| rimz::packs::one_line(name))
-            .collect::<Vec<_>>()
-            .join(", ");
-        writeln!(out, "  workflows: {names}")?;
+        writeln!(
+            out,
+            "  workflows: {}",
+            render::one_line_list(&report.workflows)
+        )?;
     }
     render_surface_diff(
         &mut out,

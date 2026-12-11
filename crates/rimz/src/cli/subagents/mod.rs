@@ -572,15 +572,7 @@ fn preflight_fanout_harnesses_with(
                 .harness(Some(harness))
                 .model(model.as_deref())
                 .tier(tier);
-            let embedded = if launch
-                .spec
-                .as_deref()
-                .is_some_and(|spec| rimz::config::split_embedded_profile(spec).is_some())
-            {
-                rimz::harness::plan::EmbeddedAdmission::Any
-            } else {
-                rimz::harness::plan::EmbeddedAdmission::None
-            };
+            let embedded = rimz::harness::plan::EmbeddedAdmission::Inspect;
             if let Err(rimz::harness::plan::ResolveLaunchError::Layout(
                 rimz::harness::spec::LayoutErr::Harness(refusal),
             )) = rimz::harness::plan::resolve_launch(

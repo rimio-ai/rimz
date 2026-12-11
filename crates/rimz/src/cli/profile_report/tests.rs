@@ -433,7 +433,6 @@ fn profile(agent: &str) -> rimz::config::Profile {
         skills: None,
         seat_consensus_skill: false,
         mcps: None,
-        args: None,
         env: Default::default(),
     }
 }

@@ -235,20 +235,7 @@ impl WorkflowRoom {
         let workflow = (block == BlockName::Agent).then_some(owner).flatten();
         let machine = crate::config::MachineConfig::load_lenient();
         let ctx = self.ctx().map_err(|error| format!("{error:#}"))?;
-        let effective = workflow
-            .map(|_| {
-                crate::config::effective::load(&machine, &ctx.workspace.project_root)
-                    .map_err(|error| format!("{error:#}"))
-            })
-            .transpose()?;
-        let mut launch = layout_launch(
-            block,
-            object,
-            base,
-            workflow
-                .zip(effective.as_ref())
-                .map(|(workflow, effective)| (workflow, effective, &machine.agents.commands)),
-        )?;
+        let mut launch = layout_launch(block, object, base, workflow)?;
         let fire = self.task_fire();
         if let Some(fire) = &fire {
             if let (Some(evidence), Some(prompt)) = (&fire.evidence, launch.prompt.as_mut())
@@ -1146,39 +1133,21 @@ fn refuse_embedded_schedule(
     Ok(())
 }
 
-/// The launch an agent or team call asks for, as the script passed it, into `base`.
 fn layout_launch(
     block: BlockName,
     object: &Value,
     base: &Path,
-    embedded: Option<(
-        &str,
-        &crate::config::effective::LaunchAgents,
-        &crate::config::CommandsConfig,
-    )>,
+    embedded: Option<&str>,
 ) -> std::result::Result<super::LayoutLaunch, String> {
     Ok(match block {
         BlockName::Agent => {
             let agent: block::Agent = block::parse(object.clone(), Caller::Script)?;
             let raw_profile = agent.profile.trim();
-            let spec = match embedded {
-                Some((workflow, effective, commands)) => {
-                    crate::harness::plan::EmbeddedAdmission::Workflow(workflow)
-                        .check_spec(raw_profile)?;
-                    let referrer = crate::config::ProfileReferrer::for_workflow(workflow, |name| {
-                        effective.is_repo_workflow(name)
-                    });
-                    crate::config::qualify_profile_spec(
-                        referrer,
-                        crate::config::effective::ProfileScope::Agents,
-                        raw_profile,
-                        effective,
-                        commands,
-                    )
-                    .into_owned()
-                }
-                None => raw_profile.to_owned(),
-            };
+            let admission = embedded.map_or(
+                crate::harness::plan::EmbeddedAdmission::None,
+                crate::harness::plan::EmbeddedAdmission::Workflow,
+            );
+            admission.check_spec(raw_profile)?;
             let cwd = agent
                 .cwd
                 .as_deref()
@@ -1186,7 +1155,7 @@ fn layout_launch(
             let harness = crate::agents::resolve_optional_harness(agent.harness.as_deref())
                 .map_err(|err| err.to_string())?;
             super::LayoutLaunch {
-                spec: Some(spec),
+                spec: Some(raw_profile.to_owned()),
                 prompt: Some(agent.prompt),
                 name: agent.name,
                 cwd: agent.worktree.is_none().then_some(cwd),

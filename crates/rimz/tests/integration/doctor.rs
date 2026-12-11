@@ -4701,3 +4701,68 @@ fn doctor_reports_broken_repo_workflow_embedded_definition_against_its_own_file(
         "doctor must not blame .rimz/config.toml for a workflow-only repository:\n{stdout}"
     );
 }
+
+#[test]
+fn doctor_renders_true_fixes_for_retired_toml_rows_and_repo_harness_bases() {
+    let env = Env::new();
+    let config = env.project_root.join(".rimz/config.toml");
+    let claude_base = env.project_root.join(".rimz/agents/claude.md");
+    let agy_base = env.project_root.join(".rimz/agents/agy.md");
+    let broken_agent = env.project_root.join(".rimz/agents/broken.md");
+    std::fs::create_dir_all(claude_base.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config,
+        "[profiles.old-p]\nagent = \"claude\"\n\n[agents.teams.old-t]\nlayout = \"claude\"\n",
+    )
+    .unwrap();
+    std::fs::write(&claude_base, "---\ndescription: Repo claude\n---\nBase.\n").unwrap();
+    std::fs::write(&agy_base, "---\ndescription: Repo agy\n---\nBase.\n").unwrap();
+    std::fs::write(
+        &broken_agent,
+        "---\nharness: claude\n---\nMissing description.\n",
+    )
+    .unwrap();
+
+    env.rimz().args(["trust", "grant"]).assert().success();
+
+    let output = env
+        .rimz()
+        .args(["--color", "never", "doctor"])
+        .output()
+        .expect("spawn doctor");
+    assert!(
+        output.status.success(),
+        "doctor failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("utf8");
+    assert!(
+        !stdout.contains("fix: repair the reported row in .rimz/config.toml"),
+        "retired TOML rows must not prescribe repairing them in .rimz/config.toml:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("fix: repair .rimz/agents/claude.md;"),
+        "repo harness base must not prescribe repairing .rimz/agents/claude.md:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("fix: repair .rimz/agents/agy.md;"),
+        "repo harness base alias must not prescribe repairing .rimz/agents/agy.md:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("fix: repair .rimz/agents/broken.md;"),
+        "repo definition findings should use the unified fix line:\n{stdout}"
+    );
+    for subject in [
+        ".rimz/config.toml",
+        ".rimz/agents/claude.md",
+        ".rimz/agents/agy.md",
+        ".rimz/agents/broken.md",
+    ] {
+        assert!(
+            stdout.contains(&format!(
+                "fix: resolve {subject} as reported under TRUST; a launch selecting a definition it fails is refused until then"
+            )),
+            "missing unified fix line for {subject}:\n{stdout}"
+        );
+    }
+}

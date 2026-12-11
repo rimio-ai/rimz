@@ -87,7 +87,7 @@ pub fn catalog(
         crate::config::ProfileReferrer::Repo | crate::config::ProfileReferrer::RepoWorkflow(_)
     ) {
         for (key, profile) in &subagent_profiles.0 {
-            if let Some(bare) = crate::config::split_repo_profile(key)
+            if let crate::config::ProfileKey::Repo(bare) = crate::config::split_profile_key(key)
                 && crate::config::resolve_profile_name(referrer, bare, false, tier_claims)
                     == key.as_str()
             {

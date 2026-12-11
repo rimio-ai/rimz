@@ -838,7 +838,7 @@ fn edit_core_config(
             warnings.push(
                 "OPENCODE_CONFIG_CONTENT set agents.build.system; RimZ's composed system prompt \
                  replaced it for this launch; move that prompt into agents/opencode.md or a \
-                 profile's system-prompt-file, or remove it from the variable"
+                 profile's Markdown body, or remove it from the variable"
                     .to_owned(),
             );
         }

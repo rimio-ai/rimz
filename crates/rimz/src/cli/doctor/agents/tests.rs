@@ -772,9 +772,43 @@ fn collect_trust_surfaces_project_effective_load_error() {
         trust
             .definition_errors
             .iter()
-            .any(|err| err.contains("tiers")),
+            .any(|err| err.detail.contains("tiers")),
         "trusted project load error must surface in doctor trust definition_errors: {:?}",
         trust.definition_errors
+    );
+}
+
+#[test]
+fn collect_trust_carries_repo_definition_error_path_when_project_root_contains_colon_space() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("work: repo");
+    std::fs::create_dir_all(project.join(".rimz/agents")).unwrap();
+    std::fs::write(
+        project.join(".rimz/agents/broken.md"),
+        "---\nharness: claude\n---\nMissing description.\n",
+    )
+    .unwrap();
+    rimz::trust::grant(&project).unwrap();
+    let ws = rimz::WorkspaceResolver::resolve(&project, None).unwrap();
+    let Probe::Ready(trust) = collect_trust(&ws) else {
+        panic!("expected Ready trust probe");
+    };
+    let error = trust
+        .definition_errors
+        .iter()
+        .find(|err| err.detail.contains("broken.md"))
+        .expect("broken repo agent must surface in definition_errors");
+    assert_eq!(error.path.as_deref(), Some(".rimz/agents/broken.md"));
+    let json = serde_json::to_value(&trust).unwrap();
+    assert!(
+        json["definition_errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry
+                .as_str()
+                .is_some_and(|text| text.contains("broken.md"))),
+        "{json}"
     );
 }
 

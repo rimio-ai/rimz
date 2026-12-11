@@ -56,7 +56,7 @@ pub enum LaneResumeSelector {
 
 /// Effective launch configuration a lane resume restores against: the team and
 /// profile definitions its closed members relaunch from.
-#[derive(Clone, Debug)]
+#[derive(Clone, Default)]
 pub struct LaneRestoreConfig {
     pub teams: TeamsConfig,
     pub profiles: ProfilesConfig,
@@ -65,10 +65,68 @@ pub struct LaneRestoreConfig {
     /// A launch with no flags under tier availability keyed by login, which each member's cell is
     /// chosen under.
     pub selection: crate::config::Selection,
+    effective: Option<crate::config::effective::LaunchAgents>,
     failed_definitions: BTreeMap<String, String>,
 }
 
+impl std::fmt::Debug for LaneRestoreConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LaneRestoreConfig")
+            .field("teams", &self.teams)
+            .field("profiles", &self.profiles)
+            .field("subagent_profiles", &self.subagent_profiles)
+            .field("commands", &self.commands)
+            .field("selection", &self.selection)
+            .field("failed_definitions", &self.failed_definitions)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TeamTiers<'a> {
+    Effective(&'a crate::config::effective::LaunchAgents),
+    Single(&'a TeamsConfig),
+}
+
+impl<'a> TeamTiers<'a> {
+    #[cfg(test)]
+    fn single(teams: &'a TeamsConfig) -> Self {
+        Self::Single(teams)
+    }
+
+    fn uses_repo_teams(self, profile: Option<&str>, team: Option<&str>) -> bool {
+        match self {
+            Self::Effective(launch) => {
+                std::ptr::eq(launch.teams_for_seat(profile, team), &launch.teams)
+            }
+            Self::Single(_) => false,
+        }
+    }
+
+    fn for_tier(self, is_repo: bool) -> &'a TeamsConfig {
+        match self {
+            Self::Effective(launch) if is_repo => &launch.teams,
+            Self::Effective(launch) => &launch.machine_teams,
+            Self::Single(teams) => teams,
+        }
+    }
+
+    fn for_seat(self, profile: Option<&str>, team: Option<&str>) -> &'a TeamsConfig {
+        match self {
+            Self::Effective(launch) => launch.teams_for_seat(profile, team),
+            Self::Single(teams) => teams,
+        }
+    }
+}
+
 impl LaneRestoreConfig {
+    fn team_tiers(&self) -> TeamTiers<'_> {
+        match &self.effective {
+            Some(launch) => TeamTiers::Effective(launch),
+            None => TeamTiers::Single(&self.teams),
+        }
+    }
+
     /// The trust-filtered effective launch config for one workspace.
     pub fn load(
         machine: &crate::config::MachineConfig,
@@ -98,12 +156,13 @@ impl LaneRestoreConfig {
         let launch = crate::config::effective::load_with_roots(machine, project_root, config_root)?;
         let failed_definitions = launch.all_failed_definitions();
         Ok(Self {
-            teams: launch.teams,
-            profiles: launch.profiles,
-            subagent_profiles: launch.subagent_profiles,
+            teams: launch.teams.clone(),
+            profiles: launch.profiles.clone(),
+            subagent_profiles: launch.subagent_profiles.clone(),
             commands: machine.agents.commands.clone(),
             selection: crate::config::Selection::new(&machine.tiers)
                 .availability_by_login(unavailable),
+            effective: Some(launch),
             failed_definitions,
         })
     }
@@ -1010,6 +1069,7 @@ pub(super) struct PlannedTeamTab {
     pub lane: Option<crate::ids::Lane>,
     pub env: BTreeMap<String, String>,
     pub team: String,
+    pub team_def: Option<crate::config::Team>,
     pub layout: LayoutSpec,
     pub cohort: CohortResumePlan,
     /// Resolved accounts for each [`CohortSeed::Fresh`] seat in cell order, pinned at
@@ -1141,7 +1201,6 @@ impl RecoveryEntry {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct RecoveryPlan {
-    teams: TeamsConfig,
     pub(super) entries: Vec<RecoveryEntry>,
     skipped: Vec<ResumeSkip>,
     skipped_sessions: BTreeMap<(AgentKind, AgentSessionId), usize>,
@@ -1184,11 +1243,7 @@ impl RecoveryPlan {
         self.warnings.push(message);
     }
 
-    pub(super) fn new(
-        teams: TeamsConfig,
-        mut team: TeamRestorePlan,
-        mut flat: DetailedResumePlan,
-    ) -> Self {
+    pub(super) fn new(mut team: TeamRestorePlan, mut flat: DetailedResumePlan) -> Self {
         let mut warnings = flat.warnings;
         warnings.extend(team.warnings);
         warnings.extend(
@@ -1221,7 +1276,6 @@ impl RecoveryPlan {
             .collect::<Vec<_>>();
         entries.extend(flat.tabs.into_iter().map(RecoveryEntry::Flat));
         Self {
-            teams,
             entries,
             skipped: flat.skipped,
             skipped_sessions: flat.skipped_sessions,
@@ -1338,7 +1392,6 @@ impl RecoveryPlan {
                     match materialize_team_restore_tab(
                         store,
                         session_name,
-                        &self.teams,
                         &planned,
                         materializer.hold_unloaded(),
                     ) {
@@ -2029,7 +2082,7 @@ fn plan_discovered_lane(
         })
         .map(|observation| (observation.kind.clone(), observation.login.clone()))
         .collect();
-    let mut recovery = RecoveryPlan::new(TeamsConfig::default(), TeamRestorePlan::default(), flat);
+    let mut recovery = RecoveryPlan::new(TeamRestorePlan::default(), flat);
     recovery.sort_by_freshness();
     Ok(LaneResumeAction::RestoreClosed {
         lane_label: lane.display.clone(),
@@ -2129,10 +2182,10 @@ fn plan_closed_lane(
     restore: LaneRestoreConfig,
     liveness: impl Fn(&AgentState) -> AgentLiveness,
 ) -> Result<LaneResumeAction, LaneResumeError> {
-    let (team, flat_agents) = split_team_and_flat(
+    let (team, flat_agents) = split_team_and_flat_with(
         &closed,
         request.accounts,
-        &restore.teams,
+        restore.team_tiers(),
         &restore.profiles,
         &restore.commands,
         &restore.selection,
@@ -2234,7 +2287,7 @@ fn plan_closed_lane(
         .map(AgentKind::new_unchecked)
         .collect::<Vec<_>>();
     preflight_kinds.extend(flat.resumed.iter().map(|(kind, _)| kind.clone()));
-    let mut recovery = RecoveryPlan::new(restore.teams, team, flat);
+    let mut recovery = RecoveryPlan::new(team, flat);
     recovery.sort_by_freshness();
     Ok(LaneResumeAction::RestoreClosed {
         lane_label: lane.display,
@@ -2333,14 +2386,12 @@ fn path_label(path: &Path) -> String {
 fn materialize_team_restore_tab(
     store: &Store,
     session_name: &str,
-    teams: &TeamsConfig,
     planned: &PlannedTeamTab,
     hold_unloaded: Option<HoldUnloadedHook<'_>>,
 ) -> anyhow::Result<(ResumeTab, Option<crate::store::writer::AgentLaunchBatch>)> {
     use anyhow::Context;
 
-    let team = teams.0.get(&planned.team);
-    if let Some(team) = team {
+    if let Some(team) = &planned.team_def {
         super::team_notes::register(
             store,
             &planned.cwd,
@@ -2483,7 +2534,7 @@ fn missing_team_cause(team: &str, failure: Option<String>) -> String {
 fn plan_team_restore_tabs(
     agents: &[AgentState],
     accounts: &AccountsConfig,
-    teams: &TeamsConfig,
+    teams: TeamTiers<'_>,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
     selection: &crate::config::Selection,
@@ -2496,7 +2547,7 @@ fn plan_team_restore_tabs(
     liveness: impl Fn(&AgentState) -> AgentLiveness,
     definition_failure_for: impl Fn(&str) -> Option<String>,
 ) -> TeamRestorePlan {
-    let mut groups: BTreeMap<(String, PathBuf), Vec<&AgentState>> = BTreeMap::new();
+    let mut groups: BTreeMap<(String, PathBuf, bool), Vec<&AgentState>> = BTreeMap::new();
     for agent in agents {
         if !root_session(agent) {
             continue;
@@ -2507,26 +2558,30 @@ fn plan_team_restore_tabs(
         let Some(worktree) = normalized_agent_worktree(agent) else {
             continue;
         };
+        let is_repo = teams.uses_repo_teams(agent.profile.as_deref(), Some(team));
         groups
-            .entry((team.to_owned(), worktree))
+            .entry((team.to_owned(), worktree, is_repo))
             .or_default()
             .push(agent);
     }
 
     let mut plan = TeamRestorePlan::default();
-    for ((team, cwd), group) in groups {
+    for ((team, cwd, is_repo), group) in groups {
         let Some(newest) = newest_agent(&group) else {
             continue;
         };
+        let tier_teams = teams.for_tier(is_repo);
         let label = channel_label(newest.lane_name().as_ref().map(LaneName::as_str), &cwd);
         let consequence = if fresh {
             "members are not relaunched"
         } else {
             "members resume as individual sessions without the team's layout and prompt layers"
         };
-        let layout = if teams.0.contains_key(&team) {
-            crate::harness::spec::resolve_team_under(&team, teams, profiles, commands, selection)
-                .map_err(|error| error.to_string())
+        let layout = if tier_teams.0.contains_key(&team) {
+            crate::harness::spec::resolve_team_under(
+                &team, tier_teams, profiles, commands, selection,
+            )
+            .map_err(|error| error.to_string())
         } else {
             Err(missing_team_cause(&team, definition_failure_for(&team)))
         };
@@ -2544,6 +2599,7 @@ fn plan_team_restore_tabs(
             .iter()
             .filter(|agent| cohort_admits(roster, &roster_holders, agent, &liveness))
             .filter(|agent| agent.team.as_deref() == Some(team.as_str()))
+            .filter(|agent| teams.uses_repo_teams(agent.profile.as_deref(), Some(&team)) == is_repo)
             .filter(|agent| normalized_agent_worktree(agent).as_deref() == Some(cwd.as_path()))
             .filter(|agent| {
                 row_blocking_liveness(roster, &roster_holders, agent, &liveness)
@@ -2597,7 +2653,7 @@ fn plan_team_restore_tabs(
             profiles,
             None,
             &ResumeOverrides {
-                team: teams.0.get(&team),
+                team: tier_teams.0.get(&team),
                 selection: selection.clone(),
                 ..Default::default()
             },
@@ -2630,6 +2686,7 @@ fn plan_team_restore_tabs(
             &cwd,
         );
         let env = tab_pin_env(workspace_id, project_root, &cwd, channel.as_deref());
+        let team_def = tier_teams.0.get(&team).cloned();
         plan.tabs.push(PlannedTeamTab {
             warnings,
             label,
@@ -2637,6 +2694,7 @@ fn plan_team_restore_tabs(
             lane: newest.lane.clone(),
             env,
             team,
+            team_def,
             layout,
             cohort,
             fresh_logins: Vec::new(),
@@ -2657,7 +2715,45 @@ fn plan_team_restore_tabs(
 pub(super) fn split_team_and_flat(
     agents: &[AgentState],
     accounts: &AccountsConfig,
-    teams: &TeamsConfig,
+    launch: &crate::config::effective::LaunchAgents,
+    profiles: &ProfilesConfig,
+    commands: &CommandsConfig,
+    selection: &crate::config::Selection,
+    project_root: Option<&Path>,
+    workspace_id: &WorkspaceId,
+    worktree_exists: impl Fn(&Path) -> bool,
+    session_backed: impl Fn(&AgentState) -> bool,
+    fresh: bool,
+    roster: &[AgentState],
+    liveness: impl Fn(&AgentState) -> AgentLiveness,
+    definition_failure_for: impl Fn(&str) -> Option<String>,
+) -> (TeamRestorePlan, Vec<AgentState>) {
+    split_team_and_flat_with(
+        agents,
+        accounts,
+        TeamTiers::Effective(launch),
+        profiles,
+        commands,
+        selection,
+        project_root,
+        workspace_id,
+        worktree_exists,
+        session_backed,
+        fresh,
+        roster,
+        liveness,
+        definition_failure_for,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the resume planners' shared inputs, borrowed from two different callers"
+)]
+fn split_team_and_flat_with(
+    agents: &[AgentState],
+    accounts: &AccountsConfig,
+    teams: TeamTiers<'_>,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
     selection: &crate::config::Selection,
@@ -2902,8 +2998,12 @@ impl SplitMemberRestore<'_> {
                 None,
             );
         };
-        let Some((team, binding)) = member_binding(&self.restore.teams, name, role) else {
-            let warning = self.warning(identity, name, self.unbound_cause(name, role));
+        let teams = self
+            .restore
+            .team_tiers()
+            .for_seat(identity.profile.as_deref(), Some(name));
+        let Some((team, binding)) = member_binding(teams, name, role) else {
+            let warning = self.warning(identity, name, self.unbound_cause(teams, name, role));
             let solo = resolve_posture_under(request, profiles, fallback, &selection);
             return (solo, Some(warning));
         };
@@ -2935,8 +3035,8 @@ impl SplitMemberRestore<'_> {
         }
     }
 
-    fn unbound_cause(&self, name: &str, role: &str) -> String {
-        let Some(team) = self.restore.teams.0.get(name) else {
+    fn unbound_cause(&self, teams: &TeamsConfig, name: &str, role: &str) -> String {
+        let Some(team) = teams.0.get(name) else {
             return missing_team_cause(name, self.restore.failed_definitions.get(name).cloned());
         };
         crate::harness::spec::LayoutErr::UnknownRoleInTeam {

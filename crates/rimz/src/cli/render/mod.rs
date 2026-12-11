@@ -35,6 +35,14 @@ pub(super) fn tui_color(tone: rimz::theme::Tone) -> ratatui::style::Color {
     }
 }
 
+pub(crate) fn one_line_list(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|item| rimz::packs::one_line(item))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub(crate) fn truncate_left_width(text: &str, max_width: usize) -> String {
     if UnicodeWidthStr::width(text) <= max_width {
         return text.to_owned();

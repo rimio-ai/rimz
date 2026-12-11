@@ -729,7 +729,6 @@ fn subagent_reports_exclude_agent_profiles_and_built_in_kinds() {
             skills: None,
             seat_consensus_skill: false,
             mcps: None,
-            args: None,
             env: Default::default(),
         },
     );
@@ -771,7 +770,6 @@ fn subagent_reports_exclude_agent_profiles_and_built_in_kinds() {
             skills: None,
             seat_consensus_skill: false,
             mcps: None,
-            args: None,
             env: Default::default(),
         },
     );
@@ -813,7 +811,6 @@ fn subagent_reports_exclude_agent_profiles_and_built_in_kinds() {
             skills: None,
             seat_consensus_skill: false,
             mcps: None,
-            args: None,
             env: Default::default(),
         },
     );
@@ -2124,4 +2121,44 @@ fn fanout_preflight_refuses_harness_alone_and_incompatible_model_before_any_laun
         .expect("compatible harness + model passes preflight");
     preflight_fanout_harnesses_with(&valid, &machine, None)
         .expect("compatible harness + model passes preflight without effective config");
+}
+
+#[test]
+fn fanout_preflight_admits_workflow_embedded_profile_in_layout_spec() {
+    let Some(SubagentsSubcmd::Fanout(fanout)) = parse(&["rimz", "fanout"]).command else {
+        panic!("fanout command");
+    };
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("workflows/ship/subagents")).unwrap();
+    std::fs::write(
+        home.path().join("workflows/ship/workflow.js"),
+        "export default () => 1;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("workflows/ship/subagents/advisor.md"),
+        "---\ndescription: Embedded advisor\nharness: antigravity\nmodel: neon\n---\nAdvise.\n",
+    )
+    .unwrap();
+    let machine =
+        rimz::config::MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path())
+            .unwrap();
+    let effective = rimz::config::effective::load(&machine, project.path()).unwrap();
+
+    let launches = parse_fanout_launches(
+        r#"[{"profile":"ship~advisor:lead","prompt":"go","harness":"claude"}]"#,
+        &fanout,
+    )
+    .unwrap();
+    let err = preflight_fanout_harnesses_with(&launches, &machine, Some(&effective))
+        .expect_err("layout spec with embedded profile and harness alone must refuse upfront");
+    let rendered =
+        crate::cli::render::format_report_for_test(&err, &["rimz", "subagents", "fanout"]);
+    assert!(
+        rendered.contains("task 1")
+            && rendered.contains("`neon`, an Antigravity model")
+            && rendered.contains("`harness` alone does not change the model"),
+        "{rendered}"
+    );
 }

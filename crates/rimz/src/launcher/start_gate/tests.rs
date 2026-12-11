@@ -3183,3 +3183,107 @@ fn fire_env_readd_launch_agrees_before_and_after_start_gate() {
     );
     assert_eq!(queue_tickets(), vec![blocker]);
 }
+
+#[test]
+fn repo_caller_bare_subagent_forecasts_repo_cell_kind_and_survives_amendment() {
+    let name = concat!(
+        module_path!(),
+        "::repo_caller_bare_subagent_forecasts_repo_cell_kind_and_survives_amendment"
+    );
+    if !run_isolated(
+        name,
+        "RIMZ_TEST_START_GATE_REPO_SUBAGENT_FORECAST",
+        &[
+            ("RIMZ_AGENT_KIND", "claude"),
+            ("RIMZ_AGENT_ID", "parent-repo"),
+        ],
+    ) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    let work_home = room._dir.path().join("claude-work");
+    std::fs::create_dir_all(&work_home).unwrap();
+    std::fs::create_dir_all(room.rimz_home.join("subagents")).unwrap();
+    std::fs::write(
+        room.rimz_home.join("subagents/scout.md"),
+        "---\ndescription: Machine scout\nharness: codex\n---\nMachine scout.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(room.repo.join(".rimz/agents")).unwrap();
+    std::fs::create_dir_all(room.repo.join(".rimz/subagents")).unwrap();
+    std::fs::write(
+        room.repo.join(".rimz/agents/lead.md"),
+        "---\ndescription: Repo lead\nharness: claude\n---\nRepo lead.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.repo.join(".rimz/subagents/scout.md"),
+        "---\ndescription: Repo scout\nharness: claude\n---\nRepo scout.\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(&room.repo, &room.rimz_home).unwrap();
+
+    let log_file = room._dir.path().join("repo-subagent-forecast.log");
+    let hook = room.write_script(
+        "repo-subagent-forecast.sh",
+        &format!(
+            "echo \"$RIMZ_START_KIND:$RIMZ_START_ACCOUNT\" >> {}\n\
+             if [ \"$RIMZ_START_KIND\" = \"claude\" ]; then\n\
+               echo account=work\n\
+             fi",
+            log_file.display()
+        ),
+    );
+    let machine = room.write_config(&format!(
+        "[throttle]\ncheck = {:?}\n\n\
+         [accounts.claude.work]\nhome = {:?}\n",
+        hook.display().to_string(),
+        work_home.display().to_string()
+    ));
+    room.setup_provider("claude", "default", &machine);
+    room.setup_provider("claude", "work", &machine);
+    room.setup_provider("codex", "default", &machine);
+
+    room.seed_agent(
+        "claude",
+        "parent-repo",
+        "lead",
+        LaunchLogin::RoomDefault,
+        LaunchParams {
+            profile: Some("~lead".to_owned()),
+            ..Default::default()
+        },
+    );
+
+    let sub_req = SupervisedRunRequest::subagent("scout".into(), "inspect".into());
+    let mut interaction = RecordingInteraction::default();
+    let Preparation::Prepared(prepared_sub) = prepare_supervised(
+        &sub_req,
+        room.supervised_context(machine),
+        None,
+        &mut interaction,
+    )
+    .unwrap() else {
+        panic!("expected prepared subagent launch");
+    };
+    let PreparedState::Ready(fresh_sub) = prepared_sub.state else {
+        panic!("expected ready subagent launch");
+    };
+    let forecasted: Vec<String> = std::fs::read_to_string(&log_file)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(forecasted, vec!["claude:default"]);
+    let sub_cell = fresh_sub.layout.agent_cells().next().unwrap();
+    assert_eq!(sub_cell.kind.as_str(), "claude");
+    assert_eq!(sub_cell.launch.profile.as_deref(), Some("~scout"));
+    assert_eq!(
+        sub_cell.launch.login.as_ref().map(LoginName::as_str),
+        Some("work")
+    );
+    drop(fresh_sub);
+    drop(prepared_sub.leader_run);
+    assert!(queue_tickets().is_empty());
+}

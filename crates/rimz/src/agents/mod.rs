@@ -552,7 +552,7 @@ fn format_unsupported_field(agent: &str, field: &str, reason: Option<&str>) -> S
             format!("agent `{agent}` does not support profile field `{field}`; {reason}; remove it")
         }
         None => format!(
-            "agent `{agent}` does not support profile field `{field}`; remove it or put provider-specific flags in `args`"
+            "agent `{agent}` does not support profile field `{field}`; remove it or pass provider-specific flags after `--`"
         ),
     }
 }

@@ -138,10 +138,7 @@ pub struct LaunchAgents {
     failed_trees: BTreeMap<String, ProfileScope>,
     failed_teams: BTreeMap<String, String>,
     repo_failed_teams: BTreeMap<String, String>,
-    project_definition_errors: Vec<String>,
-    /// Structured failure diagnostics (file or directory path and message) for trusted
-    /// repository workflow embedded definitions that did not load, kept apart from
-    /// repository definition errors.
+    project_definition_errors: Vec<super::definitions::DefinitionErr>,
     repo_workflow_definition_errors: Vec<super::definitions::DefinitionErr>,
     set_failure: Option<String>,
     repo_sources: AgentSpecSources,
@@ -165,18 +162,36 @@ pub fn load(machine: &MachineConfig, project_root: &Path) -> Result<LaunchAgents
     load_with_roots(machine, project_root, &crate::disk::paths::rimz_home())
 }
 
-/// Seat policy uses trusted effective tables, or the supplied machine snapshot on failure.
 pub(crate) fn load_seat_tables(
     machine: &MachineConfig,
     project_root: Option<&Path>,
-) -> (TeamsConfig, ProfilesConfig, ProfilesConfig) {
-    match project_root.and_then(|root| load(machine, root).ok()) {
-        Some(launch) => (launch.teams, launch.profiles, launch.subagent_profiles),
-        None => (
-            machine.agents.teams.clone(),
-            machine.agents.profiles.clone(),
-            machine.subagents.profiles.clone(),
-        ),
+) -> LaunchAgents {
+    if let Some(launch) = project_root.and_then(|root| load(machine, root).ok()) {
+        return launch;
+    }
+    LaunchAgents {
+        env_reminder: machine.agents.env_reminder,
+        runtime_env: machine.agents.runtime_env,
+        allow_routine_rimz: machine.agents.allow_routine_rimz,
+        lsp_servers: machine.lsp.servers.clone(),
+        untrusted_lsp_servers: Vec::new(),
+        profiles: machine.agents.profiles.clone(),
+        subagent_profiles: machine.subagents.profiles.clone(),
+        teams: machine.agents.teams.clone(),
+        machine_teams: machine.agents.teams.clone(),
+        failed_definitions: BTreeMap::new(),
+        failed_trees: BTreeMap::new(),
+        failed_teams: BTreeMap::new(),
+        repo_failed_teams: BTreeMap::new(),
+        project_definition_errors: Vec::new(),
+        repo_workflow_definition_errors: Vec::new(),
+        set_failure: None,
+        repo_sources: AgentSpecSources::default(),
+        repo_workflow_failures: BTreeMap::new(),
+        state: TrustState::NoConfig,
+        project_root: PathBuf::new(),
+        config_root: PathBuf::new(),
+        config_path: PathBuf::new(),
     }
 }
 
@@ -492,8 +507,7 @@ pub fn load_with_roots(
     let mut failed_subagents = resolved.failed_subagents;
     profiles.set_failed_rows(failed_agents.clone());
     subagent_profiles.set_failed_rows(failed_subagents.clone());
-    let project_definition_errors: Vec<String> =
-        resolved.errors.iter().map(ToString::to_string).collect();
+    let project_definition_errors = resolved.errors;
 
     let mut repo_workflow_failures = BTreeMap::new();
     let mut repo_workflow_definition_errors = Vec::new();
@@ -668,26 +682,54 @@ impl LaunchAgents {
             || self.failed_definitions.contains_key(name)
     }
 
-    /// Whether any table or machine load failure claims `name`.
-    #[cfg(test)]
-    pub(in crate::config) fn has_definition_failure(&self, name: &str) -> bool {
-        self.has_profile_failure(name)
-            || super::split_repo_profile(name)
-                .and_then(|bare| bare.split_once('.'))
-                .is_some_and(|(team, _)| self.repo_failed_teams.contains_key(team))
-    }
-
     pub fn team_source(&self, name: &str) -> Option<&Path> {
         self.repo_sources.teams.get(name).map(PathBuf::as_path)
     }
 
-    /// Ordered failure messages for trusted repository definitions that did not load.
-    pub fn project_definition_errors(&self) -> &[String] {
+    pub fn teams_for_seat(&self, profile: Option<&str>, team: Option<&str>) -> &TeamsConfig {
+        if let Some(profile) = profile {
+            match super::split_profile_key(profile) {
+                super::ProfileKey::Repo(_) => return &self.teams,
+                super::ProfileKey::Workflow { workflow, .. } => {
+                    return if self.is_repo_workflow(workflow) {
+                        &self.teams
+                    } else {
+                        &self.machine_teams
+                    };
+                }
+                super::ProfileKey::Machine(_) => {}
+            }
+        }
+        let Some(team_name) = team else {
+            return &self.machine_teams;
+        };
+        if self.machine_teams.0.contains_key(team_name) {
+            return &self.machine_teams;
+        }
+        let bare_team_role = profile.is_some_and(|name| {
+            name.split_once('.')
+                .is_some_and(|(prefix, _)| prefix == team_name)
+        });
+        if bare_team_role
+            && self
+                .teams
+                .0
+                .get(team_name)
+                .is_some_and(super::Team::is_repo)
+        {
+            return &self.machine_teams;
+        }
+        if self.teams.0.contains_key(team_name) {
+            &self.teams
+        } else {
+            &self.machine_teams
+        }
+    }
+
+    pub fn project_definition_errors(&self) -> &[super::definitions::DefinitionErr] {
         &self.project_definition_errors
     }
 
-    /// Structured failure diagnostics (file or directory path and message) for trusted repository
-    /// workflow embedded definitions that did not load.
     pub fn repo_workflow_definition_errors(&self) -> &[super::definitions::DefinitionErr] {
         &self.repo_workflow_definition_errors
     }
@@ -722,13 +764,6 @@ impl LaunchAgents {
             Some(detail) => Err(EffectiveConfigErr::FailedDefinition(detail.clone())),
             None => Ok(()),
         }
-    }
-
-    /// Refuse a bare team or `team.role` spec naming a team that failed in this project, or whose
-    /// machine file failed, ahead of any profile, the built-in team, or an executable on PATH.
-    #[cfg(test)]
-    pub(crate) fn block_failed_team(&self, spec: &str) -> Result<()> {
-        self.block_failed_team_with_repo(spec, true)
     }
 
     pub(crate) fn block_failed_team_with_repo(&self, spec: &str, include_repo: bool) -> Result<()> {
@@ -936,8 +971,10 @@ impl LaunchAgents {
         other: Option<ProfileScope>,
         include_repo: bool,
     ) -> Result<()> {
-        let bare = super::split_repo_profile(name).is_none()
-            && super::split_embedded_profile(name).is_none();
+        let bare = matches!(
+            super::split_profile_key(name),
+            super::ProfileKey::Machine(_)
+        );
         let repo_key = (include_repo && bare).then(|| super::repo_profile_key(name));
         for table in scopes.iter().map(|scope| self.profiles_for(*scope)) {
             if let Some(key) = repo_key.as_deref() {

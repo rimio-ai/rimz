@@ -2169,10 +2169,11 @@ fn create_launch_args(
 /// ordinal that must already exist.
 fn is_launchable_type(selector: &str, profiles: &rimz::config::ProfilesConfig) -> bool {
     rimz::agents::find_definition(selector).is_some()
-        || profiles.nameable().any(|(name, _)| name == selector)
-        || (rimz::config::display_profile_name(selector) == selector
-            && !selector.contains(['~', '.'])
-            && profiles.0.contains_key(&format!("~{selector}")))
+        || (!selector.contains('.')
+            && profiles
+                .doorway()
+                .into_iter()
+                .any(|(name, _, _)| name == selector))
 }
 
 #[cfg(test)]

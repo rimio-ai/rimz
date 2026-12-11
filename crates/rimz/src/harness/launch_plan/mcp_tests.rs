@@ -1731,16 +1731,6 @@ fn the_board_writes_fragment_follows_the_consensus_by_what_the_launch_serves() {
         assert!(text.ends_with(&after(built_in, fragment)), "{label}");
         assert_eq!(text.matches("## Board writes").count(), 1, "{label}");
     }
-    let file = room.project.path().join("consensus.md");
-    std::fs::write(&file, "Our consensus.\n").unwrap();
-    let mut own = seat("claude", None);
-    if let Some(layer) = own.team_prompt.as_mut() {
-        layer.consensus = crate::harness::team_prompt::Consensus::File(file);
-    }
-    assert_eq!(
-        composed(&on, &own),
-        format!("Base.\n\n{}", after("Our consensus.", BoardWrites::Tools))
-    );
     let mut alone = seat("claude", None);
     alone.team_prompt = None;
     assert_eq!(composed(&on, &alone), "Base.\n");
