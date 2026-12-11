@@ -292,10 +292,39 @@ impl PreviewWarning {
     /// relative ages in cached-account warnings), or `None` when the warning renders no row-list
     /// entry.
     pub(in crate::cli) fn short(&self, now: jiff::Timestamp) -> Option<String> {
-        let _ = now;
         match self {
-            Self::Finalize(warning) => warning.short(),
-            Self::AccountUnavailable { .. } | Self::ModelMayRefuseEffort { .. } => None,
+            Self::Finalize(warning) => warning.short_at(now),
+            Self::AccountUnavailable {
+                login,
+                reason,
+                checked_at,
+            } => Some(match reason {
+                rimz::agents::TierSkipReason::LoggedOut => match checked_at {
+                    Some(at) => format!(
+                        "{login} is logged out (checked {} ago)",
+                        rimz::theme::fmt::age_short(*at, now)
+                    ),
+                    None => format!("{login} is logged out"),
+                },
+                rimz::agents::TierSkipReason::Exhausted { until: Some(until) } => format!(
+                    "{login} is out until {}",
+                    rimz::theme::fmt::local_clock(*until, now, &jiff::tz::TimeZone::system())
+                ),
+                rimz::agents::TierSkipReason::Exhausted { until: None } => {
+                    format!("{login} is exhausted")
+                }
+                rimz::agents::TierSkipReason::DailyCap { window, .. } => {
+                    let label = if *window == Some(rimz::agents::BudgetWindow::Month) {
+                        "monthly"
+                    } else {
+                        "daily"
+                    };
+                    format!("{login} is at its {label} cap")
+                }
+            }),
+            Self::ModelMayRefuseEffort { model, effort } => {
+                Some(format!("{model} may refuse effort {effort}"))
+            }
         }
     }
 }
@@ -344,6 +373,9 @@ pub(in crate::cli) struct ResolutionPreview {
     /// `"max"` when lowered to `"xhigh"`); `None` when the requested effort ran unchanged or no
     /// effort was requested.
     pub(in crate::cli) effort_asked: Option<String>,
+    /// Effort the launch would run at without an explicit `--effort` flag (equal to
+    /// [`Self::effort`] when no `--effort` is given).
+    pub(in crate::cli) effort_baseline: Option<String>,
     /// Prospective account that will run the agent, its selection layer, and its cached status;
     /// `None` when no room context was provided or the account could not be read.
     pub(in crate::cli) account: Option<PreviewAccount>,
@@ -583,11 +615,85 @@ impl LaunchDraft {
     /// `rimz agents explain`: this draft's launch argv minus flags that do not affect a plan
     /// (where, name, open/placement/bg, prompt, and cohort-only flags).
     pub(in crate::cli) fn explain_argv(&self) -> Vec<String> {
-        vec![
+        let slots = self.slots();
+        let mut argv = vec![
             "agents".to_owned(),
             "explain".to_owned(),
-            self.spec().to_owned(),
-        ]
+            slots.spec.to_owned(),
+        ];
+
+        if let Some(model) = slots.model {
+            push_flag_value(&mut argv, "--model", model, false);
+        } else if let Some(tier) = slots.tier {
+            argv.push("--tier".to_owned());
+            argv.push(tier.to_string());
+        }
+
+        if let Some(harness) = slots.harness {
+            argv.push("--harness".to_owned());
+            argv.push(harness.name().to_owned());
+        }
+
+        if let Some(effort) = slots.effort {
+            push_flag_value(&mut argv, "--effort", effort, false);
+        }
+
+        match slots.fast {
+            Some(true) => argv.push("--fast".to_owned()),
+            Some(false) => argv.push("--no-fast".to_owned()),
+            None => {}
+        }
+
+        match slots.mode {
+            Some(rimz::agents::PermissionMode::Ask) => argv.push("--ask".to_owned()),
+            Some(rimz::agents::PermissionMode::AutoApprove) => {
+                argv.push("--auto-approve".to_owned());
+            }
+            Some(rimz::agents::PermissionMode::Yolo) => argv.push("--yolo".to_owned()),
+            Some(rimz::agents::PermissionMode::Auto | rimz::agents::PermissionMode::Plan)
+            | None => {}
+        }
+
+        if let Some(account) = &self.args.overrides.account {
+            push_flag_value(&mut argv, "--account", account.as_str(), false);
+        }
+        if let Some(isolation) = self.args.overrides.isolation {
+            argv.push("--isolation".to_owned());
+            argv.push(isolation.to_string());
+        }
+        if let Some(path) = &self.args.overrides.system_prompt_file {
+            push_flag_value(
+                &mut argv,
+                "--system-prompt-file",
+                &path.to_string_lossy(),
+                false,
+            );
+        }
+        for path in &self.args.overrides.append_system_prompt_files {
+            push_flag_value(
+                &mut argv,
+                "--append-system-prompt-file",
+                &path.to_string_lossy(),
+                false,
+            );
+        }
+        if let Some(budget) = self.args.cohort.budget {
+            argv.push("--budget".to_owned());
+            match budget.window {
+                rimz::agents::BudgetWindow::Day => argv.push(format!("{}/day", budget.cap_usd)),
+                _ => argv.push(budget.cap_usd.to_string()),
+            }
+        }
+        if self.args.subagent_profile {
+            argv.push("--subagent-profile".to_owned());
+        }
+
+        if !self.args.overrides.passthrough.is_empty() {
+            argv.push("--".to_owned());
+            argv.extend(self.args.overrides.passthrough.iter().cloned());
+        }
+
+        argv
     }
 
     /// The one agent this draft resolves to, through the shared layout resolver with the inputs
@@ -596,8 +702,6 @@ impl LaunchDraft {
         &self,
         ctx: &PreviewContext<'_>,
     ) -> std::result::Result<ResolutionPreview, PreviewError> {
-        let _ = ctx.repo_root;
-        let to_preview_err = |err: anyhow::Error| PreviewError::Refused(err.to_string());
         let spec = self.spec();
         let scope = if self.args.subagent_profile {
             rimz::harness::plan::check_subagent_profile_spec(
@@ -606,7 +710,7 @@ impl LaunchDraft {
                 Some(spec),
                 rimz::harness::plan::EmbeddedAdmission::None,
             )
-            .map_err(to_preview_err)?;
+            .map_err(classify_resolver_error)?;
             rimz::config::effective::ProfileScope::Subagents
         } else {
             rimz::config::effective::ProfileScope::Agents
@@ -638,31 +742,154 @@ impl LaunchDraft {
             ctx.room,
             rimz::harness::plan::EmbeddedAdmission::None,
         )
-        .map_err(to_preview_err)?;
+        .map_err(classify_resolver_error)?;
         let cell =
             explain::single_agent_cell(&finalized.resolved.layout, spec, "preview describes")
-                .map_err(to_preview_err)?;
+                .map_err(|err| PreviewError::Failed(err.to_string()))?;
+
+        let explicit_login = cell
+            .launch
+            .login
+            .as_ref()
+            .map(|name| {
+                rimz::agents::session_login(&cell.kind, Some(name), &ctx.machine.accounts)
+                    .map_err(|err| PreviewError::Refused(err.to_string()))
+            })
+            .transpose()?;
+
+        let model = cell.launch.model.clone();
+        let model_source = cell.tuning.model.clone().filter(|_| model.is_some());
         let effort = cell.launch.effort.clone();
-        // Match `ExplainReport::new`: a tuning source applies only while its value is planned.
         let effort_source = cell.tuning.effort.clone().filter(|_| effort.is_some());
+        let effort_asked = effort_asked_from_warnings(&finalized.warnings);
+        let effort_baseline = if rimz::harness::plan::normalized_preset_value(
+            overrides.effort.as_deref(),
+        )
+        .is_some()
+        {
+            let mut baseline_overrides = overrides.as_ref().clone();
+            baseline_overrides.effort = None;
+            launch_resolve::resolve_finalized_layout(
+                ctx.snapshot,
+                ctx.machine,
+                ctx.effective,
+                scope,
+                Some(spec),
+                self.args.prompt(),
+                &baseline_overrides,
+                self.args.cohort.budget,
+                self.args.max_turns,
+                lane,
+                self.args.name.is_some(),
+                ctx.room,
+                rimz::harness::plan::EmbeddedAdmission::None,
+            )
+            .ok()
+            .and_then(|baseline| {
+                explain::single_agent_cell(&baseline.resolved.layout, spec, "preview describes")
+                    .ok()
+                    .and_then(|cell| cell.launch.effort.clone())
+            })
+        } else {
+            effort.clone()
+        };
+
+        let mode = preview_mode_for_cell(cell, &finalized.warnings);
+        let fast = preview_fast_for_cell(cell);
+        let mut warnings: Vec<PreviewWarning> = finalized
+            .warnings
+            .into_iter()
+            .map(PreviewWarning::Finalize)
+            .collect();
+
+        let account = if let Some((runtime, state)) = ctx.room {
+            let (login, layer) = match explicit_login {
+                Some(login) => (login.key(), AccountLayer::Flag),
+                None => {
+                    let room = rimz::agents::room_accounts(
+                        &state.workspace_record,
+                        ctx.repo_root.or(Some(ctx.cwd)),
+                        ctx.machine,
+                    )
+                    .map_err(|err| PreviewError::Failed(err.to_string()))?;
+                    let account = room
+                        .account(&cell.kind)
+                        .map_err(|err| PreviewError::Failed(err.to_string()))?;
+                    (
+                        rimz::ids::LoginKey {
+                            kind: cell.kind.clone(),
+                            name: account.name,
+                        },
+                        AccountLayer::from(account.source),
+                    )
+                }
+            };
+            let availability = rimz::harness::plan::LaunchAvailability::read_account(
+                runtime,
+                state,
+                ctx.machine,
+                login.clone(),
+                jiff::Timestamp::now(),
+            )
+            .map_err(|err| PreviewError::Failed(err.to_string()))?;
+            let check = availability.check_account(&login.kind, &login.name, model.as_deref());
+            if let rimz::harness::plan::CachedAccountStatus::Unavailable(reason) = &check.status {
+                warnings.push(PreviewWarning::AccountUnavailable {
+                    login: login.clone(),
+                    reason: reason.clone(),
+                    checked_at: check.checked_at,
+                });
+            }
+            Some(PreviewAccount {
+                login,
+                layer,
+                status: check.status,
+                checked_at: check.checked_at,
+            })
+        } else {
+            None
+        };
+
+        if let (Some(model), Some(effort)) = (&model, &effort) {
+            let catalog_effort = rimz::agents::ModelCatalog::effort_for(
+                ctx.machine,
+                ctx.room.map(|(runtime, _)| runtime),
+                account.as_ref().map(|account| &account.login),
+                cell.kind.as_str(),
+                model,
+            );
+            if catalog_effort.may_refuse(effort) {
+                warnings.push(PreviewWarning::ModelMayRefuseEffort {
+                    model: model.clone(),
+                    effort: effort.clone(),
+                });
+            }
+        }
+
+        let place = match (self.slots().place, ctx.repo_root) {
+            (Some(DraftPlace::Worktree { name, .. }), Some(repo_root))
+                if !name.trim().is_empty() =>
+            {
+                rimz::worktree::classify_named(repo_root, &ctx.machine.agents.worktree, name.trim())
+                    .ok()
+            }
+            _ => None,
+        };
 
         Ok(ResolutionPreview {
             provider: cell.kind.clone(),
-            model: cell.launch.model.clone(),
-            model_source: None,
+            model,
+            model_source,
             tier: cell.launch.tier.as_deref().cloned(),
             effort,
             effort_source,
-            effort_asked: None,
-            account: None,
-            mode: None,
-            fast: None,
-            place: None,
-            warnings: finalized
-                .warnings
-                .into_iter()
-                .map(PreviewWarning::Finalize)
-                .collect(),
+            effort_asked,
+            effort_baseline,
+            account,
+            mode,
+            fast,
+            place,
+            warnings,
         })
     }
 
@@ -672,6 +899,95 @@ impl LaunchDraft {
             .as_deref()
             .expect("required launch-spec group guarantees a spec on every Ready draft")
     }
+}
+
+fn classify_resolver_error(err: anyhow::Error) -> PreviewError {
+    if err.chain().any(|cause| cause.is::<std::io::Error>()) {
+        PreviewError::Failed(err.to_string())
+    } else {
+        PreviewError::Refused(err.to_string())
+    }
+}
+
+fn effort_asked_from_warnings(
+    warnings: &[rimz::harness::plan::LaunchFinalizeWarning],
+) -> Option<String> {
+    use rimz::agents::definition::SkippedPresetField;
+    use rimz::harness::plan::LaunchFinalizeWarning;
+
+    warnings.iter().find_map(|warning| match warning {
+        LaunchFinalizeWarning::SkippedField { field, .. } => match field {
+            SkippedPresetField::EffortLowered { value, .. }
+            | SkippedPresetField::Effort { value, .. }
+            | SkippedPresetField::EffortNeedsModel(value)
+            | SkippedPresetField::EffortNeedsModelSwitch(value) => Some(value.clone()),
+            SkippedPresetField::Fast { .. }
+            | SkippedPresetField::FastOff { .. }
+            | SkippedPresetField::AutoCompact(_)
+            | SkippedPresetField::CodeMode => None,
+        },
+        _ => None,
+    })
+}
+
+fn preview_mode_for_cell(
+    cell: &rimz::harness::spec::AgentCell,
+    warnings: &[rimz::harness::plan::LaunchFinalizeWarning],
+) -> Option<PreviewMode> {
+    use rimz::harness::plan::LaunchFinalizeWarning;
+
+    let source = cell.tuning.mode.clone();
+    for warning in warnings {
+        match warning {
+            LaunchFinalizeWarning::PermissionModeRemapped {
+                requested,
+                effective,
+                ..
+            } => {
+                return Some(PreviewMode {
+                    requested: *requested,
+                    effective: *effective,
+                    source,
+                });
+            }
+            LaunchFinalizeWarning::AutoApproveRunsAsYolo { .. } => {
+                return Some(PreviewMode {
+                    requested: rimz::agents::PermissionMode::AutoApprove,
+                    effective: rimz::agents::PermissionMode::Yolo,
+                    source,
+                });
+            }
+            _ => {}
+        }
+    }
+    cell.launch.mode.map(|effective| PreviewMode {
+        requested: effective,
+        effective,
+        source,
+    })
+}
+
+fn preview_fast_for_cell(cell: &rimz::harness::spec::AgentCell) -> Option<PreviewFast> {
+    let adapter = rimz::agents::find_definition(&cell.kind)?;
+    Some(match adapter.spec().launch.presets.fast {
+        rimz::agents::definition::FastSwitch::Unsupported { .. } => PreviewFast {
+            state: PreviewFastState::Unsupported,
+            source: None,
+        },
+        rimz::agents::definition::FastSwitch::Args { .. }
+        | rimz::agents::definition::FastSwitch::ExtensionEnv => PreviewFast {
+            state: if cell.launch.fast == Some(true) {
+                PreviewFastState::On
+            } else {
+                PreviewFastState::Off
+            },
+            source: cell
+                .tuning
+                .fast
+                .clone()
+                .filter(|_| cell.launch.fast.is_some()),
+        },
+    })
 }
 
 /// Parsed, palette-runnable `rimz teams launch` command, preserving absent vs explicit team flags
