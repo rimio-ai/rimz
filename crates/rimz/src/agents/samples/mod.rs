@@ -54,9 +54,12 @@
 //! [`WORKSPACE_TOKEN`] (`{{workspace}}`) via [`resolve_sample_tokens`] and
 //! [`resolve_sample_tokens_str`]; binary `file` content is never token-expanded. Hook, statusline,
 //! or mod provider-file fields (`transcript_path`, `transcriptPath`,
-//! `agent_transcript_path`) referencing a staged file start with [`PROVIDER_HOME_TOKEN`]
-//! (`{{provider_home}}`) and must match a `transcript`, `session_file`, or `provider_home` `file`
-//! step in the same sample; literal absolute paths without that prefix are rejected. Pi
+//! `agent_transcript_path`) start with [`PROVIDER_HOME_TOKEN`] (`{{provider_home}}`); literal
+//! absolute paths without that prefix are rejected, and so is a suffix that is empty or leaves the
+//! provider home. A `transcript_path` or `transcriptPath` must match a `transcript`,
+//! `session_file`, or `provider_home` `file` step in the same sample. An `agent_transcript_path`
+//! may name a file no step stages, because a provider can name a child transcript it never writes
+//! (Claude Code 2.1.345 does on `SubagentStop`). Pi
 //! `transcript` and `session_file` session header rows write `parentSession` as
 //! `{{provider_home}}/sessions/<file>` so row token expansion resolves it to the staged absolute
 //! path `pi::account::parent_session` reads; [`validate_sample`] rejects any Pi row whose
@@ -1547,7 +1550,9 @@ pub(crate) fn validate_relative_provider_path(relative_path: &str) -> Result<&Pa
 
 /// Payload fields that adapter decoders read as provider-owned file paths.
 const PROVIDER_FILE_PATH_FIELDS: [&str; 3] =
-    ["transcript_path", "transcriptPath", "agent_transcript_path"];
+    ["transcript_path", "transcriptPath", MAY_NAME_UNSTAGED_FILE];
+
+const MAY_NAME_UNSTAGED_FILE: &str = "agent_transcript_path";
 
 pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
     for (field, value) in [
@@ -1612,7 +1617,12 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                                         "step {index}: `{field}` placeholder must be followed by `/`"
                                     ))
                                 })?;
-                                referenced.push((index, field, rel));
+                                validate_relative_provider_path(rel).map_err(|reason| {
+                                    SampleErr::Invalid(format!("step {index}: `{field}` {reason}"))
+                                })?;
+                                if field != MAY_NAME_UNSTAGED_FILE {
+                                    referenced.push((index, field, rel));
+                                }
                             } else if Path::new(raw.trim()).is_absolute() {
                                 return Err(SampleErr::Invalid(format!(
                                     "step {index}: `{field}` must use `{PROVIDER_HOME_TOKEN}/` instead of an absolute path"

@@ -697,17 +697,6 @@ fn rejects_invalid_steps_and_dangling_joins() {
         "invalid sample: step 0: `transcript_path` references `sessions/missing.jsonl`, which no file step materializes"
     );
 
-    let mut dangling_child = valid_sample_json();
-    dangling_child["steps"][0]["channel"]["payload"]["agent_transcript_path"] = json!(format!(
-        "{PROVIDER_HOME_TOKEN}/sessions/missing-child.jsonl"
-    ));
-    let err =
-        parse_value(&dangling_child).expect_err("dangling agent_transcript_path join must fail");
-    assert_eq!(
-        err,
-        "invalid sample: step 0: `agent_transcript_path` references `sessions/missing-child.jsonl`, which no file step materializes"
-    );
-
     for field in ["transcript_path", "transcriptPath", "agent_transcript_path"] {
         let mut abs_hook = valid_sample_json();
         abs_hook["steps"][0]["channel"]["payload"][field] = json!("/tmp/host-transcript.jsonl");
@@ -735,6 +724,77 @@ fn rejects_invalid_steps_and_dangling_joins() {
             "unexpected absolute-path statusline error for `{field}`: {err}"
         );
     }
+}
+
+#[test]
+fn claude_2_1_345_subagent_stop_may_name_an_unwritten_agent_transcript() {
+    let session = "projects/-workspace-sample/00000000-0000-4000-8000-000000008001";
+    let mut doc = valid_sample_json();
+    doc["version"] = json!("2.1.345");
+    doc["steps"] = json!([
+        {
+            "kind": "input",
+            "offset_ms": 0,
+            "channel": {
+                "type": "transcript",
+                "path": format!("{session}.jsonl"),
+                "rows": [{ "type": "assistant" }]
+            }
+        },
+        {
+            "kind": "input",
+            "offset_ms": 1000,
+            "channel": {
+                "type": "hook",
+                "event": "SubagentStop",
+                "payload": {
+                    "session_id": "00000000-0000-4000-8000-000000008001",
+                    "transcript_path": format!("{PROVIDER_HOME_TOKEN}/{session}.jsonl"),
+                    "cwd": "/workspace/sample",
+                    "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+                    "prompt_id": "00000000-0000-4000-8000-000000008002",
+                    "permission_mode": "acceptEdits",
+                    "agent_id": "a3ef64409573c0ab5",
+                    "agent_type": "",
+                    "effort": { "level": "medium" },
+                    "model": "claude-haiku-5-5",
+                    "context_window": { "context_window_size": 1000000 },
+                    "hook_event_name": "SubagentStop",
+                    "stop_hook_active": false,
+                    "agent_transcript_path": format!(
+                        "{PROVIDER_HOME_TOKEN}/{session}/subagents/agent-a3ef64409573c0ab5.jsonl"
+                    ),
+                    "background_tasks": [],
+                    "session_crons": []
+                }
+            }
+        },
+        { "kind": "checkpoint", "status": "success" }
+    ]);
+    parse_value(&doc).expect("an agent transcript no step stages validates");
+
+    for suffix in ["", "../x.jsonl"] {
+        let mut escaping = doc.clone();
+        escaping["steps"][1]["channel"]["payload"]["agent_transcript_path"] =
+            json!(format!("{PROVIDER_HOME_TOKEN}/{suffix}"));
+        let err = parse_value(&escaping)
+            .expect_err("an agent transcript outside provider home must fail");
+        assert_eq!(
+            err,
+            format!(
+                "invalid sample: step 1: `agent_transcript_path` staged file path `{suffix}` must stay relative to provider home"
+            )
+        );
+    }
+
+    doc["steps"][0]["channel"]["path"] = json!("projects/-workspace-sample/other.jsonl");
+    let err = parse_value(&doc).expect_err("an unstaged transcript_path must fail");
+    assert_eq!(
+        err,
+        format!(
+            "invalid sample: step 1: `transcript_path` references `{session}.jsonl`, which no file step materializes"
+        )
+    );
 }
 
 #[test]
