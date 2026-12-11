@@ -2278,3 +2278,209 @@ fn seats_and_layout_launch_route_model_effort_and_harness_and_refuse_retired_age
         "{retired}"
     );
 }
+
+#[test]
+fn home_workflow_team_call_isolates_from_repo_while_repo_workflow_prefers_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _runtime, _store, project) = test_room_store(dir.path());
+    let home = crate::disk::paths::rimz_home();
+    std::fs::create_dir_all(home.join("agents")).unwrap();
+    std::fs::create_dir_all(home.join("teams")).unwrap();
+    std::fs::create_dir_all(home.join("workflows/ship")).unwrap();
+    std::fs::create_dir_all(project.join(".rimz/teams")).unwrap();
+    std::fs::create_dir_all(project.join(".rimz/workflows/repo_ship")).unwrap();
+    std::fs::write(
+        home.join("agents/claude_dev.md"),
+        "---\ndescription: Claude dev\nharness: claude\n---\nClaude dev.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("agents/codex_dev.md"),
+        "---\ndescription: Codex dev\nharness: codex\n---\nCodex dev.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("teams/forge.md"),
+        "---\ndescription: Home forge\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: claude_dev\n    owns: [Build]\n  - role: helper\n    profile: claude_dev\n---\nHome forge.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("workflows/ship/workflow.js"),
+        "export default async function () {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".rimz/teams/forge.md"),
+        "---\ndescription: Repo forge\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: codex_dev\n    owns: [Build]\n  - role: helper\n    profile: codex_dev\n---\nRepo forge.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".rimz/workflows/repo_ship/workflow.js"),
+        "export default async function () {}\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(&project, &home).unwrap();
+
+    let machine = crate::config::MachineConfig::load().unwrap();
+    assert!(
+        machine.notices.definition_errors.is_empty(),
+        "{:?}",
+        machine.notices.definition_errors
+    );
+    let effective = crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
+    let call = serde_json::json!({
+        "team": "forge",
+        "worktree": "feat",
+        "prompt": "build it",
+    });
+
+    let home_seats = seats(&effective, &machine, BlockName::Team, &call, Some("ship")).unwrap();
+    assert!(
+        home_seats.iter().all(|seat| seat.kind.as_str() == "claude"),
+        "home workflow team() must resolve home forge (claude), got: {:?}",
+        home_seats
+            .iter()
+            .map(|seat| seat.kind.as_str())
+            .collect::<Vec<_>>()
+    );
+
+    let repo_seats = seats(
+        &effective,
+        &machine,
+        BlockName::Team,
+        &call,
+        Some("repo_ship"),
+    )
+    .unwrap();
+    assert!(
+        repo_seats.iter().all(|seat| seat.kind.as_str() == "codex"),
+        "repo workflow team() must resolve repo forge (codex), got: {:?}",
+        repo_seats
+            .iter()
+            .map(|seat| seat.kind.as_str())
+            .collect::<Vec<_>>()
+    );
+
+    let wf_id = WorkflowRunId::new();
+    let wf_paths = state.workflow_run(&wf_id);
+    std::fs::create_dir_all(&wf_paths.home).unwrap();
+    let wf_record = Record::sample(wf_id.clone(), &project);
+    std::fs::write(&wf_paths.record, serde_json::to_vec(&wf_record).unwrap()).unwrap();
+    let room = WorkflowRoom::new(&state, &wf_id);
+
+    let home_demand = room.demand(BlockName::Team, &call, Some("ship")).unwrap();
+    assert!(
+        home_demand
+            .iter()
+            .all(|seat| seat.kind.as_str() == "claude"),
+        "home workflow demand() must resolve home forge (claude), got: {:?}",
+        home_demand
+            .iter()
+            .map(|seat| seat.kind.as_str())
+            .collect::<Vec<_>>()
+    );
+    let repo_demand = room
+        .demand(BlockName::Team, &call, Some("repo_ship"))
+        .unwrap();
+    assert!(
+        repo_demand.iter().all(|seat| seat.kind.as_str() == "codex"),
+        "repo workflow demand() must resolve repo forge (codex), got: {:?}",
+        repo_demand
+            .iter()
+            .map(|seat| seat.kind.as_str())
+            .collect::<Vec<_>>()
+    );
+
+    let pin = Pin {
+        run: wf_id,
+        step: 1,
+        attempt: 1,
+    };
+    let home_req = room
+        .build_open_request_for_test(BlockName::Team, &call, &project, &pin, Some("ship"))
+        .unwrap();
+    assert_eq!(home_req.embedded_workflow.as_deref(), Some("ship"));
+    let home_resolved = crate::harness::plan::resolve_launch(
+        &effective,
+        crate::config::effective::ProfileScope::Agents,
+        &machine.agents.commands,
+        home_req.launch.spec.as_deref(),
+        &crate::config::Selection::new(&machine.tiers),
+        crate::harness::plan::EmbeddedAdmission::Workflow(
+            home_req.embedded_workflow.as_deref().unwrap(),
+        ),
+    )
+    .unwrap();
+    let home_seat_profiles: Vec<_> = home_resolved
+        .layout
+        .agent_cells()
+        .map(|cell| cell.launch.profile.as_deref())
+        .collect();
+    assert_eq!(
+        home_seat_profiles,
+        vec![Some("forge.lead"), Some("forge.helper")]
+    );
+    assert!(std::ptr::eq(
+        effective.teams_for_cohort(Some("forge"), home_seat_profiles),
+        &effective.machine_teams
+    ));
+
+    let repo_req = room
+        .build_open_request_for_test(BlockName::Team, &call, &project, &pin, Some("repo_ship"))
+        .unwrap();
+    assert_eq!(repo_req.embedded_workflow.as_deref(), Some("repo_ship"));
+    let repo_resolved = crate::harness::plan::resolve_launch(
+        &effective,
+        crate::config::effective::ProfileScope::Agents,
+        &machine.agents.commands,
+        repo_req.launch.spec.as_deref(),
+        &crate::config::Selection::new(&machine.tiers),
+        crate::harness::plan::EmbeddedAdmission::Workflow(
+            repo_req.embedded_workflow.as_deref().unwrap(),
+        ),
+    )
+    .unwrap();
+    let repo_seat_profiles: Vec<_> = repo_resolved
+        .layout
+        .agent_cells()
+        .map(|cell| cell.launch.profile.as_deref())
+        .collect();
+    assert_eq!(
+        repo_seat_profiles,
+        vec![Some("~forge.lead"), Some("~forge.helper")]
+    );
+
+    std::fs::write(
+        project.join(".rimz/teams/forge.md"),
+        "---\ndescription: Broken repo forge\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: repo_ghost\n    owns: [Build]\n  - role: helper\n    profile: codex_dev\n---\nBroken repo forge.\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(&project, &home).unwrap();
+    let broken_effective =
+        crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
+    let home_seats_broken = seats(
+        &broken_effective,
+        &machine,
+        BlockName::Team,
+        &call,
+        Some("ship"),
+    )
+    .unwrap();
+    assert!(
+        home_seats_broken
+            .iter()
+            .all(|seat| seat.kind.as_str() == "claude"),
+        "home workflow team() must ignore broken repo forge"
+    );
+    let repo_err = seats(
+        &broken_effective,
+        &machine,
+        BlockName::Team,
+        &call,
+        Some("repo_ship"),
+    )
+    .err()
+    .expect("repo workflow team() must fail on broken repo forge")
+    .to_string();
+    assert!(repo_err.contains("repo_ghost"), "{repo_err}");
+}
