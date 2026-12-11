@@ -2541,11 +2541,11 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 25,
+          "supplied": 26,
           "applicable": 39
         },
         "live_figures": {
-          "supplied": 12,
+          "supplied": 13,
           "applicable": 15
         },
         "history": {
@@ -2944,7 +2944,9 @@
               "provenance": "captured"
             },
             "state.compaction_finishes": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "manual_compact",
+              "provenance": "captured"
             },
             "state.clean_session_exit": {
               "state": "observed",
@@ -3051,7 +3053,9 @@
               "state": "untested"
             },
             "live_figures.post_compaction_estimate": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "manual_compact",
+              "provenance": "captured"
             },
             "live_figures.latest_fresh_input": {
               "state": "observed",

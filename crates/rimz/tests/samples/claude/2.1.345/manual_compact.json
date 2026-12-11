@@ -3,7 +3,7 @@
   "version": "2.1.345",
   "scenario": "manual_compact",
   "provenance": "captured",
-  "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #schema, #field-reference, #transcript-jsonl); captured 2026-12-11 from Claude Code 2.1.345, an interactive session on model claude-haiku-5-5 (--model haiku), --permission-mode default; one turn, then /compact. The sample ends before the SubagentStop hook the compaction itself sent after PreCompact: that hook names an agent transcript file that never reached the disk, so the sample loader cannot stage it, and the hooks after it are left out with it. So the sample shows the manual compaction starting and none of its end: the SessionStart with source compact, the PostCompact hook and the compact_boundary transcript row came after the cut. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Transcript rows keep the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
+  "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #schema, #field-reference, #transcript-jsonl); captured 2026-12-11 from Claude Code 2.1.345, an interactive session on model claude-haiku-5-5 (--model haiku), --permission-mode default; one turn, then /compact. The sample holds the whole session through SessionEnd. Between PreCompact and the SessionStart with source compact, the compaction itself sends a SubagentStop hook with an empty agent_type: it names an agent transcript file that never reached the disk, so no step stages that file. PostCompact follows that SessionStart, and the compact_boundary transcript row carries the token counts before and after the compaction. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Transcript rows keep the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
   "clock_epoch": "2026-12-11T16:20:21Z",
   "workspace": "/workspace/sample",
   "steps": [
@@ -637,6 +637,377 @@
           "thinking": {
             "enabled": true
           }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 14890,
+      "channel": {
+        "type": "hook",
+        "event": "SubagentStop",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000014001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000014001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000014015",
+          "permission_mode": "default",
+          "agent_id": "a0000000000000001",
+          "agent_type": "",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "SubagentStop",
+          "stop_hook_active": false,
+          "agent_transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000014001/subagents/agent-a0000000000000001.jsonl",
+          "last_assistant_message": "<summary>\n1. Primary Request and Intent:\n   The user sent two short messages. The first asked me to \"Reply with the single word one.\" I replied \"one.\" The second message was this compaction request. No coding, file, or publishing task was requested. The session's working directory is /workspace/sample, which is not a git repository. Nothing in it was read, edited, or run during this conversation.\n\n2. Key Technical Concepts:\n   - Claude Code CLI harness, with a persistent file-based memory directory at {{provider_home}}/projects/-workspace-sample/memory/\n   - Claude Artifacts server (publish_version, edit_version, guide, and related tools) and Claude Docs tools (batch, guide, update). Neither was used.\n   - Model in use: Haiku 5.5 (claude-haiku-5-5). Today's date is 2026-12-11.\n\n3. Files and Code Sections:\n   - No files were examined, created, modified, or deleted.\n   - No code was written.\n\n4. Errors and fixes:\n   - None occurred.\n   - No user feedback on errors was given.\n\n5. Problem Solving:\n   - No problems were encountered or are in progress.\n   - No checks, tests, or commands were run.\n\n6. All user messages:\n   - \"Reply with the single word one.\"\n   - A compaction instruction asking for a <summary> block, with text-only output and no tool calls.\n\n7. Pending Tasks:\n   - None. The first request was completed with \"one.\"\n\n8. Current Work:\n   - The only activity was answering the \"one\" request. The current message asks for a text-only summary, and no tools are to be called.\n\n9. Optional Next Step:\n   - None. The user has no outstanding request. Any further work should wait for a new instruction from the user.\n\nSecurity and constraints from the user: none stated. Standing system constraints still apply, including the rule to use the scratchpad directory for temporary files, the rule not to commit or publish without confirmation, and the attribution rules for git commits and PRs.\n</summary>",
+          "background_tasks": [],
+          "session_crons": []
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "compacting": true,
+      "sub_agents": []
+    },
+    {
+      "kind": "input",
+      "offset_ms": 15060,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000014001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000014001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000014015",
+          "hook_event_name": "SessionStart",
+          "source": "compact",
+          "model": "claude-haiku-5-5"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 15211,
+      "channel": {
+        "type": "hook",
+        "event": "PostCompact",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000014001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000014001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000014015",
+          "hook_event_name": "PostCompact",
+          "trigger": "manual",
+          "compact_summary": "<summary>\n1. Primary Request and Intent:\n   The user sent two short messages. The first asked me to \"Reply with the single word one.\" I replied \"one.\" The second message was this compaction request. No coding, file, or publishing task was requested. The session's working directory is /workspace/sample, which is not a git repository. Nothing in it was read, edited, or run during this conversation.\n\n2. Key Technical Concepts:\n   - Claude Code CLI harness, with a persistent file-based memory directory at {{provider_home}}/projects/-workspace-sample/memory/\n   - Claude Artifacts server (publish_version, edit_version, guide, and related tools) and Claude Docs tools (batch, guide, update). Neither was used.\n   - Model in use: Haiku 5.5 (claude-haiku-5-5). Today's date is 2026-12-11.\n\n3. Files and Code Sections:\n   - No files were examined, created, modified, or deleted.\n   - No code was written.\n\n4. Errors and fixes:\n   - None occurred.\n   - No user feedback on errors was given.\n\n5. Problem Solving:\n   - No problems were encountered or are in progress.\n   - No checks, tests, or commands were run.\n\n6. All user messages:\n   - \"Reply with the single word one.\"\n   - A compaction instruction asking for a <summary> block, with text-only output and no tool calls.\n\n7. Pending Tasks:\n   - None. The first request was completed with \"one.\"\n\n8. Current Work:\n   - The only activity was answering the \"one\" request. The current message asks for a text-only summary, and no tools are to be called.\n\n9. Optional Next Step:\n   - None. The user has no outstanding request. Any further work should wait for a new instruction from the user.\n\nSecurity and constraints from the user: none stated. Standing system constraints still apply, including the rule to use the scratchpad directory for temporary files, the rule not to commit or publish without confirmation, and the attribution rules for git commits and PRs.\n</summary>"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success",
+      "compacting": false,
+      "compaction_count": 1
+    },
+    {
+      "kind": "input",
+      "offset_ms": 15612,
+      "channel": {
+        "type": "transcript",
+        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000014001.jsonl",
+        "rows": [
+          {
+            "parentUuid": null,
+            "logicalParentUuid": "00000000-0000-4000-8000-000000014014",
+            "isSidechain": false,
+            "type": "system",
+            "subtype": "compact_boundary",
+            "content": "Conversation compacted",
+            "level": "info",
+            "compactMetadata": {
+              "trigger": "manual",
+              "preTokens": 31658,
+              "postTokens": 6589,
+              "cumulativeDroppedTokens": 25069,
+              "durationMs": 4934,
+              "preCompactOrganizations": "<redacted>",
+              "preCompactOrganizationsCoverStart": "<redacted>"
+            },
+            "uuid": "00000000-0000-4000-8000-000000014016",
+            "timestamp": "2026-12-11T16:20:36.286Z",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000014001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "slug": "enchanted-painting-pascal-of-00000000-0000-4000-8000-000000014001",
+            "dataFlowOn": true
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000014016",
+            "isSidechain": false,
+            "promptId": "00000000-0000-4000-8000-000000014015",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n<system-reminder>\n<tools-used-before-summary></tools-used-before-summary>\n</system-reminder>\nSummary:\n1. Primary Request and Intent:\n   The user sent two short messages. The first asked me to \"Reply with the single word one.\" I replied \"one.\" The second message was this compaction request. No coding, file, or publishing task was requested. The session's working directory is /workspace/sample, which is not a git repository. Nothing in it was read, edited, or run during this conversation.\n\n2. Key Technical Concepts:\n   - Claude Code CLI harness, with a persistent file-based memory directory at {{provider_home}}/projects/-workspace-sample/memory/\n   - Claude Artifacts server (publish_version, edit_version, guide, and related tools) and Claude Docs tools (batch, guide, update). Neither was used.\n   - Model in use: Haiku 5.5 (claude-haiku-5-5). Today's date is 2026-12-11.\n\n3. Files and Code Sections:\n   - No files were examined, created, modified, or deleted.\n   - No code was written.\n\n4. Errors and fixes:\n   - None occurred.\n   - No user feedback on errors was given.\n\n5. Problem Solving:\n   - No problems were encountered or are in progress.\n   - No checks, tests, or commands were run.\n\n6. All user messages:\n   - \"Reply with the single word one.\"\n   - A compaction instruction asking for a <summary> block, with text-only output and no tool calls.\n\n7. Pending Tasks:\n   - None. The first request was completed with \"one.\"\n\n8. Current Work:\n   - The only activity was answering the \"one\" request. The current message asks for a text-only summary, and no tools are to be called.\n\n9. Optional Next Step:\n   - None. The user has no outstanding request. Any further work should wait for a new instruction from the user.\n\nSecurity and constraints from the user: none stated. Standing system constraints still apply, including the rule to use the scratchpad directory for temporary files, the rule not to commit or publish without confirmation, and the attribution rules for git commits and PRs.\n\nIf you need specific details from before compaction (like exact code snippets, error messages, or content you generated), read the full transcript at: {{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000014001.jsonl\nContinue the conversation from where it left off without asking the user any further questions. Resume directly — do not acknowledge the summary, do not recap what was happening, do not preface with \"I'll continue\" or similar. Pick up the last task as if the break never happened."
+            },
+            "isVisibleInTranscriptOnly": true,
+            "isCompactSummary": true,
+            "uuid": "00000000-0000-4000-8000-000000014017",
+            "timestamp": "2026-12-11T16:20:35.964Z",
+            "turnPosition": {
+              "promptIndex": 1,
+              "turnIndex": 1
+            },
+            "rowSource": "local",
+            "session_id": "00000000-0000-4000-8000-000000014001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000014001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "slug": "enchanted-painting-pascal-of-00000000-0000-4000-8000-000000014001",
+            "dataFlowOn": true
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000014017",
+            "isSidechain": false,
+            "promptId": "00000000-0000-4000-8000-000000014015",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later messages.</local-command-caveat>"
+            },
+            "isMeta": true,
+            "rowSource": "harness",
+            "uuid": "00000000-0000-4000-8000-000000014018",
+            "timestamp": "2026-12-11T16:20:31.031Z",
+            "session_id": "00000000-0000-4000-8000-000000014001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000014001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "slug": "enchanted-painting-pascal-of-00000000-0000-4000-8000-000000014001",
+            "dataFlowOn": true
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000014018",
+            "isSidechain": false,
+            "promptId": "00000000-0000-4000-8000-000000014015",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>"
+            },
+            "uuid": "00000000-0000-4000-8000-000000014019",
+            "timestamp": "2026-12-11T16:20:31.031Z",
+            "rowSource": "local",
+            "session_id": "00000000-0000-4000-8000-000000014001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000014001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "slug": "enchanted-painting-pascal-of-00000000-0000-4000-8000-000000014001",
+            "dataFlowOn": true
+          },
+          {
+            "parentUuid": "00000000-0000-4000-8000-000000014019",
+            "isSidechain": false,
+            "promptId": "00000000-0000-4000-8000-000000014015",
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": "<local-command-stdout>\u001b[2mCompacted (ctrl+o to see full summary)\u001b[22m\n\u001b[2mPreCompact [capture-hook PreCompact] completed successfully\u001b[22m\n\u001b[2mPostCompact [capture-hook PostCompact] completed successfully\u001b[22m</local-command-stdout>"
+            },
+            "rowSource": "local",
+            "repeatsCompactSummary": true,
+            "uuid": "00000000-0000-4000-8000-000000014020",
+            "timestamp": "2026-12-11T16:20:36.386Z",
+            "session_id": "00000000-0000-4000-8000-000000014001",
+            "userType": "external",
+            "entrypoint": "cli",
+            "cwd": "/workspace/sample",
+            "sessionId": "00000000-0000-4000-8000-000000014001",
+            "version": "2.1.345",
+            "gitBranch": "HEAD",
+            "slug": "enchanted-painting-pascal-of-00000000-0000-4000-8000-000000014001",
+            "dataFlowOn": true
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 15765,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000014001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000014001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000014015",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "Single word reply",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.004706595,
+            "total_duration_ms": 15288,
+            "total_api_duration_ms": 6670,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "context_window_size": 1000000,
+            "current_usage": null,
+            "used_percentage": null,
+            "remaining_percentage": null
+          },
+          "exceeds_200k_tokens": false,
+          "prompt_cache": {
+            "warm": true,
+            "caching_observed": true,
+            "ttl": "1h",
+            "expires_at": 1797009632,
+            "requests": 1,
+            "misses": 0,
+            "expected_rebuilds": 0,
+            "hit_ratio": 0.604517453798768,
+            "cache_write_tokens": 12517,
+            "miss_recache_tokens": 0,
+            "last_miss_at": null,
+            "last_miss_cause": null,
+            "miss_causes": {},
+            "recache_tokens_if_cold": null
+          },
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "post_compaction_estimate": {
+        "compacted_unmeasured": true,
+        "total_tokens": 6589,
+        "estimated_percent_bps": 66
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 20645,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000014001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000014001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000014021",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "Single word reply",
+          "model": {
+            "id": "claude-haiku-5-5",
+            "display_name": "Haiku 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.004706595,
+            "total_duration_ms": 20173,
+            "total_api_duration_ms": 6670,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "context_window_size": 1000000,
+            "current_usage": null,
+            "used_percentage": null,
+            "remaining_percentage": null
+          },
+          "exceeds_200k_tokens": false,
+          "prompt_cache": {
+            "warm": true,
+            "caching_observed": true,
+            "ttl": "1h",
+            "expires_at": 1797009632,
+            "requests": 1,
+            "misses": 0,
+            "expected_rebuilds": 0,
+            "hit_ratio": 0.604517453798768,
+            "cache_write_tokens": 12517,
+            "miss_recache_tokens": 0,
+            "last_miss_at": null,
+            "last_miss_cause": null,
+            "miss_causes": {},
+            "recache_tokens_if_cold": null
+          },
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 20788,
+      "channel": {
+        "type": "hook",
+        "event": "SessionEnd",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000014001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000014001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000014021",
+          "hook_event_name": "SessionEnd",
+          "reason": "prompt_input_exit"
         }
       }
     }

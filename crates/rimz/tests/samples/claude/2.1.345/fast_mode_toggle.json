@@ -3,7 +3,7 @@
   "version": "2.1.345",
   "scenario": "fast_mode_toggle",
   "provenance": "captured",
-  "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #schema, #field-reference, #transcript-jsonl, #fast-mode); captured 2026-12-11 from Claude Code 2.1.345, an interactive session started on claude-haiku-5-5 (--model haiku), --permission-mode default; /fast switched fast mode on and the model to claude-opus-5-5 (the only model fast mode offers); at the first request Claude Code switched fast mode off again because the login's usage credit limit was reached, so the frames report fast_mode true and then false, and both turns ran on claude-opus-5-5 at standard speed. A second /fast kept it off. No transcript row carries the fast speed tier. The sample ends before a SubagentStop hook with an empty agent_type that followed the Stop of the second turn: that hook names an agent transcript file that never reached the disk, so the sample loader cannot stage it, and the hooks after it are left out with it. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Transcript rows keep the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
+  "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #schema, #field-reference, #transcript-jsonl, #fast-mode); captured 2026-12-11 from Claude Code 2.1.345, an interactive session started on claude-haiku-5-5 (--model haiku), --permission-mode default; /fast switched fast mode on and the model to claude-opus-5-5 (the only model fast mode offers); at the first request Claude Code switched fast mode off again because the login's usage credit limit was reached, so the frames report fast_mode true and then false, and both turns ran on claude-opus-5-5 at standard speed. A second /fast kept it off. No transcript row carries the fast speed tier. The sample holds the whole session through SessionEnd. A SubagentStop hook with an empty agent_type follows the Stop of the second turn: it names an agent transcript file that never reached the disk, so no step stages that file. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Transcript rows keep the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
   "clock_epoch": "2026-12-11T16:33:16Z",
   "workspace": "/workspace/sample",
   "steps": [
@@ -1391,6 +1391,131 @@
           "thinking": {
             "enabled": true
           }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 73524,
+      "channel": {
+        "type": "hook",
+        "event": "SubagentStop",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000027001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000027001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000027024",
+          "permission_mode": "default",
+          "agent_id": "a0000000000000001",
+          "agent_type": "",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "SubagentStop",
+          "stop_hook_active": false,
+          "agent_transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000027001/subagents/agent-a0000000000000001.jsonl",
+          "last_assistant_message": "/fast",
+          "background_tasks": [],
+          "session_crons": []
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success",
+      "sub_agents": []
+    },
+    {
+      "kind": "input",
+      "offset_ms": 76835,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000027001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000027001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000027035",
+          "effort": {
+            "level": "medium"
+          },
+          "session_name": "Single word reply",
+          "model": {
+            "id": "claude-opus-5-5",
+            "display_name": "Opus 5.5"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample",
+            "added_dirs": []
+          },
+          "version": "2.1.345",
+          "output_style": {
+            "name": "default"
+          },
+          "cost": {
+            "total_cost_usd": 0.1893889,
+            "total_duration_ms": 77106,
+            "total_api_duration_ms": 7933,
+            "total_lines_added": 0,
+            "total_lines_removed": 0
+          },
+          "context_window": {
+            "total_input_tokens": 31241,
+            "total_output_tokens": 3,
+            "context_window_size": 1000000,
+            "current_usage": {
+              "input_tokens": 4,
+              "output_tokens": 3,
+              "cache_creation_input_tokens": 9202,
+              "cache_read_input_tokens": 22035
+            },
+            "used_percentage": 8,
+            "remaining_percentage": 92
+          },
+          "exceeds_200k_tokens": false,
+          "prompt_cache": {
+            "warm": true,
+            "caching_observed": true,
+            "ttl": "1h",
+            "expires_at": 1797010467,
+            "requests": 2,
+            "misses": 1,
+            "expected_rebuilds": 0,
+            "hit_ratio": 0.6598128145132857,
+            "cache_write_tokens": 21221,
+            "miss_recache_tokens": 9202,
+            "last_miss_at": 1797006864,
+            "last_miss_cause": null,
+            "miss_causes": {},
+            "recache_tokens_if_cold": 31241
+          },
+          "fast_mode": false,
+          "thinking": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 76879,
+      "channel": {
+        "type": "hook",
+        "event": "SessionEnd",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000027001",
+          "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000027001.jsonl",
+          "cwd": "/workspace/sample",
+          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
+          "prompt_id": "00000000-0000-4000-8000-000000027035",
+          "hook_event_name": "SessionEnd",
+          "reason": "prompt_input_exit"
         }
       }
     }
