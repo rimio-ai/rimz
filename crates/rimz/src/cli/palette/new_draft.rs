@@ -5,7 +5,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use rimz::agents::definition::PermissionMode;
 use rimz::agents::{EffortAuthority, ModelCatalog, ModelEntry};
 use rimz::config::tiers::ModelTier;
-use rimz::config::{CombinationFields, CombinationKey, MachineConfig};
+use rimz::config::{
+    CombinationFields, CombinationKey, HarnessRefusal, HarnessTarget, HarnessTargetKind,
+    HarnessTargetModel, MachineConfig,
+};
 use rimz::launcher::placement::Placement;
 use rimz::store::snapshot::SidebarSnapshot;
 use rimz::utils::suggest::nearest_name;
@@ -14,6 +17,7 @@ use rimz::{RuntimePaths, StatePaths};
 use crate::cli::agents_cmd::draft::{
     DraftParse, DraftPlace, LaunchDraft, Pending, PreviewContext, Slot, quote_word, set_flag,
 };
+use crate::cli::render::render_harness_refusal;
 
 use super::launch::{
     LaunchSetup, Place, PlaceOption, Profile, canonicalize_pin_key, fast_flag, fold_model_name,
@@ -909,6 +913,42 @@ fn validate_blocking(input: &ResolveInput<'_>, fields: &ResolvedFields) -> Optio
             notice: NEW_PANE_UNAVAILABLE.to_owned(),
             hint: "fix the flag to launch",
         });
+    }
+
+    if let Some(harness) = fields
+        .harness
+        .as_deref()
+        .and_then(rimz::agents::find_runtime)
+    {
+        let profile = input.selected.profile();
+        let target = (profile.kind != "command").then(|| {
+            let bare_runtime = rimz::agents::find_runtime(&profile.name);
+            HarnessTarget {
+                kind: if bare_runtime.is_some() {
+                    HarnessTargetKind::BareHarness
+                } else {
+                    HarnessTargetKind::AgentProfile
+                },
+                name: &profile.name,
+                runtime_kind: &profile.kind,
+                file_backed: bare_runtime.is_none_or(|rt| rt.variant.is_none()),
+                model: HarnessTargetModel::from_configured(
+                    (!profile.model.is_empty()).then_some(profile.model.as_str()),
+                    profile.tier,
+                ),
+            }
+        });
+        if let Err(refusal) = HarnessRefusal::check_bare_harness(
+            harness,
+            fields.model.as_deref(),
+            fields.tier,
+            target,
+        ) {
+            return Some(DraftBlock::Error {
+                notice: render_harness_refusal(&refusal),
+                hint: "fix the flag to launch",
+            });
+        }
     }
 
     None

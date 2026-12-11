@@ -217,11 +217,7 @@ impl Selection {
             return None;
         }
         let harness = self.harness?;
-        if let Err(refusal) = HarnessRefusal::check_pin(harness) {
-            return Some(refusal);
-        }
-        (self.model.is_none() && self.tier.is_none())
-            .then_some(HarnessRefusal::NeedsModelPlain { harness })
+        HarnessRefusal::check_bare_harness(harness, self.model.as_deref(), self.tier, None).err()
     }
 
     pub(crate) fn tiers(&self) -> &TierConfig {
@@ -347,6 +343,33 @@ pub enum HarnessTargetModel {
     ProviderDefault,
 }
 
+impl HarnessTargetModel {
+    pub fn from_configured(model: Option<&str>, tier: Option<ModelTier>) -> Self {
+        if model.is_some_and(is_inherit_model) {
+            Self::Inherit
+        } else if let Some(tier) = tier {
+            Self::Tier(tier)
+        } else if let Some(model) = nonblank(model) {
+            let provider_kind = agents::definition_model_kind(&model);
+            Self::Named {
+                model,
+                provider_kind,
+            }
+        } else {
+            Self::ProviderDefault
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HarnessTarget<'a> {
+    pub kind: HarnessTargetKind,
+    pub name: &'a str,
+    pub runtime_kind: &'a str,
+    pub file_backed: bool,
+    pub model: HarnessTargetModel,
+}
+
 /// Why a launch's harness and model combination cannot run, carried as structured facts so each
 /// surface renders in its own terms through [`HarnessRefusal::render`].
 ///
@@ -402,6 +425,34 @@ impl HarnessRefusal {
             return Ok(());
         }
         Err(Self::NoModelSupport { harness })
+    }
+
+    pub fn check_bare_harness(
+        harness: agents::Runtime,
+        model_flag: Option<&str>,
+        tier_flag: Option<ModelTier>,
+        target: Option<HarnessTarget<'_>>,
+    ) -> Result<(), Self> {
+        Self::check_pin(harness)?;
+        if nonblank(model_flag).is_some() || tier_flag.is_some() {
+            return Ok(());
+        }
+        match target {
+            None => Err(Self::NeedsModelPlain { harness }),
+            Some(target) => {
+                let runs_any = agents::runs_other_providers_models(target.runtime_kind);
+                let moves_with_model =
+                    !runs_any && (target.file_backed || target.runtime_kind.is_empty());
+                Err(Self::NeedsModel {
+                    harness,
+                    target_kind: target.kind,
+                    target_name: target.name.to_owned(),
+                    runtime_kind: target.runtime_kind.to_owned(),
+                    moves_with_model,
+                    model: target.model,
+                })
+            }
+        }
     }
 
     /// Refuses when an explicit harness cannot run `model`, returning structured facts for the
@@ -693,7 +744,7 @@ pub(crate) struct Launch<'a> {
     pub target_kind: HarnessTargetKind,
     pub target_name: Option<&'a str>,
     /// The model the launched target's harness base supplies when the target's own lines set none.
-    /// Read only by [`needs_model_refusal`] so refusals name that model instead of the provider
+    /// Read only by [`launch_harness_target`] so refusals name that model instead of the provider
     /// default; [`launch`] keeps reading [`Side::model`] and `Model::FromBase`.
     pub base_model: Option<&'a str>,
     pub harness: Option<agents::Runtime>,
@@ -808,9 +859,7 @@ pub(super) fn file<T>(
     }
 }
 
-fn needs_model_refusal(harness: agents::Runtime, req: &Launch<'_>) -> HarnessRefusal {
-    let runs_any = agents::runs_other_providers_models(req.l.kind);
-    let moves_with_model = !runs_any && (req.l.file || req.l.kind.is_empty());
+fn launch_harness_target<'a>(req: &'a Launch<'a>) -> HarnessTarget<'a> {
     let model = if req.l.inherit_model {
         HarnessTargetModel::Inherit
     } else if let Some(role_model) = req.role {
@@ -818,22 +867,14 @@ fn needs_model_refusal(harness: agents::Runtime, req: &Launch<'_>) -> HarnessRef
             model: role_model.to_owned(),
             provider_kind: agents::definition_model_kind(role_model),
         }
-    } else if let Some(tier) = req.l.tier {
-        HarnessTargetModel::Tier(tier)
-    } else if let Some(model) = req.l.model.or(req.base_model) {
-        HarnessTargetModel::Named {
-            model: model.to_owned(),
-            provider_kind: agents::definition_model_kind(model),
-        }
     } else {
-        HarnessTargetModel::ProviderDefault
+        HarnessTargetModel::from_configured(req.l.model.or(req.base_model), req.l.tier)
     };
-    HarnessRefusal::NeedsModel {
-        harness,
-        target_kind: req.target_kind,
-        target_name: req.target_name.unwrap_or(req.l.name).to_owned(),
-        runtime_kind: req.l.kind.to_owned(),
-        moves_with_model,
+    HarnessTarget {
+        kind: req.target_kind,
+        name: req.target_name.unwrap_or(req.l.name),
+        runtime_kind: req.l.kind,
+        file_backed: req.l.file,
         model,
     }
 }
@@ -882,11 +923,13 @@ pub(crate) fn launch<T>(
     probe: &mut Probe<'_, T>,
 ) -> Result<(Engine, T), EngineErr> {
     check_flags(req.harness, req.model, req.tier)?;
-    if let Some(harness) = req.harness
-        && req.model.is_none()
-        && req.tier.is_none()
-    {
-        return Err(EngineErr::Harness(needs_model_refusal(harness, req)));
+    if let Some(harness) = req.harness {
+        HarnessRefusal::check_bare_harness(
+            harness,
+            req.model,
+            req.tier,
+            Some(launch_harness_target(req)),
+        )?;
     }
     if let Some(tier) = req.tier {
         return walk_tier(
