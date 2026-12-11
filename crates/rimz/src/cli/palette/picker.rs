@@ -415,10 +415,10 @@ fn build_model_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
         }
     }
 
-    let show_reset = profile.model.is_empty()
-        && (profile.tier.is_some()
-            || (ctx.summary.harness.is_none()
-                && row_key.is_none_or(|k| k.model().is_none() && k.tier().is_none())));
+    let show_reset = profile.tier.is_some()
+        || (profile.model.is_empty()
+            && ctx.summary.harness.is_none()
+            && row_key.is_none_or(|k| k.model().is_none() && k.tier().is_none()));
     if show_reset {
         let reset_label = match profile.tier {
             Some(tier) => format!("↺ profile tier {tier}"),
@@ -1357,8 +1357,7 @@ pub(super) fn apply_choice_to_query(
     match choice {
         PickerChoice::ModelEntry(name) | PickerChoice::ModelUnknown(name) => {
             let folded = fold_model_name(catalog, name);
-            let row_has_tier = row_key.is_some_and(|k| k.tier().is_some())
-                || (row_key.is_none() && profile.model.is_empty() && profile.tier.is_some());
+            let row_has_tier = row_key.is_some_and(|k| k.tier().is_some());
             let row_baseline = row_key
                 .and_then(|k| k.model())
                 .map(|m| fold_model_name(catalog, m))
@@ -1384,8 +1383,9 @@ pub(super) fn apply_choice_to_query(
             let tier_written = match profile.tier {
                 Some(tier)
                     if ctx.summary.harness.is_some()
-                        || row_key
-                            .is_some_and(|k| k.model().is_some() || k.tier() != Some(tier)) =>
+                        || row_key.is_some_and(|k| {
+                            k.model().is_some() || k.tier().is_some_and(|t| t != tier)
+                        }) =>
                 {
                     let tier_str = tier.to_string();
                     raw = set_flag(&raw, Slot::Tier, Some(&tier_str));
