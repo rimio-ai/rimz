@@ -9865,6 +9865,122 @@ fn profile_inherited_effort_clamps_on_model_and_tier_switch() {
 }
 
 #[test]
+fn restated_own_model_or_tier_does_not_clamp_profile_effort() {
+    use crate::config::effective::ProfileScope;
+    use crate::config::tiers::{ModelTier, TierConfig};
+
+    let dir = tempfile::tempdir().unwrap();
+    let machine =
+        MachineConfig::parse_text(&dir.path().join("config.toml"), "", dir.path()).unwrap();
+    let mut launch = effective_launch(&machine, dir.path());
+    launch.profiles.0.insert(
+        "carbon-xhigh".to_owned(),
+        crate::config::Profile {
+            agent: "antigravity".to_owned(),
+            model: Some("carbon".to_owned()),
+            effort: Some("xhigh".to_owned()),
+            ..Default::default()
+        },
+    );
+    let commands = crate::config::CommandsConfig::default();
+    let tiers: TierConfig = toml::from_str("senior = [\"carbon\"]\n").unwrap();
+
+    let run = |model_flag: Option<&str>, tier_flag: Option<ModelTier>| {
+        let selection = crate::config::Selection::new(&tiers)
+            .model(model_flag)
+            .tier(tier_flag);
+        let mut resolved = super::resolve_launch(
+            &launch,
+            ProfileScope::Agents,
+            &commands,
+            Some("carbon-xhigh"),
+            &selection,
+            EmbeddedAdmission::None,
+        )
+        .unwrap();
+        let preset = crate::agents::LaunchPreset {
+            model: model_flag.map(str::to_owned),
+            ..Default::default()
+        };
+        let warnings = finalize_launch_layout(
+            &mut resolved.layout,
+            LaunchFinalizeOptions {
+                smart_compact: None,
+                harness: None,
+                permission_mode: None,
+                isolation: None,
+                preset: &preset,
+                passthrough: &[],
+                budget: None,
+                max_turns: None,
+                machine_config: None,
+            },
+        )
+        .unwrap();
+        let cell = resolved.layout.agent_cells().next().unwrap().clone();
+        (cell, warnings)
+    };
+
+    let (plain, plain_warnings) = run(None, None);
+    let (same_model, same_model_warnings) = run(Some("carbon"), None);
+    let (same_tier, same_tier_warnings) = run(None, Some(ModelTier::Senior));
+
+    let actual = vec![
+        (
+            "plain",
+            plain.launch.model.clone(),
+            plain.launch.effort.clone(),
+            plain.args.windows(2).any(|w| w == ["--effort", "xhigh"]),
+            plain_warnings.len(),
+        ),
+        (
+            "--model carbon",
+            same_model.launch.model.clone(),
+            same_model.launch.effort.clone(),
+            same_model
+                .args
+                .windows(2)
+                .any(|w| w == ["--effort", "xhigh"]),
+            same_model_warnings.len(),
+        ),
+        (
+            "--tier senior",
+            same_tier.launch.model.clone(),
+            same_tier.launch.effort.clone(),
+            same_tier
+                .args
+                .windows(2)
+                .any(|w| w == ["--effort", "xhigh"]),
+            same_tier_warnings.len(),
+        ),
+    ];
+    let expected = vec![
+        (
+            "plain",
+            Some("carbon".to_owned()),
+            Some("xhigh".to_owned()),
+            true,
+            0,
+        ),
+        (
+            "--model carbon",
+            Some("carbon".to_owned()),
+            Some("xhigh".to_owned()),
+            true,
+            0,
+        ),
+        (
+            "--tier senior",
+            Some("carbon".to_owned()),
+            Some("xhigh".to_owned()),
+            true,
+            0,
+        ),
+    ];
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn tuning_sources_track_model_and_mode_layers() {
     use crate::config::effective::ProfileScope;
     use crate::harness::spec::TuningSource;
