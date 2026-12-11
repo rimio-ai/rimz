@@ -158,9 +158,8 @@ impl AskTracker {
             let was_parked = progress.is_parked;
             let now_parked =
                 state.status == AgentStatus::Running && state.phase == TurnPhase::Parked;
-            let parked_work_empty = progress.running_native_children.is_empty()
-                && curr_shells.is_empty()
-                && state.background_scripts.is_empty();
+            let parked_work_empty =
+                progress.running_native_children.is_empty() && !state.runs_background_work();
             let task_notification_resume = matches!(signal, LifecycleSignal::TurnStarted { .. })
                 && hook_payload.is_some_and(crate::agents::payload::is_task_notification_turn);
             let leaving_edge = task_notification_resume

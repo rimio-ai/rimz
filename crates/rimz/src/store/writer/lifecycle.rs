@@ -1115,8 +1115,7 @@ fn append_reconciliation(
     if !matches!(
         child_state.status,
         AgentStatus::Running | AgentStatus::Waiting
-    ) && child_state.background_shells.is_empty()
-        && child_state.background_scripts.is_empty()
+    ) && !child_state.runs_background_work()
         && !model_changed
         && !tokens_changed
     {

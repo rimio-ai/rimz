@@ -3206,6 +3206,10 @@ impl AgentState {
         self.ended_at.is_none() && (owed.past_stop || !interrupted)
     }
 
+    pub(crate) fn runs_background_work(&self) -> bool {
+        !self.background_shells.is_empty() || !self.background_scripts.is_empty()
+    }
+
     /// A resting status as displayed: an owed compaction continue, a
     /// background shell or script, or a `Working` wait lifts it to running,
     /// and a `Sleeping` wait to sleeping.
@@ -3214,8 +3218,7 @@ impl AgentState {
             return status;
         }
         if self.soft_compact_in_flight()
-            || !self.background_shells.is_empty()
-            || !self.background_scripts.is_empty()
+            || self.runs_background_work()
             || self
                 .pending_waits
                 .iter()
