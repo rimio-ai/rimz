@@ -1,10 +1,7 @@
-//! Pane-derived tab labels and the lifetime of a multiplexer's naming claim.
-
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{PaneId, ViewKind};
 
-/// What the multiplexer records about who names a view.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ViewNaming {
     #[serde(default)]
@@ -20,13 +17,6 @@ pub struct TabOwnerRecord {
     pub founders: Vec<PaneId>,
 }
 
-/// Claim pins a launch name and records its founder. Status and Rest rename
-/// only; Rebuild also updates the recorded base. Release restores inherited
-/// naming and drops ownership and pane pins.
-///
-/// Status, Rest, Rebuild, and Release are projections from the tab name a producer
-/// observed, and apply only while the tab still bears it; Claim applies
-/// whatever the tab is called.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabNameIntent {
     Claim { pane_name: crate::pane::PaneTitle },
@@ -37,7 +27,6 @@ pub enum TabNameIntent {
 }
 
 impl TabNameIntent {
-    /// The tab name a projection was computed from; a claim has none.
     pub(super) fn observed(&self) -> Option<&str> {
         match self {
             Self::Claim { .. } => None,
@@ -57,8 +46,6 @@ pub(super) fn tmux_window_name(raw: &str) -> String {
     raw.replace([':', '.'], "-")
 }
 
-/// A label in the form the view's backend reads it back, so a stored label
-/// compares equal to the one that was written.
 pub(crate) fn stored_label(kind: ViewKind, label: &str) -> String {
     match kind {
         ViewKind::Window => tmux_window_name(label.trim()).replace(',', "_"),

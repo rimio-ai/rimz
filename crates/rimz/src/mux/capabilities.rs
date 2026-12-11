@@ -1,5 +1,3 @@
-//! Static backend facts exposed through the mux seam.
-
 use crate::ids::{MuxName, ViewKind};
 
 pub(crate) fn view_kind(mux: MuxName) -> ViewKind {

@@ -1,6 +1,3 @@
-//! Sidebar sizing math: keep one room-wide share, spell it for backend
-//! layouts, and converge live panes toward it.
-
 use std::num::NonZeroU16;
 
 use serde::{Deserialize, Serialize};
@@ -13,33 +10,22 @@ const AUTO_WIDTH_WIDE_PERCENT: u16 = 30;
 
 pub(crate) const MIN_ADJUSTABLE_WIDTH: u16 = 24;
 
-/// One user-requested sidebar width step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WidthAdjust {
     Narrower,
     Wider,
 }
 
-/// One backend-native sidebar width step and whether it can land on an exact
-/// column target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WidthStep {
-    /// Requested target movement for one width keypress.
     pub cols: u16,
-    /// Widest backend-native movement used to derive nearest-width tolerance.
     pub stop_step_cols: u16,
     pub exact: bool,
-    /// Full width of the pane's view, or zero when the backend cannot resolve
-    /// geometry for this request.
     pub view_cols: u16,
-    /// Whether the latest backend topology holds this view in fullscreen.
-    /// `None` when the backend does not expose that observation.
     pub fullscreen_active: Option<bool>,
 }
 
 impl WidthStep {
-    /// Target delta for one keypress. An inexact shrink uses the ceiling step;
-    /// an inexact grow must not skip the next reachable width.
     pub(crate) fn adjustment_cols(self, dir: WidthAdjust) -> u16 {
         if dir == WidthAdjust::Narrower && !self.exact {
             self.stop_step_cols
@@ -49,8 +35,6 @@ impl WidthStep {
     }
 }
 
-/// Resolve the validated absolute target requested by one width keypress.
-/// Steps clamp to the bounds and refuse movement beyond the requested bound.
 pub(crate) fn adjust_target_cols(
     base: u16,
     dir: WidthAdjust,
@@ -69,18 +53,13 @@ pub(crate) fn adjust_target_cols(
     }
 }
 
-/// Sidebar width policy from `theme.display.width_percent`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WidthPercent {
-    /// An explicit configured percentage, clamped to 10-90 when used.
     Fixed(u16),
-    /// The width-keyed default: 30% above 240 columns and 25% at or below.
     Auto,
 }
 
 impl WidthPercent {
-    /// Resolve the policy for a known view width, using the narrow branch when
-    /// geometry is unavailable.
     pub fn resolve(self, view_cols: Option<u64>) -> u16 {
         match self {
             Self::Fixed(percent) => percent.clamp(10, 90),
@@ -92,7 +71,6 @@ impl WidthPercent {
     }
 }
 
-/// Tenths of a percent of the full view, in the inclusive range `1..=1000`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct WidthPermille(u16);
@@ -101,13 +79,10 @@ impl WidthPermille {
     const MIN: u16 = 1;
     const MAX: u16 = 1000;
 
-    /// Convert a whole percentage into a valid share.
     pub fn from_percent(percent: u16) -> Self {
         Self(percent.saturating_mul(10).clamp(Self::MIN, Self::MAX))
     }
 
-    /// Convert an absolute width into the largest share that renders back to
-    /// that width under ceiling-based rendering.
     pub fn from_cols(cols: NonZeroU16, view_cols: NonZeroU16) -> Self {
         let cols = u64::from(cols.get());
         let view_cols = u64::from(view_cols.get());
@@ -119,8 +94,6 @@ impl WidthPermille {
         )
     }
 
-    /// Render this share as the smallest column count at or above its exact
-    /// value, preserving the minimum adjustable width.
     fn cols(self, view_cols: NonZeroU16) -> NonZeroU16 {
         let cols = (u64::from(self.0) * u64::from(view_cols.get()))
             .div_ceil(1000)
@@ -151,8 +124,6 @@ impl<'de> Deserialize<'de> for WidthPermille {
     }
 }
 
-/// One resolved room-wide share rendered as exact columns on tmux or the nearest
-/// bounded 5% step on Zellij, without changing the stored measured share.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SidebarTarget {
     pub share: WidthPermille,
@@ -161,8 +132,6 @@ pub struct SidebarTarget {
 }
 
 impl SidebarTarget {
-    /// Render the target for one view, applying the configured cap only to an
-    /// unpinned default. Without geometry the cap is the safe birth seed.
     pub fn cols(self, view_cols: Option<u16>) -> NonZeroU16 {
         let Some(view_cols) = view_cols.and_then(NonZeroU16::new) else {
             return self.max_cols;
@@ -178,9 +147,6 @@ impl SidebarTarget {
         }
     }
 
-    /// Render the nearest bounded 5% Zellij step, breaking ties narrower.
-    /// With geometry, estimates must reach the 24-column floor; the floor wins
-    /// over the percentage bound. Without geometry, columns keep the birth cap.
     pub fn zellij_step(self, view_cols: Option<u16>, max_percent: u16) -> (u16, NonZeroU16) {
         let max_percent = max_percent.clamp(10, 90) / 5 * 5;
         let Some(view_cols) = view_cols.and_then(NonZeroU16::new) else {
@@ -206,31 +172,18 @@ impl SidebarTarget {
     }
 }
 
-/// Sidebar pane width: the configured percentage policy for each live view,
-/// capped at `max_cols` columns (`theme.display.max_cols`) and `max_percent` of the view
-/// before backend rendering. Zellij's nearest bounded 5% step can sit on either
-/// side of the column cap; tmux retains the exact column target.
-/// A `width_percent` or `max_cols` edit applies on the next unpinned
-/// room-target resolution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SidebarWidth {
-    /// Percentage policy for the view width — tracks terminal size below the cap.
     pub percent: WidthPercent,
-    /// Column cap on the unpinned target, before backend rendering (`theme.display.max_cols`).
     pub max_cols: NonZeroU16,
-    /// Maximum share, including pins; clamped to 10-90 when used.
     pub max_percent: u16,
 }
 
 impl SidebarWidth {
-    /// The width a machine config asks for: its explicit percentage, the wide
-    /// default when pets are enabled, or the width-keyed default, plus the
-    /// column cap. Percentage bounds are enforced when used.
     pub fn from_config(theme: &crate::config::ThemeConfig) -> Self {
         let display = &theme.display;
         let percent = match display.width_percent {
             Some(percent) => WidthPercent::Fixed(percent),
-            // The pet dashboard needs the wide default at any view width.
             None if theme.pets.enabled => WidthPercent::Fixed(AUTO_WIDTH_WIDE_PERCENT),
             None => WidthPercent::Auto,
         };
@@ -241,8 +194,6 @@ impl SidebarWidth {
         }
     }
 
-    /// The capped target in columns for a view `total_cols` wide:
-    /// `min(percent × total_cols, max_cols)`.
     pub fn target_cols(self, total_cols: u64) -> u64 {
         let percent = self
             .percent
@@ -252,7 +203,6 @@ impl SidebarWidth {
         cols.min(self.cap_cols())
     }
 
-    /// The configured column cap.
     fn cap_cols(self) -> u64 {
         u64::from(self.max_cols.get())
     }
@@ -264,8 +214,6 @@ impl Default for SidebarWidth {
     }
 }
 
-/// Carries the connecting client's terminal `<cols>x<rows>` across SSH for a
-/// remote room birth that has no pty of its own.
 pub const CLIENT_SIZE_ENV: &str = "RIMZ_CLIENT_SIZE";
 
 fn parse_client_size(value: &str) -> Option<(u16, u16)> {
@@ -275,7 +223,6 @@ fn parse_client_size(value: &str) -> Option<(u16, u16)> {
     Some((cols, rows))
 }
 
-/// The connecting client's terminal size shipped across SSH, when valid.
 pub fn client_size_from_env() -> Option<(u16, u16)> {
     crate::utils::env::var(CLIENT_SIZE_ENV)
         .ok()
@@ -283,36 +230,26 @@ pub fn client_size_from_env() -> Option<(u16, u16)> {
         .and_then(parse_client_size)
 }
 
-/// Whether one native step toward the target would land strictly closer.
 pub(crate) fn sidebar_width_off_spec(cols: u64, canonical_cols: u64, step_cols: u64) -> bool {
     cols.abs_diff(canonical_cols) > step_cols.max(1) / 2
 }
 
-/// Whether a native step landed farther from the target than it started.
 pub(crate) fn width_step_regressed(before: u64, after: u64, target: u64) -> bool {
     after.abs_diff(target) > before.abs_diff(target)
 }
 
-/// The nominal target increment for one Zellij resize keypress.
 pub(super) fn zellij_resize_step_cols(view_cols: u64) -> u64 {
     (view_cols / 20).max(1)
 }
 
-/// The widest integer spacing produced by Zellij's approximately 5% resize.
 pub(super) fn zellij_resize_stop_step_cols(view_cols: u64) -> u64 {
     view_cols.div_ceil(20).max(1)
 }
 
-/// The invoking terminal's `(cols, rows)`, when any standard stream is
-/// attached to one (stdout, then stderr, then stdin). Probed by the command
-/// that can birth the session; the pair sizes a detached tmux birth.
 pub fn detect_terminal_size() -> Option<(u16, u16)> {
     terminal_size::terminal_size().map(|(width, height)| (width.0, height.0))
 }
 
-/// Split side-by-side when the pane is visually wider than tall, otherwise
-/// stack. This is a cell-count heuristic for detached CLI/tmux paths; Zellij's
-/// native no-direction key path uses the terminal's real pixel ratio.
 pub fn split_along_longer_edge(cols: u16, rows: u16) -> SplitDirection {
     const CELL_ASPECT: u32 = 2;
     if u32::from(cols) > u32::from(rows) * CELL_ASPECT {
@@ -627,13 +564,10 @@ mod tests {
 
     #[test]
     fn sidebar_width_repair_uses_the_nearest_reachable_band() {
-        // Exact backends retain only exact equality.
         assert!(!sidebar_width_off_spec(72, 72, 1));
         assert!(sidebar_width_off_spec(71, 72, 1));
         assert!(sidebar_width_off_spec(73, 72, 1));
 
-        // A 213-column Zellij view alternates ten- and eleven-column native
-        // steps, so the stop band reserves the wider spacing.
         let step = zellij_resize_stop_step_cols(213);
         assert_eq!(step, 11);
         assert!(!sidebar_width_off_spec(52, 54, step));
@@ -643,11 +577,8 @@ mod tests {
         assert!(!sidebar_width_off_spec(59, 54, step));
         assert!(sidebar_width_off_spec(60, 54, step));
 
-        // Regression: the default 25% target is 54, between reachable widths
-        // 53 and 64. A pane born one column below target must stay put.
         assert!(!sidebar_width_off_spec(53, 54, step));
 
-        // Regression: a full Zellij step and one tmux keypress both propagate.
         assert!(sidebar_width_off_spec(
             53,
             64,
@@ -655,8 +586,6 @@ mod tests {
         ));
         assert!(sidebar_width_off_spec(63, 64, 1));
 
-        // Keypress targets retain the floor estimate while the stop band uses
-        // the ceiling; zero and tiny views still use a one-column minimum.
         assert_eq!(zellij_resize_step_cols(213), 10);
         assert_eq!(zellij_resize_stop_step_cols(213), 11);
         assert_eq!(zellij_resize_step_cols(0), 1);

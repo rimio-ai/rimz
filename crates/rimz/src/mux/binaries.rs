@@ -1,9 +1,3 @@
-//! PATH and live-server binary probes for `rimz doctor`.
-//!
-//! The scan stays best-effort: PATH tells which client a new command runs,
-//! `/proc` tells which executable live servers use on Linux, and every miss
-//! degrades to an absent row rather than blocking doctor.
-
 use std::path::{Path, PathBuf};
 
 use crate::ids::MuxName;

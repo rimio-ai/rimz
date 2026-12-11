@@ -236,7 +236,6 @@ fn live_session_shares_pid_namespace_verifies_pane_and_server_processes() {
         cmdline: "sleep 60".into(),
     };
 
-    // Non-Linux always allows stamping.
     assert!(live_session_shares_pid_namespace_with(
         false,
         true,
@@ -249,7 +248,6 @@ fn live_session_shares_pid_namespace_verifies_pane_and_server_processes() {
         Some(1000),
         |_| false,
     ));
-    // Inside a RimZ mount view never stamps `host_pid_ns`.
     assert!(!live_session_shares_pid_namespace_with(
         true,
         true,
@@ -262,7 +260,6 @@ fn live_session_shares_pid_namespace_verifies_pane_and_server_processes() {
         Some(1000),
         |_| true,
     ));
-    // Pane PID visible in current PID namespace proves same namespace (tmux).
     assert!(live_session_shares_pid_namespace_with(
         true,
         false,
@@ -275,7 +272,6 @@ fn live_session_shares_pid_namespace_verifies_pane_and_server_processes() {
         Some(1000),
         |pid| pid == 42,
     ));
-    // Pane PID absent/foreign in `/proc` refuses stamping (private PID ns).
     assert!(!live_session_shares_pid_namespace_with(
         true,
         false,
@@ -288,7 +284,6 @@ fn live_session_shares_pid_namespace_verifies_pane_and_server_processes() {
         Some(1000),
         |_| false,
     ));
-    // Zellij (no pane_pids): matching zellij server in current ns proves host.
     assert!(live_session_shares_pid_namespace_with(
         true,
         false,
@@ -301,7 +296,6 @@ fn live_session_shares_pid_namespace_verifies_pane_and_server_processes() {
         Some(1000),
         |pid| pid == 500,
     ));
-    // Zellij 0.46+: the server's socket is named by the session ID, not the name.
     let id_server = crate::proc::ProcInfo {
         pid: 800,
         ppid: 1,
@@ -325,7 +319,6 @@ fn live_session_shares_pid_namespace_verifies_pane_and_server_processes() {
             proven,
         );
     }
-    // Zellij fallback: live room sidebar host in current ns proves host.
     assert!(live_session_shares_pid_namespace_with(
         true,
         false,
@@ -338,7 +331,6 @@ fn live_session_shares_pid_namespace_verifies_pane_and_server_processes() {
         Some(1000),
         |pid| pid == 600,
     ));
-    // Private PID ns with no visible server or sidebar refuses stamping.
     assert!(!live_session_shares_pid_namespace_with(
         true,
         false,

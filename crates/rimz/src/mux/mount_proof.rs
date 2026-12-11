@@ -1,13 +1,8 @@
-//! Current-build heartbeat proof for sidebar panes mounted during repair.
-
 use std::time::{Duration, Instant};
 
 use crate::ids::{MuxName, PaneId};
 use crate::mux::SidebarPaneOptions;
 
-/// Wait until the newly-mounted pane publishes a fresh heartbeat for the
-/// expected executable generation. Executors call this before committing a
-/// replacement by closing its old pane.
 fn wait_for_sidebar_heartbeat(
     opts: &SidebarPaneOptions,
     mux: MuxName,
@@ -49,16 +44,12 @@ pub(super) fn sidebar_build_identity(opts: &SidebarPaneOptions) -> crate::mux::R
     })
 }
 
-/// Whether a newly-added pane proved its mount, and the cleanup's result when not.
 #[derive(Debug)]
 pub(super) enum MountProof {
     Verified,
     Unproven { cleanup: crate::mux::Result<()> },
 }
 
-/// Prove a newly-added pane belongs to the current build. Failed proof invokes
-/// backend-native cleanup and returns its result, so the caller can report a
-/// failed kill beside its exact transport error.
 pub(super) fn prove_sidebar_mount(
     opts: &SidebarPaneOptions,
     mux: MuxName,

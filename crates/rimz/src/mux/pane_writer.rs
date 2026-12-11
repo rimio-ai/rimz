@@ -1,5 +1,3 @@
-//! Exclusive pane writes, held from the first byte through the submit key.
-
 use crate::disk::lock::WorkspaceLock;
 use crate::disk::paths::RuntimePaths;
 use crate::ids::PaneId;
@@ -18,9 +16,6 @@ pub struct PaneWriter {
 }
 
 impl PaneWriter {
-    /// Wait for any in-flight write to finish, bounded by the workspace lock timeout.
-    /// Every write addresses `session` (see [`MuxBackend::send_keys`]).
-    /// `runtime` names its owning room, or is absent for a non-RimZ session.
     pub fn open(runtime: Option<&RuntimePaths>, pane: &PaneId, session: &str) -> Result<Self> {
         #[cfg(feature = "testkit")]
         crate::testkit::rendezvous("RIMZ_TEST_PANE_WRITE_BEFORE_LOCK");
@@ -53,7 +48,6 @@ impl PaneWriter {
         self.write(|backend| backend.send_key(&self.pane, &self.session, key))
     }
 
-    /// Press a declared key sequence, each key after its pause.
     pub fn press_keys(&self, steps: &[KeyStep]) -> Result<()> {
         for step in steps {
             if !step.pause.is_zero() {
@@ -79,7 +73,6 @@ impl PaneWriter {
     }
 }
 
-/// Exclude terminal input caused by a room-owned pane write or popup.
 pub fn exclude_pane_input(runtime: &RuntimePaths, pane: &PaneId) {
     if !InputSource::uses_tty() {
         return;

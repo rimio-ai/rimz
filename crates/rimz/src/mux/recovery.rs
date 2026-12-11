@@ -1,14 +1,3 @@
-//! The dangerous step is the process sweep: it signals processes by heuristic, so
-//! it is scoped four ways — real uid, the recorded session name or a hook's
-//! inherited workspace pin, an explicit exclusion of this process and its ancestors, and the
-//! inherited environment domain — and it runs where the process backend can
-//! enumerate the current user's process table.
-//!
-//! A hard reset also ends the processes still inside the room's scoped views
-//! (`temp_unit_holders`). That match is exact, the temp unit directory's own
-//! identity at the process's `/tmp`, so it carries the uid and ancestor scopes
-//! and no session-name or environment-domain guard.
-
 use std::collections::{HashMap, HashSet};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
@@ -17,8 +6,6 @@ use crate::ids::{MuxName, PaneId};
 use crate::mux::domain::ProcessDomain;
 use crate::proc::ProcInfo;
 
-/// Grace between SIGTERM and SIGKILL in the process sweep — long enough for a
-/// well-behaved process to exit on its own, short enough not to stall `reset`.
 #[cfg(unix)]
 const SWEEP_GRACE: Duration = Duration::from_millis(300);
 
@@ -42,20 +29,12 @@ fn names_session(cmdline: &str, session_name: &str, server_socket_name: Option<&
         .any(|token| token == session_name || server_socket_name == Some(token))
 }
 
-/// What a process sweep may kill beyond the room's respawnable sidebar and
-/// app-server daemons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SweepScope {
-    /// The session is already killed: also sweep its pure mux server and reap
-    /// the `rimz hooks feed` processes pinned to the workspace.
     Teardown,
-    /// The session only reads as gone and may be live: kill nothing more.
     LivenessProbe,
 }
 
-/// Classify an orphaned room process and carry the environment-domain guard
-/// required before signalling it. The exact session scopes both server and
-/// daemon matches; [`SweepScope::Teardown`] admits pure server matches.
 #[cfg(any(unix, test))]
 fn classify_sweep_target(
     cmdline: &str,
@@ -88,8 +67,6 @@ struct SweepTarget<'a> {
     server_socket_name: Option<&'a str>,
 }
 
-/// Pick ordered `(pid, domain guard)` verdicts for this user's matching
-/// processes, minus this process and its ancestors.
 #[cfg(any(unix, test))]
 fn select_sweep_targets(
     procs: &[ProcInfo],
@@ -112,8 +89,6 @@ fn select_sweep_targets(
                 scope,
             )
             .or_else(|| {
-                // Hooks can outlive their pane and publish caches. Only an
-                // explicit teardown may reap them, not reload's liveness probe.
                 if scope != SweepScope::Teardown
                     || !["hooks feed", "hooks drain", "hooks apply"]
                         .iter()
@@ -140,8 +115,6 @@ fn select_sweep_targets(
         .collect()
 }
 
-/// This process plus its ancestor chain — the pids the sweep must never signal,
-/// so `rimz reset`/`rimz reload` cannot kill the shell or attach that launched it.
 pub(crate) fn protected_pids(procs: &[ProcInfo], self_pid: u32) -> HashSet<u32> {
     let parents: HashMap<u32, u32> = procs.iter().map(|proc| (proc.pid, proc.ppid)).collect();
     let mut protected = HashSet::new();
@@ -155,13 +128,6 @@ pub(crate) fn protected_pids(procs: &[ProcInfo], self_pid: u32) -> HashSet<u32> 
     protected
 }
 
-/// Sweep this user's orphaned server / leaked daemons for `(workspace, session)`
-/// (SIGTERM→grace→SIGKILL), excluding the caller and its ancestors. `rimz reset`
-/// runs it after killing the session ([`SweepScope::Teardown`]); `rimz reload`
-/// runs it for a workspace whose session a probe read as gone, reaping only
-/// respawnable sidebar/app-server leftovers ([`SweepScope::LivenessProbe`]) so a
-/// misread live session is never destroyed.
-/// Teardown also reaps hook feeds carrying this workspace's inherited pin.
 #[cfg(unix)]
 pub(crate) fn sweep_orphan_processes(
     workspace_id: &str,
@@ -216,9 +182,6 @@ pub(crate) fn sweep_orphan_processes(
     KillOutcome::default()
 }
 
-/// Pick this user's processes whose `/tmp` is one of `units` by `(dev, ino)`,
-/// minus this process and its ancestors. A process whose root cannot be read
-/// has no `/tmp` identity and is spared.
 fn select_temp_unit_holders(
     procs: Vec<ProcInfo>,
     my_uid: u32,
@@ -234,16 +197,9 @@ fn select_temp_unit_holders(
         .collect()
 }
 
-/// This user's processes still inside one of the room's scoped views: those
-/// whose `/tmp` is one of the temp unit directories `units`, excluding the
-/// caller and its ancestors. The match is the unit directory's own identity,
-/// which a bind mount keeps across the reset's rename, so it needs no
-/// environment-domain guard. A process whose root cannot be read is logged and
-/// spared. Empty off Linux, where no scoped view exists.
 pub(crate) fn temp_unit_holders(units: &[std::path::PathBuf]) -> Vec<ProcInfo> {
     let me = std::process::id();
     let tmp = std::path::Path::new("/tmp");
-    // A host path read through the caller's own root is the directory itself.
     let units: HashSet<(u64, u64)> = units
         .iter()
         .filter_map(|unit| crate::proc::root_path_identity(me, unit))
@@ -271,12 +227,6 @@ pub(crate) fn temp_unit_holders(units: &[std::path::PathBuf]) -> Vec<ProcInfo> {
     )
 }
 
-/// SIGUSR1 every `rimz stats --refresh` dashboard this user owns in this state
-/// domain so each re-execs in place onto the freshly-installed binary. Stats
-/// are mux-agnostic. A following content supervisor restarts its own stats child
-/// after the room record moves, so that child is excluded. Returns the pids signalled;
-/// empty where the process backend cannot enumerate processes and the dashboard
-/// reloads via its own `r` key.
 #[cfg(unix)]
 pub(crate) fn reload_stats_dashboards() -> Vec<u32> {
     use nix::sys::signal::{Signal, kill};
@@ -309,10 +259,6 @@ pub(crate) fn reload_stats_dashboards() -> Vec<u32> {
     Vec::new()
 }
 
-/// Whether `cmdline` is a held or standalone `rimz stats --refresh` dashboard.
-/// Token matching keeps the user-wide signal pass scoped to the RimZ stats
-/// subcommand and excludes one-shot reports and unrelated commands mentioning
-/// those words.
 #[cfg(any(unix, test))]
 fn is_stats_refresh(cmdline: &str) -> bool {
     let Some(args) = cmdline
@@ -353,12 +299,6 @@ fn following_content_supervisor(cmdline: &str) -> bool {
     content && workspace
 }
 
-/// Whether `cmdline` is one of `(workspace, session)`'s sidebar *serve* processes
-/// — `rimz sidebar serve` — and not the mux server, the agent app-server, or the
-/// session's `rimz sidebar host`. The exact recorded session name plus the
-/// workspace id scope it; the adjacent `sidebar serve` argv words select the
-/// supervisor and worker pair, so a session or path that merely contains
-/// either word selects nothing.
 pub(crate) fn is_sidebar_serve(cmdline: &str, workspace_id: &str, session_name: &str) -> bool {
     let mut words = cmdline.split_whitespace().peekable();
     let mut serve_command = false;
@@ -368,10 +308,6 @@ pub(crate) fn is_sidebar_serve(cmdline: &str, workspace_id: &str, session_name: 
     serve_command && names_session(cmdline, session_name, None) && cmdline.contains(workspace_id)
 }
 
-/// The normalized pane a sidebar process paints, from its inherited mux env var
-/// — through [`super::pane_from_env_value`], the same mapping the renderer
-/// applies to its own pane ([`super::own_pane_id`]). `None` when the var is
-/// absent, so a caller never reaps a process it cannot place.
 pub(crate) fn attributed_pane(pid: u32, mux: MuxName) -> Option<PaneId> {
     let key = super::pane_env_key(mux);
     Some(super::pane_from_env_value(
@@ -380,11 +316,6 @@ pub(crate) fn attributed_pane(pid: u32, mux: MuxName) -> Option<PaneId> {
     ))
 }
 
-/// SIGTERM→SIGKILL the sidebar serve pair attributed (by its inherited mux pane
-/// env) to exactly `pane` — the cleanup for an in-place add whose pane never
-/// mounted or could not be docked, so a failed add never leaks a paneless
-/// renderer. Same uid/ancestor/environment scoping as the orphan sweep. Returns
-/// the number of processes signalled; empty where `list_processes` is empty.
 pub(super) fn kill_sidebar_serve_for_pane(
     workspace_id: &str,
     session_name: &str,
@@ -407,11 +338,6 @@ pub(super) fn kill_sidebar_serve_for_pane(
     kill_pids(&targets).signalled.len()
 }
 
-/// SIGTERM each pid, allow `grace` for exit, then SIGKILL any still alive and
-/// confirm exit within two seconds, warning about survivors. Reports signalled
-/// and escalated pids. Identity tokens prevent waiting on or escalating a reused pid. The shared
-/// graceful-then-forceful kill path for the `rimz reset` orphan sweep and
-/// `rimz reload`'s zombie-sidebar reaping.
 #[cfg(unix)]
 pub(crate) fn kill_pids(targets: &[u32]) -> KillOutcome {
     use nix::sys::signal::{Signal, kill};
@@ -504,14 +430,12 @@ mod tests {
     fn sweep_selects_only_scoped_orphans() {
         let me = 1000;
         let procs = vec![
-            // Orphaned Zellij server for this session — swept.
             proc(
                 10,
                 1,
                 me,
                 &format!("zellij --server /run/user/1000/zellij/contract_version_1/{SESSION}"),
             ),
-            // Leaked sidebar daemon for this workspace+session — swept.
             proc(
                 11,
                 1,
@@ -520,7 +444,6 @@ mod tests {
                     "rimz sidebar serve --workspace-id {WS} --mux zellij --session-name {SESSION}"
                 ),
             ),
-            // Leaked codex app-server for this workspace+session — swept.
             proc(
                 12,
                 1,
@@ -529,8 +452,6 @@ mod tests {
                     "rimz codex app-server serve --workspace-id {WS} --session-name {SESSION}"
                 ),
             ),
-            // A workspace daemon containing `--server` is selected even when mux
-            // server sweeping is disabled, but still requires the mux-domain guard.
             proc(
                 13,
                 1,
@@ -539,25 +460,20 @@ mod tests {
                     "rimz sidebar serve --server --workspace-id {WS} --session-name {SESSION}"
                 ),
             ),
-            // A different user's identical server — excluded by uid.
             proc(
                 20,
                 1,
                 0,
                 &format!("zellij --server /run/user/0/zellij/contract_version_1/{SESSION}"),
             ),
-            // A server for a DIFFERENT session — excluded by the session-name scope.
             proc(
                 21,
                 1,
                 me,
                 "zellij --server /run/user/1000/zellij/contract_version_1/rimz-other-room",
             ),
-            // The user's interactive shell — no session name, never swept.
             proc(22, 1, me, "zsh"),
-            // A claude agent pane — no session name in argv, never swept.
             proc(23, 1, me, "claude --worktree main"),
-            // An unrelated tmux server is excluded by the session-name scope.
             proc(24, 1, me, "tmux -L unrelated start-server"),
         ];
         let protected = HashSet::new();
@@ -578,9 +494,6 @@ mod tests {
             ],
         );
 
-        // `rimz reload`'s dead-session sweep excludes the mux server (pid 10), so a
-        // probe that misread a live session as gone can only reap respawnable
-        // daemons, never tear the session down.
         assert_eq!(
             select_sweep_targets(
                 &procs,
@@ -601,14 +514,11 @@ mod tests {
     #[test]
     fn sweep_excludes_self_and_ancestors() {
         let me = 1000;
-        // A reset process tree: shell(100) -> rimz reset(101) -> this(102). None of
-        // them carry the session name, but protect them explicitly regardless.
         let procs = vec![
             proc(1, 0, me, "init"),
             proc(100, 1, me, "zsh"),
             proc(101, 100, me, "rimz reset"),
             proc(102, 101, me, "rimz reset"),
-            // An orphan that WOULD match, to prove protection is the only exclusion.
             proc(
                 10,
                 1,
@@ -636,7 +546,6 @@ mod tests {
     fn temp_unit_holders_match_only_by_unit_identity() {
         let me = 1000;
         let canonical_unit = (64, 7);
-        // A unit an earlier failed reset left under the detached `tmp/` sibling.
         let detached_unit = (64, 8);
         let units = HashSet::from([canonical_unit, detached_unit]);
         let procs = vec![
@@ -645,15 +554,10 @@ mod tests {
             proc(101, 100, me, "rimz reset --hard"),
             proc(10, 1, me, "sh -c writer"),
             proc(11, 1, me, "node dev-server"),
-            // Another user's process in the same view.
             proc(20, 1, me + 1, "sh -c writer"),
-            // A host process: its `/tmp` is not a unit.
             proc(21, 1, me, "cargo build"),
-            // A process whose root cannot be read.
             proc(22, 1, me, "sh -c hidden"),
         ];
-        // The caller runs inside a view itself, so it and its ancestor shell
-        // hold a unit too.
         let tmp_identity = |pid| match pid {
             10 | 20 | 100 | 101 => Some(canonical_unit),
             11 => Some(detached_unit),
@@ -865,7 +769,6 @@ mod tests {
 
     #[test]
     fn the_room_host_is_swept_at_teardown_and_is_never_a_serve_process() {
-        // A session whose name carries both words the serve matcher reads.
         let session = "sidebar-observer-abcd";
         let host = format!(
             "/usr/bin/rimz sidebar host --mux zellij --workspace-id {WS} --session-name {session}"

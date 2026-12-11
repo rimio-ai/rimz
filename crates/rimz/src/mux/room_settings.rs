@@ -1,5 +1,3 @@
-//! Settings asserted on one Zellij session and its last managed attach.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -262,7 +260,6 @@ pub(crate) fn record_attach(
     })
 }
 
-/// Compare a live room with machine intent; tmux has no pending settings.
 pub(crate) fn pending(
     runtime: &RuntimePaths,
     config: &MachineConfig,

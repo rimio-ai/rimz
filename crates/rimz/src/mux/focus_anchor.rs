@@ -1,11 +1,3 @@
-//! Durable two-phase intent for RimZ-initiated attached-client focus actions.
-//!
-//! The request supplies a short presentation overlay before mux dispatch.
-//! Command acceptance and native client observations confirm, supersede,
-//! invalidate, fence, or fail that overlay independently.
-//! A card placement carries the source frame's opening set so its landing paint
-//! can reproduce that geometry.
-
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs;
@@ -19,10 +11,6 @@ use crate::ids::{FocusNonce, PaneId};
 use crate::mux::{ClientFocusOptions, MuxBackend};
 use crate::pane::ClientPaneView;
 
-/// How long a jump scroll anchor stays applicable. Long enough for the
-/// destination tab to refold and adopt the focus after the jump's nudge. This
-/// also bounds how long an unconfirmed jump intent outranks observed focus; an
-/// older anchor is a stale jump and is ignored.
 pub(crate) const FOCUS_ANCHOR_FRESH: Duration = Duration::from_millis(2500);
 
 const FOCUS_ANCHOR_VERSION: &str = "rimz.focus-anchor.v4";
@@ -91,9 +79,6 @@ pub enum FocusPresentation {
     Fence,
 }
 
-/// Compact pulled truth retained by the renderer while no realtime overlay
-/// needs the full snapshot. Focus resolution reads only pane membership,
-/// session/client observations, and the pane observation stamp.
 #[derive(Clone, Debug)]
 pub(crate) struct FocusObservation {
     pub(crate) panes_observed_at_ms: Option<u64>,
@@ -145,17 +130,10 @@ pub(crate) struct FocusActionRequest<'a> {
     pub order: Option<FrozenOrder>,
 }
 
-/// A card's own first line relative to the source pane's scroll-zone top; negative when clipped
-/// above it. Its opening set is consumed with the placement by the destination's landing
-/// paint.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FocusPlacement {
     pub(crate) row_id: String,
     pub(crate) viewport_row: isize,
-    /// Row ids the source frame had open by hold or selection: the opening
-    /// state `viewport_row` was measured under. The destination composes its
-    /// landing frame from this set in place of its own holds and previous
-    /// selection.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) held: BTreeSet<String>,
 }
@@ -220,11 +198,6 @@ pub enum FocusActionError {
     Superseded,
 }
 
-/// A snapshot of painted row/group order and the rows visible in that frame.
-///
-/// Group keys and row ids preserve presentation order. `visible` names the row
-/// ids the renderer painted, so a peer renderer can keep cap exemptions stable
-/// while it adopts a shared hold.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FrozenOrder {
     pub(crate) groups: Vec<String>,
@@ -267,7 +240,6 @@ pub(crate) fn load(runtime: &RuntimePaths) -> Option<FocusAnchor> {
             return None;
         }
     };
-    // Upgrade compatibility; remove the v3 reader after the next release.
     if file.v == "rimz.focus-anchor.v3" {
         file.anchor.placement = None;
     } else if file.v != FOCUS_ANCHOR_VERSION {
@@ -314,13 +286,6 @@ pub(crate) fn request_action(
     )
 }
 
-/// Variant of [`request_action`] for sidebar user clicks: when `request.origin`
-/// is [`FocusOrigin::User`], `request.expected_pre_action` is `None`, and
-/// `request.pane_id` targets Zellij, samples `pre_action` from
-/// [`MuxBackend::cached_client_view`] before falling back to live
-/// [`MuxBackend::client_view`]. Checks `still_current` under
-/// `focus-dispatch.lock` so a superseded request exits without writing a stale
-/// anchor.
 pub(crate) fn request_user_action(
     backend: &dyn MuxBackend,
     runtime: &RuntimePaths,
@@ -385,10 +350,6 @@ fn request_action_if_current_with_client_sample(
         order,
     } = request;
     let source_pane = source_pane.filter(|_| pane_id.mux() == crate::ids::MuxName::Zellij);
-    // Lock order: outer `focus-dispatch.lock` serializes client sampling,
-    // anchor storage, and mux dispatches across processes so a repair or slower
-    // click observes any in-flight focus change and cannot overwrite a newer
-    // request. Inner `focus-anchor.lock` is held only around anchor file I/O.
     let _dispatch_guard =
         crate::disk::lock::WorkspaceLock::acquire(&runtime.focus_dispatch_lock())?;
     if !still_current() {
@@ -521,12 +482,6 @@ fn dispatch_action_with_focus(
         if attempt > 0 {
             std::thread::sleep(retries.delay);
         }
-        // Lock order: outer `focus-dispatch.lock` serializes client sampling,
-        // anchor storage, and mux dispatches across processes, while inner
-        // `focus-anchor.lock` is held only for brief file reads/writes and
-        // never across `focus()` or retry sleeps. On the final attempt, keep
-        // `_dispatch_guard` alive across the final anchor write so a queued
-        // repair cannot sample and store between `focus()` and `Applied`.
         let _dispatch_guard =
             crate::disk::lock::WorkspaceLock::acquire(&runtime.focus_dispatch_lock())?;
         {
@@ -546,9 +501,6 @@ fn dispatch_action_with_focus(
                 return Ok(false);
             }
         }
-        // Stamp dispatch start before invoking `focus()` so a post-focus sample
-        // published by the plugin while `zellij pipe` is still returning reads
-        // as post-dispatch (`panes_observed_at_ms >= applied_at_ms`).
         let dispatch_started_at_ms = crate::utils::time::unix_now_ms();
         match focus() {
             Ok(()) => {
@@ -586,7 +538,6 @@ fn dispatch_action_with_focus(
                     Ok(still_current())
                 }
                 Some(_) => Ok(false),
-                // `focus()` already landed in the mux and no newer anchor replaced `nonce`.
                 None => Ok(still_current()),
             };
         }

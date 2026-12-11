@@ -19,7 +19,6 @@ fn pty(rows: u16, cols: u16) -> nix::pty::OpenptyResult {
     .expect("openpty")
 }
 
-/// Time passes only when the loop sleeps, so the poll schedule is independent of machine load.
 struct FakeClock {
     now: Cell<Instant>,
     slept: RefCell<Vec<Duration>>,
