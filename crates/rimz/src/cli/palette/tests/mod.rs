@@ -1189,18 +1189,15 @@ fn printed_profiles_and_trees_resolve_to_the_entries_shown() {
         "coder".to_owned(),
         toml::from_str("agent = 'codex'\ndescription = 'writes code'").unwrap(),
     );
-    let runtime = rimz::RuntimePaths::under(
-        rimz::ids::WorkspaceId::from_project_root(&repo),
-        home.path(),
-    )
-    .unwrap();
-    let workspace_record = home.path().join("workspace.json");
+    let workspace_id = rimz::ids::WorkspaceId::from_project_root(&repo);
+    let runtime = rimz::RuntimePaths::under(workspace_id.clone(), home.path()).unwrap();
+    let state = rimz::StatePaths::under(workspace_id, home.path()).unwrap();
     let setup = launch_setup(
         &machine,
         &rimz::config::AgentSpecSources::default(),
         &repo,
         &runtime,
-        &workspace_record,
+        &state,
         fixtures::fixture_now(),
     );
     assert_eq!(
@@ -9364,18 +9361,15 @@ fn recent_display_effort_matches_launcher_for_switched_model() {
         rimz::launch_history::record(&key, LaunchOrigin::Palette, ts).expect("record");
     }
 
-    let runtime = rimz::RuntimePaths::under(
-        rimz::ids::WorkspaceId::from_project_root(project_root),
-        project_root,
-    )
-    .unwrap();
-    let workspace_record = project_root.join("workspace.json");
+    let workspace_id = rimz::ids::WorkspaceId::from_project_root(project_root);
+    let runtime = rimz::RuntimePaths::under(workspace_id.clone(), project_root).unwrap();
+    let state = rimz::StatePaths::under(workspace_id, project_root).unwrap();
     let setup = launch_setup(
         &machine,
         &rimz::config::AgentSpecSources::default(),
         project_root,
         &runtime,
-        &workspace_record,
+        &state,
         now,
     );
     let effective = rimz::config::effective::load(&machine, project_root).expect("effective");
@@ -9428,5 +9422,124 @@ fn recent_display_effort_matches_launcher_for_switched_model() {
     assert!(
         !rendered.contains("neon · high"),
         "rendered RECENT row must not show neon's catalog default high:\n{rendered}"
+    );
+}
+
+#[test]
+fn resolve_recent_efforts_uses_room_availability_for_tier_fallback() {
+    const CASE_ENV: &str = "RIMZ_PALETTE_RECENT_EFFORT_ROOM_CASE";
+    let test_name = std::any::type_name_of_val(
+        &resolve_recent_efforts_uses_room_availability_for_tier_fallback,
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    use crate::cli::agents_cmd::draft::PreviewContext;
+    use rimz::config::tiers::ModelTier;
+    use rimz::config::{CombinationFields, CombinationKey, MachineConfig};
+    use rimz::launch_history::LaunchOrigin;
+
+    let project_dir = tempfile::tempdir().expect("temp project");
+    let project_root = project_dir.path();
+    let mut machine: MachineConfig =
+        toml::from_str("[tiers]\nsenior = ['opus', 'carbon']\n").expect("machine config");
+    machine.agents.profiles.0.insert(
+        "maxed".to_owned(),
+        toml::from_str(
+            "agent = 'claude'\nmodel = 'opus'\neffort = 'max'\ndescription = 'Maxed profile.'",
+        )
+        .unwrap(),
+    );
+
+    let now = fixtures::fixture_now();
+    let key = CombinationKey::new(CombinationFields {
+        profile: "maxed".to_owned(),
+        tier: Some(ModelTier::Senior),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    rimz::launch_history::record(&key, LaunchOrigin::Palette, now).expect("record");
+
+    let workspace_id = rimz::ids::WorkspaceId::from_project_root(project_root);
+    let runtime = rimz::RuntimePaths::under(workspace_id.clone(), project_root).unwrap();
+    let state = rimz::StatePaths::under(workspace_id, project_root).unwrap();
+    runtime.ensure_dirs().unwrap();
+
+    let reset = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &rimz::agents::account::RateLimitsCache::shared_path(&runtime),
+        &rimz::agents::account::RateLimitsCache {
+            entries: [(
+                rimz::ids::LoginKey::default_for(rimz::ids::AgentKind::new_unchecked("claude"))
+                    .into(),
+                rimz::agents::account::RateLimitCacheEntry {
+                    limits: rimz::agents::AgentRateLimits {
+                        windows: vec![rimz::agents::RateLimitWindow {
+                            scope: Some(rimz::agents::RateLimitWindowScope {
+                                id: "model:opus".to_owned(),
+                                label: "opus".to_owned(),
+                            }),
+                            used_percentage: Some(100),
+                            duration_mins: Some(300),
+                            resets_at: Some(reset),
+                            ..Default::default()
+                        }],
+                    },
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let effective = rimz::config::effective::load(&machine, project_root).expect("effective");
+    let no_room_ctx = PreviewContext {
+        snapshot: None,
+        machine: &machine,
+        effective: &effective,
+        room: None,
+        lane: None,
+        cwd: project_root,
+        repo_root: None,
+    };
+    let room_ctx = PreviewContext {
+        room: Some((&runtime, &state)),
+        ..no_room_ctx
+    };
+    let DraftParse::Ready(draft) = LaunchDraft::parse("maxed --tier senior") else {
+        panic!("draft should parse");
+    };
+    let no_room_preview = draft.preview(&no_room_ctx).expect("no-room preview");
+    let room_preview = draft.preview(&room_ctx).expect("room preview");
+    assert_eq!(no_room_preview.model.as_deref(), Some("opus"));
+    assert_eq!(room_preview.model.as_deref(), Some("carbon"));
+    let expected_effort = room_preview.effort.as_deref().unwrap_or("");
+    assert_ne!(
+        no_room_preview.effort.as_deref().unwrap_or(""),
+        expected_effort,
+        "room exhaustion must change the resolved effort from opus to carbon"
+    );
+
+    let setup = launch_setup(
+        &machine,
+        &rimz::config::AgentSpecSources::default(),
+        project_root,
+        &runtime,
+        &state,
+        now,
+    );
+    assert_eq!(
+        setup.resolved_efforts.get(&key).map(String::as_str),
+        Some(expected_effort),
+        "resolve_recent_efforts must resolve with the room so recents match launcher effort"
     );
 }
