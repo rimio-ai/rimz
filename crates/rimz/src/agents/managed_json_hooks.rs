@@ -32,6 +32,7 @@ pub(super) struct ManagedJsonHookSpec {
     pub timeout: u64,
     pub sync: SyncEncoding,
     pub status_lines: &'static [&'static ManagedStatusLineSpec],
+    pub retired_status_lines: &'static [&'static ManagedStatusLineSpec],
 }
 
 impl ManagedJsonHookSpec {
@@ -79,10 +80,6 @@ impl ManagedJsonHookSpec {
             .status_lines
             .first()
             .and_then(|spec| managed_statusline::classify(&existing, spec));
-        let subagent_status_line_change = self
-            .status_lines
-            .get(1)
-            .and_then(|spec| managed_statusline::classify(&existing, spec));
         let (candidate, planned_events) = self.candidate_from(existing, env_paths)?;
         Ok(HookInstallPreview {
             agent: self.agent,
@@ -94,7 +91,6 @@ impl ManagedJsonHookSpec {
             }],
             planned_events,
             status_line_change,
-            subagent_status_line_change,
             plugin_dir: None,
         })
     }
@@ -123,7 +119,7 @@ impl ManagedJsonHookSpec {
         }
         let mut root = self.read_json(path)?;
         let removed_events = self.strip_owned(&mut root);
-        for spec in self.status_lines {
+        for spec in self.status_lines.iter().chain(self.retired_status_lines) {
             managed_statusline::strip(&mut root, spec);
         }
         for entry in env_paths {
@@ -192,6 +188,7 @@ impl ManagedJsonHookSpec {
             || self
                 .status_lines
                 .iter()
+                .chain(self.retired_status_lines)
                 .any(|spec| managed_statusline::is_managed(&root, spec))
             || env_paths.iter().any(|entry| entry.is_listed(&root))
     }
@@ -211,6 +208,7 @@ impl ManagedJsonHookSpec {
             || self
                 .status_lines
                 .iter()
+                .chain(self.retired_status_lines)
                 .any(|spec| managed_statusline::is_managed(&root, spec));
         if !has_owned {
             return false;
@@ -219,10 +217,14 @@ impl ManagedJsonHookSpec {
             return false;
         };
         owned != self.owned_hooks(&candidate)
-            || self.status_lines.iter().any(|spec| {
-                managed_statusline::managed_value(&root, spec)
-                    != managed_statusline::managed_value(&candidate, spec)
-            })
+            || self
+                .status_lines
+                .iter()
+                .chain(self.retired_status_lines)
+                .any(|spec| {
+                    managed_statusline::managed_value(&root, spec)
+                        != managed_statusline::managed_value(&candidate, spec)
+                })
             || env_paths
                 .iter()
                 .any(|entry| entry.is_listed(&root) != entry.wanted)
@@ -271,6 +273,9 @@ impl ManagedJsonHookSpec {
         }
         for spec in self.status_lines {
             managed_statusline::upsert(&mut root, spec);
+        }
+        for spec in self.retired_status_lines {
+            managed_statusline::strip(&mut root, spec);
         }
         for entry in env_paths {
             if !entry.wanted {
@@ -561,6 +566,7 @@ mod tests {
             timeout: 2,
             sync,
             status_lines: &[],
+            retired_status_lines: &[],
         }
     }
 

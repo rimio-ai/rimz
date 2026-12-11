@@ -38,6 +38,7 @@ static SPEC: ManagedJsonHookSpec = ManagedJsonHookSpec {
     timeout: 4,
     sync: SyncEncoding::None,
     status_lines: &[],
+    retired_status_lines: &[],
 };
 
 const STATUS_LINE: OwnedTomlStatusLine = OwnedTomlStatusLine {

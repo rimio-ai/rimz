@@ -1226,7 +1226,6 @@ impl super::ManagedIntegration for OpencodeManagedIntegration {
             files: OpencodeBundle::resolve()?.preflight()?,
             planned_events: opencode_event_names(),
             status_line_change: None,
-            subagent_status_line_change: None,
             plugin_dir: None,
         })
     }

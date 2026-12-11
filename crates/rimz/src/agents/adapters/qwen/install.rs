@@ -17,6 +17,7 @@ static SPEC: ManagedJsonHookSpec = ManagedJsonHookSpec {
     timeout: QWEN_HOOK_TIMEOUT_SECS,
     sync: SyncEncoding::HandlerAsync,
     status_lines: &[&STATUS_LINE],
+    retired_status_lines: &[],
 };
 
 pub(super) static MANAGED_SOURCE: ManagedSource = ManagedSource::json(&SPEC, qwen_settings_path);

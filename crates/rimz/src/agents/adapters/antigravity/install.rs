@@ -652,7 +652,6 @@ fn preview(paths: &Paths) -> Result<HookInstallPreview> {
         files,
         planned_events: installed_event_names(),
         status_line_change: settings.change,
-        subagent_status_line_change: None,
         plugin_dir: None,
     })
 }

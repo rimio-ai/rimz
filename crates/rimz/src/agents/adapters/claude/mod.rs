@@ -478,9 +478,9 @@ const RIMZ_HOOK_MARKER: &str = "rimz hooks feed --source claude";
 /// under the shared managed wrapper marker, not embedded in this string.
 const STATUS_LINE_COMMAND: &str = "RIMZ_AGENT_PID=$PPID exec rimz statusline feed --source claude";
 /// Stable substring identifying RimZ's own statusline reader across command
-/// variants — and across both render commands, since the `subagentStatusLine`
-/// command is a superstring of this. A statusline command matching this marker
-/// is never a user command to wrap or pass through.
+/// variants, including retired `subagentStatusLine` entries written by older
+/// installs. A statusline command matching this marker is never a user command
+/// to wrap or restore.
 const RIMZ_STATUS_LINE_MARKER: &str = "rimz statusline feed --source claude";
 
 const fn status_line_spec(
@@ -502,8 +502,9 @@ const fn status_line_spec(
 const STATUS_LINE: super::managed_statusline::ManagedStatusLineSpec =
     status_line_spec(&["statusLine"], STATUS_LINE_COMMAND);
 
-/// The per-child render command Claude `exec`s for each subagent row, carrying
-/// the `tasks` array RimZ harvests.
+/// Retired per-child statusline spec: stripped on install and uninstall so
+/// leftover RimZ-managed entries are removed and any wrapped user command is
+/// restored.
 const SUBAGENT_STATUS_LINE: super::managed_statusline::ManagedStatusLineSpec = status_line_spec(
     &["subagentStatusLine"],
     "RIMZ_AGENT_PID=$PPID exec rimz statusline feed --source claude --subagent",

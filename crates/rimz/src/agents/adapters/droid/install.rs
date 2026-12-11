@@ -16,6 +16,7 @@ static SPEC: ManagedJsonHookSpec = ManagedJsonHookSpec {
     timeout: DROID_HOOK_TIMEOUT_SECS,
     sync: SyncEncoding::None,
     status_lines: &[],
+    retired_status_lines: &[],
 };
 
 pub(super) static MANAGED_SOURCE: ManagedSource = ManagedSource::json(&SPEC, droid_settings_path);

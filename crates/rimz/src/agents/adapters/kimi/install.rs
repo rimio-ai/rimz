@@ -249,7 +249,6 @@ pub(super) fn preview(path: &Path, version: Option<CliVersion>) -> Result<HookIn
         }],
         planned_events,
         status_line_change: None,
-        subagent_status_line_change: None,
         plugin_dir: None,
     })
 }
