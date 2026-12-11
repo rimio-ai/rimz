@@ -628,3 +628,204 @@ fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
         "popup: unexpected full machine-config load"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn palette_unmanaged_worktree_ask_declines_on_no_and_enters_on_yes() {
+    let env = crate::agent_launch::team_worktree_launch_env();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n[mux]\ndefault = 'zellij'\n",
+    )
+    .unwrap();
+    let worktree = env.home_root.join("project-worktrees").join("old-spike");
+    let worktree_arg = worktree.to_str().expect("utf8 unmanaged worktree path");
+    crate::common::git::git(
+        &env.project_root,
+        &["worktree", "add", "-b", "old-spike", worktree_arg],
+    );
+    std::fs::write(worktree.join("README.md"), "unfinished work\n").unwrap();
+    std::fs::write(worktree.join("notes.txt"), "user scratch\n").unwrap();
+    crate::common::trust_claude_project(&env, &worktree);
+
+    let shim = crate::common::write_env_dump_shim(&env, "claude");
+    let workspace = env.resolve_workspace(&env.project_root);
+    crate::common::room::seed_live_zellij_room(
+        &env.runtime_paths(),
+        &workspace.session_name,
+        serde_json::from_str(crate::common::room::MATERIALIZED_ROOM_PANES).unwrap(),
+    );
+
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 30,
+            cols: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut command = CommandBuilder::new(env.rimz_bin());
+    env.pin_pty_command(&mut command);
+    command.cwd(&env.project_root);
+    command.env(
+        "SHELL",
+        crate::common::write_fake_login_shell(&env, "rimz-test-sh", &[]),
+    );
+    command.env("ZELLIJ_SESSION_NAME", &workspace.session_name);
+    command.env("PATH", crate::common::path_with_front(&shim));
+    command.env("RIMZ_TEST_AGENT_ENV_DUMP", env.home_root.join("agent-env"));
+    command.env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim());
+    command.env("RIMZ_TEST_ZELLIJ_LOG", env.home_root.join("mux.log"));
+    command.env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.1");
+    command.env(
+        "RIMZ_TEST_ZELLIJ_LIST_CLIENTS",
+        "CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_3 claude\n",
+    );
+    command.env(
+        "RIMZ_TEST_ZELLIJ_LIST_PANES",
+        r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"sh"},{"id":3,"is_plugin":false,"tab_id":2,"title":"claude","pane_command":"claude"}]"#,
+    );
+    command.env(
+        "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+        format!("{} [Created 1s ago]\n", workspace.session_name),
+    );
+    command.args([
+        "palette",
+        "--mode",
+        "new",
+        "--session-name",
+        &workspace.session_name,
+        "--mux",
+        "zellij",
+    ]);
+
+    let mut child = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    let mut writer = pair.master.take_writer().unwrap();
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let reader_buf = Arc::clone(&captured);
+    let reader_thread = std::thread::spawn(move || {
+        let mut chunk = [0u8; 4096];
+        while let Ok(count) = reader.read(&mut chunk) {
+            if count == 0 {
+                break;
+            }
+            reader_buf
+                .lock()
+                .unwrap()
+                .extend_from_slice(&chunk[..count]);
+        }
+    });
+
+    let wait_screen = |child: &mut Box<dyn portable_pty::Child + Send + Sync>,
+                       label: &str,
+                       pred: &dyn Fn(&str) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let output = captured.lock().unwrap().clone();
+            let mut parser = vt100::Parser::new(
+                NonZeroU16::new(30).unwrap(),
+                NonZeroU16::new(100).unwrap(),
+                0,
+            );
+            parser.process(&output);
+            let screen = parser.screen().contents();
+            if pred(&screen) {
+                return screen;
+            }
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("{label}: palette exited unexpectedly ({status:?}); screen:\n{screen}");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{label}: timed out waiting on screen:\n{screen}"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+
+    wait_screen(&mut child, "new-mode load", &|screen| {
+        screen.contains("worker") && screen.contains("$ rimz agents launch")
+    });
+
+    writer.write_all(b"worker -w old-spike").unwrap();
+    writer.flush().unwrap();
+    wait_screen(&mut child, "unmanaged preview settled", &|screen| {
+        screen.contains("$ rimz agents launch worker -w old-spike")
+            && screen.contains("not managed")
+    });
+
+    writer.write_all(b"\r").unwrap();
+    writer.flush().unwrap();
+    wait_screen(&mut child, "first unmanaged ask", &|screen| {
+        screen.contains("THE LAUNCH ASKS")
+            && screen.contains("yes, enter old-spike")
+            && screen.contains("waiting on your answer; nothing has changed yet")
+    });
+    assert!(env.store().snapshot_cached().unwrap().agents.is_empty());
+
+    writer.write_all(b"n").unwrap();
+    writer.flush().unwrap();
+    wait_screen(&mut child, "declined returns to form", &|screen| {
+        screen.contains("launch aborted; nothing changed") && !screen.contains("THE LAUNCH ASKS")
+    });
+    assert!(child.try_wait().unwrap().is_none());
+    assert!(env.store().snapshot_cached().unwrap().agents.is_empty());
+    assert!(!env.runtime_paths().palette_last_launch_path().exists());
+    assert!(
+        rimz::worktree::read_marker_for_worktree(&worktree)
+            .expect("read marker after decline")
+            .is_none()
+    );
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("README.md")).unwrap(),
+        "unfinished work\n"
+    );
+
+    writer.write_all(b"\r").unwrap();
+    writer.flush().unwrap();
+    wait_screen(&mut child, "second unmanaged ask", &|screen| {
+        screen.contains("THE LAUNCH ASKS") && screen.contains("yes, enter old-spike")
+    });
+
+    writer.write_all(b"y").unwrap();
+    writer.flush().unwrap();
+    let exit_deadline = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < exit_deadline,
+            "palette did not exit after accepting unmanaged ask"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    };
+    drop(writer);
+    drop(pair.master);
+    let _ = reader_thread.join();
+
+    assert!(status.success(), "accepted launch must exit 0: {status:?}");
+    assert!(
+        !env.store().snapshot_cached().unwrap().agents.is_empty(),
+        "accepted launch must record the new agent"
+    );
+    assert!(
+        env.runtime_paths().palette_last_launch_path().exists(),
+        "accepted launch must write last-launch.json"
+    );
+    assert!(
+        rimz::worktree::read_marker_for_worktree(&worktree)
+            .expect("read marker after accept")
+            .is_none(),
+        "entering an unmanaged worktree must not adopt it"
+    );
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("README.md")).unwrap(),
+        "unfinished work\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("notes.txt")).unwrap(),
+        "user scratch\n"
+    );
+}
