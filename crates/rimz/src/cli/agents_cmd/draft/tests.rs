@@ -1053,17 +1053,17 @@ mod render {
 mod preview {
     use super::*;
 
-    struct PreviewFixture {
-        root: tempfile::TempDir,
-        project: PathBuf,
-        machine: MachineConfig,
-        effective: LaunchAgents,
-        runtime: RuntimePaths,
-        state: StatePaths,
+    pub(super) struct PreviewFixture {
+        pub(super) root: tempfile::TempDir,
+        pub(super) project: PathBuf,
+        pub(super) machine: MachineConfig,
+        pub(super) effective: LaunchAgents,
+        pub(super) runtime: RuntimePaths,
+        pub(super) state: StatePaths,
     }
 
     impl PreviewFixture {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let root = tempfile::tempdir().unwrap();
             let project = root.path().join("project");
             std::fs::create_dir_all(project.join(".rimz")).unwrap();
@@ -1119,7 +1119,7 @@ mod preview {
             }
         }
 
-        fn context(&self, with_room: bool) -> PreviewContext<'_> {
+        pub(super) fn context(&self, with_room: bool) -> PreviewContext<'_> {
             PreviewContext {
                 snapshot: None,
                 machine: &self.machine,
@@ -1131,7 +1131,7 @@ mod preview {
             }
         }
 
-        fn exhaust_claude_opus(&self) {
+        pub(super) fn exhaust_claude_opus(&self) {
             let reset = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
             rimz::disk::atomic::write_temp_then_rename_cache(
                 &rimz::agents::account::RateLimitsCache::shared_path(&self.runtime),
@@ -2296,69 +2296,6 @@ mod preview {
             .collect();
         <crate::cli::Cli as clap::Parser>::try_parse_from(&hyphen_cli)
             .expect("hyphen explain_argv must parse cleanly through rimz CLI");
-    }
-
-    #[test]
-    fn contract_stub_shapes_are_callable_and_inert() {
-        let fixture = PreviewFixture::new();
-        let ctx = fixture.context(true);
-
-        assert!(matches!(
-            TeamDraft::parse("forge"),
-            TeamDraftParse::Error(_)
-        ));
-        let team = TeamDraft {
-            team: "forge".to_owned(),
-            lane: None,
-            place: None,
-            bg: false,
-            prompt: None,
-            extras: Vec::new(),
-        };
-        let slots = team.slots();
-        assert_eq!(slots.team, "forge");
-        assert_eq!(slots.lane, None);
-        assert_eq!(slots.place, None);
-        assert!(!slots.bg);
-        assert_eq!(slots.prompt, None);
-        assert!(slots.extras.is_empty());
-        assert_eq!(team.argv(), ["teams", "launch", "forge"]);
-        assert_eq!(team.command_line(), "rimz teams launch forge");
-        assert!(team.seats(&ctx).is_empty());
-        let seat = TeamSeat {
-            role: "coder".to_owned(),
-            is_leader: true,
-        };
-        assert_eq!(seat.role, "coder");
-        assert!(seat.is_leader);
-        assert!(matches!(
-            team.preview_seat("coder", &ctx),
-            Err(PreviewError::Failed(_))
-        ));
-        assert_eq!(
-            team.seat_explain_argv("coder"),
-            ["agents", "explain", "forge.coder"]
-        );
-        assert_eq!(
-            set_team_flag("forge", TeamSlot::Place, Some("-w feat")),
-            "forge"
-        );
-        assert_eq!(
-            set_team_flag("forge", TeamSlot::Background, Some("--bg")),
-            "forge"
-        );
-        assert_eq!(
-            set_team_flag("forge", TeamSlot::Prompt, Some("go")),
-            "forge"
-        );
-        assert!(matches!(
-            TeamDraftParse::Ready(team),
-            TeamDraftParse::Ready(_)
-        ));
-        assert!(matches!(
-            TeamDraftParse::Pending(Pending::Quote),
-            TeamDraftParse::Pending(Pending::Quote)
-        ));
     }
 }
 
@@ -4359,6 +4296,1112 @@ mod slots_and_edit {
                 }
             }
             prop_assert_eq!(set_flag(&edited, slot, None), query);
+        }
+    }
+}
+
+mod team_draft {
+    use super::preview::PreviewFixture;
+    use super::*;
+
+    #[track_caller]
+    fn parse_team_ready(query: &str) -> TeamDraft {
+        match TeamDraft::parse(query) {
+            TeamDraftParse::Ready(draft) => draft,
+            other => panic!("expected Ready for `{query}`, got {other:?}"),
+        }
+    }
+
+    #[track_caller]
+    fn parse_team_error(query: &str) -> String {
+        match TeamDraft::parse(query) {
+            TeamDraftParse::Error(message) => {
+                assert!(
+                    !message.chars().any(char::is_control),
+                    "error for `{query}` must be one line with no raw control characters, got: {message:?}"
+                );
+                assert!(
+                    !message.contains('✗'),
+                    "error for `{query}` must carry no glyph, got: {message:?}"
+                );
+                message
+            }
+            other => panic!("expected Error for `{query}`, got {other:?}"),
+        }
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct OwnedTeamSlots {
+        team: String,
+        lane: Option<String>,
+        place: Option<String>,
+        bg: bool,
+        prompt: Option<String>,
+        extras: Vec<String>,
+    }
+
+    impl OwnedTeamSlots {
+        fn from_borrowed(slots: TeamDraftSlots<'_>) -> Self {
+            Self {
+                team: slots.team.to_owned(),
+                lane: slots.lane.map(str::to_owned),
+                place: slots.place.map(str::to_owned),
+                bg: slots.bg,
+                prompt: slots.prompt.map(str::to_owned),
+                extras: slots.extras.to_vec(),
+            }
+        }
+    }
+
+    #[test]
+    fn parse_pending_states_cover_quotes_trailing_values_and_strict_flag_prefixes() {
+        let cases: &[(&str, Pending)] = &[
+            ("forge 'unclosed", Pending::Quote),
+            ("forge \"unclosed", Pending::Quote),
+            ("forge $'unclosed", Pending::Quote),
+            ("forge --budget", Pending::Value("--budget".to_owned())),
+            ("forge --timeout", Pending::Value("--timeout".to_owned())),
+            (
+                "forge --isolation",
+                Pending::Value("--isolation".to_owned()),
+            ),
+            (
+                "forge --description",
+                Pending::Value("--description".to_owned()),
+            ),
+            ("forge --channel", Pending::Value("--channel".to_owned())),
+            ("forge --report=", Pending::Value("--report=".to_owned())),
+            (
+                "rimz teams launch forge --budget",
+                Pending::Value("--budget".to_owned()),
+            ),
+            ("forge -", Pending::Flag("-".to_owned())),
+            ("forge --", Pending::Flag("--".to_owned())),
+            ("forge --b", Pending::Flag("--b".to_owned())),
+            ("forge --bu", Pending::Flag("--bu".to_owned())),
+            ("forge --iso", Pending::Flag("--iso".to_owned())),
+            ("forge --ch", Pending::Flag("--ch".to_owned())),
+            ("forge --ex", Pending::Flag("--ex".to_owned())),
+            ("forge --bg --bu", Pending::Flag("--bu".to_owned())),
+            ("forge 'fix' -", Pending::Flag("-".to_owned())),
+            ("forge '-' -", Pending::Flag("-".to_owned())),
+            ("forge -w --bu", Pending::Flag("--bu".to_owned())),
+            ("rimz teams --b", Pending::Flag("--b".to_owned())),
+            (
+                "rimz teams launch forge --iso",
+                Pending::Flag("--iso".to_owned()),
+            ),
+        ];
+
+        for &(query, ref expected) in cases {
+            assert_eq!(
+                TeamDraft::parse(query),
+                TeamDraftParse::Pending(expected.clone()),
+                "query={query:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_refuses_globals_continue_retired_lex_errors_and_bad_targets() {
+        for (query, expected) in [
+            ("forge\\", "trailing backslash"),
+            ("forge\0", "NUL byte is not allowed"),
+            ("forge $'a\\x00b'", "NUL byte is not allowed"),
+            ("forge - --bg", "- is not a launch flag"),
+            (
+                "forge --mux zellij",
+                "--mux cannot run from the palette; run it in a shell",
+            ),
+            (
+                "forge --zellij",
+                "--zellij cannot run from the palette; run it in a shell",
+            ),
+            (
+                "forge --tmux",
+                "--tmux cannot run from the palette; run it in a shell",
+            ),
+            (
+                "forge --root /other",
+                "--root cannot run from the palette; run it in a shell",
+            ),
+            (
+                "forge --color never",
+                "--color cannot run from the palette; run it in a shell",
+            ),
+            (
+                "forge --continue",
+                "--continue cannot run from the palette; run it in a shell",
+            ),
+            ("forge -h", "-h is not a launch flag"),
+            ("forge --help", "--help is not a launch flag"),
+            (
+                "forge fix auth",
+                "quote a prompt of several words, or press ⇧⇥",
+            ),
+            (
+                "forge#",
+                "expected a worktree or lane after `#` in `forge#`",
+            ),
+            (
+                "forge#feat -w other",
+                "worktree given twice; use either `team#worktree` or `-w/--worktree`",
+            ),
+            (
+                "forge#feat --channel main",
+                "--channel cannot be used with team#worktree addressing",
+            ),
+        ] {
+            assert_eq!(parse_team_error(query), expected, "query={query:?}");
+        }
+
+        for query in ["", "   ", "rimz teams", "rimz teams launch", "#feat", "''"] {
+            let err = parse_team_error(query);
+            assert!(!err.is_empty(), "query={query:?}");
+        }
+
+        let resume_err = parse_team_error("forge --resume");
+        assert!(
+            resume_err.contains("--continue") && !resume_err.contains("is per agent"),
+            "retired --resume must keep clap's retirement suggestion: {resume_err:?}"
+        );
+        let from_pr_err = parse_team_error("forge --from-pr=42");
+        assert!(
+            from_pr_err.contains("worktree new"),
+            "retired --from-pr must keep retirement suggestion: {from_pr_err:?}"
+        );
+
+        let typo_err = parse_team_error("forge --budgt 5");
+        assert!(
+            typo_err.contains("--budgt is not a launch flag") && typo_err.contains("--budget"),
+            "typo should suggest --budget: {typo_err:?}"
+        );
+
+        let prefix_of_agent_flag = parse_team_error("forge --mod");
+        assert_eq!(prefix_of_agent_flag, "--mod is not a launch flag");
+
+        let conflict = parse_team_error("forge -w feat --channel main");
+        assert!(
+            conflict.contains("conflict"),
+            "expected conflict error: {conflict:?}"
+        );
+
+        let bad_iso = parse_team_error("forge --isolation bogus");
+        assert!(
+            bad_iso.contains("--isolation") && bad_iso.contains("bogus"),
+            "expected invalid value error: {bad_iso:?}"
+        );
+
+        let empty_budget = parse_team_error("forge --budget=");
+        assert!(
+            empty_budget.contains("--budget") && empty_budget.contains("empty"),
+            "expected empty budget validation error: {empty_budget:?}"
+        );
+    }
+
+    #[test]
+    fn parse_refuses_per_agent_flags_with_team_wording_derived_from_clap() {
+        let cases: &[(&str, &str)] = &[
+            (
+                "forge --model neon",
+                "--model is per agent; forge's seats keep their own models",
+            ),
+            (
+                "forge --model=neon",
+                "--model is per agent; forge's seats keep their own models",
+            ),
+            (
+                "forge --model",
+                "--model is per agent; forge's seats keep their own models",
+            ),
+            (
+                "forge#feat --model neon",
+                "--model is per agent; forge's seats keep their own models",
+            ),
+            (
+                "rimz teams launch forge --effort high",
+                "--effort is per agent; forge's seats keep their own efforts",
+            ),
+            (
+                "forge --fast",
+                "--fast is per agent; forge's seats keep their own fast settings",
+            ),
+            (
+                "forge --no-fast",
+                "--no-fast is per agent; forge's seats keep their own fast settings",
+            ),
+            (
+                "forge --ask",
+                "--ask is per agent; forge's seats keep their own modes",
+            ),
+            (
+                "forge --auto-approve",
+                "--auto-approve is per agent; forge's seats keep their own modes",
+            ),
+            (
+                "forge --yolo",
+                "--yolo is per agent; forge's seats keep their own modes",
+            ),
+            (
+                "forge -n lead",
+                "-n is per agent; forge's seats keep their own names",
+            ),
+            (
+                "forge --name lead",
+                "--name is per agent; forge's seats keep their own names",
+            ),
+            (
+                "forge --new-pane",
+                "--new-pane is per agent; forge's seats keep their own panes",
+            ),
+            (
+                "forge --tier senior",
+                "--tier is per agent; forge's seats keep their own tiers",
+            ),
+            (
+                "forge --harness claude",
+                "--harness is per agent; forge's seats keep their own harnesses",
+            ),
+            (
+                "--bg forge --model neon",
+                "--model is per agent; forge's seats keep their own models",
+            ),
+            (
+                "--model neon forge",
+                "--model is per agent; forge's seats keep their own models",
+            ),
+        ];
+
+        for &(query, expected) in cases {
+            assert_eq!(parse_team_error(query), expected, "query={query:?}");
+        }
+
+        let no_team = parse_team_error("--model neon");
+        assert!(
+            no_team.starts_with("--model is per agent;") && no_team.contains("models"),
+            "no-team per-agent refusal: {no_team:?}"
+        );
+
+        let mut cli = <crate::cli::Cli as CommandFactory>::command();
+        cli.build();
+        let agent_cmd = cli
+            .find_subcommand("agents")
+            .and_then(|agents| agents.find_subcommand("launch"))
+            .expect("Cli defines `agents launch`");
+        let team_cmd = cli
+            .find_subcommand("teams")
+            .and_then(|teams| teams.find_subcommand("launch"))
+            .expect("Cli defines `teams launch`");
+
+        let mut checked = 0usize;
+        for arg in agent_cmd.get_arguments() {
+            if !is_launch_flag_arg(arg) || arg.is_global_set() {
+                continue;
+            }
+            let flag = match arg.get_long() {
+                Some(long) => format!("--{long}"),
+                None => match arg.get_short() {
+                    Some(short) => format!("-{short}"),
+                    None => continue,
+                },
+            };
+            if find_arg_by_flag(team_cmd, &flag).is_some() {
+                continue;
+            }
+            let err = parse_team_error(&format!("forge {flag}"));
+            assert!(
+                err.starts_with(&format!(
+                    "{flag} is per agent; forge's seats keep their own "
+                )),
+                "every agent-only flag must refuse with per-agent wording: flag={flag} err={err:?}"
+            );
+            checked += 1;
+        }
+        assert!(
+            checked >= 15,
+            "expected at least 15 agent-only launch flags from clap, found {checked}"
+        );
+    }
+
+    #[test]
+    fn slots_argv_and_command_line_round_trip_and_parse_through_real_cli() {
+        let cases: Vec<(&str, OwnedTeamSlots, Vec<&str>, &str)> = vec![
+            (
+                "forge",
+                OwnedTeamSlots {
+                    team: "forge".to_owned(),
+                    ..OwnedTeamSlots::default()
+                },
+                vec!["teams", "launch", "forge"],
+                "rimz teams launch forge",
+            ),
+            (
+                "rimz teams forge#feat --bg 'fix auth'",
+                OwnedTeamSlots {
+                    team: "forge".to_owned(),
+                    lane: Some("feat".to_owned()),
+                    bg: true,
+                    prompt: Some("fix auth".to_owned()),
+                    ..OwnedTeamSlots::default()
+                },
+                vec!["teams", "launch", "forge#feat", "--bg", "fix auth"],
+                "rimz teams launch forge#feat --bg 'fix auth'",
+            ),
+            (
+                "rimz teams launch forge 'fix auth' --bg -w palette-m --budget 5 --isolation scoped --timeout 10m --description 'check #1' --report --existing --new-tab",
+                OwnedTeamSlots {
+                    team: "forge".to_owned(),
+                    place: Some("palette-m".to_owned()),
+                    bg: true,
+                    prompt: Some("fix auth".to_owned()),
+                    extras: vec![
+                        "--budget".to_owned(),
+                        "5".to_owned(),
+                        "--isolation".to_owned(),
+                        "scoped".to_owned(),
+                        "--timeout".to_owned(),
+                        "10m".to_owned(),
+                        "--description".to_owned(),
+                        "check #1".to_owned(),
+                        "--report=true".to_owned(),
+                        "--existing".to_owned(),
+                        "--new-tab".to_owned(),
+                    ],
+                    ..OwnedTeamSlots::default()
+                },
+                vec![
+                    "teams",
+                    "launch",
+                    "forge",
+                    "-w",
+                    "palette-m",
+                    "--bg",
+                    "--budget",
+                    "5",
+                    "--isolation",
+                    "scoped",
+                    "--timeout",
+                    "10m",
+                    "--description",
+                    "check #1",
+                    "--report=true",
+                    "--existing",
+                    "--new-tab",
+                    "fix auth",
+                ],
+                "rimz teams launch forge -w palette-m --bg --budget 5 --isolation scoped --timeout 10m --description 'check #1' --report=true --existing --new-tab 'fix auth'",
+            ),
+            (
+                "forge -w",
+                OwnedTeamSlots {
+                    team: "forge".to_owned(),
+                    place: Some(String::new()),
+                    ..OwnedTeamSlots::default()
+                },
+                vec!["teams", "launch", "forge", "-w"],
+                "rimz teams launch forge -w",
+            ),
+            (
+                "forge -w -- 'fix auth'",
+                OwnedTeamSlots {
+                    team: "forge".to_owned(),
+                    place: Some(String::new()),
+                    prompt: Some("fix auth".to_owned()),
+                    ..OwnedTeamSlots::default()
+                },
+                vec!["teams", "launch", "forge", "--worktree=", "fix auth"],
+                "rimz teams launch forge --worktree='' 'fix auth'",
+            ),
+            (
+                "forge -- '- fix auth'",
+                OwnedTeamSlots {
+                    team: "forge".to_owned(),
+                    prompt: Some("- fix auth".to_owned()),
+                    ..OwnedTeamSlots::default()
+                },
+                vec!["teams", "launch", "forge", "--", "- fix auth"],
+                "rimz teams launch forge -- '- fix auth'",
+            ),
+            (
+                "forge '-' --bg",
+                OwnedTeamSlots {
+                    team: "forge".to_owned(),
+                    bg: true,
+                    prompt: Some("-".to_owned()),
+                    ..OwnedTeamSlots::default()
+                },
+                vec!["teams", "launch", "forge", "--bg", "--", "-"],
+                "rimz teams launch forge --bg -- -",
+            ),
+            (
+                "forge ''",
+                OwnedTeamSlots {
+                    team: "forge".to_owned(),
+                    prompt: Some(String::new()),
+                    ..OwnedTeamSlots::default()
+                },
+                vec!["teams", "launch", "forge", ""],
+                "rimz teams launch forge ''",
+            ),
+            (
+                "forge --worktree=-feat",
+                OwnedTeamSlots {
+                    team: "forge".to_owned(),
+                    place: Some("-feat".to_owned()),
+                    ..OwnedTeamSlots::default()
+                },
+                vec!["teams", "launch", "forge", "--worktree=-feat"],
+                "rimz teams launch forge --worktree=-feat",
+            ),
+            (
+                "forge --channel alpha --report=false",
+                OwnedTeamSlots {
+                    team: "forge".to_owned(),
+                    extras: vec![
+                        "--channel".to_owned(),
+                        "alpha".to_owned(),
+                        "--report=false".to_owned(),
+                    ],
+                    ..OwnedTeamSlots::default()
+                },
+                vec![
+                    "teams",
+                    "launch",
+                    "forge",
+                    "--channel",
+                    "alpha",
+                    "--report=false",
+                ],
+                "rimz teams launch forge --channel alpha --report=false",
+            ),
+        ];
+
+        for (query, expected_slots, expected_argv, expected_line) in cases {
+            let draft = parse_team_ready(query);
+            assert_eq!(
+                OwnedTeamSlots::from_borrowed(draft.slots()),
+                expected_slots,
+                "slots mismatch for {query:?}"
+            );
+            assert_eq!(draft.argv(), expected_argv, "argv mismatch for {query:?}");
+            assert_eq!(
+                draft.command_line(),
+                expected_line,
+                "command_line mismatch for {query:?}"
+            );
+            assert_eq!(
+                TeamDraft::parse(&draft.command_line()),
+                TeamDraftParse::Ready(draft.clone()),
+                "round-trip mismatch for {query:?}"
+            );
+            let cli_argv: Vec<String> = std::iter::once("rimz".to_owned())
+                .chain(draft.argv())
+                .collect();
+            <crate::cli::Cli as clap::Parser>::try_parse_from(&cli_argv)
+                .unwrap_or_else(|err| panic!("argv for {query:?} failed real CLI parse: {err}"));
+        }
+    }
+
+    #[test]
+    fn team_modeled_arg_ids_exist_on_real_team_launch_command() {
+        let mut cli = <crate::cli::Cli as CommandFactory>::command();
+        cli.build();
+        let team_cmd = cli
+            .find_subcommand("teams")
+            .and_then(|teams| teams.find_subcommand("launch"))
+            .expect("Cli defines `teams launch`");
+        let missing: Vec<&str> = TEAM_MODELED_ARG_IDS
+            .iter()
+            .copied()
+            .filter(|id| !team_cmd.get_arguments().any(|arg| arg.get_id() == *id))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "TEAM_MODELED_ARG_IDS contains ids absent from `rimz teams launch`: {missing:?}"
+        );
+        let unmapped: Vec<&str> = TEAM_MODELED_ARG_IDS
+            .iter()
+            .copied()
+            .filter(|id| *id != "name" && TeamSlot::from_arg_id(id).is_none())
+            .collect();
+        assert!(
+            unmapped.is_empty(),
+            "TEAM_MODELED_ARG_IDS contains slot ids unmapped by TeamSlot::from_arg_id: {unmapped:?}"
+        );
+
+        let signature = |cmd: &clap::Command| {
+            let mut args: Vec<_> = cmd
+                .get_arguments()
+                .map(|arg| {
+                    (
+                        arg.get_id().as_str().to_owned(),
+                        arg.get_long().map(str::to_owned),
+                        arg.get_short(),
+                        arg.get_visible_aliases()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>(),
+                        arg.is_hide_set(),
+                        arg.is_require_equals_set(),
+                        arg.is_allow_hyphen_values_set(),
+                        arg.is_last_set(),
+                        arg.is_global_set(),
+                        arg_value_bounds(arg),
+                    )
+                })
+                .collect();
+            args.sort();
+            args
+        };
+        let draft_sig = with_draft_team_launch_command(|cmd| signature(cmd));
+        assert_eq!(
+            draft_sig,
+            signature(team_cmd),
+            "cached team draft command drifted from `rimz teams launch`"
+        );
+    }
+
+    #[test]
+    fn parse_reuses_cached_team_command_without_drift() {
+        let probes = [
+            "forge --bg -w feat --budget 5 'fix auth'",
+            "forge --bu",
+            "forge --model neon",
+            "forge --budget",
+            "forge --continue",
+            "forge --root /other",
+            "forge --help",
+            "",
+            "forge --resume",
+            "forge#feat -w other",
+            "forge -- '- fix'",
+        ];
+        let baseline: Vec<_> = probes.iter().map(|q| TeamDraft::parse(q)).collect();
+        assert!(matches!(baseline[0], TeamDraftParse::Ready(_)));
+        for _ in 0..5 {
+            let repeated: Vec<_> = probes.iter().map(|q| TeamDraft::parse(q)).collect();
+            assert_eq!(repeated, baseline);
+        }
+    }
+
+    #[test]
+    fn set_team_flag_edits_place_bg_and_prompt_preserving_outside_bytes() {
+        let cases: &[(&str, &str, TeamSlot, Option<&str>, &str)] = &[
+            (
+                "append place",
+                "forge",
+                TeamSlot::Place,
+                Some("-w feat"),
+                "forge -w feat",
+            ),
+            (
+                "replace place keeping surrounding spaces",
+                "forge  -w  old   --bg",
+                TeamSlot::Place,
+                Some("-w feat"),
+                "forge  -w feat   --bg",
+            ),
+            (
+                "remove place",
+                "forge -w feat --bg",
+                TeamSlot::Place,
+                None,
+                "forge --bg",
+            ),
+            (
+                "remove lane suffix from team token",
+                "forge#feat --bg 'fix auth'",
+                TeamSlot::Place,
+                None,
+                "forge --bg 'fix auth'",
+            ),
+            (
+                "replace lane suffix with worktree flag",
+                "forge#feat  --bg",
+                TeamSlot::Place,
+                Some("-w other"),
+                "forge  --bg -w other",
+            ),
+            (
+                "replace quoted lane suffix with worktree flag",
+                "'forge#feat' --bg",
+                TeamSlot::Place,
+                Some("-w other"),
+                "forge --bg -w other",
+            ),
+            (
+                "prefixed lane suffix strip",
+                "rimz teams launch forge#feat --bg",
+                TeamSlot::Place,
+                Some("-w alpha"),
+                "rimz teams launch forge --bg -w alpha",
+            ),
+            (
+                "bare worktree guarded before positional prompt",
+                "forge -w old 'fix auth'",
+                TeamSlot::Place,
+                Some("-w"),
+                "forge --worktree= 'fix auth'",
+            ),
+            (
+                "append bg",
+                "forge --budget 5",
+                TeamSlot::Background,
+                Some("--bg"),
+                "forge --budget 5 --bg",
+            ),
+            (
+                "remove bg",
+                "forge --bg --budget 5",
+                TeamSlot::Background,
+                None,
+                "forge --budget 5",
+            ),
+            (
+                "removing bg between bare -w and prompt guards -w",
+                "forge -w --bg 'fix auth'",
+                TeamSlot::Background,
+                None,
+                "forge --worktree= 'fix auth'",
+            ),
+            (
+                "append bg before -- prompt",
+                "forge -- '- fix'",
+                TeamSlot::Background,
+                Some("--bg"),
+                "forge --bg -- '- fix'",
+            ),
+            (
+                "append prompt plain",
+                "forge --bg",
+                TeamSlot::Prompt,
+                Some("fix auth"),
+                "forge --bg 'fix auth'",
+            ),
+            (
+                "append prompt after bare -w guards -w",
+                "forge -w",
+                TeamSlot::Prompt,
+                Some("go"),
+                "forge --worktree= go",
+            ),
+            (
+                "append hyphen prompt uses --",
+                "forge --bg",
+                TeamSlot::Prompt,
+                Some("- fix"),
+                "forge --bg -- '- fix'",
+            ),
+            (
+                "replace prompt in place",
+                "forge  'old task'   --bg",
+                TeamSlot::Prompt,
+                Some("new task"),
+                "forge  'new task'   --bg",
+            ),
+            (
+                "replace mid-query prompt with hyphen prompt moves after flags",
+                "forge 'old task' --bg",
+                TeamSlot::Prompt,
+                Some("- fix"),
+                "forge --bg -- '- fix'",
+            ),
+            (
+                "replace -- prompt with hyphen prompt keeps --",
+                "forge --bg -- '- old'",
+                TeamSlot::Prompt,
+                Some("- new"),
+                "forge --bg -- '- new'",
+            ),
+            (
+                "replace -- prompt with normal prompt drops --",
+                "forge --bg -- '- old'",
+                TeamSlot::Prompt,
+                Some("new task"),
+                "forge --bg 'new task'",
+            ),
+            (
+                "remove -- prompt drops -- too",
+                "forge --bg -- '- old'",
+                TeamSlot::Prompt,
+                None,
+                "forge --bg",
+            ),
+            (
+                "remove prompt leaves team and flags untouched",
+                "forge  'fix auth'   --bg",
+                TeamSlot::Prompt,
+                None,
+                "forge   --bg",
+            ),
+            (
+                "prefixed prompt replace keeps team intact",
+                "rimz teams launch forge old --bg",
+                TeamSlot::Prompt,
+                Some("new"),
+                "rimz teams launch forge new --bg",
+            ),
+            (
+                "channel flag untouched by Place edit",
+                "forge --channel main",
+                TeamSlot::Place,
+                None,
+                "forge --channel main",
+            ),
+        ];
+
+        for &(label, query, slot, value, expected) in cases {
+            let edited = set_team_flag(query, slot, value);
+            assert_eq!(edited, expected, "{label}: query={query:?} value={value:?}");
+        }
+    }
+
+    #[test]
+    fn seats_lists_roles_in_definition_order_with_leader_marked_from_config_only() {
+        let fixture = PreviewFixture::new();
+        std::fs::write(
+            fixture.root.path().join("teams/ordered.md"),
+            "---\ndescription: Ordered team\nleader: reviewer\nstages: [Work]\nroles:\n  - profile: worker\n    role: scout\n    owns: [Work]\n  - profile: lead\n    role: reviewer\n  - profile: worker\n    role: finisher\n---\nTeam.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            fixture.root.path().join("teams/implicit.md"),
+            "---\ndescription: Implicit leader team\nstages: [Work]\nroles:\n  - profile: lead\n    role: first\n    owns: [Work]\n  - profile: worker\n    role: second\n---\nTeam.\n",
+        )
+        .unwrap();
+        let config_toml = std::fs::read_to_string(fixture.root.path().join("config.toml")).unwrap();
+        let machine = MachineConfig::parse_text(
+            &fixture.root.path().join("config.toml"),
+            &config_toml,
+            fixture.root.path(),
+        )
+        .unwrap();
+        let mut effective = rimz::config::effective::load_with_roots(
+            &machine,
+            &fixture.project,
+            fixture.root.path(),
+        )
+        .unwrap();
+        effective.teams.0.insert(
+            "config-only".to_owned(),
+            toml::from_str(
+                "leader = 'second'\nroles = [{ role = 'first', profile = 'nonexistent-profile' }, { role = 'second', profile = 'also-missing' }]\n",
+            )
+            .unwrap(),
+        );
+        let ctx = PreviewContext {
+            machine: &machine,
+            effective: &effective,
+            ..fixture.context(false)
+        };
+
+        assert_eq!(
+            parse_team_ready("duo").seats(&ctx),
+            vec![
+                TeamSeat {
+                    role: "alpha".to_owned(),
+                    is_leader: true,
+                },
+                TeamSeat {
+                    role: "beta".to_owned(),
+                    is_leader: false,
+                },
+            ]
+        );
+        assert_eq!(
+            parse_team_ready("ordered").seats(&ctx),
+            vec![
+                TeamSeat {
+                    role: "scout".to_owned(),
+                    is_leader: false,
+                },
+                TeamSeat {
+                    role: "reviewer".to_owned(),
+                    is_leader: true,
+                },
+                TeamSeat {
+                    role: "finisher".to_owned(),
+                    is_leader: false,
+                },
+            ]
+        );
+        assert_eq!(
+            parse_team_ready("implicit").seats(&ctx),
+            vec![
+                TeamSeat {
+                    role: "first".to_owned(),
+                    is_leader: true,
+                },
+                TeamSeat {
+                    role: "second".to_owned(),
+                    is_leader: false,
+                },
+            ]
+        );
+        assert_eq!(
+            parse_team_ready("config-only").seats(&ctx),
+            vec![
+                TeamSeat {
+                    role: "first".to_owned(),
+                    is_leader: false,
+                },
+                TeamSeat {
+                    role: "second".to_owned(),
+                    is_leader: true,
+                },
+            ]
+        );
+        assert!(parse_team_ready("peer").seats(&ctx).is_empty());
+        assert!(parse_team_ready("does-not-exist").seats(&ctx).is_empty());
+    }
+
+    #[test]
+    fn preview_seat_resolves_seats_applies_team_flags_and_refuses_unknown_roles() {
+        let fixture = PreviewFixture::new();
+        fixture.exhaust_claude_opus();
+        let ctx = fixture.context(true);
+
+        let draft = parse_team_ready("duo --isolation host --budget 5");
+        let alpha = draft
+            .preview_seat("alpha", &ctx)
+            .expect("alpha seat preview");
+        assert_eq!(alpha.provider.as_str(), "claude");
+        assert_eq!(alpha.model.as_deref(), Some("opus"));
+        assert_eq!(
+            alpha.model_source,
+            Some(TuningSource::Profile("lead".to_owned()))
+        );
+        assert_eq!(alpha.effort.as_deref(), Some("high"));
+        assert_eq!(
+            alpha.effort_source,
+            Some(TuningSource::Profile("lead".to_owned()))
+        );
+        assert_eq!(alpha.effort_baseline.as_deref(), Some("high"));
+        let account = alpha.account.as_ref().expect("room account preview");
+        assert_eq!(account.login.kind.as_str(), "claude");
+        assert!(
+            matches!(
+                account.status,
+                rimz::harness::plan::CachedAccountStatus::Unavailable(
+                    rimz::agents::TierSkipReason::Exhausted { .. }
+                )
+            ),
+            "expected Exhausted status, got: {:?}",
+            account.status
+        );
+        assert!(
+            alpha
+                .warnings
+                .iter()
+                .any(|w| matches!(w, PreviewWarning::AccountUnavailable { .. })),
+            "expected AccountUnavailable warning: {:?}",
+            alpha.warnings
+        );
+
+        let beta = draft.preview_seat("beta", &ctx).expect("beta seat preview");
+        assert_eq!(beta.provider.as_str(), "codex");
+        assert_eq!(beta.model.as_deref(), Some("astra"));
+        assert_eq!(
+            beta.model_source,
+            Some(TuningSource::Profile("worker".to_owned()))
+        );
+
+        let unknown_role = draft.preview_seat("ghost", &ctx);
+        assert!(
+            matches!(unknown_role, Err(PreviewError::Refused(ref msg)) if msg.contains("ghost") && msg.contains("duo")),
+            "unknown role must be Refused, got: {unknown_role:?}"
+        );
+
+        let multi_role = draft.preview_seat("alpha,beta", &ctx);
+        assert!(
+            matches!(multi_role, Err(PreviewError::Refused(_))),
+            "comma-separated role must be Refused, got: {multi_role:?}"
+        );
+
+        let unknown_team = parse_team_ready("no-such-team").preview_seat("alpha", &ctx);
+        assert!(
+            matches!(unknown_team, Err(PreviewError::Refused(_))),
+            "unknown team must be Refused, got: {unknown_team:?}"
+        );
+
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(cwd)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .expect("git");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&fixture.project, &["init", "-q", "-b", "main"]);
+        std::fs::write(fixture.project.join("README.md"), "hello\n").unwrap();
+        run_git(&fixture.project, &["add", "README.md"]);
+        run_git(&fixture.project, &["commit", "-q", "-m", "init"]);
+        rimz::worktree::create(
+            &fixture.project,
+            &fixture.machine.agents.worktree,
+            Some("managed-wt"),
+            None,
+            None,
+            false,
+            rimz::worktree::LaunchBase::Configured,
+        )
+        .expect("create managed worktree");
+
+        let repo_ctx = PreviewContext {
+            repo_root: Some(&fixture.project),
+            ..fixture.context(false)
+        };
+        assert_eq!(
+            parse_team_ready("duo -w fresh-wt")
+                .preview_seat("alpha", &repo_ctx)
+                .expect("worktree preview")
+                .place,
+            Some(rimz::worktree::WorktreeClass::New)
+        );
+        assert_eq!(
+            parse_team_ready("duo#managed-wt")
+                .preview_seat("alpha", &repo_ctx)
+                .expect("lane preview")
+                .place,
+            Some(rimz::worktree::WorktreeClass::Managed)
+        );
+        assert_eq!(
+            parse_team_ready("duo -w")
+                .preview_seat("alpha", &repo_ctx)
+                .expect("bare worktree preview")
+                .place,
+            None
+        );
+    }
+
+    #[test]
+    fn seat_explain_argv_carries_only_plan_relevant_flags_and_parses_through_cli() {
+        let plain = parse_team_ready("duo");
+        assert_eq!(
+            plain.seat_explain_argv("alpha"),
+            ["agents", "explain", "duo.alpha"]
+        );
+
+        let full = parse_team_ready(
+            "duo#feat --bg --isolation scoped --budget 20/day --timeout 15m --description 'run' --report=false --existing --new-tab 'do work'",
+        );
+        let argv = full.seat_explain_argv("beta");
+        assert_eq!(
+            argv,
+            [
+                "agents",
+                "explain",
+                "duo.beta",
+                "--isolation",
+                "scoped",
+                "--budget",
+                "20/day",
+            ]
+        );
+        let cli_argv: Vec<&str> = std::iter::once("rimz")
+            .chain(argv.iter().map(String::as_str))
+            .collect();
+        <crate::cli::Cli as clap::Parser>::try_parse_from(&cli_argv)
+            .expect("seat_explain_argv must parse cleanly through rimz CLI");
+
+        let session_budget = parse_team_ready("duo -w demo --budget 5");
+        assert_eq!(
+            session_budget.seat_explain_argv("alpha"),
+            ["agents", "explain", "duo.alpha", "--budget", "5"]
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn team_command_line_round_trips_arbitrary_prompts_and_flags(
+            use_lane in any::<bool>(),
+            place_kind in 0u8..=3,
+            bg in any::<bool>(),
+            with_budget in any::<bool>(),
+            with_isolation in any::<bool>(),
+            prompt in proptest::option::of(
+                proptest::string::string_regex("[\\x01-\\x1f\\x7fa-zA-Z0-9 _'\"\\\\$#~\\[\\]\\-=:./é]{0,24}")
+                    .unwrap()
+            ),
+        ) {
+            let mut query = String::from("forge");
+            if use_lane {
+                query.push_str("#feat");
+            } else {
+                match place_kind {
+                    1 => query.push_str(" -w"),
+                    2 => query.push_str(" -w alpha"),
+                    3 => query.push_str(" --worktree=-dash"),
+                    _ => {}
+                }
+            }
+            if bg {
+                query.push_str(" --bg");
+            }
+            if with_budget {
+                query.push_str(" --budget 5");
+            }
+            if with_isolation {
+                query.push_str(" --isolation host");
+            }
+            if let Some(prompt_text) = prompt.as_deref() {
+                if !use_lane && place_kind == 1 && !bg && !with_budget && !with_isolation {
+                    query = set_team_flag(&query, TeamSlot::Prompt, Some(prompt_text));
+                } else if prompt_text.starts_with('-') {
+                    query.push_str(" -- ");
+                    query.push_str(&quote_word(prompt_text));
+                } else {
+                    query.push(' ');
+                    query.push_str(&quote_word(prompt_text));
+                }
+            }
+
+            let draft = parse_team_ready(&query);
+            let line = draft.command_line();
+            prop_assert_eq!(
+                TeamDraft::parse(&line),
+                TeamDraftParse::Ready(draft.clone()),
+                "round-trip failed for query={:?} line={:?}",
+                query,
+                line
+            );
+            let cli_argv: Vec<String> = std::iter::once("rimz".to_owned())
+                .chain(draft.argv())
+                .collect();
+            prop_assert!(
+                <crate::cli::Cli as clap::Parser>::try_parse_from(&cli_argv).is_ok(),
+                "CLI rejected argv={:?} from query={:?}",
+                cli_argv,
+                query
+            );
+        }
+
+        #[test]
+        fn set_team_flag_prompt_round_trips_arbitrary_strings(
+            value in proptest::string::string_regex("[\\x01-\\x1f\\x7fa-zA-Z0-9 _'\"\\\\$#~\\[\\]\\-=:./é]{0,24}")
+                .unwrap(),
+        ) {
+            let query = "forge  --budget 5.123  --bg";
+            let edited = set_team_flag(query, TeamSlot::Prompt, Some(&value));
+            prop_assert!(
+                edited.starts_with(query),
+                "prefix changed: edited={:?}",
+                edited
+            );
+            prop_assert_eq!(set_team_flag(&edited, TeamSlot::Prompt, Some(&value)), edited.clone());
+            let draft = parse_team_ready(&edited);
+            prop_assert_eq!(draft.slots().prompt, Some(value.as_str()));
+            prop_assert_eq!(set_team_flag(&edited, TeamSlot::Prompt, None), query);
         }
     }
 }
