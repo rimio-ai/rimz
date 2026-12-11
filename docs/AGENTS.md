@@ -59,7 +59,7 @@ Keep each `AGENTS.md` to rules every turn under its directory needs (root [AGENT
 
 **Internals**: `docs/internals/` ([README](./internals/README.md); folders for `agents/`, `harness/`, `sidebar/`, flat files elsewhere).
 
-**Externals**: `docs/externals/` ([README](./externals/README.md); `agent-adapter/` and `mux-adapter/`).
+**Externals**: `docs/externals/` ([README](./externals/README.md); `agent-adapter/`, `mux-adapter/`, and `forge/`).
 
 **Contributing**: `docs/contributing/`
 - [rust-conventions.md](./contributing/rust-conventions.md): Rust style, clocks, test shapes, dependency budget.
