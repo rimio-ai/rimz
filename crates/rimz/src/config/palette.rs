@@ -258,17 +258,32 @@ impl<'de> Deserialize<'de> for PalettePins {
     }
 }
 
+const fn default_prompt_history() -> bool {
+    true
+}
+
 /// `[palette]` settings in machine `config.toml`.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct PaletteConfig {
+    #[serde(default = "default_prompt_history")]
+    pub prompt_history: bool,
     #[serde(default, skip_serializing_if = "PalettePins::is_empty")]
     pins: PalettePins,
 }
 
+impl Default for PaletteConfig {
+    fn default() -> Self {
+        Self {
+            prompt_history: default_prompt_history(),
+            pins: PalettePins::default(),
+        }
+    }
+}
+
 impl PaletteConfig {
     pub fn is_empty(&self) -> bool {
-        self.pins.is_empty()
+        self.prompt_history && self.pins.is_empty()
     }
 
     pub fn pins(&self) -> &[CombinationKey] {

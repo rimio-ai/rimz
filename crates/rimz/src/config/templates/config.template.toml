@@ -121,6 +121,7 @@
 # spend_window = "session"            # cockpit & provider headline window: "session", "24h", or "today"
 
 [palette]
+## prompt_history = true               # save palette launch prompts to ~/.rimz/launch-history/prompts.jsonl (mode 0600); false stops reads/writes and deletes the file at next palette open
 # Pinned launch combinations, kept in file order.
 # Fields: profile (required), model or tier (not both), harness, effort, fast, mode (ask, auto-approve, yolo).
 ## [[palette.pins]]

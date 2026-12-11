@@ -409,3 +409,66 @@ harness = "   "
     );
     assert_eq!(lenient.sidebar.spend_window, SpendWindowMode::Today);
 }
+
+#[test]
+fn prompt_history_defaults_true_keeps_default_palette_empty_and_round_trips() {
+    let default = PaletteConfig::default();
+    assert!(default.prompt_history);
+    assert!(default.is_empty());
+
+    let parsed_empty: PaletteConfig = toml::from_str("").expect("parse empty palette table");
+    assert_eq!(parsed_empty, default);
+    assert!(parsed_empty.is_empty());
+
+    let serialized_default = toml::to_string(&default).expect("serialize default palette");
+    assert_eq!(
+        toml::from_str::<PaletteConfig>(&serialized_default).expect("round-trip default"),
+        default
+    );
+
+    let parsed_off: PaletteConfig =
+        toml::from_str("prompt_history = false\n").expect("parse prompt_history = false");
+    assert!(!parsed_off.prompt_history);
+    assert!(!parsed_off.is_empty());
+    let serialized_off = toml::to_string(&parsed_off).expect("serialize prompt_history = false");
+    assert!(serialized_off.contains("prompt_history = false"));
+    assert_eq!(
+        toml::from_str::<PaletteConfig>(&serialized_off)
+            .expect("round-trip prompt_history = false"),
+        parsed_off
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "[palette]\nprompt_history = false\n").unwrap();
+    let loaded = MachineConfig::load_from(&path, &dir.path().join("agents")).unwrap();
+    assert!(!loaded.palette.prompt_history);
+    assert!(!loaded.palette.is_empty());
+    assert!(loaded.notices.unknown_keys.is_empty());
+    let serialized_machine = toml::to_string(&loaded).expect("serialize machine config");
+    assert!(serialized_machine.contains("prompt_history = false"));
+}
+
+#[test]
+fn config_editor_sets_gets_and_unsets_palette_prompt_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let editor = crate::config::ConfigEditor::for_home(dir.path());
+
+    editor
+        .set("palette.prompt_history", "false")
+        .expect("set palette.prompt_history false");
+    assert_eq!(
+        editor
+            .get(Some("palette.prompt_history"))
+            .expect("get palette.prompt_history"),
+        toml::Value::Boolean(false)
+    );
+
+    editor
+        .unset("palette.prompt_history")
+        .expect("unset palette.prompt_history");
+    let reloaded =
+        MachineConfig::load_from(editor.files().core_path(), editor.files().agents_home()).unwrap();
+    assert!(reloaded.palette.prompt_history);
+    assert!(reloaded.palette.is_empty());
+}

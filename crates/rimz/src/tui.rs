@@ -1,4 +1,6 @@
 mod ansi;
+pub mod editor;
+pub mod text_area;
 
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) use self::ansi::display_cells;
@@ -125,6 +127,12 @@ pub enum MouseCapture {
 pub enum Screen {
     Main,
     Alternate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BracketedPaste {
+    Off,
+    On,
 }
 
 pub struct TerminalModeGuard {
@@ -281,6 +289,22 @@ impl TerminalModeGuard {
             modes: Some((mouse, screen)),
             saved_hook: Some(saved_hook),
         })
+    }
+
+    pub fn enable_with_paste(
+        mouse: MouseCapture,
+        screen: Screen,
+        _paste: BracketedPaste,
+    ) -> io::Result<Self> {
+        Self::enable(mouse, screen)
+    }
+
+    pub fn suspend(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+    pub fn resume(&mut self) -> io::Result<()> {
+        Ok(())
     }
 
     pub(crate) fn preserve_for_handoff(mut self) {

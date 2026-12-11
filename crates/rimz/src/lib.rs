@@ -50,6 +50,7 @@ pub mod packs;
 pub mod pane;
 mod pixel_wire;
 pub mod proc;
+pub mod prompt_history;
 pub mod reload;
 pub mod remote;
 pub mod remote_control;
