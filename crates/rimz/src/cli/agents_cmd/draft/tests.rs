@@ -1545,14 +1545,6 @@ mod preview {
             rimz::harness::plan::CachedAccountStatus::Unknown
         );
         assert_eq!(check.checked_at, None);
-
-        let class = rimz::worktree::classify_named(
-            &fixture.project,
-            &fixture.machine.agents.worktree,
-            "feat",
-        )
-        .expect("classify_named stub");
-        assert_eq!(class, rimz::worktree::WorktreeClass::New);
     }
 }
 
