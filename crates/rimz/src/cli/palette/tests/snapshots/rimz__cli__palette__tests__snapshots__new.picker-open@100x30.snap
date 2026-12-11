@@ -8,7 +8,7 @@ expression: buffer_text(&buffer)
  OPEN                                                     │ brainstormer · claude
  ✓ new tab                                       default  │ Talks a fuzzy problem, hunch, or
 ▶  new tab, stay here                               --bg  │ direction through with the user,
-   no pane offered: cannot split while a popup is open    │ arguing its own view, until they can
+   no pane offered: the palette cannot split a pane       │ arguing its own view, until they can
                                                           │ say what they want and what to do next.
                                                           │ For a question not yet a defined…
                                                           │ ───────────────────────────────────────

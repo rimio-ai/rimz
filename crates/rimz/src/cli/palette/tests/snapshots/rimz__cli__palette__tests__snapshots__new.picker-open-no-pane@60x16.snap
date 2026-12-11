@@ -7,7 +7,7 @@ expression: buffer_text(&buffer)
  OPEN
 ▶✓ new tab                                         default
    new tab, stay here                                 --bg
-   no pane offered: cannot split while a popup is open
+   no pane offered: the palette cannot split a pane
 
 
 

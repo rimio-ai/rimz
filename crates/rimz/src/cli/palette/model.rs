@@ -73,6 +73,23 @@ pub(super) struct Action {
     pub(super) effect: Effect,
 }
 
+pub(super) fn suggest_name<'a>(
+    input: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let needle = input.to_ascii_lowercase();
+    let lowered: Vec<(String, &'a str)> = candidates
+        .into_iter()
+        .map(|name| (name.to_ascii_lowercase(), name))
+        .collect();
+    let matched =
+        rimz::utils::suggest::nearest_name(&needle, lowered.iter().map(|(low, _)| low.as_str()))?;
+    lowered
+        .iter()
+        .find(|(low, _)| low.as_str() == matched)
+        .map(|&(_, orig)| orig)
+}
+
 pub(super) fn command_line(args: &[String]) -> String {
     let mut line = String::from("rimz");
     for word in args {
@@ -2279,9 +2296,25 @@ impl PaletteState {
                     tone: ListMessageTone::Alarm,
                     text: message.clone(),
                 }),
-                LaunchDataState::Ready(_) => entries_empty.then(|| ListMessage {
-                    tone: ListMessageTone::Muted,
-                    text: "no matching profile".to_owned(),
+                LaunchDataState::Ready(setup) => entries_empty.then(|| {
+                    let raw = self.query.strip_prefix('+').unwrap_or("");
+                    let (filter, _) = split_new_query(raw);
+                    let suggestion = (!filter.is_empty())
+                        .then(|| {
+                            suggest_name(
+                                filter,
+                                setup.profiles.iter().map(|profile| profile.name.as_str()),
+                            )
+                        })
+                        .flatten();
+                    let text = match suggestion {
+                        Some(name) => format!("no matching profile; did you mean {name}?"),
+                        None => "no matching profile".to_owned(),
+                    };
+                    ListMessage {
+                        tone: ListMessageTone::Muted,
+                        text,
+                    }
                 }),
             },
         }
