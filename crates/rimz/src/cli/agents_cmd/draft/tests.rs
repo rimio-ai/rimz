@@ -5213,6 +5213,86 @@ mod team_draft {
     }
 
     #[test]
+    fn set_team_flag_preserves_team_after_leading_flags() {
+        let cases: &[(
+            &str,
+            &str,
+            TeamSlot,
+            Option<&str>,
+            &str,
+            Option<&str>,
+            Option<&str>,
+        )] = &[
+            (
+                "add prompt after leading flag",
+                "--bg forge",
+                TeamSlot::Prompt,
+                Some("hi"),
+                "--bg forge hi",
+                Some("hi"),
+                None,
+            ),
+            (
+                "replace prompt after leading flag",
+                "--bg forge 'old task'",
+                TeamSlot::Prompt,
+                Some("new"),
+                "--bg forge new",
+                Some("new"),
+                None,
+            ),
+            (
+                "remove absent prompt after leading flag keeps team",
+                "--bg forge",
+                TeamSlot::Prompt,
+                None,
+                "--bg forge",
+                None,
+                None,
+            ),
+            (
+                "replace lane suffix with worktree after leading flag",
+                "--bg forge#feat",
+                TeamSlot::Place,
+                Some("-w other"),
+                "--bg forge -w other",
+                None,
+                Some("other"),
+            ),
+        ];
+
+        let mut actual = Vec::new();
+        let mut expected = Vec::new();
+        for &(label, query, slot, value, exp_query, exp_prompt, exp_place) in cases {
+            let edited = set_team_flag(query, slot, value);
+            let parsed = match TeamDraft::parse(&edited) {
+                TeamDraftParse::Ready(draft) => {
+                    let s = draft.slots();
+                    Ok((
+                        s.team.to_owned(),
+                        s.lane.map(str::to_owned),
+                        s.prompt.map(str::to_owned),
+                        s.place.map(str::to_owned),
+                    ))
+                }
+                other => Err(format!("{other:?}")),
+            };
+            actual.push((label, edited, parsed));
+            expected.push((
+                label,
+                exp_query.to_owned(),
+                Ok((
+                    "forge".to_owned(),
+                    None,
+                    exp_prompt.map(str::to_owned),
+                    exp_place.map(str::to_owned),
+                )),
+            ));
+        }
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
     fn seats_lists_roles_in_definition_order_with_leader_marked_from_config_only() {
         let fixture = PreviewFixture::new();
         std::fs::write(
@@ -5543,18 +5623,25 @@ mod team_draft {
 
         #[test]
         fn set_team_flag_prompt_round_trips_arbitrary_strings(
+            query in proptest::sample::select(vec![
+                "forge  --budget 5.123  --bg",
+                "--bg forge",
+                "--budget 5.123 --bg forge",
+                "-w feat forge",
+            ]),
             value in proptest::string::string_regex("[\\x01-\\x1f\\x7fa-zA-Z0-9 _'\"\\\\$#~\\[\\]\\-=:./é]{0,24}")
                 .unwrap(),
         ) {
-            let query = "forge  --budget 5.123  --bg";
             let edited = set_team_flag(query, TeamSlot::Prompt, Some(&value));
             prop_assert!(
                 edited.starts_with(query),
-                "prefix changed: edited={:?}",
+                "prefix changed: query={:?} edited={:?}",
+                query,
                 edited
             );
             prop_assert_eq!(set_team_flag(&edited, TeamSlot::Prompt, Some(&value)), edited.clone());
             let draft = parse_team_ready(&edited);
+            prop_assert_eq!(draft.slots().team, "forge");
             prop_assert_eq!(draft.slots().prompt, Some(value.as_str()));
             prop_assert_eq!(set_team_flag(&edited, TeamSlot::Prompt, None), query);
         }

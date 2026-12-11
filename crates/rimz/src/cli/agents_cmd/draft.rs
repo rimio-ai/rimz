@@ -1741,48 +1741,10 @@ fn extract_team_name_for_error<'a>(
     team_cmd: &clap::Command,
     agent_cmd: &clap::Command,
 ) -> Option<&'a str> {
-    let mut after_eoo = false;
-    let mut i = 0;
-    while i < tail.len() {
-        let token = &tail[i];
-        let word = token.word.as_str();
-        if !after_eoo {
-            if word == "--" {
-                after_eoo = true;
-                i += 1;
-                continue;
-            }
-            if word != "-" && word.starts_with('-') {
-                let matched =
-                    match_flag_token(team_cmd, word).or_else(|| match_flag_token(agent_cmd, word));
-                if let Some((arg, has_inline_value)) = matched {
-                    let (_, max_values) = arg_value_bounds(arg);
-                    let mut consumed = 0;
-                    if !has_inline_value && !arg.is_require_equals_set() {
-                        while consumed < max_values
-                            && i + 1 + consumed < tail.len()
-                            && !tail[i + 1 + consumed].standalone_backslash
-                            && (arg.is_allow_hyphen_values_set()
-                                || is_value_token(&tail[i + 1 + consumed].word))
-                        {
-                            consumed += 1;
-                        }
-                    }
-                    i += 1 + consumed;
-                } else {
-                    i += 1;
-                }
-                continue;
-            }
-        }
-        if token.standalone_backslash || (word == "-" && !token.quoted && !after_eoo) {
-            i += 1;
-            continue;
-        }
-        let team = word.split_once('#').map_or(word, |(team, _)| team);
-        return (!team.trim().is_empty()).then_some(team);
-    }
-    None
+    let idx = scan_team_tokens_from(tail, 0, false, team_cmd, Some(agent_cmd)).team_idx?;
+    let word = tail[idx].word.as_str();
+    let team = word.split_once('#').map_or(word, |(team, _)| team);
+    (!team.trim().is_empty()).then_some(team)
 }
 
 fn per_agent_flag_refusal(
@@ -2829,7 +2791,16 @@ fn scan_team_tokens(
     has_lex_error: bool,
     team_cmd: &clap::Command,
 ) -> ScannedTeam {
-    let prefix_len = team_prefix_len(words);
+    scan_team_tokens_from(words, team_prefix_len(words), has_lex_error, team_cmd, None)
+}
+
+fn scan_team_tokens_from(
+    words: &[SpannedWord],
+    prefix_len: usize,
+    has_lex_error: bool,
+    team_cmd: &clap::Command,
+    fallback_flag_cmd: Option<&clap::Command>,
+) -> ScannedTeam {
     let last_word_idx = words.len().saturating_sub(1);
     let is_unterminated = |idx: usize| has_lex_error && idx == last_word_idx;
 
@@ -2866,8 +2837,17 @@ fn scan_team_tokens(
             }
 
             if word != "-" && word.starts_with('-') {
-                if let Some((arg, has_inline_value)) = match_flag_token(team_cmd, word) {
-                    let slot = TeamSlot::from_arg_id(arg.get_id().as_str());
+                let matched = match_flag_token(team_cmd, word)
+                    .map(|(arg, has_inline_value)| (arg, has_inline_value, true))
+                    .or_else(|| {
+                        fallback_flag_cmd
+                            .and_then(|cmd| match_flag_token(cmd, word))
+                            .map(|(arg, has_inline_value)| (arg, has_inline_value, false))
+                    });
+                if let Some((arg, has_inline_value, is_team_flag)) = matched {
+                    let slot = is_team_flag
+                        .then(|| TeamSlot::from_arg_id(arg.get_id().as_str()))
+                        .flatten();
                     let (min_values, max_values) = arg_value_bounds(arg);
                     let mut consumed = 0;
                     if !has_inline_value && !arg.is_require_equals_set() {
@@ -2883,7 +2863,8 @@ fn scan_team_tokens(
                     let last_idx = i + consumed;
                     let dangling_value_flag =
                         !has_inline_value && consumed < min_values && !arg.is_require_equals_set();
-                    let bare_worktree = arg.get_id() == "worktree"
+                    let bare_worktree = is_team_flag
+                        && arg.get_id() == "worktree"
                         && !has_inline_value
                         && !arg.is_require_equals_set()
                         && min_values == 0
@@ -2916,7 +2897,7 @@ fn scan_team_tokens(
 
         let slot = if token.standalone_backslash {
             None
-        } else if team_idx.is_none() && (after_end_of_options || prefix_len > 0 || i == 0) {
+        } else if team_idx.is_none() {
             team_idx = Some(i);
             None
         } else {
