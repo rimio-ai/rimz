@@ -2034,7 +2034,7 @@ fn subagent_metadata_blank_fills_the_per_card_grid() {
     spender.model = Some("claude-opus-4-8".to_owned());
     spender.effort = Some("high".to_owned());
 
-    // A sibling before its first `subagentStatusLine` report: no tokens yet,
+    // A sibling before its first mod report: no tokens yet,
     // its model already known from its own lifecycle events.
     let mut quiet = agent(
         "child-2",

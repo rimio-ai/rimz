@@ -41,7 +41,6 @@ use tracing::warn;
 use super::GlobalFlags;
 use rimz::agents::context::ContextObservation;
 use rimz::agents::{AgentDefinition, definition_by_kind, pricing};
-use rimz::store::subagent_context::SubagentReporter;
 use rimz::workspace::WorkspaceResolver;
 
 #[derive(Debug, Args)]
@@ -116,14 +115,8 @@ fn persist_mod_report(source: &str, stdin: &[u8], globals: &GlobalFlags) -> Resu
         agent.parent_owner_start(),
     )
     .context("merging the mod reading")?;
-    rimz::store::subagent_context::write_observations(
-        &runtime,
-        agent,
-        &payload,
-        &report.subagents,
-        SubagentReporter::Mod,
-    )
-    .context("writing subagent-context sidecar")?;
+    rimz::store::subagent_context::write_observations(&runtime, agent, &payload, &report.subagents)
+        .context("writing subagent-context sidecar")?;
     let _ = rimz::wakeup::wake_store_delta(&runtime, None, None);
     Ok(())
 }

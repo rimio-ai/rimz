@@ -900,37 +900,37 @@ pub struct PricedRequest {
     pub has_speed: bool,
 }
 
-/// Per-subagent enrichment a paneless child cannot publish for itself. Claude's
-/// `subagentStatusLine` is `exec`d to render the agent panel's child rows and
-/// is handed each task's `type`, `model`, `effort`, `description`, and
-/// `startTime`; RimZ also harvests the newest request's token split from the
-/// child transcript so the expanded card paints what the child is doing, what
-/// it has spent, and how long it has run. Identity-free like [`AgentContext`] —
-/// the child it belongs to is the `(kind, agent_id)` key it is filed under,
-/// never a field here. `subagentStatusLine` is Claude-only, so a Codex child
-/// simply has no record and the card degrades to its bare type line.
+/// Per-subagent enrichment a paneless child cannot publish for itself. RimZ's
+/// Claude mod reports each listed child's `type`, `model`, `effort`,
+/// `description`, and `startTime`; RimZ also harvests the newest request's
+/// token split from the child transcript so the expanded card paints what the
+/// child is doing, what it has spent, and how long it has run. Identity-free
+/// like [`AgentContext`] — the child it belongs to is the `(kind, agent_id)`
+/// key it is filed under, never a field here. A provider without a child mod
+/// feed simply has no record and the card degrades to its lifecycle row.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SubagentContext {
     /// Newest assistant request's four components from the child transcript,
     /// for window occupancy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<super::AgentUsageSummary>,
-    /// The agent's type label (`Explore`, `review`, …) from the task's `type`
-    /// field. Folds onto `AgentState.task` when the lifecycle events never
-    /// provided one — the common case for fork agents that carry no `agent_type`.
+    /// The agent's type label (`Explore`, `review`, …) from the child entry's
+    /// `type` field. Folds onto `AgentState.task` when the lifecycle events
+    /// never provided one — the common case for fork agents that carry no
+    /// `agent_type`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_type: Option<String>,
     /// Child-transcript model enrichment. Folds onto `AgentState.model` only
     /// when the lifecycle bracket never established one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Reasoning effort from the task statusline. Folds only while lifecycle
+    /// Reasoning effort from the child report. Folds only while lifecycle
     /// metadata has not established the child's effort.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// What the parent asked this child to do (the Task tool's `description`).
     /// Painted after the child's type on the first row; absent before the first
-    /// render.
+    /// mod report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Exact cumulative per-request-priced child cost, when the provider exposes
@@ -962,9 +962,9 @@ impl SubagentContext {
 }
 
 /// One child's enrichment paired with the `agent_id` it belongs to — the
-/// adapter's output for a single `subagentStatusLine` task, before the store
-/// stamps the `kind` it is filed under. A payload renders many rows, so one
-/// observation maps to one sidecar write keyed by `(kind, agent_id)`.
+/// adapter's output for a single reported child, before the store stamps the
+/// `kind` it is filed under. A mod report lists every child, so one observation
+/// maps to one sidecar write keyed by `(kind, agent_id)`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubagentObservation {
     pub agent_id: String,

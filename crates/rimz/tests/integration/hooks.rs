@@ -3949,10 +3949,6 @@ fn mod_feed_writes_one_sidecar_per_listed_child_and_checks_the_session_in() {
     assert_eq!(records.len(), 2, "one sidecar per listed child");
     let first = &records[0];
     assert_eq!(first.agent_id, "child-1");
-    assert_eq!(
-        first.reporter,
-        rimz::store::subagent_context::SubagentReporter::Mod
-    );
     assert_eq!(first.context.agent_type.as_deref(), Some("Explore"));
     assert_eq!(
         first.context.description.as_deref(),

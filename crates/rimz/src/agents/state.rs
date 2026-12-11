@@ -1891,8 +1891,8 @@ pub struct AgentState {
     /// [`crate::agents::BACKGROUND_SCRIPT_SHOWN_AFTER`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub background_scripts: Vec<BackgroundScript>,
-    /// What the parent asked this *subagent* to do, harvested from Claude's
-    /// `subagentStatusLine`. Folded in at snapshot time by
+    /// What the parent asked this *subagent* to do, harvested from the RimZ
+    /// Claude mod's agent list. Folded in at snapshot time by
     /// `SidebarSnapshot::with_subagent_context`, never reduced from the event
     /// log; always `None` for a root agent. The expanded card prefers it over the
     /// activity-bound `task` on a child's first row. Same enrich-only discipline
@@ -1904,9 +1904,9 @@ pub struct AgentState {
     /// spend; `None` for root agents and children without an exact source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_cost_usd: Option<f64>,
-    /// When this *subagent* began (its `subagentStatusLine` `startTime`), folded
+    /// When this *subagent* began (its `startTime` from the mod report), folded
     /// in alongside `subagent_description`. The card derives elapsed work from it;
-    /// `None` for a root agent or before the first render.
+    /// `None` for a root agent or before the first report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_started_at: Option<Timestamp>,
     /// When the current provider turn began, stamped from `opened_turn` or a context reset that
