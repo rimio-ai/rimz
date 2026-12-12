@@ -330,7 +330,7 @@ struct PreviewShared {
     in_flight_key: Option<PreviewKey>,
     in_flight_seat: Option<String>,
     in_flight_worktree: Option<String>,
-    completed: Vec<(PreviewKey, Option<String>, PreviewOutcome)>,
+    completed: Vec<(PreviewKey, Option<String>, PreviewOutcome, Instant)>,
     completed_worktrees: Vec<(String, Option<WorktreeClass>)>,
     snapshot: Option<Arc<SidebarSnapshot>>,
     shutdown: bool,
@@ -601,10 +601,13 @@ impl PreviewWorker {
                                     detail: None,
                                 },
                             };
+                            let resolved_at = Instant::now();
                             let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
                             guard.in_flight_key = None;
                             guard.in_flight_seat = None;
-                            guard.completed.push((req.key, req.seat, outcome));
+                            guard
+                                .completed
+                                .push((req.key, req.seat, outcome, resolved_at));
                         }
                     }
                 }
@@ -641,7 +644,7 @@ impl PreviewWorker {
             let completed = guard
                 .completed
                 .iter()
-                .any(|(done_key, done_seat, _)| done_key == &req.key && done_seat == &req.seat);
+                .any(|(done_key, done_seat, _, _)| done_key == &req.key && done_seat == &req.seat);
             if !in_flight && !completed {
                 guard.pending.push_back(req);
                 pushed = true;
@@ -731,7 +734,7 @@ impl PreviewWorker {
             let already_completed = guard
                 .completed
                 .iter()
-                .any(|(done_key, done_seat, _)| done_key == &req.key && done_seat == &req.seat);
+                .any(|(done_key, done_seat, _, _)| done_key == &req.key && done_seat == &req.seat);
             if !in_flight && !already_pending && !already_completed {
                 guard.pending.push_back(req);
                 pushed = true;
@@ -776,14 +779,13 @@ impl PreviewWorker {
     }
 
     #[cfg(test)]
-    pub(super) fn poll(&mut self, state: &mut PaletteState, now: Instant) -> bool {
-        self.poll_checked(state, now).0
+    pub(super) fn poll(&mut self, state: &mut PaletteState) -> bool {
+        self.poll_checked(state).0
     }
 
     pub(super) fn poll_checked(
         &mut self,
         state: &mut PaletteState,
-        now: Instant,
     ) -> (bool, Option<super::launch::PendingLaunch>) {
         let (completed, completed_worktrees) = {
             let (lock, _) = &*self.shared;
@@ -800,7 +802,7 @@ impl PreviewWorker {
                 changed = true;
             }
         }
-        for (key, seat, outcome) in completed {
+        for (key, seat, outcome, resolved_at) in completed {
             if let Some(scheduled) = self
                 .scheduled
                 .as_mut()
@@ -815,7 +817,7 @@ impl PreviewWorker {
                 key,
                 seat,
                 outcome,
-                resolved_at: now,
+                resolved_at,
             }) {
                 super::model::PreviewApplyOutcome::Ignored => {}
                 super::model::PreviewApplyOutcome::Updated => changed = true,
@@ -872,10 +874,9 @@ impl PreviewWorker {
                     .pin_queue
                     .iter()
                     .any(|queued| queued.key == req.key && queued.seat == req.seat)
-                || guard
-                    .completed
-                    .iter()
-                    .any(|(done_key, done_seat, _)| done_key == &req.key && done_seat == &req.seat);
+                || guard.completed.iter().any(|(done_key, done_seat, _, _)| {
+                    done_key == &req.key && done_seat == &req.seat
+                });
             if !tracked {
                 if self
                     .scheduled

@@ -4421,7 +4421,7 @@ fn effort_preview_runs_off_draw_path_at_most_one_in_flight_and_latest_wins() {
     state.set_query("+brain --model fable".to_owned());
     let deadline = Instant::now() + Duration::from_secs(5);
     while worker.is_busy() || state.preview_request_needed().is_some() {
-        worker.poll(&mut state, Instant::now());
+        worker.poll(&mut state);
         if Instant::now() >= deadline {
             panic!("preview worker timed out");
         }
@@ -4567,7 +4567,7 @@ fn pinned_effort_preview_survives_newer_query_while_earlier_request_is_in_flight
 
     let deadline = Instant::now() + Duration::from_secs(5);
     while worker.is_busy() || state.preview_request_needed().is_some() {
-        worker.poll(&mut state, Instant::now());
+        worker.poll(&mut state);
         if Instant::now() >= deadline {
             panic!("preview worker timed out");
         }
@@ -4651,7 +4651,7 @@ fn pending_pin_queue_dedupes_reports_busy_and_drops_on_forget() {
         .unwrap();
         worker.schedule(req_carbon, super::new_draft::PreviewTrigger::QueryIdle, t0);
         state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
-        worker.poll(&mut state, t0);
+        worker.poll(&mut state);
         assert!(
             worker.is_busy(),
             "worker must report busy while a queued pin request is pending or undelivered"
@@ -4659,7 +4659,7 @@ fn pending_pin_queue_dedupes_reports_busy_and_drops_on_forget() {
 
         let deadline = Instant::now() + Duration::from_secs(5);
         while worker.is_busy() {
-            worker.poll(&mut state, t0 + Duration::from_millis(10));
+            worker.poll(&mut state);
             assert!(Instant::now() < deadline, "debounced pin preview timed out");
             std::thread::yield_now();
         }
@@ -4733,8 +4733,8 @@ fn pending_pin_queue_dedupes_reports_busy_and_drops_on_forget() {
         state.set_query("+hydrogen --model fable".to_owned());
         let req_fable = state.preview_request_needed().expect("req fable");
         worker.request(req_fable);
-        worker.poll(&mut state, t0);
-        worker.poll(&mut state, t0);
+        worker.poll(&mut state);
+        worker.poll(&mut state);
         assert!(worker.is_busy());
 
         state.set_query("+hydrogen --model opus".to_owned());
@@ -4748,7 +4748,7 @@ fn pending_pin_queue_dedupes_reports_busy_and_drops_on_forget() {
         })
         .unwrap();
         state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
-        worker.poll(&mut state, t0);
+        worker.poll(&mut state);
         assert_eq!(state.pending_pin_requests().count(), 2);
 
         state.set_query("+".to_owned());
@@ -4766,13 +4766,13 @@ fn pending_pin_queue_dedupes_reports_busy_and_drops_on_forget() {
             1,
             "forgetting a pinned recent must drop its pending pin entry"
         );
-        worker.poll(&mut state, t0);
+        worker.poll(&mut state);
 
         release_a_tx.send(()).unwrap();
 
         let deadline = Instant::now() + Duration::from_secs(5);
         while worker.is_busy() {
-            worker.poll(&mut state, t0 + Duration::from_millis(20));
+            worker.poll(&mut state);
             assert!(Instant::now() < deadline, "pin worker timed out");
             std::thread::yield_now();
         }
@@ -11343,11 +11343,10 @@ fn preview_worker_debounces_per_trigger_and_dispatches_committed_pick_immediatel
 
     let wait_count = |worker: &mut super::new_draft::PreviewWorker,
                       state: &mut PaletteState,
-                      now: Instant,
                       expected: usize| {
         let deadline = Instant::now() + Duration::from_secs(5);
         while seen.lock().unwrap().len() < expected || worker.is_busy() {
-            worker.poll(state, now);
+            worker.poll(state);
             if Instant::now() >= deadline {
                 panic!("timed out waiting for {expected} preview calls");
             }
@@ -11373,11 +11372,16 @@ fn preview_worker_debounces_per_trigger_and_dispatches_committed_pick_immediatel
         t0,
     );
     assert!(!worker.flush_due(t0 + Duration::from_millis(119)));
+    let before_list = Instant::now();
     assert!(worker.flush_due(t0 + Duration::from_millis(120)));
-    let t_list_done = t0 + Duration::from_millis(125);
-    wait_count(&mut worker, &mut state, t_list_done, 1);
+    wait_count(&mut worker, &mut state, 1);
+    let after_list = Instant::now();
     let resolved = state.current_preview().expect("resolved preview stored");
-    assert_eq!(resolved.resolved_at, t_list_done);
+    let first_resolved_at = resolved.resolved_at;
+    assert!(
+        first_resolved_at >= before_list && first_resolved_at <= after_list,
+        "resolved_at must reflect worker completion time"
+    );
 
     let req_picker = super::new_draft::PreviewRequest {
         key: super::new_draft::PreviewKey {
@@ -11400,7 +11404,7 @@ fn preview_worker_debounces_per_trigger_and_dispatches_committed_pick_immediatel
     );
     assert!(!worker.flush_due(t0 + Duration::from_millis(399)));
     assert!(worker.flush_due(t0 + Duration::from_millis(400)));
-    wait_count(&mut worker, &mut state, t0 + Duration::from_millis(405), 2);
+    wait_count(&mut worker, &mut state, 2);
 
     let req_idle = super::new_draft::PreviewRequest {
         key: super::new_draft::PreviewKey {
@@ -11423,7 +11427,7 @@ fn preview_worker_debounces_per_trigger_and_dispatches_committed_pick_immediatel
     );
     assert!(!worker.flush_due(t0 + Duration::from_millis(749)));
     assert!(worker.flush_due(t0 + Duration::from_millis(750)));
-    wait_count(&mut worker, &mut state, t0 + Duration::from_millis(755), 3);
+    wait_count(&mut worker, &mut state, 3);
 
     let req_pick = super::new_draft::PreviewRequest {
         key: super::new_draft::PreviewKey {
@@ -11444,17 +11448,21 @@ fn preview_worker_debounces_per_trigger_and_dispatches_committed_pick_immediatel
         super::new_draft::PreviewTrigger::Immediate,
         t0 + Duration::from_millis(800),
     );
-    wait_count(&mut worker, &mut state, t0 + Duration::from_millis(801), 4);
+    wait_count(&mut worker, &mut state, 4);
 
-    let t_recheck = t0 + Duration::from_secs(40);
+    let before_recheck = Instant::now();
     worker.request_immediate(req_list);
-    wait_count(&mut worker, &mut state, t_recheck, 5);
-    assert_eq!(
-        state
-            .current_preview()
-            .expect("rechecked preview")
-            .resolved_at,
-        t_recheck
+    wait_count(&mut worker, &mut state, 5);
+    let after_recheck = Instant::now();
+    let rechecked_at = state
+        .current_preview()
+        .expect("rechecked preview")
+        .resolved_at;
+    assert!(
+        rechecked_at >= before_recheck
+            && rechecked_at <= after_recheck
+            && rechecked_at >= first_resolved_at,
+        "rechecked preview must carry its own worker completion timestamp"
     );
 }
 
@@ -11504,7 +11512,7 @@ fn preview_worker_discards_stale_results_and_cancels_when_query_pending_or_error
     let deadline = Instant::now() + Duration::from_secs(5);
     while worker.is_busy() {
         assert!(
-            !worker.poll(&mut state, t0 + Duration::from_millis(20)),
+            !worker.poll(&mut state),
             "stale result for req_a must be discarded"
         );
         if Instant::now() >= deadline {
@@ -11928,7 +11936,7 @@ fn unmanaged_worktree_classified_off_key_path_for_peer_from_trunk_and_where_pick
         );
         worker.request_worktrees(names);
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !worker.poll(state, Instant::now()) {
+        while !worker.poll(state) {
             assert!(
                 Instant::now() < deadline,
                 "timed out waiting for worktree classification"
@@ -12371,7 +12379,7 @@ fn preview_worker_resolves_effort_baseline_under_explicit_effort() {
 
     let deadline = Instant::now() + Duration::from_secs(5);
     while worker.is_busy() || state.current_preview().is_none() {
-        worker.poll(&mut state, t0 + Duration::from_millis(5));
+        worker.poll(&mut state);
         if Instant::now() >= deadline {
             panic!("preview worker timed out");
         }
@@ -12738,7 +12746,7 @@ fn enter_revalidation_worker_runs_off_thread_even_for_same_key() {
 
     let deadline = Instant::now() + Duration::from_secs(5);
     while worker.is_busy() || state.current_preview().is_none() {
-        worker.poll(&mut state, t0);
+        worker.poll(&mut state);
         assert!(Instant::now() < deadline, "first preview timed out");
         std::thread::yield_now();
     }
@@ -12753,7 +12761,7 @@ fn enter_revalidation_worker_runs_off_thread_even_for_same_key() {
     let mut launched = None;
     let deadline2 = Instant::now() + Duration::from_secs(5);
     while launched.is_none() {
-        let (_, maybe_launch) = worker.poll_checked(&mut state, t0 + Duration::from_secs(32));
+        let (_, maybe_launch) = worker.poll_checked(&mut state);
         if maybe_launch.is_some() {
             launched = maybe_launch;
             break;
@@ -12763,6 +12771,56 @@ fn enter_revalidation_worker_runs_off_thread_even_for_same_key() {
     }
     assert!(launched.is_some());
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn preview_worker_stamps_resolved_at_on_worker_completion_not_poll_time() {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    use super::model::RevalidationDecision;
+
+    let (done_tx, done_rx) = mpsc::channel();
+    let mut worker = super::new_draft::PreviewWorker::with_runner(move |_req| {
+        let outcome = PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "antigravity",
+            Some("neon"),
+            Some("high"),
+        ));
+        let _ = done_tx.send(Instant::now());
+        outcome
+    });
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain --model neon");
+    let t_start = Instant::now();
+    let req = state.preview_request_needed().expect("req");
+    state.sync_preview_key(Some(req.key.clone()), t_start);
+    assert!(worker.request_immediate(req));
+
+    let t_done = done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker completion");
+    let t_collect = t_done + Duration::from_secs(35);
+    let wait_deadline = Instant::now() + Duration::from_secs(5);
+    while state.current_preview().is_none() {
+        let _ = worker.poll_checked(&mut state);
+        assert!(Instant::now() < wait_deadline, "preview did not arrive");
+        std::thread::yield_now();
+    }
+    let t_after_poll = Instant::now();
+    let stored = state.current_preview().expect("preview stored");
+    assert!(
+        stored.resolved_at >= t_done && stored.resolved_at <= t_after_poll,
+        "resolved_at must record worker completion time, not poll time"
+    );
+    assert!(
+        matches!(
+            state.request_launch(t_collect),
+            RevalidationDecision::Check(_)
+        ),
+        "preview completed 35s before collection must revalidate on Enter"
+    );
 }
 
 #[test]
@@ -15069,7 +15127,7 @@ fn preview_worker_uses_injected_clock_for_account_ttl_and_rate_limit_reset() {
         worker.request_immediate(req);
         let deadline = Instant::now() + Duration::from_secs(5);
         while worker.is_busy() || state.current_preview().is_none() {
-            worker.poll(&mut state, t0 + Duration::from_millis(5));
+            worker.poll(&mut state);
             assert!(Instant::now() < deadline, "preview worker timed out");
             std::thread::yield_now();
         }
@@ -19418,7 +19476,7 @@ fn team_preview_resolves_per_seat_accounts_warnings_states_and_prompt_stability(
     assert!(worker.request_immediate_batch(reqs.clone()));
     let deadline = Instant::now() + Duration::from_secs(5);
     while worker.is_busy() || !state.preview_requests_needed().is_empty() {
-        worker.poll(&mut state, t0 + Duration::from_millis(5));
+        worker.poll(&mut state);
         assert!(Instant::now() < deadline, "team preview worker timed out");
         std::thread::yield_now();
     }
@@ -21010,15 +21068,15 @@ fn preview_worker_unpin_from_pin_queue_and_no_duplicate_execution() {
         state.pending_pin_requests().next().is_some(),
         "pinning unresolved draft without effort must enqueue pending pin preview"
     );
-    worker.poll_checked(&mut state, t0 + Duration::from_millis(10));
+    worker.poll_checked(&mut state);
     state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
     assert!(state.pending_pin_requests().next().is_none());
-    worker.poll_checked(&mut state, t0 + Duration::from_millis(20));
+    worker.poll_checked(&mut state);
 
     block_tx.send(()).unwrap();
     let drain_deadline = Instant::now() + Duration::from_secs(5);
     while worker.is_busy() {
-        worker.poll_checked(&mut state, t0 + Duration::from_millis(30));
+        worker.poll_checked(&mut state);
         assert!(Instant::now() < drain_deadline, "blocker drain timed out");
         std::thread::yield_now();
     }
@@ -21032,7 +21090,7 @@ fn preview_worker_unpin_from_pin_queue_and_no_duplicate_execution() {
     worker.flush_due(t1 + Duration::from_millis(200));
     let target_deadline = Instant::now() + Duration::from_secs(5);
     while worker.is_busy() || state.current_preview().is_none() {
-        worker.poll_checked(&mut state, t1 + Duration::from_millis(210));
+        worker.poll_checked(&mut state);
         assert!(
             Instant::now() < target_deadline,
             "unpinned key must not stay wedged unresolved"
@@ -21107,14 +21165,14 @@ fn preview_worker_unpin_from_pin_queue_and_no_duplicate_execution() {
     dup_block_tx.send(()).unwrap();
     let deadline_a = Instant::now() + Duration::from_secs(5);
     while dup_state.current_preview().is_none() {
-        dup_worker.poll_checked(&mut dup_state, t0 + Duration::from_millis(230));
+        dup_worker.poll_checked(&mut dup_state);
         assert!(Instant::now() < deadline_a, "req_a completion timed out");
         std::thread::yield_now();
     }
     dup_worker.flush_due(t0 + Duration::from_millis(500));
     let settle_deadline = Instant::now() + Duration::from_secs(5);
     while dup_worker.is_busy() {
-        dup_worker.poll_checked(&mut dup_state, t0 + Duration::from_millis(510));
+        dup_worker.poll_checked(&mut dup_state);
         assert!(Instant::now() < settle_deadline);
         std::thread::yield_now();
     }
@@ -21160,7 +21218,7 @@ fn preview_worker_unpin_from_pin_queue_and_no_duplicate_execution() {
     team_worker.flush_due(t0 + Duration::from_millis(200));
     let team_deadline = Instant::now() + Duration::from_secs(5);
     while team_worker.is_busy() {
-        team_worker.poll_checked(&mut team_state, t0 + Duration::from_millis(210));
+        team_worker.poll_checked(&mut team_state);
         assert!(Instant::now() < team_deadline);
         std::thread::yield_now();
     }
@@ -21194,7 +21252,7 @@ fn preview_worker_unpin_from_pin_queue_and_no_duplicate_execution() {
     imm_worker.request_immediate(req_imm);
     let drain_imm = Instant::now() + Duration::from_secs(5);
     while imm_worker.is_busy() || imm_state.current_preview().is_none() {
-        imm_worker.poll_checked(&mut imm_state, t0 + Duration::from_millis(50));
+        imm_worker.poll_checked(&mut imm_state);
         assert!(Instant::now() < drain_imm);
         std::thread::yield_now();
     }
@@ -21305,7 +21363,7 @@ fn preview_env_reads_live_wall_clock_in_production_and_fixed_clock_in_tests() {
     worker.request_immediate(req);
     let deadline = Instant::now() + Duration::from_secs(5);
     while worker.is_busy() || state.current_preview().is_none() {
-        worker.poll(&mut state, t0 + Duration::from_millis(5));
+        worker.poll(&mut state);
         assert!(Instant::now() < deadline, "preview worker timed out");
         std::thread::yield_now();
     }
@@ -21332,7 +21390,7 @@ fn preview_env_reads_live_wall_clock_in_production_and_fixed_clock_in_tests() {
     fixed_worker.request_immediate(fixed_req);
     let fixed_deadline = Instant::now() + Duration::from_secs(5);
     while fixed_worker.is_busy() || fixed_state.current_preview().is_none() {
-        fixed_worker.poll(&mut fixed_state, t0 + Duration::from_millis(5));
+        fixed_worker.poll(&mut fixed_state);
         assert!(Instant::now() < fixed_deadline, "fixed preview timed out");
         std::thread::yield_now();
     }

@@ -776,7 +776,7 @@ fn run_terminal(
             }
         }
         preview_worker.flush_due(now);
-        let (preview_changed, checked_launch) = preview_worker.poll_checked(&mut state, now);
+        let (preview_changed, checked_launch) = preview_worker.poll_checked(&mut state);
         driver.mark_dirty(preview_changed);
         if let Some(launch) = checked_launch {
             preview_worker.cancel_pending();
