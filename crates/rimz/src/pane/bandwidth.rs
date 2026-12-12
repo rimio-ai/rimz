@@ -87,10 +87,17 @@ pub fn ssh_conns_for_client_pids(
     pids: &[u32],
     read_env: &dyn Fn(u32) -> Option<String>,
 ) -> Vec<SshConn> {
-    pids.iter()
+    let mut conns = Vec::new();
+    for conn in pids
+        .iter()
         .filter_map(|&pid| read_env(pid))
         .filter_map(|raw| parse_ssh_connection(&raw))
-        .collect()
+    {
+        if !conns.contains(&conn) {
+            conns.push(conn);
+        }
+    }
+    conns
 }
 
 fn parse_ssh_connection(raw: &str) -> Option<SshConn> {
@@ -369,6 +376,41 @@ ESTAB 0 0 10.0.0.5:22 203.0.113.11:54322
                     port: 54321
                 },
             }]
+        );
+    }
+
+    #[test]
+    fn ssh_conns_for_client_pids_deduplicates_shared_ssh_connections() {
+        let read_env = |pid| match pid {
+            10 | 12 => Some("203.0.113.10 54321 10.0.0.5 22".to_owned()),
+            11 => Some("203.0.113.11 54322 10.0.0.5 22".to_owned()),
+            _ => None,
+        };
+
+        assert_eq!(
+            ssh_conns_for_client_pids(&[10, 11, 12], &read_env),
+            vec![
+                SshConn {
+                    local: SocketEndpoint {
+                        addr: "10.0.0.5".to_owned(),
+                        port: 22
+                    },
+                    peer: SocketEndpoint {
+                        addr: "203.0.113.10".to_owned(),
+                        port: 54321
+                    },
+                },
+                SshConn {
+                    local: SocketEndpoint {
+                        addr: "10.0.0.5".to_owned(),
+                        port: 22
+                    },
+                    peer: SocketEndpoint {
+                        addr: "203.0.113.11".to_owned(),
+                        port: 54322
+                    },
+                },
+            ]
         );
     }
 
