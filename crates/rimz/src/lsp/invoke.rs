@@ -3,6 +3,7 @@
 //! presents the text and ends the process; nothing here writes stdout or exits.
 
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -426,9 +427,57 @@ pub fn query(
     })
 }
 
-/// Check the anchors in each of `files` (relative to the call's directory), rewriting drifted
-/// paths and hints in place when `fix` is set, and hand `emit` each file's report. A lone
-/// file's failure ends the answer as its `error`.
+enum ExpandedTarget {
+    File(PathBuf),
+    Error(PathBuf, QueryErr),
+}
+
+fn read_markdown_files(dir: &Path) -> std::io::Result<Vec<OsString>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if Path::new(&name).extension() == Some(OsStr::new("md")) && entry.path().is_file() {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+fn expand_check_targets(dir: &Path, files: &[PathBuf]) -> (Vec<ExpandedTarget>, bool) {
+    let mut expanded = Vec::new();
+    let mut has_dir = false;
+    for arg in files {
+        let resolved = dir.join(arg);
+        if !arg.as_os_str().is_empty()
+            && std::fs::metadata(&resolved).is_ok_and(|meta| meta.is_dir())
+        {
+            has_dir = true;
+            match read_markdown_files(&resolved) {
+                Ok(names) => {
+                    for name in names {
+                        expanded.push(ExpandedTarget::File(arg.join(name)));
+                    }
+                }
+                Err(error) => {
+                    let io_error = std::io::Error::new(
+                        error.kind(),
+                        format!("cannot read {}: {error}", arg.display()),
+                    );
+                    expanded.push(ExpandedTarget::Error(
+                        arg.clone(),
+                        QueryErr::from(super::LspErr::from(io_error)),
+                    ));
+                }
+            }
+        } else {
+            expanded.push(ExpandedTarget::File(arg.clone()));
+        }
+    }
+    (expanded, has_dir)
+}
+
 pub fn check(
     context: &QueryContext,
     files: &[PathBuf],
@@ -436,8 +485,16 @@ pub fn check(
     fix: bool,
     mut emit: impl FnMut(&str) -> Result<()>,
 ) -> Result<Answered> {
+    let (expanded, has_dir) = expand_check_targets(&context.dir, files);
+    let check_files: Vec<PathBuf> = expanded
+        .iter()
+        .filter_map(|target| match target {
+            ExpandedTarget::File(path) => Some(path.clone()),
+            ExpandedTarget::Error(_, _) => None,
+        })
+        .collect();
     let reports = match check::run(
-        files,
+        &check_files,
         &context.dir,
         &context.root,
         &context.entries,
@@ -455,11 +512,21 @@ pub fn check(
             });
         }
     };
-    let multiple = files.len() > 1;
-    let mut all_server_failed = multiple;
+    let multiple = files.len() > 1 || has_dir;
+    let mut all_server_failed = multiple && !expanded.is_empty();
     let mut code = 0;
     let mut values = Vec::new();
-    for (file, result) in files.iter().zip(reports) {
+    let mut reports = reports.into_iter();
+    for target in expanded {
+        let (file, result) = match target {
+            ExpandedTarget::File(path) => {
+                let Some(result) = reports.next() else {
+                    break;
+                };
+                (path, result)
+            }
+            ExpandedTarget::Error(path, error) => (path, Err(error)),
+        };
         match result {
             Ok(report) => {
                 all_server_failed = false;

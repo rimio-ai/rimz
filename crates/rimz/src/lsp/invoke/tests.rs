@@ -523,3 +523,441 @@ fn entry(root: &str, server: &str, state: State) -> registry::Entry {
         attached: vec![],
     }
 }
+
+fn check_test_context(root: &Path, with_rust_server: bool) -> QueryContext {
+    let mut servers = BTreeMap::new();
+    if with_rust_server {
+        let rust_cfg: crate::config::LspServerConfig = serde_json::from_value(serde_json::json!({
+            "command": ["stub"], "extensions": ["rs"], "root-markers": []
+        }))
+        .unwrap();
+        servers.insert("rust".into(), rust_cfg);
+    }
+    QueryContext {
+        root: root.to_owned(),
+        folder: PathBuf::new(),
+        dir: root.to_owned(),
+        entries: vec![],
+        servers,
+        usage: None,
+        surface: query::Surface::Mcp,
+    }
+}
+
+fn init_git_repo(root: &Path) {
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
+fn check_directory_expands_direct_markdown_files_in_name_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    init_git_repo(root);
+    std::fs::write(root.join("a.rs"), "fn a() {}\n").unwrap();
+    std::fs::write(root.join("linked_target.md"), "`a.rs:1`\n").unwrap();
+
+    let notes = root.join("notes");
+    std::fs::create_dir_all(notes.join("sub")).unwrap();
+    std::fs::create_dir_all(notes.join("sub.md")).unwrap();
+    for (rel, body) in [
+        ("z.md", "`a.rs:1`\n"),
+        ("a.md", "`a.rs:1`\n"),
+        (".hidden.md", "`a.rs:1`\n"),
+        (".md", "`missing.rs:1`\n"),
+        ("UPPER.MD", "`missing.rs:1`\n"),
+        ("run.json", "{}\n"),
+        ("sub/nested.md", "`missing.rs:1`\n"),
+        ("sub.md/inside.md", "`missing.rs:1`\n"),
+    ] {
+        std::fs::write(notes.join(rel), body).unwrap();
+    }
+    std::os::unix::fs::symlink(root.join("linked_target.md"), notes.join("link.md")).unwrap();
+    std::os::unix::fs::symlink(root.join("nonexistent.md"), notes.join("broken.md")).unwrap();
+    std::os::unix::fs::symlink(notes.join("sub"), notes.join("dirlink.md")).unwrap();
+
+    let archive = tempfile::tempdir().unwrap();
+    std::fs::write(archive.path().join("b.md"), "`a.rs:1`\n").unwrap();
+    std::fs::write(archive.path().join("a.md"), "`a.rs:1`\n").unwrap();
+    std::fs::write(archive.path().join("run.json"), "{}\n").unwrap();
+    std::fs::create_dir_all(root.join(".rimz")).unwrap();
+    std::os::unix::fs::symlink(archive.path(), root.join(".rimz/team")).unwrap();
+
+    let context = check_test_context(root, false);
+    for arg in ["notes", "notes/"] {
+        let mut text = String::new();
+        let answered = check(&context, &[PathBuf::from(arg)], true, false, |chunk| {
+            text.push_str(chunk);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(answered.code, 0, "{arg}: {text}");
+        assert!(answered.error.is_none(), "{arg}: {:?}", answered.error);
+        assert_eq!(answered.failure_text(&text), None);
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let reported: Vec<&str> = parsed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["notes"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            reported,
+            vec![
+                "notes/.hidden.md",
+                "notes/a.md",
+                "notes/link.md",
+                "notes/z.md"
+            ]
+        );
+        assert!(
+            parsed
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["exit"] == 0)
+        );
+    }
+
+    let mut team_text = String::new();
+    let team_answered = check(
+        &context,
+        &[PathBuf::from(".rimz/team/")],
+        true,
+        false,
+        |chunk| {
+            team_text.push_str(chunk);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(team_answered.code, 0, "{team_text}");
+    assert!(team_answered.error.is_none());
+    let team_parsed: serde_json::Value = serde_json::from_str(&team_text).unwrap();
+    let team_reported: Vec<&str> = team_parsed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["notes"].as_str().unwrap())
+        .collect();
+    assert_eq!(team_reported, vec![".rimz/team/a.md", ".rimz/team/b.md"]);
+}
+
+#[test]
+fn check_directory_empty_and_single_file_shapes_and_mcp_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    init_git_repo(root);
+    std::fs::write(root.join("a.rs"), "fn a() {}\n").unwrap();
+    std::fs::create_dir_all(root.join("empty")).unwrap();
+    std::fs::create_dir_all(root.join("empty_two")).unwrap();
+    std::fs::create_dir_all(root.join("one_ok")).unwrap();
+    std::fs::create_dir_all(root.join("one_server")).unwrap();
+    std::fs::write(root.join("one_ok/only.md"), "`a.rs:1`\n").unwrap();
+    std::fs::write(root.join("one_server/sym.md"), "`a.rs::a`\n").unwrap();
+    std::fs::write(root.join("plain.md"), "`a.rs:1`\n").unwrap();
+
+    let context = check_test_context(root, true);
+
+    let mut empty_text = String::new();
+    let empty_answered = check(
+        &context,
+        &[PathBuf::from("empty/")],
+        false,
+        false,
+        |chunk| {
+            empty_text.push_str(chunk);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(empty_answered.code, 0);
+    assert!(empty_answered.error.is_none());
+    assert!(empty_text.is_empty(), "{empty_text:?}");
+    assert_eq!(empty_answered.failure_text(&empty_text), None);
+
+    let mut empty_json = String::new();
+    let empty_json_answered = check(&context, &[PathBuf::from("empty/")], true, false, |chunk| {
+        empty_json.push_str(chunk);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(empty_json_answered.code, 0);
+    assert!(empty_json_answered.error.is_none());
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&empty_json).unwrap(),
+        serde_json::json!([])
+    );
+
+    let mut two_empty_json = String::new();
+    let two_empty_answered = check(
+        &context,
+        &[PathBuf::from("empty/"), PathBuf::from("empty_two/")],
+        true,
+        false,
+        |chunk| {
+            two_empty_json.push_str(chunk);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(two_empty_answered.code, 0);
+    assert_eq!(two_empty_answered.failure_text(&two_empty_json), None);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&two_empty_json).unwrap(),
+        serde_json::json!([])
+    );
+
+    let mut one_json = String::new();
+    let one_answered = check(
+        &context,
+        &[PathBuf::from("one_ok/")],
+        true,
+        false,
+        |chunk| {
+            one_json.push_str(chunk);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(one_answered.code, 0);
+    assert!(one_answered.error.is_none());
+    let one_parsed: serde_json::Value = serde_json::from_str(&one_json).unwrap();
+    assert_eq!(one_parsed.as_array().unwrap().len(), 1);
+    assert_eq!(one_parsed[0]["notes"], "one_ok/only.md");
+    assert_eq!(one_parsed[0]["exit"], 0);
+
+    let mut plain_json = String::new();
+    let plain_answered = check(
+        &context,
+        &[PathBuf::from("plain.md")],
+        true,
+        false,
+        |chunk| {
+            plain_json.push_str(chunk);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(plain_answered.code, 0);
+    let plain_parsed: serde_json::Value = serde_json::from_str(&plain_json).unwrap();
+    assert!(plain_parsed.is_object(), "{plain_parsed}");
+    assert!(plain_parsed.get("exit").is_none());
+
+    let mut one_err_text = String::new();
+    let one_err_answered = check(
+        &context,
+        &[PathBuf::from("one_server/")],
+        false,
+        false,
+        |chunk| {
+            one_err_text.push_str(chunk);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(one_err_answered.code, 3);
+    assert!(one_err_answered.error.is_none());
+    assert!(
+        one_err_text.starts_with("one_server/sym.md  error  "),
+        "{one_err_text:?}"
+    );
+    assert_eq!(
+        one_err_answered.failure_text(&one_err_text),
+        Some(one_err_text.trim_end().to_owned())
+    );
+
+    let mut one_err_json = String::new();
+    let one_err_json_answered = check(
+        &context,
+        &[PathBuf::from("one_server/")],
+        true,
+        false,
+        |chunk| {
+            one_err_json.push_str(chunk);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(one_err_json_answered.code, 3);
+    assert!(one_err_json_answered.error.is_none());
+    let one_err_parsed: serde_json::Value = serde_json::from_str(&one_err_json).unwrap();
+    assert_eq!(one_err_parsed.as_array().unwrap().len(), 1);
+    assert_eq!(one_err_parsed[0]["notes"], "one_server/sym.md");
+    assert_eq!(one_err_parsed[0]["exit"], 3);
+    assert!(one_err_parsed[0]["error"].as_str().is_some());
+}
+
+#[test]
+fn check_directory_mixed_arguments_missing_paths_and_empty_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    init_git_repo(root);
+    std::fs::write(root.join("a.rs"), "fn a() {}\n").unwrap();
+    std::fs::write(root.join("first.md"), "`a.rs:1`\n").unwrap();
+    std::fs::create_dir_all(root.join("dir")).unwrap();
+    std::fs::write(root.join("dir/b.md"), "`missing.rs:1`\n").unwrap();
+    std::fs::write(root.join("dir/a.md"), "`a.rs:1`\n").unwrap();
+    std::fs::create_dir_all(root.join("empty")).unwrap();
+    std::os::unix::fs::symlink(root.join("no_such_target"), root.join("broken_dir")).unwrap();
+
+    let context = check_test_context(root, false);
+
+    let mut mixed_json = String::new();
+    let mixed = check(
+        &context,
+        &[
+            PathBuf::from("first.md"),
+            PathBuf::from("dir/"),
+            PathBuf::from("missing/"),
+            PathBuf::from("empty/"),
+        ],
+        true,
+        false,
+        |chunk| {
+            mixed_json.push_str(chunk);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(mixed.code, 1);
+    assert!(mixed.error.is_none());
+    let parsed: serde_json::Value = serde_json::from_str(&mixed_json).unwrap();
+    let entries: Vec<(&str, i64)> = parsed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                item["notes"].as_str().unwrap(),
+                item["exit"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        entries,
+        vec![
+            ("first.md", 0),
+            ("dir/a.md", 0),
+            ("dir/b.md", 7),
+            ("missing/", 1),
+        ]
+    );
+    assert!(parsed[3]["error"].as_str().unwrap().contains("missing/"));
+
+    for bad in ["missing/", "broken_dir", ""] {
+        let mut out = String::new();
+        let answered = check(&context, &[PathBuf::from(bad)], false, false, |chunk| {
+            out.push_str(chunk);
+            Ok(())
+        })
+        .unwrap();
+        let error = answered
+            .error
+            .as_ref()
+            .unwrap_or_else(|| panic!("expected lone error for {bad:?}, got out={out:?}"));
+        assert_eq!(error.exit_code(), 1, "{bad:?}: {error}");
+        assert!(out.is_empty(), "{bad:?}: {out:?}");
+    }
+
+    let non_git = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(non_git.path().join("empty")).unwrap();
+    let non_git_context = check_test_context(non_git.path(), false);
+    let mut out = String::new();
+    let answered = check(
+        &non_git_context,
+        &[PathBuf::from("empty/")],
+        false,
+        false,
+        |chunk| {
+            out.push_str(chunk);
+            Ok(())
+        },
+    )
+    .unwrap();
+    let error = answered.error.expect("unlistable checkout must fail");
+    assert_eq!(error.exit_code(), 1);
+    assert!(error.to_string().contains("cannot list checkout files"));
+    assert!(out.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn check_directory_unreadable_dir_reports_error_and_continues() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreMode(PathBuf);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    init_git_repo(root);
+    std::fs::write(root.join("a.rs"), "fn a() {}\n").unwrap();
+    std::fs::write(root.join("ok.md"), "`a.rs:1`\n").unwrap();
+    let unreadable = root.join("unreadable");
+    std::fs::create_dir_all(&unreadable).unwrap();
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = RestoreMode(unreadable.clone());
+    if std::fs::read_dir(&unreadable).is_ok() {
+        return;
+    }
+
+    let context = check_test_context(root, false);
+
+    let mut mixed_json = String::new();
+    let mixed = check(
+        &context,
+        &[PathBuf::from("unreadable/"), PathBuf::from("ok.md")],
+        true,
+        false,
+        |chunk| {
+            mixed_json.push_str(chunk);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(mixed.code, 1);
+    assert!(mixed.error.is_none());
+    let parsed: serde_json::Value = serde_json::from_str(&mixed_json).unwrap();
+    assert_eq!(parsed.as_array().unwrap().len(), 2);
+    assert_eq!(parsed[0]["notes"], "unreadable/");
+    assert_eq!(parsed[0]["exit"], 1);
+    assert!(
+        parsed[0]["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("cannot read unreadable/: ")
+    );
+    assert_eq!(parsed[1]["notes"], "ok.md");
+    assert_eq!(parsed[1]["exit"], 0);
+
+    let mut lone_text = String::new();
+    let lone = check(
+        &context,
+        &[PathBuf::from("unreadable/")],
+        false,
+        false,
+        |chunk| {
+            lone_text.push_str(chunk);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(lone.code, 1);
+    assert!(lone.error.is_none());
+    assert!(
+        lone_text.starts_with("unreadable/  error  cannot read unreadable/: "),
+        "{lone_text:?}"
+    );
+    assert_eq!(lone.failure_text(&lone_text), None);
+}
