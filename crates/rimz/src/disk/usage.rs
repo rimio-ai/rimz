@@ -71,41 +71,80 @@ fn dir_size_inner(
     visit: &mut impl FnMut(&Path, &fs::Metadata, &TreeUsage),
 ) -> TreeUsage {
     match fs::symlink_metadata(path) {
-        Ok(meta) => walk_entry(path, &meta, seen_files, size, visit),
+        Ok(meta) => walk_entry(path, meta, seen_files, size, visit),
         Err(_) => TreeUsage::default(),
+    }
+}
+
+struct WalkFrame {
+    path: PathBuf,
+    meta: fs::Metadata,
+    usage: TreeUsage,
+    children: std::vec::IntoIter<PathBuf>,
+}
+
+impl WalkFrame {
+    fn new(
+        path: PathBuf,
+        meta: fs::Metadata,
+        seen_files: &mut HashSet<FileIdentity>,
+        size: &impl Fn(&fs::Metadata) -> u64,
+    ) -> Self {
+        let bytes = if file_identity(&meta).is_some_and(|identity| !seen_files.insert(identity)) {
+            0
+        } else {
+            size(&meta)
+        };
+        let children = if meta.is_dir() && !meta.file_type().is_symlink() {
+            fs::read_dir(&path)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|entry| entry.path())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        Self {
+            path,
+            meta,
+            usage: TreeUsage { entries: 0, bytes },
+            children: children.into_iter(),
+        }
     }
 }
 
 fn walk_entry(
     path: &Path,
-    meta: &fs::Metadata,
+    meta: fs::Metadata,
     seen_files: &mut HashSet<FileIdentity>,
     size: &impl Fn(&fs::Metadata) -> u64,
     visit: &mut impl FnMut(&Path, &fs::Metadata, &TreeUsage),
 ) -> TreeUsage {
-    let mut usage = TreeUsage {
-        entries: 0,
-        bytes: if file_identity(meta).is_some_and(|identity| !seen_files.insert(identity)) {
-            0
-        } else {
-            size(meta)
-        },
-    };
-    if meta.is_dir()
-        && !meta.file_type().is_symlink()
-        && let Ok(entries) = fs::read_dir(path)
-    {
-        for entry in entries.flatten() {
-            let child = dir_size_inner(&entry.path(), seen_files, size, visit);
-            usage.entries = usage
+    let mut stack = vec![WalkFrame::new(path.to_path_buf(), meta, seen_files, size)];
+    while let Some(mut frame) = stack.pop() {
+        if let Some(child_path) = frame.children.next() {
+            stack.push(frame);
+            if let Ok(child_meta) = fs::symlink_metadata(&child_path) {
+                stack.push(WalkFrame::new(child_path, child_meta, seen_files, size));
+            }
+            continue;
+        }
+        visit(&frame.path, &frame.meta, &frame.usage);
+        if let Some(parent) = stack.last_mut() {
+            parent.usage.entries = parent
+                .usage
                 .entries
                 .saturating_add(1)
-                .saturating_add(child.entries);
-            usage.bytes = usage.bytes.saturating_add(child.bytes);
+                .saturating_add(frame.usage.entries);
+            parent.usage.bytes = parent.usage.bytes.saturating_add(frame.usage.bytes);
+        } else {
+            return frame.usage;
         }
     }
-    visit(path, meta, &usage);
-    usage
+    TreeUsage::default()
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -277,7 +316,7 @@ fn measure_root(path: &Path, visit: &mut impl FnMut(&Path, &fs::Metadata, &TreeU
     let Ok(meta) = fs::metadata(path) else {
         return 0;
     };
-    walk_entry(path, &meta, &mut HashSet::new(), &fs::Metadata::len, visit).bytes
+    walk_entry(path, meta, &mut HashSet::new(), &fs::Metadata::len, visit).bytes
 }
 
 #[cfg(test)]
@@ -604,5 +643,97 @@ mod tests {
             })
         );
         assert!(room.folders[3].largest.is_none());
+    }
+
+    #[test]
+    fn walk_entry_does_not_count_entries_unlinked_before_stat() {
+        let temp = tempdir().unwrap();
+        let root = temp.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let a = root.join("a");
+        let b = root.join("b");
+        fs::write(&a, b"1").unwrap();
+        fs::write(&b, b"2").unwrap();
+
+        let usage = dir_size_inner(
+            &root,
+            &mut HashSet::new(),
+            &fs::Metadata::len,
+            &mut |visited, _, _| {
+                if visited == a {
+                    let _ = fs::remove_file(&b);
+                } else if visited == b {
+                    let _ = fs::remove_file(&a);
+                }
+            },
+        );
+        assert_eq!(usage.entries, 1);
+    }
+
+    #[test]
+    fn dir_size_walks_trees_deeper_than_rlimit_nofile() {
+        if std::env::var_os("RIMZ_TEST_DEEP_WALK_NOFILE").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "disk::usage::tests::dir_size_walks_trees_deeper_than_rlimit_nofile",
+                    "--nocapture",
+                ])
+                .env("RIMZ_TEST_DEEP_WALK_NOFILE", "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        struct RestoreNofile {
+            soft: nix::libc::rlim_t,
+            hard: nix::libc::rlim_t,
+        }
+
+        impl Drop for RestoreNofile {
+            fn drop(&mut self) {
+                let _ = nix::sys::resource::setrlimit(
+                    nix::sys::resource::Resource::RLIMIT_NOFILE,
+                    self.soft,
+                    self.hard,
+                );
+            }
+        }
+
+        let temp = tempdir().unwrap();
+        let root = temp.path().join("root");
+        let mut cursor = root.clone();
+        fs::create_dir(&cursor).unwrap();
+        for depth in 0..100 {
+            cursor = cursor.join(format!("d{depth}"));
+            fs::create_dir(&cursor).unwrap();
+        }
+        let leaf = cursor.join("payload.bin");
+        let payload_len = 1_000_000_usize;
+        fs::write(&leaf, vec![0_u8; payload_len]).unwrap();
+
+        let (soft, hard) =
+            nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_NOFILE).unwrap();
+        let restore = RestoreNofile { soft, hard };
+        nix::sys::resource::setrlimit(
+            nix::sys::resource::Resource::RLIMIT_NOFILE,
+            64.min(hard),
+            hard,
+        )
+        .unwrap();
+
+        let total = dir_size(&root);
+        drop(restore);
+        temp.close().unwrap();
+        assert!(
+            total >= payload_len as u64,
+            "expected deep walk to include {payload_len}-byte leaf, got {total}"
+        );
     }
 }
