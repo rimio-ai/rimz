@@ -187,6 +187,10 @@ pub(super) enum ContinueStatus {
     AllLive {
         instance: String,
     },
+    NoRoles {
+        instance: String,
+        team: String,
+    },
     Available {
         instance: String,
         team: String,
@@ -311,6 +315,10 @@ impl CardActionsState {
                 team: cohort.team.clone(),
                 error: error.clone(),
             },
+            TeamSeatLoadState::Loaded(TeamSeats::Cells(_)) => ContinueStatus::NoRoles {
+                instance,
+                team: cohort.team.clone(),
+            },
             TeamSeatLoadState::Loaded(seats) => {
                 let statuses = cohort.seat_statuses(seats);
                 let total = statuses.len();
@@ -371,6 +379,11 @@ impl CardActionsState {
             ContinueStatus::AllLive { instance } => CardActionRow {
                 label: format!("Continue {instance}"),
                 right: "every seat live".to_owned(),
+                muted: true,
+            },
+            ContinueStatus::NoRoles { instance, .. } => CardActionRow {
+                label: format!("Continue {instance}"),
+                right: "no named roles".to_owned(),
                 muted: true,
             },
             ContinueStatus::Available {
@@ -471,6 +484,9 @@ impl CardActionsState {
             ContinueStatus::AllLive { instance } => {
                 CardActionInvoke::Muted(format!("every {instance} seat is live; nothing to reopen"))
             }
+            ContinueStatus::NoRoles { instance, .. } => CardActionInvoke::Muted(format!(
+                "{instance} has no named roles; Continue reopens seats by role"
+            )),
             ContinueStatus::LaneNotWorktree {
                 instance,
                 in_room_checkout,
@@ -521,7 +537,7 @@ impl CardActionsState {
         let title = rows[1].label.clone();
         let body = match self.continue_status() {
             ContinueStatus::Available { team, lane, .. } => format!(
-                "Resumes {team}'s closed seats in {lane} from their saved sessions, or starts a seat fresh when it has nothing to resume, each in its own tab. Live seats stay as they are. Sends no prompt."
+                "Resumes {team}'s closed seats in {lane} from their saved sessions, or starts a seat fresh when it has nothing to resume, each in its own background tab. Live seats stay as they are. Sends no prompt."
             ),
             ContinueStatus::NotTeamSeat => format!(
                 "{} is not a team seat; there is no team cohort to continue.",
@@ -530,6 +546,9 @@ impl CardActionsState {
             ContinueStatus::AllLive { instance } => {
                 format!("Every seat of {instance} is already live. Nothing needs to be reopened.")
             }
+            ContinueStatus::NoRoles { instance, team } => format!(
+                "Team {team} declares no roles, so no command names one seat of {instance}. Continue reopens seats by role."
+            ),
             ContinueStatus::LaneNotWorktree {
                 instance,
                 in_room_checkout,

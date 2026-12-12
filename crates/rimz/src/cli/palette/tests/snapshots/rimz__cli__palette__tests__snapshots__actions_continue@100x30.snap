@@ -10,8 +10,8 @@ expression: buffer_text(&buffer)
 ▶  Continue forge#palette-seams        2 of 3 seats live  │ palette-seams from their saved
                                                           │ sessions, or starts a seat fresh when
                                                           │ it has nothing to resume, each in its
-                                                          │ own tab. Live seats stay as they are.
-                                                          │ Sends no prompt.
+                                                          │ own background tab. Live seats stay as
+                                                          │ they are. Sends no prompt.
                                                           │ ───────────────────────────────────────
                                                           │   seats   coder     live
                                                           │           scout     live
@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents forge.reviewer --continue -w palette-seams                      ⏎ continue  esc back
+ $ rimz agents forge.reviewer --continue -w palette-seams --bg                 ⏎ continue  esc back

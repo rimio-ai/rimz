@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  forge#palette-seams · reviewer closed
- $ rimz agents forge.rev…ntinue -w palette-seams  ⏎ continue
+ $ rimz agents forge.rev…e -w palette-seams --bg  ⏎ continue
