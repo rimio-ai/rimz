@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                     rimz-7552
+ █                                                        3
+ NEEDS YOU                                               0
+ ⑂ main ✓
+ ⢿ @ux-palette-r4  claude  palette UX round 4
+ ○ @deft-forge     codex   ralph schema                 3h
+ CLOSED                                                  1
+▶– @bold-sprout    claude  old probe worktree          14h
+
+
+
+
+
+
+ – closed 14h · its worktree old-probe is gone
+ $ rimz agents resume @gone-wt-01 --bg        worktree gone

@@ -910,15 +910,7 @@ fn render_agent_row(
         (rem, 0, 0)
     };
 
-    let (primary_text, label_shift) = if card.pane.is_none() {
-        (format!("↳ {}", card.label), 2usize)
-    } else {
-        (card.label.clone(), 0usize)
-    };
-    let label_indices: Vec<usize> = indices_for(highlight, MatchField::Card(CardField::Label))
-        .iter()
-        .map(|&idx| idx + label_shift)
-        .collect();
+    let label_indices = indices_for(highlight, MatchField::Card(CardField::Label));
     let handle_style = if card.unread {
         primary_style.add_modifier(Modifier::BOLD)
     } else {
@@ -929,10 +921,10 @@ fn render_agent_row(
         content_x,
         y,
         handle_w,
-        &primary_text,
+        &card.label,
         handle_style,
         match_style,
-        &label_indices,
+        label_indices,
     );
 
     if kind_w > 0 && !card.kind.is_empty() {

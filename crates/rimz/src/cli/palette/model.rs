@@ -1998,16 +1998,9 @@ fn card_entry(card: &Candidate, highlight: Option<MatchHighlight>) -> Entry {
         command_muted_suffix: None,
         continue_launch: None,
         highlight,
-        action: Some(if card.pane.is_some() {
-            Action {
-                args: vec!["pane".into(), "focus".into(), card.target.clone()],
-                effect: Effect::Act,
-            }
-        } else {
-            Action {
-                args: vec!["agents".into(), "resume".into(), format!("@{}", card.id)],
-                effect: Effect::Act,
-            }
+        action: Some(Action {
+            args: vec!["pane".into(), "focus".into(), card.target.clone()],
+            effect: Effect::Act,
         }),
     }
 }

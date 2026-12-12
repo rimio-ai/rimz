@@ -838,211 +838,152 @@ pub(super) fn target_actions(
             }
         }
         ActionTarget::LiveCard(card) => {
-            if card.pane.is_some() {
-                let focus_right = if card.agent && !card.worktree.is_empty() {
-                    format!("#{}", card.worktree)
-                } else {
-                    card.pane
-                        .as_ref()
-                        .map_or_else(String::new, ToString::to_string)
-                };
-                actions.push(command_target_action(
-                    TargetActionKind::GoToPane,
-                    true,
-                    "Go to pane",
-                    focus_right,
-                    Some("go to pane"),
-                    "pane focus",
-                    Action {
-                        args: vec!["pane".into(), "focus".into(), card.target.clone()],
-                        effect: Effect::Act,
-                    },
-                    format!("Focuses {}'s pane and closes the palette.", card.label),
-                    None,
-                ));
-                actions.push(build_new_here_action(target));
-                if card.agent {
-                    if let Some(cohort) = card.cohort.as_ref() {
-                        actions.push(build_continue_action(
-                            &card.label,
-                            cohort,
-                            &card.place,
-                            team_load,
-                        ));
-                    }
-                    actions.push(command_target_action(
-                        TargetActionKind::Show,
-                        true,
-                        "Show",
-                        "report in this terminal".to_owned(),
-                        Some("print it"),
-                        "agents show",
-                        Action {
-                            args: vec!["agents".into(), "show".into(), card.target.clone()],
-                            effect: Effect::Show,
-                        },
-                        format!(
-                            "Prints {}'s status, asks and its last six turns in this terminal. A key closes it.",
-                            card.label
-                        ),
-                        None,
-                    ));
-                    actions.push(command_target_action(
-                        TargetActionKind::Logs,
-                        true,
-                        "Logs",
-                        "last 40 entries".to_owned(),
-                        Some("print it"),
-                        "agents logs -n 40",
-                        Action {
-                            args: vec![
-                                "agents".into(),
-                                "logs".into(),
-                                card.target.clone(),
-                                "-n".into(),
-                                "40".into(),
-                            ],
-                            effect: Effect::Show,
-                        },
-                        format!(
-                            "Prints {}'s last 40 transcript entries in this terminal.",
-                            card.label
-                        ),
-                        None,
-                    ));
-                    if card.compact {
-                        let right = card
-                            .context_percent
-                            .map_or_else(String::new, |pct| format!("context {pct}%"));
-                        actions.push(command_target_action(
-                            TargetActionKind::Compact,
-                            true,
-                            "Compact",
-                            right,
-                            Some("compact"),
-                            "agents compact",
-                            Action {
-                                args: vec!["agents".into(), "compact".into(), card.target.clone()],
-                                effect: Effect::Act,
-                            },
-                            format!("Condenses {}'s context window now.", card.label),
-                            None,
-                        ));
-                    }
-                    actions.push(command_target_action(
-                        TargetActionKind::Restart,
-                        true,
-                        "Restart",
-                        "same session, same pane".to_owned(),
-                        Some("restart"),
-                        "agents restart",
-                        Action {
-                            args: vec!["agents".into(), "restart".into(), card.target.clone()],
-                            effect: Effect::Act,
-                        },
-                        format!(
-                            "Replaces {}'s process in its pane and resumes the same provider session when it can, else starts fresh.",
-                            card.label
-                        ),
-                        None,
-                    ));
-                    let stop_body = if card.resumable {
-                        format!(
-                            "Stops {} and its children and closes its pane. Its session stays resumable: it moves to CLOSED, where ⏎ reopens it.",
-                            card.label
-                        )
-                    } else {
-                        format!("Stops {} and its children and closes its pane.", card.label)
-                    };
-                    let stop_warn =
-                        (!card.resumable).then_some("no saved conversation: it cannot be reopened");
-                    actions.push(command_target_action(
-                        TargetActionKind::Stop,
-                        true,
-                        "Stop",
-                        "closes its pane".to_owned(),
-                        Some("stop"),
-                        "agents stop",
-                        Action {
-                            args: vec!["agents".into(), "stop".into(), card.target.clone()],
-                            effect: Effect::Act,
-                        },
-                        stop_body,
-                        stop_warn,
+            let focus_right = if card.agent && !card.worktree.is_empty() {
+                format!("#{}", card.worktree)
+            } else {
+                card.pane
+                    .as_ref()
+                    .map_or_else(String::new, ToString::to_string)
+            };
+            actions.push(command_target_action(
+                TargetActionKind::GoToPane,
+                true,
+                "Go to pane",
+                focus_right,
+                Some("go to pane"),
+                "pane focus",
+                Action {
+                    args: vec!["pane".into(), "focus".into(), card.target.clone()],
+                    effect: Effect::Act,
+                },
+                format!("Focuses {}'s pane and closes the palette.", card.label),
+                None,
+            ));
+            actions.push(build_new_here_action(target));
+            if card.agent {
+                if let Some(cohort) = card.cohort.as_ref() {
+                    actions.push(build_continue_action(
+                        &card.label,
+                        cohort,
+                        &card.place,
+                        team_load,
                     ));
                 }
                 actions.push(command_target_action(
-                    TargetActionKind::PaneCapture,
-                    false,
-                    "Capture pane",
-                    String::new(),
+                    TargetActionKind::Show,
+                    true,
+                    "Show",
+                    "report in this terminal".to_owned(),
                     Some("print it"),
-                    "pane capture",
+                    "agents show",
                     Action {
-                        args: vec!["pane".into(), "capture".into(), card.target.clone()],
+                        args: vec!["agents".into(), "show".into(), card.target.clone()],
                         effect: Effect::Show,
                     },
-                    format!("Prints {}'s pane contents in this terminal.", card.label),
+                    format!(
+                        "Prints {}'s status, asks and its last six turns in this terminal. A key closes it.",
+                        card.label
+                    ),
                     None,
                 ));
-            } else {
                 actions.push(command_target_action(
-                    TargetActionKind::Reopen,
+                    TargetActionKind::Logs,
                     true,
-                    "Reopen",
-                    "in its parent's zone".to_owned(),
-                    Some("reopen"),
-                    "agents resume",
+                    "Logs",
+                    "last 40 entries".to_owned(),
+                    Some("print it"),
+                    "agents logs -n 40",
                     Action {
-                        args: vec!["agents".into(), "resume".into(), format!("@{}", card.id)],
-                        effect: Effect::Act,
+                        args: vec![
+                            "agents".into(),
+                            "logs".into(),
+                            card.target.clone(),
+                            "-n".into(),
+                            "40".into(),
+                        ],
+                        effect: Effect::Show,
                     },
-                    format!("Reopens {} in its parent's subagent zone.", card.label),
+                    format!(
+                        "Prints {}'s last 40 transcript entries in this terminal.",
+                        card.label
+                    ),
                     None,
                 ));
-                if card.agent {
+                if card.compact {
+                    let right = card
+                        .context_percent
+                        .map_or_else(String::new, |pct| format!("context {pct}%"));
                     actions.push(command_target_action(
-                        TargetActionKind::Show,
+                        TargetActionKind::Compact,
                         true,
-                        "Show",
-                        "report in this terminal".to_owned(),
-                        Some("print it"),
-                        "agents show",
+                        "Compact",
+                        right,
+                        Some("compact"),
+                        "agents compact",
                         Action {
-                            args: vec!["agents".into(), "show".into(), card.target.clone()],
-                            effect: Effect::Show,
+                            args: vec!["agents".into(), "compact".into(), card.target.clone()],
+                            effect: Effect::Act,
                         },
-                        format!(
-                            "Prints {}'s status, asks and its last six turns in this terminal. A key closes it.",
-                            card.label
-                        ),
-                        None,
-                    ));
-                    actions.push(command_target_action(
-                        TargetActionKind::Logs,
-                        true,
-                        "Logs",
-                        "last 40 entries".to_owned(),
-                        Some("print it"),
-                        "agents logs -n 40",
-                        Action {
-                            args: vec![
-                                "agents".into(),
-                                "logs".into(),
-                                card.target.clone(),
-                                "-n".into(),
-                                "40".into(),
-                            ],
-                            effect: Effect::Show,
-                        },
-                        format!(
-                            "Prints {}'s last 40 transcript entries in this terminal.",
-                            card.label
-                        ),
+                        format!("Condenses {}'s context window now.", card.label),
                         None,
                     ));
                 }
+                actions.push(command_target_action(
+                    TargetActionKind::Restart,
+                    true,
+                    "Restart",
+                    "same session, same pane".to_owned(),
+                    Some("restart"),
+                    "agents restart",
+                    Action {
+                        args: vec!["agents".into(), "restart".into(), card.target.clone()],
+                        effect: Effect::Act,
+                    },
+                    format!(
+                        "Replaces {}'s process in its pane and resumes the same provider session when it can, else starts fresh.",
+                        card.label
+                    ),
+                    None,
+                ));
+                let stop_body = if card.resumable {
+                    format!(
+                        "Stops {} and its children and closes its pane. Its session stays resumable: it moves to CLOSED, where ⏎ reopens it.",
+                        card.label
+                    )
+                } else {
+                    format!("Stops {} and its children and closes its pane.", card.label)
+                };
+                let stop_warn =
+                    (!card.resumable).then_some("no saved conversation: it cannot be reopened");
+                actions.push(command_target_action(
+                    TargetActionKind::Stop,
+                    true,
+                    "Stop",
+                    "closes its pane".to_owned(),
+                    Some("stop"),
+                    "agents stop",
+                    Action {
+                        args: vec!["agents".into(), "stop".into(), card.target.clone()],
+                        effect: Effect::Act,
+                    },
+                    stop_body,
+                    stop_warn,
+                ));
             }
+            actions.push(command_target_action(
+                TargetActionKind::PaneCapture,
+                false,
+                "Capture pane",
+                String::new(),
+                Some("print it"),
+                "pane capture",
+                Action {
+                    args: vec!["pane".into(), "capture".into(), card.target.clone()],
+                    effect: Effect::Show,
+                },
+                format!("Prints {}'s pane contents in this terminal.", card.label),
+                None,
+            ));
         }
     }
     actions
