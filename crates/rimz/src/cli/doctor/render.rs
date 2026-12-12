@@ -2691,47 +2691,49 @@ fn render_loop(w: &mut impl Write, loop_tasks: &LoopTasks, tally: &mut Tally) ->
             continue;
         }
         visible += 1;
+        let display_name = rimz::packs::one_line(&row.name);
+        let display_when = rimz::packs::one_line(&row.when);
         let badge = if !row.valid {
-            let fix = if rimz::config::has_absolute_task_root(std::path::Path::new(&row.root)) {
+            let fix = if let Some(fix) = &row.fix {
+                rimz::packs::one_line(fix)
+            } else if rimz::config::has_absolute_task_root(std::path::Path::new(&row.root)) {
                 "repair the task's trigger or action in loop.toml, then inspect `rimz loop list`"
                     .to_owned()
             } else {
                 format!(
-                    "set `root` to an absolute path in loop.toml, or remove the task with `rimz loop remove {}`",
-                    row.name
+                    "set `root` to an absolute path in loop.toml, or remove the task with `rimz loop remove {display_name}`"
                 )
             };
             counted(
                 tally,
                 Severity::Problem,
-                format!("{}: {}", row.name, row.when),
+                format!("{display_name}: {display_when}"),
                 fix,
             )
         } else if unscheduled {
             tally.record_subject(
                 Severity::Warning,
                 format!(
-                    "{} has no scheduler: no room is open for its root and the loop timer is not active",
-                    row.name
+                    "{display_name} has no scheduler: no room is open for its root and the loop timer is not active"
                 ),
                 "run `rimz loop timer install`, then `rimz loop timer status`, or `rimz start` in the task's root",
-                format!("{} (no scheduler)", row.name),
+                format!("{display_name} (no scheduler)"),
             );
             let (glyph, style) = Severity::Warning.parts();
             cell(glyph).fg(style)
         } else {
             badge(Health::Info)
         };
-        let mut when = row.when.clone();
+        let mut when = display_when;
         for held in &row.holds_worktrees {
             when.push_str(&format!(" · holds worktree {}", held.name));
         }
         table.row([
             badge,
-            cell(&row.name).fg(palette::accent()),
-            cell(&row.spec),
+            cell(&display_name).fg(palette::accent()),
+            cell(rimz::packs::one_line(&row.spec)),
             cell(when),
-            cell(home_relative(&row.root)).fg(palette::body()),
+            cell(rimz::packs::one_line(&home_relative(&row.root))).fg(palette::body()),
             if row.room_open {
                 cell("room open").fg(palette::good())
             } else {

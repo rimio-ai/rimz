@@ -2211,6 +2211,7 @@ fn loop_worktree_holders_render_without_audit_and_do_not_raise_tally() {
                 path: "/trees/renamed-directory".into(),
                 name: "followup".into(),
             }],
+            fix: None,
         }],
         timer: LoopTimer::NotInstalled,
         unscheduled: Vec::new(),
@@ -2335,6 +2336,7 @@ fn loop_section_lists_tasks_and_flags_invalid_ones() {
                 valid: true,
                 room_open: true,
                 holds_worktrees: Vec::new(),
+                fix: None,
             },
             LoopTaskRow {
                 name: "broken".to_owned(),
@@ -2344,6 +2346,7 @@ fn loop_section_lists_tasks_and_flags_invalid_ones() {
                 valid: false,
                 room_open: false,
                 holds_worktrees: Vec::new(),
+                fix: None,
             },
         ],
         timer: LoopTimer::NotInstalled,
@@ -2370,6 +2373,62 @@ fn loop_section_lists_tasks_and_flags_invalid_ones() {
     assert!(
         out.contains("rimz loop list"),
         "the installed-state hint is present:\n{out}"
+    );
+}
+
+#[test]
+fn loop_section_escapes_control_chars_and_newlines_in_task_name_and_fix() {
+    let raw_name = "x\u{1b}[2J\nFAKE";
+    let escaped = r"x\u{1b}[2J\nFAKE";
+    let loop_tasks = LoopTasks {
+        tasks: vec![LoopTaskRow {
+            name: raw_name.to_owned(),
+            spec: "<invalid>".to_owned(),
+            when: format!("invalid: bad name `{raw_name}`"),
+            root: "/home/you/code/app".to_owned(),
+            valid: false,
+            room_open: false,
+            holds_worktrees: Vec::new(),
+            fix: Some(format!(
+                "repair or remove `[tasks.{raw_name}]` in /repo/.rimz/config.toml"
+            )),
+        }],
+        timer: LoopTimer::NotInstalled,
+        unscheduled: Vec::new(),
+        record_error: None,
+        throttle_errors: Vec::new(),
+        throttle_holds: Vec::new(),
+    };
+    let mut tally = Tally::default();
+    let mut buf = Vec::new();
+    render_loop(&mut buf, &loop_tasks, &mut tally).unwrap();
+    let rendered = String::from_utf8(buf).unwrap();
+    assert!(
+        !rendered.contains("\u{1b}[2J"),
+        "raw ESC leaked into render_loop:\n{rendered:?}"
+    );
+    assert!(
+        !rendered.lines().any(|line| line.starts_with("FAKE")),
+        "forged newline leaked into render_loop:\n{rendered}"
+    );
+    assert!(rendered.contains(escaped), "{rendered}");
+    assert_eq!(tally.alarms.len(), 1);
+    let alarm = &tally.alarms[0];
+    assert!(
+        !alarm.text.contains('\u{1b}') && !alarm.text.contains('\n'),
+        "{:?}",
+        alarm.text
+    );
+    assert!(
+        !alarm.fix.contains('\u{1b}') && !alarm.fix.contains('\n'),
+        "{:?}",
+        alarm.fix
+    );
+    assert!(alarm.text.contains(escaped), "{}", alarm.text);
+    assert!(
+        alarm.fix.contains(&format!("[tasks.{escaped}]")),
+        "{}",
+        alarm.fix
     );
 }
 
@@ -3115,6 +3174,7 @@ fn loop_section_reports_scheduler_coverage() {
                 valid: true,
                 room_open: false,
                 holds_worktrees: Vec::new(),
+                fix: None,
             }],
             timer,
             unscheduled,

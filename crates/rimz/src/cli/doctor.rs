@@ -114,7 +114,7 @@ fn collect_report(
             (accounts, agents)
         });
         let plugins = progress.spawn(scope, "agent plugins", agents::collect_plugins);
-        let loop_tasks = progress.spawn(scope, "loop tasks", collect_loop);
+        let loop_tasks = progress.spawn(scope, "loop tasks", || collect_loop(ws));
         let lsp = progress.spawn(scope, "lsp", || collect_lsp(ws, globals));
         let remote_control = progress.spawn(scope, "remote control", || {
             runtime::collect_remote_control(ws.map(|ws| ws.project_root.as_path()))
@@ -429,7 +429,7 @@ fn config_file_error_detail(
 /// The loop tasks from config plus transient instance state. Read-only and
 /// workspace-independent: it surfaces the scheduled-execution surface this box
 /// carries, including live clock tasks without a scheduler.
-fn collect_loop() -> model::LoopTasks {
+fn collect_loop(ws: Option<&rimz::ResolvedWorkspace>) -> model::LoopTasks {
     use super::loop_timer::{self, TimerStatus};
     use rimz::harness::schedule::arming;
     use rimz::harness::schedule::catalog::{TaskCatalog, TaskSource, workspace_instance_roots};
@@ -486,7 +486,7 @@ fn collect_loop() -> model::LoopTasks {
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    let rows = machine
+    let mut rows: Vec<model::LoopTaskRow> = machine
         .visible()
         .iter()
         .chain(instances.iter().map(|(name, task)| (name, task)))
@@ -547,6 +547,7 @@ fn collect_loop() -> model::LoopTasks {
                     .into_iter()
                     .map(|(path, name)| model::HeldWorktree { path, name })
                     .collect(),
+                fix: None,
             }
         })
         .chain(
@@ -565,10 +566,70 @@ fn collect_loop() -> model::LoopTasks {
                         valid: false,
                         room_open: false,
                         holds_worktrees: Vec::new(),
+                        fix: None,
                     })
                 }),
         )
         .collect();
+    let mut seen_roots = std::collections::BTreeSet::new();
+    let mut project_roots = Vec::new();
+    for root in ws
+        .map(|ws| ws.project_root.clone())
+        .into_iter()
+        .chain(workspace_instance_roots())
+        .chain(
+            rimz::workspace::known_workspaces_read_only()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|room| room.project_root),
+        )
+        .chain(rimz::trust::granted_roots().unwrap_or_default())
+    {
+        let canonical = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        if seen_roots.insert(canonical) {
+            project_roots.push(root);
+        }
+    }
+    let rimz_home = rimz::disk::paths::rimz_home();
+    for root in project_roots {
+        let room_open = *rooms.entry(root.clone()).or_insert_with_key(|root| {
+            rimz::RuntimePaths::for_project_root(root)
+                .is_ok_and(|runtime| rimz::sidebar::fresh_sidebar_present(&runtime))
+        });
+        let failures = rimz::config::effective::project_task_failures(&root, &rimz_home);
+        if let Some(detail) = failures.load_error {
+            rows.push(model::LoopTaskRow {
+                name: ".rimz/config.toml".to_owned(),
+                spec: "<invalid>".to_owned(),
+                when: format!("invalid: {detail}"),
+                root: root.display().to_string(),
+                valid: false,
+                room_open,
+                holds_worktrees: Vec::new(),
+                fix: Some(format!(
+                    "repair {}, then inspect `rimz loop list`",
+                    rimz::packs::one_line(&failures.config_path.display().to_string())
+                )),
+            });
+        }
+        for (name, reason) in failures.refused_rows {
+            let fix = format!(
+                "repair or remove `[tasks.{}]` in {}",
+                rimz::packs::one_line(&name),
+                rimz::packs::one_line(&failures.config_path.display().to_string())
+            );
+            rows.push(model::LoopTaskRow {
+                name,
+                spec: "<invalid>".to_owned(),
+                when: format!("invalid: {reason}"),
+                root: root.display().to_string(),
+                valid: false,
+                room_open,
+                holds_worktrees: Vec::new(),
+                fix: Some(fix),
+            });
+        }
+    }
     let tasks = machine
         .visible()
         .iter()
