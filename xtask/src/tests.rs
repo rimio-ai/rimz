@@ -282,6 +282,36 @@ fn support_report_is_a_first_class_no_arg_task() {
 }
 
 #[test]
+fn sample_trim_is_registered_with_check_and_selector_arguments() {
+    assert!(task_info("sample-trim").is_some());
+    assert!(task_accepts_args("sample-trim"));
+    assert_eq!(
+        parse_args(&args(&["sample-trim"])).unwrap(),
+        Action::Run {
+            task: "sample-trim",
+            args: &[],
+        },
+    );
+    for argv in [
+        args(&["sample-trim", "--check"]),
+        args(&["sample-trim", "codex/0.163.0"]),
+        args(&["sample-trim", "--check", "codex/0.163.0"]),
+    ] {
+        assert_eq!(
+            parse_args(&argv).unwrap(),
+            Action::Run {
+                task: "sample-trim",
+                args: &argv[1..],
+            },
+        );
+    }
+    assert_eq!(
+        parse_args(&args(&["sample-trim", "--help"])).unwrap(),
+        Action::Help(Some("sample-trim")),
+    );
+}
+
+#[test]
 fn fmt_accepts_whole_tree_fix_and_staged_modes() {
     assert!(task_info("fmt").is_some());
     assert_eq!(
@@ -359,6 +389,9 @@ fn reenter_decision_covers_test_tasks_default_help_non_test_and_in_session() {
         (&["ci"], true),
         (&["loop-tests"], true),
         (&["support-report"], true),
+        (&["sample-trim"], true),
+        (&["sample-trim", "--check"], true),
+        (&["sample-trim", "codex/0.163.0"], true),
         // Help requests never re-enter.
         (&["-h"], false),
         (&["--help"], false),
@@ -369,6 +402,7 @@ fn reenter_decision_covers_test_tasks_default_help_non_test_and_in_session() {
         (&["ci", "--help"], false),
         (&["stress", "--help"], false),
         (&["support-report", "--help"], false),
+        (&["sample-trim", "--help"], false),
         (&["cross-check", "--help"], false),
         // Non-test tasks never re-enter.
         (&["check"], false),

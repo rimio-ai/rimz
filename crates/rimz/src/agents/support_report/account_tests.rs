@@ -364,6 +364,7 @@ fn codex_account_status_sample(clock_epoch: Timestamp) -> Sample {
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -497,6 +498,7 @@ fn claude_account_status_sample(clock_epoch: Timestamp) -> Sample {
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -620,6 +622,7 @@ fn antigravity_account_status_sample(clock_epoch: Timestamp) -> Sample {
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -858,6 +861,7 @@ fn unmatched_account_probes_fail_offline_without_spawning_or_observing() {
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -914,6 +918,7 @@ fn unmatched_account_probes_fail_offline_without_spawning_or_observing() {
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -969,6 +974,7 @@ fn ambient_env_adapters_are_refused_loudly_without_probing() {
             clock_epoch: epoch,
             workspace: "/workspace/sample".to_owned(),
             permission_mode: None,
+            trim_stamp: None,
             steps: vec![
                 Step::Input(InputStep {
                     offset_ms: 0,
@@ -1287,6 +1293,7 @@ fn codex_billing_mode_sample(clock_epoch: Timestamp) -> Sample {
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -1342,6 +1349,7 @@ fn claude_billing_mode_sample(clock_epoch: Timestamp) -> Sample {
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -1396,6 +1404,7 @@ fn claude_signed_out_sample(clock_epoch: Timestamp) -> Sample {
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -1451,6 +1460,7 @@ fn codex_other_rate_window_sample(clock_epoch: Timestamp) -> Sample {
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -1513,6 +1523,7 @@ fn claude_model_sub_limit_sample(clock_epoch: Timestamp) -> Sample {
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -1603,6 +1614,7 @@ fn claude_extra_credits_sample(clock_epoch: Timestamp) -> Sample {
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -1666,6 +1678,7 @@ fn codex_extra_credits_sample(clock_epoch: Timestamp) -> Sample {
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -1758,6 +1771,7 @@ fn claude_gateway_spend_limit_sample(clock_epoch: Timestamp) -> Sample {
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -1816,6 +1830,7 @@ fn claude_lapsed_subscription_sample(clock_epoch: Timestamp) -> Sample {
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -1882,6 +1897,7 @@ fn claude_credential_switch_sample(clock_epoch: Timestamp) -> Sample {
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -2075,6 +2091,7 @@ fn codex_credential_switch_drop_sample(clock_epoch: Timestamp) -> Sample {
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -2180,6 +2197,7 @@ fn claude_prompt_cache_countdown_sample(clock_epoch: Timestamp) -> Sample {
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -2211,6 +2229,7 @@ fn codex_prompt_cache_countdown_sample(clock_epoch: Timestamp) -> Sample {
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -2288,6 +2307,7 @@ fn billing_mode_requires_both_modes_and_rejects_unknown_default_false() {
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -2368,6 +2388,7 @@ fn signed_out_status_observes_explicit_logout_and_rejects_unavailable_or_missing
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -2412,6 +2433,7 @@ fn signed_out_status_observes_explicit_logout_and_rejects_unavailable_or_missing
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -2453,6 +2475,7 @@ fn signed_out_status_observes_explicit_logout_and_rejects_unavailable_or_missing
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -2674,6 +2697,7 @@ fn extra_credits_observes_provider_amounts_and_rejects_disabled_bare_ceiling_or_
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -3310,6 +3334,7 @@ fn prompt_cache_countdown_observes_clock_with_request_and_rejects_ttl_only_or_of
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -3353,6 +3378,7 @@ fn prompt_cache_countdown_observes_clock_with_request_and_rejects_ttl_only_or_of
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -3523,6 +3549,7 @@ fn failed_reprobe_retains_last_known_login_status() {
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -3590,6 +3617,7 @@ fn trait_default_probe_account_without_sign_out_step_does_not_observe_signed_out
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -4175,6 +4203,7 @@ fn opencode_sqlite_database_replay_folds_account_and_walks_history() {
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
         permission_mode: None,
+        trim_stamp: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,

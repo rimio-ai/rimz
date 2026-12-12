@@ -304,6 +304,7 @@ const PRESSURE_ROOT_ENV: &str = "RIMZ_TEST_PRESSURE_ROOT";
 /// Regeneration switch passed only by `cargo xtask support-report` in its own
 /// sandbox env; plain `test` and `gate` sandboxes scrub any ambient value.
 pub(crate) const SUPPORT_REPORT_ENV: &str = "RIMZ_SUPPORT_REPORT";
+pub(crate) const SAMPLE_TRIM_ENV: &str = "RIMZ_SAMPLE_TRIM";
 
 const SKIP_NAMES_SHOWN: usize = 5;
 

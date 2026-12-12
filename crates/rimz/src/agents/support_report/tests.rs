@@ -14497,6 +14497,7 @@ fn replay_context_reading_case(case: &ContextReadingCase) -> super::collector::C
                     .expect("fixture clock epoch is valid RFC 3339"),
                 workspace: "/workspace/sample".to_owned(),
                 permission_mode: None,
+                trim_stamp: None,
                 steps,
             };
             let replayed = super::collector::replay_sample_with_prices_json(&sample, None)

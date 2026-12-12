@@ -381,6 +381,7 @@ pub(crate) use scenarios::SCENARIOS;
 pub(crate) const PROVIDER_HOME_TOKEN: &str = "{{provider_home}}";
 pub(crate) const HOME_TOKEN: &str = "{{home}}";
 pub(crate) const WORKSPACE_TOKEN: &str = "{{workspace}}";
+pub(crate) const TRIM_STAMP_LEN: usize = 16;
 
 /// How a sample's native payloads were grounded at [`Sample::version`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -404,6 +405,8 @@ pub(crate) struct Sample {
     pub workspace: String,
     #[serde(default)]
     pub permission_mode: Option<PermissionMode>,
+    #[serde(default)]
+    pub trim_stamp: Option<String>,
     pub steps: Vec<Step>,
 }
 
@@ -1705,6 +1708,16 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
             sample.adapter
         )));
     }
+    if let Some(stamp) = &sample.trim_stamp
+        && (stamp.len() != TRIM_STAMP_LEN
+            || !stamp
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()))
+    {
+        return Err(SampleErr::Invalid(format!(
+            "trim_stamp must be {TRIM_STAMP_LEN} lowercase hex characters, got `{stamp}`"
+        )));
+    }
 
     let mut materialized = BTreeSet::new();
     let mut referenced = Vec::new();
@@ -2362,7 +2375,84 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
             )));
         }
     }
+    if sample.adapter == "antigravity" && sample.provenance == Provenance::Captured {
+        let mismatches = antigravity_step_count_mismatches(sample);
+        let exempt = sample.version == "1.5.29"
+            && ANTIGRAVITY_STEP_COUNT_EXEMPTIONS
+                .iter()
+                .any(|(scenario, _)| *scenario == sample.scenario);
+        if exempt {
+            if mismatches.is_empty() {
+                return Err(SampleErr::Invalid(format!(
+                    "exempt as {} but every PreInvocation matches; drop the exemption",
+                    sample.scenario
+                )));
+            }
+        } else if !mismatches.is_empty() {
+            return Err(SampleErr::Invalid(mismatches.join("; ")));
+        }
+    }
     Ok(())
+}
+
+pub(super) const ANTIGRAVITY_STEP_COUNT_EXEMPTIONS: [(&str, &str); 3] = [
+    (
+        "conversation_rewind",
+        "a rewind truncates the transcript, so the count drops below the rows already staged",
+    ),
+    (
+        "same_pane_fork",
+        "a fork counts the parent's steps while its own transcript starts empty",
+    ),
+    (
+        "side_question",
+        "a side conversation counts the main conversation's steps",
+    ),
+];
+
+pub(super) fn antigravity_step_count_mismatches(sample: &Sample) -> Vec<String> {
+    let mut staged: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
+    let mut mismatches = Vec::new();
+    for (index, step) in sample.steps.iter().enumerate() {
+        let Step::Input(input) = step else {
+            continue;
+        };
+        match &input.channel {
+            ChannelInput::Transcript { path, rows } => {
+                let indexes = staged.entry(path.as_str()).or_default();
+                indexes.extend(rows.iter().map(|row| {
+                    row.get("step_index")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(u64::MAX)
+                }));
+            }
+            ChannelInput::Hook { event, payload } if event == "PreInvocation" => {
+                let transcript = payload
+                    .get("transcriptPath")
+                    .and_then(Value::as_str)
+                    .and_then(|path| path.strip_prefix(PROVIDER_HOME_TOKEN))
+                    .map(|path| path.trim_start_matches('/'));
+                let expected = payload.get("initialNumSteps").and_then(Value::as_u64);
+                let (Some(transcript), Some(expected)) = (transcript, expected) else {
+                    mismatches.push(format!(
+                        "step {index}: PreInvocation lacks a provider-home transcriptPath or initialNumSteps"
+                    ));
+                    continue;
+                };
+                let indexes = staged
+                    .get(transcript)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                if !indexes.iter().copied().eq(0..expected) {
+                    mismatches.push(format!(
+                        "step {index}: initialNumSteps {expected}, staged step_index {indexes:?} in {transcript}"
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    mismatches
 }
 
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), SampleErr> {

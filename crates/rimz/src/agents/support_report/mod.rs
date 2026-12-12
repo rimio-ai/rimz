@@ -10,6 +10,8 @@ mod collector;
 mod history_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod trim_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

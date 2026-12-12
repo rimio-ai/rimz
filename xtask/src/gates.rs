@@ -1439,6 +1439,7 @@ pub(crate) fn test(root: &Path, args: &[String]) -> Result<()> {
 }
 
 const SUPPORT_REPORT_TEST: &str = "checked_in_support_report_matches_replay";
+const SAMPLE_TRIM_TEST: &str = "checked_in_samples_are_minimal";
 
 pub(crate) fn support_report(root: &Path) -> Result<()> {
     let sandbox =
@@ -1456,6 +1457,73 @@ pub(crate) fn support_report(root: &Path) -> Result<()> {
         &|| None,
         "cargo xtask support-report",
     )
+}
+
+fn parse_sample_trim_args(root: &Path, args: &[String]) -> Result<(bool, Option<String>)> {
+    let mut check = false;
+    let mut selector: Option<String> = None;
+    for arg in args {
+        if arg == "--check" {
+            if check {
+                bail!("usage: cargo xtask sample-trim [--check] [<adapter>[/<version>]]");
+            }
+            check = true;
+            continue;
+        }
+        if arg.starts_with('-') {
+            bail!(
+                "unknown flag `{arg}`; usage: cargo xtask sample-trim [--check] [<adapter>[/<version>]]"
+            );
+        }
+        if selector.is_some() {
+            bail!("usage: cargo xtask sample-trim [--check] [<adapter>[/<version>]]");
+        }
+        let segments: Vec<&str> = arg.split('/').collect();
+        if segments.is_empty()
+            || segments.len() > 2
+            || arg.contains('\\')
+            || segments
+                .iter()
+                .any(|seg| seg.is_empty() || matches!(*seg, "." | ".."))
+        {
+            bail!("invalid sample selector `{arg}`; expected `<adapter>` or `<adapter>/<version>`");
+        }
+        let target_dir = root.join("crates/rimz/tests/samples").join(arg);
+        if !target_dir.is_dir() {
+            bail!(
+                "sample selector `{arg}` does not match a directory under crates/rimz/tests/samples"
+            );
+        }
+        selector = Some(arg.clone());
+    }
+    Ok((check, selector))
+}
+
+pub(crate) fn sample_trim(root: &Path, args: &[String]) -> Result<()> {
+    let (check, selector) = parse_sample_trim_args(root, args)?;
+    let mode = if check { "check" } else { "trim" };
+    let env_value = match &selector {
+        Some(sel) => format!("{mode}:{sel}"),
+        None => mode.to_owned(),
+    };
+    let sandbox =
+        HostSandbox::for_tests_with_env(root, crate::sandbox::SAMPLE_TRIM_ENV, &env_value)?;
+    let command = TestCommand {
+        names: vec![SAMPLE_TRIM_TEST.to_owned()],
+        forwarded: vec![
+            "--run-ignored".to_owned(),
+            "all".to_owned(),
+            "--no-capture".to_owned(),
+        ],
+        list: false,
+        deny_skips: false,
+    };
+    let invocation = if args.is_empty() {
+        "cargo xtask sample-trim".to_owned()
+    } else {
+        format!("cargo xtask sample-trim {}", args.join(" "))
+    };
+    run_named_tests(root, command, &sandbox, &|| None, &invocation)
 }
 
 fn str_refs(keys: &[String]) -> Vec<&str> {
@@ -1583,6 +1651,7 @@ fn run_named_tests(
     let filterset = exact_name_filterset(&command.names);
     let mut list_args = nextest_args("list");
     list_args.extend(nextest_profile_args(&command.forwarded));
+    list_args.extend(nextest_run_ignored_args(&command.forwarded));
     list_args.extend([
         "-E".to_owned(),
         filterset.clone(),
@@ -1725,6 +1794,32 @@ fn nextest_profile_args(args: &[String]) -> Vec<String> {
         index += 1;
     }
     profiles
+}
+
+fn nextest_run_ignored_args(args: &[String]) -> Vec<String> {
+    let mut forwarded = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        if arg == "--" {
+            break;
+        }
+        if arg == "--run-ignored" {
+            forwarded.push(arg.clone());
+            if let Some(value) = args.get(index + 1) {
+                forwarded.push(value.clone());
+                index += 2;
+            } else {
+                index += 1;
+            }
+            continue;
+        }
+        if arg.starts_with("--run-ignored=") {
+            forwarded.push(arg.clone());
+        }
+        index += 1;
+    }
+    forwarded
 }
 
 #[derive(Deserialize)]

@@ -165,6 +165,37 @@ fn only_a_support_report_sandbox_exports_and_keeps_support_report_update_env() {
 }
 
 #[test]
+fn only_a_sample_trim_sandbox_exports_and_keeps_sample_trim_env() {
+    let workspace = TempDir::new().unwrap();
+    let plain = HostSandbox::for_tests(workspace.path()).unwrap();
+    assert!(
+        plain
+            .command_env()
+            .iter()
+            .all(|(key, _)| *key != SAMPLE_TRIM_ENV)
+    );
+    let ambient = [std::ffi::OsString::from(SAMPLE_TRIM_ENV)];
+    assert_eq!(
+        test_removed_env(ambient.clone().into_iter(), &plain.env, &[]),
+        ["NO_COLOR", "INVOCATION_ID", SAMPLE_TRIM_ENV]
+    );
+
+    let trim =
+        HostSandbox::for_tests_with_env(workspace.path(), SAMPLE_TRIM_ENV, "trim:codex/0.163.0")
+            .unwrap();
+    assert_eq!(
+        trim.command_env()
+            .iter()
+            .find_map(|(key, value)| (*key == SAMPLE_TRIM_ENV).then_some(value)),
+        Some(&PathBuf::from("trim:codex/0.163.0"))
+    );
+    assert_eq!(
+        test_removed_env(ambient.into_iter(), &trim.env, &[]),
+        ["NO_COLOR", "INVOCATION_ID"]
+    );
+}
+
+#[test]
 fn only_a_test_sandbox_exports_unit_test_roots_and_its_runs_keep_them() {
     let workspace = TempDir::new().unwrap();
     let sandbox = HostSandbox::for_tests(workspace.path()).unwrap();
