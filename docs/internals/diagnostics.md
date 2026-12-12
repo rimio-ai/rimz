@@ -495,7 +495,7 @@ jq -r '[.kind, .agent_id, .context.session_name] | @tsv' live/agent_context/ctx.
 jq . live/agent_context/ctx.<digest>.json                                                # the full record
 ```
 
-The store's own view without the sidecar fold is the published checkpoint plus log tail ([store.md](./store.md#the-read-path)). Comparing it against the snapshot attributes a wrong figure to the rollup, the sidecar, or the fold. The renderer-side derivations a card dispute usually hinges on live on the view model: the gauge-source preference is [`AgentCard::context_gauge_percent`](../../crates/rimz/src/store/snapshot/row.rs), and the card shape is chosen by `CardStage` in [`agent_card/template.rs`](../../crates/rimz/src/sidebar_pane/render/sections/agent_card/template.rs).
+The store's own view without the sidecar fold is the published checkpoint plus log tail ([store.md](./store.md#the-read-path)). Comparing it against the snapshot attributes a wrong figure to the rollup, the sidecar, or the fold. The renderer-side derivations a card dispute usually hinges on live on the view model: the context measurement is [`AgentCard::context_fill`](../../crates/rimz/src/store/snapshot/row.rs), and the card shape is chosen by `CardStage` in [`agent_card/template.rs`](../../crates/rimz/src/sidebar_pane/render/sections/agent_card/template.rs).
 
 ## Off-box error reporting
 

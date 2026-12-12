@@ -519,27 +519,13 @@ enum ReadingRail {
     Durable,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct JoinedContextReading {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     occupancy_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     occupancy_pct: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     call: Option<AgentCurrentUsage>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     is_estimate: bool,
-    #[serde(skip)]
     rail: ReadingRail,
-}
-
-impl PartialEq for JoinedContextReading {
-    fn eq(&self, other: &Self) -> bool {
-        self.occupancy_tokens == other.occupancy_tokens
-            && self.occupancy_pct == other.occupancy_pct
-            && self.call == other.call
-            && self.is_estimate == other.is_estimate
-    }
 }
 
 impl JoinedContextReading {
@@ -603,6 +589,7 @@ pub struct ContextFill {
     window: Option<u64>,
     exact_percent: Option<f64>,
     display_percent: Option<u8>,
+    precise: bool,
     call: Option<CallSplit>,
 }
 
@@ -646,6 +633,7 @@ impl ContextFill {
                 window,
                 exact_percent,
                 display_percent,
+                precise: window.is_some(),
                 call,
             });
         }
@@ -662,6 +650,7 @@ impl ContextFill {
             window,
             exact_percent: Some(exact),
             display_percent: Some(floor_percent(exact)),
+            precise: exact.fract() != 0.0,
             call,
         })
     }
@@ -684,6 +673,7 @@ impl ContextFill {
                 window,
                 exact_percent,
                 display_percent,
+                precise: window.is_some(),
                 call,
             };
         }
@@ -700,8 +690,55 @@ impl ContextFill {
             window,
             exact_percent: exact,
             display_percent: exact.map(floor_percent),
+            precise: exact.is_some_and(|pct| pct.fract() != 0.0),
             call,
         }
+    }
+
+    pub(crate) fn from_tokens(tokens: u64, window: Option<u64>) -> Self {
+        let window = positive_window(window);
+        let (exact_percent, display_percent) = match window {
+            Some(window) => {
+                let (exact, display) = tokens_percent(tokens, window);
+                (Some(exact), Some(display))
+            }
+            None => (None, None),
+        };
+        Self {
+            basis: ReadingBasis::Measured,
+            tokens: Some(tokens),
+            window,
+            exact_percent,
+            display_percent,
+            precise: window.is_some(),
+            call: None,
+        }
+    }
+
+    pub(crate) fn rebased(self, target_window: u64) -> Option<Self> {
+        if target_window == 0 {
+            return None;
+        }
+        if let Some(tokens) = self.tokens {
+            let (exact, display) = tokens_percent(tokens, target_window);
+            return Some(Self {
+                window: Some(target_window),
+                exact_percent: Some(exact),
+                display_percent: Some(display),
+                precise: true,
+                ..self
+            });
+        }
+        let source_window = self.window?;
+        let exact =
+            (self.exact_percent? * source_window as f64 / target_window as f64).clamp(0.0, 100.0);
+        let exact = if exact == 0.0 { 0.0 } else { exact };
+        Some(Self {
+            window: Some(target_window),
+            exact_percent: Some(exact),
+            display_percent: Some(floor_percent(exact)),
+            ..self
+        })
     }
 
     pub const fn basis(self) -> ReadingBasis {
@@ -730,6 +767,22 @@ impl ContextFill {
 
     pub const fn display_percent(self) -> Option<u8> {
         self.display_percent
+    }
+
+    pub(crate) const fn precise_percent(self) -> Option<f64> {
+        if self.basis.is_measured() && self.precise {
+            self.exact_percent
+        } else {
+            None
+        }
+    }
+
+    pub(crate) const fn estimated_percent(self) -> Option<f64> {
+        if self.basis.is_estimate() {
+            self.exact_percent
+        } else {
+            None
+        }
     }
 
     pub const fn call(self) -> Option<CallSplit> {

@@ -16,7 +16,7 @@ expression: review
 {"frame":11,"t_ms":8000,"beat":13,"label":"7s @coder waits 5s \"child reviews\"","changed":["@coder#root"],"key":false,"text":"0011.txt","ansi":null}
 {"frame":12,"t_ms":8400,"beat":13,"label":"7s @coder waits 5s \"child reviews\"","changed":[],"key":true,"text":"0012.txt","ansi":"0012.ansi"}
 {"frame":13,"t_ms":10000,"beat":14,"label":"10s @otter done \"model checked\"","changed":["","@coder#root"],"key":true,"text":"0013.txt","ansi":"0013.ansi"}
-{"frame":14,"t_ms":12000,"beat":15,"label":"hold the current layout","changed":["","@coder#root","@planner#root"],"key":true,"text":"0014.txt","ansi":"0014.ansi"}
+{"frame":14,"t_ms":12000,"beat":15,"label":"hold the current layout","changed":["@coder#root","@planner#root"],"key":true,"text":"0014.txt","ansi":"0014.ansi"}
 {"frame":15,"t_ms":12500,"beat":17,"label":"ask during the layout freeze","changed":["","@coder#root","cockpit"],"key":true,"text":"0015.txt","ansi":"0015.ansi"}
 {"frame":16,"t_ms":17060,"beat":17,"label":"ask during the layout freeze","changed":["","@coder#root","@planner#root"],"key":true,"text":"0016.txt","ansi":"0016.ansi"}
 {"frame":17,"t_ms":17500,"beat":18,"label":"17.5s ui expand @coder","changed":["","@coder#root","@planner#root"],"key":true,"text":"0017.txt","ansi":"0017.ansi"}
@@ -28,7 +28,7 @@ expression: review
 {"frame":23,"t_ms":20000,"beat":21,"label":"19s @coder answered","changed":["@coder#root"],"key":false,"text":"0023.txt","ansi":null}
 {"frame":24,"t_ms":20400,"beat":21,"label":"19s @coder answered","changed":[],"key":true,"text":"0024.txt","ansi":"0024.ansi"}
 {"frame":25,"t_ms":21000,"beat":22,"label":"21s @coder done \"sidebar story shipped\"","changed":["@coder#root","cockpit"],"key":true,"text":"0025.txt","ansi":"0025.ansi"}
-{"frame":26,"t_ms":22600,"beat":22,"label":"21s @coder done \"sidebar story shipped\"","changed":["","@planner#root"],"key":true,"text":"0026.txt","ansi":"0026.ansi"}
+{"frame":26,"t_ms":22600,"beat":22,"label":"21s @coder done \"sidebar story shipped\"","changed":[],"key":true,"text":"0026.txt","ansi":"0026.ansi"}
 {"frame":27,"t_ms":23000,"beat":24,"label":"23s @fox leaves","changed":["","@coder#root","@planner#root"],"key":true,"text":"0027.txt","ansi":"0027.ansi"}
 {"frame":28,"t_ms":24000,"beat":25,"label":"24s @coder idle","changed":["","@coder#root","@planner#root","cockpit"],"key":true,"text":"0028.txt","ansi":"0028.ansi"}
 
@@ -295,12 +295,12 @@ cockpit       │
 @coder#root   │ ▌⢄ coder                                              $0.42▐
 @coder#root   │ ▌  implement the sidebar story                             ▐
 @coder#root   │ ▌  ▣ ━━━━━━━━─────────────────────────────────┤ 19.0%      ▐
-@coder#root   │ ▌  ▤ 0                                                     ▐
 @coder#root   │ ▌  ⧉ subagents (2)                                         ▐
 @coder#root   │ ▌    ⠁ codex · check the model                             ▐
 @coder#root   │ ▌      xhigh                                            <1m▐
 @coder#root   │ ▌    ⠁ claude · review the renderer                        ▐
 @coder#root   │ ▌      xhigh                                            <1m▐
+              │
               │
               │
               │
@@ -357,11 +357,11 @@ cockpit       │
 @coder#root   │ ▌⢄ coder                                              $0.42▐
 @coder#root   │ ▌  implement the sidebar story                             ▐
 @coder#root   │ ▌  ▣ ━━━━━━━━─────────────────────────────────┤ 19.0%      ▐
-@coder#root   │ ▌  ▤ 0                                                     ▐
 @coder#root   │ ▌  ⧉ subagents (2)                               ✓ done (1)▐
 @coder#root   │ ▌    ⠁ codex · check the model                             ▐
 @coder#root   │ ▌      xhigh                                            <1m▐
 @coder#root   │ ▌    ✓ claude · renderer reviewed                          ▐
+              │
               │
               │
               │
@@ -419,12 +419,12 @@ cockpit       │
 @coder#root   │ ▌☾ coder                                              $1.18▐
 @coder#root   │ ▌  wakes in 1m                                             ▐
 @coder#root   │ ▌  ▣ ━━━━━━━━━━━━━━━━━━───────────────────────┤ 44.0%      ▐
-@coder#root   │ ▌  ▤ 0                                                     ▐
 @coder#root   │ ▌  ⧉ subagents (2) · ⧖ waits (1)                 ✓ done (1)▐
 @coder#root   │ ▌    ⠁ codex · check the model                             ▐
 @coder#root   │ ▌      xhigh                                            <1m▐
 @coder#root   │ ▌    ◷ timer · in 1m                                  ◔ <1m▐
 @coder#root   │ ▌    ✓ claude · renderer reviewed                          ▐
+              │
               │
               │
               │
@@ -481,11 +481,11 @@ cockpit       │
 @coder#root   │ ▌☾ coder                                              $1.18▐
 @coder#root   │ ▌  wakes in 1m                                             ▐
 @coder#root   │ ▌  ▣ ━━━━━━━━━━━━━━━━━━───────────────────────┤ 44.0%      ▐
-@coder#root   │ ▌  ▤ 0                                                     ▐
 @coder#root   │ ▌  ⧉ subagents (2) · ⧖ waits (1)                 ✓ done (2)▐
 @coder#root   │ ▌    ◷ timer · in 1m                                  ◔ <1m▐
 @coder#root   │ ▌    ✓ codex · model checked                               ▐
 @coder#root   │ ▌    ✓ claude · renderer reviewed                          ▐
+              │
               │
               │
               │
@@ -540,15 +540,15 @@ cockpit       │
 @planner#root │ ▌✓ planner                                            $1.45▐
 @planner#root │ ▌  plan approved                                           ▐
 @planner#root │ ▌  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      ▐
-@planner#root │ ▌  ▤ 0                                                     ▐
 @coder#root   │ ▎☾ coder                                              $1.18🮇
 @coder#root   │ ▎  wakes now                                               🮇
 @coder#root   │ ▎  ▣ ━━━━━━━━━━━━━━━━━━───────────────────────┤ 44.0%      🮇
-@coder#root   │ ▎  ▤ 0                                                     🮇
 @coder#root   │ ▎  ⧉ subagents (2) · ⧖ waits (1)                 ✓ done (2)🮇
 @coder#root   │ ▎    ◷ timer · due                                    ◔ <1m🮇
 @coder#root   │ ▎    ✓ codex · model checked                               🮇
 @coder#root   │ ▎    ✓ claude · renderer reviewed                          🮇
+              │
+              │
               │
               │
               │
@@ -602,14 +602,14 @@ cockpit       │
 @planner#root │ ▌✓ planner                                            $1.45▐
 @planner#root │ ▌  plan approved                                           ▐
 @planner#root │ ▌  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      ▐
-@planner#root │ ▌  ▤ 0                                                     ▐
 @coder#root   │ ▎? coder                                              $1.18🮇
 @coder#root   │ ▎  Ship the sidebar story?                                 🮇
 @coder#root   │ ▎  ▣ ━━━━━━━━━━━━━━━━━━━━━━━╸─────────────────┤ 57.0%      🮇
-@coder#root   │ ▎  ▤ 0                                                     🮇
 @coder#root   │ ▎  ⧉ subagents (2)                               ✓ done (2)🮇
 @coder#root   │ ▎    ✓ codex · model checked                               🮇
 @coder#root   │ ▎    ✓ claude · renderer reviewed                          🮇
+              │
+              │
               │
               │
               │
@@ -668,7 +668,7 @@ cockpit       │
 @planner#root │ ▌✓ planner                                            $1.45▐
 @planner#root │ ▌  plan approved                                           ▐
 @planner#root │ ▌  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      ▐
-@planner#root │ ▌  ▤ 0                                                     ▐
+              │
               │
               │
               │
@@ -726,14 +726,14 @@ cockpit       │
 @coder#root   │ ▌? coder                                              $1.18▐
 @coder#root   │ ▌  Ship the sidebar story?                                 ▐
 @coder#root   │ ▌  ▣ ━━━━━━━━━━━━━━━━━━━━━━━╸─────────────────┤ 57.0%      ▐
-@coder#root   │ ▌  ▤ 0                                                     ▐
 @coder#root   │ ▌  ⧉ subagents (2)                               ✓ done (2)▐
 @coder#root   │ ▌    ✓ codex · model checked                               ▐
 @coder#root   │ ▌    ✓ claude · renderer reviewed                          ▐
 @planner#root │ ▎✓ planner                                            $1.45🮇
 @planner#root │ ▎  plan approved                                           🮇
 @planner#root │ ▎  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      🮇
-@planner#root │ ▎  ▤ 0                                                     🮇
+              │
+              │
               │
               │
               │
@@ -788,14 +788,14 @@ cockpit       │
 @coder#root   │ ▌⠁ coder                                              $2.15▐
 @coder#root   │ ▌  implement the sidebar story                             ▐
 @coder#root   │ ▌  ▣ ━━━━━━━━━━━━━━━━━━━━━━━━━━╸──────────────┤ 65.0%      ▐
-@coder#root   │ ▌  ▤ 0                                                     ▐
 @coder#root   │ ▌  ⧉ subagents (2)                               ✓ done (2)▐
 @coder#root   │ ▌    ✓ codex · model checked                               ▐
 @coder#root   │ ▌    ✓ claude · renderer reviewed                          ▐
 @planner#root │ ▎✓ planner                                            $1.45🮇
 @planner#root │ ▎  plan approved                                           🮇
 @planner#root │ ▎  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      🮇
-@planner#root │ ▎  ▤ 0                                                     🮇
+              │
+              │
               │
               │
               │
@@ -850,14 +850,14 @@ cockpit       │
 @coder#root   │ ▌✓ coder                                              $2.15▐
 @coder#root   │ ▌  sidebar story shipped                                   ▐
 @coder#root   │ ▌  ▣ ━━━━━━━━━━━━━━━━━━━━━━━━━━╸──────────────┤ 65.0%      ▐
-@coder#root   │ ▌  ▤ 0                                                     ▐
 @coder#root   │ ▌  ⧉ subagents (2)                               ✓ done (2)▐
 @coder#root   │ ▌    ✓ codex · model checked                               ▐
 @coder#root   │ ▌    ✓ claude · renderer reviewed                          ▐
 @planner#root │ ▎✓ planner                                            $1.45🮇
 @planner#root │ ▎  plan approved                                           🮇
 @planner#root │ ▎  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      🮇
-@planner#root │ ▎  ▤ 0                                                     🮇
+              │
+              │
               │
               │
               │
@@ -912,13 +912,13 @@ cockpit       │
 @coder#root   │ ▌✓ coder                                              $2.15▐
 @coder#root   │ ▌  sidebar story shipped                                   ▐
 @coder#root   │ ▌  ▣ ━━━━━━━━━━━━━━━━━━━━━━━━━━╸──────────────┤ 65.0%      ▐
-@coder#root   │ ▌  ▤ 0                                                     ▐
 @coder#root   │ ▌  ⧉ subagents (2)                               ✓ done (2)▐
 @coder#root   │ ▌    ✓ codex · model checked                               ▐
 @coder#root   │ ▌    ✓ claude · renderer reviewed                          ▐
 @planner#root │ ▎✓ planner                                            $1.45🮇
 @planner#root │ ▎  plan approved                                           🮇
 @planner#root │ ▎  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      🮇
+              │
               │
               │
               │
@@ -974,10 +974,10 @@ cockpit       │
 @coder#root   │ ▌✓ coder                                              $2.15▐
 @coder#root   │ ▌  sidebar story shipped                                   ▐
 @coder#root   │ ▌  ▣ ━━━━━━━━━━━━━━━━━━━━━━━━━━╸──────────────┤ 65.0%      ▐
-@coder#root   │ ▌  ▤ 0                                                     ▐
 @planner#root │ ▎✓ planner                                            $1.45🮇
 @planner#root │ ▎  plan approved                                           🮇
 @planner#root │ ▎  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      🮇
+              │
               │
               │
               │

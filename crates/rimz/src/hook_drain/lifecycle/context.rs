@@ -875,7 +875,10 @@ mod tests {
                 .unwrap();
         let tokens = stored.context.tokens.as_ref().unwrap();
         assert_eq!(tokens.reading_observed_at, Some(t(200)));
-        assert_eq!(tokens.used_tokens(), Some(20_000));
+        assert_eq!(
+            tokens.reading().and_then(|r| r.occupancy_tokens()),
+            Some(20_000)
+        );
     }
 
     // Capabilities this test double has no behavior for.

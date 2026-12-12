@@ -1,4 +1,5 @@
 use super::*;
+use crate::agents::context::reading::ContextFill;
 use crate::agents::model_display::model_label_source;
 use crate::sidebar_pane::pixel::meter::{MeterPixels, MeterRaster};
 use crate::sidebar_pane::pixel::{
@@ -180,7 +181,12 @@ pub(super) fn gauge_line(
     // While warm, one health amount drives the row's `▣` glyph and `▤` line. When present,
     // the cache-read segment carries that same tone; without cache reads the bar
     // keeps the flat cache-write and fresh-input composition tones.
-    let amount = severity_heat_amount(severity, percent, row.context_used_tokens(), bands);
+    let amount = severity_heat_amount(
+        severity,
+        percent,
+        row.context_fill().and_then(ContextFill::tokens),
+        bands,
+    );
     let color = theme.heat_tone(amount);
     let age = cache_age(ctx, row);
     let (bar_color, segments) = if compacted_empty {
@@ -343,7 +349,7 @@ pub(super) fn row_severity(row: &SidebarRow, bands: &ContextMeterConfig) -> Cont
         .unwrap_or_else(|| {
             ContextSeverity::classify(
                 row.context_meter(bands.scale).percent.unwrap_or(0),
-                row.context_used_tokens(),
+                row.context_fill().and_then(ContextFill::tokens),
                 bands,
             )
         })
@@ -359,7 +365,7 @@ fn row_severity_color(
         theme,
         severity,
         row.context_meter(bands.scale).percent.unwrap_or(0),
-        row.context_used_tokens(),
+        row.context_fill().and_then(ContextFill::tokens),
         bands,
     )
 }
@@ -369,7 +375,7 @@ fn row_severity_color(
 /// (compaction/delegation violet), fresh `input` (the expense vermilion). The
 /// flat composition tones match the context line's markers, so the line legends
 /// the bar by construction. The composition is the latest call's
-/// [`SidebarRow::call_split`]; `None` when it is unknown or empty (a fresh
+/// [`ContextFill::call`]; `None` when it is unknown or empty (a fresh
 /// session, or a post-compaction reading with no split), so a measured bar
 /// falls back to a single-color ramp.
 pub(super) fn gauge_segments(
@@ -377,11 +383,11 @@ pub(super) fn gauge_segments(
     row: &SidebarRow,
     health: Color,
 ) -> Option<[(u64, Color); 3]> {
-    let split = row.call_split()?;
-    (split.filled() > 0).then_some([
-        (split.cache_read, health),
-        (split.cache_write, theme.component(Component::CacheWrite)),
-        (split.fresh_input, theme.component(Component::Input)),
+    let split = row.context_fill().and_then(ContextFill::call)?;
+    (!split.is_zero_input()).then_some([
+        (split.cache_read(), health),
+        (split.cache_write(), theme.component(Component::CacheWrite)),
+        (split.fresh_input(), theme.component(Component::Input)),
     ])
 }
 
@@ -619,102 +625,109 @@ pub(super) fn cache_line(ctx: &RowCtx<'_>, row: &SidebarRow) -> Option<Line<'sta
     )))
 }
 
-/// The selected or held card's stats line, also shown on every engaged card
-/// under expanded density. Current-window
-/// truth retains the `▤` form: `▤` is
-/// `input + cache_write + cache_read` of the latest API call — exactly the
-/// numerator the `▣` meter scales — so the bar's percent and this absolute
-/// figure read as one measurement. The `▤` head always wears the row severity
-/// tone, matching the bar when it has a cache-read run and keeping severity
-/// visible beside a reads-absent composition. A `·` seam separates the headline
-/// from the latest call's composition, ordered by how the window filled: `◌`
-/// read back from cache, `◍` newly written to it, `↘` fresh input, `↗` output
-/// generated (which joins the window next turn) — each marker in its
-/// bar-segment color, so the line doubles as the bar's legend. The `◇` totals
-/// stay the cockpit / fleet-store / subagent vocabulary. An authoritative
-/// occupancy scalar with no matching composition renders as a bare `▤` total
-/// and flat meter. When no current-window occupancy is available but the
-/// provider exposes cumulative session counters, the line instead uses that
-/// shared `◇ ↘ ↗ ◌` grammar without implying occupancy. The composition is
-/// the latest call's [`SidebarRow::call_split`] from the joined reading, drawn
-/// beside the row's occupancy; it wins over cumulative `◇` session totals.
-/// Falls back to the bare `▤` rollup total when no categorized source exists,
-/// using zero before the first token measurement. At L2 the age rides the
-/// meter; below L2 the meter has no room for it, so this line pins it right.
-pub(super) fn context_tokens_line(row_ctx: &RowCtx<'_>, row: &SidebarRow) -> Line<'static> {
+pub(super) fn context_tokens_line(row_ctx: &RowCtx<'_>, row: &SidebarRow) -> Option<Line<'static>> {
     let theme = row_ctx.theme;
     let bands = row_ctx.bands;
     let width = content_width(row_ctx.width);
-    // The `▤` head carries row severity, matching a cache-read run when present
-    // and retaining urgency beside a reads-absent composition. A row with no
-    // gauge percent folds to 0 and lets the token overlay alone speak.
     let severity = row_severity_color(theme, row, bands, row_severity(row, bands));
     let mut left = vec![Span::raw("  ")];
-    if let Some(split) = row.call_split() {
-        left.extend(context_breakdown_spans(
-            theme,
-            severity,
-            row.context_used_tokens().unwrap_or_else(|| split.filled()),
-            split.cache_read,
-            split.cache_write,
-            split.fresh_input,
-            split.output,
-            compact_count,
-        ));
-    } else if let Some(total) = ctx(row)
+    let session_usage = ctx(row)
         .and_then(|context| context.tokens.as_ref())
-        .and_then(|tokens| tokens.current_context_tokens)
-    {
-        left.extend(context_total_spans(theme, severity, total, compact_count));
-    } else if let Some(usage) = ctx(row)
-        .and_then(|context| context.tokens.as_ref())
-        .and_then(|tokens| tokens.session_usage.as_ref())
-    {
-        left.extend(token_breakdown_spans(
-            theme,
-            usage.displayed_total_tokens(),
-            usage.displayed_input_tokens(),
-            usage.displayed_output_tokens(),
-            usage.cache_read_tokens(),
-            compact_count,
-            TokenDetail::Full,
-            &TokenColumns::default(),
-        ));
-    } else {
-        let total = row
-            .context_used_tokens()
-            .or_else(|| row.as_agent().and_then(|agent| agent.usage.total_tokens))
-            .unwrap_or(0);
-        left.extend(context_total_spans(theme, severity, total, compact_count));
+        .and_then(|tokens| tokens.session_usage.as_ref());
+    let mut has_lead = true;
+    let fill = row.context_fill();
+    match fill.map(|fill| (fill.tokens(), fill.call())) {
+        Some((Some(occupancy), Some(split))) => {
+            left.extend(context_breakdown_spans(
+                theme,
+                severity,
+                occupancy,
+                split.cache_read(),
+                split.cache_write(),
+                split.fresh_input(),
+                split.output(),
+                compact_count,
+            ));
+        }
+        Some((Some(occupancy), None)) => {
+            left.extend(context_total_spans(
+                theme,
+                severity,
+                occupancy,
+                compact_count,
+            ));
+        }
+        Some((None, Some(split))) => {
+            let parts = context_call_parts_spans(
+                theme,
+                split.cache_read(),
+                split.cache_write(),
+                split.fresh_input(),
+                split.output(),
+                compact_count,
+            );
+            has_lead = !parts.is_empty();
+            left.extend(parts);
+        }
+        Some((None, None)) | None => {
+            if let Some(usage) = session_usage {
+                left.extend(token_breakdown_spans(
+                    theme,
+                    usage.displayed_total_tokens(),
+                    usage.displayed_input_tokens(),
+                    usage.displayed_output_tokens(),
+                    usage.cache_read_tokens(),
+                    compact_count,
+                    TokenDetail::Full,
+                    &TokenColumns::default(),
+                ));
+            } else if fill.is_none() {
+                left.extend(context_total_spans(theme, severity, 0, compact_count));
+            } else {
+                has_lead = false;
+            }
+        }
     }
-    if let Some(percent) = ctx(row)
-        .and_then(|context| context.tokens.as_ref())
-        .and_then(|tokens| tokens.session_usage.as_ref())
-        .and_then(crate::agents::AgentSessionUsage::cache_hit_percent)
+    if let Some(percent) =
+        session_usage.and_then(crate::agents::AgentSessionUsage::cache_hit_percent)
     {
         let style = match CacheHealth::classify(percent) {
             CacheHealth::Good => theme.good(Modifier::empty()),
             CacheHealth::Caution => theme.warn(Modifier::empty()),
             CacheHealth::Alarm => theme.alarm(Modifier::empty()),
         };
-        left.push(Span::styled(value_seam(theme), theme.muted()));
+        if has_lead {
+            left.push(Span::styled(value_seam(theme), theme.muted()));
+        }
         left.push(Span::styled(format!("{percent}%"), style));
+        has_lead = true;
     }
-    left.extend(context_compaction_spans(
+    let compaction_spans = context_compaction_spans(
         theme,
         row.as_agent().map_or(0, |agent| agent.compaction_count),
-    ));
-    left.extend(context_tool_repeat_spans(
+    );
+    if !compaction_spans.is_empty() {
+        left.extend(compaction_spans.into_iter().skip(usize::from(!has_lead)));
+        has_lead = true;
+    }
+    let repeat_spans = context_tool_repeat_spans(
         theme,
         row.status().unwrap_or(AgentStatus::Idle),
         row.as_agent().and_then(|agent| agent.tool_repeat.as_ref()),
         row_ctx.tool_repeat_warn_after,
-    ));
-    if row_ctx.tier == Tier::L2 {
-        return Line::from(trim_spans_to_width(left, width));
+    );
+    if !repeat_spans.is_empty() {
+        left.extend(repeat_spans.into_iter().skip(usize::from(!has_lead)));
+        has_lead = true;
     }
-    let age = cache_age_pin(row_ctx, row).into_iter().collect::<Vec<_>>();
-    pin_right(left, age, width)
+    if row_ctx.tier == Tier::L2 {
+        return has_lead.then(|| Line::from(trim_spans_to_width(left, width)));
+    }
+    let age = cache_age_pin(row_ctx, row);
+    if !has_lead && age.is_none() {
+        return None;
+    }
+    Some(pin_right(left, age.into_iter().collect(), width))
 }
 
 #[cfg(test)]

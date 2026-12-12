@@ -24,9 +24,10 @@ use crate::sidebar_pane::render::fmt::{
 use crate::sidebar_pane::render::labels::{
     CardAttention, CardEmphasis, TokenColumns, TokenDetail, activity_age_style, agent_glyph,
     agent_lead_style_with_attention, agent_role_style_at, context_breakdown_spans,
-    context_compaction_spans, context_gauge_spans, context_tool_repeat_spans, context_total_spans,
-    elapsed_glyph, emphasize, role_glyph, role_style, severity_heat_amount, severity_heat_color,
-    token_breakdown_spans, token_total_glyph, unread_run_spans, value_seam, window_style,
+    context_call_parts_spans, context_compaction_spans, context_gauge_spans,
+    context_tool_repeat_spans, context_total_spans, elapsed_glyph, emphasize, role_glyph,
+    role_style, severity_heat_amount, severity_heat_color, token_breakdown_spans,
+    token_total_glyph, unread_run_spans, value_seam, window_style,
 };
 use crate::sidebar_pane::render::layout::{ellipsize, ellipsize_spans, spans_width, text_width};
 use crate::sidebar_pane::render::theme::{Component, Theme};
@@ -375,8 +376,10 @@ pub(super) fn row_lines(
                     );
                 }
                 CardSlot::Tokens => {
-                    if !agent.compacted_unmeasured {
-                        inner.push(context_tokens_line(ctx, row).into());
+                    if !agent.compacted_unmeasured
+                        && let Some(line) = context_tokens_line(ctx, row)
+                    {
+                        inner.push(line.into());
                     }
                 }
                 CardSlot::Cache => inner.extend(cache_line(ctx, row).map(CardLine::from)),
@@ -1010,7 +1013,11 @@ fn append_sub_agent_tokens(
                         severity_heat_color(
                             theme,
                             ContextSeverity::Calm,
-                            sub.context_gauge_percent().unwrap_or(0),
+                            sub.context_fill()
+                                .and_then(
+                                    crate::agents::context::reading::ContextFill::display_percent,
+                                )
+                                .unwrap_or(0),
                             Some(total),
                             ctx.bands,
                         ),

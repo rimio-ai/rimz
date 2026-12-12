@@ -320,7 +320,12 @@ fn call_split_projects_only_with_known_input_sides() {
     assert_eq!(split.fresh_input, 9_200);
     assert_eq!(split.output, 800);
     assert_eq!(split.filled(), 139_200);
-    assert_eq!(projected.context_used_tokens(), Some(139_200));
+    assert_eq!(
+        projected
+            .context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::tokens),
+        Some(139_200)
+    );
 
     let mut codex = agent("codex", "sess-1", AgentStatus::Running, 1_000).worktree("/repo/main");
     codex.usage.total_tokens = Some(5_000);
@@ -329,7 +334,21 @@ fn call_split_projects_only_with_known_input_sides() {
 
     let projected = row(&snapshot, "sess-1");
     assert_eq!(projected.call_split(), None);
-    assert_eq!(projected.context_used_tokens(), None);
+    assert_eq!(
+        projected
+            .context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::tokens),
+        Some(5_000)
+    );
+
+    let mut output_only =
+        agent("codex", "sess-3", AgentStatus::Running, 1_000).worktree("/repo/main");
+    output_only.usage.output_tokens = Some(99);
+    let snapshot = room_with_agent_panes(vec![output_only]);
+
+    let projected = row(&snapshot, "sess-3");
+    assert_eq!(projected.call_split(), None);
+    assert_eq!(projected.context_fill(), None);
 
     let mut cached_only =
         agent("codex", "sess-2", AgentStatus::Running, 1_000).worktree("/repo/main");
@@ -347,7 +366,12 @@ fn call_split_projects_only_with_known_input_sides() {
             output: 0,
         })
     );
-    assert_eq!(projected.context_used_tokens(), Some(99));
+    assert_eq!(
+        projected
+            .context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::tokens),
+        Some(99)
+    );
 }
 
 /// The cockpit's live headline and local-day spend ride the published frame

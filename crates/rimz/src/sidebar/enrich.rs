@@ -1496,7 +1496,8 @@ fn stamp_context_severity(
             if row.is_agent() {
                 let severity = crate::agents::ContextSeverity::classify(
                     row.context_meter(bands.scale).percent.unwrap_or(0),
-                    row.context_used_tokens(),
+                    row.context_fill()
+                        .and_then(crate::agents::context::reading::ContextFill::tokens),
                     bands,
                 );
                 if let Some(agent) = row.as_agent_mut() {

@@ -1820,7 +1820,10 @@ fn local_context_refresh_maps_model_display_effort_usage_window_and_fills_card_g
     assert_eq!(record.context.effort.as_deref(), Some("high"));
     let tokens = record.context.tokens.as_ref().expect("tokens populated");
     assert_eq!(tokens.context_window_size, Some(1_048_576));
-    assert_eq!(tokens.used_tokens(), Some(420_000));
+    assert_eq!(
+        tokens.reading().and_then(|r| r.occupancy_tokens()),
+        Some(420_000)
+    );
     let current = tokens.current_usage.as_ref().expect("current usage");
     assert_eq!(current.input_tokens, Some(120_000));
     assert_eq!(current.output_tokens, Some(8_000));
@@ -1828,7 +1831,11 @@ fn local_context_refresh_maps_model_display_effort_usage_window_and_fills_card_g
     assert_eq!(current.cache_creation_input_tokens, Some(100_000));
 
     let card = card_from_context(record.context.clone(), None);
-    assert_eq!(card.context_gauge_percent(), Some(40));
+    assert_eq!(
+        card.context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::display_percent),
+        Some(40)
+    );
 
     // Unchanged stat gate returns None and leaves observed_at untouched once a fold exists.
     let mut second_ctx = refresh_ctx(
@@ -1924,7 +1931,12 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
     );
     let log1 = read_session_log(&log_path).unwrap();
     let card1 = card_from_context(record.context.clone(), fold_log(&log1).state.context_pct);
-    assert_eq!(card1.context_gauge_percent(), Some(40));
+    assert_eq!(
+        card1
+            .context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::display_percent),
+        Some(40)
+    );
 
     // Failed compaction (start + end with error, no summary/checkpoint) preserves prior fill.
     bytes.extend_from_slice(&frame(&[
@@ -1965,7 +1977,8 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
             record.context.clone(),
             fold_log(&log_fail).state.context_pct
         )
-        .context_gauge_percent(),
+        .context_fill()
+        .and_then(crate::agents::context::reading::ContextFill::display_percent),
         Some(40)
     );
 
@@ -2042,12 +2055,13 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
         .as_ref()
         .expect("window survives compaction");
     assert_eq!(tokens_cmp.context_window_size, Some(1_048_576));
-    assert_eq!(tokens_cmp.used_tokens(), None);
+    assert_eq!(tokens_cmp.reading(), None);
     assert_eq!(record.context.model_id.as_deref(), Some("deepseek-flash"));
     assert_eq!(record.context.effort.as_deref(), Some("high"));
     assert_eq!(
         card_from_context(record.context.clone(), folded_cmp.state.context_pct)
-            .context_gauge_percent(),
+            .context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::display_percent),
         None
     );
 
@@ -2086,7 +2100,8 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
     assert_eq!(folded_next.state.context_pct, Some(10));
     assert_eq!(
         card_from_context(record.context.clone(), folded_next.state.context_pct)
-            .context_gauge_percent(),
+            .context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::display_percent),
         Some(10)
     );
 }
@@ -2140,11 +2155,14 @@ fn local_context_refresh_distinguishes_fresh_zero_torn_tail_and_unreadable_unkno
             .context
             .tokens
             .as_ref()
-            .and_then(crate::agents::AgentTokenUsage::used_tokens),
+            .and_then(|tokens| tokens.reading())
+            .and_then(|reading| reading.occupancy_tokens()),
         None
     );
     assert_eq!(
-        card_from_context(fresh_record.context.clone(), None).context_gauge_percent(),
+        card_from_context(fresh_record.context.clone(), None)
+            .context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::display_percent),
         None
     );
 
@@ -2168,7 +2186,9 @@ fn local_context_refresh_distinguishes_fresh_zero_torn_tail_and_unreadable_unkno
         Timestamp::from_millisecond(t0 + 2_000).unwrap(),
     );
     assert_eq!(
-        card_from_context(established.context.clone(), None).context_gauge_percent(),
+        card_from_context(established.context.clone(), None)
+            .context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::display_percent),
         Some(40)
     );
 
@@ -2222,11 +2242,14 @@ fn local_context_refresh_distinguishes_fresh_zero_torn_tail_and_unreadable_unkno
             .context
             .tokens
             .as_ref()
-            .and_then(crate::agents::AgentTokenUsage::used_tokens),
+            .and_then(|tokens| tokens.reading())
+            .and_then(|reading| reading.occupancy_tokens()),
         None
     );
     assert_eq!(
-        card_from_context(torn_record.context.clone(), None).context_gauge_percent(),
+        card_from_context(torn_record.context.clone(), None)
+            .context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::display_percent),
         None
     );
 

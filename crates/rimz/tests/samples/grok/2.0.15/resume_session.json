@@ -474,7 +474,7 @@
       "status": "idle",
       "row_id": "00000000-0000-4000-8000-000000000017",
       "pane_id": "tmux:%1",
-      "context_fill_pct": 6,
+      "context_fill_pct": 5,
       "model": "grok-4.6",
       "effort": "low"
     }

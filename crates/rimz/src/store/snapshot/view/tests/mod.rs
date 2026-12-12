@@ -226,7 +226,7 @@ fn row_preserves_unknown_context_percentage() {
     let row = row_from_agent(&kiro, epoch());
     let card = row.as_agent().expect("agent card");
     assert_eq!(card.usage.context_pct, None);
-    assert_eq!(card.context_gauge_percent(), None);
+    assert_eq!(card.context_fill(), None);
 }
 
 #[test]
@@ -250,8 +250,7 @@ fn capacity_and_session_usage_do_not_fabricate_a_context_percentage() {
 
     let row = row_from_agent(&state, epoch());
     assert_eq!(row.as_agent().unwrap().usage.context_pct, None);
-    assert_eq!(row.context_gauge_percent(), None);
-    assert_eq!(row.context_used_tokens(), None);
+    assert_eq!(row.context_fill(), None);
 }
 
 #[test]

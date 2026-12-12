@@ -102,7 +102,8 @@ fn post_compaction_local_refresh_persists_set_keep_and_clear_without_measuring_t
                 .context
                 .tokens
                 .as_ref()
-                .and_then(AgentTokenUsage::used_tokens),
+                .and_then(|tokens| tokens.reading())
+                .and_then(|reading| reading.occupancy_tokens()),
             None
         );
     }

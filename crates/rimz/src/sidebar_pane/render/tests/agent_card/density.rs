@@ -818,9 +818,9 @@ fn density_agent(
     let mut agent = agent(id, kind, status, Some("/repo/main"), Some("main"), task);
     agent.model = Some("opus".to_owned());
     agent.effort = Some("high".to_owned());
-    agent.usage.context_pct = Some(context_pct);
     agent.usage.context_window = Some(200_000);
     if context_pct > 0 {
+        agent.usage.context_pct = Some(context_pct);
         agent.usage.cache_read_input_tokens = Some(24_000);
         agent.usage.fresh_input_tokens = Some(6_000);
         agent.usage.output_tokens = Some(1_000);

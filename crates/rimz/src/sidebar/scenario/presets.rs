@@ -2319,7 +2319,6 @@ fn agent_row(spec: AgentRowSpec<'_>, now: jiff::Timestamp) -> SidebarRow {
             account_sub_provider,
         ));
     }
-    card.sync_context_reading();
     card.turn_error_label = spec.turn_error_label.or_else(|| {
         (spec.status == crate::agents::AgentStatus::Failed).then(|| "API error".to_owned())
     });
@@ -2868,18 +2867,20 @@ pub(super) fn apply_verb(row: &mut SidebarRow, verb: &Verb, now: jiff::Timestamp
         match field {
             Field::Context(pct) => {
                 card.usage.context_pct = Some(*pct);
-                card.usage.context_window = Some(context_window_for_kind(&kind));
+                let window = card
+                    .usage
+                    .total_tokens
+                    .filter(|&tokens| tokens > 0 && *pct > 0)
+                    .map(|tokens| tokens.saturating_mul(100) / u64::from(*pct))
+                    .unwrap_or_else(|| context_window_for_kind(&kind));
+                card.usage.context_window = Some(window);
                 card.context_severity = Some(crate::agents::ContextSeverity::classify(
                     *pct,
                     card.usage.total_tokens,
                     &Default::default(),
                 ));
-                card.sync_context_reading();
             }
-            Field::Tokens(tokens) => {
-                card.usage.total_tokens = Some(*tokens);
-                card.sync_context_reading();
-            }
+            Field::Tokens(tokens) => card.usage.total_tokens = Some(*tokens),
             Field::Model(model) => card.model = Some(model.clone()),
             Field::Cost(usd) => {
                 let context = card
@@ -2907,7 +2908,6 @@ pub(super) fn apply_verb(row: &mut SidebarRow, verb: &Verb, now: jiff::Timestamp
             card.task = None;
             card.usage = Default::default();
             card.context = None;
-            card.context_reading = None;
             card.context_severity = None;
             card.user_turn_started_at = None;
         }

@@ -121,7 +121,9 @@ fn stale_codex_ghosts_predating_pane_start_render_idle_live_pane() {
             "{label}"
         );
         assert_eq!(
-            rows[0].total_tokens(),
+            rows[0]
+                .context_fill()
+                .and_then(crate::agents::context::reading::ContextFill::tokens),
             None,
             "the live pane must not inherit stale session stats: {label}",
         );

@@ -115,21 +115,24 @@ pub(in crate::sidebar) fn project_cache_clocks(
         let key = format!("{}:{}", row.name, row.id);
         if let Some(card) = row.as_agent_mut() {
             card.cache = clocks.get(&key).copied().map(|mut clock| {
-                clock.rewarm_cost_usd = card.context_used_tokens().and_then(|tokens| {
-                    let model = card
-                        .context
-                        .as_ref()
-                        .and_then(|context| context.model_id.as_deref())
-                        .or(card.model.as_deref())?;
-                    crate::agents::pricing::cache_rewarm_cost_usd(
-                        &prices,
-                        model,
-                        tokens,
-                        card.context
+                clock.rewarm_cost_usd = card
+                    .context_fill()
+                    .and_then(crate::agents::context::reading::ContextFill::tokens)
+                    .and_then(|tokens| {
+                        let model = card
+                            .context
                             .as_ref()
-                            .and_then(|context| context.last_cache_write),
-                    )
-                });
+                            .and_then(|context| context.model_id.as_deref())
+                            .or(card.model.as_deref())?;
+                        crate::agents::pricing::cache_rewarm_cost_usd(
+                            &prices,
+                            model,
+                            tokens,
+                            card.context
+                                .as_ref()
+                                .and_then(|context| context.last_cache_write),
+                        )
+                    });
                 clock
             });
         }

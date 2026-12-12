@@ -1033,10 +1033,7 @@ fn scoped_reset_is_content_staleness_fallback_only_without_a_duration_clock() {
 
 #[test]
 fn current_usage_token_accounting() {
-    // used_tokens sums the current message's window composition, excluding
-    // output (it joins the window only next turn), and is None before the
-    // first API call.
-    assert_eq!(AgentTokenUsage::default().used_tokens(), None);
+    assert_eq!(AgentTokenUsage::default().reading(), None);
     let tokens = AgentTokenUsage {
         context_window_size: Some(1_000_000),
         used_percentage: Some(30),
@@ -1048,10 +1045,16 @@ fn current_usage_token_accounting() {
         }),
         ..AgentTokenUsage::default()
     };
-    assert_eq!(tokens.used_tokens(), Some(305_000));
+    assert_eq!(
+        tokens.reading().and_then(|r| r.occupancy_tokens()),
+        Some(305_000)
+    );
     let mut scalar = tokens.clone();
     scalar.current_context_tokens = Some(42);
-    assert_eq!(scalar.used_tokens(), Some(42));
+    assert_eq!(
+        scalar.reading().and_then(|r| r.occupancy_tokens()),
+        Some(42)
+    );
     assert_eq!(
         serde_json::to_value(&scalar).unwrap()["current_context_tokens"],
         42
@@ -1852,7 +1855,10 @@ fn agent_token_usage_reading_round_trip_and_older_binary_compat() {
             unpaired_call: None,
         }
     );
-    assert_eq!(round_tripped.used_tokens(), Some(14_383));
+    assert_eq!(
+        round_tripped.reading().and_then(|r| r.occupancy_tokens()),
+        Some(14_383)
+    );
 
     let pct_usage = AgentTokenUsage::from_reading(ContextReading::occupancy_only(
         Occupancy::percent(12.6).unwrap(),
@@ -1876,7 +1882,10 @@ fn agent_token_usage_reading_round_trip_and_older_binary_compat() {
             t(20),
         ))
     );
-    assert_eq!(pct_decoded.used_tokens(), None);
+    assert_eq!(
+        pct_decoded.reading().and_then(|r| r.occupancy_tokens()),
+        None
+    );
 
     let est = AgentTokenUsage::from_reading(ContextReading::post_compaction_estimate(
         Occupancy::tokens(14_786),
@@ -1892,7 +1901,13 @@ fn agent_token_usage_reading_round_trip_and_older_binary_compat() {
             t(30),
         ))
     );
-    assert_eq!(est_decoded.used_tokens(), None);
+    assert_eq!(
+        est_decoded
+            .reading()
+            .filter(|r| r.is_measured())
+            .and_then(|r| r.occupancy_tokens()),
+        None
+    );
 
     let mut ctx_with_est = AgentContext::new("claude", t(35));
     ctx_with_est.post_compaction_tokens = Some(14_786);
@@ -1988,7 +2003,7 @@ fn agent_token_usage_reading_round_trip_and_older_binary_compat() {
             .and_then(CallSplit::from_current_usage),
         None
     );
-    assert_eq!(empty_split.used_tokens(), None);
+    assert_eq!(empty_split.reading(), None);
     assert_eq!(empty_split.decode_reading(t(44)), DecodedReading::default());
 
     let output_only = AgentTokenUsage {
@@ -2005,7 +2020,7 @@ fn agent_token_usage_reading_round_trip_and_older_binary_compat() {
             .and_then(CallSplit::from_current_usage),
         None
     );
-    assert_eq!(output_only.used_tokens(), None);
+    assert_eq!(output_only.reading(), None);
     assert_eq!(output_only.decode_reading(t(45)), DecodedReading::default());
 
     let mut slot = agy.clone();
@@ -2412,15 +2427,24 @@ fn context_fill_floors_ratio_and_scopes_percentage_windows() {
     assert_eq!(fill.tokens(), Some(53_700));
     assert_eq!(fill.window(), Some(272_000));
     assert_eq!(fill.display_percent(), Some(19));
+    assert_eq!(fill.precise_percent(), fill.exact_percent());
+    assert_eq!(fill.estimated_percent(), None);
     assert!((fill.exact_percent().unwrap() - (53_700.0 / 272_000.0 * 100.0)).abs() < 1e-9);
     assert_eq!(fill.call(), Some(call));
     assert!(fill.is_nonzero());
+
+    let rebased_tokens = fill.rebased(200_000).unwrap();
+    assert_eq!(rebased_tokens.window(), Some(200_000));
+    assert_eq!(rebased_tokens.display_percent(), Some(26));
+    assert_eq!(rebased_tokens.precise_percent(), Some(26.85));
+    assert_eq!(fill.rebased(0), None);
 
     let no_window = ContextFill::from_joined(joined, None, Some(0), None).unwrap();
     assert_eq!(no_window.tokens(), Some(53_700));
     assert_eq!(no_window.window(), None);
     assert_eq!(no_window.exact_percent(), None);
     assert_eq!(no_window.display_percent(), None);
+    assert_eq!(no_window.precise_percent(), None);
 
     let pct_only = ContextReading::occupancy_only(
         Occupancy::percent(42.9).unwrap(),
@@ -2436,11 +2460,17 @@ fn context_fill_floors_ratio_and_scopes_percentage_windows() {
     assert_eq!(windowless_pct.window(), None);
     assert_eq!(windowless_pct.exact_percent(), Some(42.9));
     assert_eq!(windowless_pct.display_percent(), Some(42));
+    assert_eq!(windowless_pct.precise_percent(), Some(42.9));
+    assert_eq!(windowless_pct.rebased(160_000), None);
 
     let paired_pct =
         ContextFill::from_joined(pct_joined, Some(200_000), Some(500_000), None).unwrap();
     assert_eq!(paired_pct.window(), Some(200_000));
     assert_eq!(paired_pct.display_percent(), Some(42));
+    let rebased_pct = paired_pct.rebased(100_000).unwrap();
+    assert_eq!(rebased_pct.window(), Some(100_000));
+    assert_eq!(rebased_pct.display_percent(), Some(85));
+    assert_eq!(rebased_pct.precise_percent(), Some(85.8));
 
     let durable_int_pct = crate::agents::AgentUsageSummary {
         context_pct: Some(16),
@@ -2452,12 +2482,26 @@ fn context_fill_floors_ratio_and_scopes_percentage_windows() {
         ContextFill::from_joined(durable_joined, Some(1_000_000), Some(500_000), None).unwrap();
     assert_eq!(durable_fill.window(), Some(500_000));
     assert_eq!(durable_fill.display_percent(), Some(16));
+    assert_eq!(durable_fill.precise_percent(), None);
+    let rebased_int = durable_fill.rebased(400_000).unwrap();
+    assert_eq!(rebased_int.display_percent(), Some(20));
+    assert_eq!(rebased_int.precise_percent(), None);
 
     let estimate = ContextReading::post_compaction_estimate(Occupancy::tokens(51_000), t);
     let estimate_fill = ContextFill::from_reading(estimate, Some(200_000));
     assert!(estimate_fill.is_estimate());
     assert_eq!(estimate_fill.display_percent(), Some(25));
     assert_eq!(estimate_fill.exact_percent(), Some(25.5));
+    assert_eq!(estimate_fill.precise_percent(), None);
+    assert_eq!(estimate_fill.estimated_percent(), Some(25.5));
+
+    let from_tokens = ContextFill::from_tokens(51_000, Some(200_000));
+    assert_eq!(from_tokens.display_percent(), Some(25));
+    assert_eq!(from_tokens.precise_percent(), Some(25.5));
+    assert_eq!(
+        ContextFill::from_tokens(51_000, None).display_percent(),
+        None
+    );
 
     let overflow_safe = ContextFill::from_reading(
         ContextReading::occupancy_only(

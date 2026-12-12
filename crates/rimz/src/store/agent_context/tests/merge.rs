@@ -1988,7 +1988,10 @@ fn merge_observed_replaces_reading_whole_and_rejects_strictly_older_timestamps()
     let tokens = stored.context.tokens.as_ref().unwrap();
     assert_eq!(tokens.reading_shape, Some(ReadingShapeMarker::Call));
     assert_eq!(tokens.reading_observed_at, Some(t(20)));
-    assert_eq!(tokens.used_tokens(), Some(20_150));
+    assert_eq!(
+        tokens.reading().and_then(|r| r.occupancy_tokens()),
+        Some(20_150)
+    );
 
     let mut tie_occ_only = AgentContext::new("pi", t(20));
     tie_occ_only.tokens = Some(AgentTokenUsage {
@@ -2024,7 +2027,10 @@ fn merge_observed_replaces_reading_whole_and_rejects_strictly_older_timestamps()
     let tokens = after_call.context.tokens.as_ref().unwrap();
     assert_eq!(tokens.reading_shape, Some(ReadingShapeMarker::Call));
     assert_eq!(tokens.current_context_tokens, None);
-    assert_eq!(tokens.used_tokens(), Some(1_050));
+    assert_eq!(
+        tokens.reading().and_then(|r| r.occupancy_tokens()),
+        Some(1_050)
+    );
     assert_eq!(tokens.reading_observed_at, Some(t(30)));
 }
 

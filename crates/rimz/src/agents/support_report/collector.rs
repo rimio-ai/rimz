@@ -1369,7 +1369,9 @@ fn project_checkpoint(
     let turn_interrupted = agent_state.map(|state| ask_tracker.turn_interrupted(state));
     Ok(CheckpointProjected {
         status: card.map(|card| card.status),
-        context_fill_pct: card.and_then(AgentCard::context_gauge_percent),
+        context_fill_pct: card
+            .and_then(AgentCard::context_fill)
+            .and_then(crate::agents::context::reading::ContextFill::display_percent),
         card_present: card.is_some(),
         agent_row_count,
         row_id: row.map(|row| row.id.clone()),
@@ -1431,7 +1433,10 @@ fn project_checkpoint(
                 })
             }),
         post_compaction_estimate: card.and_then(|card| {
-            let total_tokens = card.usage.total_tokens?;
+            let total_tokens = card
+                .context_fill()
+                .filter(|fill| fill.is_estimate())
+                .and_then(crate::agents::context::reading::ContextFill::tokens)?;
             let estimated_percent_bps = compaction_meter
                 .as_ref()
                 .and_then(|meter| meter.estimated_percent)
