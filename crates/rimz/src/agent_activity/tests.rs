@@ -552,3 +552,61 @@ fn touch_tool_clock_skips_rewrite_when_tool_at_does_not_advance() {
         Some(later)
     );
 }
+
+#[test]
+fn touch_new_repeat_since_does_not_regress_on_out_of_order_observations() {
+    let (_dir, runtime) = runtime();
+    let newer: Timestamp = "2026-10-15T07:23:04.139Z".parse().unwrap();
+    let older = newer - std::time::Duration::from_secs(10);
+
+    touch(
+        &runtime,
+        "claude",
+        "sess-1",
+        ToolRun::Call {
+            tool: "Read",
+            digest: "digest-a",
+        },
+        true,
+        newer,
+    )
+    .expect("newer call");
+    touch(
+        &runtime,
+        "claude",
+        "sess-1",
+        ToolRun::Call {
+            tool: "Edit",
+            digest: "digest-b",
+        },
+        true,
+        older,
+    )
+    .expect("older call with new digest");
+    let record = read_direct(&runtime, "claude", "sess-1").expect("record");
+    assert_eq!(
+        record.repeat.as_ref().map(|repeat| repeat.since),
+        Some(newer),
+        "new repeat run must not move since backward behind prior.at/prior.repeat.since"
+    );
+
+    touch(&runtime, "claude", "sess-1", ToolRun::Reset, false, newer).expect("reset");
+    touch(
+        &runtime,
+        "claude",
+        "sess-1",
+        ToolRun::Call {
+            tool: "Bash",
+            digest: "digest-c",
+        },
+        true,
+        older,
+    )
+    .expect("older call after reset");
+    let after_reset = read_direct(&runtime, "claude", "sess-1").expect("record after reset");
+    assert_eq!(
+        after_reset.repeat.as_ref().map(|repeat| repeat.since),
+        Some(newer),
+        "new repeat run after reset must not move since backward behind prior.at"
+    );
+}
