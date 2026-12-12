@@ -335,47 +335,64 @@ pub(crate) fn forget_loop_memos() {
 struct LoadMemoKey {
     config_path: PathBuf,
     agents_home: PathBuf,
+    in_mount_view: bool,
+    scope: LoadMemoScope,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum LoadMemoScope {
+    Frameless { cwd: Option<PathBuf> },
+    Framed(FramedLoadMemoKey),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct FramedLoadMemoKey {
     rimz_home: PathBuf,
     home: Option<OsString>,
     tmpdir: Option<OsString>,
     xdg_roots: [Option<OsString>; 4],
-    in_mount_view: bool,
-    provider_skill_homes: Vec<(String, Option<PathBuf>)>,
+    provider_skill_homes: Vec<(&'static str, Option<PathBuf>)>,
 }
 
 impl LoadMemoKey {
-    fn current(
-        config_path: &Path,
-        agents_home: &Path,
-        env: &BTreeMap<String, String>,
-        in_mount_view: bool,
-    ) -> Self {
-        let provider_skill_homes = if in_mount_view {
-            Vec::new()
-        } else {
-            crate::agents::all_definitions()
-                .map(|definition| {
-                    let path = definition
-                        .skills_home(env)
-                        .map(|home| crate::utils::env::absolute_path(&home).unwrap_or(home));
-                    (definition.spec().kind.to_owned(), path)
+    fn current(config_path: &Path, agents_home: &Path, in_mount_view: bool) -> Self {
+        let scope = match crate::utils::env::current_frame() {
+            Some(frame) => {
+                let env = frame.env();
+                let provider_skill_homes = if in_mount_view {
+                    Vec::new()
+                } else {
+                    crate::agents::all_definitions()
+                        .map(|definition| {
+                            let path = definition.skills_home(env).map(|home| {
+                                crate::utils::env::absolute_path(&home).unwrap_or(home)
+                            });
+                            (definition.spec().kind, path)
+                        })
+                        .collect()
+                };
+                LoadMemoScope::Framed(FramedLoadMemoKey {
+                    rimz_home: paths::rimz_home(),
+                    home: crate::utils::env::var_os("HOME"),
+                    tmpdir: crate::utils::env::var_os("TMPDIR"),
+                    xdg_roots: [
+                        crate::utils::env::var_os("XDG_CONFIG_HOME"),
+                        crate::utils::env::var_os("XDG_STATE_HOME"),
+                        crate::utils::env::var_os("XDG_DATA_HOME"),
+                        crate::utils::env::var_os("XDG_CACHE_HOME"),
+                    ],
+                    provider_skill_homes,
                 })
-                .collect()
+            }
+            None => LoadMemoScope::Frameless {
+                cwd: crate::utils::env::current_dir().ok(),
+            },
         };
         Self {
             config_path: config_path.to_path_buf(),
             agents_home: agents_home.to_path_buf(),
-            rimz_home: paths::rimz_home(),
-            home: crate::utils::env::var_os("HOME"),
-            tmpdir: crate::utils::env::var_os("TMPDIR"),
-            xdg_roots: [
-                crate::utils::env::var_os("XDG_CONFIG_HOME"),
-                crate::utils::env::var_os("XDG_STATE_HOME"),
-                crate::utils::env::var_os("XDG_DATA_HOME"),
-                crate::utils::env::var_os("XDG_CACHE_HOME"),
-            ],
             in_mount_view,
-            provider_skill_homes,
+            scope,
         }
     }
 }
@@ -1317,8 +1334,7 @@ impl MachineConfig {
         agents_home: &Path,
         in_mount_view: bool,
     ) -> Arc<Self> {
-        let env = crate::agents::ambient_env();
-        let key = LoadMemoKey::current(config_path, agents_home, &env, in_mount_view);
+        let key = LoadMemoKey::current(config_path, agents_home, in_mount_view);
         let now = Instant::now();
         if let Ok(memo) = LOAD_MEMO.lock()
             && let Some(cached) = memo.get(&key)
@@ -1337,6 +1353,7 @@ impl MachineConfig {
             return cached.config.clone();
         }
 
+        let env = crate::agents::ambient_env();
         let read = || {
             Arc::new(Self::load_lenient_from_in_view(
                 config_path,
@@ -1381,9 +1398,8 @@ impl MachineConfig {
         let config_path = Self::config_path();
         let agents_home = paths::agents_home();
         let _ = Self::load_lenient_with_memo(&config_path, &agents_home);
-        let env = crate::agents::ambient_env();
         let in_mount_view = Isolation::process_in_mount_view();
-        let key = LoadMemoKey::current(&config_path, &agents_home, &env, in_mount_view);
+        let key = LoadMemoKey::current(&config_path, &agents_home, in_mount_view);
         if let Ok(memo) = LOAD_MEMO.lock()
             && let Some(cached) = memo.get(&key)
         {

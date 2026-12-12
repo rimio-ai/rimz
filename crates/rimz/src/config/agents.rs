@@ -1013,10 +1013,10 @@ impl Isolation {
     /// neither does a provider's own sandbox outside the scoped view, so both read false. Code
     /// that asks "inside an agent's launch" reads `crate::harness::launch::ENV_AGENT_ID` instead.
     pub fn process_in_mount_view() -> bool {
-        let mut env = BTreeMap::new();
-        if crate::utils::env::process::var_os(Self::SCOPED_HOST_PATHS_ENV).is_some() {
-            env.insert(Self::SCOPED_HOST_PATHS_ENV.to_owned(), String::new());
+        if crate::utils::env::process::var_os(Self::SCOPED_HOST_PATHS_ENV).is_none() {
+            return false;
         }
+        let mut env = BTreeMap::from([(Self::SCOPED_HOST_PATHS_ENV.to_owned(), String::new())]);
         if let Ok(host_ns) = crate::utils::env::process::var(Self::HOST_MNT_NS_ENV) {
             env.insert(Self::HOST_MNT_NS_ENV.to_owned(), host_ns);
         }
