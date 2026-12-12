@@ -1,0 +1,49 @@
+{
+  "adapter": "deepseek",
+  "version": "0.20.2",
+  "scenario": "turn_starts",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash (effort low, workspace-write), truncated right after turn_start while the turn is running.",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 963,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "agent_version": "0.2.2-rc.5",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "session_start",
+          "session_id": "00000000-0000-4000-8000-000000000001",
+          "source": "startup"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1877,
+      "channel": {
+        "type": "hook",
+        "event": "turn_start",
+        "payload": {
+          "agent_version": "0.2.2-rc.5",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "turn_start",
+          "prompt": "<PROMPT_TURN_STARTS_1>",
+          "session_id": "00000000-0000-4000-8000-000000000001",
+          "turn": 1
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "first_prompt": "<PROMPT_TURN_STARTS_1>",
+      "prompt": "<PROMPT_TURN_STARTS_1>",
+      "activity_description": "<PROMPT_TURN_STARTS_1>"
+    }
+  ]
+}
