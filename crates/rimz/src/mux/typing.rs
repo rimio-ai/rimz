@@ -249,6 +249,22 @@ fn tty_deadline(entry: &PaneInput, hold: Option<Duration>) -> Option<u64> {
     Some(entry.input_ms?.saturating_add(hold_ms))
 }
 
+fn attended_until(
+    clients: &[ClientPaneView],
+    client_input_ms: &BTreeMap<MuxClientId, u64>,
+    pane: &PaneId,
+    hold: Duration,
+) -> Option<u64> {
+    let hold_ms = u64::try_from(hold.as_millis()).unwrap_or(u64::MAX);
+    clients
+        .iter()
+        .filter(|client| client.pane_id == *pane)
+        .filter_map(|client| client_input_ms.get(&client.client_id))
+        .copied()
+        .max()
+        .map(|input| input.saturating_add(hold_ms))
+}
+
 impl<'a> InputSource<'a> {
     pub(crate) const fn uses_tty() -> bool {
         cfg!(target_os = "linux")
@@ -270,7 +286,7 @@ impl<'a> InputSource<'a> {
         match self {
             Self::Tty(record) => tty_deadline(record.panes.get(pane)?, hold),
             Self::ClientClocks { clients, input_ms } => {
-                crate::pane::attended_until(clients, input_ms, pane, hold?)
+                attended_until(clients, input_ms, pane, hold?)
             }
         }
     }
@@ -306,7 +322,7 @@ impl<'a> InputSource<'a> {
             .map_err(TypingDeadlineErr::Update)
         } else {
             let view = read_view().map_err(TypingDeadlineErr::View)?;
-            Ok(crate::pane::attended_until(
+            Ok(attended_until(
                 &view.clients,
                 &view.presence.client_input_ms,
                 pane,
