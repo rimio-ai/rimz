@@ -1065,7 +1065,7 @@ fn process_start_token_tags_linux_pid_namespace_and_liveness_detects_foreign_ns(
 #[test]
 fn kill_owned_group_refuses_foreign_token_without_env_fallback() {
     let mut fallback_called = false;
-    let allowed = kill_owned_group_allows(
+    let auth = kill_owned_group_allows(
         Some("4026531836"),
         Some("ns:4026532983:100"),
         || None,
@@ -1074,24 +1074,88 @@ fn kill_owned_group_refuses_foreign_token_without_env_fallback() {
             true
         },
     );
-    assert!(!allowed);
+    assert_eq!(auth, GroupKillAuth::Denied);
     assert!(
         !fallback_called,
         "foreign-namespace token must never fall through to env-group fallback"
     );
 
-    assert!(kill_owned_group_allows(
-        Some("4026531836"),
-        Some("100"),
-        || Some("ns:4026531836:100".to_owned()),
-        || panic!("token present must not call env fallback"),
-    ));
-    assert!(kill_owned_group_allows(
-        Some("4026531836"),
-        Some("ns:4026531836:100"),
-        || None,
-        || true,
-    ));
+    assert_eq!(
+        kill_owned_group_allows(
+            Some("4026531836"),
+            Some("100"),
+            || Some("ns:4026531836:100".to_owned()),
+            || panic!("token present must not call env fallback"),
+        ),
+        GroupKillAuth::LeaderAndGroup,
+    );
+    assert_eq!(
+        kill_owned_group_allows(
+            Some("4026531836"),
+            Some("ns:4026531836:100"),
+            || None,
+            || true,
+        ),
+        GroupKillAuth::GroupOnly,
+    );
+}
+
+#[test]
+fn kill_owned_group_skips_leader_fallback_after_env_only_auth() {
+    let mut group_killed = None;
+    let mut leader_killed = None;
+    kill_owned_group_with(
+        4242,
+        GroupKillAuth::GroupOnly,
+        |pid| {
+            group_killed = Some(pid.as_raw());
+            Err(nix::errno::Errno::ESRCH)
+        },
+        |pid| {
+            leader_killed = Some(pid.as_raw());
+            Ok(())
+        },
+    );
+    assert_eq!(group_killed, Some(4242));
+    assert_eq!(
+        leader_killed, None,
+        "env-only group auth must not fall back to kill(pid) after ESRCH"
+    );
+
+    let mut leader_killed = None;
+    kill_owned_group_with(
+        4242,
+        GroupKillAuth::LeaderAndGroup,
+        |_| Err(nix::errno::Errno::ESRCH),
+        |pid| {
+            leader_killed = Some(pid.as_raw());
+            Ok(())
+        },
+    );
+    assert_eq!(
+        leader_killed,
+        Some(4242),
+        "verified leader start token must fall back to kill(pid) on ESRCH"
+    );
+
+    let mut leader_killed = None;
+    kill_owned_group_with(
+        4242,
+        GroupKillAuth::LeaderAndGroup,
+        |_| Ok(()),
+        |pid| {
+            leader_killed = Some(pid.as_raw());
+            Ok(())
+        },
+    );
+    assert_eq!(leader_killed, None);
+
+    kill_owned_group_with(
+        4242,
+        GroupKillAuth::Denied,
+        |_| panic!("denied auth must not signal group"),
+        |_| panic!("denied auth must not signal leader"),
+    );
 }
 
 #[cfg(target_os = "linux")]
