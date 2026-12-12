@@ -720,6 +720,7 @@ fn machine_config_section_keeps_the_classified_problem_compact() {
             kind: MachineConfigProblemKind::Parse,
         }],
         definition_warnings: Vec::new(),
+        launch_middleware: None,
     };
     let out = strip(|w| {
         let mut tally = Tally::default();
@@ -737,8 +738,56 @@ fn machine_config_section_keeps_the_classified_problem_compact() {
         "{out}"
     );
     assert!(
-        out.contains("settings in this file use built-in defaults"),
+        out.contains("built-in defaults apply to the room, and launches refuse"),
         "{out}"
+    );
+    assert!(
+        !out.contains("settings in this file use built-in defaults"),
+        "{out}"
+    );
+
+    let siblings = MachineConfigHealth {
+        broken_files: vec![
+            MachineConfigProblem {
+                diagnosis: None,
+                path: "/home/eddie/.rimz/theme.toml".to_owned(),
+                error: "line 2: bad theme".to_owned(),
+                kind: MachineConfigProblemKind::Parse,
+            },
+            MachineConfigProblem {
+                diagnosis: None,
+                path: "/home/eddie/.rimz/config.toml".to_owned(),
+                error: "removed config key".to_owned(),
+                kind: MachineConfigProblemKind::Unreadable,
+            },
+            MachineConfigProblem {
+                diagnosis: None,
+                path: "/home/eddie/.rimz/config.toml".to_owned(),
+                error: "invalid account budget".to_owned(),
+                kind: MachineConfigProblemKind::Semantic,
+            },
+        ],
+        definition_warnings: Vec::new(),
+        launch_middleware: None,
+    };
+    let siblings_out = strip(|w| render_machine_config(w, &siblings, &mut Tally::default()));
+    assert!(
+        siblings_out.contains(
+            "theme.toml is unparseable: line 2: bad theme; settings in this file use built-in defaults"
+        ),
+        "{siblings_out}"
+    );
+    assert!(
+        siblings_out.contains(
+            "config.toml is invalid: removed config key; built-in defaults apply to the room, and launches refuse"
+        ),
+        "{siblings_out}"
+    );
+    assert!(
+        siblings_out.contains(
+            "config.toml is invalid: invalid account budget; settings in this file use built-in defaults"
+        ),
+        "{siblings_out}"
     );
 }
 
@@ -752,6 +801,7 @@ fn machine_config_definition_problem_names_launch_precondition() {
             kind: MachineConfigProblemKind::Definition,
         }],
         definition_warnings: Vec::new(),
+        launch_middleware: None,
     };
     let out = strip(|w| {
         let mut tally = Tally::default();
@@ -787,6 +837,7 @@ fn machine_config_definition_path_stays_on_one_line() {
             kind: MachineConfigProblemKind::Definition,
         }],
         definition_warnings: Vec::new(),
+        launch_middleware: None,
     };
     let mut raw = Vec::new();
     let mut tally = Tally::default();
@@ -989,6 +1040,7 @@ fn report_fixture() -> DoctorReport {
         machine_config: MachineConfigHealth {
             broken_files: Vec::new(),
             definition_warnings: Vec::new(),
+            launch_middleware: Some(Vec::new()),
         },
         packs: Probe::Ready(rimz::packs::CheckoutReport::default()),
         sandbox: super::super::model::Sandbox {
@@ -1488,6 +1540,7 @@ fn packs_section_counts_modified_and_unreadable_checkouts_but_not_clean_ones() {
             let mut config = MachineConfigHealth {
                 broken_files: Vec::new(),
                 definition_warnings: Vec::new(),
+                launch_middleware: Some(Vec::new()),
             };
             let packs = if matches!(*case, "record" | "duplicate-record") {
                 if *case == "duplicate-record" {
@@ -4727,6 +4780,7 @@ fn machine_config_names_a_definition_whose_native_tool_wins() {
                     .to_owned(),
             },
         ],
+        launch_middleware: Some(Vec::new()),
     };
     let out = strip(|w| {
         let mut tally = Tally::default();

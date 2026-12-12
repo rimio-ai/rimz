@@ -4963,3 +4963,91 @@ fn doctor_escapes_control_chars_in_refused_repo_task_name_and_diagnostic() {
         "doctor diagnostics missing escaped task name:\n{stdout}"
     );
 }
+
+#[test]
+fn doctor_reports_launch_middleware_chain_and_omits_it_when_core_is_unreadable() {
+    let env = Env::new();
+    let config = env.rimz_home().join("config.toml");
+    let theme = env.rimz_home().join("theme.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+
+    let empty_json = doctor_json(&env.rimz().args(["doctor", "--json"]).output().unwrap());
+    assert_eq!(
+        empty_json["machine_config"]["launch_middleware"],
+        json!([]),
+        "{empty_json}"
+    );
+    let empty_human = env
+        .rimz()
+        .args(["--color", "never", "doctor"])
+        .output()
+        .unwrap();
+    assert!(empty_human.status.success(), "{empty_human:?}");
+    let empty_text = String::from_utf8(empty_human.stdout).unwrap();
+    assert!(
+        !empty_text.contains("launch middleware"),
+        "unset chain should omit the human line:\n{empty_text}"
+    );
+
+    std::fs::write(&config, "[middleware]\nlaunch = [\"alpha\", \"beta\"]\n").unwrap();
+    std::fs::write(&theme, "[theme\n").unwrap();
+    let set_json = doctor_json(&env.rimz().args(["doctor", "--json"]).output().unwrap());
+    assert_eq!(
+        set_json["machine_config"]["launch_middleware"],
+        json!(["alpha", "beta"]),
+        "readable core should list chain in order even with broken theme.toml:\n{set_json}"
+    );
+    let set_human = env
+        .rimz()
+        .args(["--color", "never", "doctor"])
+        .output()
+        .unwrap();
+    assert!(set_human.status.success(), "{set_human:?}");
+    let set_text = String::from_utf8(set_human.stdout).unwrap();
+    assert!(
+        set_text.contains("MACHINE CONFIG")
+            && set_text.contains("launch middleware")
+            && set_text.contains("alpha, beta")
+            && set_text.contains("settings in this file use built-in defaults"),
+        "human report should list chain in order and keep theme fallback wording:\n{set_text}"
+    );
+
+    let _ = std::fs::remove_file(&theme);
+    for (label, broken_core) in [
+        ("toml syntax error", "[middleware\n"),
+        (
+            "malformed middleware entry",
+            "[middleware]\nlaunch = [\"bad/name\"]\n",
+        ),
+    ] {
+        std::fs::write(&config, broken_core).unwrap();
+        let broken_json = doctor_json(&env.rimz().args(["doctor", "--json"]).output().unwrap());
+        assert!(
+            broken_json["machine_config"]
+                .get("launch_middleware")
+                .is_none(),
+            "{label}: broken core must omit launch_middleware rather than reporting empty:\n{broken_json}"
+        );
+        assert!(
+            broken_json["machine_config"]["broken_files"]
+                .as_array()
+                .is_some_and(|files| !files.is_empty()),
+            "{label}: broken_files should report the core failure:\n{broken_json}"
+        );
+        let broken_human = env
+            .rimz()
+            .args(["--color", "never", "doctor"])
+            .output()
+            .unwrap();
+        assert!(broken_human.status.success(), "{label}: {broken_human:?}");
+        let broken_text = String::from_utf8(broken_human.stdout).unwrap();
+        assert!(
+            !broken_text.contains("launch middleware"),
+            "{label}: broken core must not render launch middleware line:\n{broken_text}"
+        );
+        assert!(
+            broken_text.contains("built-in defaults apply to the room, and launches refuse"),
+            "{label}: broken core doctor row must say launches refuse:\n{broken_text}"
+        );
+    }
+}

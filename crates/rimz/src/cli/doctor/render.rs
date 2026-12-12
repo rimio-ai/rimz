@@ -5,6 +5,7 @@
 //! clean text when color is off.
 
 use std::io::{self, Write};
+use std::path::Path;
 
 use jiff::Timestamp;
 
@@ -786,20 +787,38 @@ fn render_machine_config(
     tally: &mut Tally,
 ) -> io::Result<()> {
     section(w, tally, "MACHINE CONFIG")?;
+    let mut kv = KeyVals::new().indent(2);
     if config.broken_files.is_empty() {
-        let mut kv = KeyVals::new().indent(2);
         kv.push(
             "config files",
             verdict(Health::Ok, "all present files parse"),
         );
-        kv.render(w)?;
     }
+    if let Some(chain) = &config.launch_middleware
+        && !chain.is_empty()
+    {
+        let joined = chain
+            .iter()
+            .map(|stem| rimz::packs::one_line(stem))
+            .collect::<Vec<_>>()
+            .join(", ");
+        kv.push("launch middleware", cell(joined));
+    }
+    kv.render(w)?;
     for problem in &config.broken_files {
         let summary = problem
             .diagnosis
             .as_ref()
             .map(|diagnosis| diagnosis.summary());
         let error = summary.as_deref().unwrap_or(&problem.error);
+        let is_core = Path::new(&problem.path)
+            .file_name()
+            .is_some_and(|name| name == "config.toml");
+        let effect = if is_core && !matches!(problem.kind, MachineConfigProblemKind::Semantic) {
+            "built-in defaults apply to the room, and launches refuse"
+        } else {
+            "settings in this file use built-in defaults"
+        };
         let detail = match problem.kind {
             MachineConfigProblemKind::Definition => {
                 format!(
@@ -808,16 +827,20 @@ fn render_machine_config(
                     error
                 )
             }
-            MachineConfigProblemKind::Parse => format!(
-                "{} is unparseable: {}; settings in this file use built-in defaults",
-                home_relative(&problem.path),
-                error,
-            ),
-            MachineConfigProblemKind::Semantic => format!(
-                "{} is invalid: {}; settings in this file use built-in defaults",
-                home_relative(&problem.path),
-                error,
-            ),
+            MachineConfigProblemKind::Parse => {
+                format!(
+                    "{} is unparseable: {}; {effect}",
+                    home_relative(&problem.path),
+                    error,
+                )
+            }
+            MachineConfigProblemKind::Unreadable | MachineConfigProblemKind::Semantic => {
+                format!(
+                    "{} is invalid: {}; {effect}",
+                    home_relative(&problem.path),
+                    error,
+                )
+            }
         };
         let fix = if matches!(problem.kind, MachineConfigProblemKind::Definition) {
             "run `rimz agents validate`; launches selecting these definitions are refused until they pass"
