@@ -760,7 +760,7 @@ fn collect_trust_surfaces_project_effective_load_error() {
     std::fs::create_dir_all(dir.path().join(".rimz")).unwrap();
     std::fs::write(
         dir.path().join(".rimz/config.toml"),
-        "[tiers]\nsenior = [\"claude\"]\n",
+        "[lsp.servers.rust]\ncommand = [\"rust-analyzer\"]\nextensions = 123\n",
     )
     .unwrap();
     rimz::trust::grant(dir.path()).unwrap();
@@ -772,7 +772,7 @@ fn collect_trust_surfaces_project_effective_load_error() {
         trust
             .definition_errors
             .iter()
-            .any(|err| err.detail.contains("tiers")),
+            .any(|err| err.detail.contains("TOML error")),
         "trusted project load error must surface in doctor trust definition_errors: {:?}",
         trust.definition_errors
     );

@@ -1201,7 +1201,7 @@ fn rebirth_reports_failed_team_definitions_even_with_config_fallback() {
         }
         if config_fallback {
             std::fs::create_dir_all(fixture.project.join(".rimz")).unwrap();
-            std::fs::write(fixture.project.join(".rimz/config.toml"), "[tiers]\n").unwrap();
+            std::fs::write(fixture.project.join(".rimz/config.toml"), "[broken\n").unwrap();
         }
         let cause = machine.definition_failure_for("forge").unwrap();
         let plan = fixture.inspect_with(&machine, false);
@@ -1339,7 +1339,7 @@ fn invalid_effective_config_keeps_flat_recovery_without_fresh_team_seats() {
     fixture.stamp_team("planner", &worktree, "forge", "planner", "claude-plan");
     fixture.conversation("planner");
     std::fs::create_dir_all(fixture.project.join(".rimz")).unwrap();
-    std::fs::write(fixture.project.join(".rimz/config.toml"), "[tiers]\n").unwrap();
+    std::fs::write(fixture.project.join(".rimz/config.toml"), "[broken\n").unwrap();
     let machine = team_machine();
     let (tables, _, _) = effective_teams_and_profiles(&machine, &fixture.project);
     assert!(

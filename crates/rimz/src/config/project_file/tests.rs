@@ -173,12 +173,6 @@ fn keys_another_check_reports_draw_no_second_notice() {
         r#"
 sentinel = 1
 
-[tiers]
-senior = ["claude"]
-
-[models.claude]
-best = "claude-opus-4-1"
-
 [profiles.lead]
 harness = "claude"
 descripton = "a row typo the row check owns"
@@ -195,21 +189,12 @@ tier = "senior"
 command = "make"
 cron = "0 0 * * *"
 bogus = 1
-
-[lsp]
-reserve-percent = 5
 "#,
     );
-    let refused = notices("[layout]\nfoo = 1\n\n[profilez.typo]\nharness = \"claude\"\n");
-    // `packs::expectation_warnings` reports a `packs` that is not a table itself.
     let packs = notices("packs = \"crew/core\"\n\n[profilez.typo]\nharness = \"claude\"\n");
     assert_eq!(
-        [owned, refused, packs],
-        [
-            vec![unknown("sentinel")],
-            Vec::new(),
-            vec![unknown("profilez")]
-        ]
+        [owned, packs],
+        [vec![unknown("sentinel")], vec![unknown("profilez")]]
     );
 }
 
@@ -340,6 +325,71 @@ fn removed_repo_keys_emit_removed_notices_even_when_malformed() {
                 "remove it from .rimz/config.toml"
             )],
             "{text}"
+        );
+    }
+}
+
+#[test]
+fn machine_only_removed_and_task_state_keys_emit_notices() {
+    let top = notices(
+        "[tiers]\nsenior = ['claude']\n\
+         [models.codex]\nsol = 'gpt-6.1-sol'\n\
+         [lsp]\nreserve-percent = 'bad'\nreserve-min = '2G'\nidle-timeout = '1m'\n\
+         recycle-factor = 1\nrecycle-min = '0'\n\
+         [layout]\nfoo = 1\n\
+         [agents]\ngit-reminder = false\nmax-launch-depth = 2\n",
+    );
+    assert_eq!(
+        top,
+        vec![
+            removed(
+                "agents.git-reminder",
+                "renamed to `env-reminder`; set `agents.env-reminder` in ~/.rimz/config.toml",
+            ),
+            removed(
+                "agents.max-launch-depth",
+                "renamed to `max-chain-length`; set `agents.max-chain-length` in ~/.rimz/config.toml",
+            ),
+            removed(
+                "layout",
+                "set `placement` under `[agents]` in ~/.rimz/config.toml and declare teams in <agents_home>/teams/<name>.md",
+            ),
+            machine_only("lsp.idle-timeout"),
+            machine_only("lsp.recycle-factor"),
+            machine_only("lsp.recycle-min"),
+            machine_only("lsp.reserve-min"),
+            machine_only("lsp.reserve-percent"),
+            machine_only("models"),
+            machine_only("tiers"),
+        ]
+    );
+
+    let task_state = notices(
+        "[tasks.sync]\nargs = ['true']\ntimeout = '1m'\ncron = '0 * * * *'\n\
+         root = 123\ndir = 9\nwait = 'bad'\nwait-meta = 2\ndeadline = 'bad'\n\
+         expires = 5\nwatch = 3\nloop-task = 4\nbooked-by = 'bad'\n",
+    );
+    let keys: Vec<&str> = task_state.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        keys,
+        vec![
+            "tasks.sync.booked-by",
+            "tasks.sync.deadline",
+            "tasks.sync.dir",
+            "tasks.sync.expires",
+            "tasks.sync.loop-task",
+            "tasks.sync.root",
+            "tasks.sync.wait",
+            "tasks.sync.wait-meta",
+            "tasks.sync.watch",
+        ]
+    );
+    for (key, rendered) in &task_state {
+        assert!(
+            rendered.starts_with(&format!(
+                "project config ignores machine-state key `{key}`; "
+            )),
+            "{rendered}"
         );
     }
 }

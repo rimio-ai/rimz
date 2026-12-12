@@ -5190,7 +5190,7 @@ pub(super) fn spawn_test_broker(
 }
 
 #[test]
-fn lsp_machine_policy_in_project_is_refused_even_before_trust() {
+fn lsp_machine_policy_in_project_is_ignored_with_notice() {
     let project = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir(project.path().join(".rimz")).unwrap();
@@ -5199,13 +5199,16 @@ fn lsp_machine_policy_in_project_is_refused_even_before_trust() {
         "[lsp]\nreserve-percent = 20",
     )
     .unwrap();
-    let error = effective::load_with_roots(&MachineConfig::default(), project.path(), home.path())
-        .err()
-        .expect("reject project policy");
+    effective::load_with_roots(&MachineConfig::default(), project.path(), home.path())
+        .expect("project policy is ignored instead of failing load");
+    let notices = rimz::config::project_key_notices(project.path());
     assert!(
-        error.to_string().contains(
-            "project config cannot set lsp.reserve-percent; move it to ~/.rimz/config.toml"
-        )
+        notices.iter().any(|notice| {
+            notice.key() == "lsp.reserve-percent"
+                && notice.to_string().contains("machine-only")
+                && notice.fix().contains("~/.rimz/config.toml")
+        }),
+        "{notices:?}"
     );
 }
 

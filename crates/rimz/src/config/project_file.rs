@@ -13,7 +13,7 @@ use crate::trust::AgentConfig;
 
 /// Every top-level key a project reader reads, each declared as deep as its reader names keys
 /// and in its reader's own type, so a key this shape leaves unread is one RimZ drops. A subtree
-/// another check reports on (profile rows, task rows, the refused machine tables) is opaque.
+/// another check reports on (profile rows, task rows) is opaque.
 /// The trust hash keeps its own narrower read, `crate::trust::ProjectConfig`. The trusted
 /// launch load parses this whole shape, so no field is stricter than the reader that owns its
 /// key: a stricter one fails every launch over a key no launch reads (`table_or_absent`).
@@ -30,8 +30,6 @@ pub(super) struct ProjectFile {
     accounts: RoomLogins,
     #[serde(deserialize_with = "table_or_absent")]
     packs: Option<ProjectPacks>,
-    tiers: Option<toml::Value>,
-    models: Option<toml::Value>,
 }
 
 /// `agents` is either the `[agents]` table or the `[[agents]]` entries the trust hash reads.
@@ -82,17 +80,47 @@ struct ProjectSubagents {
     profiles: Option<toml::Value>,
 }
 
-/// `servers`, and the machine memory policy keys, which the launch load refuses by name.
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub(super) struct ProjectLsp {
     pub(super) servers: BTreeMap<String, LspServerConfig>,
-    reserve_percent: Option<toml::Value>,
-    reserve_min: Option<toml::Value>,
-    idle_timeout: Option<toml::Value>,
-    recycle_factor: Option<toml::Value>,
-    recycle_min: Option<toml::Value>,
 }
+
+pub(super) const PROJECT_TASK_STATE_FIELDS: &[(&str, &str)] = &[
+    (
+        "root",
+        "project tasks run at the project root; remove `root`",
+    ),
+    ("dir", "project tasks run at the project root; remove `dir`"),
+    (
+        "wait",
+        "project tasks cannot pin a machine-local session; remove `wait`",
+    ),
+    (
+        "wait-meta",
+        "wait provenance is machine state; arm it with `rimz shell` or `rimz watch`",
+    ),
+    (
+        "deadline",
+        "poll-until deadlines are machine state; remove `deadline`",
+    ),
+    (
+        "expires",
+        "self-wait expiry is machine state; remove `expires`",
+    ),
+    (
+        "watch",
+        "watched commands are machine state; use `rimz shell`",
+    ),
+    (
+        "loop-task",
+        "resident subscription provenance is machine state; remove `loop-task`",
+    ),
+    (
+        "booked-by",
+        "booking provenance is machine state; remove `booked-by`",
+    ),
+];
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -261,6 +289,32 @@ pub fn project_key_notices(project_root: &Path) -> Vec<ProjectKeyNotice> {
             ));
         }
     }
+    if let Some(tasks) = doc.get("tasks").and_then(toml::Value::as_table) {
+        for (name, row) in tasks {
+            let Some(table) = row.as_table() else {
+                continue;
+            };
+            for &(field, fix) in PROJECT_TASK_STATE_FIELDS {
+                if !table.contains_key(field) {
+                    continue;
+                }
+                let segments = vec![
+                    Segment::Key("tasks".to_owned()),
+                    Segment::Key(name.clone()),
+                    Segment::Key(field.to_owned()),
+                ];
+                let key = rendered_key(&segments);
+                entries.push((
+                    segments,
+                    ProjectKeyNotice {
+                        message: format!("project config ignores machine-state key `{key}`"),
+                        key,
+                        fix,
+                    },
+                ));
+            }
+        }
+    }
     entries.sort_by(|(left, _), (right, _)| left.cmp(right));
     entries.into_iter().map(|(_, item)| item).collect()
 }
@@ -345,6 +399,9 @@ fn removed_key_fix(path: &[Segment]) -> Option<&'static str> {
         [Segment::Key(key)] if matches!(key.as_str(), "hooks" | "env") => {
             Some("remove it from .rimz/config.toml")
         }
+        [Segment::Key(key)] if key == "layout" => Some(
+            "set `placement` under `[agents]` in ~/.rimz/config.toml and declare teams in <agents_home>/teams/<name>.md",
+        ),
         [Segment::Key(agents), Segment::Index(_), Segment::Key(field)]
             if agents == "agents" && field == "launch_command" =>
         {
@@ -354,6 +411,18 @@ fn removed_key_fix(path: &[Segment]) -> Option<&'static str> {
             if agents == "agents" && field == "env-reminder" =>
         {
             Some("set it in ~/.rimz/config.toml")
+        }
+        [Segment::Key(agents), Segment::Key(field)]
+            if agents == "agents" && field == "git-reminder" =>
+        {
+            Some("renamed to `env-reminder`; set `agents.env-reminder` in ~/.rimz/config.toml")
+        }
+        [Segment::Key(agents), Segment::Key(field)]
+            if agents == "agents" && field == "max-launch-depth" =>
+        {
+            Some(
+                "renamed to `max-chain-length`; set `agents.max-chain-length` in ~/.rimz/config.toml",
+            )
         }
         _ => None,
     }

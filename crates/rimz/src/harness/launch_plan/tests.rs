@@ -3213,7 +3213,7 @@ fn broken_effective_config_skips_launch_reminder() {
     std::fs::create_dir_all(&project_config).expect("create project config dir");
     std::fs::write(
         project_config.join("config.toml"),
-        "[tiers]\nsenior = [\"claude\"]\n",
+        "[lsp.servers.rust]\ncommand = [\"rust-analyzer\"]\nextensions = 123\n",
     )
     .expect("write broken project config");
     crate::trust::grant_with_roots(project.path(), config.path()).expect("trust project");

@@ -89,13 +89,20 @@ impl TaskStore<'_> {
                 }
                 let value = toml::from_str::<toml::Value>(rendered)
                     .with_context(|| format!("parsing {}", path.display()))?;
-                crate::config::effective::project_tasks_from_value(
+                let loaded = crate::config::effective::project_tasks_from_value(
                     project_root,
                     &path,
                     TrustState::Untrusted,
                     &value,
                 )
                 .with_context(|| format!("validating project `tasks.{name}`"))?;
+                if let Some(refused) = loaded
+                    .as_ref()
+                    .and_then(|loaded| loaded.tasks.0.get(name))
+                    .and_then(|entry| entry.refused.as_ref())
+                {
+                    bail!("validating project `tasks.{name}`: {}", refused.detail);
+                }
             }
         }
         Ok(())
@@ -698,5 +705,47 @@ subscribe = [{ signal = "ci.failed", match = { branch = "feature" }, prompt = "r
             assert_eq!(edited, machine, "edit round trip: {row}");
             assert_eq!(compiled(&edited), expected, "edit reader: {row}");
         }
+    }
+
+    #[test]
+    fn project_validate_refuses_bad_row_by_reason_and_ignores_bad_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::Project(dir.path());
+        for (name, row, needle) in [
+            (
+                "one_shot",
+                "[tasks.one_shot]\nargs = ['true']\ntimeout = '1m'\nfire-at = '2030-01-01T00:00:00Z'\n",
+                "a repository cannot delete its own one-shot row",
+            ),
+            (
+                "no_repeat",
+                "[tasks.no_repeat]\nargs = ['true']\ntimeout = '1m'\nwhen = ['pr=open']\n",
+                "a repository cannot delete its own one-shot row",
+            ),
+            (
+                "bad_cron",
+                "[tasks.bad_cron]\nargs = ['true']\ntimeout = '1m'\ncron = 'soon'\n",
+                "soon",
+            ),
+            (
+                "bad name",
+                "[tasks.\"bad name\"]\nargs = ['true']\ntimeout = '1m'\ncron = '0 * * * *'\n",
+                "name",
+            ),
+        ] {
+            let err = store
+                .validate(row, name)
+                .expect_err("refused row must fail validate");
+            assert!(
+                err.to_string().to_lowercase().contains(needle),
+                "{name}: {err:#}"
+            );
+        }
+
+        let with_bad_sibling = "[tasks.broken]\nargs = ['true']\ntimeout = '1m'\ncron = 'soon'\n\
+                                [tasks.good]\nargs = ['true']\ntimeout = '1m'\ncron = '0 * * * *'\n";
+        store
+            .validate(with_bad_sibling, "good")
+            .expect("valid row validates beside refused sibling");
     }
 }

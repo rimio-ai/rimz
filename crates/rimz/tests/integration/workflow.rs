@@ -405,10 +405,15 @@ fn root_shell_schedule_books_even_when_project_agent_config_fails_to_load() {
         "sched",
         "await schedule({ name: 'later', trigger: 'at', value: '5m', tool: 'shell', arguments: { command: 'echo hi' } })\nreturn 'booked'",
     );
-    // A project config that fails `config::effective::load` (`EffectiveConfigErr::ProjectTiers`).
     let project_cfg = env.project_root.join(".rimz/config.toml");
     fs::create_dir_all(project_cfg.parent().unwrap()).unwrap();
-    fs::write(&project_cfg, "[tiers]\nfast = ['claude']\n").unwrap();
+    fs::write(
+        &project_cfg,
+        "[lsp.servers.rust]\ncommand = ['rust-analyzer']\nextensions = 123\n",
+    )
+    .unwrap();
+    let granted = command(&env, &["trust", "grant"]);
+    assert!(granted.status.success(), "{}", text(&granted));
 
     let id = start(&env, "sched");
     let (code, waited) = wait(&env, &id, "60s");

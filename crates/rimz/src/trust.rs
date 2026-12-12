@@ -73,10 +73,6 @@ pub enum TrustErr {
         #[source]
         source: serde_json::Error,
     },
-    #[error("removed project config table in {path}: {detail}")]
-    RemovedProjectTable { path: PathBuf, detail: String },
-    #[error("removed project config key in {path}: {detail}")]
-    RemovedProjectKey { path: PathBuf, detail: String },
     #[error("serializing trust record: {0}")]
     RecordSerialize(#[from] toml::ser::Error),
     #[error("serializing birth prompt dismissal: {0}")]
@@ -727,7 +723,6 @@ fn read_project_config(path: &Path) -> Result<Option<ProjectConfig>> {
 fn read_project_file(path: &Path) -> Result<Option<(String, ProjectConfig)>> {
     match std::fs::read_to_string(path) {
         Ok(text) => {
-            check_project_config_removed_tables(path, &text)?;
             let config =
                 toml::from_str::<ProjectConfig>(&text).map_err(|source| TrustErr::ConfigParse {
                     path: path.to_path_buf(),
@@ -741,26 +736,6 @@ fn read_project_file(path: &Path) -> Result<Option<(String, ProjectConfig)>> {
             source,
         }),
     }
-}
-
-fn check_project_config_removed_tables(path: &Path, text: &str) -> Result<()> {
-    let Ok(doc) = toml::from_str::<toml::Table>(text) else {
-        return Ok(());
-    };
-    if doc.contains_key("layout") {
-        return Err(TrustErr::RemovedProjectTable {
-            path: path.to_path_buf(),
-            detail: "`[layout]` (with `[[layout.initial_panes]]`) was removed — set `placement` under `[agents]` in ~/.rimz/config.toml and declare teams in <agents_home>/teams/<name>.md"
-                .to_owned(),
-        });
-    }
-    if let Some(detail) = crate::config::retired_agents_key(&doc) {
-        return Err(TrustErr::RemovedProjectKey {
-            path: path.to_path_buf(),
-            detail,
-        });
-    }
-    Ok(())
 }
 
 fn read_trust_record(path: &Path) -> Result<Option<TrustRecord>> {
@@ -1337,34 +1312,51 @@ pub struct AgentConfig {
     pub env: BTreeMap<String, String>,
 }
 
-/// A project loop row as the trust hash reads it. Its command-executing fields stay raw TOML: a
-/// mistyped one is the loop loader's to refuse for that row alone, and the hash covers the value
-/// as written.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default)]
 pub struct ProjectTask {
     pub command: Option<toml::Value>,
     pub kind: Option<toml::Value>,
     pub target: Option<toml::Value>,
     pub args: Option<toml::Value>,
     pub worktree: Option<toml::Value>,
-    #[serde(rename = "each-worktree")]
     pub each_worktree: Option<toml::Value>,
-    pub root: Option<PathBuf>,
     pub timeout: Option<toml::Value>,
-    // `at`, `every`, `signal`, and `match` are keys the loader refuses on a project row; they
-    // stay hashed so a row that carries one still changes the hash it was granted under.
-    pub at: Option<String>,
-    pub every: Option<String>,
-    pub cron: Option<String>,
+    pub at: Option<toml::Value>,
+    pub every: Option<toml::Value>,
+    pub cron: Option<toml::Value>,
     pub when: Option<toml::Value>,
-    #[serde(rename = "for")]
     pub hold: Option<toml::Value>,
-    pub signal: Option<String>,
-    #[serde(rename = "match")]
-    pub matches: Option<BTreeMap<String, String>>,
+    pub signal: Option<toml::Value>,
+    pub matches: Option<toml::Value>,
     pub repeat: Option<toml::Value>,
-    pub deadline: Option<Timestamp>,
+}
+
+impl<'de> Deserialize<'de> for ProjectTask {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let value = toml::Value::deserialize(deserializer)?;
+        let toml::Value::Table(mut table) = value else {
+            return Ok(Self::default());
+        };
+        Ok(Self {
+            command: table.remove("command"),
+            kind: table.remove("kind"),
+            target: table.remove("target"),
+            args: table.remove("args"),
+            worktree: table.remove("worktree"),
+            each_worktree: table.remove("each-worktree"),
+            timeout: table.remove("timeout"),
+            at: table.remove("at"),
+            every: table.remove("every"),
+            cron: table.remove("cron"),
+            when: table.remove("when"),
+            hold: table.remove("for"),
+            signal: table.remove("signal"),
+            matches: table.remove("match"),
+            repeat: table.remove("repeat"),
+        })
+    }
 }
 
 /// Canonical projection of [`ProjectConfig`], repository Markdown definition
@@ -1423,16 +1415,16 @@ struct ExecutableTask<'a> {
     #[serde(rename = "each-worktree", skip_serializing_if = "Option::is_none")]
     each_worktree: Option<&'a toml::Value>,
     timeout: Option<&'a toml::Value>,
-    at: Option<&'a str>,
-    every: Option<&'a str>,
-    cron: Option<&'a str>,
+    at: Option<&'a toml::Value>,
+    every: Option<&'a toml::Value>,
+    cron: Option<&'a toml::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     when: Option<&'a toml::Value>,
     #[serde(rename = "for", skip_serializing_if = "Option::is_none")]
     hold: Option<&'a toml::Value>,
-    signal: Option<&'a str>,
+    signal: Option<&'a toml::Value>,
     #[serde(rename = "match")]
-    matches: Option<&'a BTreeMap<String, String>>,
+    matches: Option<&'a toml::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     repeat: Option<&'a toml::Value>,
 }
@@ -1484,12 +1476,12 @@ impl<'a> ExecutableSurface<'a> {
                     worktree: task.worktree.as_ref(),
                     each_worktree: task.each_worktree.as_ref(),
                     timeout: task.timeout.as_ref(),
-                    at: task.at.as_deref(),
-                    every: task.every.as_deref(),
-                    cron: task.cron.as_deref(),
+                    at: task.at.as_ref(),
+                    every: task.every.as_ref(),
+                    cron: task.cron.as_ref(),
                     when: task.when.as_ref(),
                     hold: task.hold.as_ref(),
-                    signal: task.signal.as_deref(),
+                    signal: task.signal.as_ref(),
                     matches: task.matches.as_ref(),
                     repeat: task.repeat.as_ref(),
                 })
