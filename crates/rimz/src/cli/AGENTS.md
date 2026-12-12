@@ -6,8 +6,6 @@ Local contract for `crates/rimz/src/cli/`: argv to typed requests, the process e
 
 - A handler parses, calls the domain, and presents. Put multi-step workflows (decisions, retries, settlement, recovery) in the owning library module; straight-line library call sequences stay here. Existing handlers that orchestrate are debt, not a shape to copy.
 - Domain code returns warnings as values and the handler prints them: the CLI owns every write to stdout and stderr.
-- Use concrete types and functions by default; introduce a generic service trait only when a second real caller needs the seam.
-- Do not register binary callbacks into the library; pass dependencies from a library caller instead.
 
 ## Stores
 
@@ -17,11 +15,11 @@ Local contract for `crates/rimz/src/cli/`: argv to typed requests, the process e
 ## Command boundaries
 
 - Keep each command module's internals private: one command never imports another command's functions or types. Move shared logic to the owning domain module, or to a shared CLI-layer module when it is pure presentation.
-- Cross-command entries are a closed list (`loop_launch.rs`, `supervised` run rendering, `agents_cmd::draft`); add no other, and treat any other existing cross-command import as debt, not a shape to copy.
+- Cross-command entries are a closed list (`loop_launch.rs`, `supervised` run rendering, `agents_cmd::draft`); treat any other existing cross-command import as debt, not a shape to copy.
 
 ## Before a CLI change
 
-Read the linked section before making a change of these kinds:
+Read the linked doc before:
 
 - Writing to stdout or stderr, using color, or rendering agent prose: [Stdout and tracing](../../../../docs/contributing/rust-conventions.md#stdout-and-tracing).
 - Changing clap commands, flags, parser shapes, top-level help, or a command that starts refusing or prompting: [CLI shape](../../../../docs/contributing/rust-conventions.md#cli-shape) and [Snapshot tests](../../../../docs/contributing/rust-conventions.md#snapshot-tests).
