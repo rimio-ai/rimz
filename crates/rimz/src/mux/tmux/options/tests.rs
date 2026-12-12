@@ -148,6 +148,14 @@ fn spawn_command_recognizes_sidebar_serve_before_title() {
     let commands = [
         "\"/home/u/.rimz/ws/room/rimz sidebar serve --mux tmux\"",
         "/home/u/.rimz/ws/room/rimz sidebar serve --mux tmux",
+        "\"/tmp/my dir/rimz\" sidebar serve --mux tmux",
+        "\"/tmp/dir space'q\\\"d\\$x#h/my'rimz\" sidebar serve --mux tmux",
+        "/tmp/my\\\\bin sidebar serve --mux tmux",
+        "\"/tmp/my \\\\bin\" sidebar serve --mux tmux",
+        "\"/tmp/my'bin\" sidebar serve --mux tmux",
+        "'/tmp/my\"bin' sidebar serve --mux tmux",
+        "\"/tmp/my\\$bin\" sidebar serve --mux tmux",
+        "\"/tmp/my#bin\" sidebar serve --mux tmux",
         "rimz-stub sidebar serve",
         "",
         "rimz",
@@ -161,7 +169,8 @@ fn spawn_command_recognizes_sidebar_serve_before_title() {
     assert_eq!(
         commands.map(spawn_command_is_sidebar_serve),
         [
-            true, true, true, false, false, false, false, false, false, false, false
+            true, true, true, true, true, true, true, true, true, true, true, false, false, false,
+            false, false, false, false, false,
         ],
     );
 }
