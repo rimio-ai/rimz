@@ -789,6 +789,8 @@ pub(super) struct LoopTaskRow {
     pub(super) valid: bool,
     pub(super) room_open: bool,
     pub(super) holds_worktrees: Vec<HeldWorktree>,
+    #[serde(skip)]
+    pub(super) fix: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

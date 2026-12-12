@@ -1088,7 +1088,7 @@ fn doctor_throttle_holds_include_trusted_project_tasks_in_other_rooms_without_re
     env.record(&other);
     env.write_config(
         &other,
-        "[tasks.project-only]\nargs=['true']\ntimeout='1m'\nsignal='ci.done'\nrepeat=true\n",
+        "[tasks.project-only]\nargs=['true']\ntimeout='1m'\ncron='0 * * * *'\n",
     );
     write_throttle_config(&env, "[throttle]\nmin-disk='20GB'\n").unwrap();
     let paths = env.state_path_for(&other);
@@ -4765,4 +4765,202 @@ fn doctor_renders_true_fixes_for_retired_toml_rows_and_repo_harness_bases() {
             "missing unified fix line for {subject}:\n{stdout}"
         );
     }
+}
+
+#[test]
+fn doctor_reports_ignored_repo_keys_unreadable_files_refused_tasks_and_broken_repo_task_file() {
+    let env = Env::new();
+    let config = env.project_root.join(".rimz/config.toml");
+    let ship_dir = env.project_root.join(".rimz/workflows/ship");
+    std::fs::create_dir_all(&ship_dir).unwrap();
+    std::fs::write(
+        &config,
+        concat!(
+            "[[hooks]]\n",
+            "event = 'stop'\n",
+            "command = 'true'\n\n",
+            "[tiers]\n",
+            "fast = 'haiku'\n\n",
+            "[tasks.healthy]\n",
+            "cron = '0 * * * *'\n",
+            "timeout = '1m'\n",
+            "args = ['true']\n",
+            "expires = '2099-01-01T00:00:00Z'\n\n",
+            "[tasks.one_shot]\n",
+            "when = ['pr=open']\n",
+            "timeout = '1m'\n",
+            "args = ['true']\n\n",
+            "[tasks.sync]\n",
+            "cron = '0 * * * *'\n",
+            "args = ['true']\n",
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("workflow.js", ship_dir.join("workflow.js")).unwrap();
+
+    let other = env.home_root.join("broken-repo");
+    std::fs::create_dir_all(other.join(".rimz")).unwrap();
+    std::fs::write(
+        other.join(".rimz/config.toml"),
+        "[tasks.sync]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['true']\n",
+    )
+    .unwrap();
+    env.rimz()
+        .current_dir(&other)
+        .args(["trust", "grant"])
+        .assert()
+        .success();
+    std::fs::write(other.join(".rimz/config.toml"), "not toml = [\n").unwrap();
+
+    let report = doctor_json(&env.rimz().args(["doctor", "--json"]).output().unwrap());
+    let unread_keys: Vec<&str> = report["trust"]["ready"]["unread_keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["key"].as_str())
+        .collect();
+    assert!(
+        unread_keys.contains(&"hooks")
+            && unread_keys.contains(&"tiers")
+            && unread_keys.contains(&"tasks.healthy.expires"),
+        "expected removed, machine-only, and task-row ignored keys: {unread_keys:?}"
+    );
+    #[cfg(unix)]
+    {
+        let wf_errors = report["trust"]["ready"]["workflow_definition_errors"]
+            .as_array()
+            .unwrap();
+        assert!(
+            wf_errors.iter().any(|item| {
+                item["path"] == ".rimz/workflows/ship"
+                    && item["message"]
+                        .as_str()
+                        .is_some_and(|message| message.contains("ship"))
+            }),
+            "missing unreadable workflow error: {wf_errors:?}"
+        );
+    }
+
+    let tasks = report["loop_tasks"]["tasks"].as_array().unwrap();
+    assert!(
+        !tasks.iter().any(|row| row["name"] == "healthy"),
+        "healthy project tasks stay out of doctor loop_tasks.tasks: {tasks:?}"
+    );
+    let refused = tasks
+        .iter()
+        .find(|row| row["name"] == "one_shot")
+        .unwrap_or_else(|| panic!("missing refused repo task row: {tasks:?}"));
+    assert_eq!(refused["valid"], false, "{refused}");
+    assert_eq!(refused["spec"], "<invalid>", "{refused}");
+    assert!(
+        refused["when"]
+            .as_str()
+            .is_some_and(|when| when.starts_with("invalid:") && when.contains("must repeat")),
+        "{refused}"
+    );
+    let action_refused = tasks
+        .iter()
+        .find(|row| row["name"] == "sync")
+        .unwrap_or_else(|| panic!("missing action-invalid refused repo task row: {tasks:?}"));
+    assert_eq!(action_refused["valid"], false, "{action_refused}");
+    assert_eq!(action_refused["spec"], "<invalid>", "{action_refused}");
+    assert!(
+        action_refused["when"]
+            .as_str()
+            .is_some_and(|when| when.starts_with("invalid:") && when.contains("timeout")),
+        "{action_refused}"
+    );
+    let broken_root = other.canonicalize().unwrap_or_else(|_| other.clone());
+    let whole_file = tasks
+        .iter()
+        .find(|row| {
+            row["name"] == ".rimz/config.toml"
+                && row["root"].as_str().is_some_and(|root| {
+                    let path = std::path::Path::new(root);
+                    path == other.as_path()
+                        || path.canonicalize().ok().as_deref() == Some(broken_root.as_path())
+                })
+        })
+        .unwrap_or_else(|| panic!("missing whole-file repo task error row: {tasks:?}"));
+    assert_eq!(whole_file["valid"], false, "{whole_file}");
+    assert_eq!(whole_file["spec"], "<invalid>", "{whole_file}");
+    assert!(
+        whole_file["when"]
+            .as_str()
+            .is_some_and(|when| when.starts_with("invalid:")),
+        "{whole_file}"
+    );
+
+    let output = env
+        .rimz()
+        .args(["--color", "never", "doctor"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("one_shot"), "{stdout}");
+    assert!(stdout.contains("must repeat"), "{stdout}");
+    assert!(stdout.contains(".rimz/config.toml"), "{stdout}");
+    assert!(
+        stdout.contains("repair or remove `[tasks.one_shot]`"),
+        "refused repo task fix must point at .rimz/config.toml:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("sync")
+            && stdout.contains("timeout")
+            && stdout.contains("repair or remove `[tasks.sync]`"),
+        "action-invalid refused repo task must surface in human doctor:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("repair the task's trigger or action in loop.toml"),
+        "refused repo task fix must not blame loop.toml:\n{stdout}"
+    );
+}
+
+#[test]
+fn doctor_escapes_control_chars_in_refused_repo_task_name_and_diagnostic() {
+    let env = Env::new();
+    let config = env.project_root.join(".rimz/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config,
+        "[tasks.\"x\\u001b[2J\\nFAKE\"]\ncron = '0 * * * *'\nargs = ['true']\ntimeout = '1m'\n",
+    )
+    .unwrap();
+    env.rimz().args(["trust", "grant"]).assert().success();
+    env.rimz().args(["loop", "tick"]).assert().success();
+
+    let output = env
+        .rimz()
+        .args(["--color", "always", "doctor"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        !stdout.contains("\u{1b}[2J"),
+        "raw ESC sequence leaked into doctor output:\n{stdout:?}"
+    );
+    assert!(
+        !stdout.lines().any(|line| line.starts_with("FAKE")),
+        "forged newline line leaked into doctor output:\n{stdout}"
+    );
+    let escaped = r"x\u{1b}[2J\nFAKE";
+    assert!(
+        stdout.contains(&format!("repair or remove `[tasks.{escaped}]`")),
+        "doctor fix missing escaped task name:\n{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("refused `{escaped}`:")),
+        "doctor diagnostics missing escaped task name:\n{stdout}"
+    );
 }
