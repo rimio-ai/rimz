@@ -1,0 +1,661 @@
+{
+  "adapter": "grok",
+  "version": "2.0.15",
+  "scenario": "tool_progress",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/grok-reference.md (#common-input-envelope, #event-catalog, #matchers-and-tool-names, #transcripts-agent-transcripts); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, bypassPermissions mode; read_file followed by search_replace on seeded file; statusline deduplicated to state transitions).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 894,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000009/grok-session-effort",
+        "content": "grok-4.6\nlow"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 894,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000009/grok-session-model",
+        "content": "grok-4.6"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 894,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000009/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000009\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600603,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 894,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "session_start",
+          "hook_event_name": "SessionStart",
+          "permissionMode": "bypassPermissions",
+          "permission_mode": "bypassPermissions",
+          "sessionId": "00000000-0000-4000-8000-000000000009",
+          "session_id": "00000000-0000-4000-8000-000000000009",
+          "source": "new",
+          "timestamp": "2026-12-12T00:00:00.860Z",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1625,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_window_size": 256000,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 86
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000009",
+          "trigger": "state",
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1712,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "user_prompt_submit",
+          "hook_event_name": "UserPromptSubmit",
+          "permissionMode": "bypassPermissions",
+          "permission_mode": "bypassPermissions",
+          "prompt": "<PROMPT_TOOL_PROGRESS_1>",
+          "promptId": "00000000-0000-4000-9000-000000000001",
+          "sessionId": "00000000-0000-4000-8000-000000000009",
+          "session_id": "00000000-0000-4000-8000-000000000009",
+          "timestamp": "2026-12-12T00:00:01.678Z",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1829,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_window_size": 256000,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 922
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "prompt_id": "00000000-0000-4000-9000-000000000002",
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000009",
+          "trigger": "state",
+          "turn": {
+            "started_at_ms": 1797033601676
+          },
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3007,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000009/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000009\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600603,\n  \"updatedAtMs\": 1797033602917,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"e5c11dac88066706a2b55723b1dc998f06e405ad6ffddab5c532a7699bcd8ad3\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6417,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000009/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000009\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600603,\n  \"updatedAtMs\": 1797033602917,\n  \"title\": \"Replace beta with delta in note.txt\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"e5c11dac88066706a2b55723b1dc998f06e405ad6ffddab5c532a7699bcd8ad3\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6417,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_window_size": 256000,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 922
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "prompt_id": "00000000-0000-4000-9000-000000000002",
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000009",
+          "session_name": "Replace beta with delta in note.txt",
+          "trigger": "state",
+          "turn": {
+            "started_at_ms": 1797033601676
+          },
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10794,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "durationMs": 50,
+          "duration_ms": 50,
+          "hookEventName": "post_tool_use",
+          "hook_event_name": "PostToolUse",
+          "isBackgrounded": false,
+          "permissionMode": "bypassPermissions",
+          "permission_mode": "bypassPermissions",
+          "sessionId": "00000000-0000-4000-8000-000000000009",
+          "session_id": "00000000-0000-4000-8000-000000000009",
+          "timestamp": "2026-12-12T00:00:10.762Z",
+          "toolInput": {
+            "target_file": "/workspace/sample/note.txt"
+          },
+          "toolInputTruncated": false,
+          "toolName": "read_file",
+          "toolResult": {
+            "FileContent": {
+              "absolute_path": "/workspace/sample/note.txt",
+              "content": "1\u2192alpha\nbeta\ngamma\n",
+              "content_concise": "1\u2192alpha\nbeta\ngamma\n",
+              "offset": null,
+              "raw_output": "alpha\nbeta\ngamma\n",
+              "total_lines": 3
+            },
+            "type": "ReadFile"
+          },
+          "toolResultTruncated": false,
+          "toolUseId": "call-sample-1\nfc_sample_1",
+          "tool_input": {
+            "target_file": "/workspace/sample/note.txt"
+          },
+          "tool_name": "read_file",
+          "tool_response": {
+            "FileContent": {
+              "absolute_path": "/workspace/sample/note.txt",
+              "content": "1\u2192alpha\nbeta\ngamma\n",
+              "content_concise": "1\u2192alpha\nbeta\ngamma\n",
+              "offset": null,
+              "raw_output": "alpha\nbeta\ngamma\n",
+              "total_lines": 3
+            },
+            "type": "ReadFile"
+          },
+          "tool_use_id": "call-sample-1\nfc_sample_1",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000009/00000000-0000-4000-8000-000000000009.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000009/00000000-0000-4000-8000-000000000009.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "phase": "reasoning",
+      "tool_calls": {
+        "read_file": 1
+      },
+      "last_activity_offset_ms": 10794
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10951,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000009/00000000-0000-4000-8000-000000000009.jsonl",
+        "rows": [
+          {
+            "role": "user",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "<timestamp>Saturday, Dec 12, 2026, 12:00 AM (UTC)</timestamp>\n<user_query>\n<PROMPT_TOOL_PROGRESS_1>\n</user_query>"
+                }
+              ]
+            }
+          },
+          {
+            "role": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "call-sample-1\nfc_sample_1",
+                  "name": "Read",
+                  "input": {
+                    "path": "/workspace/sample/note.txt"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10951,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000009/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000009\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600603,\n  \"updatedAtMs\": 1797033610834,\n  \"title\": \"Replace beta with delta in note.txt\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"a35070987bfa5d1cba300d767a3568683cdcf4c3fe373e7677efb439e2dd764e\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 12832,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000009/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000009\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600603,\n  \"updatedAtMs\": 1797033612738,\n  \"title\": \"Replace beta with delta in note.txt\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"932b4c7924f77b10eb17a93f12ecd82a3fd671a1b6a178585cae47f18db88d9b\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 12905,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000009/00000000-0000-4000-8000-000000000009.jsonl",
+        "rows": [
+          {
+            "role": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "call-sample-2\nfc_sample_2",
+                  "name": "StrReplace",
+                  "input": {
+                    "path": "/workspace/sample/note.txt",
+                    "old_string": "beta",
+                    "new_string": "delta"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 12905,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "durationMs": 153,
+          "duration_ms": 153,
+          "hookEventName": "post_tool_use",
+          "hook_event_name": "PostToolUse",
+          "isBackgrounded": false,
+          "permissionMode": "bypassPermissions",
+          "permission_mode": "bypassPermissions",
+          "sessionId": "00000000-0000-4000-8000-000000000009",
+          "session_id": "00000000-0000-4000-8000-000000000009",
+          "timestamp": "2026-12-12T00:00:12.874Z",
+          "toolInput": {
+            "file_path": "/workspace/sample/note.txt",
+            "new_string": "delta",
+            "old_string": "beta"
+          },
+          "toolInputTruncated": false,
+          "toolName": "search_replace",
+          "toolResult": {
+            "EditsApplied": {
+              "absolute_path": "/workspace/sample/note.txt",
+              "edits": {
+                "details": [
+                  {
+                    "context_after": "gamma\n",
+                    "context_before": "alpha\n",
+                    "line_prefix": "",
+                    "new_line": 2,
+                    "new_string": "delta",
+                    "old_line": 2,
+                    "old_string": "beta"
+                  }
+                ]
+              },
+              "new_string": "delta",
+              "old_string": "beta",
+              "tool_output_for_prompt": "The file /workspace/sample/note.txt has been updated successfully.",
+              "tool_output_for_prompt_concise": "The file /workspace/sample/note.txt has been updated."
+            },
+            "type": "SearchReplace"
+          },
+          "toolResultTruncated": false,
+          "toolUseId": "call-sample-2\nfc_sample_2",
+          "tool_input": {
+            "file_path": "/workspace/sample/note.txt",
+            "new_string": "delta",
+            "old_string": "beta"
+          },
+          "tool_name": "search_replace",
+          "tool_response": {
+            "EditsApplied": {
+              "absolute_path": "/workspace/sample/note.txt",
+              "edits": {
+                "details": [
+                  {
+                    "context_after": "gamma\n",
+                    "context_before": "alpha\n",
+                    "line_prefix": "",
+                    "new_line": 2,
+                    "new_string": "delta",
+                    "old_line": 2,
+                    "old_string": "beta"
+                  }
+                ]
+              },
+              "new_string": "delta",
+              "old_string": "beta",
+              "tool_output_for_prompt": "The file /workspace/sample/note.txt has been updated successfully.",
+              "tool_output_for_prompt_concise": "The file /workspace/sample/note.txt has been updated."
+            },
+            "type": "SearchReplace"
+          },
+          "tool_use_id": "call-sample-2\nfc_sample_2",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000009/00000000-0000-4000-8000-000000000009.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000009/00000000-0000-4000-8000-000000000009.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "phase": "acting",
+      "tool_calls": {
+        "read_file": 1,
+        "search_replace": 1
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 13212,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000009/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000009\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600603,\n  \"updatedAtMs\": 1797033612935,\n  \"title\": \"Replace beta with delta in note.txt\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"58d8a070abb2a524f3cadeafcba5b9e99828d6f031b356a6d2fa3d94811686d9\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 15647,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000009/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000009\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600603,\n  \"updatedAtMs\": 1797033615595,\n  \"title\": \"Replace beta with delta in note.txt\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"33c3ea868809a8c777132938f972af9e968198296d884cf496d9ec61354de613\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 15647,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000009/usage.json",
+        "content": "{\n  \"sessionId\": \"00000000-0000-4000-8000-000000000009\",\n  \"updatedAt\": \"2026-12-12T00:00:15.594Z\",\n  \"session\": {\n    \"inputTokens\": 45813,\n    \"outputTokens\": 114,\n    \"cachedReadTokens\": 36864,\n    \"cacheCreationTokens\": 0,\n    \"reasoningTokens\": 52,\n    \"totalTokens\": 45927,\n    \"modelCalls\": 3,\n    \"turnCount\": 1,\n    \"primaryModelId\": \"grok-4.6\",\n    \"modelUsage\": {\n      \"grok-4.6\": {\n        \"inputTokens\": 45813,\n        \"outputTokens\": 114,\n        \"cachedReadTokens\": 36864,\n        \"cacheCreationTokens\": 0,\n        \"reasoningTokens\": 52,\n        \"totalTokens\": 45927,\n        \"modelCalls\": 3\n      }\n    }\n  },\n  \"turns\": [\n    {\n      \"turnNumber\": 1,\n      \"endedAt\": \"2026-12-12T00:00:15.594Z\",\n      \"turnId\": \"00000000-0000-4000-9000-000000000001\",\n      \"inputTokens\": 45813,\n      \"outputTokens\": 114,\n      \"cachedReadTokens\": 36864,\n      \"cacheCreationTokens\": 0,\n      \"reasoningTokens\": 52,\n      \"totalTokens\": 45927,\n      \"modelCalls\": 3,\n      \"turnCount\": 1,\n      \"primaryModelId\": \"grok-4.6\",\n      \"modelUsage\": {\n        \"grok-4.6\": {\n          \"inputTokens\": 45813,\n          \"outputTokens\": 114,\n          \"cachedReadTokens\": 36864,\n          \"cacheCreationTokens\": 0,\n          \"reasoningTokens\": 52,\n          \"totalTokens\": 45927,\n          \"modelCalls\": 3\n        }\n      }\n    }\n  ]\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 15647,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_tokens": 15361,
+            "context_window_size": 256000,
+            "remaining_percentage": 94,
+            "session_input_tokens": 45813,
+            "session_output_tokens": 114,
+            "session_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 36864,
+              "input_tokens": 8949,
+              "output_tokens": 114
+            },
+            "used_percentage": 6
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 14839
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "prompt_id": "00000000-0000-4000-9000-000000000002",
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000009",
+          "session_name": "Replace beta with delta in note.txt",
+          "trigger": "state",
+          "turn": {
+            "started_at_ms": 1797033601676
+          },
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 15754,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000009/00000000-0000-4000-8000-000000000009.jsonl",
+        "rows": [
+          {
+            "role": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "done"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 15754,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "backgroundTasks": [],
+          "cwd": "/workspace/sample",
+          "hookEventName": "stop",
+          "hook_event_name": "Stop",
+          "lastAssistantMessage": "done",
+          "last_assistant_message": "done",
+          "permissionMode": "bypassPermissions",
+          "permission_mode": "bypassPermissions",
+          "promptId": "00000000-0000-4000-9000-000000000001",
+          "reason": "end_turn",
+          "sessionCrons": [],
+          "sessionId": "00000000-0000-4000-8000-000000000009",
+          "session_id": "00000000-0000-4000-8000-000000000009",
+          "stopHookActive": false,
+          "stop_hook_active": false,
+          "timestamp": "2026-12-12T00:00:15.721Z",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000009/00000000-0000-4000-8000-000000000009.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000009/00000000-0000-4000-8000-000000000009.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 15842,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000009/grok-session-tally",
+        "content": "{\"toolCalls\":2,\"compactions\":0}"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 15842,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000009/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000009\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600603,\n  \"updatedAtMs\": 1797033615771,\n  \"title\": \"Replace beta with delta in note.txt\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"ea190197213cf25643effe87e2a5250b2e8cf4ed65152980893451d45c545f33\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 16039,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_tokens": 15361,
+            "context_window_size": 256000,
+            "remaining_percentage": 94,
+            "session_input_tokens": 45813,
+            "session_output_tokens": 114,
+            "session_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 36864,
+              "input_tokens": 8949,
+              "output_tokens": 114
+            },
+            "used_percentage": 6
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 15034
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000009",
+          "session_name": "Replace beta with delta in note.txt",
+          "trigger": "state",
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success",
+      "tool_calls": {
+        "read_file": 1,
+        "search_replace": 1
+      },
+      "history_messages": [
+        {
+          "role": "user",
+          "text": "<PROMPT_TOOL_PROGRESS_1>"
+        },
+        {
+          "role": "assistant",
+          "text": "done"
+        }
+      ]
+    }
+  ]
+}
