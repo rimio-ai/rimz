@@ -7,6 +7,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::agents::context::reading::ContextFill;
 use crate::agents::state::TransitionMode;
 use crate::agents::{AgentCardRef, AgentLifecycleObservation, AgentState, AgentStatus};
 use crate::ids::{AgentKind, AgentSessionId, LaneName, MessageId, PaneId, RunId, WorkspaceId};
@@ -1193,7 +1194,7 @@ impl MessageRecord {
             row.holds_open_turn()
                 && row
                     .context_fill()
-                    .and_then(crate::agents::context::reading::ContextFill::tokens)
+                    .and_then(ContextFill::tokens)
                     .is_some_and(|tokens| tokens >= threshold)
         }) {
             return Some(
@@ -1307,7 +1308,7 @@ impl MessageRecord {
         // As idle compaction reads it: a reading the last typed compaction left is stuck.
         let over = row
             .context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::tokens)
+            .and_then(ContextFill::tokens)
             .is_some_and(|tokens| {
                 tokens >= threshold && row.last_compact_command_tokens != Some(tokens)
             });

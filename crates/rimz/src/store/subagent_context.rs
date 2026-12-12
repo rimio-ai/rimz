@@ -16,6 +16,7 @@
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::agents::context::reading::{ReadingChannel, normalize_child_usage_with_shim};
 use crate::agents::context::{SubagentContext, SubagentObservation, SubagentUsageCursor};
 use crate::agents::{AgentDefinition, pricing};
 use crate::disk::atomic;
@@ -110,12 +111,7 @@ pub fn write_observations(
                 .or_else(|| prior_cursor.cloned());
             let mut context = observation.context.with_cursor(cursor.as_ref());
             if let Some(usage) = context.usage.as_mut() {
-                crate::agents::context::reading::normalize_usage_with_shim(
-                    agent.spec().kind,
-                    crate::agents::context::reading::ReadingChannel::Mod,
-                    usage,
-                    context.observed_at,
-                );
+                normalize_child_usage_with_shim(agent.spec().kind, ReadingChannel::Mod, usage);
             }
             (context, cursor)
         })?;
@@ -152,6 +148,7 @@ pub(crate) fn read_for_keys<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::context::reading::{CallSplit, ContextReading, ReadingShapeMarker};
     use crate::ids::WorkspaceId;
     use jiff::Timestamp;
 
@@ -201,8 +198,8 @@ mod tests {
                 .usage
                 .as_ref()
                 .and_then(crate::agents::AgentUsageSummary::reading)
-                .and_then(crate::agents::context::reading::ContextReading::call)
-                .map(crate::agents::context::reading::CallSplit::input_tokens),
+                .and_then(ContextReading::call)
+                .map(CallSplit::input_tokens),
             Some(12_400)
         );
         assert_eq!(all[0].context.model.as_deref(), Some("child-model"));
@@ -433,7 +430,7 @@ mod tests {
         );
         assert_eq!(
             first.context.usage.as_ref().and_then(|u| u.reading_shape),
-            Some(crate::agents::context::reading::ReadingShapeMarker::Call)
+            Some(ReadingShapeMarker::Call)
         );
         assert!(first.usage_cursor.is_some());
 

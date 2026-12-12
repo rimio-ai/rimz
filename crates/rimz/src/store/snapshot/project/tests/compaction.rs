@@ -1,4 +1,7 @@
 use super::*;
+use crate::agents::context::reading::{
+    CallSplit, ContextFill, ContextReading, RetiredReading, RetiredReadings,
+};
 
 fn lifecycle(source: &str, event_name: &str, signal: serde_json::Value) -> EventEnvelope {
     raw_lifecycle(
@@ -567,13 +570,7 @@ fn codex_estimate_keeps_the_gap_until_a_model_call_reports_its_split() {
     assert!(agent.compacted_unmeasured);
     assert_eq!(agent.compaction_count, 1);
     assert_eq!(agent.usage.context_pct, Some(5));
-    assert_eq!(
-        agent
-            .usage
-            .reading()
-            .and_then(crate::agents::context::reading::ContextReading::call),
-        None
-    );
+    assert_eq!(agent.usage.reading().and_then(ContextReading::call), None);
     assert!(agent.compacted_awaiting_prompt.is_some());
 
     events.push(reading(
@@ -616,8 +613,7 @@ fn codex_estimate_keeps_the_gap_until_a_model_call_reports_its_split() {
     let card = crate::store::snapshot::row::AgentCard::from_agent(&agent, epoch());
     assert!(card.compacted_unmeasured, "the stale sidecar ends no gap");
     assert_eq!(
-        card.context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::display_percent),
+        card.context_fill().and_then(ContextFill::display_percent),
         Some(5)
     );
 
@@ -945,12 +941,7 @@ fn card_after_a_completed_compaction_reads_only_the_fresh_sidecar() {
     let row = row_from_agent(&agent, epoch());
     assert_eq!(row.context_fill(), None);
     assert_eq!(row.call_split(), None);
-    assert_eq!(
-        agent
-            .context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::tokens),
-        None
-    );
+    assert_eq!(agent.context_fill().and_then(ContextFill::tokens), None);
     assert!(!crate::store::message::AutoCompact::Percent(40).triggered(&agent));
     assert!(!crate::store::message::AutoCompact::Tokens(50_000).triggered(&agent));
 
@@ -973,13 +964,11 @@ fn card_after_a_completed_compaction_reads_only_the_fresh_sidecar() {
     agent.attach_context(agent.context.clone());
     let row = row_from_agent(&agent, epoch());
     assert_eq!(
-        row.context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::display_percent),
+        row.context_fill().and_then(ContextFill::display_percent),
         Some(3)
     );
     assert_eq!(
-        row.context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::tokens),
+        row.context_fill().and_then(ContextFill::tokens),
         Some(6_000)
     );
     assert_eq!(
@@ -1278,7 +1267,7 @@ fn stamped_retired_context_tokens_retires_sidecar_reading_and_hook_usage_still_w
             agent
                 .context_fill()
                 .filter(|fill| fill.is_measured())
-                .and_then(crate::agents::context::reading::ContextFill::tokens),
+                .and_then(ContextFill::tokens),
             Some(14_038),
             "{source}"
         );
@@ -1390,12 +1379,12 @@ fn antigravity_split_sum_stamp_no_longer_retires_distinct_provider_occupancy() {
         scalar_only
             .context_fill()
             .filter(|fill| fill.is_measured())
-            .and_then(crate::agents::context::reading::ContextFill::tokens),
+            .and_then(ContextFill::tokens),
         Some(14_383)
     );
     assert_eq!(scalar_only.context_window(), Some(window_size));
 
-    let evidence = crate::agents::context::reading::RetiredReading::from_decoded(
+    let evidence = RetiredReading::from_decoded(
         stale_context
             .tokens
             .as_ref()
@@ -1418,7 +1407,10 @@ fn antigravity_split_sum_stamp_no_longer_retires_distinct_provider_occupancy() {
     ])
     .remove(0);
     assert_eq!(two_fact.retired_context_tokens, Some(14_383));
-    assert_eq!(two_fact.retired_reading, Some(evidence));
+    assert_eq!(
+        two_fact.retired_reading,
+        RetiredReadings::from_pair(Some(evidence), None)
+    );
 
     two_fact.attach_context(Some(stale_context));
     assert_eq!(two_fact.context_fill(), None);
@@ -1806,9 +1798,7 @@ fn soft_compact_mark_tracks_lowest_fold_fill_since_reminder_and_ignores_retired_
         for (key, value) in reading.as_object().unwrap() {
             params[key] = value.clone();
         }
-        let mut event = raw_lifecycle(source, params);
-        event.timestamp = Timestamp::from_second(secs).unwrap();
-        event
+        raw_lifecycle_at(source, secs, params)
     };
     let wrap_up_sent = |source: &str, secs: i64| {
         let mut event = EventEnvelope::new(
@@ -1830,7 +1820,7 @@ fn soft_compact_mark_tracks_lowest_fold_fill_since_reminder_and_ignores_retired_
                 "soft_compact": "wrap_up",
             }),
         );
-        event.timestamp = Timestamp::from_second(secs).unwrap();
+        event.timestamp = Timestamp::from_second(epoch().as_second() + secs).unwrap();
         event
     };
     let token_reading = |tokens: u64| {
@@ -1926,7 +1916,7 @@ fn soft_compact_mark_tracks_lowest_fold_fill_since_reminder_and_ignores_retired_
     let mark = lowered.soft_compact.expect("mark carries low-water");
     assert_eq!(mark.compactions, Some(0));
     assert_eq!(mark.low_water_tokens, Some(18_000));
-    assert_eq!(mark.low_water_pct, None);
+    assert_eq!(mark.low_water_pct, Some(9));
 
     // Sending a second reminder resets low-water to None.
     seq.push(wrap_up_sent("claude", 8));
@@ -1968,8 +1958,9 @@ fn soft_compact_mark_tracks_lowest_fold_fill_since_reminder_and_ignores_retired_
     assert_eq!(mark.low_water_pct, Some(12));
 
     // A linked continuation row resets compactions and both low-water fields.
-    let mut continuation = raw_lifecycle(
+    let continuation = raw_lifecycle_at(
         "codex",
+        5,
         serde_json::json!({
             "event_name": "PostCompact",
             "agent_id": "sess-2",
@@ -1977,7 +1968,6 @@ fn soft_compact_mark_tracks_lowest_fold_fill_since_reminder_and_ignores_retired_
             "signal": compaction_ended(Some(false)),
         }),
     );
-    continuation.timestamp = Timestamp::from_second(5).unwrap();
     let rows = reduce_agent_states(&[
         reading_at(
             "codex",
@@ -2445,8 +2435,8 @@ fn durable_reading_order_rejects_strictly_older_and_allows_equal_timestamp() {
         agents[0]
             .usage
             .reading()
-            .and_then(crate::agents::context::reading::ContextReading::call)
-            .map(crate::agents::context::reading::CallSplit::input_tokens),
+            .and_then(ContextReading::call)
+            .map(CallSplit::input_tokens),
         Some(50_000)
     );
     assert_eq!(agents[0].usage_reading_at, Some(expected_ts));
@@ -2456,8 +2446,8 @@ fn durable_reading_order_rejects_strictly_older_and_allows_equal_timestamp() {
         agents_tied[0]
             .usage
             .reading()
-            .and_then(crate::agents::context::reading::ContextReading::call)
-            .map(crate::agents::context::reading::CallSplit::input_tokens),
+            .and_then(ContextReading::call)
+            .map(CallSplit::input_tokens),
         Some(72_000)
     );
     assert_eq!(agents_tied[0].usage_reading_at, Some(expected_ts));
@@ -2497,7 +2487,7 @@ fn opener_evidence_activates_on_close_clears_on_lower_and_matches_two_facts() {
     ])
     .remove(0);
     assert_eq!(lowered.pending_compaction_evidence, None);
-    assert_eq!(lowered.retired_reading, None);
+    assert_eq!(lowered.retired_reading, RetiredReadings::default());
     assert_eq!(lowered.retired_context_tokens, None);
 
     let mut closed = reduce_agent_states(&[
@@ -2507,15 +2497,17 @@ fn opener_evidence_activates_on_close_clears_on_lower_and_matches_two_facts() {
     ])
     .remove(0);
     assert_eq!(closed.pending_compaction_evidence, None);
-    assert_eq!(closed.retired_reading, Some(evidence));
+    assert_eq!(
+        closed.retired_reading,
+        RetiredReadings::from_pair(Some(evidence), None)
+    );
     assert_eq!(closed.retired_context_tokens, Some(14_383));
 
     let make_sidecar = |reading: ContextReading| {
-        let mut tokens = AgentTokenUsage {
+        let tokens = AgentTokenUsage {
             context_window_size: Some(1_048_576),
-            ..AgentTokenUsage::default()
+            ..AgentTokenUsage::from_reading(reading)
         };
-        tokens.write_reading(reading);
         AgentContext {
             tokens: Some(tokens),
             ..AgentContext::new("antigravity", now)
@@ -2538,7 +2530,7 @@ fn opener_evidence_activates_on_close_clears_on_lower_and_matches_two_facts() {
         closed
             .context_fill()
             .filter(|fill| fill.is_measured())
-            .and_then(crate::agents::context::reading::ContextFill::tokens),
+            .and_then(ContextFill::tokens),
         Some(14_458)
     );
     assert_eq!(
@@ -2557,7 +2549,7 @@ fn opener_evidence_activates_on_close_clears_on_lower_and_matches_two_facts() {
         closed
             .context_fill()
             .filter(|fill| fill.is_measured())
-            .and_then(crate::agents::context::reading::ContextFill::tokens),
+            .and_then(ContextFill::tokens),
         Some(fresh_call.input_tokens())
     );
 }
@@ -2615,7 +2607,7 @@ fn zero_reading_and_antigravity_turn_error_samples_never_end_unmeasured_gap() {
             codex
                 .context_fill()
                 .filter(|fill| fill.is_measured())
-                .and_then(crate::agents::context::reading::ContextFill::tokens),
+                .and_then(ContextFill::tokens),
             None,
             "{sample_path}"
         );
@@ -2642,4 +2634,384 @@ fn zero_reading_and_antigravity_turn_error_samples_never_end_unmeasured_gap() {
         );
         assert_eq!(decoded.unpaired_call, None, "{sample_path}");
     }
+}
+
+#[test]
+fn compaction_close_retires_both_opener_sidecar_and_carried_durable_readings() {
+    use crate::agents::context::reading::{CallSplit, ContextReading, RetiredReading};
+    use crate::agents::context::{AgentContext, AgentTokenUsage};
+    use crate::store::snapshot::AgentCard;
+
+    let t = Timestamp::from_second(epoch().as_second() + 10).unwrap();
+    let call_a = CallSplit::new(Some(5_000), Some(0), Some(25_000), Some(40)).unwrap();
+    let call_b = CallSplit::new(Some(10_000), Some(0), Some(40_000), Some(80)).unwrap();
+    let call_c = CallSplit::new(Some(2_000), Some(0), Some(10_000), Some(20)).unwrap();
+    let opener_evidence =
+        RetiredReading::from_reading(ContextReading::from_call(call_a, t)).unwrap();
+
+    let mut closed = reduce_agent_states(&[
+        lifecycle_at("omp", 5, "turn_start", signal("turn_started")),
+        raw_lifecycle_at(
+            "omp",
+            10,
+            serde_json::json!({
+                "event_name": "session_before_compact",
+                "agent_id": "sess-1",
+                "signal": signal("compacting"),
+                "compaction_evidence": opener_evidence,
+                "fresh_input_tokens": 10_000,
+                "cache_read_input_tokens": 40_000,
+                "output_tokens": 80,
+                "total_tokens": 50_000,
+                "context_window": 200_000,
+            }),
+        ),
+        raw_lifecycle_at(
+            "omp",
+            20,
+            serde_json::json!({
+                "event_name": "session_compact",
+                "agent_id": "sess-1",
+                "signal": compaction_ended(Some(false)),
+                "fresh_input_tokens": 10_000,
+                "cache_read_input_tokens": 40_000,
+                "output_tokens": 80,
+                "total_tokens": 50_000,
+                "context_window": 200_000,
+            }),
+        ),
+    ])
+    .remove(0);
+
+    assert!(closed.compacted_unmeasured);
+    assert_eq!(closed.usage.reading(), None);
+    assert_eq!(closed.retired_context_tokens, Some(50_000));
+    assert_eq!(
+        serde_json::to_value(closed.retired_reading)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let call_b_none_zero = CallSplit::new(Some(10_000), None, Some(40_000), Some(80)).unwrap();
+    let durable_b = RetiredReading::from_reading(ContextReading::from_call(call_b, t)).unwrap();
+    let opener_b =
+        RetiredReading::from_reading(ContextReading::from_call(call_b_none_zero, t)).unwrap();
+    let collapsed = RetiredReadings::from_pair(Some(durable_b), Some(opener_b));
+    assert_eq!(collapsed, RetiredReadings::from_pair(Some(durable_b), None));
+    assert_eq!(
+        serde_json::to_value(collapsed)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let make_sidecar = |call: CallSplit| {
+        let tokens = AgentTokenUsage {
+            context_window_size: Some(200_000),
+            ..AgentTokenUsage::from_reading(ContextReading::from_call(call, t))
+        };
+        AgentContext {
+            tokens: Some(tokens),
+            ..AgentContext::new("omp", t)
+        }
+    };
+
+    closed.attach_context(Some(make_sidecar(call_a)));
+    assert_eq!(closed.context_fill(), None);
+    assert_eq!(AgentCard::from_agent(&closed, t).context_fill(), None);
+
+    closed.attach_context(Some(make_sidecar(call_b)));
+    assert_eq!(closed.context_fill(), None);
+    assert_eq!(AgentCard::from_agent(&closed, t).context_fill(), None);
+
+    closed.attach_context(Some(make_sidecar(call_c)));
+    assert_eq!(
+        closed
+            .context_fill()
+            .filter(|fill| fill.is_measured())
+            .and_then(ContextFill::tokens),
+        Some(12_000)
+    );
+}
+
+#[test]
+fn claude_echo_before_post_compact_keeps_opener_evidence_without_durable_reading() {
+    use crate::agents::context::reading::{CallSplit, ContextReading, RetiredReading};
+    use crate::agents::context::{AgentContext, AgentTokenUsage};
+
+    let t = Timestamp::from_second(epoch().as_second() + 2).unwrap();
+    let stale_call = CallSplit::new(Some(4_000), Some(0), Some(60_000), Some(90)).unwrap();
+    let fresh_call = CallSplit::new(Some(2_000), Some(0), Some(10_000), Some(30)).unwrap();
+    let evidence = RetiredReading::from_reading(ContextReading::from_call(stale_call, t)).unwrap();
+    let echo = serde_json::json!({ "signal": "compaction_ended", "echo": true });
+
+    let opener = raw_lifecycle_at(
+        "claude",
+        2,
+        serde_json::json!({
+            "event_name": "PreCompact",
+            "agent_id": "sess-1",
+            "signal": signal("compacting"),
+            "compaction_evidence": evidence,
+        }),
+    );
+    let after_echo = reduce_agent_states(&[
+        lifecycle_at("claude", 1, "UserPromptSubmit", signal("turn_started")),
+        opener.clone(),
+        lifecycle_at("claude", 3, "SessionStart", echo.clone()),
+    ])
+    .remove(0);
+    assert!(after_echo.compacting_since.is_none());
+    assert_eq!(after_echo.pending_compaction_evidence, Some(evidence));
+    assert_eq!(after_echo.compaction_count, 0);
+
+    let after_failed = reduce_agent_states(&[
+        lifecycle_at("claude", 1, "UserPromptSubmit", signal("turn_started")),
+        opener.clone(),
+        lifecycle_at("claude", 3, "PostCompact", compaction_failed(Some(false))),
+    ])
+    .remove(0);
+    assert!(after_failed.compacting_since.is_none());
+    assert_eq!(after_failed.pending_compaction_evidence, Some(evidence));
+
+    let after_turn = reduce_agent_states(&[
+        lifecycle_at("claude", 1, "UserPromptSubmit", signal("turn_started")),
+        opener.clone(),
+        lifecycle_at("claude", 3, "SessionStart", echo.clone()),
+        lifecycle_at("claude", 4, "UserPromptSubmit", signal("turn_started")),
+    ])
+    .remove(0);
+    assert_eq!(after_turn.pending_compaction_evidence, None);
+
+    let mut closed = reduce_agent_states(&[
+        lifecycle_at("claude", 1, "UserPromptSubmit", signal("turn_started")),
+        opener,
+        lifecycle_at("claude", 3, "SessionStart", echo),
+        lifecycle_at("claude", 4, "PostCompact", compaction_ended(Some(false))),
+    ])
+    .remove(0);
+    assert_eq!(closed.compaction_count, 1);
+    assert_eq!(closed.pending_compaction_evidence, None);
+    assert_eq!(closed.retired_context_tokens, Some(64_000));
+
+    let make_sidecar = |call: CallSplit| {
+        let tokens = AgentTokenUsage {
+            context_window_size: Some(200_000),
+            ..AgentTokenUsage::from_reading(ContextReading::from_call(call, t))
+        };
+        AgentContext {
+            tokens: Some(tokens),
+            ..AgentContext::new("claude", t)
+        }
+    };
+    closed.attach_context(Some(make_sidecar(stale_call)));
+    assert_eq!(closed.context_fill(), None);
+
+    closed.attach_context(Some(make_sidecar(fresh_call)));
+    assert_eq!(
+        closed
+            .context_fill()
+            .filter(|fill| fill.is_measured())
+            .and_then(ContextFill::tokens),
+        Some(12_000)
+    );
+}
+
+#[test]
+fn second_compacting_inside_open_bracket_keeps_first_opener_evidence() {
+    use crate::agents::context::reading::RetiredReading;
+
+    let first = RetiredReading::from_occupancy_tokens(40_000).unwrap();
+    let second = RetiredReading::from_occupancy_tokens(12_000).unwrap();
+    let opener = |secs: i64, evidence: RetiredReading| {
+        raw_lifecycle_at(
+            "antigravity",
+            secs,
+            serde_json::json!({
+                "event_name": "PreInvocation",
+                "agent_id": "sess-1",
+                "signal": signal("compacting"),
+                "compaction_evidence": evidence,
+            }),
+        )
+    };
+
+    let while_open = reduce_agent_states(&[
+        lifecycle_at("antigravity", 1, "PreInvocation", signal("turn_started")),
+        opener(2, first),
+        opener(3, second),
+    ])
+    .remove(0);
+    assert!(while_open.compacting_since.is_some());
+    assert_eq!(while_open.pending_compaction_evidence, Some(first));
+
+    let closed_nested = reduce_agent_states(&[
+        lifecycle_at("antigravity", 1, "PreInvocation", signal("turn_started")),
+        opener(2, first),
+        opener(3, second),
+        lifecycle_at("antigravity", 4, "Stop", compaction_ended(Some(false))),
+    ])
+    .remove(0);
+    assert_eq!(closed_nested.retired_context_tokens, Some(40_000));
+
+    let replaced_after_lower = reduce_agent_states(&[
+        lifecycle_at("antigravity", 1, "PreInvocation", signal("turn_started")),
+        opener(2, first),
+        lifecycle_at("antigravity", 3, "Stop", compaction_failed(Some(false))),
+        opener(4, second),
+    ])
+    .remove(0);
+    assert_eq!(
+        replaced_after_lower.pending_compaction_evidence,
+        Some(second)
+    );
+}
+
+#[test]
+fn compaction_retirement_keeps_close_timestamp_fence_on_durable_rail() {
+    let ts = |secs: i64| Timestamp::from_second(epoch().as_second() + secs).unwrap();
+    let stop_reading = |secs: i64, fresh: u64, cache_read: u64| {
+        raw_lifecycle_at(
+            "claude",
+            secs,
+            serde_json::json!({
+                "event_name": "Stop",
+                "agent_id": "sess-1",
+                "signal": { "signal": "turn_ended", "errored": false, "parked_on_background": false },
+                "fresh_input_tokens": fresh,
+                "cache_read_input_tokens": cache_read,
+                "total_tokens": fresh + cache_read,
+                "context_window": 200_000,
+            }),
+        )
+    };
+
+    let after_late = reduce_agent_states(&[
+        stop_reading(10, 10_000, 40_000),
+        lifecycle_at("claude", 20, "PreCompact", signal("compacting")),
+        lifecycle_at("claude", 30, "PostCompact", compaction_ended(Some(false))),
+        stop_reading(25, 5_000, 30_000),
+    ])
+    .remove(0);
+    assert_eq!(after_late.usage.reading(), None);
+    assert!(after_late.compacted_unmeasured);
+    assert_eq!(after_late.usage_reading_at, Some(ts(30)));
+
+    let after_newer = reduce_agent_states(&[
+        stop_reading(10, 10_000, 40_000),
+        lifecycle_at("claude", 20, "PreCompact", signal("compacting")),
+        lifecycle_at("claude", 30, "PostCompact", compaction_ended(Some(false))),
+        stop_reading(25, 5_000, 30_000),
+        stop_reading(35, 3_000, 9_000),
+    ])
+    .remove(0);
+    assert_eq!(
+        after_newer
+            .usage
+            .reading()
+            .and_then(ContextReading::occupancy_tokens),
+        Some(12_000)
+    );
+    assert!(!after_newer.compacted_unmeasured);
+    assert_eq!(after_newer.usage_reading_at, Some(ts(35)));
+}
+
+#[test]
+fn rejected_older_durable_frame_preserves_newer_context_window() {
+    let reading_at = |secs: i64, fresh: u64, cache_read: u64, window: u64| {
+        raw_lifecycle_at(
+            "claude",
+            secs,
+            serde_json::json!({
+                "event_name": "Stop",
+                "agent_id": "sess-1",
+                "signal": { "signal": "turn_ended", "errored": false, "parked_on_background": false },
+                "fresh_input_tokens": fresh,
+                "cache_read_input_tokens": cache_read,
+                "total_tokens": fresh + cache_read,
+                "context_window": window,
+                "context_capacity": window,
+            }),
+        )
+    };
+
+    let row = reduce_agent_states(&[
+        reading_at(20, 20_000, 80_000, 200_000),
+        reading_at(10, 2_000, 8_000, 100_000),
+    ])
+    .remove(0);
+    assert_eq!(
+        row.usage
+            .reading()
+            .and_then(ContextReading::occupancy_tokens),
+        Some(100_000)
+    );
+    assert_eq!(row.usage.context_window, Some(200_000));
+    assert_eq!(row.usage.context_capacity, Some(200_000));
+    assert_eq!(
+        row.context_fill().and_then(ContextFill::display_percent),
+        Some(50)
+    );
+}
+
+#[test]
+fn soft_compact_low_water_pct_uses_tokens_over_window_not_raw_context_pct() {
+    let reading_at = |secs: i64, event_name: &str, sig: serde_json::Value, pct: u8| {
+        raw_lifecycle_at(
+            "pi",
+            secs,
+            serde_json::json!({
+                "event_name": event_name,
+                "agent_id": "sess-a6",
+                "signal": sig,
+                "context_window": 200_000,
+                "fresh_input_tokens": 180_000,
+                "cache_read_input_tokens": 0,
+                "cache_write_input_tokens": 0,
+                "total_tokens": 180_000,
+                "context_pct": pct,
+            }),
+        )
+    };
+    let mut wrap_up = EventEnvelope::new(
+        WorkspaceId::from_project_root(std::path::Path::new("/repo")),
+        "session",
+        "pi",
+        "message",
+        "message.sent",
+        serde_json::json!({
+            "message_id": crate::ids::MessageId::new(),
+            "kind": "pi",
+            "agent_id": "sess-a6",
+            "gate": "any",
+            "status": "sent",
+            "body": "prompt",
+            "forced": false,
+            "text_len": 10,
+            "attempts": 1,
+            "soft_compact": "wrap_up",
+        }),
+    );
+    wrap_up.timestamp = Timestamp::from_second(epoch().as_second() + 2).unwrap();
+
+    let row = reduce_agent_states(&[
+        reading_at(
+            1,
+            "before_agent_start",
+            serde_json::json!({ "signal": "turn_started" }),
+            90,
+        ),
+        wrap_up,
+        reading_at(3, "tool_execution_end", tool_used(), 10),
+    ])
+    .remove(0);
+
+    let mark = row.soft_compact.expect("soft_compact mark");
+    assert_eq!(mark.low_water_tokens, Some(180_000));
+    assert_eq!(mark.low_water_pct, Some(90));
 }

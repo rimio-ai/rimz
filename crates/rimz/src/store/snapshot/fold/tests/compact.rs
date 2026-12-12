@@ -975,7 +975,8 @@ fn reading_order_and_compaction_evidence_keys_cross_rotation_and_decode_both_dir
     let mut row = agent("antigravity", "sess-carried", AgentStatus::Running, 150);
     row.usage_reading_at = Some(reading_at);
     row.pending_compaction_evidence = Some(pending);
-    row.retired_reading = Some(retired);
+    row.retired_reading =
+        crate::agents::context::reading::RetiredReadings::from_pair(Some(retired), Some(pending));
     row.retired_context_tokens = Some(26_700);
     row.compacting_since = Some(reading_at);
 
@@ -986,8 +987,12 @@ fn reading_order_and_compaction_evidence_keys_cross_rotation_and_decode_both_dir
         serde_json::json!(14_383)
     );
     assert_eq!(
-        encoded["retired_reading"]["occupancy_tokens"],
+        encoded["retired_reading"][0]["occupancy_tokens"],
         serde_json::json!(26_700)
+    );
+    assert_eq!(
+        encoded["retired_reading"][1]["occupancy_tokens"],
+        serde_json::json!(14_383)
     );
 
     #[derive(serde::Deserialize)]
@@ -1009,7 +1014,10 @@ fn reading_order_and_compaction_evidence_keys_cross_rotation_and_decode_both_dir
     let decoded_from_old: AgentState = serde_json::from_value(stripped).unwrap();
     assert_eq!(decoded_from_old.usage_reading_at, None);
     assert_eq!(decoded_from_old.pending_compaction_evidence, None);
-    assert_eq!(decoded_from_old.retired_reading, None);
+    assert_eq!(
+        decoded_from_old.retired_reading,
+        crate::agents::context::reading::RetiredReadings::default()
+    );
     assert_eq!(decoded_from_old.retired_context_tokens, Some(26_700));
 
     write_carryover(
@@ -1043,6 +1051,9 @@ fn reading_order_and_compaction_evidence_keys_cross_rotation_and_decode_both_dir
         .find(|agent| agent.agent_id.as_str() == "sess-carried")
         .unwrap();
     assert_eq!(carried.pending_compaction_evidence, None);
-    assert_eq!(carried.retired_reading, Some(pending));
+    assert_eq!(
+        carried.retired_reading,
+        crate::agents::context::reading::RetiredReadings::from_pair(Some(pending), None)
+    );
     assert_eq!(carried.retired_context_tokens, Some(14_383));
 }

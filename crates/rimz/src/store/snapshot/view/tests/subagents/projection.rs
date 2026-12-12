@@ -1090,45 +1090,90 @@ fn launched_child_projects_profile_cost_and_lifetime_delegated_spend() {
 
 #[test]
 fn child_tokens_prefer_window_then_session_then_run_total_never_bare_total() {
-    let mut child = agent("codex", "child", AgentStatus::Running, 0);
-    child.parent_agent_id = Some("root".into());
-    child.launch_depth = Some(1);
-    child.usage.total_tokens = Some(12_000);
-    let mut context = crate::agents::AgentContext::new("codex", epoch());
-    context.tokens = Some(crate::agents::AgentTokenUsage {
-        session_usage: Some(crate::agents::AgentSessionUsage {
-            input_tokens: Some(30_000),
-            output_tokens: Some(5_000),
-            cache_creation_input_tokens: Some(2_000),
-            cache_read_input_tokens: Some(200_000),
-            ..crate::agents::AgentSessionUsage::default()
-        }),
-        ..crate::agents::AgentTokenUsage::default()
-    });
-    child.context = Some(context);
-    child.usage.fresh_input_tokens = Some(3_000);
-    child.usage.run_total_tokens = Some(22_116);
-    let mut actual = vec![sub_agent_from_state(&child, epoch(), false, 1_800).tokens];
-    child.usage.fresh_input_tokens = None;
-    actual.push(sub_agent_from_state(&child, epoch(), false, 1_800).tokens);
+    use crate::agents::context::reading::{ReadingChannel, normalize_child_usage_with_shim};
 
-    child
-        .context
-        .as_mut()
-        .and_then(|context| context.tokens.as_mut())
-        .expect("child token context")
-        .session_usage = None;
-    actual.push(sub_agent_from_state(&child, epoch(), false, 1_800).tokens);
-    child.usage.run_total_tokens = None;
-    actual.push(sub_agent_from_state(&child, epoch(), false, 1_800).tokens);
-    child.usage.fresh_input_tokens = Some(0);
-    actual.push(sub_agent_from_state(&child, epoch(), false, 1_800).tokens);
-    child.usage.fresh_input_tokens = None;
-    child.usage.run_total_tokens = Some(0);
-    actual.push(sub_agent_from_state(&child, epoch(), false, 1_800).tokens);
-    child.usage.fresh_input_tokens = Some(0);
-    child.usage.run_total_tokens = Some(42);
-    actual.push(sub_agent_from_state(&child, epoch(), false, 1_800).tokens);
+    let project_with_usage = |usage: crate::agents::AgentUsageSummary, with_session: bool| {
+        let mut child = agent("codex", "child", AgentStatus::Running, 0);
+        child.parent_agent_id = Some("root".into());
+        child.launch_depth = Some(1);
+        child.usage = usage;
+        normalize_child_usage_with_shim("codex", ReadingChannel::Lifecycle, &mut child.usage);
+        if with_session {
+            let mut context = crate::agents::AgentContext::new("codex", epoch());
+            context.tokens = Some(crate::agents::AgentTokenUsage {
+                session_usage: Some(crate::agents::AgentSessionUsage {
+                    input_tokens: Some(30_000),
+                    output_tokens: Some(5_000),
+                    cache_creation_input_tokens: Some(2_000),
+                    cache_read_input_tokens: Some(200_000),
+                    ..crate::agents::AgentSessionUsage::default()
+                }),
+                ..crate::agents::AgentTokenUsage::default()
+            });
+            child.context = Some(context);
+        }
+        sub_agent_from_state(&child, epoch(), false, 1_800).tokens
+    };
+
+    let actual = [
+        project_with_usage(
+            crate::agents::AgentUsageSummary {
+                total_tokens: Some(12_000),
+                fresh_input_tokens: Some(3_000),
+                run_total_tokens: Some(22_116),
+                ..Default::default()
+            },
+            true,
+        ),
+        project_with_usage(
+            crate::agents::AgentUsageSummary {
+                total_tokens: Some(12_000),
+                run_total_tokens: Some(22_116),
+                ..Default::default()
+            },
+            true,
+        ),
+        project_with_usage(
+            crate::agents::AgentUsageSummary {
+                total_tokens: Some(12_000),
+                run_total_tokens: Some(22_116),
+                ..Default::default()
+            },
+            false,
+        ),
+        project_with_usage(
+            crate::agents::AgentUsageSummary {
+                total_tokens: Some(12_000),
+                ..Default::default()
+            },
+            false,
+        ),
+        project_with_usage(
+            crate::agents::AgentUsageSummary {
+                total_tokens: Some(12_000),
+                fresh_input_tokens: Some(0),
+                ..Default::default()
+            },
+            false,
+        ),
+        project_with_usage(
+            crate::agents::AgentUsageSummary {
+                total_tokens: Some(12_000),
+                run_total_tokens: Some(0),
+                ..Default::default()
+            },
+            false,
+        ),
+        project_with_usage(
+            crate::agents::AgentUsageSummary {
+                total_tokens: Some(12_000),
+                fresh_input_tokens: Some(0),
+                run_total_tokens: Some(42),
+                ..Default::default()
+            },
+            false,
+        ),
+    ];
     assert_eq!(
         actual,
         [

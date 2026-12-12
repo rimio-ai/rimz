@@ -800,10 +800,6 @@ fn idle_agent_row(
             .unwrap_or(now),
         card: RowCard::Agent(std::sync::Arc::new(AgentCard {
             model: default_model.map(ToOwned::to_owned),
-            usage: crate::agents::AgentUsageSummary {
-                context_window: definition.default_context_window,
-                ..crate::agents::AgentUsageSummary::default()
-            },
             ..AgentCard::default()
         })),
     }

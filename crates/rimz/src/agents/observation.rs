@@ -20,6 +20,11 @@ use crate::pane::{PaneRef, RuntimeOwner};
 
 use super::background_script::BackgroundScriptReport;
 use super::background_shell::BackgroundShellReport;
+use super::context::reading::{
+    CallSplit, ContextFill, ContextReading, DecodedReading, Occupancy, OccupancyMeasure,
+    ReadingBasis, ReadingBody, ReadingShapeMarker, RetiredReading, decode_marked_reading,
+    positive_window, round_percent, strip_r8_zero_call,
+};
 use super::lifecycle::LifecycleSignal;
 use super::optional_payload_string;
 
@@ -561,7 +566,7 @@ pub struct AgentUsageSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reading_shape: Option<super::context::reading::ReadingShapeMarker>,
+    pub reading_shape: Option<ReadingShapeMarker>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_pct_exact: Option<f64>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -569,14 +574,15 @@ pub struct AgentUsageSummary {
 }
 
 impl AgentUsageSummary {
-    pub fn from_reading(reading: super::context::reading::ContextReading) -> Self {
+    #[cfg(test)]
+    pub(crate) fn from_reading(reading: ContextReading) -> Self {
         let mut usage = Self::default();
         usage.write_reading(reading);
         usage
     }
 
-    pub(in crate::agents) fn raw_call_split(&self) -> Option<super::context::reading::CallSplit> {
-        super::context::reading::CallSplit::new(
+    pub(in crate::agents) fn raw_call_split(&self) -> Option<CallSplit> {
+        CallSplit::new(
             self.fresh_input_tokens,
             self.cache_write_input_tokens,
             self.cache_read_input_tokens,
@@ -584,112 +590,75 @@ impl AgentUsageSummary {
         )
     }
 
-    fn has_r8_zero_split(&self, call: Option<super::context::reading::CallSplit>) -> bool {
-        call.is_some_and(super::context::reading::CallSplit::is_zero_input)
-            && self.total_tokens.is_some_and(|total| total > 0)
-    }
-
-    pub fn decode_reading(
-        &self,
-        observed_at: jiff::Timestamp,
-    ) -> super::context::reading::DecodedReading {
-        use super::context::reading::{
-            ContextReading, DecodedReading, Occupancy, OccupancyMeasure, ReadingBasis,
-            ReadingShapeMarker,
-        };
-
+    pub(in crate::agents) fn decode_reading(&self, observed_at: jiff::Timestamp) -> DecodedReading {
         let raw_call = self.raw_call_split();
-        let r8_estimate = self.has_r8_zero_split(raw_call);
-        let call = (!r8_estimate).then_some(raw_call).flatten();
-        let basis = if self.reading_is_estimate || r8_estimate {
-            ReadingBasis::PostCompactionEstimate
-        } else {
-            ReadingBasis::Measured
-        };
         let pct = self
             .context_pct_exact
             .and_then(Occupancy::percent)
             .or_else(|| self.context_pct.map(Occupancy::percent_u8));
         let occ = self.total_tokens.map(Occupancy::tokens).or(pct);
-        match self.reading_shape {
-            Some(ReadingShapeMarker::Call) => DecodedReading {
-                reading: call.map(|call| ContextReading::from_call(call, observed_at)),
+        if let Some(marker) = self.reading_shape {
+            let basis = if self.reading_is_estimate {
+                ReadingBasis::PostCompactionEstimate
+            } else {
+                ReadingBasis::Measured
+            };
+            return DecodedReading {
+                reading: decode_marked_reading(
+                    marker,
+                    occ,
+                    raw_call,
+                    self.context_pct_exact,
+                    basis,
+                    observed_at,
+                ),
+                unpaired_call: None,
+            };
+        }
+        let (call, basis) =
+            strip_r8_zero_call(self.total_tokens, raw_call, self.reading_is_estimate);
+        let companion_percent = positive_window(self.context_window)
+            .is_none()
+            .then(|| pct.and_then(Occupancy::as_percent))
+            .flatten();
+        match (call, self.total_tokens, pct) {
+            (Some(call), _, _) => DecodedReading {
+                reading: Some(
+                    ContextReading::from_call(call, observed_at)
+                        .with_optional_companion_percent(companion_percent),
+                ),
                 unpaired_call: None,
             },
-            Some(ReadingShapeMarker::ProviderAndCall) => {
-                let reading = match (occ, call) {
-                    (Some(occ), Some(call)) => {
-                        Some(ContextReading::provider_and_call(occ, call, observed_at))
-                    }
-                    (Some(occ), None) => Some(ContextReading::occupancy_only_with_basis(
-                        occ,
-                        OccupancyMeasure::ProviderFigure,
-                        observed_at,
-                        basis,
-                    )),
-                    (None, Some(call)) => Some(ContextReading::from_call(call, observed_at)),
-                    (None, None) => None,
-                };
-                DecodedReading {
-                    reading,
-                    unpaired_call: None,
-                }
-            }
-            Some(ReadingShapeMarker::OccupancyCallInput) => DecodedReading {
-                reading: occ.map(|occ| {
+            (None, Some(total), _) => DecodedReading {
+                reading: Some(
                     ContextReading::occupancy_only_with_basis(
-                        occ,
-                        OccupancyMeasure::CallInput,
-                        observed_at,
-                        basis,
-                    )
-                }),
-                unpaired_call: None,
-            },
-            Some(ReadingShapeMarker::OccupancyProviderFigure) => DecodedReading {
-                reading: occ.map(|occ| {
-                    ContextReading::occupancy_only_with_basis(
-                        occ,
-                        OccupancyMeasure::ProviderFigure,
-                        observed_at,
-                        basis,
-                    )
-                }),
-                unpaired_call: None,
-            },
-            None => match (call, self.total_tokens, pct) {
-                (Some(call), _, _) => DecodedReading {
-                    reading: Some(ContextReading::from_call(call, observed_at)),
-                    unpaired_call: None,
-                },
-                (None, Some(total), _) => DecodedReading {
-                    reading: Some(ContextReading::occupancy_only_with_basis(
                         Occupancy::tokens(total),
                         OccupancyMeasure::ProviderFigure,
                         observed_at,
                         basis,
-                    )),
-                    unpaired_call: None,
-                },
-                (None, None, Some(pct)) => DecodedReading {
-                    reading: Some(ContextReading::occupancy_only_with_basis(
-                        pct,
-                        OccupancyMeasure::ProviderFigure,
-                        observed_at,
-                        basis,
-                    )),
-                    unpaired_call: None,
-                },
-                (None, None, None) => DecodedReading::default(),
+                    )
+                    .with_optional_companion_percent(companion_percent),
+                ),
+                unpaired_call: None,
             },
+            (None, None, Some(pct)) => DecodedReading {
+                reading: Some(ContextReading::occupancy_only_with_basis(
+                    pct,
+                    OccupancyMeasure::ProviderFigure,
+                    observed_at,
+                    basis,
+                )),
+                unpaired_call: None,
+            },
+            (None, None, None) => DecodedReading::default(),
         }
     }
 
-    pub fn reading(&self) -> Option<super::context::reading::ContextReading> {
+    pub fn reading(&self) -> Option<ContextReading> {
         self.decode_reading(jiff::Timestamp::UNIX_EPOCH).reading
     }
 
-    pub fn clear_reading(&mut self) {
+    pub(crate) fn clear_reading(&mut self) {
         self.context_pct = None;
         self.total_tokens = None;
         self.cache_read_input_tokens = None;
@@ -701,18 +670,17 @@ impl AgentUsageSummary {
         self.reading_is_estimate = false;
     }
 
-    pub fn write_reading(&mut self, reading: super::context::reading::ContextReading) {
+    #[cfg(test)]
+    pub(crate) fn write_reading(&mut self, reading: ContextReading) {
         self.write_reading_with_legacy(reading, None, None);
     }
 
     pub(crate) fn write_reading_with_legacy(
         &mut self,
-        reading: super::context::reading::ContextReading,
+        reading: ContextReading,
         legacy_total_tokens: Option<u64>,
         legacy_context_pct: Option<u8>,
     ) {
-        use super::context::reading::ReadingBody;
-
         self.clear_reading();
         self.reading_shape = Some(reading.shape_marker());
         self.reading_is_estimate = reading.is_estimate();
@@ -730,20 +698,20 @@ impl AgentUsageSummary {
                 self.write_occupancy_fields(occupancy, legacy_context_pct);
             }
         }
+        if let Some(percent) = reading.companion_percent() {
+            self.context_pct_exact = Some(percent);
+            self.context_pct = Some(round_percent(percent));
+        }
     }
 
-    fn write_call_fields(&mut self, call: super::context::reading::CallSplit) {
+    fn write_call_fields(&mut self, call: CallSplit) {
         self.fresh_input_tokens = call.raw_fresh_input();
         self.cache_write_input_tokens = call.raw_cache_write();
         self.cache_read_input_tokens = call.raw_cache_read();
         self.output_tokens = call.raw_output();
     }
 
-    fn write_occupancy_fields(
-        &mut self,
-        occupancy: super::context::reading::Occupancy,
-        legacy_context_pct: Option<u8>,
-    ) {
+    fn write_occupancy_fields(&mut self, occupancy: Occupancy, legacy_context_pct: Option<u8>) {
         if let Some(tokens) = occupancy.as_tokens() {
             self.total_tokens = Some(tokens);
             self.context_pct = legacy_context_pct;
@@ -807,7 +775,7 @@ impl AgentUsageSummary {
             } else {
                 usage.context_window
             };
-            super::context::reading::ContextFill::from_reading(reading, window).display_percent()
+            ContextFill::from_reading(reading, window).display_percent()
         };
         merged.context_pct = if incoming_has_reading {
             self.context_pct.or_else(|| derived_pct(&merged))
@@ -941,7 +909,7 @@ pub struct AgentLifecycleObservation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retired_context_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub compaction_evidence: Option<super::context::reading::RetiredReading>,
+    pub compaction_evidence: Option<RetiredReading>,
     /// Token and context enrichment, flattened to preserve lifecycle event
     /// compatibility.
     #[serde(default, flatten)]

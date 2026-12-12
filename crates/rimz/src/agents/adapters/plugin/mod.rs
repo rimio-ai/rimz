@@ -480,13 +480,9 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
             native_signals,
             observes_compaction,
             reads_live_context,
-            context_reading: if reads_live_context {
-                crate::agents::context::reading::ContextReadingShape::Uniform(
-                    crate::agents::context::reading::ChannelReadingShape::PluginWire,
-                )
-            } else {
-                crate::agents::context::reading::ContextReadingShape::None
-            },
+            context_reading: crate::agents::context::reading::ContextReadingShape::Uniform(
+                crate::agents::context::reading::ChannelReadingShape::PluginWire,
+            ),
             hook_install,
             authoritative_account_spend,
             realtime_cost_reconciliation,

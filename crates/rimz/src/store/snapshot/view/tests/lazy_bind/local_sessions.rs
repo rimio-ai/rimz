@@ -2049,3 +2049,129 @@ fn local_fold_not_newer_than_open_ask_preserves_antigravity_permission_ask() {
     assert_eq!(agent.waiting_since, None);
     assert_eq!(agent.open_ask, None);
 }
+
+#[test]
+fn current_local_lifecycle_without_percentage_preserves_antigravity_durable_reading() {
+    use crate::agents::AgentUsageSummary;
+    use crate::agents::context::reading::{CallSplit, ContextFill, ContextReading, Occupancy};
+
+    let pane1 = pane("%1", "agy", "/repo/main");
+    let split = CallSplit::new(Some(2_052), Some(0), Some(8_075), Some(14)).unwrap();
+    let reading_at = ago(12);
+
+    let mut durable = agent("antigravity", "conversation-a", AgentStatus::Running, 0)
+        .worktree("/repo/main")
+        .in_pane("%1");
+    durable.last_activity = reading_at;
+    durable.last_seen = reading_at;
+    durable.usage = AgentUsageSummary::from_reading(ContextReading::provider_and_call(
+        Occupancy::tokens(14_383),
+        split,
+        jiff::Timestamp::UNIX_EPOCH,
+    ));
+    durable.usage.context_window = Some(1_048_576);
+    durable.usage_reading_at = Some(reading_at);
+
+    let mut local = observation("conversation-a", 20, Some(5), Some(20));
+    local.kind = AgentKind::new_unchecked("antigravity");
+    let projected = lifecycle_state(&mut local);
+    projected.status = AgentStatus::Running;
+    projected.phase = TurnPhase::Acting;
+    projected.context_pct = None;
+
+    let snapshot = room(vec![durable])
+        .with_local_sessions(std::slice::from_ref(&pane1), vec![local])
+        .with_live_panes(vec![pane1], None);
+
+    let folded = rollup_agent(&snapshot, "conversation-a");
+    let fill = folded
+        .context_fill()
+        .expect("durable ProviderAndCall reading must survive context_pct: None");
+    assert_eq!(fill.tokens(), Some(14_383));
+    assert_eq!(fill.call(), Some(split));
+    assert_eq!(fill.display_percent(), Some(1));
+    assert_eq!(folded.usage_reading_at, Some(reading_at));
+    assert_eq!(
+        row(&snapshot, "conversation-a")
+            .context_fill()
+            .and_then(ContextFill::tokens),
+        Some(14_383)
+    );
+    assert_eq!(
+        row(&snapshot, "conversation-a")
+            .context_fill()
+            .and_then(ContextFill::call),
+        Some(split)
+    );
+
+    let mut provisional = agent("antigravity", "launch_agy", AgentStatus::Running, 1).in_pane("%2");
+    provisional.usage = AgentUsageSummary::from_reading(ContextReading::provider_and_call(
+        Occupancy::tokens(14_383),
+        split,
+        jiff::Timestamp::UNIX_EPOCH,
+    ));
+    provisional.usage.context_window = Some(1_048_576);
+    provisional.usage_reading_at = Some(reading_at);
+    let pane2 = pane("%2", "agy", "/repo/main");
+    let adopted_snapshot = room(vec![provisional]).with_local_sessions(
+        std::slice::from_ref(&pane2),
+        vec![identity_observation("antigravity", "conversation-b", 1)],
+    );
+    let adopted = rollup_agent(&adopted_snapshot, "conversation-b");
+    let adopted_fill = adopted
+        .context_fill()
+        .expect("IdentityOnly adoption must preserve durable token reading");
+    assert_eq!(adopted_fill.tokens(), Some(14_383));
+    assert_eq!(adopted_fill.call(), Some(split));
+}
+
+#[test]
+fn disappearing_local_percentage_clears_kiro_percentage_reading() {
+    use crate::agents::AgentUsageSummary;
+    use crate::agents::context::reading::{ContextReading, Occupancy, OccupancyMeasure};
+
+    let pane1 = pane("%1", "kiro-cli", "/repo/main");
+    let reading_at = ago(12);
+    let mut durable = agent("kiro", "kiro-sess", AgentStatus::Running, 0)
+        .worktree("/repo/main")
+        .in_pane("%1");
+    durable.last_activity = reading_at;
+    durable.last_seen = reading_at;
+    durable.usage = AgentUsageSummary::from_reading(ContextReading::occupancy_only(
+        Occupancy::percent(42.0).unwrap(),
+        OccupancyMeasure::ProviderFigure,
+        jiff::Timestamp::UNIX_EPOCH,
+    ));
+    durable.usage_reading_at = Some(reading_at);
+
+    let mut local = observation("kiro-sess", 20, Some(5), Some(20));
+    local.kind = AgentKind::new_unchecked("kiro");
+    let projected = lifecycle_state(&mut local);
+    projected.status = AgentStatus::Idle;
+    projected.phase = TurnPhase::Idle;
+    projected.context_pct = None;
+
+    let snapshot = room(vec![durable])
+        .with_local_sessions(std::slice::from_ref(&pane1), vec![local])
+        .with_live_panes(vec![pane1], None);
+
+    let folded = rollup_agent(&snapshot, "kiro-sess");
+    assert_eq!(folded.context_fill(), None);
+    assert_eq!(folded.usage_reading_at, None);
+
+    let mut provisional = agent("kiro", "launch_kiro", AgentStatus::Running, 1).in_pane("%2");
+    provisional.usage = AgentUsageSummary::from_reading(ContextReading::occupancy_only(
+        Occupancy::percent(42.0).unwrap(),
+        OccupancyMeasure::ProviderFigure,
+        jiff::Timestamp::UNIX_EPOCH,
+    ));
+    provisional.usage_reading_at = Some(reading_at);
+    let pane2 = pane("%2", "kiro-cli", "/repo/main");
+    let adopted_snapshot = room(vec![provisional]).with_local_sessions(
+        std::slice::from_ref(&pane2),
+        vec![identity_observation("kiro", "kiro-real", 1)],
+    );
+    let adopted = rollup_agent(&adopted_snapshot, "kiro-real");
+    assert_eq!(adopted.context_fill(), None);
+    assert_eq!(adopted.usage_reading_at, None);
+}

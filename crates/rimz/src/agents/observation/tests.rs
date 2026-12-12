@@ -3,6 +3,7 @@ use serde_json::json;
 use super::{
     AgentLifecycleObservation, AgentUsageSummary, Automation, payload_has_context_observation,
 };
+use crate::agents::context::reading::{CallSplit, ContextReading};
 
 #[derive(Debug, PartialEq, serde::Deserialize)]
 #[serde(tag = "by", rename_all = "snake_case")]
@@ -124,16 +125,9 @@ fn zero_split_with_a_nonzero_total_is_an_estimate_not_a_call() {
         output_tokens: Some(0),
         ..Default::default()
     };
+    assert_eq!(usage.reading().and_then(ContextReading::call), None);
     assert_eq!(
-        usage
-            .reading()
-            .and_then(crate::agents::context::reading::ContextReading::call),
-        None
-    );
-    assert_eq!(
-        usage
-            .reading()
-            .and_then(crate::agents::context::reading::ContextReading::occupancy_tokens),
+        usage.reading().and_then(ContextReading::occupancy_tokens),
         Some(19_359)
     );
     assert_eq!(usage.merge(None, None).context_pct, Some(5));
@@ -143,14 +137,12 @@ fn zero_split_with_a_nonzero_total_is_an_estimate_not_a_call() {
         assert_eq!(
             usage
                 .reading()
-                .and_then(crate::agents::context::reading::ContextReading::call)
-                .map(crate::agents::context::reading::CallSplit::input_tokens),
+                .and_then(ContextReading::call)
+                .map(CallSplit::input_tokens),
             Some(0)
         );
         assert_eq!(
-            usage
-                .reading()
-                .and_then(crate::agents::context::reading::ContextReading::occupancy_tokens),
+            usage.reading().and_then(ContextReading::occupancy_tokens),
             Some(0)
         );
     }
@@ -162,8 +154,8 @@ fn zero_split_with_a_nonzero_total_is_an_estimate_not_a_call() {
         assert_eq!(
             usage
                 .reading()
-                .and_then(crate::agents::context::reading::ContextReading::call)
-                .map(crate::agents::context::reading::CallSplit::input_tokens),
+                .and_then(ContextReading::call)
+                .map(CallSplit::input_tokens),
             Some(1)
         );
     }
@@ -193,9 +185,7 @@ fn usage_merge_replaces_prior_reading_whole_and_resolves_percentage_once() {
 
     assert_eq!(merged.context_window, Some(200_000));
     assert_eq!(
-        merged
-            .reading()
-            .and_then(crate::agents::context::reading::ContextReading::occupancy_tokens),
+        merged.reading().and_then(ContextReading::occupancy_tokens),
         Some(35_000)
     );
     assert_eq!(merged.context_pct, Some(17));
@@ -1060,23 +1050,13 @@ fn usage_input_context_tokens_uses_checked_sum_and_r1() {
         cache_read_input_tokens: Some(1),
         ..AgentUsageSummary::default()
     };
-    assert_eq!(
-        overflow
-            .reading()
-            .and_then(crate::agents::context::reading::ContextReading::call),
-        None
-    );
+    assert_eq!(overflow.reading().and_then(ContextReading::call), None);
 
     let output_only = AgentUsageSummary {
         output_tokens: Some(500),
         ..AgentUsageSummary::default()
     };
-    assert_eq!(
-        output_only
-            .reading()
-            .and_then(crate::agents::context::reading::ContextReading::call),
-        None
-    );
+    assert_eq!(output_only.reading().and_then(ContextReading::call), None);
 
     let cache_only = AgentUsageSummary {
         cache_read_input_tokens: Some(42_000),
@@ -1085,8 +1065,8 @@ fn usage_input_context_tokens_uses_checked_sum_and_r1() {
     assert_eq!(
         cache_only
             .reading()
-            .and_then(crate::agents::context::reading::ContextReading::call)
-            .map(crate::agents::context::reading::CallSplit::input_tokens),
+            .and_then(ContextReading::call)
+            .map(CallSplit::input_tokens),
         Some(42_000)
     );
 }
@@ -1119,9 +1099,7 @@ fn usage_merge_replaces_reading_whole_and_preserves_orthogonal_fields() {
     assert_eq!(merged.output_tokens, None);
     assert_eq!(merged.total_tokens, None);
     assert_eq!(
-        merged
-            .reading()
-            .and_then(crate::agents::context::reading::ContextReading::occupancy_tokens),
+        merged.reading().and_then(ContextReading::occupancy_tokens),
         Some(35_000)
     );
     assert_eq!(merged.context_pct, Some(17));
@@ -1255,4 +1233,91 @@ fn usage_summary_reading_keys_decode_both_ways_standalone_and_flattened() {
         Some(ReadingShapeMarker::OccupancyCallInput)
     );
     assert_eq!(obs_decoded.usage.reading(), obs.usage.reading());
+}
+
+#[test]
+fn marked_call_decodes_zero_input_call_beside_legacy_total_as_identity() {
+    use crate::agents::context::reading::{CallSplit, ContextReading, ReadingShapeMarker};
+
+    let t = jiff::Timestamp::UNIX_EPOCH;
+    let zero_call = CallSplit::new(Some(0), Some(0), Some(0), Some(42)).unwrap();
+    let expected = ContextReading::from_call(zero_call, t);
+    let mut usage = AgentUsageSummary::default();
+    usage.write_reading_with_legacy(expected, Some(19_359), None);
+    assert_eq!(usage.reading_shape, Some(ReadingShapeMarker::Call));
+    assert_eq!(usage.total_tokens, Some(19_359));
+    assert_eq!(usage.reading(), Some(expected));
+}
+
+#[test]
+fn companion_percent_round_trips_additively_on_durable_rail() {
+    use crate::agents::context::reading::{
+        ContextReading, Occupancy, OccupancyMeasure, ReadingShapeMarker,
+    };
+
+    #[derive(serde::Deserialize)]
+    struct LegacyUsageSummary {
+        #[serde(default)]
+        context_pct: Option<u8>,
+        #[serde(default)]
+        context_window: Option<u64>,
+        #[serde(default)]
+        total_tokens: Option<u64>,
+    }
+
+    let t = jiff::Timestamp::UNIX_EPOCH;
+    let reading = ContextReading::occupancy_only(
+        Occupancy::tokens(70_000),
+        OccupancyMeasure::ProviderFigure,
+        t,
+    )
+    .with_companion_percent(70.5);
+    let marked = AgentUsageSummary::from_reading(reading);
+    let wire = serde_json::to_value(&marked).unwrap();
+    assert_eq!(wire["reading_shape"], "occupancy_provider_figure");
+    assert_eq!(wire["total_tokens"], 70_000);
+    assert_eq!(wire["context_pct"], 71);
+    assert_eq!(wire["context_pct_exact"], 70.5);
+    assert!(wire.get("context_window").is_none());
+
+    let legacy: LegacyUsageSummary = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(legacy.total_tokens, Some(70_000));
+    assert_eq!(legacy.context_pct, Some(71));
+    assert_eq!(legacy.context_window, None);
+
+    let decoded: AgentUsageSummary = serde_json::from_value(wire).unwrap();
+    assert_eq!(decoded, marked);
+    assert_eq!(decoded.reading(), Some(reading));
+
+    let trunk_windowless: AgentUsageSummary = serde_json::from_value(serde_json::json!({
+        "total_tokens": 70_000,
+        "context_pct": 70,
+    }))
+    .unwrap();
+    assert_eq!(trunk_windowless.reading_shape, None);
+    let trunk_reading = trunk_windowless.reading().unwrap();
+    assert_eq!(trunk_reading.occupancy_tokens(), Some(70_000));
+    assert_eq!(trunk_reading.companion_percent(), Some(70.0));
+
+    let trunk_windowed: AgentUsageSummary = serde_json::from_value(serde_json::json!({
+        "total_tokens": 70_000,
+        "context_pct": 70,
+        "context_window": 200_000,
+    }))
+    .unwrap();
+    assert_eq!(trunk_windowed.reading().unwrap().companion_percent(), None);
+
+    let plain_tokens = AgentUsageSummary::from_reading(ContextReading::occupancy_only(
+        Occupancy::tokens(70_000),
+        OccupancyMeasure::ProviderFigure,
+        t,
+    ));
+    let merged = plain_tokens.merge(None, Some(200_000));
+    assert_eq!(
+        merged.reading_shape,
+        Some(ReadingShapeMarker::OccupancyProviderFigure)
+    );
+    assert_eq!(merged.context_pct, Some(35));
+    assert_eq!(merged.context_pct_exact, None);
+    assert_eq!(merged.reading().unwrap().companion_percent(), None);
 }

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crate::agent_activity::AgentActivity;
 #[cfg(test)]
 use crate::agents::ProviderCapacity;
+use crate::agents::context::reading::{ReadingChannel, normalize_usage_with_shim};
 use crate::agents::session::{NamedSession, PaneSessionDemand, PaneSessionNeed};
 use crate::agents::{
     AgentState, AgentStatus, LocalSessionObservation, LocalSessionProjection, LocalSessionState,
@@ -917,8 +918,7 @@ fn merge_bound_local_session(
                 state.task = None;
                 state.prompt = None;
                 state.prompt_wake_only = false;
-                state.usage.clear_reading();
-                state.usage_reading_at = None;
+                clear_local_percentage_reading(&mut state);
                 state.turn_started_at = None;
                 state.user_turn_started_at = None;
                 state.keepalive_since = None;
@@ -969,18 +969,16 @@ fn apply_local_lifecycle(
                 context_pct: Some(context_pct),
                 ..Default::default()
             };
-            crate::agents::context::reading::normalize_usage_with_shim(
+            normalize_usage_with_shim(
                 observation.kind.as_str(),
-                crate::agents::context::reading::ReadingChannel::Local,
+                ReadingChannel::Local,
                 &mut local_usage,
-                effective_activity,
             );
             state.usage = local_usage.merge(Some(&state.usage), None);
             state.usage_reading_at = Some(effective_activity);
         }
     } else {
-        state.usage.clear_reading();
-        state.usage_reading_at = None;
+        clear_local_percentage_reading(state);
     }
     state.waiting_since = projection
         .waiting_since
@@ -994,6 +992,17 @@ fn apply_local_lifecycle(
         effective_activity
     };
     state.last_activity = effective_activity;
+}
+
+fn clear_local_percentage_reading(state: &mut AgentState) {
+    if state
+        .usage
+        .reading()
+        .is_some_and(|reading| reading.occupancy_percent().is_some())
+    {
+        state.usage.clear_reading();
+        state.usage_reading_at = None;
+    }
 }
 
 /// A new row for a session seen only through provider files, in the
