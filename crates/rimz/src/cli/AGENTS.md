@@ -7,7 +7,7 @@ Local contract for `crates/rimz/src/cli/`: argv to typed requests, the process e
 - A handler parses, calls the domain, and presents. Put multi-step workflows (decisions, retries, settlement, recovery) in the owning library module; straight-line library call sequences stay here. Existing handlers that orchestrate are debt, not a shape to copy.
 - Domain code returns warnings as values and the handler prints them: the CLI owns every write to stdout and stderr.
 - Use concrete types and functions by default; introduce a generic service trait only when a second real caller needs the seam.
-- Do not register binary callbacks into the library; pass dependencies from a library caller instead. `loop_cmd::register_project_task_auto_approve_check` is the sole exception, not a shape to copy.
+- Do not register binary callbacks into the library; pass dependencies from a library caller instead.
 
 ## Stores
 

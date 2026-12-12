@@ -3238,31 +3238,6 @@ pub(crate) fn virtual_agent_parts(raw: &str) -> Option<(&str, PermissionMode)> {
     None
 }
 
-/// The first cell in `raw` that names a `<kind>-auto-approve` (or `<kind>-auto-approve-fast`)
-/// virtual agent cell, ignoring names `skip` admits (such as declared roles or profiles).
-pub fn auto_approve_cell_in_layout(raw: &str, skip: impl Fn(&str) -> bool) -> Option<&str> {
-    let layout = parse_layout_structure(raw).ok()?;
-    for column in layout.columns {
-        for cell in column.cells {
-            if skip(cell) {
-                continue;
-            }
-            let base = cell.split_once(':').map_or(cell, |(left, _)| left);
-            if skip(base) {
-                continue;
-            }
-            let word = fast_suffix_base(base).unwrap_or(base);
-            if matches!(
-                virtual_agent_parts(word),
-                Some((_, PermissionMode::AutoApprove))
-            ) {
-                return Some(cell);
-            }
-        }
-    }
-    None
-}
-
 fn virtual_agent_shape(raw: &str) -> bool {
     let Some((kind, mode)) = virtual_agent_parts(raw) else {
         return false;

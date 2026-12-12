@@ -5524,28 +5524,6 @@ fn auto_approve_virtual_cells_parse_and_respect_adapter_support() {
             );
         }
     }
-
-    assert_eq!(
-        auto_approve_cell_in_layout("claude-auto-approve", |_| false),
-        Some("claude-auto-approve")
-    );
-    assert_eq!(
-        auto_approve_cell_in_layout("codex,claude-auto-approve-fast:lead", |_| false),
-        Some("claude-auto-approve-fast:lead")
-    );
-    assert_eq!(
-        auto_approve_cell_in_layout("agy-auto-approve+term", |_| false),
-        Some("agy-auto-approve")
-    );
-    assert_eq!(auto_approve_cell_in_layout("claude-auto", |_| false), None);
-    assert_eq!(
-        auto_approve_cell_in_layout("pack:claude-auto-approve", |_| false),
-        None
-    );
-    assert_eq!(
-        auto_approve_cell_in_layout("claude-auto-approve", |name| name == "claude-auto-approve"),
-        None
-    );
 }
 
 #[test]

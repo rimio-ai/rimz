@@ -681,7 +681,7 @@ fn forwarded_default_root_resolves_caller_workspace_and_explicit_relative_maps_a
 }
 
 #[test]
-fn project_task_refuses_auto_approve_before_writing_config() {
+fn project_task_accepts_auto_approve_and_writes_config() {
     let dir = tempfile::tempdir().unwrap();
     std::env::set_current_dir(dir.path()).unwrap();
 
@@ -717,14 +717,12 @@ fn project_task_refuses_auto_approve_before_writing_config() {
             "--auto-approve",
         ][..],
     ] {
-        let err = add(args(argv)).unwrap_err().to_string();
-        assert!(
-            err.contains("auto-approve"),
-            "expected auto-approve refusal for {argv:?}, got: {err}"
-        );
+        add(args(argv)).unwrap_or_else(|err| panic!("expected add to succeed for {argv:?}: {err}"));
     }
-    assert!(
-        !dir.path().join(".rimz/config.toml").exists(),
-        "refused --project task must not create .rimz/config.toml"
-    );
+    let written = std::fs::read_to_string(dir.path().join(".rimz/config.toml")).unwrap();
+    let parsed: toml::Value = toml::from_str(&written).unwrap();
+    let tasks = parsed["tasks"].as_table().unwrap();
+    assert!(tasks.contains_key("aa-flag"), "{written}");
+    assert!(tasks.contains_key("aa-cell"), "{written}");
+    assert!(tasks.contains_key("aa-shell"), "{written}");
 }

@@ -1203,3 +1203,100 @@ fn loop_stop_cancels_a_print_launch_a_fire_made() {
         std::thread::sleep(Duration::from_millis(25));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn project_task_with_auto_approve_respects_trust_gate_and_launches_auto_approve() {
+    use crate::common::CommandTimeoutExt;
+
+    for (name, target, tail) in [
+        ("aa-flag", "claude", &["--auto-approve", "ship it"][..]),
+        ("aa-cell", "claude-auto-approve", &["ship it"][..]),
+    ] {
+        let env = live_room();
+        assert!(init_git_repo(&env.project_root));
+        env.install_agent_hooks("claude");
+        crate::common::trust_claude_project(&env, &env.project_root);
+        let agent_bin = crate::common::write_failing_agent_shim(&env, "claude", 1);
+        let shell = write_fake_login_shell(&env, "rimz-test-sh", &[]);
+        let workspace = env.resolve_workspace(&env.project_root);
+        let root = env.project_root.to_str().unwrap();
+
+        let mut add_argv = vec![
+            "--root",
+            root,
+            "loop",
+            "add",
+            name,
+            "--project",
+            "--cron",
+            "0 * * * *",
+            "--agent",
+            target,
+            "--",
+        ];
+        add_argv.extend_from_slice(tail);
+        let added = env.rimz().args(&add_argv).output().unwrap();
+        assert!(
+            added.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&added.stderr)
+        );
+        loop_ok(&env, &["trust", "revoke"]);
+
+        let blocked = env
+            .rimz()
+            .args(["--root", root, "loop", "run", name])
+            .output()
+            .unwrap();
+        assert!(
+            !blocked.status.success(),
+            "{name}: untrusted project task must not fire"
+        );
+        let blocked_err = String::from_utf8_lossy(&blocked.stderr);
+        assert!(
+            blocked_err.contains("untrusted"),
+            "{name}: expected trust refusal, got: {blocked_err}"
+        );
+
+        loop_ok(&env, &["trust", "grant"]);
+
+        let trace = env.home_root.join(format!("fire-{name}.log"));
+        let panes = r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"rimz-sidebar"},{"id":2,"is_plugin":false,"tab_id":1,"title":"sh"}]"#;
+        crate::common::room::seed_live_zellij_room(
+            &env.runtime_paths(),
+            &workspace.session_name,
+            serde_json::from_str(panes).unwrap(),
+        );
+        let fired = env
+            .rimz()
+            .args(["--root", root, "--mux", "zellij", "loop", "run", name])
+            .env("SHELL", shell)
+            .env("PATH", path_with_front(&agent_bin))
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", &trace)
+            .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.0")
+            .env("RIMZ_TEST_ZELLIJ_LOG_LAYOUTS", "1")
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", panes)
+            .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+            .env("ZELLIJ", "0")
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .bounded_output()
+            .unwrap();
+        assert!(
+            fired.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&fired.stderr)
+        );
+        let request = launched_pane_request(&env, name, &trace, "claude");
+        assert_eq!(
+            request.identity.params.mode,
+            Some(rimz::agents::PermissionMode::AutoApprove),
+            "{name}: {:?}",
+            request.identity.params
+        );
+    }
+}

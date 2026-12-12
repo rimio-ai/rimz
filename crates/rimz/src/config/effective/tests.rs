@@ -5447,37 +5447,43 @@ fn load_team_leader_seat_resolves_written_seat_and_respects_project_trust_and_er
 }
 
 #[test]
-fn repo_task_refuses_auto_approve_target() {
-    for target in [
-        "claude-auto-approve",
-        "claude-auto-approve-fast",
-        "codex,claude-auto-approve:lead",
+fn repo_task_accepts_auto_approve_target_and_args() {
+    for (target, args) in [
+        ("claude-auto-approve", &[][..]),
+        ("claude-auto-approve-fast", &[][..]),
+        ("codex,claude-auto-approve:lead", &[][..]),
+        ("claude", &["--auto-approve"][..]),
     ] {
         let project = tempdir().unwrap();
         let config = tempdir().unwrap();
+        let args_line = if args.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "args = [{}]\n",
+                args.iter()
+                    .map(|arg| format!("\"{arg}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
         write_project_config(
             &project,
             &format!(
-                "[tasks.sweep]\nkind = \"agent\"\ntarget = \"{target}\"\ncron = \"0 * * * *\"\n"
+                "[tasks.sweep]\nkind = \"agent\"\ntarget = \"{target}\"\n{args_line}cron = \"0 * * * *\"\n"
             ),
         );
+        let untrusted = load_project_tasks(project.path(), config.path()).unwrap();
+        assert_eq!(untrusted.state, TrustState::Untrusted);
+        let entry = untrusted.tasks.0.get("sweep").expect("sweep row");
+        assert!(entry.refused.is_none(), "{target}: {:?}", entry.refused);
+        assert_eq!(entry.target.as_deref(), Some(target));
+
         crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
-        let err = load_project_tasks(project.path(), config.path())
-            .expect_err("repo task targeting auto-approve cell must refuse");
-        assert!(
-            err.to_string().contains("--auto-approve"),
-            "{target}: {err}"
-        );
-        assert!(
-            matches!(
-                err,
-                EffectiveConfigErr::Tasks {
-                    source: ProjectTasksErr::AutoApprove { ref task },
-                    ..
-                } if task == "sweep"
-            ),
-            "{target}: {err:?}"
-        );
+        let trusted = load_project_tasks(project.path(), config.path()).unwrap();
+        assert_eq!(trusted.state, TrustState::Trusted);
+        let entry = trusted.tasks.0.get("sweep").expect("sweep row");
+        assert!(entry.refused.is_none(), "{target}: {:?}", entry.refused);
     }
 }
 

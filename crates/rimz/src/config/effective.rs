@@ -35,12 +35,6 @@ pub enum EffectiveConfigErr {
         #[source]
         diagnosis: Box<ConfigFileDiagnosis>,
     },
-    #[error("invalid project tasks config at {path}: {source}")]
-    Tasks {
-        path: PathBuf,
-        #[source]
-        source: ProjectTasksErr,
-    },
     #[error("profiles are configured in {path} but the project is {state}; {fix}")]
     Blocked {
         path: PathBuf,
@@ -61,27 +55,6 @@ impl EffectiveConfigErr {
 }
 
 pub type Result<T> = std::result::Result<T, EffectiveConfigErr>;
-
-#[derive(Debug, thiserror::Error)]
-pub enum ProjectTasksErr {
-    #[error(
-        "project task `{task}` sets `auto-approve`; declare it in a local profile or pass --auto-approve on a local task"
-    )]
-    AutoApprove { task: String },
-}
-
-/// Binary-registered CLI-parser check for project loop tasks requesting `auto-approve`.
-/// The binary registers `cli::loop_launch::task_entry_uses_auto_approve` at dispatch so
-/// `project_tasks_from_value` parses task argv with the real CLI parser without importing
-/// the binary crate.
-static PROJECT_TASK_AUTO_APPROVE_CHECK: std::sync::OnceLock<fn(&super::TaskEntry) -> bool> =
-    std::sync::OnceLock::new();
-
-/// Register the binary's CLI-parser check for project tasks requesting `auto-approve`;
-/// later registrations are ignored.
-pub fn on_project_task_auto_approve_check(check: fn(&super::TaskEntry) -> bool) {
-    let _ = PROJECT_TASK_AUTO_APPROVE_CHECK.set(check);
-}
 
 #[derive(Default)]
 struct RepoConfig {
@@ -559,21 +532,6 @@ pub fn project_tasks_from_value(
     let mut tasks = Tasks::default();
     for (name, row_value) in tasks_table {
         let entry = decode_project_task(project_root, name, row_value);
-        if entry.refused.is_none() {
-            let target_sets_auto_approve = entry.kind == Some(super::LaunchKind::Agent)
-                && entry.target.as_deref().is_some_and(|target| {
-                    agents_spec::auto_approve_cell_in_layout(target, |_| false).is_some()
-                });
-            let args_set_auto_approve = PROJECT_TASK_AUTO_APPROVE_CHECK
-                .get()
-                .is_some_and(|check| check(&entry));
-            if target_sets_auto_approve || args_set_auto_approve {
-                return Err(EffectiveConfigErr::Tasks {
-                    path: config_path.to_path_buf(),
-                    source: ProjectTasksErr::AutoApprove { task: name.clone() },
-                });
-            }
-        }
         tasks.0.insert(name.clone(), entry);
     }
     Ok(Some(ProjectTasks {
