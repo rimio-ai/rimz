@@ -285,7 +285,7 @@ pub fn status_head_glyph(head: AnimationRole) -> GlyphRole {
     }
 }
 
-fn status_head_color(head: AnimationRole) -> Option<AnimationColor> {
+pub(crate) fn status_head_color(head: AnimationRole) -> Option<AnimationColor> {
     match head {
         AnimationRole::Thinking | AnimationRole::Working | AnimationRole::Delegating => {
             Some(AnimationColor::Clay)

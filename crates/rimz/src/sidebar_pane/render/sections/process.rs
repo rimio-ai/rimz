@@ -1,14 +1,13 @@
 //! Bare process rows: the shell/build line, its right-pinned resource stats,
 //! the full-command detail line, and known reporting gaps.
 
-use crate::agents::AgentStatus;
 use crate::config::{AnimationRole, GlyphRole};
 use crate::store::snapshot::{ProcessState, SidebarRow};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 
 use crate::sidebar_pane::render::fmt::{fmt_cpu, fmt_io, fmt_rss};
-use crate::sidebar_pane::render::labels::{role_glyph, status_glyph, status_style, working_style};
+use crate::sidebar_pane::render::labels::{role_glyph, role_style};
 use crate::sidebar_pane::render::layout::{ellipsize, ellipsize_words, text_width};
 use crate::sidebar_pane::render::theme::{Component, Theme};
 
@@ -60,25 +59,37 @@ fn process_lead(
         .as_process()
         .and_then(|process| process.foreign_user.as_deref());
     let (lead, lead_style) = if foreign_user.is_some() && state.is_idle() {
+        let head = AnimationRole::Working;
         (
-            status_glyph(theme, AgentStatus::Running),
-            working_style(theme, animation_phase).add_modifier(Modifier::DIM),
+            theme
+                .glyph(crate::theme::status_head_glyph(head))
+                .to_owned(),
+            role_style(theme, head, animation_phase).add_modifier(Modifier::DIM),
         )
     } else {
-        match state {
+        let head = state.status_head();
+        let (lead, phase, modifier) = match state {
             ProcessState::Busy => (
-                role_glyph(theme, AnimationRole::Working, head_step),
-                working_style(theme, animation_phase).add_modifier(Modifier::DIM),
+                role_glyph(theme, head, head_step),
+                animation_phase,
+                Modifier::DIM,
             ),
             ProcessState::Stuck => (
-                status_glyph(theme, AgentStatus::Failed),
-                status_style(theme, AgentStatus::Failed).add_modifier(Modifier::BOLD),
+                theme
+                    .glyph(crate::theme::status_head_glyph(head))
+                    .to_owned(),
+                0,
+                Modifier::BOLD,
             ),
             ProcessState::Idle => (
-                status_glyph(theme, AgentStatus::Idle),
-                status_style(theme, AgentStatus::Idle).add_modifier(Modifier::DIM),
+                theme
+                    .glyph(crate::theme::status_head_glyph(head))
+                    .to_owned(),
+                0,
+                Modifier::DIM,
             ),
-        }
+        };
+        (lead, role_style(theme, head, phase).add_modifier(modifier))
     };
     Span::styled(lead, lead_style)
 }

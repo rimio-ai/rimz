@@ -12,7 +12,7 @@ use crate::agents::AgentStatus;
 use crate::config::GlyphRole;
 use crate::store::snapshot::{
     PipelinePosition, SidebarPipeline, SidebarRow, SidebarStatusCount, SidebarWorktreeGroup,
-    SidebarWorktreeKind, WorktreeCi, WorktreePrQueue, WorktreePrState, WorktreeTrunkSync,
+    SidebarWorktreeKind, WorktreePrState, WorktreeTrunkSync,
 };
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
@@ -765,10 +765,9 @@ fn group_header(
         _ => group_git_spans(theme, group, true),
     };
     let ci = group.ci.map(|ci| {
-        let (role, component) = ci_marker(ci);
         Span::styled(
-            format!(" {}", theme.glyph(role)),
-            theme.styled(component, Modifier::empty()),
+            format!(" {}", theme.glyph(ci.glyph())),
+            theme.styled(Component::from_worktree_ci(ci), Modifier::empty()),
         )
     });
     let prefix = match group.kind {
@@ -855,9 +854,14 @@ fn group_header(
             right = group
                 .trunk
                 .as_deref()
-                .zip(trunk_marker(group))
-                .map_or_else(Vec::new, |(trunk, (role, component))| {
-                    trunk_glyph_spans(theme, role, trunk, component)
+                .zip(group.trunk_marker())
+                .map_or_else(Vec::new, |(trunk, marker)| {
+                    trunk_glyph_spans(
+                        theme,
+                        marker.glyph(),
+                        trunk,
+                        Component::from_worktree_marker(marker),
+                    )
                 });
         }
     }
@@ -982,9 +986,11 @@ fn group_git_spans(theme: &Theme, group: &SidebarWorktreeGroup, churn: bool) -> 
     let Some(trunk) = group.trunk.as_deref() else {
         return plain_git_spans(theme, group, churn);
     };
-    let Some((role, component)) = trunk_marker(group) else {
+    let Some(marker) = group.trunk_marker() else {
         return plain_git_spans(theme, group, churn);
     };
+    let role = marker.glyph();
+    let component = Component::from_worktree_marker(marker);
     // Diverged and reconciling worktrees carry the numeric work stats before the
     // marker; pristine, merged, and PR-clean worktrees collapse to the marker.
     if matches!(
@@ -1019,59 +1025,6 @@ fn plain_git_spans(theme: &Theme, group: &SidebarWorktreeGroup, churn: bool) -> 
         spans.extend(diff_spans(theme, added, removed));
     }
     spans
-}
-
-fn pr_state_marker(state: WorktreePrState) -> (GlyphRole, Component) {
-    match state {
-        WorktreePrState::Merged => (GlyphRole::WorktreeTrunkMerge, Component::WorktreeMerged),
-        WorktreePrState::Closed => (GlyphRole::WorktreePrClosed, Component::WorktreePrClosed),
-        WorktreePrState::Open => (GlyphRole::WorktreePrOpen, Component::WorktreePrOpen),
-    }
-}
-
-fn ci_marker(ci: WorktreeCi) -> (GlyphRole, Component) {
-    match ci {
-        WorktreeCi::Pending => (GlyphRole::WorktreeCiPending, Component::WorktreeCiPending),
-        WorktreeCi::Passing => (GlyphRole::WorktreeCiPassing, Component::WorktreeCiPassing),
-        WorktreeCi::Failing => (GlyphRole::WorktreeCiFailing, Component::WorktreeCiFailing),
-    }
-}
-
-/// The trunk marker glyph and tone, by descending priority: a live local
-/// rebase/merge (`⟳`), then the forge PR verdict (merged `✓` / closed `✕` /
-/// open). Open PRs rank dequeued `⇉` in red, current-head conflict `↯` in
-/// caution, queued `⇉` in blue, then plain open `⑃`. Last is the local trunk
-/// relationship (merged `✓` / pristine `≡` / diverged branch `⑂`). `None` for
-/// the trunk worktree itself (`trunk_sync` `None`), whose header keeps the
-/// plain cluster.
-fn trunk_marker(group: &SidebarWorktreeGroup) -> Option<(GlyphRole, Component)> {
-    let sync = group.trunk_sync?;
-    if sync == WorktreeTrunkSync::Reconciling {
-        return Some((
-            GlyphRole::WorktreeReconciling,
-            Component::WorktreeReconciling,
-        ));
-    }
-    if let Some(state) = group.pr_state {
-        return Some(match (state, group.pr_queue) {
-            (WorktreePrState::Open, Some(WorktreePrQueue::Dequeued)) => {
-                (GlyphRole::WorktreePrQueue, Component::WorktreeCiFailing)
-            }
-            (WorktreePrState::Open, _) if group.pr_conflicting => {
-                (GlyphRole::WorktreePrConflict, Component::WorktreePrConflict)
-            }
-            (WorktreePrState::Open, Some(WorktreePrQueue::Queued)) => {
-                (GlyphRole::WorktreePrQueue, Component::WorktreePrOpen)
-            }
-            _ => pr_state_marker(state),
-        });
-    }
-    Some(match sync {
-        WorktreeTrunkSync::Merged => (GlyphRole::WorktreeTrunkMerge, Component::WorktreeMerged),
-        WorktreeTrunkSync::Pristine => (GlyphRole::WorktreeTrunkEqual, Component::WorktreePristine),
-        WorktreeTrunkSync::Diverged => (GlyphRole::WorktreeTrunkBranch, Component::BranchDelta),
-        WorktreeTrunkSync::Reconciling => unreachable!("reconciling handled above"),
-    })
 }
 
 /// The `external` catch-all (untethered scripts/CI and out-of-project shells)

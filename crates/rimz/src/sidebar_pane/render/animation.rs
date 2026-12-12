@@ -1,6 +1,6 @@
 use crate::agents::{ATTENTION_AGE_CEILING_SECS, AgentStatus};
 use crate::config::{
-    AnimationColor, AnimationEffect, AnimationRole, AnimationSpec, AnimationSpeed, GlyphRole,
+    AnimationColor, AnimationEffect, AnimationRole, AnimationSpec, AnimationSpeed,
     ThemeAnimationsConfig, UnreadEffect,
 };
 use ratatui::style::{Color, Modifier, Style};
@@ -485,20 +485,8 @@ impl ResolvedAnimations {
         &self.roles[role_index(role)]
     }
 
-    pub(crate) fn status_role(status: AgentStatus) -> AnimationRole {
-        match status {
-            AgentStatus::Waiting => AnimationRole::Waiting,
-            AgentStatus::Failed => AnimationRole::Failed,
-            AgentStatus::Running => AnimationRole::Working,
-            AgentStatus::Idle => AnimationRole::Idle,
-            AgentStatus::Success => AnimationRole::Success,
-            AgentStatus::Paused => AnimationRole::Paused,
-            AgentStatus::Sleeping => AnimationRole::Sleeping,
-        }
-    }
-
     pub(crate) fn status(&self, status: AgentStatus) -> &Animation {
-        self.role(Self::status_role(status))
+        self.role(crate::theme::agent_status_head(status))
     }
 
     /// The configured unread attention effect (default [`UnreadEffect::Shimmer`]).
@@ -510,7 +498,7 @@ impl ResolvedAnimations {
     /// card reads as plain identity.
     pub(crate) fn natural_color(&self, role: AnimationRole) -> Option<Color> {
         let animation = self.role(role);
-        if role == AnimationRole::Idle && !animation.color_overridden() {
+        if crate::theme::status_head_color(role).is_none() && !animation.color_overridden() {
             None
         } else {
             Some(animation.color())
@@ -586,87 +574,49 @@ fn resolve_role(
     animation
 }
 
-/// The built-in animation for a role, before any `[theme.animations.<role>]`
-/// override. The animated spinners (thinking/working/delegating) and
-/// the compacting wave keep their Unicode braille/block frame sequences here in
-/// every preset; the single-frame status heads (idle/success/paused/waiting/
-/// failed) draw their one frame from the glyph set's `status` group, so
-/// `[theme.glyphs.<set>.status]` is the one place the head shapes are configured
-/// while this function keeps their colour, effect, and speed.
 fn builtin(role: AnimationRole, glyphs: &GlyphSet, palette: &Palette) -> Animation {
-    let head = |role| vec![glyphs.glyph(role).to_owned()];
     let seq = |frames: &[&str]| {
         frames
             .iter()
             .map(|frame| frame.to_string())
             .collect::<Vec<_>>()
     };
-    let (frames, color, effect, speed) = match role {
-        AnimationRole::Thinking => (
-            seq(THINKING_FRAMES),
-            tone_color(palette.animation_color(AnimationColor::Clay)),
-            AnimationEffect::Static,
-            AnimationSpeed::Fast,
-        ),
+    let (frames, speed) = match role {
+        AnimationRole::Thinking => (seq(THINKING_FRAMES), AnimationSpeed::Fast),
         AnimationRole::Working => (
             seq(&["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"]),
-            tone_color(palette.animation_color(AnimationColor::Clay)),
-            AnimationEffect::Static,
             AnimationSpeed::Fast,
         ),
         AnimationRole::Compacting => (
             seq(&["▁", "▃", "▄", "▅", "▆", "▇", "▆", "▅", "▄", "▃"]),
-            tone_color(palette.animation_color(AnimationColor::Meta)),
-            AnimationEffect::Static,
             AnimationSpeed::Fast,
         ),
         AnimationRole::Delegating => (
             seq(&["⢄", "⢂", "⢁", "⡁", "⡈", "⡐", "⡠"]),
-            tone_color(palette.animation_color(AnimationColor::Clay)),
-            AnimationEffect::Static,
             AnimationSpeed::Fast,
         ),
-        AnimationRole::Idle => (
-            head(GlyphRole::StatusIdle),
-            tone_color(palette.animation_color(AnimationColor::Good)),
-            AnimationEffect::Static,
-            AnimationSpeed::Normal,
-        ),
-        AnimationRole::Success => (
-            head(GlyphRole::StatusDone),
-            tone_color(palette.animation_color(AnimationColor::Good)),
-            AnimationEffect::Static,
-            AnimationSpeed::Normal,
-        ),
-        AnimationRole::Paused => (
-            head(GlyphRole::StatusPaused),
-            tone_color(palette.animation_color(AnimationColor::Cool)),
-            AnimationEffect::Static,
-            AnimationSpeed::Normal,
-        ),
-        AnimationRole::Sleeping => (
-            head(GlyphRole::StatusSleeping),
-            tone_color(palette.animation_color(AnimationColor::Cool)),
-            AnimationEffect::Static,
-            AnimationSpeed::Normal,
-        ),
-        AnimationRole::Waiting => (
-            head(GlyphRole::StatusWaiting),
-            tone_color(palette.animation_color(AnimationColor::Warn)),
-            AnimationEffect::Static,
-            AnimationSpeed::Normal,
-        ),
-        AnimationRole::Failed => (
-            head(GlyphRole::StatusAttention),
-            tone_color(palette.animation_color(AnimationColor::Alarm)),
-            AnimationEffect::Static,
+        AnimationRole::Idle
+        | AnimationRole::Success
+        | AnimationRole::Paused
+        | AnimationRole::Sleeping
+        | AnimationRole::Waiting
+        | AnimationRole::Failed => (
+            vec![
+                glyphs
+                    .glyph(crate::theme::status_head_glyph(role))
+                    .to_owned(),
+            ],
             AnimationSpeed::Normal,
         ),
     };
+    let color = tone_color(
+        palette
+            .animation_color(crate::theme::status_head_color(role).unwrap_or(AnimationColor::Good)),
+    );
     Animation {
         frames,
         color,
-        effect,
+        effect: AnimationEffect::Static,
         speed,
         frames_overridden: false,
         effect_overridden: false,
@@ -677,6 +627,7 @@ fn builtin(role: AnimationRole, glyphs: &GlyphSet, palette: &Palette) -> Animati
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::GlyphRole;
 
     fn test_palette() -> Palette {
         Palette::resolve(

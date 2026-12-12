@@ -129,7 +129,7 @@ pub(in crate::sidebar_pane::render) fn status_style_at(
 ) -> Style {
     role_style(
         theme,
-        crate::sidebar_pane::render::animation::ResolvedAnimations::status_role(status),
+        crate::theme::agent_status_head(status),
         animation_phase,
     )
 }
@@ -146,20 +146,16 @@ pub(super) fn status_style_with_modifier(
     status: AgentStatus,
     modifier: Modifier,
 ) -> Style {
-    role_style_with_modifier(
-        theme,
-        crate::sidebar_pane::render::animation::ResolvedAnimations::status_role(status),
-        modifier,
-    )
+    role_style_with_modifier(theme, crate::theme::agent_status_head(status), modifier)
 }
 
 pub(in crate::sidebar_pane::render) fn status_chip_color(
     theme: &Theme,
     status: AgentStatus,
 ) -> Option<Color> {
-    theme.animations.natural_color(
-        crate::sidebar_pane::render::animation::ResolvedAnimations::status_role(status),
-    )
+    theme
+        .animations
+        .natural_color(crate::theme::agent_status_head(status))
 }
 
 pub(in crate::sidebar_pane::render) fn role_style(
@@ -185,10 +181,6 @@ fn role_style_with_modifier(theme: &Theme, role: AnimationRole, modifier: Modifi
 /// from cache-write's violet.
 pub(super) fn compacting_style(theme: &Theme) -> Style {
     theme.styled(Component::Compaction, Modifier::empty())
-}
-
-pub(in crate::sidebar_pane::render) fn working_style(theme: &Theme, animation_phase: u64) -> Style {
-    role_style(theme, AnimationRole::Working, animation_phase)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -428,6 +420,6 @@ pub(in crate::sidebar_pane::render) fn agent_role(
     if status == AgentStatus::Running && phase == TurnPhase::Reasoning {
         AnimationRole::Thinking
     } else {
-        crate::sidebar_pane::render::animation::ResolvedAnimations::status_role(status)
+        crate::theme::agent_status_head(status)
     }
 }
