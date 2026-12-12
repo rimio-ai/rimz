@@ -502,7 +502,7 @@ While the room or account scope has no headroom, automation stays shut: `-p` lau
 
 ### Project config isn't taking effect
 
-A cloned repository can ship a `.rimz/config.toml` (declaring agent environment overrides, loop tasks, language servers, hooks, environment variables, and provider accounts), Markdown definitions under `.rimz/{agents,subagents,teams,traits}/*.md`, and workflows under `.rimz/workflows/`, any of which can run a command, shape a launch, or redirect your credentials. So RimZ keeps those settings, definitions, and workflows inert until you trust the workspace: on an untrusted clone it still reads non-executing metadata such as [pack expectations](./configuration.md#expected-packs), and every command-running field, repository definition, and repository workflow stays disabled.
+A cloned repository can ship a `.rimz/config.toml` (declaring agent environment overrides, loop tasks, language servers, and provider accounts), Markdown definitions under `.rimz/{agents,subagents,teams,traits}/*.md`, and workflows under `.rimz/workflows/`, any of which can run a command, shape a launch, or redirect your credentials. So RimZ keeps those settings, definitions, and workflows inert until you trust the workspace: on an untrusted clone it still reads non-executing metadata such as [pack expectations](./configuration.md#expected-packs), and every command-running field, repository definition, and repository workflow stays disabled.
 
 ```sh
 rimz trust status    # show the trust state and, when stale, a field-level diff
@@ -511,7 +511,7 @@ rimz trust grant     # pin the current executable surface as trusted
 
 Editing any command-running field, repository definition file, or claiming workflow file re-hashes the surface, so `rimz trust status` and `rimz doctor` report `stale` on the next read (there is no background sweep) and those fields, definitions, and workflows disable themselves until you re-grant. Review the diff, then run `rimz trust grant` again. The full model, including exactly which fields and files count, is in [project trust](./security.md#project-trust). Retired `[profiles.*]`, `[subagents.profiles.*]`, and `[agents.teams.*]` TOML rows in `.rimz/config.toml` are not loaded and refuse per name with their `.rimz/` Markdown path ([migrating repository TOML rows](../reference/definitions.md#migrating-repository-toml-rows)).
 
-Two fields load, enter the trust hash so a grant covers them, and are then read by nothing: `launch_command` on an `[[agents]]` entry, and a `[[hooks]]` table. Declaring either has no effect today. One table is refused outright: a `[layout]` table fails the load with an error naming what replaced it, `placement` under `[agents]` in the per-machine config for where a launch lands and a team definition for a whole room shape. Delete the table; per-machine config has no `[layout]` either ([project config](./configuration.md#project-config)).
+Keys removed from `.rimz/config.toml` (`[[hooks]]`, top-level `[env]`, `[[agents]] launch_command`, `[agents] env-reminder`, `[layout]`, `[agents] git-reminder`, and `[agents] max-launch-depth`) and machine-only keys (`[tiers]`, `[models]`, `[lsp]` memory policy, `[throttle]`, `[keys]`, and similar) are ignored with a warning naming the removal, replacement, or `~/.rimz/config.toml`, without failing the room or entering the trust hash ([project config](./configuration.md#project-config)).
 
 ### RimZ cannot parse a config file
 

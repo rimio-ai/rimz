@@ -218,7 +218,7 @@ Other failures follow the [CLI error conventions](../cli.md). With one target, `
 
 ## Configuration
 
-No servers are configured by default. Put server entries in `~/.rimz/config.toml` or trusted project `.rimz/config.toml`. A project entry replaces the same-named machine entry whole, rather than merging its fields. Project memory-policy keys are refused with a fix pointing to the per-machine config.
+No servers are configured by default. Put server entries in `~/.rimz/config.toml` or trusted project `.rimz/config.toml`. A project entry replaces the same-named machine entry whole, rather than merging its fields. Project memory-policy keys are ignored with a warning pointing to the per-machine config.
 
 ```toml
 [lsp] # machine config only
