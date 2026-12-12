@@ -12,9 +12,9 @@ A git command bound for `crates/rimz/src/proc/bounded.rs::run_bounded_output` mu
 
 ## Bounded subprocesses and group kills
 
-`crates/rimz/src/proc/bounded.rs::pump_child` leaves the child unreaped until both output pipes close or the deadline expires so the kernel cannot recycle its pid before the deadline `kill` or `killpg` lands.
+`crates/rimz/src/proc/bounded.rs::pump_child` leaves the child unreaped until all pipes close or the deadline expires so the kernel cannot recycle its pid before the deadline `kill` or `killpg` lands.
 
-After both output pipes close, `crates/rimz/src/proc/bounded.rs::pump_child` begins polling `try_wait` in microseconds and doubles up to its cap because an exiting child typically closes its pipes moments before becoming reapable, so a fixed millisecond sleep would penalize most successful runs.
+After all pipes close, `crates/rimz/src/proc/bounded.rs::pump_child` begins polling `try_wait` in microseconds and doubles up to its cap because an exiting child typically closes its pipes moments before becoming reapable, so a fixed millisecond sleep would penalize most successful runs.
 
 On timeout, `crates/rimz/src/proc/bounded.rs::pump_child` drains only already-buffered pipe bytes (bounded to one default pipe buffer per stream) without waiting for EOF so a descendant that escaped the killed process group cannot hold the return past the deadline.
 

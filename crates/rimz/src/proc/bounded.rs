@@ -32,20 +32,46 @@ pub(crate) struct BoundedOutput {
 }
 
 pub(crate) fn pump_child(
-    mut child: Child,
+    child: Child,
     input: Option<&[u8]>,
     deadline: Instant,
     kill_scope: KillScope,
 ) -> io::Result<BoundedOutput> {
-    let mut stdout = nonblocking(child.stdout.take()).unwrap_or_default();
-    let mut stderr = nonblocking(child.stderr.take()).unwrap_or_default();
+    pump_child_with(child, input, deadline, kill_scope, set_nonblocking)
+}
+
+fn pump_child_with(
+    mut child: Child,
+    input: Option<&[u8]>,
+    deadline: Instant,
+    kill_scope: KillScope,
+    mut set_nonblocking_fd: impl FnMut(std::os::fd::BorrowedFd<'_>) -> io::Result<()>,
+) -> io::Result<BoundedOutput> {
+    let mut stdout = match nonblocking(child.stdout.take(), &mut set_nonblocking_fd) {
+        Ok(pipe) => pipe,
+        Err(err) => {
+            let _ = kill_and_reap(&mut child, &kill_scope);
+            return Err(err);
+        }
+    };
+    let mut stderr = match nonblocking(child.stderr.take(), &mut set_nonblocking_fd) {
+        Ok(pipe) => pipe,
+        Err(err) => {
+            drop(stdout);
+            let _ = kill_and_reap(&mut child, &kill_scope);
+            return Err(err);
+        }
+    };
     let mut stdin = input.map(|_| {
         Err(io::Error::new(
             io::ErrorKind::BrokenPipe,
             "child stdin unavailable or payload incomplete",
         ))
     });
-    let mut input_pipe = match nonblocking(input.and_then(|_| child.stdin.take())) {
+    let mut input_pipe = match nonblocking(
+        input.and_then(|_| child.stdin.take()),
+        &mut set_nonblocking_fd,
+    ) {
         Ok(pipe) => pipe,
         Err(err) => {
             stdin = Some(Err(err));
@@ -64,12 +90,7 @@ pub(crate) fn pump_child(
     let (status, timed_out) = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            let pid = Pid::from_raw(child.id() as i32);
-            let _ = match kill_scope {
-                KillScope::Process => kill(pid, Signal::SIGKILL),
-                KillScope::Group => killpg(pid, Signal::SIGKILL),
-            };
-            let status = child.wait()?;
+            let status = kill_and_reap(&mut child, &kill_scope)?;
             for _ in 0..MAX_TIMEOUT_DRAIN_READS {
                 let more_stdout = read_pipe(&mut stdout, &mut stdout_bytes);
                 let more_stderr = read_pipe(&mut stderr, &mut stderr_bytes);
@@ -79,8 +100,7 @@ pub(crate) fn pump_child(
             }
             break (status, true);
         }
-        if stdout.is_none() && stderr.is_none() {
-            input_pipe.take();
+        if stdout.is_none() && stderr.is_none() && input_pipe.is_none() {
             if let Some(status) = child.try_wait()? {
                 break (status, false);
             }
@@ -103,10 +123,7 @@ pub(crate) fn pump_child(
             .into_iter()
             .flatten()
             .collect();
-            match poll(
-                &mut fds,
-                PollTimeout::try_from(remaining).unwrap_or(PollTimeout::MAX),
-            ) {
+            match poll(&mut fds, poll_timeout(remaining)) {
                 Ok(_) => {
                     let mut events = fds.iter();
                     [stdout.is_some(), stderr.is_some(), input_pipe.is_some()].map(|open| {
@@ -161,11 +178,33 @@ pub(crate) fn pump_child(
     })
 }
 
-fn nonblocking<T: AsFd>(pipe: Option<T>) -> io::Result<Option<T>> {
+fn kill_and_reap(child: &mut Child, kill_scope: &KillScope) -> io::Result<ExitStatus> {
+    let pid = Pid::from_raw(child.id() as i32);
+    let _ = match kill_scope {
+        KillScope::Process => kill(pid, Signal::SIGKILL),
+        KillScope::Group => killpg(pid, Signal::SIGKILL),
+    };
+    child.wait()
+}
+
+fn poll_timeout(remaining: Duration) -> PollTimeout {
+    PollTimeout::try_from(remaining.as_nanos().div_ceil(1_000_000)).unwrap_or(PollTimeout::MAX)
+}
+
+fn nonblocking<T: AsFd>(
+    pipe: Option<T>,
+    set_nonblocking_fd: &mut impl FnMut(std::os::fd::BorrowedFd<'_>) -> io::Result<()>,
+) -> io::Result<Option<T>> {
     if let Some(pipe) = pipe.as_ref() {
-        fcntl(pipe, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
+        set_nonblocking_fd(pipe.as_fd())?;
     }
     Ok(pipe)
+}
+
+fn set_nonblocking(fd: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
+    let flags = OFlag::from_bits_retain(fcntl(fd, FcntlArg::F_GETFL)?);
+    fcntl(fd, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
+    Ok(())
 }
 
 fn read_pipe(pipe: &mut Option<impl Read>, bytes: &mut Vec<u8>) -> bool {
@@ -404,5 +443,130 @@ mod tests {
             );
         }
         assert!(!is_active());
+    }
+
+    #[test]
+    fn nonblocking_preserves_existing_flags_and_setup_error_reaps_child() {
+        use std::os::fd::AsFd as _;
+        use std::process::Stdio;
+
+        use nix::fcntl::{FcntlArg, OFlag, fcntl};
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.path().join("append.log"))
+            .unwrap();
+        super::set_nonblocking(file.as_fd()).expect("set O_NONBLOCK");
+        let flags = OFlag::from_bits_retain(fcntl(file.as_fd(), FcntlArg::F_GETFL).unwrap());
+        assert!(
+            flags.contains(OFlag::O_NONBLOCK | OFlag::O_APPEND),
+            "expected O_NONBLOCK | O_APPEND, got {flags:?}"
+        );
+
+        let child = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let result = super::pump_child_with(
+            child,
+            None,
+            Instant::now() + Duration::from_millis(100),
+            super::KillScope::Process,
+            |_| Err(std::io::Error::other("fcntl failed")),
+        );
+        assert!(
+            result.is_err(),
+            "stdout nonblocking failure must error instead of dropping pipe: {result:?}"
+        );
+        assert_eq!(
+            crate::proc::process_liveness(pid, None),
+            crate::proc::ProcessLiveness::Dead,
+            "failed pipe setup must kill and reap child pid {pid}"
+        );
+    }
+
+    #[test]
+    fn pump_child_writes_full_stdin_without_output_pipes() {
+        use std::process::Stdio;
+
+        let dir = tempfile::tempdir().unwrap();
+        let out_path = dir.path().join("captured");
+        let payload = vec![b'x'; 128 * 1024];
+        let child = Command::new("sh")
+            .args(["-c", "cat > \"$1\"", "_", out_path.to_str().unwrap()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let output = super::pump_child(
+            child,
+            Some(&payload),
+            Instant::now() + Duration::from_secs(5),
+            super::KillScope::Process,
+        )
+        .expect("pump child with null output pipes");
+        assert!(!output.timed_out, "{output:?}");
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            matches!(output.stdin, Some(Ok(()))),
+            "expected complete stdin write, got {:?}",
+            output.stdin
+        );
+        assert_eq!(std::fs::read(&out_path).unwrap(), payload);
+
+        let closed_reader = Command::new("sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let broken = super::pump_child(
+            closed_reader,
+            Some(&payload),
+            Instant::now() + Duration::from_secs(5),
+            super::KillScope::Process,
+        )
+        .expect("pump child exiting without reading stdin");
+        assert!(!broken.timed_out, "{broken:?}");
+        assert!(
+            matches!(
+                &broken.stdin,
+                Some(Err(err)) if err.kind() == std::io::ErrorKind::BrokenPipe
+            ),
+            "expected BrokenPipe when child exits without reading stdin, got {:?}",
+            broken.stdin
+        );
+    }
+
+    #[test]
+    fn poll_timeout_rounds_submillisecond_remaining_up() {
+        use nix::poll::PollTimeout;
+
+        assert_eq!(super::poll_timeout(Duration::ZERO), PollTimeout::ZERO);
+        assert_eq!(
+            super::poll_timeout(Duration::from_nanos(1)).as_millis(),
+            Some(1)
+        );
+        assert_eq!(
+            super::poll_timeout(Duration::from_micros(999)).as_millis(),
+            Some(1)
+        );
+        assert_eq!(
+            super::poll_timeout(Duration::from_millis(1)).as_millis(),
+            Some(1)
+        );
+        assert_eq!(
+            super::poll_timeout(Duration::from_micros(1_001)).as_millis(),
+            Some(2)
+        );
+        assert_eq!(super::poll_timeout(Duration::MAX), PollTimeout::MAX);
     }
 }
