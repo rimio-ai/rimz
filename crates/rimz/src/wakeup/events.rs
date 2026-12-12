@@ -1,31 +1,17 @@
-//! Versioned sidebar wakeup wire vocabulary.
-
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{PaneId, WorkspaceId};
 
 pub const SIDEBAR_EVENT_VERSION: &str = "rimz.sidebar-event.v2";
-/// Version-stable renderer reload control word. Reload uses this bare datagram
-/// instead of the typed envelope so an older renderer can still receive the
-/// message that moves it onto the current build.
 pub const RELOAD_CONTROL_WORD: &str = "reload";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SidebarEventEnvelope {
     pub v: String,
     pub workspace_id: WorkspaceId,
-    /// `Some` scopes the event to one mux session — pane ids are only
-    /// meaningful inside the session that issued them. `None` is
-    /// workspace-scoped: store deltas and reloads apply to every session renderer of the
-    /// workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_name: Option<String>,
-    /// Sender wall clock. Fusion compares this against the pulled frame's pane
-    /// observation stamp; receivers TTL on their own clock, so sender skew can
-    /// mis-order an overlay briefly but never pin it.
     pub sent_at_ms: u64,
-    /// Observation stamp of the Zellij topology accepted by the sending wake.
-    /// Structural width decisions use this floor; other senders omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panes_observed_at_ms: Option<u64>,
     pub event: SidebarEvent,
@@ -59,17 +45,11 @@ pub enum SidebarEvent {
     PaneClosed {
         pane_id: PaneId,
     },
-    /// Latency hint that a switched-to tab/window restored focus to its sidebar
-    /// pane. The renderer whose own pane matches decides whether to refocus a
-    /// working sibling; other renderers ignore it.
     FocusStranded {
         pane_id: PaneId,
         generation: u64,
         clients: Vec<crate::pane::ClientPaneView>,
     },
-    /// Store-less wakeup for a sidebar-initiated focus jump. The durable focus
-    /// anchor carries the intent; this event only makes peer renderers fold it
-    /// before the mux switch reveals the destination.
     FocusIntent {
         pane_id: PaneId,
         nonce: crate::ids::FocusNonce,
@@ -78,9 +58,6 @@ pub enum SidebarEvent {
         pane_id: PaneId,
         command: String,
     },
-    /// Session presentation changed. Zellij emits client-derived transitions;
-    /// tmux and compatibility producers may still send level-style sets.
-    /// Fusion updates only the session register; pane rows carry no focus bit.
     FocusChanged {
         focused: Vec<PaneId>,
         unfocused: Vec<PaneId>,
@@ -90,9 +67,6 @@ pub enum SidebarEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
     },
-    /// Pane topology changed somewhere in the session, identity unknown — the
-    /// nudge backends emit when they can observe a change but not name the
-    /// pane (the tmux control-mode watch, the Zellij plugin's manifest fold).
     PanesChanged,
     StoreDelta {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,42 +74,22 @@ pub enum SidebarEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_signal: Option<String>,
     },
-    /// The room-runtime absolute width target changed. Renderers re-read the
-    /// atomically replaced override file and converge only their own pane.
     WidthTargetChanged,
-    /// The shared cockpit lens changed. Renderers re-read the atomically
-    /// replaced room-runtime filter file.
     BodyFilterChanged,
     Notify {
         title: String,
         body: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         panes: Vec<PaneId>,
-        /// Whether the renderer rings the sticky tab bell only when the targeted
-        /// agent row is unread — the durable unread episode bit folded onto
-        /// `SidebarRow::unread`. Agent notifications set this so a read row does
-        /// not ring; link reachability alerts clear it to ring directly.
-        /// `#[serde(default)]` keeps the agent default (`true`) for older
-        /// producers.
         #[serde(default = "default_recheck_unread")]
         recheck_unread: bool,
-        /// The producer's notification kind (`waiting`/`success`/`reminder`/…),
-        /// carried so the renderer's bell-decision trace is self-explanatory.
-        /// Absent on older producers.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notification_kind: Option<String>,
     },
-    /// Reload request. Current renderers also accept [`RELOAD_CONTROL_WORD`] so
-    /// reload survives sidebar-event envelope version skew.
     Reload,
-    /// Latency hint that a close of the card owning `pane_id` began. Renderers mark that
-    /// card in every view until [`Self::CardClosingCleared`] names the pane, the card's
-    /// row leaves, or the mark's bound passes, since the wire is lossy.
     CardClosing {
         pane_id: PaneId,
     },
-    /// The close a [`Self::CardClosing`] announced was refused, failed, or closed nothing.
-    /// The host also draws again the cards a tab close's depart removed for the pane.
     CardClosingCleared {
         pane_id: PaneId,
     },
@@ -280,7 +234,6 @@ mod tests {
         assert!(first < second);
     }
 
-    /// An envelope a sender wrote before the closing mark existed still parses.
     #[test]
     fn an_envelope_from_before_the_closing_mark_still_parses() {
         let older = serde_json::json!({
@@ -349,8 +302,6 @@ mod tests {
             serde_json::from_slice(&encoded).expect("decode event envelope");
         assert_eq!(decoded, expected);
 
-        // An older producer omits `recheck_unread`; it defaults to the agent
-        // path (`true`) so the renderer still gates the bell on row unread.
         let mut legacy = serde_json::to_value(&expected).expect("event to value");
         legacy["event"]
             .as_object_mut()

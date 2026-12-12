@@ -1,5 +1,3 @@
-//! Sidebar renderer heartbeat wire format, publication, and freshness scans.
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,12 +10,8 @@ use crate::disk::atomic;
 use crate::disk::paths::RuntimePaths;
 use crate::ids::{MuxName, PaneId, SidebarInstanceId, WorkspaceId};
 
-/// Maximum age of a sidebar heartbeat before launch, reload, and reconcile
-/// treat the instance as dead and skip it.
 pub const SIDEBAR_HEARTBEAT_TTL: Duration = Duration::from_secs(5);
 
-// v6: unchanged claims renew by mtime; the record has no content-age field.
-// Heartbeat readers accept only this protocol version.
 pub const SIDEBAR_PROTOCOL_VERSION: &str = "rimz.plugin.v6";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,34 +20,18 @@ pub struct SidebarHeartbeat {
     pub workspace_id: WorkspaceId,
     pub instance_id: SidebarInstanceId,
     pub mux: MuxName,
-    /// Multiplexer session this sidebar is pinned to. Reload, reconcile, and
-    /// doctor consumers use it to match the renderer to its live mux session.
     pub session_name: String,
     pub wakeup_socket: PathBuf,
-    /// Normalized pane this renderer paints into (`<mux>:<raw>`). `rimz reload`
-    /// links a live sidebar pane to its instance through this so it can tell a
-    /// healthy sidebar from a duplicate or an unclaimed (wedged) pane. `None`
-    /// when the renderer has no per-pane mux env var — treated as a wildcard
-    /// that reconcile never closes a pane for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane_id: Option<PaneId>,
-    /// Short digest of the renderer binary that wrote this heartbeat. Missing
-    /// means an older renderer or an unreadable running image; reload treats it
-    /// as live but not build-verified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<String>,
-    /// Semantic RimZ version of the writer, for human-facing build-drift
-    /// notices. Missing means the renderer predates this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// The renderer's own pane size in cells at this beat, so a frame drawn
-    /// outside the pane can match it. Missing means an older renderer or an
-    /// unreadable terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<SidebarSize>,
 }
 
-/// A sidebar pane's size in terminal cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SidebarSize {
     pub cols: u16,
@@ -83,17 +61,12 @@ impl SidebarHeartbeat {
         }
     }
 
-    /// Whether `path` is a sidebar heartbeat file (`sidebar.<id>.json`). The
-    /// naming convention is owned here so reload, reconcile, doctor, and launch
-    /// freshness gates agree on which files are heartbeats.
     pub fn is_heartbeat_file(path: &Path) -> bool {
         path.file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with("sidebar.") && name.ends_with(".json"))
     }
 
-    /// Decode a heartbeat from its on-disk JSON. A parse failure maps to an IO
-    /// error so callers handle read and decode uniformly.
     pub fn read_from(path: &Path) -> std::io::Result<Self> {
         let bytes = std::fs::read(path)?;
         serde_json::from_slice(&bytes).map_err(std::io::Error::other)
@@ -113,9 +86,6 @@ impl SidebarHeartbeat {
     }
 }
 
-/// Walk a heartbeat directory, decode every sidebar heartbeat file, and keep
-/// only current-protocol records. Freshness deliberately stays with callers:
-/// all liveness readers check mtime TTL; session records compare mtimes.
 pub fn read_current_heartbeats(dir: &Path) -> io::Result<Vec<(PathBuf, SidebarHeartbeat)>> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -165,7 +135,6 @@ pub(crate) struct HeartbeatWriteErr {
     pub(crate) source: atomic::AtomicErr,
 }
 
-/// One attachment's last published claim; renewals retain no file descriptor.
 #[derive(Default)]
 pub(crate) struct HeartbeatLease {
     published: Option<SidebarHeartbeat>,
@@ -232,9 +201,6 @@ pub fn read_fresh_heartbeats(dir: &Path) -> io::Result<Vec<(SystemTime, SidebarH
         .collect())
 }
 
-/// Every fresh, current-protocol sidebar heartbeat in the workspace runtime dir.
-/// Shared by launch, room admission, reload, and pane geometry reads; stale
-/// mtimes, unreadable JSON, and mismatched protocols are skipped.
 pub(crate) fn fresh_sidebar_heartbeats(rt: &RuntimePaths) -> Vec<SidebarHeartbeat> {
     let heartbeats = match read_fresh_heartbeats(&rt.heartbeat_dir) {
         Ok(heartbeats) => heartbeats,
@@ -250,10 +216,6 @@ pub(crate) fn fresh_sidebar_heartbeats(rt: &RuntimePaths) -> Vec<SidebarHeartbea
         .collect()
 }
 
-/// The room a fresh heartbeat on another protocol claims, read leniently: a
-/// renderer this build cannot signal may lack `mux` or `session_name` and
-/// reshape every other field. One that changes the type of `protocol_version`,
-/// `mux` or `session_name` fails this read, and its room reads as settling.
 #[derive(Debug, Deserialize)]
 pub(crate) struct ForeignProtocolClaim {
     protocol_version: String,
@@ -261,8 +223,6 @@ pub(crate) struct ForeignProtocolClaim {
     pub(crate) session_name: Option<String>,
 }
 
-/// Every fresh heartbeat in the workspace runtime dir whose protocol is not
-/// [`SIDEBAR_PROTOCOL_VERSION`], the files [`fresh_sidebar_heartbeats`] drops.
 pub(crate) fn fresh_foreign_protocol_claims(rt: &RuntimePaths) -> Vec<ForeignProtocolClaim> {
     let Ok(entries) = fs::read_dir(&rt.heartbeat_dir) else {
         return Vec::new();

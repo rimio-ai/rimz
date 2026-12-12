@@ -1,35 +1,18 @@
-//! Named key presses for pane input.
-//!
-//! Literal text and control keys travel on separate channels. `send_keys`
-//! types bytes as text; `send_key` asks the backend to press a terminal key.
-
 use std::str::FromStr;
 
-/// Bracketed-paste open marker (`ESC[200~`). Wraps injected text so an agent
-/// composer takes it as one pasted block and a following Enter reads as a
-/// submit keystroke, not a folded newline.
 pub const BRACKET_PASTE_OPEN: &str = "\u{1b}[200~";
-/// Bracketed-paste close marker (`ESC[201~`).
 pub const BRACKET_PASTE_CLOSE: &str = "\u{1b}[201~";
 
-/// Encode logical line endings the way a terminal carries them inside a
-/// bracketed paste.
-///
-/// Agent composers normalize CR back to a newline but drop a bare LF. Real
-/// terminal pastes (including tmux's `paste-buffer`) therefore carry CR, with
-/// CRLF collapsed so one logical newline stays one composer newline.
 pub(crate) fn paste_payload(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\n', "\r")
 }
 
 macro_rules! named_keys {
     ($($key:ident: $name:literal $(| $alias:literal)* => $tmux:literal, $bytes:literal;)*) => {
-        /// Small named-key vocabulary RimZ exposes for pane automation.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum NamedKey { $($key,)* }
 
         impl NamedKey {
-            /// Canonical spellings shared by parsing, errors, and command help.
             pub const NAMES: &'static [&'static str] = &[$($name,)*];
 
             #[cfg(test)]
@@ -86,7 +69,6 @@ named_keys! {
     AltEnter: "alt-enter" | "meta-enter" | "m-enter" => "M-Enter", b"\x1b[13;3u";
 }
 
-/// One key of a declared key sequence and the pause before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyStep {
     pub(crate) pause: std::time::Duration,
@@ -147,7 +129,6 @@ mod tests {
             ("alt-m meta-m m-m", "M-m", &b"\x1bm"[..]),
             ("ctrl-x control-x c-x", "C-x", &b"\x18"[..]),
             ("ctrl-s control-s c-s", "C-s", &b"\x13"[..]),
-            // CSI-u, not `ESC CR`: Pi under Zellij reads `ESC CR` as a newline.
             (
                 "alt-enter meta-enter m-enter",
                 "M-Enter",
@@ -179,8 +160,6 @@ mod tests {
 
     #[test]
     fn bracketed_paste_markers_are_the_csi_byte_sequences() {
-        // A typo in either marker would break submit on every agent; pin the
-        // exact bytes both backends emit.
         assert_eq!(BRACKET_PASTE_OPEN.as_bytes(), &[27, 91, 50, 48, 48, 126]);
         assert_eq!(BRACKET_PASTE_CLOSE.as_bytes(), &[27, 91, 50, 48, 49, 126]);
     }

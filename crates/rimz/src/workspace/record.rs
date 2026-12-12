@@ -1,13 +1,3 @@
-//! Workspace metadata stored beside the store.
-//!
-//! `workspace.json` lets maintenance commands reason about known stores
-//! after the project root has moved or disappeared. The store event log
-//! remains the correctness source; this record is an index for
-//! operator workflows such as `rimz gc` — and, in [`WorkspaceRecord::pins`],
-//! the room's account pins for future launches. Each allocated identity carries
-//! the account stamp its exec wrapper resolves instead.
-//! There is no version upgrade path: an incompatible layout is refused.
-
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -48,7 +38,6 @@ pub struct SkippedSetting {
     pub message: String,
 }
 
-/// A bare agent-shell name and the PATH hit saved for one room session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentShell {
     pub name: PathBuf,
@@ -61,51 +50,22 @@ pub struct WorkspaceRecord {
     pub layout: u32,
     pub workspace_id: WorkspaceId,
     pub project_root: PathBuf,
-    /// Active worktree cwd for room-local helper panes. Older records fall
-    /// back to [`Self::project_root`] and self-heal on the next owner re-record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_root: Option<PathBuf>,
-    /// The mux session this room was last born under.
     pub session_name: String,
-    /// Which ladder tier the root is. Records predating the field decode as
-    /// [`RootClass::Repo`] — today's behavior — and self-heal on the next
-    /// start/attach re-record.
     pub root_class: RootClass,
-    /// Room-owning RimZ binary used for session-local helpers such as the
-    /// Zellij presence plugin. Generic re-records preserve it; owner flows
-    /// (`start`, cwd-based `attach`, `reload`) set it explicitly.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rimz_bin: Option<PathBuf>,
-    /// Digest of [`Self::rimz_bin`]. The pair is the verified executable target
-    /// for long-lived room processes; legacy records omit it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rimz_build: Option<String>,
-    /// Linux `/proc/self/ns/pid` inode of the room's host namespace, stamped by
-    /// `Store::record_room_bin` on room entry (`start`, `attach`, `reload`).
-    /// Generic re-records preserve it; off Linux it stays `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_pid_ns: Option<String>,
-    /// Provider accounts pinned for future launches; absent kinds inherit live.
-    /// Empty pins are omitted. Legacy `logins`, when `pins` is absent, contributes
-    /// only named entries; explicit `pins` wins, including a `default` pin.
-    /// Writers emit only `pins`, without changing the workspace layout.
-    /// Generic re-records preserve pins; `rimz reset` clears them.
     #[serde(skip_serializing_if = "RoomLogins::is_empty")]
     pub pins: RoomLogins,
-    /// Remote-control hosts skipped for this room's life at birth.
-    /// Machine config still says on; the
-    /// room's readers apply this through `remote_control::room_config`.
-    /// Omitted when empty. Generic re-records preserve it; every stopped birth
-    /// sets it and `rimz reset` clears it.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub remote_control_off: BTreeSet<AgentKind>,
-    /// Successful bare-name lookup taken before this session's panes start.
-    /// Re-records keep it; a new session replaces it and reset clears it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_shell: Option<AgentShell>,
-    /// The `PATH` of the terminal that last ran `rimz start` or `rimz attach` here, verbatim:
-    /// the one hosted workflow checks, tests, and command steps search. Re-records keep it;
-    /// reset clears it, and no other entry writes it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal_path: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -221,10 +181,6 @@ pub fn write(paths: &StatePaths, record: &WorkspaceRecord) -> Result<()> {
     Ok(())
 }
 
-/// The record, or `None` where the room has never written one. A record that
-/// exists but cannot be parsed is an error: the room's launch-account
-/// selection lives here, and silently treating a corrupt file as absent would
-/// reset it.
 pub fn read_optional(path: &Path) -> Result<Option<WorkspaceRecord>> {
     match read(path) {
         Ok(record) => Ok(Some(record)),
@@ -252,9 +208,6 @@ pub fn read(path: &Path) -> Result<WorkspaceRecord> {
     Ok(record)
 }
 
-/// Record process-wide host PID-namespace authority when `record` identifies
-/// this process's Linux PID namespace as the room's host and this process is
-/// not inside a RimZ mount view.
 fn sync_host_pid_ns_authority_from_record(record: &WorkspaceRecord) {
     if !cfg!(target_os = "linux")
         || crate::proc::has_host_pid_ns_authority()
@@ -269,7 +222,6 @@ fn sync_host_pid_ns_authority_from_record(record: &WorkspaceRecord) {
     }
 }
 
-/// Sync host PID-namespace authority from `record_path` if not already known.
 pub(crate) fn sync_host_pid_ns_authority(record_path: &Path) {
     if !cfg!(target_os = "linux")
         || crate::proc::has_host_pid_ns_authority()
@@ -280,8 +232,6 @@ pub(crate) fn sync_host_pid_ns_authority(record_path: &Path) {
     let _ = read_optional(record_path);
 }
 
-/// Pure host-namespace maintenance check against an optional workspace record
-/// and the observer's Linux PID namespace id.
 fn record_allows_host_maintenance_in(
     record: Option<&WorkspaceRecord>,
     linux_pid_namespaces: bool,
@@ -294,20 +244,12 @@ fn record_allows_host_maintenance_in(
         None => true,
         Some(record) => match (record.host_pid_ns.as_deref(), current_ns) {
             (Some(host_ns), Some(current_ns)) => host_ns == current_ns,
-            // A stamped room fails closed when `/proc/self/ns/pid` cannot be read.
             (Some(_), None) => false,
-            // A record with `rimz_bin` stamped but no `host_pid_ns` belongs to a
-            // pre-upgrade live room (or an older-binary rewrite); shield its
-            // bare-token rows until `Store::record_room_bin` refreshes it.
             (None, _) => record.rimz_bin.is_none(),
         },
     }
 }
 
-/// Pure foreign-namespace check against an optional workspace record. Returns
-/// `true` only on Linux when `host_pid_ns` is stamped and does not match
-/// `current_ns` (including when `/proc/self/ns/pid` is unreadable). Unstamped
-/// pre-upgrade rooms (`host_pid_ns: None`) and roomless stores return `false`.
 fn record_is_foreign_pid_ns_in(
     record: Option<&WorkspaceRecord>,
     linux_pid_namespaces: bool,
@@ -342,10 +284,6 @@ fn project_root_record_path(project_root: &Path, home: &Path) -> Option<PathBuf>
         .map(|paths| paths.workspace_record)
 }
 
-/// Whether this process shares the room's host PID namespace and may run
-/// store-maintenance work (reap, snapshot publish, rotation, carryover prune).
-/// Fails safe (`false`) when `workspace.json` exists but cannot be read or
-/// parsed.
 pub(crate) fn store_maintenance_allowed(record_path: &Path) -> bool {
     check_record_pid_ns(record_path, true, |record, current_ns| {
         record_allows_host_maintenance_in(record, true, current_ns)
@@ -358,28 +296,22 @@ fn path_is_foreign_pid_ns(record_path: &Path) -> bool {
     })
 }
 
-/// Whether a known workspace id under the active RimZ home is stamped with a
-/// different host PID namespace than the caller's.
 pub(crate) fn workspace_id_is_foreign_pid_ns(workspace_id: &WorkspaceId) -> bool {
     cfg!(target_os = "linux")
         && StatePaths::for_workspace(workspace_id.clone())
             .is_ok_and(|paths| path_is_foreign_pid_ns(&paths.workspace_record))
 }
 
-/// Whether a project root under the active RimZ home is stamped with a
-/// different host PID namespace than the caller's.
 pub(crate) fn project_root_is_foreign_pid_ns(project_root: &Path) -> bool {
     cfg!(target_os = "linux")
         && project_root_record_path(project_root, &crate::disk::paths::rimz_home())
             .is_some_and(|path| path_is_foreign_pid_ns(&path))
 }
 
-/// Host-maintenance check for a project root under the active RimZ home.
 pub(crate) fn project_root_allows_host_maintenance(project_root: &Path) -> bool {
     project_root_allows_host_maintenance_under(project_root, &crate::disk::paths::rimz_home())
 }
 
-/// Host-maintenance check for a project root under an explicit RimZ home.
 fn project_root_allows_host_maintenance_under(project_root: &Path, home: &Path) -> bool {
     !cfg!(target_os = "linux")
         || project_root_record_path(project_root, home)
@@ -620,7 +552,6 @@ mod tests {
         let mut stamped = pre_upgrade.clone();
         stamped.host_pid_ns = Some("4026531836".to_owned());
 
-        // Non-Linux observer always allows maintenance.
         assert!(record_allows_host_maintenance_in(
             Some(&stamped),
             false,
@@ -631,8 +562,6 @@ mod tests {
             false,
             None
         ));
-        // Linux with unreadable `/proc/self/ns/pid` fails closed on stamped and
-        // pre-upgrade live rooms, while allowing unowned fixtures.
         assert!(!record_allows_host_maintenance_in(
             Some(&stamped),
             true,
@@ -649,38 +578,32 @@ mod tests {
             None
         ));
         assert!(record_allows_host_maintenance_in(None, true, None));
-        // Absent record (roomless / test fixture) allows maintenance.
         assert!(record_allows_host_maintenance_in(
             None,
             true,
             Some("4026531836")
         ));
-        // Unowned fixture (`rimz_bin: None`, `host_pid_ns: None`) allows maintenance.
         assert!(record_allows_host_maintenance_in(
             Some(&fixture),
             true,
             Some("4026531836")
         ));
-        // Matching host namespace allows maintenance.
         assert!(record_allows_host_maintenance_in(
             Some(&stamped),
             true,
             Some("4026531836")
         ));
-        // Foreign namespace forbids maintenance.
         assert!(!record_allows_host_maintenance_in(
             Some(&stamped),
             true,
             Some("4026539999")
         ));
-        // Pre-upgrade live room (`rimz_bin: Some`, `host_pid_ns: None`) forbids maintenance.
         assert!(!record_allows_host_maintenance_in(
             Some(&pre_upgrade),
             true,
             Some("4026531836")
         ));
 
-        // Foreign-namespace gate refuses only positively foreign stamped rooms.
         assert!(!record_is_foreign_pid_ns_in(Some(&stamped), false, None));
         assert!(!record_is_foreign_pid_ns_in(None, true, Some("4026531836")));
         assert!(!record_is_foreign_pid_ns_in(
@@ -706,7 +629,6 @@ mod tests {
         ));
         assert!(record_is_foreign_pid_ns_in(Some(&stamped), true, None));
 
-        // Corrupt `workspace.json` fails safe on Linux.
         if crate::proc::pid_namespace_id().is_some() {
             std::fs::create_dir_all(paths.workspace_record.parent().unwrap()).unwrap();
             std::fs::write(&paths.workspace_record, b"{ corrupt").unwrap();

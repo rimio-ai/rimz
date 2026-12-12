@@ -51,6 +51,17 @@ fn launch_chrome_excludes_every_agents_subcommand_and_alias_except_launch() {
 }
 
 #[test]
+fn launch_chrome_matches_option_before_subcommand_name_that_clap_parses_as_spec() {
+    let parsed = AgentsHarness::try_parse_from(["agents", "-n", "5", "logs"]).unwrap();
+    assert!(parsed.args.command.is_none());
+    assert_eq!(parsed.args.launch.name.as_deref(), Some("5"));
+    assert_eq!(parsed.args.launch.spec.as_deref(), Some("logs"));
+    assert!(rimz::pane::command_is_launch_chrome(
+        "rimz agents -n 5 logs"
+    ));
+}
+
+#[test]
 fn fresh_launch_account_pins_supervised_runs() {
     for verb in [false, true] {
         let mut argv = vec!["agents"];
