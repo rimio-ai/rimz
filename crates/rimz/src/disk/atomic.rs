@@ -105,7 +105,7 @@ pub(crate) fn create_dir_all_mode(path: &Path, mode: u32) -> Result<()> {
     {
         let missing = parent
             .ancestors()
-            .take_while(|ancestor| !ancestor.is_dir())
+            .take_while(|ancestor| !ancestor.as_os_str().is_empty() && !ancestor.is_dir())
             .collect::<Vec<_>>();
         std::fs::create_dir_all(parent).map_err(AtomicErr::io(parent))?;
         for ancestor in missing.into_iter().rev() {
@@ -338,7 +338,10 @@ fn publish_temp<E: From<AtomicErr>>(
     fsync: Fsync,
     materialize: impl FnOnce(&Path) -> std::result::Result<(), E>,
 ) -> std::result::Result<(), E> {
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
         std::fs::create_dir_all(parent).map_err(AtomicErr::io(parent))?;
     }
     publish_temp_existing(path, fsync, materialize)
@@ -380,7 +383,10 @@ fn create_temp_file(path: &Path, mode: Option<u32>) -> io::Result<File> {
 
 #[must_use = "durability barrier; check the result"]
 pub fn append_record_bytes(path: &Path, line: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
         std::fs::create_dir_all(parent).map_err(AtomicErr::io(parent))?;
     }
     let first_create = !path.exists();
@@ -423,7 +429,12 @@ fn sync_parent_dir(path: &Path) -> Result<()> {
     let Some(parent) = path.parent() else {
         return Ok(());
     };
-    sync_dir(parent)
+    let dir = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    sync_dir(dir)
 }
 
 pub(crate) fn sweep_stale_temp_siblings(path: &Path, min_age: Duration) -> usize {
