@@ -175,8 +175,13 @@ impl ReconcilePlan {
         self.verdicts.is_empty()
     }
 
-    fn remaining_from(&self, index: usize) -> usize {
-        self.verdicts.len().saturating_sub(index)
+    fn remaining_from(&self, index: usize, defer_adds: bool) -> usize {
+        self.verdicts
+            .get(index..)
+            .unwrap_or_default()
+            .iter()
+            .filter(|verdict| !defer_adds || matches!(verdict, ViewVerdict::CloseDuplicates { .. }))
+            .count()
     }
 
     pub(super) fn has_adds(&self) -> bool {
@@ -235,7 +240,7 @@ where
             report.repairs.push(repair);
         }
         if let Err(error) = result {
-            return reconcile_failure(&plan, report, index, verdict.view(), error);
+            return reconcile_failure(&plan, report, index, defer_adds, verdict.view(), error);
         }
     }
     None
@@ -351,10 +356,11 @@ fn reconcile_failure(
     plan: &ReconcilePlan,
     report: &mut SidebarRecovery,
     index: usize,
+    defer_adds: bool,
     view: &str,
     error: crate::mux::MuxErr,
 ) -> Option<ReconcileFailure> {
-    report.failed += plan.remaining_from(index);
+    report.failed += plan.remaining_from(index, defer_adds);
     Some(ReconcileFailure {
         view: view.to_owned(),
         error,

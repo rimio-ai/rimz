@@ -348,6 +348,34 @@ fn executor_precounts_deferred_adds_before_close_failure() {
     assert!(failed.is_some());
     assert_eq!(report.deferred, 2);
     assert_eq!(report.deferred_adds, 2);
+    assert_eq!(report.failed, 1);
+
+    let (report, failed) = execute(
+        vec![
+            ViewVerdict::Add {
+                view: "deferred-before".to_owned(),
+            },
+            ViewVerdict::CloseDuplicates {
+                view: "failed".to_owned(),
+                close: vec![pane("terminal_1")],
+            },
+            ViewVerdict::Replace {
+                view: "deferred-after".to_owned(),
+                close: vec![pane("terminal_2")],
+            },
+            ViewVerdict::CloseDuplicates {
+                view: "unreached-after".to_owned(),
+                close: vec![pane("terminal_3")],
+            },
+        ],
+        true,
+        |_, _| panic!("deferred add must not execute"),
+        |_| Err(failure("close failed")),
+    );
+
+    assert!(failed.is_some());
+    assert_eq!(report.deferred, 2);
+    assert_eq!(report.deferred_adds, 2);
     assert_eq!(report.failed, 2);
 }
 
