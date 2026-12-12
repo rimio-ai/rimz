@@ -2202,3 +2202,24 @@ fn usage_probe_uses_login_env_database_and_go_url_override() {
         assert_eq!(empty_identity.credentials_stamp, None);
     }
 }
+
+#[test]
+fn opencode_2_0_0_shell_and_legacy_bash_classify_as_mutating() {
+    for tool_name in ["shell", "bash"] {
+        let observed = hook_observation(
+            &OpencodeAdapter,
+            "tool_after",
+            &json!({ "session_id": "ses_1", "tool_name": tool_name }),
+        );
+        assert_eq!(
+            observed.map(|obs| obs.signal),
+            Some(LifecycleSignal::ToolUsed {
+                effect: ToolEffect::Mutating,
+                name: Some(tool_name.to_owned()),
+                native_key: None,
+                turn_id: None,
+            }),
+            "{tool_name}"
+        );
+    }
+}
