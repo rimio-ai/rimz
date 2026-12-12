@@ -2541,7 +2541,7 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 27,
+          "supplied": 28,
           "applicable": 39
         },
         "live_figures": {
@@ -2913,6 +2913,11 @@
               "unmet": []
             },
             {
+              "scenario": "side_question",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "signed_out",
               "provenance": "captured",
               "unmet": []
@@ -3144,7 +3149,9 @@
               "state": "untested"
             },
             "state.side_question_isolated": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "side_question",
+              "provenance": "captured"
             },
             "live_figures.context_fill": {
               "state": "observed",
