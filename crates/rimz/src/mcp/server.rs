@@ -238,17 +238,29 @@ fn handle(message: Value, server: &Arc<Server>) {
     };
     let id = message.remove("id");
     let params = message.remove("params").unwrap_or(Value::Null);
-    let Some(non_response_method) = message.get("method").and_then(Value::as_str) else {
-        return;
+    let method = match message.get("method") {
+        Some(Value::String(method)) => method.as_str(),
+        None if id.is_some()
+            && (message.contains_key("result") || message.contains_key("error")) =>
+        {
+            return;
+        }
+        _ => {
+            return server.send_error(
+                id.as_ref().unwrap_or(&Value::Null),
+                INVALID_REQUEST,
+                "a request needs a string `method`",
+            );
+        }
     };
     let Some(id) = id else {
-        if non_response_method == "notifications/cancelled" {
+        if method == "notifications/cancelled" {
             server.calls.cancel(&params["requestId"]);
         }
         return;
     };
     let served = &server.served;
-    match non_response_method {
+    match method {
         "initialize" => server.send_result(&id, initialize(&params, &served.instructions)),
         "ping" => server.send_result(&id, json!({})),
         "tools/list" => server.send_result(&id, served.listing.clone()),
@@ -256,7 +268,7 @@ fn handle(message: Value, server: &Arc<Server>) {
         _ => server.send_error(
             &id,
             METHOD_NOT_FOUND,
-            &format!("method not found: {non_response_method}"),
+            &format!("method not found: {method}"),
         ),
     }
 }
