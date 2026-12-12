@@ -74,10 +74,14 @@ impl StderrTail {
             return text.into_owned();
         }
         let excess = text.len() - TAIL_BYTES;
-        let start = text.as_bytes()[excess..]
-            .iter()
-            .position(|&byte| byte == b'\n')
-            .map_or(text.len(), |index| excess + index + 1);
+        let start = if text.as_bytes()[excess - 1] == b'\n' {
+            excess
+        } else {
+            text.as_bytes()[excess..]
+                .iter()
+                .position(|&byte| byte == b'\n')
+                .map_or(text.len(), |index| excess + index + 1)
+        };
         text[start..].to_owned()
     }
 }
