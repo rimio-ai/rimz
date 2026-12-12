@@ -45,7 +45,19 @@ pub(super) const TYPE_PLANNER_RESPONSE: &str = "PLANNER_RESPONSE";
 pub(super) const TYPE_CHECKPOINT: &str = "CHECKPOINT";
 pub(super) const TYPE_GENERIC: &str = "GENERIC";
 pub(super) const MAX_DISCOVERED_SESSIONS: usize = 512;
+const STEP_KEY_MARKER: &str = ":step:";
 const TRANSCRIPT_BASENAMES: [&str; 2] = [FULL_TRANSCRIPT, "transcript.jsonl"];
+
+#[derive(Deserialize)]
+struct StepRow {
+    step_index: u64,
+    source: String,
+    #[serde(rename = "type")]
+    record_type: String,
+    status: String,
+    #[serde(default, deserialize_with = "deserialize_tool_call_count")]
+    tool_calls: usize,
+}
 
 #[derive(Deserialize)]
 struct TranscriptRecord {
@@ -760,6 +772,111 @@ pub(super) fn transcript_for_session(
     valid_conversation_id(session_id).then_some(())?;
     let home = login_home(login_env)?;
     transcript_for_session_under(&home, session_id)
+}
+
+pub(super) fn permission_ask_key(conversation_id: &str, step_index: u64) -> String {
+    format!("{conversation_id}{STEP_KEY_MARKER}{step_index}")
+}
+
+fn parse_permission_ask_key(native_key: &str) -> Option<(&str, u64)> {
+    let (conversation_id, step) = native_key.rsplit_once(STEP_KEY_MARKER)?;
+    Some((conversation_id, step.parse().ok()?))
+}
+
+pub(super) fn pending_permission_ask_key(
+    session_id: &str,
+    login_env: &BTreeMap<String, String>,
+) -> Option<String> {
+    let step = read_step_rows_tail_or_full(session_id, login_env, classify_pending_step)??;
+    Some(permission_ask_key(session_id, step))
+}
+
+pub(super) fn tool_call_resolved(native_key: &str, login_env: &BTreeMap<String, String>) -> bool {
+    let Some((conversation_id, keyed_step)) = parse_permission_ask_key(native_key) else {
+        return false;
+    };
+    read_step_rows_tail_or_full(conversation_id, login_env, |rows, whole_file| {
+        classify_step_resolved(rows, whole_file, keyed_step)
+    })
+    .unwrap_or(false)
+}
+
+fn read_step_rows_tail_or_full<T>(
+    session_id: &str,
+    login_env: &BTreeMap<String, String>,
+    classify: impl Fn(&[StepRow], bool) -> Option<T>,
+) -> Option<T> {
+    let path = transcript_for_session(session_id, login_env)?;
+    let tail = read_transcript_tail_with_status(&path)?;
+    if tail.torn_suffix {
+        return None;
+    }
+    let tail_rows = parse_step_rows(&tail.text);
+    if let Some(result) = classify(&tail_rows, tail.whole_file) {
+        return Some(result);
+    }
+    if tail.whole_file {
+        return None;
+    }
+    let full = fs::read_to_string(&path).ok()?;
+    classify(&parse_step_rows(&full), true)
+}
+
+fn parse_step_rows(lines: &str) -> Vec<StepRow> {
+    lines
+        .lines()
+        .filter_map(|line| serde_json::from_str::<StepRow>(line).ok())
+        .collect()
+}
+
+fn is_done_planner_row(row: &StepRow) -> bool {
+    row.source == SOURCE_MODEL && row.record_type == TYPE_PLANNER_RESPONSE && row.status == "DONE"
+}
+
+fn invalidates_pending_ask(row: &StepRow) -> bool {
+    matches!(row.record_type.as_str(), "USER_INPUT" | TYPE_CHECKPOINT)
+}
+
+fn issues_step(row: &StepRow, keyed_step: u64) -> bool {
+    is_done_planner_row(row)
+        && row.tool_calls > 0
+        && row.step_index.checked_add(1).is_some_and(|first| {
+            keyed_step >= first && (keyed_step - first) < row.tool_calls as u64
+        })
+}
+
+fn classify_pending_step(rows: &[StepRow], whole_file: bool) -> Option<Option<u64>> {
+    let Some(pos) = rows.iter().rposition(is_done_planner_row) else {
+        return whole_file.then_some(None);
+    };
+    let planner = &rows[pos];
+    let after = &rows[pos + 1..];
+    if planner.tool_calls == 0 || after.iter().any(invalidates_pending_ask) {
+        return Some(None);
+    }
+    let Some(first_step) = planner.step_index.checked_add(1) else {
+        return Some(None);
+    };
+    let pending = (0..planner.tool_calls as u64).find_map(|offset| {
+        let step = first_step.checked_add(offset)?;
+        (!after.iter().any(|row| row.step_index == step)).then_some(step)
+    });
+    Some(pending)
+}
+
+fn classify_step_resolved(rows: &[StepRow], whole_file: bool, keyed_step: u64) -> Option<bool> {
+    if let Some(pos) = rows.iter().rposition(|row| issues_step(row, keyed_step)) {
+        let after = &rows[pos + 1..];
+        return Some(
+            after
+                .iter()
+                .any(|row| row.step_index == keyed_step || is_done_planner_row(row)),
+        );
+    }
+    if whole_file {
+        return Some(false);
+    }
+    rows.iter().any(is_done_planner_row).then_some(true)
 }
 
 /// Which user rows of a transcript a lifecycle frame reports.
@@ -1803,6 +1920,14 @@ fn native_question(record: &TranscriptRecord) -> Option<String> {
         .map(|question| question.question.trim())
         .find(|question| !question.is_empty())
         .map(ToOwned::to_owned)
+}
+
+fn deserialize_tool_call_count<'de, D>(deserializer: D) -> Result<usize, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(value.as_array().map_or(0, Vec::len))
 }
 
 fn deserialize_tool_calls<'de, D>(deserializer: D) -> Result<Vec<ToolCall>, D::Error>

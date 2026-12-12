@@ -3545,3 +3545,181 @@ fn plan_lifecycle_events_matches_store_writer_for_primary_derived_and_side_event
     assert!(side_known.events.is_empty());
     assert!(side_known.receipt.side_conversation.is_some());
 }
+
+#[test]
+fn antigravity_child_post_tool_use_at_same_step_does_not_close_parent_ask() {
+    let (_dir, store) = test_store();
+    let home = tempfile::tempdir().unwrap();
+    let workspace_id = store.paths().workspace_id.clone();
+    let pane = PaneId::parse("tmux:%1").unwrap();
+    let adapter = crate::agents::definition_by_kind("antigravity").unwrap();
+    let kind = adapter.spec().kind_id();
+
+    let parent_id = "11111111-1111-4111-8111-111111111111";
+    let child_id = "22222222-2222-4222-8222-222222222222";
+    let parent_transcript = home
+        .path()
+        .join(".gemini/antigravity-cli/brain")
+        .join(parent_id)
+        .join(".system_generated/logs/transcript_full.jsonl");
+    std::fs::create_dir_all(parent_transcript.parent().unwrap()).unwrap();
+    std::fs::write(
+        &parent_transcript,
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-12-12T00:00:01Z",
+                "tool_calls": [{"name": "run_command", "args": {}}]
+            })
+        ),
+    )
+    .unwrap();
+    let env =
+        std::collections::BTreeMap::from([("HOME".to_owned(), home.path().display().to_string())]);
+
+    let mut parent_start = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from(parent_id)),
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    parent_start.pane_id = Some(pane.clone());
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "PreInvocation",
+            observation: &parent_start,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let parent_ask_decoded = adapter
+        .decode_hook(
+            crate::agents::PROVIDER_PERMISSION_ASK_EVENT,
+            &serde_json::json!({
+                "conversation_id": parent_id,
+                "agent_state": "tool_use",
+                "cycle_mode": "auto",
+                "tool_confirmation_pending": true,
+            }),
+            &env,
+        )
+        .unwrap();
+    let mut parent_ask = parent_ask_decoded.lifecycle().unwrap().clone();
+    parent_ask.pane_id = Some(pane.clone());
+    if let LifecycleSignal::AwaitingInput { ask_id, .. } = &mut parent_ask.signal {
+        *ask_id = Some(crate::ids::AskId::new());
+    }
+    assert!(matches!(
+        parent_ask.signal,
+        LifecycleSignal::AwaitingInput {
+            ask_id: Some(_),
+            native_key: Some(ref key),
+            ..
+        } if key == "11111111-1111-4111-8111-111111111111:step:2"
+    ));
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: crate::agents::PROVIDER_PERMISSION_ASK_EVENT,
+            observation: &parent_ask,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let mut child_start = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from(child_id)),
+        LifecycleSignal::SubagentStarted,
+    );
+    child_start.parent_agent_id = Some(AgentSessionId::from(parent_id));
+    child_start.pane_id = Some(pane.clone());
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "PreInvocation",
+            observation: &child_start,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let child_post_decoded = adapter
+        .decode_hook(
+            "PostToolUse:mutating",
+            &serde_json::json!({
+                "conversationId": child_id,
+                "workspacePaths": ["/workspace/project"],
+                "stepIdx": 2,
+                "toolCall": {"name": "run_command"},
+            }),
+            &env,
+        )
+        .unwrap();
+    let mut child_post = child_post_decoded.lifecycle().unwrap().clone();
+    child_post.parent_agent_id = Some(AgentSessionId::from(parent_id));
+    child_post.pane_id = Some(pane);
+    assert!(matches!(
+        child_post.signal,
+        LifecycleSignal::ToolUsed {
+            native_key: Some(ref key),
+            ..
+        } if key == "22222222-2222-4222-8222-222222222222:step:2"
+    ));
+
+    let mut cursor = crate::store::snapshot::RollupCursor::new();
+    let (_, rollup, _) = cursor.fold(store.paths()).unwrap();
+    let plan = crate::store::writer::plan_lifecycle_events(
+        &workspace_id,
+        &AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "PostToolUse:mutating",
+            observation: &child_post,
+            spawned_subagents: &[],
+        },
+        &rollup,
+        false,
+        |_| None,
+    );
+    assert_eq!(plan.events.len(), 1);
+    assert_eq!(plan.events[0].agent_id.as_deref(), Some(child_id));
+    assert!(
+        plan.events.iter().all(|event| {
+            !matches!(
+                event.envelope.kind(),
+                EventKind::AgentLifecycle(payload)
+                    if payload.event_name.as_deref() == Some("SubagentAskAnswered")
+            )
+        }),
+        "child PostToolUse at same step index must not derive SubagentAskAnswered for parent"
+    );
+
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind,
+            event_name: "PostToolUse:mutating",
+            observation: &child_post,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    let snapshot = store.snapshot_cached().unwrap();
+    let parent = find_agent(
+        &snapshot.agents,
+        "antigravity",
+        &AgentSessionId::from(parent_id),
+    )
+    .expect("parent row");
+    assert_eq!(parent.status, AgentStatus::Waiting);
+    assert_eq!(
+        parent
+            .open_ask
+            .as_ref()
+            .and_then(|ask| ask.native_key.as_deref()),
+        Some("11111111-1111-4111-8111-111111111111:step:2")
+    );
+}
