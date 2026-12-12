@@ -85,3 +85,57 @@ fn an_unchanged_edit_writes_nothing_and_an_unreadable_record_refuses_writes() {
     assert!(matches!(error, TaskStoreErr::Read(_)), "{error:?}");
     assert_eq!(std::fs::read(&path).unwrap(), b"not json");
 }
+
+#[test]
+fn load_sees_same_process_mutate_writes_immediately() {
+    use crate::disk::parse_cache::testkit::read_counts;
+
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::task_record_store::tests::load_sees_same_process_mutate_writes_immediately",
+    ) {
+        return;
+    }
+
+    assert!(
+        task_record::load()
+            .unwrap()
+            .live("machine::nightly")
+            .is_none()
+    );
+
+    mutate(|records| {
+        let (_, record) = records.bind(&binding("nightly"));
+        record.strikes = 1;
+    })
+    .unwrap();
+    let after_first = task_record::load().unwrap();
+    assert_eq!(
+        after_first
+            .live("machine::nightly")
+            .map(|(_, record)| record.strikes),
+        Some(1)
+    );
+
+    mutate(|records| {
+        records.live_mut("machine::nightly").unwrap().strikes = 2;
+    })
+    .unwrap();
+    mutate(|records| {
+        records.live_mut("machine::nightly").unwrap().strikes = 3;
+    })
+    .unwrap();
+
+    let before = read_counts();
+    let after_back_to_back = task_record::load().unwrap();
+    let cached_repeat = task_record::load().unwrap();
+    let after = read_counts();
+    assert_eq!(
+        after_back_to_back
+            .live("machine::nightly")
+            .map(|(_, record)| record.strikes),
+        Some(3)
+    );
+    assert!(std::sync::Arc::ptr_eq(&after_back_to_back, &cached_repeat));
+    assert_eq!(after.0 - before.0, 2);
+    assert_eq!(after.1 - before.1, 1);
+}

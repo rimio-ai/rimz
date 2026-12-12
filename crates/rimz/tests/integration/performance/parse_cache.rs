@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 use rimz::sidebar::consumer::{PublishedSnapshotReader, RollupCursor};
 use rimz::sidebar::produce::refresh_producer_caches;
 use rimz::sidebar::refresh::ProducerRefreshState;
-use rimz::testkit::{parse_cache_read_counts, read_cached_json};
+use rimz::testkit::{parse_cache_read_counts, read_cached_json, task_record_read_counts};
 use sha2::{Digest, Sha256};
 
 #[test]
@@ -389,5 +389,159 @@ fn refresher_keeps_held_fold_context_cached() {
             .and_then(|context| context.model_id.as_deref()),
         Some("retained-model"),
         "a due-session scan must not evict another consumer's held context"
+    );
+}
+
+#[test]
+fn warm_idle_refresher_and_timer_maintenance_parse_task_record_zero_times() {
+    const PRIVATE_HOME_ENV: &str = "RIMZ_TEST_TASK_RECORD_PARSE_CACHE_CHILD";
+    if std::env::var_os(PRIVATE_HOME_ENV).is_none() {
+        let env = crate::common::Env::new();
+        let output = env
+            .rimz_at(&std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "performance::parse_cache::warm_idle_refresher_and_timer_maintenance_parse_task_record_zero_times",
+                "--nocapture",
+            ])
+            .env(PRIVATE_HOME_ENV, "1")
+            .env("RIMZ_OAUTH_USAGE_OFFLINE", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+            "the child must run exactly this test:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let home = std::path::PathBuf::from(std::env::var_os("RIMZ_HOME").unwrap());
+    let work = tempfile::Builder::new()
+        .prefix("tr")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let project_root = work.path().join("project");
+    fs::create_dir_all(&project_root).unwrap();
+    let resolved =
+        rimz::workspace::WorkspaceResolver::resolve_under(&project_root, None, &home).unwrap();
+    let state_paths = rimz::StatePaths::for_project_root_under(&project_root, &home).unwrap();
+    let runtime_paths =
+        rimz::RuntimePaths::for_state_under(&state_paths, &work.path().join("runtime"));
+    let store = rimz::Store::open(state_paths, runtime_paths.clone()).unwrap();
+    store.record_workspace(&resolved).unwrap();
+    let paths = store.paths();
+    let runtime = &runtime_paths;
+    let frame = rimz::testkit::fleet::seed_scale_room(
+        paths,
+        runtime,
+        rimz::testkit::fleet::ScaleRoom {
+            agents: 0,
+            panes: 1,
+            ended_sessions: 0,
+            orphan_contexts: 0,
+        },
+    )
+    .unwrap();
+    let loops_dir = rimz::disk::paths::loops_dir();
+    fs::create_dir_all(&loops_dir).unwrap();
+    let retired_id = rimz::ids::TaskId::new();
+    let retired_fire = rimz::ids::FireId::new(&retired_id);
+    let tasks_json = serde_json::json!({
+        "version": 1,
+        "tasks": {
+            retired_id.as_str(): {
+                "binding": { "scope": "machine", "name": "archived-task" },
+                "retired_at": "2026-01-01T00:00:00Z",
+                "marks": {
+                    "/tmp/unrelated-checkout": {
+                        "fire": retired_fire.as_str(),
+                        "at": "2026-01-01T00:00:00Z",
+                        "scope": "worktree",
+                        "result": "completed"
+                    }
+                }
+            }
+        }
+    });
+    rimz::disk::atomic::write_temp_then_rename(&loops_dir.join("tasks.json"), &tasks_json).unwrap();
+
+    let mut cursor = RollupCursor::new();
+    let mut refresh = ProducerRefreshState::default();
+    let now_first = jiff::Timestamp::from_second(10_000)
+        .unwrap()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let now_second = jiff::Timestamp::from_second(10_001)
+        .unwrap()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC);
+
+    let cold_before = task_record_read_counts();
+    refresh_producer_caches(
+        super::workspace_for_refresh(&mut cursor, paths, runtime, &frame),
+        Some(&frame),
+        paths,
+        runtime,
+        &rimz::diag::DiagSink::disabled(),
+        &mut refresh,
+    )
+    .unwrap();
+    let ci_source = rimz::harness::when::CiSource::read(runtime);
+    rimz::harness::schedule::fire::fire_due_tasks(
+        runtime,
+        Some(&project_root),
+        &now_first,
+        rimz::harness::schedule::fire::LoopRunHost::Detached,
+        Some(&ci_source),
+    );
+    let cold_after = task_record_read_counts();
+    assert!(
+        cold_after.1 - cold_before.1 >= 1,
+        "cold pass must decode tasks.json at least once (loads={}, parses={})",
+        cold_after.0 - cold_before.0,
+        cold_after.1 - cold_before.1,
+    );
+
+    let before = task_record_read_counts();
+    refresh_producer_caches(
+        super::workspace_for_refresh(&mut cursor, paths, runtime, &frame),
+        Some(&frame),
+        paths,
+        runtime,
+        &rimz::diag::DiagSink::disabled(),
+        &mut refresh,
+    )
+    .unwrap();
+    let after_refresh = task_record_read_counts();
+    let ci_source = rimz::harness::when::CiSource::read(runtime);
+    rimz::harness::schedule::fire::fire_due_tasks(
+        runtime,
+        Some(&project_root),
+        &now_second,
+        rimz::harness::schedule::fire::LoopRunHost::Detached,
+        Some(&ci_source),
+    );
+    let after = task_record_read_counts();
+
+    assert!(
+        after_refresh.0 - before.0 >= 3,
+        "warm idle refresh must load tasks.json (pr_states, diff_stats, bookings): loads={} parses={}",
+        after_refresh.0 - before.0,
+        after_refresh.1 - before.1,
+    );
+    assert!(
+        after.0 - after_refresh.0 >= 1,
+        "warm timer maintenance must load tasks.json (fire_tasks): loads={} parses={}",
+        after.0 - after_refresh.0,
+        after.1 - after_refresh.1,
+    );
+    assert_eq!(
+        after.1 - before.1,
+        0,
+        "warm idle refresh plus timer maintenance must decode unchanged tasks.json zero times (refresh loads={}, refresh parses={}, timer loads={}, timer parses={})",
+        after_refresh.0 - before.0,
+        after_refresh.1 - before.1,
+        after.0 - after_refresh.0,
+        after.1 - after_refresh.1,
     );
 }

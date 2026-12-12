@@ -1851,7 +1851,7 @@ impl StoredRoom {
             marks: BTreeMap::from([(self.root.clone(), mark.clone())]),
             condition_latches: BTreeMap::new(),
         };
-        let mut records = serde_json::to_value(task_record::load().unwrap()).unwrap();
+        let mut records = serde_json::to_value(&*task_record::load().unwrap()).unwrap();
         let id = serde_json::to_value(mark.fire.task()).unwrap();
         records["tasks"][id.as_str().unwrap()] = serde_json::to_value(record).unwrap();
         let loops = crate::disk::paths::loops_dir();

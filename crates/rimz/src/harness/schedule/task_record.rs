@@ -7,8 +7,11 @@
 //! versioned: an unreadable or newer file is an error that stops fires, never an empty record. The
 //! locked writer is `task_record_store`.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -16,11 +19,13 @@ use serde::{Deserialize, Serialize};
 use super::arming::Arming;
 use super::catalog::TaskSource;
 use super::run_log::{LoopRunResult, QuietFires};
+use crate::disk::parse_cache::KeyedParseCache;
 use crate::disk::paths::loops_dir;
 use crate::ids::{FireId, TaskId, WorkflowRunId, WorkspaceId};
 
 pub(super) const VERSION: u32 = 1;
 const FILE: &str = "tasks.json";
+static WRITE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn path() -> PathBuf {
     loops_dir().join(FILE)
@@ -445,11 +450,45 @@ impl TaskRecordErr {
 }
 
 /// The machine's task record; a missing file is an empty one.
-pub fn load() -> Result<TaskRecords, TaskRecordErr> {
-    load_from(&path())
+pub fn load() -> Result<Arc<TaskRecords>, TaskRecordErr> {
+    load_cached(&path())
+}
+
+pub(super) fn note_write() {
+    WRITE_GENERATION.fetch_add(1, Ordering::Release);
+}
+
+pub(super) fn load_cached(path: &Path) -> Result<Arc<TaskRecords>, TaskRecordErr> {
+    #[cfg(any(test, feature = "testkit"))]
+    testkit::record_load();
+    thread_local! {
+        static CACHE: KeyedParseCache<TaskRecords> = KeyedParseCache::default();
+        static SEEN_GENERATION: Cell<u64> = const { Cell::new(0) };
+        static EMPTY: Arc<TaskRecords> = Arc::new(TaskRecords::empty());
+    }
+    let generation = WRITE_GENERATION.load(Ordering::Acquire);
+    CACHE.with(|cache| {
+        SEEN_GENERATION.with(|seen| {
+            if seen.get() != generation {
+                cache.clear();
+                seen.set(generation);
+            }
+        });
+        let loaded = cache.try_read_with(
+            path,
+            |source| TaskRecordErr::Read {
+                path: path.to_owned(),
+                source,
+            },
+            |bytes| parse_records(path, bytes),
+        )?;
+        Ok(loaded.unwrap_or_else(|| EMPTY.with(Arc::clone)))
+    })
 }
 
 pub(super) fn load_from(path: &Path) -> Result<TaskRecords, TaskRecordErr> {
+    #[cfg(any(test, feature = "testkit"))]
+    testkit::record_load();
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -462,6 +501,12 @@ pub(super) fn load_from(path: &Path) -> Result<TaskRecords, TaskRecordErr> {
             });
         }
     };
+    parse_records(path, &bytes)
+}
+
+fn parse_records(path: &Path, bytes: &[u8]) -> Result<TaskRecords, TaskRecordErr> {
+    #[cfg(any(test, feature = "testkit"))]
+    testkit::record_parse();
     #[derive(Deserialize)]
     struct Versioned {
         version: u32,
@@ -470,14 +515,14 @@ pub(super) fn load_from(path: &Path) -> Result<TaskRecords, TaskRecordErr> {
         path: path.to_owned(),
         source,
     };
-    let Versioned { version } = serde_json::from_slice(&bytes).map_err(decode)?;
+    let Versioned { version } = serde_json::from_slice(bytes).map_err(decode)?;
     if version > VERSION {
         return Err(TaskRecordErr::Newer {
             path: path.to_owned(),
             version,
         });
     }
-    serde_json::from_slice(&bytes).map_err(decode)
+    serde_json::from_slice(bytes).map_err(decode)
 }
 
 #[cfg(test)]
@@ -522,6 +567,28 @@ impl FireMark {
             opener: None,
             child: None,
         }
+    }
+}
+
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) mod testkit {
+    use std::cell::Cell;
+
+    thread_local! {
+        static LOADS: Cell<usize> = const { Cell::new(0) };
+        static PARSES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn record_load() {
+        LOADS.set(LOADS.get() + 1);
+    }
+
+    pub(super) fn record_parse() {
+        PARSES.set(PARSES.get() + 1);
+    }
+
+    pub fn read_counts() -> (usize, usize) {
+        (LOADS.get(), PARSES.get())
     }
 }
 

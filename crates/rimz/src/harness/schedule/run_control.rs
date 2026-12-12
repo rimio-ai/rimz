@@ -340,7 +340,7 @@ pub enum RunLockState {
 pub struct RunLocks {
     files: Vec<RunLockFile>,
     /// The task records, which name the id each task's runner claims its lock under.
-    records: TaskRecords,
+    records: std::sync::Arc<TaskRecords>,
 }
 
 struct RunLockFile {
@@ -360,7 +360,7 @@ impl RunLocks {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Self {
                     files: Vec::new(),
-                    records: TaskRecords::default(),
+                    records: std::sync::Arc::default(),
                 });
             }
             Err(err) => return Err(err).with_context(listing),

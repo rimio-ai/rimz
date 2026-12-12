@@ -552,7 +552,7 @@ fn load(
         .collect::<Vec<_>>();
     let records = task_record::load().unwrap_or_else(|error| {
         warnings.push(error.to_string());
-        TaskRecords::default()
+        std::sync::Arc::default()
     });
     for root in roots {
         let here = caller_root.as_ref() == Some(&root);
