@@ -2368,6 +2368,7 @@ fn shares_token(a: &str, b: &str) -> bool {
         .any(|token| b.split('-').any(|other| other == token))
 }
 
+pub mod closed;
 pub mod selector;
 
 #[cfg(test)]
