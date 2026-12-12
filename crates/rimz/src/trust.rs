@@ -1,4 +1,3 @@
-mod bridge;
 mod diff;
 mod item;
 mod scan;
@@ -8,14 +7,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use serde::Serialize;
 
 use crate::config::ConfigFileDiagnosis;
 use crate::disk::atomic;
 use crate::disk::paths::rimz_home;
 use crate::ids::{AgentKind, LoginName, WorkspaceId};
 
-pub use bridge::room_trust_state_bridge;
 pub use diff::{
     BINARY_OR_LARGE_CHANGED, ItemDiff, SurfaceDiffEntry, SurfaceDiffKind, WorkflowFileDiff,
 };
@@ -103,37 +100,6 @@ impl TrustErr {
 
 pub type Result<T> = std::result::Result<T, TrustErr>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TrustState {
-    NoConfig,
-    Untrusted,
-    Trusted,
-    Stale,
-}
-
-impl TrustState {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::NoConfig => "no_config",
-            Self::Untrusted => "untrusted",
-            Self::Trusted => "trusted",
-            Self::Stale => "stale",
-        }
-    }
-}
-
-pub fn blocked_fix(state: TrustState) -> &'static str {
-    match state {
-        TrustState::Stale => {
-            "the executable surface changed since your last grant\nreview the change with `rimz trust`, then approve with `rimz trust grant`"
-        }
-        _ => {
-            "review the project's command paths with `rimz trust`, then approve with `rimz trust grant`"
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnreadableRepoFile {
     pub path: PathBuf,
@@ -171,7 +137,6 @@ impl std::fmt::Display for UnreadableRepoFile {
 
 #[derive(Clone, Debug)]
 pub struct TrustReport {
-    pub state: TrustState,
     pub workspace_id: WorkspaceId,
     pub project_root: PathBuf,
     pub config_path: PathBuf,
@@ -201,7 +166,10 @@ impl TrustOffer {
     }
 }
 
-#[cfg(test)]
+pub fn item_offer(project_root: &Path, ids: &[ItemId]) -> Result<Option<TrustOffer>> {
+    item_offer_with_roots(project_root, &rimz_home(), ids)
+}
+
 fn item_offer_with_roots(
     project_root: &Path,
     config_root: &Path,
@@ -496,12 +464,10 @@ fn assemble_report(
     records: &std::collections::BTreeMap<ItemId, (PathBuf, store::ItemGrantRecord)>,
 ) -> Result<TrustReport> {
     let items = scan::build_item_reports(&scanned, records)?;
-    let state = room_trust_state_bridge(&items, scanned.has_unreadable_scope());
     let granted_at = items.iter().filter_map(|item| item.granted_at).max();
     let record_dir = store::items_dir(config_root, &workspace_id);
     let legacy_notice_due = store::legacy_notice_due(config_root, &workspace_id);
     Ok(TrustReport {
-        state,
         workspace_id,
         project_root: project_root.to_path_buf(),
         config_path: project_root.join(CONFIG_REL),
@@ -812,7 +778,15 @@ pub fn clear_folder_trust_dismissal(project_root: &Path) -> Result<()> {
 }
 
 pub fn granted_roots() -> Result<Vec<PathBuf>> {
-    store::granted_roots_with_config(&rimz_home())
+    granted_roots_with_roots(&rimz_home())
+}
+
+pub(crate) fn granted_roots_with_roots(config_root: &Path) -> Result<Vec<PathBuf>> {
+    store::granted_roots_with_config(config_root)
+}
+
+pub(crate) fn remove_item_grant_record(project_root: &Path, id: &ItemId) -> Result<()> {
+    store::remove_item_grant_record_with_roots(project_root, &rimz_home(), id)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

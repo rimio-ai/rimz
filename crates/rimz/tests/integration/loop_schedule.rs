@@ -2794,11 +2794,13 @@ fn external_tick_discovers_a_trusted_project_without_a_workspace_record() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        rimz::trust::status_with_roots(&project, &env.rimz_home())
-            .expect("project trust")
-            .state,
-        rimz::trust::TrustState::Trusted,
+    assert!(
+        rimz::trust::is_item_granted_with_roots(
+            &project,
+            &env.rimz_home(),
+            &rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "project-tick"),
+        )
+        .expect("project trust")
     );
     assert!(!env.state_path_for(&project).workspace_record.exists());
     let prior = Timestamp::now() - SignedDuration::from_mins(2);
@@ -4533,22 +4535,32 @@ fn loop_project_trust_controls_visibility_execution_and_precedence() {
     let list = loop_ok(&env, &["loop", "list"]);
     assert!(
         list.contains("repo-check")
-            && list.contains("blocked · project untrusted")
+            && list.contains("blocked · task:repo-check new")
             && list.contains("NEEDS YOU")
             && list.contains("rimz trust grant"),
         "{list}"
     );
     let (_stdout, error) = loop_fail(&env, &["loop", "run", "repo-check"]);
     assert!(
-        error.contains("loop task `repo-check` is blocked — project trust is untrusted")
-            && error.contains("rimz trust grant"),
+        error.contains("repository item task:repo-check is held (new)")
+            && error.contains("rimz trust grant task:repo-check"),
         "{error}"
     );
 
-    loop_ok(&env, &["loop", "run", "shared"]);
-    let report = wait_for_loop_report(&env, "shared");
-    let journal = loop_run_journal(&env, &env.project_root, &report);
-    assert!(journal.contains("machine"), "{journal}");
+    let (_stdout, shared_err) = loop_fail(&env, &["loop", "run", "shared"]);
+    assert!(
+        shared_err.contains("repository item task:shared is held (new)")
+            && shared_err.contains("rimz trust grant task:shared"),
+        "{shared_err}"
+    );
+
+    loop_ok(&env, &["trust", "grant", "task:shared"]);
+    let partial_list = loop_ok(&env, &["loop", "list"]);
+    assert!(
+        partial_list.contains("blocked · task:repo-check new"),
+        "{partial_list}"
+    );
+
     grant_project_trust(&env);
     let list = loop_ok(&env, &["loop", "list"]);
     assert!(
@@ -4726,6 +4738,7 @@ fn first_project_task_grants_fresh_config() {
 #[test]
 fn project_task_edit_does_not_grant_foreign_change() {
     let env = Env::new();
+    let foreign_env = rimz::trust::ItemId::new(rimz::trust::ItemKind::Env, "claude");
     write_project_config(
         &env,
         "[tasks.remove-me]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"*/15 * * * *\"\n",
@@ -4734,17 +4747,77 @@ fn project_task_edit_does_not_grant_foreign_change() {
     write_project_config(
         &env,
         "[tasks.remove-me]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"*/15 * * * *\"\n\n\
+         [tasks.ungranted]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"*/15 * * * *\"\n\n\
          [[agents]]\nname = \"claude\"\nenv = { FOREIGN = \"1\" }\n",
     );
 
     let removed = loop_ok(&env, &["loop", "remove", "remove-me"]);
+    assert!(removed.contains("trust: kept"), "{removed}");
     assert!(
-        removed
-            .contains("trust: stale — project tasks stay inert until you run `rimz trust grant`")
-            && !removed.contains("trust: kept"),
-        "{removed}"
+        !rimz::trust::is_item_granted_with_roots(&env.project_root, &env.rimz_home(), &foreign_env)
+            .expect("foreign env status"),
+        "removing a granted project task must not grant foreign env:claude"
     );
-    assert!(loop_ok(&env, &["trust"]).contains("trust: stale"));
+
+    let added = loop_ok(
+        &env,
+        &[
+            "loop",
+            "add",
+            "added",
+            "--project",
+            "--cron",
+            "*/15 * * * *",
+            "--",
+            "true",
+        ],
+    );
+    assert!(
+        added.contains("trust: granted — task enabled and ready to fire"),
+        "{added}"
+    );
+    assert!(
+        rimz::trust::is_item_granted_with_roots(
+            &env.project_root,
+            &env.rimz_home(),
+            &rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "added"),
+        )
+        .expect("added granted")
+    );
+    assert!(
+        !rimz::trust::is_item_granted_with_roots(&env.project_root, &env.rimz_home(), &foreign_env)
+            .expect("foreign env stays held"),
+        "adding a project task must not grant foreign env:claude"
+    );
+
+    let renamed = loop_ok(&env, &["loop", "rename", "added", "renamed"]);
+    assert!(renamed.contains("trust: kept"), "{renamed}");
+    assert!(
+        rimz::trust::is_item_granted_with_roots(
+            &env.project_root,
+            &env.rimz_home(),
+            &rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "renamed"),
+        )
+        .expect("renamed granted")
+    );
+    assert!(
+        !rimz::trust::is_item_granted_with_roots(&env.project_root, &env.rimz_home(), &foreign_env)
+            .expect("foreign env stays held after rename")
+    );
+
+    let held_rename = loop_ok(&env, &["loop", "rename", "ungranted", "still-held"]);
+    assert!(
+        held_rename.contains("trust: held — task:still-held stays inert"),
+        "{held_rename}"
+    );
+    assert!(
+        !rimz::trust::is_item_granted_with_roots(
+            &env.project_root,
+            &env.rimz_home(),
+            &rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "still-held"),
+        )
+        .expect("ungranted task stays held after rename")
+    );
 }
 
 #[test]
@@ -7923,6 +7996,26 @@ fn loop_fail(env: &Env, args: &[&str]) -> (String, String) {
     )
 }
 
+fn loop_fail_root(env: &Env, root: &Path, args: &[&str]) -> (String, String) {
+    let output = env
+        .rimz()
+        .arg("--root")
+        .arg(root)
+        .args(args)
+        .output()
+        .expect("rimz loop at root");
+    assert!(
+        !output.status.success(),
+        "rimz --root {} {args:?} should fail: {}",
+        root.display(),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    (
+        String::from_utf8(output.stdout).expect("stdout"),
+        String::from_utf8(output.stderr).expect("stderr"),
+    )
+}
+
 /// Wait for the terminal report of `task`'s latest started run, and return it.
 fn wait_for_loop_report(env: &Env, task: &str) -> LoopRunRecord {
     wait_for_loop_report_after(env, task, RunMark::default())
@@ -9156,7 +9249,7 @@ fn project_condition_add_round_trips_and_closed_room_notices_cover_enable_and_li
     let loaded = rimz::config::effective::project_tasks(&env.project_root, &env.rimz_home())
         .expect("project tasks load")
         .expect("project tasks present");
-    assert_eq!(loaded.state, rimz::trust::TrustState::Trusted);
+    assert!(loaded.held.is_empty(), "{:?}", loaded.held);
     let review = &loaded.tasks.0["review"];
     assert_eq!(review.when.as_deref(), Some(&["pr=open".to_owned()][..]));
     assert_eq!(review.hold.as_deref(), Some("5m"));
@@ -9267,11 +9360,15 @@ fn repo_condition_task_keeps_enablement_across_edit_stale_and_regrant() {
     // Edit `when` in `.rimz/config.toml` so it now matches the blackboard; grant goes stale and
     // holds the task from firing.
     env.write_config(&env.project_root, &config_for("team.stage=Review"));
+    let watch_stage = rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "watch-stage");
+    let status = rimz::trust::status_with_roots(&env.project_root, &env.rimz_home()).unwrap();
     assert_eq!(
-        rimz::trust::status_with_roots(&env.project_root, &env.rimz_home())
-            .unwrap()
-            .state,
-        rimz::trust::TrustState::Stale
+        status
+            .items
+            .iter()
+            .find(|item| item.id == watch_stage)
+            .map(|item| item.state),
+        Some(rimz::trust::ItemState::Changed)
     );
     loop_ok(&env, &["loop", "tick"]);
     loop_ok(&env, &["loop", "tick"]);
@@ -9641,4 +9738,323 @@ fn durable_condition_latch_survives_deleted_runtime_lanes_for_machine_and_repo_f
             .contains_key(&alpha_key),
         "second fire must re-set fanout alpha durable latch"
     );
+}
+
+#[test]
+fn t7_upgrade_legacy_trust_toml_keeps_enablement_across_grant_all_and_selector_grant() {
+    let env = Env::new();
+
+    let all_project = env.home_root.join("upgrade-all");
+    std::fs::create_dir_all(&all_project).expect("all project");
+    let all_marker = all_project.join("fired-all");
+    write_project_config_at(
+        &all_project,
+        &format!(
+            "[tasks.nightly]\nargs = [\"sh\", \"-c\", \"touch {}\"]\ntimeout = \"1m\"\ncron = \"* * * * *\"\n",
+            all_marker.display()
+        ),
+    );
+    loop_ok_root(&env, &all_project, &["trust", "grant"]);
+    loop_ok_root(&env, &all_project, &["loop", "enable", "nightly"]);
+    loop_ok_root(&env, &all_project, &["trust", "revoke"]);
+    let all_ws = rimz::WorkspaceId::from_project_root(&all_project);
+    let legacy_all = env
+        .rimz_home()
+        .join("trust")
+        .join(all_ws.as_str())
+        .join("trust.toml");
+    std::fs::create_dir_all(legacy_all.parent().unwrap()).unwrap();
+    std::fs::write(
+        &legacy_all,
+        format!(
+            "project_root = {:?}\nsurface_hash = 'sha256:legacy'\nsurface_json = '{{}}'\ngranted_at = '2026-01-01T00:00:00Z'\n",
+            all_project.display().to_string()
+        ),
+    )
+    .unwrap();
+    let prior = Timestamp::now() - SignedDuration::from_mins(2);
+    let mut arming = read_loop_arming(&env);
+    arming
+        .get_mut(&project_task_key(&all_project, "nightly"))
+        .expect("nightly arming")
+        .at = Some(prior);
+    write_loop_arming(&env, &arming);
+    write_loop_fire_state_for_root(
+        &env,
+        &all_project,
+        BTreeMap::from([("nightly".to_owned(), prior)]),
+    );
+
+    loop_ok(&env, &["loop", "tick"]);
+    assert!(!all_marker.exists(), "held task must not fire before grant");
+    assert!(legacy_all.exists());
+
+    let (_out, first_err) = loop_fail_root(&env, &all_project, &["loop", "run", "nightly"]);
+    assert!(
+        first_err.contains("repository item task:nightly is held (new)")
+            && first_err.contains("this RimZ version trusts per item"),
+        "{first_err}"
+    );
+    assert!(!legacy_all.exists(), "legacy notice must clear trust.toml");
+
+    let (_out, second_err) = loop_fail_root(&env, &all_project, &["loop", "run", "nightly"]);
+    assert!(
+        second_err.contains("repository item task:nightly is held (new)")
+            && !second_err.contains("this RimZ version trusts per item"),
+        "{second_err}"
+    );
+
+    loop_ok_root(&env, &all_project, &["trust", "grant"]);
+    assert!(read_loop_arming(&env)[&project_task_key(&all_project, "nightly")].enabled);
+    loop_ok(&env, &["loop", "tick"]);
+    wait_for_path(&all_marker);
+
+    let sel_project = env.home_root.join("upgrade-selector");
+    std::fs::create_dir_all(&sel_project).expect("selector project");
+    let sel_marker = sel_project.join("fired-sel");
+    write_project_config_at(
+        &sel_project,
+        &format!(
+            "[tasks.keep]\nargs = [\"sh\", \"-c\", \"touch {}\"]\ntimeout = \"1m\"\ncron = \"* * * * *\"\n\
+             [tasks.other]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"* * * * *\"\n",
+            sel_marker.display()
+        ),
+    );
+    loop_ok_root(&env, &sel_project, &["trust", "grant"]);
+    loop_ok_root(&env, &sel_project, &["loop", "enable", "keep"]);
+    loop_ok_root(&env, &sel_project, &["trust", "revoke"]);
+    let sel_ws = rimz::WorkspaceId::from_project_root(&sel_project);
+    let legacy_sel = env
+        .rimz_home()
+        .join("trust")
+        .join(sel_ws.as_str())
+        .join("trust.toml");
+    std::fs::create_dir_all(legacy_sel.parent().unwrap()).unwrap();
+    std::fs::write(
+        &legacy_sel,
+        format!(
+            "project_root = {:?}\nsurface_hash = 'sha256:legacy'\nsurface_json = '{{}}'\ngranted_at = '2026-01-01T00:00:00Z'\n",
+            sel_project.display().to_string()
+        ),
+    )
+    .unwrap();
+    let mut arming = read_loop_arming(&env);
+    arming
+        .get_mut(&project_task_key(&sel_project, "keep"))
+        .expect("keep arming")
+        .at = Some(prior);
+    write_loop_arming(&env, &arming);
+    write_loop_fire_state_for_root(
+        &env,
+        &sel_project,
+        BTreeMap::from([("keep".to_owned(), prior)]),
+    );
+
+    loop_ok(&env, &["loop", "tick"]);
+    assert!(!sel_marker.exists());
+
+    loop_ok_root(&env, &sel_project, &["trust", "grant", "task:keep"]);
+    assert!(read_loop_arming(&env)[&project_task_key(&sel_project, "keep")].enabled);
+    assert!(
+        !rimz::trust::is_item_granted_with_roots(
+            &sel_project,
+            &env.rimz_home(),
+            &rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "other"),
+        )
+        .expect("other stays held")
+    );
+    loop_ok(&env, &["loop", "tick"]);
+    wait_for_path(&sel_marker);
+}
+
+#[test]
+fn t7_gc_keeps_enablement_when_repo_task_is_held_or_project_config_is_unparseable() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let marker = env.project_root.join("gc-survived");
+    let config_v1 = format!(
+        "[tasks.nightly]\nargs = [\"sh\", \"-c\", \"touch {}\"]\ntimeout = \"1m\"\ncron = \"* * * * *\"\n",
+        marker.display()
+    );
+    let config_v2 = format!(
+        "[tasks.nightly]\nargs = [\"sh\", \"-c\", \"true && touch {}\"]\ntimeout = \"1m\"\ncron = \"* * * * *\"\n",
+        marker.display()
+    );
+    write_project_config(&env, &config_v1);
+    grant_project_trust(&env);
+    loop_ok(&env, &["loop", "enable", "nightly"]);
+    let key = project_task_key(&env.project_root, "nightly");
+    assert!(read_loop_arming(&env)[&key].enabled);
+
+    write_project_config(&env, &config_v2);
+    loop_ok(&env, &["gc"]);
+    assert!(
+        read_loop_arming(&env)
+            .get(&key)
+            .is_some_and(|arming| arming.enabled),
+        "gc must keep arming while repo task is held (changed)"
+    );
+
+    write_project_config(&env, "[tasks.nightly\nnot valid toml\n");
+    let (_out, gc_err) = loop_fail(&env, &["gc"]);
+    assert!(gc_err.contains("the file has a TOML error"), "{gc_err}");
+    assert!(
+        read_loop_arming(&env)
+            .get(&key)
+            .is_some_and(|arming| arming.enabled),
+        "gc must keep arming while .rimz/config.toml is unparseable"
+    );
+
+    write_project_config(&env, &config_v2);
+    loop_ok(&env, &["trust", "grant", "task:nightly"]);
+    let prior = Timestamp::now() - SignedDuration::from_mins(2);
+    let mut arming = read_loop_arming(&env);
+    arming.get_mut(&key).expect("arming kept").at = Some(prior);
+    write_loop_arming(&env, &arming);
+    write_loop_fire_state_for_root(
+        &env,
+        &env.project_root,
+        BTreeMap::from([("nightly".to_owned(), prior)]),
+    );
+    loop_ok(&env, &["loop", "tick"]);
+    wait_for_path(&marker);
+}
+
+#[test]
+fn t6_granted_repo_task_targeting_held_repo_workflow_and_agent_stays_held_until_target_granted() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let wf_file = env.project_root.join(".rimz/workflows/ship/workflow.js");
+    std::fs::create_dir_all(wf_file.parent().unwrap()).unwrap();
+    std::fs::write(&wf_file, "export default () => 1;\n").unwrap();
+    let agent_file = env.project_root.join(".rimz/agents/coder.md");
+    std::fs::create_dir_all(agent_file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &agent_file,
+        "---\ndescription: Coder\nharness: claude\n---\nBody.\n",
+    )
+    .unwrap();
+    write_project_config(
+        &env,
+        "[tasks.run-wf]\nkind = \"workflow\"\ntarget = \"ship\"\ncron = \"0 * * * *\"\n\
+         [tasks.run-agent]\nkind = \"agent\"\ntarget = \"coder\"\ncron = \"0 * * * *\"\n",
+    );
+
+    loop_ok(&env, &["trust", "grant", "task:run-wf"]);
+    loop_ok(&env, &["trust", "grant", "task:run-agent"]);
+
+    let list = loop_ok(&env, &["loop", "list"]);
+    assert!(
+        list.contains("blocked · reaches workflow:ship new")
+            && list.contains("blocked · reaches agent:coder new"),
+        "{list}"
+    );
+    let (_out, wf_err) = loop_fail(&env, &["loop", "run", "run-wf"]);
+    assert!(
+        wf_err.contains("task:run-wf reaches held repository item workflow:ship (new)")
+            && wf_err.contains("rimz trust grant workflow:ship"),
+        "{wf_err}"
+    );
+    let (_out, agent_err) = loop_fail(&env, &["loop", "run", "run-agent"]);
+    assert!(
+        agent_err.contains("task:run-agent reaches held repository item agent:coder (new)")
+            && agent_err.contains("rimz trust grant agent:coder"),
+        "{agent_err}"
+    );
+
+    loop_ok(&env, &["trust", "grant", "workflow:ship"]);
+    let after_wf = loop_ok(&env, &["loop", "list"]);
+    assert!(
+        !after_wf.contains("blocked · reaches workflow:ship new")
+            && after_wf.contains("off · repo task, enable here to run")
+            && after_wf.contains("blocked · reaches agent:coder new"),
+        "{after_wf}"
+    );
+}
+
+#[test]
+fn d4_in_flight_machine_fire_finishes_and_stops_after_held_repo_namesake_appears() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let started = env.project_root.join("machine-started");
+    write_loop_config(
+        &env,
+        &format!(
+            "[tasks.shared]\nargs = [\"sh\", \"-c\", \"touch {} && sleep 30\"]\ntimeout = \"1m\"\nroot = \"{}\"\ncron = \"*/15 * * * *\"\n",
+            started.display(),
+            env.project_root.display()
+        ),
+    );
+
+    loop_ok(&env, &["loop", "run", "shared"]);
+    wait_for_path(&started);
+
+    write_project_config(
+        &env,
+        "[tasks.shared]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"*/15 * * * *\"\n",
+    );
+
+    let (_out, err) = loop_fail(&env, &["loop", "run", "shared"]);
+    assert!(
+        err.contains("repository item task:shared is held (new)"),
+        "{err}"
+    );
+
+    let stopped = loop_ok(&env, &["loop", "stop", "shared"]);
+    assert!(stopped.contains("stopped"), "{stopped}");
+    let report = wait_for_loop_report(&env, "shared");
+    assert_eq!(report.result, LoopRunResult::Canceled);
+}
+
+#[test]
+fn t8_closed_room_tick_and_list_all_discover_only_roots_with_task_grants() {
+    let env = Env::new();
+    let task_proj = env.home_root.join("t8-task-proj");
+    let env_only_proj = env.home_root.join("t8-env-only-proj");
+    std::fs::create_dir_all(&task_proj).unwrap();
+    std::fs::create_dir_all(&env_only_proj).unwrap();
+    let marker = task_proj.join("t8-fired");
+
+    write_project_config_at(
+        &task_proj,
+        &format!(
+            "[tasks.bg-job]\nargs = [\"sh\", \"-c\", \"touch {}\"]\ntimeout = \"1m\"\ncron = \"* * * * *\"\n",
+            marker.display()
+        ),
+    );
+    write_project_config_at(
+        &env_only_proj,
+        "[[agents]]\nname = \"claude\"\nenv = { FOO = \"1\" }\n\n\
+         [tasks.ungranted]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"* * * * *\"\n",
+    );
+
+    loop_ok_root(&env, &task_proj, &["trust", "grant", "task:bg-job"]);
+    loop_ok_root(&env, &task_proj, &["loop", "enable", "bg-job"]);
+    loop_ok_root(&env, &env_only_proj, &["trust", "grant", "env:claude"]);
+
+    assert!(!env.state_path_for(&task_proj).workspace_record.exists());
+    assert!(!env.state_path_for(&env_only_proj).workspace_record.exists());
+
+    let listed = loop_ok(&env, &["loop", "list", "--all"]);
+    assert!(
+        listed.contains("bg-job") && !listed.contains("ungranted"),
+        "{listed}"
+    );
+
+    let prior = Timestamp::now() - SignedDuration::from_mins(2);
+    let mut arming = read_loop_arming(&env);
+    arming
+        .get_mut(&project_task_key(&task_proj, "bg-job"))
+        .expect("bg-job arming")
+        .at = Some(prior);
+    write_loop_arming(&env, &arming);
+    write_loop_fire_state_for_root(
+        &env,
+        &task_proj,
+        BTreeMap::from([("bg-job".to_owned(), prior)]),
+    );
+
+    loop_ok(&env, &["loop", "tick"]);
+    wait_for_path(&marker);
+    assert!(!env.state_path_for(&env_only_proj).workspace_record.exists());
 }

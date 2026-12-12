@@ -21,12 +21,8 @@ enum ProjectTrustDecision {
     Refuse,
 }
 
-fn project_trust_decision(
-    state: TrustState,
-    mode: LoopRunMode,
-    is_tty: bool,
-) -> ProjectTrustDecision {
-    if state == TrustState::Trusted {
+fn project_trust_decision(held: bool, mode: LoopRunMode, is_tty: bool) -> ProjectTrustDecision {
+    if !held {
         ProjectTrustDecision::Proceed
     } else if mode == LoopRunMode::Manual && is_tty {
         ProjectTrustDecision::Prompt
@@ -101,48 +97,75 @@ pub(super) fn run_one(
     // before the fire decides, so it reads the strikes, the consumed `--until` row and the launch
     // memory they leave.
     let cwd = args.cwd.map(|path| rimz::sandbox::map_caller_path(&path));
-    if let Some(task) = catalog.for_run(name)
-        && rimz::launcher::task_fire::settle_for_run(task, name, cwd.as_deref())
-    {
+    let mut settled = false;
+    for task in catalog.named_rows(name) {
+        settled |= rimz::launcher::task_fire::settle_for_run(task, name, cwd.as_deref());
+    }
+    if settled {
         catalog = task_catalog(globals)?;
     }
-    let loaded = catalog.for_run(name).cloned();
-    if args.drain
-        && loaded.as_ref().is_none_or(|task| {
-            task.action().is_err()
-                || task.entry().each_worktree
-                || !task.entry().overlap.unwrap_or_default().retains_triggers()
-        })
-    {
-        if let Some(root) = project_root_for_globals(globals)
-            .or_else(|| loaded.as_ref().map(|task| task.entry().resolved_root()))
-        {
-            rimz::harness::schedule::run_control::discard_backlog(name, &root)?;
-        }
-        return Ok(());
-    }
-    if loaded.is_none()
-        && mode == LoopRunMode::Scheduled
-        && signal
-            .as_ref()
-            .and_then(|signal| signal.watch.as_ref())
-            .is_some_and(|watch| {
-                matches!(
-                    watch.verdict,
-                    rimz::harness::signal::WatchVerdict::Running { .. }
-                )
+    let mut offered = std::collections::BTreeSet::new();
+    let loaded = loop {
+        let loaded = catalog.visible().get(name).cloned();
+        if args.drain
+            && loaded.as_ref().is_none_or(|task| {
+                task.action().is_err()
+                    || task.entry().each_worktree
+                    || !task.entry().overlap.unwrap_or_default().retains_triggers()
             })
-    {
-        return Ok(());
-    }
-    let loaded = loaded
-        .ok_or_else(|| anyhow::anyhow!("no loop task named `{name}`; see `rimz loop list`"))?;
+        {
+            if let Some(root) = project_root_for_globals(globals)
+                .or_else(|| loaded.as_ref().map(|task| task.entry().resolved_root()))
+            {
+                rimz::harness::schedule::run_control::discard_backlog(name, &root)?;
+            }
+            return Ok(());
+        }
+        if loaded.is_none()
+            && mode == LoopRunMode::Scheduled
+            && signal
+                .as_ref()
+                .and_then(|signal| signal.watch.as_ref())
+                .is_some_and(|watch| {
+                    matches!(
+                        watch.verdict,
+                        rimz::harness::signal::WatchVerdict::Running { .. }
+                    )
+                })
+        {
+            return Ok(());
+        }
+        let loaded = loaded
+            .ok_or_else(|| anyhow::anyhow!("no loop task named `{name}`; see `rimz loop list`"))?;
+        if !args.drain
+            && let Some(refusal) = loaded.held()
+        {
+            match project_trust_decision(true, mode, std::io::stdin().is_terminal()) {
+                ProjectTrustDecision::Proceed => {}
+                ProjectTrustDecision::Prompt => {
+                    let project_root = refusal
+                        .project_root()
+                        .unwrap_or_else(|| loaded.entry().root.as_path());
+                    if offered.insert(refusal.held().clone())
+                        && let Some(offer) =
+                            trust::item_offer(project_root, std::slice::from_ref(refusal.held()))?
+                        && crate::cli::trust::offer_inline_grant(&offer, "grant trust and fire?")?
+                    {
+                        catalog = task_catalog(globals)?;
+                        continue;
+                    }
+                    return Err(anyhow::Error::new(refusal.clone()));
+                }
+                ProjectTrustDecision::Refuse => {
+                    return Err(anyhow::Error::new(refusal.clone()));
+                }
+            }
+        }
+        break loaded;
+    };
     let entry = loaded.entry().clone();
     let checkout = resident_checkout(&entry, mode, cwd)?;
     let source = loaded.source();
-    if !args.drain {
-        gate_project_trust(name, &entry, source, mode)?;
-    }
     let key = loaded.key(name);
     let arm_state = ArmState::resolve(arming::load()?.get(&key), source, Timestamp::now());
     if !args.drain && mode == LoopRunMode::Scheduled && arm_state != ArmState::Live {
@@ -176,6 +199,7 @@ pub(super) fn run_one(
         let timing = schedule::TaskTiming::evaluate(
             loaded.trigger(),
             TaskSource::Config,
+            None,
             Some(now),
             None,
             &now.to_zoned_datetime(config.time_zone()),
@@ -186,6 +210,7 @@ pub(super) fn run_one(
             write_signal_notice(&mut ui::out(), loaded.trigger().as_ref().ok(), signal)?;
         }
     }
+    let drain_refusal = loaded.held().cloned();
     let mut fire = rimz::harness::schedule::runner::TaskFire::new(
         name,
         loaded,
@@ -207,8 +232,9 @@ pub(super) fn run_one(
         {
             return Ok(());
         }
-        if let Err(error) = gate_project_trust(name, &entry, source, mode) {
-            return record_task_error(&mut fire, name, &entry, error).map(|_| ());
+        if let Some(refusal) = drain_refusal {
+            return record_task_error(&mut fire, name, &entry, anyhow::Error::new(refusal))
+                .map(|_| ());
         }
     }
     let plan = rimz::launcher::task_fire::prepare(&mut fire, &mut |root| {
@@ -309,27 +335,6 @@ fn resident_checkout(
     }).max_by_key(|(depth, _)| *depth).map(|(_, path)| path)
         .context("fire this --each-worktree task from inside a RimZ-owned worktree, not the project root")?;
     Ok(Some(checkout))
-}
-
-fn gate_project_trust(
-    name: &str,
-    entry: &TaskEntry,
-    source: TaskSource,
-    mode: LoopRunMode,
-) -> Result<()> {
-    let Some(state) = source.blocked_state() else {
-        return Ok(());
-    };
-    match project_trust_decision(state, mode, std::io::stdin().is_terminal()) {
-        ProjectTrustDecision::Proceed => {}
-        ProjectTrustDecision::Prompt => {
-            if !crate::cli::trust::offer_inline_grant(&entry.root, "grant trust and fire?")? {
-                block_untrusted_project_task(name, entry, source)?;
-            }
-        }
-        ProjectTrustDecision::Refuse => block_untrusted_project_task(name, entry, source)?,
-    }
-    Ok(())
 }
 
 fn finish_task_effect(

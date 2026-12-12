@@ -677,7 +677,11 @@ fn skipped_fire<'a>(
     catalog: &'a TaskCatalog,
     signal: Option<TriggerSignal>,
 ) -> TaskFire<'a> {
-    let task = catalog.for_run(name).cloned().expect("loaded fixture");
+    let task = catalog
+        .visible()
+        .get(name)
+        .cloned()
+        .expect("loaded fixture");
     TaskFire::new(
         name,
         task,

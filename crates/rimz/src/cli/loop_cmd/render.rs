@@ -76,14 +76,18 @@ pub(super) fn check_skip_decision(entry: &TaskEntry, task_action: &TaskAction) -
     )
 }
 
-fn source_description(source: TaskSource, entry: &TaskEntry) -> String {
+fn source_description(
+    source: TaskSource,
+    held: Option<&rimz::trust::HeldItemRefusal>,
+    entry: &TaskEntry,
+) -> String {
     if source == TaskSource::Instance
         && let Some(team) = &entry.team
     {
         return format!("team {team}");
     }
-    if let Some(state) = source.blocked_state() {
-        format!("project · {}", state.as_str())
+    if let Some(refusal) = held {
+        format!("project · {}", refusal.state().as_str())
     } else {
         source.label().to_owned()
     }
@@ -107,10 +111,14 @@ fn spend_label(records: &[LoopRunRecord], now: &jiff::ZonedDateTime) -> Option<S
     (!segments.is_empty()).then(|| segments.join(" · "))
 }
 
-fn source_detail(source: TaskSource, entry: &TaskEntry) -> String {
+fn source_detail(
+    source: TaskSource,
+    held: Option<&rimz::trust::HeldItemRefusal>,
+    entry: &TaskEntry,
+) -> String {
     format!(
         "{} — {}",
-        source_description(source, entry),
+        source_description(source, held, entry),
         display_path(&source_path(source, entry))
     )
 }
@@ -128,6 +136,7 @@ struct ShowView {
     kind: schedule::TaskKind,
     entry: TaskEntry,
     source: TaskSource,
+    held: Option<rimz::trust::HeldItemRefusal>,
     timing: schedule::TaskTiming,
     now_zoned: jiff::ZonedDateTime,
     records: Vec<LoopRunRecord>,
@@ -1351,7 +1360,7 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
     };
     let entry = task.entry();
     let root = entry.resolved_root();
-    if matches!(task.source(), TaskSource::Project { .. }) {
+    if task.source() == TaskSource::Project {
         for notice in rimz::config::project_key_notices(&root) {
             if notice.task_name() == Some(args.name.as_str()) {
                 writeln!(
@@ -1383,6 +1392,7 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
         schedule::TaskTiming::evaluate(
             task.trigger(),
             task.source(),
+            task.held(),
             attention::stamp(&stamps, &task_records, &key, &args.name).copied(),
             arming.as_ref(),
             &now_zoned,
@@ -1530,6 +1540,7 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
         kind: task.kind(),
         entry: entry.clone(),
         source: task.source(),
+        held: task.held().cloned(),
         timing,
         now_zoned,
         records: history.fires,
@@ -2643,10 +2654,10 @@ fn write_show_headline(
         return writeln!(out, " · {}", ui::paint(ui::palette::cool(), &running));
     }
     match timing.state() {
-        schedule::TaskTimingState::Blocked(state) => write!(
+        schedule::TaskTimingState::Blocked(refusal) => write!(
             out,
             " · next {}",
-            ui::paint(ui::status::trust(state), "blocked · trust")
+            ui::paint(ui::status::trust_item(refusal.state()), "blocked · trust")
         )?,
         schedule::TaskTimingState::Disabled(DisabledReason::NotEnabledHere) => write!(
             out,
@@ -2741,7 +2752,7 @@ fn write_show_facts(out: &mut impl Write, view: &ShowView) -> std::io::Result<()
     let entry = &view.entry;
     let source = view.source;
     let root = entry.resolved_root();
-    let blocked_state = source.blocked_state();
+    let held = view.held.as_ref();
     let mut kv = ui::KeyVals::new().indent(2);
     let shape = schedule::TaskShape::compile(&view.name, entry);
     let action_text = shape.action().map_or_else(
@@ -2762,7 +2773,7 @@ fn write_show_facts(out: &mut impl Write, view: &ShowView) -> std::io::Result<()
     if let Some(dir) = entry.dir.as_deref() {
         kv.push("dir", ui::cell(display_path(dir)));
     }
-    kv.push("source", ui::cell(source_detail(source, entry)));
+    kv.push("source", ui::cell(source_detail(source, held, entry)));
     if let Some(booker) = view.booker.as_deref() {
         kv.push("booked by", ui::cell(booker));
     }
@@ -2776,10 +2787,10 @@ fn write_show_facts(out: &mut impl Write, view: &ShowView) -> std::io::Result<()
             ui::cell(timeout),
         );
     }
-    if let Some(state) = blocked_state {
+    if let Some(refusal) = held {
         kv.push(
             "will not fire",
-            ui::cell(blocked_notice(state)).fg(ui::status::trust(state)),
+            ui::cell(blocked_notice(refusal)).fg(ui::status::trust_item(refusal.state())),
         );
     }
     if let Some(spend) = spend_label(&view.records, &view.now_zoned) {
@@ -2877,11 +2888,8 @@ fn write_runs_table(
     table.render(out)
 }
 
-fn blocked_notice(state: TrustState) -> String {
-    format!(
-        "project trust is {} — review with `rimz trust`, approve with `rimz trust grant`",
-        state.as_str()
-    )
+fn blocked_notice(refusal: &rimz::trust::HeldItemRefusal) -> String {
+    refusal.to_string()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

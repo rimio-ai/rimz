@@ -125,12 +125,6 @@ fn item_record_filenames_are_safe_and_collision_free() {
 }
 
 #[test]
-fn blocked_fix_distinguishes_stale_from_untrusted() {
-    assert!(blocked_fix(TrustState::Stale).contains("since your last grant\n"));
-    assert!(blocked_fix(TrustState::Untrusted).starts_with("review the project's command paths"));
-}
-
-#[test]
 fn trust_offer_lists_pending_lsp_and_account_items() {
     let dir = project_with(
         "[lsp.servers.rust]\ncommand = ['rust-analyzer', '--log-file', 'two words']\n[accounts]\nclaude = 'work'\n",
@@ -153,7 +147,6 @@ fn empty_project_reports_no_config() {
     let dir = tempdir().expect("tempdir");
     let config = tempdir().expect("config root");
     let report = status_with_roots(dir.path(), config.path()).expect("status");
-    assert_eq!(report.state, TrustState::NoConfig);
     assert!(report.items.is_empty());
     assert!(report.granted_at.is_none());
     assert!(!birth_prompt_due(dir.path(), config.path()));
@@ -183,7 +176,6 @@ fn non_item_config_sections_create_no_items() {
         let home = tempdir().expect("home");
         let report = status_with_roots(project.path(), home.path())
             .unwrap_or_else(|err| panic!("must load without error: {text}: {err}"));
-        assert_eq!(report.state, TrustState::NoConfig, "{text}");
         assert!(report.items.is_empty(), "{text}: {:?}", report.items);
     }
 }
@@ -204,7 +196,6 @@ fn config_item_comments_whitespace_and_key_order_preserve_digest_while_ignored_r
     )
     .expect("rewrite formatting");
     let same = status_with_roots(dir.path(), home.path()).expect("status");
-    assert_eq!(same.state, TrustState::Trusted);
     assert_eq!(find_item(&same, &task_id).state, ItemState::Granted);
 
     for extra_key in [
@@ -252,7 +243,6 @@ fn packs_content_reads_before_trust_without_affecting_grants() {
             "{text}"
         );
         let no_items = status_with_roots(project.path(), home.path()).expect("status");
-        assert_eq!(no_items.state, TrustState::NoConfig, "{text}");
         assert!(no_items.items.is_empty(), "{text}");
 
         std::fs::write(
@@ -260,8 +250,9 @@ fn packs_content_reads_before_trust_without_affecting_grants() {
             format!("{text}\n[accounts]\nclaude = 'work'\n"),
         )
         .expect("write with account");
+        let account = ItemId::new(ItemKind::Account, "claude");
         let granted = grant_with_roots(project.path(), home.path()).expect("grant");
-        assert_eq!(granted.state, TrustState::Trusted);
+        assert_eq!(find_item(&granted, &account).state, ItemState::Granted);
 
         std::fs::write(
             project.path().join(CONFIG_REL),
@@ -269,7 +260,7 @@ fn packs_content_reads_before_trust_without_affecting_grants() {
         )
         .expect("edit packs");
         let unchanged = status_with_roots(project.path(), home.path()).expect("status");
-        assert_eq!(unchanged.state, TrustState::Trusted);
+        assert_eq!(find_item(&unchanged, &account).state, ItemState::Granted);
     }
 }
 
@@ -320,7 +311,6 @@ fn single_item_grant_revoke_and_cheap_is_item_granted_agree_with_status() {
     ];
 
     let initial = status_with_roots(dir.path(), home.path()).expect("initial");
-    assert_eq!(initial.state, TrustState::Untrusted);
     assert_eq!(initial.items.len(), all_ids.len());
     for id in &all_ids {
         assert_eq!(find_item(&initial, id).state, ItemState::New);
@@ -330,14 +320,12 @@ fn single_item_grant_revoke_and_cheap_is_item_granted_agree_with_status() {
     let task_a = ItemId::new(ItemKind::Task, "a");
     let task_b = ItemId::new(ItemKind::Task, "b");
     let after_one = grant_item_with_roots(dir.path(), home.path(), &task_a).expect("grant a");
-    assert_eq!(after_one.state, TrustState::Stale);
     assert_eq!(find_item(&after_one, &task_a).state, ItemState::Granted);
     assert_eq!(find_item(&after_one, &task_b).state, ItemState::New);
     assert!(is_item_granted_with_roots(dir.path(), home.path(), &task_a).expect("a granted"));
     assert!(!is_item_granted_with_roots(dir.path(), home.path(), &task_b).expect("b not granted"));
 
     let all_granted = grant_with_roots(dir.path(), home.path()).expect("grant all");
-    assert_eq!(all_granted.state, TrustState::Trusted);
     for id in &all_ids {
         assert_eq!(find_item(&all_granted, id).state, ItemState::Granted);
         assert!(is_item_granted_with_roots(dir.path(), home.path(), id).expect("granted"));
@@ -345,7 +333,6 @@ fn single_item_grant_revoke_and_cheap_is_item_granted_agree_with_status() {
 
     let after_revoke_one =
         revoke_item_with_roots(dir.path(), home.path(), &task_a).expect("revoke a");
-    assert_eq!(after_revoke_one.state, TrustState::Stale);
     assert_eq!(find_item(&after_revoke_one, &task_a).state, ItemState::New);
     assert_eq!(
         find_item(&after_revoke_one, &task_b).state,
@@ -365,8 +352,8 @@ fn single_item_grant_revoke_and_cheap_is_item_granted_agree_with_status() {
     ));
 
     let revoked_all = revoke_with_roots(dir.path(), home.path()).expect("revoke all");
-    assert_eq!(revoked_all.state, TrustState::Untrusted);
     for id in &all_ids {
+        assert_eq!(find_item(&revoked_all, id).state, ItemState::New);
         assert!(!is_item_granted_with_roots(dir.path(), home.path(), id).expect("none granted"));
     }
 }
@@ -393,7 +380,6 @@ fn removed_item_shows_as_removed_and_grant_all_deletes_record() {
     assert!(drop_record.exists());
 
     let report = status_with_roots(dir.path(), home.path()).expect("status");
-    assert_eq!(report.state, TrustState::Stale);
     assert_eq!(find_item(&report, &keep_id).state, ItemState::Granted);
     assert_eq!(find_item(&report, &drop_id).state, ItemState::Removed);
     assert!(!is_item_granted_with_roots(dir.path(), home.path(), &drop_id).expect("not granted"));
@@ -404,9 +390,9 @@ fn removed_item_shows_as_removed_and_grant_all_deletes_record() {
     ));
 
     let cleaned = grant_with_roots(dir.path(), home.path()).expect("grant all cleans removed");
-    assert_eq!(cleaned.state, TrustState::Trusted);
     assert_eq!(cleaned.items.len(), 1);
     assert_eq!(cleaned.items[0].id, keep_id);
+    assert_eq!(cleaned.items[0].state, ItemState::Granted);
     assert!(!drop_record.exists());
 }
 
@@ -428,7 +414,6 @@ fn legacy_trust_toml_grants_nothing_and_notice_fires_once_then_disappears() {
 
     let account_id = ItemId::new(ItemKind::Account, "claude");
     let report = status_with_roots(dir.path(), home.path()).expect("status");
-    assert_eq!(report.state, TrustState::Untrusted);
     assert_eq!(find_item(&report, &account_id).state, ItemState::New);
     assert!(report.legacy_notice_due);
     assert!(
@@ -595,7 +580,7 @@ fn birth_prompt_offers_summary_dismisses_and_grant_cleans_dismissal() {
 }
 
 #[test]
-fn editing_command_field_produces_config_item_diff_and_demotes_bridge() {
+fn editing_command_field_produces_config_item_diff_and_reholds_item() {
     let dir = project_with("[lsp.servers.rust]\ncommand = [\"rust-analyzer\"]\n");
     let home = tempdir().expect("home");
     grant_with_roots(dir.path(), home.path()).expect("grant");
@@ -607,7 +592,6 @@ fn editing_command_field_produces_config_item_diff_and_demotes_bridge() {
     .expect("rewrite");
 
     let report = status_with_roots(dir.path(), home.path()).expect("status");
-    assert_eq!(report.state, TrustState::Stale);
     assert!(birth_prompt_due(dir.path(), home.path()));
     let lsp_item = find_item(&report, &ItemId::new(ItemKind::Lsp, "rust"));
     assert_eq!(lsp_item.state, ItemState::Changed);
@@ -952,7 +936,6 @@ fn workflow_only_project_lifecycle_text_diff_and_d3_binary_or_large_cap() {
 
     let wf_id = ItemId::new(ItemKind::Workflow, "ship");
     let initial = status_with_roots(project.path(), home.path()).expect("status");
-    assert_eq!(initial.state, TrustState::Untrusted);
     assert_eq!(find_item(&initial, &wf_id).state, ItemState::New);
     assert_eq!(initial.workflows, vec!["ship".to_owned()]);
 
@@ -964,7 +947,7 @@ fn workflow_only_project_lifecycle_text_diff_and_d3_binary_or_large_cap() {
     assert!(!birth_prompt_due(project.path(), home.path()));
 
     let granted = grant_with_roots(project.path(), home.path()).expect("grant");
-    assert_eq!(granted.state, TrustState::Trusted);
+    assert_eq!(find_item(&granted, &wf_id).state, ItemState::Granted);
     let ws = WorkspaceId::from_project_root(project.path());
     let record = read_item_record(&item_record_path(home.path(), &ws, &wf_id))
         .expect("read record")
@@ -985,7 +968,6 @@ fn workflow_only_project_lifecycle_text_diff_and_d3_binary_or_large_cap() {
     std::fs::write(&large_path, &large_v2).expect("edit large");
 
     let changed = status_with_roots(project.path(), home.path()).expect("changed");
-    assert_eq!(changed.state, TrustState::Stale);
     let wf_report = find_item(&changed, &wf_id);
     assert_eq!(wf_report.state, ItemState::Changed);
     let Some(ItemDiff::Workflow { files: diff_files }) = &wf_report.diff else {
@@ -1013,7 +995,6 @@ fn workflow_only_project_lifecycle_text_diff_and_d3_binary_or_large_cap() {
     let removed = status_with_roots(project.path(), home.path()).expect("removed");
     assert_eq!(find_item(&removed, &wf_id).state, ItemState::Removed);
     let cleaned = grant_with_roots(project.path(), home.path()).expect("cleanup");
-    assert_eq!(cleaned.state, TrustState::NoConfig);
     assert!(cleaned.items.is_empty());
 }
 
@@ -1104,9 +1085,8 @@ fn repo_workflow_walk_follows_in_folder_symlinks_and_hashes_mode_and_fifo() {
         .recv_timeout(Duration::from_secs(2))
         .expect("must not hang on FIFO")
         .expect("grant");
-    assert_eq!(granted.state, TrustState::Trusted);
-
     let wf_id = ItemId::new(ItemKind::Workflow, "ship");
+    assert_eq!(find_item(&granted, &wf_id).state, ItemState::Granted);
     let ws = WorkspaceId::from_project_root(&project);
     let record = read_item_record(&item_record_path(home.path(), &ws, &wf_id))
         .expect("read")
@@ -1161,7 +1141,6 @@ fn definitions_only_project_lifecycle_and_text_diff() {
     let trait_id = ItemId::new(ItemKind::Trait, "concise");
 
     let initial = status_with_roots(project.path(), home.path()).expect("status");
-    assert_eq!(initial.state, TrustState::Untrusted);
     assert_eq!(
         initial.definitions,
         vec!["agents/coder.md".to_owned(), "traits/concise.md".to_owned()]
@@ -1179,7 +1158,6 @@ fn definitions_only_project_lifecycle_and_text_diff() {
     )
     .expect("edit coder");
     let changed = status_with_roots(project.path(), home.path()).expect("changed");
-    assert_eq!(changed.state, TrustState::Stale);
     assert_eq!(find_item(&changed, &trait_id).state, ItemState::Granted);
     let coder_report = find_item(&changed, &coder_id);
     assert_eq!(coder_report.state, ItemState::Changed);
@@ -1190,7 +1168,6 @@ fn definitions_only_project_lifecycle_and_text_diff() {
 
     let home_status =
         status_with_roots(project.path(), &project.path().join(".rimz")).expect("home status");
-    assert_eq!(home_status.state, TrustState::NoConfig);
     assert!(home_status.items.is_empty());
 }
 
@@ -1212,8 +1189,8 @@ fn repo_definitions_and_workflows_contain_symlinks_without_reading_outside() {
     symlink(&outside, project.join(".rimz/agents/escape.md")).expect("outside link");
 
     let granted = grant_with_roots(&project, home.path()).expect("grant");
-    assert_eq!(granted.state, TrustState::Trusted);
     let alias_id = ItemId::new(ItemKind::Agent, "alias");
+    assert_eq!(find_item(&granted, &alias_id).state, ItemState::Granted);
     assert!(is_item_granted_with_roots(&project, home.path(), &alias_id).expect("alias granted"));
     assert!(
         granted
@@ -1225,11 +1202,12 @@ fn repo_definitions_and_workflows_contain_symlinks_without_reading_outside() {
     );
 
     std::fs::write(&outside, "outside-v2").expect("edit outside");
-    assert_eq!(
-        status_with_roots(&project, home.path())
-            .expect("status")
-            .state,
-        TrustState::Trusted
+    let after_outside = status_with_roots(&project, home.path()).expect("status");
+    assert!(
+        after_outside
+            .items
+            .iter()
+            .all(|item| item.state == ItemState::Granted)
     );
 
     std::fs::write(&real, "v2\n").expect("edit real");
@@ -1603,7 +1581,7 @@ fn rimz_home_workflows_are_excluded() {
     let rimz_dir = home_project.join(".rimz");
     write_workflow_file(&home_project, "ship", "workflow.js", "");
     let status = status_with_roots(&home_project, &rimz_dir).expect("status");
-    assert_eq!(status.state, TrustState::NoConfig);
+    assert!(status.items.is_empty());
     assert!(status.workflows.is_empty());
     let listed = repo_workflow_scan_with_roots(&home_project, &rimz_dir).expect("listed");
     assert!(listed.entries.is_empty());
@@ -1622,11 +1600,14 @@ fn workflow_only_project_leaves_env_logins_and_effective_tables_unblocked() {
     let machine = crate::config::MachineConfig::default();
     let commands = crate::config::CommandsConfig::default();
 
+    let wf_id = ItemId::new(ItemKind::Workflow, "ship");
     assert_eq!(
-        status_with_roots(project.path(), home.path())
-            .expect("status")
-            .state,
-        TrustState::Untrusted
+        find_item(
+            &status_with_roots(project.path(), home.path()).expect("status"),
+            &wf_id
+        )
+        .state,
+        ItemState::New
     );
     assert_eq!(
         agent_env_with_roots(project.path(), home.path(), "claude").expect("env"),
@@ -1655,63 +1636,12 @@ fn workflow_only_project_leaves_env_logins_and_effective_tables_unblocked() {
     );
 
     assert_eq!(
-        grant_with_roots(project.path(), home.path())
-            .expect("grant")
-            .state,
-        TrustState::Trusted
-    );
-}
-
-#[test]
-fn room_trust_state_bridge_truth_table() {
-    let item = |state: ItemState, granted: bool| ItemReport {
-        id: ItemId::new(ItemKind::Task, "t"),
-        state,
-        current_digest: (state != ItemState::Removed && state != ItemState::Unreadable)
-            .then(|| "sha256:now".to_owned()),
-        granted_digest: granted.then(|| "sha256:old".to_owned()),
-        granted_at: None,
-        diff: None,
-        reason: None,
-        source_path: None,
-    };
-
-    assert_eq!(room_trust_state_bridge(&[], false), TrustState::NoConfig);
-    assert_eq!(room_trust_state_bridge(&[], true), TrustState::Untrusted);
-    assert_eq!(
-        room_trust_state_bridge(&[item(ItemState::New, false)], false),
-        TrustState::Untrusted
-    );
-    assert_eq!(
-        room_trust_state_bridge(&[item(ItemState::Granted, true)], false),
-        TrustState::Trusted
-    );
-    assert_eq!(
-        room_trust_state_bridge(&[item(ItemState::Granted, true)], true),
-        TrustState::Stale
-    );
-    assert_eq!(
-        room_trust_state_bridge(
-            &[item(ItemState::Granted, true), item(ItemState::New, false)],
-            false
-        ),
-        TrustState::Stale
-    );
-    assert_eq!(
-        room_trust_state_bridge(&[item(ItemState::Changed, true)], false),
-        TrustState::Stale
-    );
-    assert_eq!(
-        room_trust_state_bridge(&[item(ItemState::Removed, true)], false),
-        TrustState::Stale
-    );
-    assert_eq!(
-        room_trust_state_bridge(&[item(ItemState::Unreadable, false)], false),
-        TrustState::Untrusted
-    );
-    assert_eq!(
-        room_trust_state_bridge(&[item(ItemState::Unreadable, true)], false),
-        TrustState::Stale
+        find_item(
+            &grant_with_roots(project.path(), home.path()).expect("grant"),
+            &wf_id
+        )
+        .state,
+        ItemState::Granted
     );
 }
 

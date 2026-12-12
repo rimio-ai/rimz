@@ -20464,9 +20464,12 @@ fn actions_load_team_seats_reads_machine_and_trusted_project_teams_only() {
         TeamSeatLoadOutcome::NotDefined,
         "untrusted project team must not load or grant trust"
     );
-    assert_eq!(
-        rimz::trust::status(project.path()).unwrap().state,
-        rimz::trust::TrustState::Untrusted
+    assert!(
+        rimz::trust::status(project.path())
+            .unwrap()
+            .items
+            .iter()
+            .all(|item| item.state == rimz::trust::ItemState::New)
     );
 
     rimz::trust::grant(project.path()).unwrap();
@@ -20771,9 +20774,12 @@ fn launch_setup_loads_machine_and_trusted_project_teams_ordered_by_frecency() {
     );
     let untrusted_names: Vec<&str> = untrusted.teams.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(untrusted_names, vec!["zeta", "forge", "alpha", "peer"]);
-    assert_eq!(
-        rimz::trust::status(project.path()).unwrap().state,
-        rimz::trust::TrustState::Untrusted,
+    assert!(
+        rimz::trust::status(project.path())
+            .unwrap()
+            .items
+            .iter()
+            .all(|item| item.state == rimz::trust::ItemState::New),
         "palette launch_setup must never grant trust"
     );
 

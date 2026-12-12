@@ -36,7 +36,7 @@ pub struct Arming {
 impl Arming {
     fn default_for(source: TaskSource) -> Self {
         Self {
-            enabled: !matches!(source, TaskSource::Project { .. }),
+            enabled: source != TaskSource::Project,
             at: None,
             pause_until: None,
             strikes: None,
@@ -181,16 +181,13 @@ pub(super) fn effective_last_fire(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::trust::TrustState;
 
     fn ts(second: i64) -> Timestamp {
         Timestamp::from_second(second).expect("timestamp")
     }
 
     fn project() -> TaskSource {
-        TaskSource::Project {
-            state: TrustState::Trusted,
-        }
+        TaskSource::Project
     }
 
     fn record(enabled: bool) -> Arming {

@@ -9,7 +9,7 @@ use rimz::agents::TurnPhase;
 use rimz::agents::account::ProviderStatus;
 use rimz::store::message::MessageStatus;
 use rimz::store::run::RunStatus;
-use rimz::trust::{ItemState, TrustState};
+use rimz::trust::ItemState;
 
 use super::palette;
 
@@ -150,17 +150,6 @@ pub(crate) fn message(status: MessageStatus) -> anstyle::Style {
         | MessageStatus::Abandoned
         | MessageStatus::Expired => role(StateRole::Waiting),
         MessageStatus::Canceled | MessageStatus::Archived => role(StateRole::Neutral),
-    }
-}
-
-/// A project's executable-surface trust state. `Stale` reads as an alarm: the
-/// surface drifted since the grant, the one state worth a second look.
-pub(crate) fn trust(state: TrustState) -> anstyle::Style {
-    match state {
-        TrustState::Trusted => role(StateRole::Success),
-        TrustState::Stale => role(StateRole::Failed),
-        TrustState::Untrusted => role(StateRole::Waiting),
-        TrustState::NoConfig => role(StateRole::Neutral),
     }
 }
 

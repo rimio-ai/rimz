@@ -19,6 +19,7 @@ fn timed(name: &str, entry: TaskEntry, arming: Option<Arming>, last: Option<Time
     let timing = schedule::TaskTiming::evaluate(
         &schedule::parse_trigger(name, &entry),
         TaskSource::Config,
+        None,
         last,
         arming.as_ref(),
         &now().to_zoned_datetime(TimeZone::UTC),
@@ -166,6 +167,7 @@ fn mock(needs_you: bool) -> Room {
                 },
             ),
             TaskSource::Config,
+            None,
             None,
             None,
             &now().to_zoned_datetime(TimeZone::UTC),

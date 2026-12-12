@@ -1891,17 +1891,13 @@ pub(super) fn workspace_runnable_tasks(
     project_root: Option<&Path>,
 ) -> BTreeMap<String, LoadedTask> {
     workspace_tasks(
-        TaskCatalog::load_lenient(project_root).runnable().clone(),
+        TaskCatalog::load_lenient(project_root).visible().clone(),
         &runtime.workspace_id,
     )
 }
 
 pub(super) fn is_untrusted(task: &LoadedTask) -> bool {
-    matches!(
-        task.source(),
-        super::catalog::TaskSource::Project { state }
-            if state != crate::trust::TrustState::Trusted
-    )
+    task.is_held()
 }
 
 fn workspace_tasks(

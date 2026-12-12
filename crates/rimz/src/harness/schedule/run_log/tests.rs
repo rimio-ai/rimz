@@ -1284,7 +1284,7 @@ fn one_fire_keys_its_running_and_report_rows_at_one_checkout() {
 /// binding key and id.
 fn bind(root: &Path, name: &str) -> (String, TaskId) {
     let catalog = super::super::catalog::TaskCatalog::load_lenient(Some(root));
-    let binding = catalog.for_run(name).unwrap().binding(name);
+    let binding = catalog.visible()[name].binding(name);
     let id =
         super::super::task_record_store::mutate(|records| records.mint(&binding, Timestamp::now()))
             .unwrap();

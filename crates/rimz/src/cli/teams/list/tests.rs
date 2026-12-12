@@ -359,12 +359,7 @@ fn team_signal_report_matches_origin_and_session() {
         let instance = instance.parse().unwrap();
         assert!(live_signal("binding", &entry, TaskSource::Instance, &instance, &agent).is_none());
     }
-    for source in [
-        TaskSource::Config,
-        TaskSource::Project {
-            state: rimz::trust::TrustState::Trusted,
-        },
-    ] {
+    for source in [TaskSource::Config, TaskSource::Project] {
         assert!(
             live_signal(
                 "binding",

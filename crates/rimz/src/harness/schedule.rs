@@ -831,7 +831,7 @@ pub struct TaskTiming {
 /// Current schedule state before CLI presentation and live run-lock overlays.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TaskTimingState {
-    Blocked(crate::trust::TrustState),
+    Blocked(crate::trust::HeldItemRefusal),
     Disabled(arming::DisabledReason),
     Paused(Timestamp),
     Invalid,
@@ -1005,6 +1005,7 @@ impl TaskTiming {
     pub fn evaluate(
         parsed: &Result<ParsedTrigger, ScheduleErr>,
         source: catalog::TaskSource,
+        held: Option<&crate::trust::HeldItemRefusal>,
         last_fire: Option<Timestamp>,
         arming: Option<&arming::Arming>,
         now: &ZonedDateTime,
@@ -1040,8 +1041,8 @@ impl TaskTiming {
         };
         let state = if matches!(parsed, Err(ScheduleErr::Refused(_))) {
             TaskTimingState::Invalid
-        } else if let Some(state) = source.blocked_state() {
-            TaskTimingState::Blocked(state)
+        } else if let Some(refusal) = held {
+            TaskTimingState::Blocked(refusal.clone())
         } else {
             match arm_state {
                 arming::ArmState::Disabled(reason) => TaskTimingState::Disabled(reason),

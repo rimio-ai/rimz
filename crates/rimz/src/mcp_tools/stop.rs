@@ -104,7 +104,7 @@ pub(super) fn stop(tools: &Tools, args: &StopArgs) -> Result<Answer, Failure> {
         Named::Schedule { booked_by } => {
             let catalog = TaskCatalog::load(Some(&root))?;
             let (removed, alive) = catalog.remove_keeping_runs(name, &booked_by, audit.iter())?;
-            if removed.changed() {
+            if removed.changed {
                 Stopped {
                     still_running: Some(
                         alive

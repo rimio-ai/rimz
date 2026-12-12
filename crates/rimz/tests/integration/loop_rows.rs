@@ -1255,7 +1255,8 @@ fn project_task_with_auto_approve_respects_trust_gate_and_launches_auto_approve(
         );
         let blocked_err = String::from_utf8_lossy(&blocked.stderr);
         assert!(
-            blocked_err.contains("untrusted"),
+            blocked_err.contains("is held (new)")
+                && blocked_err.contains(&format!("rimz trust grant task:{name}")),
             "{name}: expected trust refusal, got: {blocked_err}"
         );
 

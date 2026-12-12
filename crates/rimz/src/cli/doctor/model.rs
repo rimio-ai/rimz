@@ -1,7 +1,7 @@
 //! The `rimz doctor` report as pure data: one [`DoctorReport`] assembled by the
 //! `collect_*` functions in the sibling modules, then either serialized to JSON
 //! or handed to [`super::render`] for the human report. Typed states (a `false`
-//! `fits`, a `TrustState::Stale`, a `HookStatus::NotInstalled`) carry the verdict;
+//! `fits`, an `ItemState::Changed`, a `HookStatus::NotInstalled`) carry the verdict;
 //! the glyph-and-color mapping lives entirely in the renderer.
 
 use std::path::PathBuf;

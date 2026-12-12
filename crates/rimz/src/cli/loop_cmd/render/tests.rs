@@ -42,6 +42,7 @@ fn show_view(each_worktree: bool) -> ShowView {
         TaskSource::Config,
         None,
         None,
+        None,
         &now.to_zoned_datetime(jiff::tz::TimeZone::UTC),
     );
     let mut failed = record(20, LoopRunResult::Errored);
@@ -52,6 +53,7 @@ fn show_view(each_worktree: bool) -> ShowView {
         kind: schedule::TaskKind::Routine,
         entry,
         source: TaskSource::Config,
+        held: None,
         timing,
         now_zoned: now.to_zoned_datetime(jiff::tz::TimeZone::UTC),
         records: vec![failed],
@@ -447,6 +449,7 @@ fn show_header_names_kind_checkout_and_condition_progress_once() {
     view.timing = schedule::TaskTiming::evaluate(
         schedule::TaskShape::compile("sweep", &view.entry).trigger(),
         TaskSource::Config,
+        None,
         Some(view.now_zoned.timestamp()),
         None,
         &view.now_zoned,
@@ -477,6 +480,7 @@ fn show_keeps_grouped_condition_and_hold_once_for_each_scope() {
         view.timing = schedule::TaskTiming::evaluate(
             schedule::TaskShape::compile("sweep", &view.entry).trigger(),
             TaskSource::Config,
+            None,
             None,
             None,
             &view.now_zoned,
@@ -917,6 +921,7 @@ fn worktrees_repeated_key_readings_have_no_leaf_glyph() {
         view.source,
         None,
         None,
+        None,
         &view.now_zoned,
     );
     view.room_is_open = true;
@@ -944,6 +949,7 @@ fn negated_leaf_glyphs_and_short_read_through_the_negation() {
     view.timing = schedule::TaskTiming::evaluate(
         schedule::TaskShape::compile("sweep", &view.entry).trigger(),
         view.source,
+        None,
         None,
         None,
         &view.now_zoned,
@@ -1356,9 +1362,13 @@ fn worktrees_json_preserves_the_full_accepted_hold_duration() {
 #[test]
 fn show_facts_follow_the_reference_order() {
     let mut view = show_view(false);
-    view.source = TaskSource::Project {
-        state: rimz::trust::TrustState::Untrusted,
-    };
+    view.source = TaskSource::Project;
+    view.held = Some(rimz::trust::HeldItemRefusal::direct(
+        rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "sweep"),
+        rimz::trust::ItemState::New,
+        None,
+        None,
+    ));
     view.entry.label = Some("repair the build".into());
     view.entry.dir = Some("/repo/lane".into());
     view.strike_count = 1;
@@ -1727,6 +1737,7 @@ fn true_condition_without_hold_renders_due() {
     let timing = schedule::TaskTiming::evaluate(
         &parsed,
         schedule::catalog::TaskSource::Config,
+        None,
         Some(now),
         None,
         &now.to_zoned_datetime(jiff::tz::TimeZone::UTC),
@@ -1763,6 +1774,7 @@ fn closed_room_forge_condition_shows_unknown_on_unread_keys() {
     let timing = schedule::TaskTiming::evaluate(
         &parsed,
         schedule::catalog::TaskSource::Config,
+        None,
         Some(now),
         None,
         &now.to_zoned_datetime(jiff::tz::TimeZone::UTC),
@@ -2713,25 +2725,29 @@ fn team_source_label_requires_an_instance_row() {
         team: Some("forge#feat-x".parse().unwrap()),
         ..TaskEntry::default()
     };
+    let held = rimz::trust::HeldItemRefusal::direct(
+        rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "nightly"),
+        rimz::trust::ItemState::New,
+        None,
+        None,
+    );
     assert_eq!(
-        source_description(TaskSource::Instance, &entry),
+        source_description(TaskSource::Instance, None, &entry),
         "team forge#feat-x"
     );
-    assert_eq!(source_description(TaskSource::Config, &entry), "machine");
     assert_eq!(
-        source_description(
-            TaskSource::Project {
-                state: TrustState::Untrusted
-            },
-            &entry
-        ),
-        "project · untrusted"
+        source_description(TaskSource::Config, None, &entry),
+        "machine"
     );
     assert_eq!(
-        source_description(TaskSource::Instance, &TaskEntry::default()),
+        source_description(TaskSource::Project, Some(&held), &entry),
+        "project · new"
+    );
+    assert_eq!(
+        source_description(TaskSource::Instance, None, &TaskEntry::default()),
         "state"
     );
-    assert!(source_detail(TaskSource::Instance, &entry).starts_with("team forge#feat-x — "));
+    assert!(source_detail(TaskSource::Instance, None, &entry).starts_with("team forge#feat-x — "));
 }
 
 #[test]
@@ -2740,25 +2756,26 @@ fn source_detail_names_definition_path() {
         root: PathBuf::from("/repo"),
         ..TaskEntry::default()
     };
+    let held = rimz::trust::HeldItemRefusal::direct(
+        rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "nightly"),
+        rimz::trust::ItemState::New,
+        None,
+        None,
+    );
 
     assert_eq!(
-        source_detail(TaskSource::Config, &entry),
+        source_detail(TaskSource::Config, None, &entry),
         format!(
             "machine — {}",
             ui::home_relative(MachineConfig::loop_path().to_string_lossy().as_ref())
         )
     );
     assert_eq!(
-        source_detail(
-            TaskSource::Project {
-                state: TrustState::Untrusted
-            },
-            &entry,
-        ),
-        "project · untrusted — /repo/.rimz/config.toml"
+        source_detail(TaskSource::Project, Some(&held), &entry),
+        "project · new — /repo/.rimz/config.toml"
     );
     assert_eq!(
-        source_detail(TaskSource::Instance, &entry),
+        source_detail(TaskSource::Instance, None, &entry),
         format!(
             "state — {}",
             ui::home_relative(
@@ -2775,14 +2792,20 @@ fn source_detail_names_definition_path() {
 
 #[test]
 fn blocked_project_rendering_names_the_gate_and_fix() {
+    let refusal = rimz::trust::HeldItemRefusal::direct(
+        rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "nightly"),
+        rimz::trust::ItemState::New,
+        None,
+        None,
+    );
     assert_eq!(
-        blocked_notice(TrustState::Untrusted),
-        "project trust is untrusted — review with `rimz trust`, approve with `rimz trust grant`"
+        blocked_notice(&refusal),
+        "repository item task:nightly is held (new); run `rimz trust grant task:nightly`"
     );
 }
 
 fn interval_timing(
-    blocked: Option<TrustState>,
+    blocked: Option<&rimz::trust::HeldItemRefusal>,
     last_fire: Option<Timestamp>,
     arming: Option<&Arming>,
     now: Timestamp,
@@ -2795,7 +2818,12 @@ fn interval_timing(
     };
     schedule::TaskTiming::evaluate(
         schedule::TaskShape::compile("task", &entry).trigger(),
-        blocked.map_or(TaskSource::Config, |state| TaskSource::Project { state }),
+        if blocked.is_some() {
+            TaskSource::Project
+        } else {
+            TaskSource::Config
+        },
+        blocked,
         last_fire,
         arming,
         &now.to_zoned_datetime(jiff::tz::TimeZone::UTC),
@@ -2816,6 +2844,7 @@ fn signal_timing_renders_trigger_matches_and_listening_state() {
     let timing = schedule::TaskTiming::evaluate(
         schedule::TaskShape::compile("task", &entry).trigger(),
         TaskSource::Config,
+        None,
         None,
         None,
         &now.to_zoned_datetime(jiff::tz::TimeZone::UTC),
@@ -2956,7 +2985,13 @@ fn show_headline_keeps_blocked_before_pause() {
         pause_until: Timestamp::from_second(10_300).ok(),
         strikes: None,
     };
-    let timing = interval_timing(Some(TrustState::Untrusted), None, Some(&pause), now);
+    let held = rimz::trust::HeldItemRefusal::direct(
+        rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "task"),
+        rimz::trust::ItemState::New,
+        None,
+        None,
+    );
+    let timing = interval_timing(Some(&held), None, Some(&pause), now);
     let mut out = Vec::new();
 
     write_show_headline(

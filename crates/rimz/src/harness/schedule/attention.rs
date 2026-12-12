@@ -135,10 +135,10 @@ pub fn decide(facts: &Facts<'_>) -> Option<(Attention, String)> {
     if let Err(error @ ScheduleErr::Refused(_)) = task.trigger() {
         return Some((Attention::Invalid, format!("invalid: {error}")));
     }
-    if let Some(state) = task.source().blocked_state() {
+    if let Some(refusal) = task.held() {
         return Some((
             Attention::Blocked,
-            format!("blocked · project {}", state.as_str()),
+            format!("blocked · {}", held_attention_label(refusal)),
         ));
     }
     if let Err(error) = task.trigger() {
@@ -187,6 +187,22 @@ pub fn decide(facts: &Facts<'_>) -> Option<(Attention, String)> {
         return Some((Attention::Lost, format!("watcher gone{wake}")));
     }
     None
+}
+
+fn held_attention_label(refusal: &crate::trust::HeldItemRefusal) -> String {
+    if refusal.requested().is_some() {
+        format!(
+            "reaches {} {}",
+            refusal.held().display_escaped(),
+            refusal.state().as_str()
+        )
+    } else {
+        format!(
+            "{} {}",
+            refusal.held().display_escaped(),
+            refusal.state().as_str()
+        )
+    }
 }
 
 /// The key of the closed pull request an unfired one-off waits on, when the condition
@@ -752,6 +768,7 @@ impl<'a> RoomReader<'a> {
         let timing = TaskTiming::evaluate(
             task.trigger(),
             task.source(),
+            task.held(),
             stamp(stamps, self.records, &key, name).copied(),
             record.and_then(|(_, record)| record.arming.as_ref()),
             self.now,

@@ -236,7 +236,7 @@ pub fn run_watcher(store: &Store, workspace: &ResolvedWorkspace, name: &str) -> 
         return Ok(());
     };
     let catalog = TaskCatalog::load(Some(&workspace.project_root))?;
-    let Some(task) = catalog.for_run(name) else {
+    let Some(task) = catalog.watcher_for(name) else {
         anyhow::bail!("no wait named {name} in the catalog");
     };
     if task.entry().resolved_root() != workspace.project_root {

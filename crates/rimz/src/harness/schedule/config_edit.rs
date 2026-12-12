@@ -8,7 +8,6 @@ use toml_edit::{DocumentMut, Item, Table};
 use crate::config::{MachineConfig, TaskEntry, remove_keeping_comments, set_item_keeping_comments};
 use crate::disk::atomic::write_bytes_atomically;
 use crate::disk::paths::{agents_home, holds_rimz_home, rimz_home};
-use crate::trust::TrustState;
 
 const PROJECT_CONFIG_REL: &str = ".rimz/config.toml";
 const EDIT_LOCK: &str = "task-edit.lock";
@@ -89,13 +88,9 @@ impl TaskStore<'_> {
                 }
                 let value = toml::from_str::<toml::Value>(rendered)
                     .with_context(|| format!("parsing {}", path.display()))?;
-                let loaded = crate::config::effective::project_tasks_from_value(
-                    project_root,
-                    &path,
-                    TrustState::Untrusted,
-                    &value,
-                )
-                .with_context(|| format!("validating project `tasks.{name}`"))?;
+                let loaded =
+                    crate::config::effective::project_tasks_from_value(project_root, &path, &value)
+                        .with_context(|| format!("validating project `tasks.{name}`"))?;
                 if let Some(refused) = loaded
                     .as_ref()
                     .and_then(|loaded| loaded.tasks.0.get(name))
@@ -107,6 +102,21 @@ impl TaskStore<'_> {
         }
         Ok(())
     }
+}
+
+pub(super) fn has_project_row(project_root: &Path, name: &str) -> Result<bool> {
+    let store = TaskStore::Project(project_root);
+    let text = store.read_text()?;
+    if text.trim().is_empty() {
+        return Ok(false);
+    }
+    let path = store.path();
+    let value = toml::from_str::<toml::Value>(&text)
+        .with_context(|| format!("parsing {}", path.display()))?;
+    Ok(value
+        .get("tasks")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|tasks| tasks.contains_key(name)))
 }
 
 pub(super) fn set_entry(store: TaskStore<'_>, name: &str, entry: &TaskEntry) -> Result<()> {
@@ -669,7 +679,6 @@ subscribe = [{ signal = "ci.failed", match = { branch = "feature" }, prompt = "r
                 let project = crate::config::effective::project_tasks_from_value(
                     Path::new("/repo"),
                     Path::new("/repo/.rimz/config.toml"),
-                    TrustState::Trusted,
                     &value,
                 )
                 .unwrap()

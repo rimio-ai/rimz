@@ -3040,9 +3040,14 @@ fn consumed_watch_row_clears_verdict_and_skips_elder_recovery() {
     // Simulate an elder tick that loaded the catalog right before the watcher's own `loop run`
     // consumed the row and released the watch lock.
     let catalog = TaskCatalog::load_room_lenient(root.path(), &paths);
-    let tasks = catalog.runnable().clone();
+    let tasks = catalog.visible().clone();
     assert!(tasks.contains_key(WATCHED));
-    assert!(catalog.consume_scheduled(WATCHED).unwrap().changed());
+    assert!(
+        catalog
+            .consume_task(WATCHED, &tasks[WATCHED])
+            .unwrap()
+            .changed
+    );
     assert!(
         !super::super::signal::wait_verdict_path(&output).exists(),
         "consuming a watched row must clear its verdict.json"
@@ -3442,9 +3447,7 @@ fn project_task_stays_held_until_enable_and_does_not_replay() {
             cron: Some("*/5 * * * *".to_owned()),
             ..TaskEntry::default()
         },
-        TaskSource::Project {
-            state: crate::trust::TrustState::Trusted,
-        },
+        TaskSource::Project,
     );
 
     assert_eq!(

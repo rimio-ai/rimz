@@ -37,14 +37,14 @@ use rimz::harness::schedule::wait::WindowAccount;
 use rimz::harness::schedule::{
     self, TaskAction, TaskActionKind,
     arming::{self, ArmState, Arming, DisabledReason},
-    catalog::{LoadedTask, TaskCatalog, TaskSource},
+    catalog::{LoadedTask, ProjectTrustMutation, TaskCatalog, TaskSource},
     strikes,
     task_record::{self, TaskRecords},
 };
 use rimz::harness::task_login::task_login;
 use rimz::sidebar::fresh_sidebar_present;
 use rimz::store::message::DeliveryGate;
-use rimz::trust::{self, TrustState};
+use rimz::trust;
 use rimz::utils::time::parse_compact_duration;
 use rimz::workspace::WorkspaceResolver;
 
@@ -482,10 +482,6 @@ pub fn run(args: LoopArgs, globals: &GlobalFlags) -> Result<()> {
 
 // ---- add / remove -----------------------------------------------------------
 
-fn project_config_path(project_root: &Path) -> PathBuf {
-    schedule::catalog::project_config_path(project_root)
-}
-
 fn project_root_for_globals(globals: &GlobalFlags) -> Option<PathBuf> {
     let workspace = match WorkspaceResolver::resolve(".", globals.root.clone()) {
         Ok(workspace) => workspace,
@@ -629,8 +625,14 @@ fn observe_task_timing(
     now_zoned: &jiff::ZonedDateTime,
 ) -> schedule::TaskTiming {
     let last_fire = schedule::attention::stamp(stamps, records, key, name).copied();
-    let timing =
-        schedule::TaskTiming::evaluate(task.trigger(), task.source(), last_fire, arming, now_zoned);
+    let timing = schedule::TaskTiming::evaluate(
+        task.trigger(),
+        task.source(),
+        task.held(),
+        last_fire,
+        arming,
+        now_zoned,
+    );
     condition::observe((key, name), task.entry(), timing, now_zoned.timestamp())
 }
 
@@ -655,47 +657,34 @@ fn task_next_fire_text(
 
 fn finish_project_mutation(
     out: &mut impl Write,
-    project_root: &Path,
+    trust: &ProjectTrustMutation,
     task_added: bool,
-    pre_state: TrustState,
 ) -> Result<()> {
-    if crate::cli::trust::regrant_own_mutation(project_root, pre_state)? {
-        if task_added {
+    match trust {
+        ProjectTrustMutation::Granted => {
             writeln!(out, "trust: granted — task enabled and ready to fire")?;
-        } else {
+        }
+        ProjectTrustMutation::Kept => {
             writeln!(out, "trust: kept")?;
         }
-        return Ok(());
-    }
-    if std::io::stdin().is_terminal()
-        && crate::cli::trust::offer_inline_grant(project_root, "grant trust now?")?
-    {
-        if task_added {
-            writeln!(out, "trust: granted — task enabled and ready to fire")?;
+        ProjectTrustMutation::Held { project_root, item } => {
+            if std::io::stdin().is_terminal()
+                && let Some(offer) = trust::item_offer(project_root, std::slice::from_ref(item))?
+                && crate::cli::trust::offer_inline_grant(&offer, "grant trust now?")?
+            {
+                if task_added {
+                    writeln!(out, "trust: granted — task enabled and ready to fire")?;
+                }
+                return Ok(());
+            }
+            let selector = item.display_escaped();
+            writeln!(
+                out,
+                "trust: held — {selector} stays inert until you run `rimz trust grant {selector}` (review with `rimz trust`)"
+            )?;
         }
-        return Ok(());
     }
-    let state = trust::status(project_root)
-        .context("reading trust state after project task change")?
-        .state;
-    writeln!(
-        out,
-        "trust: {} — project tasks stay inert until you run `rimz trust grant` (review with `rimz trust`)",
-        state.as_str()
-    )?;
     Ok(())
-}
-
-fn block_untrusted_project_task(name: &str, entry: &TaskEntry, source: TaskSource) -> Result<()> {
-    let Some(state) = source.blocked_state() else {
-        return Ok(());
-    };
-    bail!(
-        "loop task `{name}` is blocked — project trust is {state}\nconfigured in {path}\n{fix}",
-        path = project_config_path(&entry.root).display(),
-        state = state.as_str(),
-        fix = trust::blocked_fix(state),
-    )
 }
 
 fn pause_until_text(until: Timestamp, now: Timestamp) -> String {
