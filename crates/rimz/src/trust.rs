@@ -174,7 +174,6 @@ pub struct SurfaceSummary {
     pub accounts: Vec<String>,
     pub definitions: Vec<String>,
     pub workflows: Vec<String>,
-    pub hooks: usize,
 }
 
 /// Trust state and claiming repository workflow folders (`name -> dir`) at a project root.
@@ -262,7 +261,6 @@ impl SurfaceSummary {
                 .collect(),
             definitions: Vec::new(),
             workflows: Vec::new(),
-            hooks: config.hooks.len(),
         }
     }
 }
@@ -1291,8 +1289,6 @@ pub struct ProjectConfig {
     packs: Option<toml::Value>,
     pub agents: ProjectAgents,
     pub tasks: BTreeMap<String, ProjectTask>,
-    pub hooks: Vec<HookConfig>,
-    pub env: BTreeMap<String, String>,
     /// `[accounts] <kind> = "<name>"`: which provider account a fresh room
     /// launches into. Hashed because it redirects every agent's credentials.
     pub accounts: RoomLogins,
@@ -1338,7 +1334,6 @@ pub struct ProjectAgentsTable {}
 #[serde(default)]
 pub struct AgentConfig {
     pub name: String,
-    pub launch_command: Option<String>,
     pub env: BTreeMap<String, String>,
 }
 
@@ -1372,13 +1367,6 @@ pub struct ProjectTask {
     pub deadline: Option<Timestamp>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct HookConfig {
-    pub event: String,
-    pub command: String,
-}
-
 /// Canonical projection of [`ProjectConfig`], repository Markdown definition
 /// files, and claiming repository workflows into just the fields and file
 /// digests the trust hash covers. Serialized as JSON so the byte order is
@@ -1394,8 +1382,8 @@ struct ExecutableSurface<'a> {
     profiles: [(); 0],
     teams: [(); 0],
     tasks: Vec<ExecutableTask<'a>>,
-    hooks: Vec<ExecutableHook<'a>>,
-    env: &'a BTreeMap<String, String>,
+    hooks: [(); 0],
+    env: BTreeMap<(), ()>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     accounts: &'a RoomLogins,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -1416,14 +1404,8 @@ struct ExecutableLspServer<'a> {
 #[derive(Serialize)]
 struct ExecutableAgent<'a> {
     name: &'a str,
-    launch_command: Option<&'a str>,
+    launch_command: Option<()>,
     env: &'a BTreeMap<String, String>,
-}
-
-#[derive(Serialize)]
-struct ExecutableHook<'a> {
-    event: &'a str,
-    command: &'a str,
 }
 
 #[derive(Serialize)]
@@ -1484,7 +1466,7 @@ impl<'a> ExecutableSurface<'a> {
                 .iter()
                 .map(|a| ExecutableAgent {
                     name: a.name.as_str(),
-                    launch_command: a.launch_command.as_deref(),
+                    launch_command: None,
                     env: &a.env,
                 })
                 .collect(),
@@ -1512,15 +1494,8 @@ impl<'a> ExecutableSurface<'a> {
                     repeat: task.repeat.as_ref(),
                 })
                 .collect(),
-            hooks: config
-                .hooks
-                .iter()
-                .map(|h| ExecutableHook {
-                    event: h.event.as_str(),
-                    command: h.command.as_str(),
-                })
-                .collect(),
-            env: &config.env,
+            hooks: [],
+            env: BTreeMap::new(),
             accounts: &config.accounts,
             definitions,
             workflows,

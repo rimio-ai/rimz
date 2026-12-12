@@ -21,8 +21,6 @@ fn project_key_bindings_do_not_enter_the_executable_surface() {
         executable_surface_hash(&baseline),
         executable_surface_hash(&configured)
     );
-    assert!(configured.hooks.is_empty());
-    assert!(configured.env.is_empty());
 }
 
 fn birth_prompt_due(project_root: &Path, config_root: &Path) -> bool {
@@ -84,7 +82,7 @@ fn folder_trust_project_grant_preserves_dismissal_without_project_config() {
 
 #[test]
 fn folder_trust_dismissals_accumulate_kinds_and_survive_project_regrant() {
-    let project = project_with("[[hooks]]\nevent = 'PreToolUse'\ncommand = 'rimz hooks claude'\n");
+    let project = project_with("[accounts]\nclaude = 'work'\n");
     let home = tempdir().unwrap();
     assert!(read_folder_trust_dismissal(project.path(), home.path()).is_empty());
     write_folder_trust_dismissal(project.path(), home.path(), &["codex".to_owned()]).unwrap();
@@ -113,7 +111,7 @@ fn folder_trust_dismissals_accumulate_kinds_and_survive_project_regrant() {
 
 #[test]
 fn fresh_config_reports_untrusted() {
-    let dir = project_with("[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n");
+    let dir = project_with("[accounts]\nclaude = \"work\"\n");
     let config = tempdir().expect("config root");
     let report = status_with_roots(dir.path(), config.path()).expect("status");
     assert_eq!(report.state, TrustState::Untrusted);
@@ -124,7 +122,7 @@ fn fresh_config_reports_untrusted() {
 #[test]
 fn birth_prompt_offers_current_hash_and_summary_for_untrusted_config() {
     let dir = project_with(
-        "[tasks.sync]\nargs = [\"git\", \"pull\"]\ntimeout = \"5m\"\nevery = \"1h\"\n\n[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n",
+        "[tasks.sync]\nargs = [\"git\", \"pull\"]\ntimeout = \"5m\"\nevery = \"1h\"\n",
     );
     write_definition_file(
         dir.path(),
@@ -148,12 +146,11 @@ fn birth_prompt_offers_current_hash_and_summary_for_untrusted_config() {
         offer.summary.definitions,
         vec!["agents/planner.md".to_owned(), "teams/review.md".to_owned()]
     );
-    assert_eq!(offer.summary.hooks, 1);
 }
 
 #[test]
 fn birth_prompt_dismissal_suppresses_until_surface_changes_and_grant_cleans_it() {
-    let dir = project_with("[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n");
+    let dir = project_with("[accounts]\nclaude = \"work\"\n");
     let config = tempdir().expect("config root");
     let dismissal_path =
         birth_prompt_path(config.path(), &WorkspaceId::from_project_root(dir.path()));
@@ -168,7 +165,7 @@ fn birth_prompt_dismissal_suppresses_until_surface_changes_and_grant_cleans_it()
 
     std::fs::write(
         dir.path().join(CONFIG_REL),
-        "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks codex\"\n",
+        "[accounts]\nclaude = \"personal\"\n",
     )
     .expect("rewrite");
     assert!(birth_prompt_due(dir.path(), config.path()));
@@ -179,7 +176,7 @@ fn birth_prompt_dismissal_suppresses_until_surface_changes_and_grant_cleans_it()
 
 #[test]
 fn grant_pins_hash_and_returns_trusted() {
-    let dir = project_with("[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n");
+    let dir = project_with("[accounts]\nclaude = \"work\"\n");
     let config = tempdir().expect("config root");
     let granted = grant_with_roots(dir.path(), config.path()).expect("grant");
     assert_eq!(granted.state, TrustState::Trusted);
@@ -192,13 +189,13 @@ fn grant_pins_hash_and_returns_trusted() {
 
 #[test]
 fn editing_command_field_demotes_to_stale() {
-    let dir = project_with("[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n");
+    let dir = project_with("[lsp.servers.rust]\ncommand = [\"rust-analyzer\"]\n");
     let config = tempdir().expect("config root");
     grant_with_roots(dir.path(), config.path()).expect("grant");
 
     std::fs::write(
         dir.path().join(".rimz/config.toml"),
-        "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks codex\"\n",
+        "[lsp.servers.rust]\ncommand = [\"other-lsp\"]\n",
     )
     .expect("rewrite");
 
@@ -211,9 +208,15 @@ fn editing_command_field_demotes_to_stale() {
         .expect("stale status should explain changed fields");
     assert!(entries.iter().any(|entry| {
         entry.kind == SurfaceDiffKind::Changed
-            && entry.path == vec!["hooks".to_owned(), "[0]".to_owned(), "command".to_owned()]
-            && entry.granted == Some(serde_json::json!("rimz hooks claude"))
-            && entry.current == Some(serde_json::json!("rimz hooks codex"))
+            && entry.path
+                == vec![
+                    "lsp_servers".to_owned(),
+                    "[0]".to_owned(),
+                    "command".to_owned(),
+                    "[0]".to_owned(),
+                ]
+            && entry.granted == Some(serde_json::json!("rust-analyzer"))
+            && entry.current == Some(serde_json::json!("other-lsp"))
     }));
 }
 
@@ -250,10 +253,10 @@ fn retired_toml_profile_and_team_rows_do_not_enter_the_trust_hash() {
 #[test]
 fn unknown_non_command_field_does_not_change_hash() {
     let base = project_with(
-        "display_name = \"Query Engine\"\n\n[profiles.x]\nharness = \"claude\"\n\n[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n",
+        "display_name = \"Query Engine\"\n\n[profiles.x]\nharness = \"claude\"\n\n[accounts]\nclaude = \"work\"\n",
     );
     let extra = project_with(
-        "display_name = \"Query Engine dev\"\nsidebar = true\n\n[profiles.x]\nharness = \"claude\"\nsubagents = [\"explorer\"]\n\n[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n\n[packs]\nexpect = ['crew/crew']\n",
+        "display_name = \"Query Engine dev\"\nsidebar = true\n\n[profiles.x]\nharness = \"claude\"\nsubagents = [\"explorer\"]\n\n[accounts]\nclaude = \"work\"\n\n[packs]\nexpect = ['crew/crew']\n",
     );
     let a = read_project_config(&base.path().join(CONFIG_REL))
         .expect("read base")
@@ -292,7 +295,7 @@ fn packs_content_reads_before_trust_without_affecting_grants() {
         assert_eq!(unchanged.current_hash, granted_hash);
         std::fs::write(
             project.path().join(CONFIG_REL),
-            format!("{text}\n[env]\nCHANGED = 'true'\n"),
+            format!("{text}\n[accounts]\nclaude = 'work'\n"),
         )
         .unwrap();
         assert_eq!(
@@ -495,9 +498,9 @@ fn project_worktree_hooks_do_not_enter_trust_hash() {
 
 #[test]
 fn project_notifications_do_not_enter_trust_hash() {
-    let base = project_with("[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n");
+    let base = project_with("[accounts]\nclaude = \"work\"\n");
     let extra = project_with(
-        "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n\n[notifications]\ntitle = \"{{task}}\"\n[[notifications.handler]]\ncommand = \"ntfy publish rimz {{body}}\"\n",
+        "[accounts]\nclaude = \"work\"\n\n[notifications]\ntitle = \"{{task}}\"\n[[notifications.handler]]\ncommand = \"ntfy publish rimz {{body}}\"\n",
     );
     let a = read_project_config(&base.path().join(CONFIG_REL))
         .expect("read base")
@@ -510,7 +513,7 @@ fn project_notifications_do_not_enter_trust_hash() {
 
 #[test]
 fn revoke_drops_record_and_returns_untrusted() {
-    let dir = project_with("[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks\"\n");
+    let dir = project_with("[accounts]\nclaude = \"work\"\n");
     let config = tempdir().expect("config root");
     grant_with_roots(dir.path(), config.path()).expect("grant");
     let revoked = revoke_with_roots(dir.path(), config.path()).expect("revoke");
@@ -537,19 +540,19 @@ fn project_layout_table_fails_naming_what_replaced_it() {
 
 #[test]
 fn grant_record_stores_canonical_surface_json() {
-    let dir = project_with("[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n");
+    let dir = project_with("[accounts]\nclaude = \"work\"\n");
     let config = tempdir().expect("config root");
     let granted = grant_with_roots(dir.path(), config.path()).expect("grant");
     let record = read_trust_record(&granted.record_path)
         .expect("read trust record")
         .expect("record present");
     let parsed: Value = serde_json::from_str(&record.surface_json).expect("surface json");
-    assert_eq!(parsed["hooks"][0]["command"], "rimz hooks claude");
+    assert_eq!(parsed["accounts"]["claude"], "work");
 }
 
 #[test]
 fn trust_record_without_surface_json_fails_to_parse() {
-    let dir = project_with("[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n");
+    let dir = project_with("[accounts]\nclaude = \"work\"\n");
     let config = tempdir().expect("config root");
     let workspace_id = WorkspaceId::from_project_root(dir.path());
     let record_path = trust_record_path(config.path(), &workspace_id);
@@ -586,7 +589,7 @@ fn trust_record_without_surface_json_fails_to_parse() {
 
 #[test]
 fn corrupt_stored_surface_json_returns_structured_error() {
-    let dir = project_with("[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n");
+    let dir = project_with("[accounts]\nclaude = \"work\"\n");
     let config = tempdir().expect("config root");
     let workspace_id = WorkspaceId::from_project_root(dir.path());
     let record_path = trust_record_path(config.path(), &workspace_id);
@@ -604,7 +607,7 @@ fn corrupt_stored_surface_json_returns_structured_error() {
 
     std::fs::write(
         dir.path().join(CONFIG_REL),
-        "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks codex\"\n",
+        "[accounts]\nclaude = \"personal\"\n",
     )
     .expect("rewrite");
 
@@ -620,12 +623,12 @@ fn corrupt_stored_surface_json_returns_structured_error() {
 
 #[test]
 fn grant_returns_diff_before_repinning_stale_surface() {
-    let dir = project_with("[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n");
+    let dir = project_with("[accounts]\nclaude = \"work\"\n");
     let config = tempdir().expect("config root");
     grant_with_roots(dir.path(), config.path()).expect("grant");
     std::fs::write(
         dir.path().join(CONFIG_REL),
-        "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks codex\"\n",
+        "[accounts]\nclaude = \"personal\"\n",
     )
     .expect("rewrite");
 
@@ -657,7 +660,7 @@ fn agent_env_is_unconfigured_without_a_matching_entry() {
         AgentEnv::Unconfigured,
     );
 
-    let no_env = project_with("[[agents]]\nname = \"claude\"\nlaunch_command = \"claude\"\n");
+    let no_env = project_with("[[agents]]\nname = \"claude\"\n");
     grant_with_roots(no_env.path(), config.path()).expect("grant");
     assert_eq!(
         agent_env_with_roots(no_env.path(), config.path(), "claude").expect("agent env"),
@@ -742,9 +745,9 @@ fn hash_covers_every_documented_surface_field() {
         "[lsp.servers.x]\neditor-check-on-save = false\n",
         "[lsp.servers.x]\neditor-check-on-save = true\n",
         "[[agents]]\nname = \"claude\"\n",
-        "[[agents]]\nname = \"claude\"\nlaunch_command = \"claude code\"\n",
-        "[[agents]]\nname = \"codex\"\nlaunch_command = \"claude code\"\n",
+        "[[agents]]\nname = \"codex\"\n",
         "[[agents]]\nname = \"claude\"\nenv = { PATH = \"/opt/llms/bin\" }\n",
+        "[[agents]]\nname = \"claude\"\nenv = { PATH = \"/opt/other/bin\" }\n",
         "[tasks.x]\n",
         "[tasks.y]\n",
         "[tasks.x]\nargs = [\"cargo\", \"test\"]\n",
@@ -769,10 +772,6 @@ fn hash_covers_every_documented_surface_field() {
         "[tasks.x]\ncron = \"0 8 * * 1\"\n",
         "[tasks.x]\nsignal = \"ci.failed\"\n",
         "[tasks.x]\nmatch = { branch = \"feature\" }\n",
-        "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n",
-        "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks codex\"\n",
-        "[[hooks]]\nevent = \"PostToolUse\"\ncommand = \"rimz hooks claude\"\n",
-        "[env]\nPATH_PREPEND = \"/opt/rimz/bin\"\n",
         "[accounts]\nclaude = \"work\"\n",
         "[accounts]\nclaude = \"personal\"\n",
         "[accounts]\ncodex = \"work\"\n",
@@ -1053,7 +1052,8 @@ fn project_accounts_apply_only_under_trust_and_leave_old_hashes_alone() {
     let invalid = project_with("[accounts]\nclaude = \"Work Laptop\"\n");
     assert!(project_logins_with_roots(invalid.path(), config.path()).is_err());
 
-    let config: ProjectConfig = toml::from_str("[env]\nA = \"1\"\n").expect("parse");
+    let config: ProjectConfig =
+        toml::from_str("[[agents]]\nname = \"claude\"\nenv = { A = \"1\" }\n").expect("parse");
     let json = surface_snapshot(&config, &BTreeMap::new(), &BTreeMap::new()).json;
     assert!(!json.contains("accounts"), "{json}");
     assert!(!json.contains("definitions"), "{json}");
@@ -1132,11 +1132,11 @@ fn unconverted_profiles_and_profileless_configs_keep_pinned_hashes() {
          [subagents.profiles.inherit_only]\nmodel = \"inherit\"\n";
     let unconverted: ProjectConfig = toml::from_str(unconverted_toml).unwrap();
     let profileless: ProjectConfig =
-        toml::from_str("[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n")
+        toml::from_str("[[agents]]\nname = \"claude\"\nenv = { PATH = \"/opt/llms/bin\" }\n")
             .unwrap();
     assert_eq!(
         executable_surface_hash(&profileless),
-        "sha256:30c6655fd7aaa92c4a37a20db523d387bb3197d63bdd818d6a598b1f8e310703",
+        "sha256:7735cd54dfd20135f70a2dc558edcfe12e6fdbf0e49007adbe1812cae85fbb4d",
     );
     assert_eq!(
         executable_surface_hash(&unconverted),
@@ -2028,7 +2028,7 @@ fn linked_dot_rimz_keeps_trunk_hash_workflows_and_contains_definitions_against_t
     std::fs::create_dir_all(target.join("workflows/ship")).expect("target workflows");
     std::fs::write(
         target.join("config.toml"),
-        "[[hooks]]\nevent = \"after_launch\"\ncommand = \"echo hi\"\n",
+        "[accounts]\nclaude = \"work\"\n",
     )
     .expect("config.toml");
     std::fs::write(
@@ -2044,7 +2044,7 @@ fn linked_dot_rimz_keeps_trunk_hash_workflows_and_contains_definitions_against_t
     assert!(report.definitions.is_empty(), "{report:?}");
     assert_eq!(
         report.current_hash.as_deref(),
-        Some("sha256:cefc2aa0af06938290e205c7baf8c62456c665b2b485c9aa1361c5f8d9e26f80"),
+        Some("sha256:19233ddea490bb2eec6c23d4fa8225dbeb92b4e62b3f11f308a428a81934307c"),
         "linked .rimz without definitions must keep the literal trunk trust hash"
     );
 
@@ -2098,4 +2098,72 @@ fn linked_dot_rimz_keeps_trunk_hash_workflows_and_contains_definitions_against_t
             && !with_defs.definitions.iter().any(|d| d == ".rimz"),
         "{with_defs:?}"
     );
+}
+
+#[test]
+fn env_only_agent_and_repo_cron_task_keep_base_hashes() {
+    let agent_env: ProjectConfig =
+        toml::from_str("[[agents]]\nname = \"claude\"\nenv = { PATH = \"/opt/llms/bin\" }\n")
+            .unwrap();
+    assert_eq!(
+        executable_surface_hash(&agent_env),
+        "sha256:7735cd54dfd20135f70a2dc558edcfe12e6fdbf0e49007adbe1812cae85fbb4d",
+    );
+
+    let repo_task: ProjectConfig = toml::from_str(
+        "[tasks.dependabot-repair]\n\
+         kind = \"shell\"\n\
+         args = [\"uv\", \"run\", \"--no-project\", \"--script\", \"loops/dependabot/dependabot.py\", \"run\", \"--quiet-period\", \"1\"]\n\
+         timeout = \"15m\"\n\
+         cron = \"0 * * * *\"\n\
+         max-strikes = 3\n",
+    )
+    .unwrap();
+    assert_eq!(
+        executable_surface_hash(&repo_task),
+        "sha256:ebd132fcd33d3e3cf5fc01a584be3b268a37652b4dfa71c0bf869bc046eede58",
+    );
+}
+
+#[test]
+fn removed_repo_keys_are_ignored_and_do_not_enter_hash() {
+    let empty_hash = executable_surface_hash(&ProjectConfig::default());
+    for text in [
+        "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n",
+        "hooks = 5\n",
+        "[env]\nFOO = \"bar\"\n",
+        "env = \"bad\"\n",
+        "[agents]\nenv-reminder = false\n",
+        "[agents]\nenv-reminder = \"yes\"\n",
+    ] {
+        let project = project_with(text);
+        let home = tempdir().unwrap();
+        let report = status_with_roots(project.path(), home.path())
+            .unwrap_or_else(|err| panic!("removed key must load: {text}: {err}"));
+        assert_eq!(report.state, TrustState::Untrusted, "{text}");
+        assert_eq!(
+            report.current_hash.as_deref(),
+            Some(empty_hash.as_str()),
+            "{text}"
+        );
+    }
+
+    let agent_base: ProjectConfig =
+        toml::from_str("[[agents]]\nname = \"claude\"\nenv = { PATH = \"/opt/llms/bin\" }\n")
+            .unwrap();
+    let agent_base_hash = executable_surface_hash(&agent_base);
+    for text in [
+        "[[agents]]\nname = \"claude\"\nlaunch_command = \"claude code\"\nenv = { PATH = \"/opt/llms/bin\" }\n",
+        "[[agents]]\nname = \"claude\"\nlaunch_command = 42\nenv = { PATH = \"/opt/llms/bin\" }\n",
+    ] {
+        let project = project_with(text);
+        let home = tempdir().unwrap();
+        let report = status_with_roots(project.path(), home.path())
+            .unwrap_or_else(|err| panic!("removed launch_command must load: {text}: {err}"));
+        assert_eq!(
+            report.current_hash.as_deref(),
+            Some(agent_base_hash.as_str()),
+            "{text}"
+        );
+    }
 }

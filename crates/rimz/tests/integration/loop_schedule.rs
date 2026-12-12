@@ -4290,7 +4290,7 @@ fn project_task_edit_does_not_grant_foreign_change() {
     write_project_config(
         &env,
         "[tasks.remove-me]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"*/15 * * * *\"\n\n\
-         [[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks codex\"\n",
+         [[agents]]\nname = \"claude\"\nenv = { FOREIGN = \"1\" }\n",
     );
 
     let removed = loop_ok(&env, &["loop", "remove", "remove-me"]);

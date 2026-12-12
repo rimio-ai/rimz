@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{CoreConfig, LspServerConfig};
 use crate::ids::RoomLogins;
-use crate::trust::{AgentConfig, HookConfig};
+use crate::trust::AgentConfig;
 
 /// Every top-level key a project reader reads, each declared as deep as its reader names keys
 /// and in its reader's own type, so a key this shape leaves unread is one RimZ drops. A subtree
@@ -20,15 +20,13 @@ use crate::trust::{AgentConfig, HookConfig};
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(super) struct ProjectFile {
-    pub(super) agents: ProjectAgents,
-    pub(super) profiles: Option<toml::Value>,
+    agents: ProjectAgents,
+    profiles: Option<toml::Value>,
     #[serde(deserialize_with = "table_or_absent")]
-    pub(super) subagents: Option<ProjectSubagents>,
+    subagents: Option<ProjectSubagents>,
     #[serde(deserialize_with = "table_or_absent")]
     pub(super) lsp: Option<ProjectLsp>,
     tasks: Option<toml::Value>,
-    hooks: Vec<HookConfig>,
-    env: BTreeMap<String, String>,
     accounts: RoomLogins,
     #[serde(deserialize_with = "table_or_absent")]
     packs: Option<ProjectPacks>,
@@ -40,12 +38,7 @@ pub(super) struct ProjectFile {
 /// The shape is chosen from the value's kind: a derived untagged enum buffers the subtree before
 /// it tries a shape, which hides the subtree's unread keys from the check.
 #[derive(Default)]
-pub(super) enum ProjectAgents {
-    #[default]
-    Absent,
-    Entries,
-    Table(ProjectAgentsTable),
-}
+struct ProjectAgents;
 
 impl<'de> Deserialize<'de> for ProjectAgents {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -62,12 +55,14 @@ impl<'de> Deserialize<'de> for ProjectAgents {
                 Vec::<AgentConfig>::deserialize(serde::de::value::SeqAccessDeserializer::new(
                     entries,
                 ))?;
-                Ok(ProjectAgents::Entries)
+                Ok(ProjectAgents)
             }
 
             fn visit_map<A: MapAccess<'de>>(self, table: A) -> Result<Self::Value, A::Error> {
-                ProjectAgentsTable::deserialize(serde::de::value::MapAccessDeserializer::new(table))
-                    .map(ProjectAgents::Table)
+                ProjectAgentsTable::deserialize(serde::de::value::MapAccessDeserializer::new(
+                    table,
+                ))?;
+                Ok(ProjectAgents)
             }
         }
 
@@ -77,16 +72,14 @@ impl<'de> Deserialize<'de> for ProjectAgents {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub(super) struct ProjectAgentsTable {
-    pub(super) teams: Option<toml::Value>,
-    #[serde(rename = "env-reminder")]
-    pub(super) env_reminder: Option<bool>,
+struct ProjectAgentsTable {
+    teams: Option<toml::Value>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub(super) struct ProjectSubagents {
-    pub(super) profiles: Option<toml::Value>,
+struct ProjectSubagents {
+    profiles: Option<toml::Value>,
 }
 
 /// `servers`, and the machine memory policy keys, which the launch load refuses by name.
@@ -331,6 +324,8 @@ fn notice(doc: &toml::Value, path: &[Segment]) -> ProjectKeyNotice {
             format!("project config ignores `{key}`, which is not a project table"),
             "declare repository profiles as `.rimz/agents/<name>.md`",
         )
+    } else if let Some(fix) = removed_key_fix(path) {
+        (format!("project config ignores removed key `{key}`"), fix)
     } else if machine_reads(doc, path) {
         (
             format!("project config ignores machine-only key `{key}`"),
@@ -343,6 +338,25 @@ fn notice(doc: &toml::Value, path: &[Segment]) -> ProjectKeyNotice {
         )
     };
     ProjectKeyNotice { key, message, fix }
+}
+
+fn removed_key_fix(path: &[Segment]) -> Option<&'static str> {
+    match path {
+        [Segment::Key(key)] if matches!(key.as_str(), "hooks" | "env") => {
+            Some("remove it from .rimz/config.toml")
+        }
+        [Segment::Key(agents), Segment::Index(_), Segment::Key(field)]
+            if agents == "agents" && field == "launch_command" =>
+        {
+            Some("remove it from .rimz/config.toml")
+        }
+        [Segment::Key(agents), Segment::Key(field)]
+            if agents == "agents" && field == "env-reminder" =>
+        {
+            Some("set it in ~/.rimz/config.toml")
+        }
+        _ => None,
+    }
 }
 
 /// `path` as a TOML dotted key naming the same key. A bare-key segment stays bare, and any other

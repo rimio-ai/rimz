@@ -1664,35 +1664,6 @@ fn model_tiers_are_machine_only() {
 }
 
 #[test]
-fn env_reminder_overlay_requires_trust_and_wins_in_both_directions() {
-    for machine_value in [false, true] {
-        let project = tempdir().unwrap();
-        let config = tempdir().unwrap();
-        let machine = AgentsConfig {
-            env_reminder: machine_value,
-            ..Default::default()
-        };
-        write_project_config(
-            &project,
-            &format!("[agents]\nenv-reminder = {}\n", !machine_value),
-        );
-        assert_eq!(
-            load(&machine, project.path(), config.path())
-                .unwrap()
-                .env_reminder,
-            machine_value
-        );
-        crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
-        assert_eq!(
-            load(&machine, project.path(), config.path())
-                .unwrap()
-                .env_reminder,
-            !machine_value
-        );
-    }
-}
-
-#[test]
 fn retired_git_reminder_rejects_project_trust() {
     let project = tempdir().unwrap();
     let config = tempdir().unwrap();
@@ -8636,6 +8607,32 @@ fn repo_team_seating_home_profile_resolves_profile_traits_in_machine_scope() {
         assert!(
             esc_prompt.contains("HOME STYLE"),
             "home profile seat must still render home trait despite refused repo symlink: {esc_prompt}"
+        );
+    }
+}
+
+#[test]
+fn repo_env_reminder_is_ignored_even_when_trusted() {
+    for (machine_value, raw_value) in [
+        (false, "true"),
+        (true, "false"),
+        (true, "\"yes\""),
+        (false, "42"),
+    ] {
+        let project = tempdir().unwrap();
+        let config = tempdir().unwrap();
+        let machine = AgentsConfig {
+            env_reminder: machine_value,
+            ..Default::default()
+        };
+        write_project_config(&project, &format!("[agents]\nenv-reminder = {raw_value}\n"));
+        crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
+        assert_eq!(
+            load(&machine, project.path(), config.path())
+                .unwrap()
+                .env_reminder,
+            machine_value,
+            "machine={machine_value} raw={raw_value}"
         );
     }
 }

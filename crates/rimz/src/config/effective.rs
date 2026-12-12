@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::project_file::{ProjectAgents, ProjectFile};
+use crate::config::project_file::ProjectFile;
 use crate::config::{
     AgentSpecSources, CommandsConfig, ConfigFileDiagnosis, MachineConfig, Profile, ProfileSource,
     ProfilesConfig, Tasks, TeamsConfig,
@@ -104,7 +104,6 @@ pub fn on_project_task_auto_approve_check(check: fn(&super::TaskEntry) -> bool) 
 
 #[derive(Default)]
 struct RepoConfig {
-    env_reminder: Option<bool>,
     lsp_servers: BTreeMap<String, super::LspServerConfig>,
     old_toml_agents: BTreeSet<String>,
     old_toml_subagents: BTreeSet<String>,
@@ -409,7 +408,6 @@ pub fn load_with_roots(
         failed_trees.retain(|key, _| !is_overridden_embedded(key, &repo_workflows.folders));
     }
 
-    let mut env_reminder = machine.env_reminder;
     let mut old_toml_agents = BTreeSet::new();
     let mut old_toml_subagents = BTreeSet::new();
     let mut old_toml_teams = BTreeSet::new();
@@ -422,7 +420,6 @@ pub fn load_with_roots(
                     source.message(),
                 )),
             })?;
-        env_reminder = repo.env_reminder.unwrap_or(machine.env_reminder);
         lsp_servers.extend(std::mem::take(&mut repo.lsp_servers));
         old_toml_agents = repo.old_toml_agents;
         old_toml_subagents = repo.old_toml_subagents;
@@ -537,7 +534,7 @@ pub fn load_with_roots(
     }
 
     Ok(LaunchAgents {
-        env_reminder,
+        env_reminder: machine.env_reminder,
         runtime_env: machine.runtime_env,
         allow_routine_rimz: machine.allow_routine_rimz,
         lsp_servers,
@@ -1612,12 +1609,7 @@ fn repo_config_from_value(value: &toml::Value) -> std::result::Result<RepoConfig
         ));
     }
     let file: ProjectFile = value.clone().try_into()?;
-    let env_reminder = match file.agents {
-        ProjectAgents::Table(agents) => agents.env_reminder,
-        ProjectAgents::Absent | ProjectAgents::Entries => None,
-    };
     Ok(RepoConfig {
-        env_reminder,
         lsp_servers: file.lsp.map(|lsp| lsp.servers).unwrap_or_default(),
         old_toml_agents: profile_names(value, ProfileScope::Agents),
         old_toml_subagents: profile_names(value, ProfileScope::Subagents),
