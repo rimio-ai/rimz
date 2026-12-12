@@ -1,0 +1,140 @@
+{
+  "adapter": "opencode",
+  "version": "2.5.1",
+  "scenario": "session_title",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; single turn followed by /rename Custom Audit Session emitting session_updated).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "session_created",
+        "payload": {
+          "hook_event_name": "session_created",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 118,
+      "channel": {
+        "type": "hook",
+        "event": "chat_message",
+        "payload": {
+          "hook_event_name": "chat_message",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000,
+          "prompt": "Reply with the single word ok."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1863,
+      "channel": {
+        "type": "hook",
+        "event": "session_idle",
+        "payload": {
+          "hook_event_name": "session_idle",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000,
+          "input_tokens": 4127,
+          "output_tokens": 3,
+          "cache_read_input_tokens": 768,
+          "cache_write_input_tokens": 0,
+          "total_tokens": 4898,
+          "is_error": false
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2600,
+      "channel": {
+        "type": "hook",
+        "event": "session_updated",
+        "payload": {
+          "hook_event_name": "session_updated",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "session_name": "Simple \"ok\" reply",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000,
+          "input_tokens": 4127,
+          "output_tokens": 3,
+          "cache_read_input_tokens": 768,
+          "cache_write_input_tokens": 0,
+          "total_tokens": 4898
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3244,
+      "channel": {
+        "type": "hook",
+        "event": "session_updated",
+        "payload": {
+          "hook_event_name": "session_updated",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "session_name": "Custom Audit Session",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000,
+          "input_tokens": 4127,
+          "output_tokens": 3,
+          "cache_read_input_tokens": 768,
+          "cache_write_input_tokens": 0,
+          "total_tokens": 4898
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success",
+      "activity_description": "Custom Audit Session"
+    }
+  ]
+}

@@ -1,0 +1,162 @@
+{
+  "adapter": "opencode",
+  "version": "2.5.1",
+  "scenario": "mid_turn_steer",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; second chat_message submitted mid-turn while shell tool runs, followed by tool_after(shell) and session_idle).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "session_created",
+        "payload": {
+          "hook_event_name": "session_created",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 118,
+      "channel": {
+        "type": "hook",
+        "event": "chat_message",
+        "payload": {
+          "hook_event_name": "chat_message",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000,
+          "prompt": "Run the bash command 'sleep 5 && echo done' and then tell me the output."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1914,
+      "channel": {
+        "type": "hook",
+        "event": "session_updated",
+        "payload": {
+          "hook_event_name": "session_updated",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "session_name": "Sleep 5 echo output",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3658,
+      "channel": {
+        "type": "hook",
+        "event": "chat_message",
+        "payload": {
+          "hook_event_name": "chat_message",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "session_name": "Sleep 5 echo output",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000,
+          "prompt": "Also include the exact word steered in your reply."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "prompt": "Also include the exact word steered in your reply.",
+      "activity_description": "Sleep 5 echo output"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7080,
+      "channel": {
+        "type": "hook",
+        "event": "tool_after",
+        "payload": {
+          "hook_event_name": "tool_after",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "session_name": "Sleep 5 echo output",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000,
+          "tool_name": "shell",
+          "is_error": false,
+          "reads_reply": true
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 8432,
+      "channel": {
+        "type": "hook",
+        "event": "session_idle",
+        "payload": {
+          "hook_event_name": "session_idle",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "session_name": "Sleep 5 echo output",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000,
+          "input_tokens": 130,
+          "output_tokens": 47,
+          "cache_read_input_tokens": 4864,
+          "cache_write_input_tokens": 0,
+          "total_tokens": 5041,
+          "is_error": false
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success"
+    }
+  ]
+}
