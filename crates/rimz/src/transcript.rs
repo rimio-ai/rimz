@@ -52,7 +52,7 @@ pub enum SectionOrigin {
 impl SectionOrigin {
     /// The entry kind and `from` this author is recorded as; `TranscriptEntry::origin`
     /// projects them back, so only `Human` reads as the user.
-    pub fn entry_kind_and_from(&self) -> (TranscriptKind, Option<String>) {
+    pub(crate) fn entry_kind_and_from(&self) -> (TranscriptKind, Option<String>) {
         match self {
             Self::Human => (TranscriptKind::Prompt, None),
             Self::Agent(handle) => (TranscriptKind::Message, Some(handle.clone())),
@@ -79,7 +79,7 @@ pub enum TranscriptLogErr {
     Json(#[from] serde_json::Error),
 }
 
-pub type Result<T> = std::result::Result<T, TranscriptLogErr>;
+pub(crate) type Result<T> = std::result::Result<T, TranscriptLogErr>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -190,7 +190,7 @@ impl TranscriptEntry {
         }
     }
 
-    pub fn make_human_answer(&mut self, ask_id: AskId) {
+    pub(crate) fn make_human_answer(&mut self, ask_id: AskId) {
         self.entry = TranscriptKind::Answer;
         self.id = Some(ask_id);
         self.from = Some(HUMAN_FROM.to_owned());
@@ -337,7 +337,10 @@ pub fn append(paths: &StatePaths, entry: &TranscriptEntry) -> Result<()> {
 /// Append an id-stamped answer once within recent buckets across the native hook and CLI
 /// confirmation writers. The workspace lock covers both the duplicate check
 /// and append, so a PostToolUse racing `rimz answer` still yields one record.
-pub fn append_answer_if_missing(paths: &StatePaths, entry: &TranscriptEntry) -> Result<bool> {
+pub(crate) fn append_answer_if_missing(
+    paths: &StatePaths,
+    entry: &TranscriptEntry,
+) -> Result<bool> {
     append_answer_if_missing_at(paths, entry, Timestamp::now())
 }
 
@@ -550,7 +553,7 @@ pub(crate) fn latest_ask_id_at(
 ///
 /// Bucket names select only files that can contain entries at or after `since`,
 /// walked newest-first without opening older files.
-pub fn latest_assistant(
+pub(crate) fn latest_assistant(
     paths: &StatePaths,
     kind: &AgentKind,
     agent_id: &AgentSessionId,
