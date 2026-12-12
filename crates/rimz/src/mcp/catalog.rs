@@ -873,11 +873,8 @@ pub struct SubagentArgs {
 
 impl ToolArgs for SubagentArgs {
     fn refusal(&self) -> Option<String> {
-        if let Some((field, _)) = [("profile", &self.profile), ("prompt", &self.prompt)]
-            .into_iter()
-            .find(|(_, value)| value.trim().is_empty())
-        {
-            return Some(format!("`{field}` is blank"));
+        if let Some(reason) = blank_field(&[("profile", &self.profile), ("prompt", &self.prompt)]) {
+            return Some(reason);
         }
         if self
             .model
@@ -1253,10 +1250,7 @@ pub struct MessageArgs {
 
 impl ToolArgs for MessageArgs {
     fn refusal(&self) -> Option<String> {
-        [("to", &self.to), ("text", &self.text)]
-            .into_iter()
-            .find(|(_, value)| value.trim().is_empty())
-            .map(|(field, _)| format!("`{field}` is blank"))
+        blank_field(&[("to", &self.to), ("text", &self.text)])
     }
 }
 
