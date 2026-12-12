@@ -612,6 +612,33 @@ fn render_row(
         }
         ListRow::Command { entry, .. } => {
             let indices = indices_for(entry.highlight.as_ref(), MatchField::Command);
+            if let Some(suffix) = entry.command_muted_suffix.as_deref() {
+                let suffix_text = format!("  {suffix}");
+                let suffix_w = UnicodeWidthStr::width(suffix_text.as_str());
+                if content_w > suffix_w + 8 {
+                    let label_budget = content_w - suffix_w;
+                    put_highlighted(
+                        buf,
+                        content_x,
+                        y,
+                        label_budget,
+                        &entry.label,
+                        primary_style,
+                        match_style,
+                        indices,
+                    );
+                    let label_w = UnicodeWidthStr::width(entry.label.as_str()).min(label_budget);
+                    put_str(
+                        buf,
+                        content_x + label_w as u16,
+                        y,
+                        content_x + content_w as u16,
+                        &suffix_text,
+                        muted_style,
+                    );
+                    return;
+                }
+            }
             put_highlighted(
                 buf,
                 content_x,
@@ -1818,16 +1845,28 @@ pub(super) fn render_card_actions(
     if area.height == 0 || area.width < 4 {
         return;
     }
-    let header = format!("ACTIONS for {}", actions.card.label);
+    let header = actions.header_label();
     paint_header_row(buf, area, area.y, &header, None, theme);
 
     let rows = actions.rows();
-    for (idx, row) in rows.iter().enumerate() {
-        let y = area.y + 1 + idx as u16;
+    let visible = usize::from(area.height.saturating_sub(1));
+    if visible == 0 {
+        return;
+    }
+    let start = if rows.len() > visible {
+        actions
+            .selected
+            .saturating_sub(visible.saturating_sub(1))
+            .min(rows.len().saturating_sub(visible))
+    } else {
+        0
+    };
+    for (offset, row) in rows.iter().enumerate().skip(start).take(visible) {
+        let y = area.y + 1 + (offset - start) as u16;
         if y >= area.bottom() {
             break;
         }
-        let selected = idx == actions.selected;
+        let selected = offset == actions.selected;
         if selected {
             paint_selection_band(buf, area, y, theme);
         }

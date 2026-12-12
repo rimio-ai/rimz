@@ -1397,13 +1397,11 @@ fn run_child(ctx: &Ctx, action: &Action) -> ChildOutcome {
             Effect::Show => (command.status()?, String::new()),
             Effect::Act => {
                 let output = command.stdin(Stdio::null()).output()?;
+                let raw = String::from_utf8_lossy(&output.stderr);
+                let clean = anstream::adapter::strip_str(&raw).to_string();
                 (
                     output.status,
-                    String::from_utf8_lossy(&output.stderr)
-                        .lines()
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned(),
+                    model::extract_failure_notice(output.status.code(), &clean),
                 )
             }
             Effect::Launch => bail!("launch actions run through RunningLaunch"),
@@ -1415,7 +1413,7 @@ fn run_child(ctx: &Ctx, action: &Action) -> ChildOutcome {
         Ok((status, stderr)) => ChildOutcome::Failure(if stderr.is_empty() {
             status.to_string()
         } else {
-            format!("{status}: {stderr}")
+            stderr
         }),
         Err(error) => ChildOutcome::Failure(error.to_string()),
     }

@@ -46,9 +46,9 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 135);
+    assert_eq!(FIXTURES.len(), 139);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 135);
+    assert_eq!(unique.len(), 139);
 
     let mut expected_pairs: HashSet<(&str, &str)> = HashSet::new();
     let mut expected_snaps: HashSet<String> = HashSet::new();
@@ -67,7 +67,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 193);
+    assert_eq!(expected_pairs.len(), 197);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -917,8 +917,6 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             render_fixture_buffer(fixture("actions_continue_fresh"), FixtureSize::L, no_color);
         let cont_fresh_s =
             render_fixture_buffer(fixture("actions_continue_fresh"), FixtureSize::S, no_color);
-        let solo_l = render_fixture_buffer(fixture("actions_solo_muted"), FixtureSize::L, no_color);
-        let solo_s = render_fixture_buffer(fixture("actions_solo_muted"), FixtureSize::S, no_color);
         let all_live =
             render_fixture_buffer(fixture("actions_all_live_muted"), FixtureSize::L, no_color);
         let not_wt = render_fixture_buffer(
@@ -926,23 +924,37 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             FixtureSize::L,
             no_color,
         );
+        let restart_l = render_fixture_buffer(fixture("actions.restart"), FixtureSize::L, no_color);
+        let restart_s = render_fixture_buffer(fixture("actions.restart"), FixtureSize::S, no_color);
+        let stop_l = render_fixture_buffer(fixture("actions.stop"), FixtureSize::L, no_color);
+        let stop_nr = render_fixture_buffer(
+            fixture("actions.stop-not-resumable"),
+            FixtureSize::S,
+            no_color,
+        );
+        let proc_s = render_fixture_buffer(fixture("actions.process"), FixtureSize::S, no_color);
+        let rowless_s = render_fixture_buffer(fixture("actions.rowless"), FixtureSize::S, no_color);
         if no_color {
             assert_all_reset(&new_here);
             assert_all_reset(&cont);
             assert_all_reset(&cont_fresh_l);
             assert_all_reset(&cont_fresh_s);
-            assert_all_reset(&solo_l);
-            assert_all_reset(&solo_s);
             assert_all_reset(&all_live);
             assert_all_reset(&not_wt);
+            assert_all_reset(&restart_l);
+            assert_all_reset(&restart_s);
+            assert_all_reset(&stop_l);
+            assert_all_reset(&stop_nr);
+            assert_all_reset(&proc_s);
+            assert_all_reset(&rowless_s);
         } else {
             let hdr_x = find_substring_x(&new_here, 3, "ACTIONS for @coder");
             assert!(new_here[(hdr_x, 3)].modifier.contains(Modifier::BOLD));
             assert_eq!(new_here[(hdr_x, 3)].fg, muted);
-            let new_row_x = find_substring_x(&new_here, 4, "New agent here");
-            assert_eq!(new_here[(0, 4)].symbol(), "▶");
-            assert_eq!(new_here[(new_row_x, 4)].fg, selection);
-            assert_eq!(new_here[(new_row_x, 4)].bg, selection_bg);
+            let new_row_x = find_substring_x(&new_here, 5, "New agent here");
+            assert_eq!(new_here[(0, 5)].symbol(), "▶");
+            assert_eq!(new_here[(new_row_x, 5)].fg, selection);
+            assert_eq!(new_here[(new_row_x, 5)].bg, selection_bg);
             let new_footer_x = find_substring_x(&new_here, 29, "opens New in palette-seams");
             assert_eq!(new_here[(new_footer_x, 29)].fg, muted);
 
@@ -981,32 +993,48 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
                 assert_eq!(cont_fresh[(fresh_footer_x, footer_y)].fg, accent);
             }
 
-            let solo_row_x = find_substring_x(&solo_l, 5, "Continue its cohort");
-            assert_eq!(solo_l[(0, 5)].symbol(), "▶");
-            assert_eq!(solo_l[(solo_row_x, 5)].fg, muted);
-            assert_eq!(solo_l[(solo_row_x, 5)].bg, selection_bg);
-            let solo_notice_l = find_substring_x(&solo_l, 28, "✗");
-            assert_eq!(solo_l[(solo_notice_l, 28)].fg, alarm);
-            let solo_footer_l = find_substring_x(&solo_l, 29, "nothing to run");
-            assert_eq!(solo_l[(solo_footer_l, 29)].fg, muted);
-            let solo_notice_s = find_substring_x(&solo_s, 14, "✗");
-            assert_eq!(solo_s[(solo_notice_s, 14)].fg, alarm);
-
-            let all_live_x = find_substring_x(&all_live, 5, "Continue forge#palette-seams");
-            assert_eq!(all_live[(all_live_x, 5)].fg, muted);
-            assert_eq!(all_live[(all_live_x, 5)].bg, selection_bg);
+            let all_live_x = find_substring_x(&all_live, 6, "Continue forge#palette-seams");
+            assert_eq!(all_live[(all_live_x, 6)].fg, muted);
+            assert_eq!(all_live[(all_live_x, 6)].bg, selection_bg);
             let all_live_notice = find_substring_x(&all_live, 28, "✗");
             assert_eq!(all_live[(all_live_notice, 28)].fg, alarm);
             let all_live_footer = find_substring_x(&all_live, 29, "nothing to run");
             assert_eq!(all_live[(all_live_footer, 29)].fg, muted);
 
-            let not_wt_x = find_substring_x(&not_wt, 5, "Continue forge#forge");
-            assert_eq!(not_wt[(not_wt_x, 5)].fg, muted);
-            assert_eq!(not_wt[(not_wt_x, 5)].bg, selection_bg);
+            let not_wt_x = find_substring_x(&not_wt, 6, "Continue forge#forge");
+            assert_eq!(not_wt[(not_wt_x, 6)].fg, muted);
+            assert_eq!(not_wt[(not_wt_x, 6)].bg, selection_bg);
             let not_wt_notice = find_substring_x(&not_wt, 28, "✗");
             assert_eq!(not_wt[(not_wt_notice, 28)].fg, alarm);
             let not_wt_footer = find_substring_x(&not_wt, 29, "nothing to run");
             assert_eq!(not_wt[(not_wt_footer, 29)].fg, muted);
+
+            let restart_x = find_substring_x(&restart_l, 9, "Restart");
+            assert_eq!(restart_l[(0, 9)].symbol(), "▶");
+            assert_eq!(restart_l[(restart_x, 9)].fg, selection);
+            assert_eq!(restart_l[(restart_x, 9)].bg, selection_bg);
+            let restart_footer_x = find_substring_x(&restart_l, 29, "$ rimz agents restart");
+            assert_eq!(restart_l[(restart_footer_x, 29)].fg, accent);
+            let restart_strip_x = find_substring_x(&restart_s, 14, "! failed 9m");
+            assert_eq!(restart_s[(restart_strip_x, 14)].fg, muted);
+
+            let stop_x = find_substring_x(&stop_l, 10, "Stop");
+            assert_eq!(stop_l[(0, 10)].symbol(), "▶");
+            assert_eq!(stop_l[(stop_x, 10)].fg, selection);
+            assert_eq!(stop_l[(stop_x, 10)].bg, selection_bg);
+            let stop_footer_x = find_substring_x(&stop_l, 29, "$ rimz agents stop");
+            assert_eq!(stop_l[(stop_footer_x, 29)].fg, accent);
+
+            let nr_warn_x = find_substring_x(&stop_nr, 14, "⚠ no saved conversation");
+            assert_eq!(stop_nr[(nr_warn_x, 14)].fg, warn);
+
+            let proc_hdr_x = find_substring_x(&proc_s, 2, "ACTIONS for sh · process");
+            assert_eq!(proc_s[(proc_hdr_x, 2)].fg, muted);
+            let proc_strip_x = find_substring_x(&proc_s, 14, "process · #main · idle");
+            assert_eq!(proc_s[(proc_strip_x, 14)].fg, muted);
+
+            let rowless_hdr_x = find_substring_x(&rowless_s, 2, "ACTIONS for #compact-strand");
+            assert_eq!(rowless_s[(rowless_hdr_x, 2)].fg, muted);
         }
     }
 

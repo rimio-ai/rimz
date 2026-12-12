@@ -4,9 +4,9 @@ expression: buffer_text(&buffer)
 ---
   Agents   + New  [> Commands]
  > █                         26
- FOR @level-kernel · claude
-  pane focus
-▶ agents restart
-  agents stop                  ↓
+  agents show                  ↑
+  agents logs -n 40
+  agents compact
+▶ agents restart               ↓
  @level-kernel · closes the pal…
  $ rimz agents restart @…  ⏎ run

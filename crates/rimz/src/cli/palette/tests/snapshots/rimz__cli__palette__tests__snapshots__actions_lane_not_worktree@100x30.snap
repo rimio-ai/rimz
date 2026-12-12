@@ -3,17 +3,17 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
  [Agents]  + New   > Commands                                                             rimz-7552
- @coder › actions█                                                                                2
+ @coder › actions█                                                                                8
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  ACTIONS for @coder                                       │ Continue forge#forge
-   New agent here                   main · room checkout  │ forge#forge runs in the room checkout,
-▶  Continue forge#forge              lane not a worktree  │ not a RimZ worktree. Continue needs a
-                                                          │ worktree lane.
-                                                          │ ───────────────────────────────────────
-                                                          │   where   main  room checkout
-                                                          │   team    forge#forge
-                                                          │   seats   coder     live
-                                                          │           scout     live
+   Go to pane                                     #forge  │ forge#forge runs in the room checkout,
+   New agent here                   main · room checkout  │ not a RimZ worktree. Continue needs a
+▶  Continue forge#forge              lane not a worktree  │ worktree lane.
+   Show                          report in this terminal  │ ───────────────────────────────────────
+   Logs                                  last 40 entries  │   where   main  room checkout
+   Compact                                                │   team    forge#forge
+   Restart                       same session, same pane  │   seats   coder     live
+   Stop                                  closes its pane  │           scout     live
                                                           │           reviewer  closed
                                                           │
                                                           │

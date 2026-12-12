@@ -33,8 +33,8 @@ use crate::cli::agents_cmd::draft::{
 
 use super::Mode;
 use super::actions::{
-    CardActionInvoke, CardActionsState, CardCohort, CardPlace, TeamSeatLoadOutcome,
-    classify_card_place, extract_card_cohort,
+    ActionTarget, CardActionInvoke, CardActionsState, CardCohort, CardPlace, TeamSeatLoadOutcome,
+    TeamSeatLoadState, classify_card_place, extract_card_cohort, target_actions,
 };
 use super::launch::{
     ContinueReport, ContinueSeatOutcome, ContinueStopKind, LaunchDataState, LaunchSetup,
@@ -308,7 +308,7 @@ pub(super) enum Effect {
     Launch,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Action {
     pub(super) args: Vec<String>,
     pub(super) effect: Effect,
@@ -514,6 +514,8 @@ pub(super) struct Entry {
     pub(super) new_section: Option<NewSection>,
     pub(super) recent_display: Option<RecentDisplay>,
     pub(super) rowless_group: Option<String>,
+    pub(super) command_muted_suffix: Option<String>,
+    pub(super) continue_launch: Option<Box<PendingLaunch>>,
     pub(super) highlight: Option<MatchHighlight>,
     pub(super) action: Option<Action>,
 }
@@ -1614,73 +1616,59 @@ fn command(
         new_section: None,
         recent_display: None,
         rowless_group: None,
+        command_muted_suffix: None,
+        continue_launch: None,
         highlight: None,
         action: Some(action),
     }
 }
 
+#[cfg(test)]
 pub(super) fn command_entries(target: Option<&Candidate>, session: &str) -> Vec<Entry> {
+    command_entries_with_team_load(target, &TeamSeatLoadState::NotNeeded, session)
+}
+
+fn command_entries_with_team_load(
+    target: Option<&Candidate>,
+    team_load: &TeamSeatLoadState,
+    session: &str,
+) -> Vec<Entry> {
     let mut entries = Vec::new();
     if let Some(target) = target {
-        if target.pane.is_some() {
-            entries.push(command(
-                "pane focus",
-                CommandGroup::Target,
-                vec!["pane".into(), "focus".into(), target.target.clone()],
-                Effect::Act,
-            ));
-            if target.agent {
-                for verb in ["restart", "stop", "compact", "show", "logs"] {
-                    if verb == "compact" && !target.compact {
-                        continue;
-                    }
-                    let mut args = vec!["agents".into(), verb.into(), target.target.clone()];
-                    let effect = if matches!(verb, "show" | "logs") {
-                        Effect::Show
-                    } else {
-                        Effect::Act
-                    };
-                    let display = if verb == "logs" {
-                        args.extend(["-n".into(), "40".into()]);
-                        "agents logs -n 40".to_owned()
-                    } else {
-                        format!("agents {verb}")
-                    };
-                    entries.push(command(display, CommandGroup::Target, args, effect));
+        let action_target = ActionTarget::LiveCard(Box::new(target.clone()));
+        for item in target_actions(&action_target, team_load) {
+            let Some(for_label) = item.for_label else {
+                continue;
+            };
+            match item.invoke {
+                CardActionInvoke::RunAction(action) => {
+                    entries.push(command(
+                        for_label,
+                        CommandGroup::Target,
+                        action.args,
+                        action.effect,
+                    ));
                 }
-            }
-            entries.push(command(
-                "pane capture",
-                CommandGroup::Target,
-                vec!["pane".into(), "capture".into(), target.target.clone()],
-                Effect::Show,
-            ));
-        } else {
-            entries.push(command(
-                "agents resume",
-                CommandGroup::Target,
-                vec!["agents".into(), "resume".into(), format!("@{}", target.id)],
-                Effect::Act,
-            ));
-            if target.agent {
-                entries.push(command(
-                    "agents show",
-                    CommandGroup::Target,
-                    vec!["agents".into(), "show".into(), target.target.clone()],
-                    Effect::Show,
-                ));
-                entries.push(command(
-                    "agents logs -n 40",
-                    CommandGroup::Target,
-                    vec![
-                        "agents".into(),
-                        "logs".into(),
-                        target.target.clone(),
-                        "-n".into(),
-                        "40".into(),
-                    ],
-                    Effect::Show,
-                ));
+                CardActionInvoke::ContinueTeam(pending) => {
+                    entries.push(Entry {
+                        id: format!("continue:{for_label}"),
+                        label: for_label,
+                        #[cfg(test)]
+                        meta: String::new(),
+                        #[cfg(test)]
+                        detail: String::new(),
+                        group: Some(CommandGroup::Target),
+                        new_row: None,
+                        new_section: None,
+                        recent_display: None,
+                        rowless_group: None,
+                        command_muted_suffix: item.for_muted_suffix,
+                        continue_launch: Some(Box::new(pending)),
+                        highlight: None,
+                        action: None,
+                    });
+                }
+                CardActionInvoke::SeedNew(_) | CardActionInvoke::Muted(_) => {}
             }
         }
     }
@@ -1771,6 +1759,8 @@ fn card_entry(card: &Candidate, highlight: Option<MatchHighlight>) -> Entry {
         new_section: None,
         recent_display: None,
         rowless_group: None,
+        command_muted_suffix: None,
+        continue_launch: None,
         highlight,
         action: Some(if card.pane.is_some() {
             Action {
@@ -1799,6 +1789,8 @@ fn rowless_group_entry(group: &RoomGroup) -> Entry {
         new_section: None,
         recent_display: None,
         rowless_group: Some(group.key.clone()),
+        command_muted_suffix: None,
+        continue_launch: None,
         highlight: None,
         action: None,
     }
@@ -2252,6 +2244,7 @@ pub(super) struct PaletteState {
     pub(super) closed: bool,
     pub(super) field: Option<ActiveField>,
     takeover: Option<BodyTakeover>,
+    commands_team_load: Option<(String, TeamSeatLoadState)>,
     cards: Vec<Candidate>,
     groups: Vec<RoomGroup>,
     opener: Option<PaneId>,
@@ -2295,6 +2288,7 @@ impl PaletteState {
             closed: false,
             field: None,
             takeover: None,
+            commands_team_load: None,
             cards: Vec::new(),
             groups: Vec::new(),
             opener,
@@ -2411,7 +2405,27 @@ impl PaletteState {
     }
 
     pub(super) fn pending_team_seat_load(&self) -> Option<&str> {
-        self.card_actions().and_then(CardActionsState::pending_team)
+        if let Some(team) = self.card_actions().and_then(CardActionsState::pending_team) {
+            return Some(team);
+        }
+        if self.mode() == Mode::Commands
+            && let Some(cohort) = self.target().and_then(|card| card.cohort.as_ref())
+        {
+            let loaded = self
+                .commands_team_load
+                .as_ref()
+                .is_some_and(|(team, state)| {
+                    team == &cohort.team
+                        && !matches!(
+                            state,
+                            TeamSeatLoadState::Loading { .. } | TeamSeatLoadState::NotNeeded
+                        )
+                });
+            if !loaded {
+                return Some(cohort.team.as_str());
+            }
+        }
+        None
     }
 
     pub(super) fn apply_team_seat_load(
@@ -2419,8 +2433,31 @@ impl PaletteState {
         team: &str,
         outcome: TeamSeatLoadOutcome,
     ) -> bool {
-        self.card_actions_mut()
-            .is_some_and(|actions| actions.apply_load(team, outcome))
+        if let Some(actions) = self.card_actions_mut() {
+            return actions.apply_load(team, outcome);
+        }
+        if self.mode() == Mode::Commands
+            && self
+                .target()
+                .and_then(|card| card.cohort.as_ref())
+                .is_some_and(|cohort| cohort.team == team)
+        {
+            let next = match outcome {
+                TeamSeatLoadOutcome::Loaded(seats) => TeamSeatLoadState::Loaded(seats),
+                TeamSeatLoadOutcome::NotDefined => TeamSeatLoadState::NotDefined,
+                TeamSeatLoadOutcome::Failed(error) => TeamSeatLoadState::Failed(error),
+            };
+            if self
+                .commands_team_load
+                .as_ref()
+                .is_some_and(|(cached, state)| cached == team && *state == next)
+            {
+                return false;
+            }
+            self.commands_team_load = Some((team.to_owned(), next));
+            return true;
+        }
+        false
     }
 
     pub(super) fn selected_prompt_history_entry(
@@ -4382,6 +4419,16 @@ impl PaletteState {
                         return KeyOutcome::Continue;
                     }
                 }
+                if self.mode() == Mode::Commands {
+                    let entries = self.entries();
+                    if let Some(pending) = entries
+                        .get(self.selected)
+                        .and_then(|entry| entry.continue_launch.as_ref())
+                    {
+                        self.notice = None;
+                        return KeyOutcome::ResumeLaunch(pending.clone());
+                    }
+                }
                 if self.selected_action().is_some() {
                     KeyOutcome::Activate
                 } else {
@@ -5451,15 +5498,23 @@ impl PaletteState {
         let Some(entry) = entries.get(self.selected) else {
             return;
         };
-        let Some(card) = self.card_by_id(&entry.id).cloned() else {
-            return;
+        let target = if let Some(group_key) = entry.rowless_group.as_deref() {
+            let Some(group) = self.group_by_key(group_key).cloned() else {
+                return;
+            };
+            ActionTarget::RowlessGroup(Box::new(group))
+        } else {
+            let Some(card) = self.card_by_id(&entry.id).cloned() else {
+                return;
+            };
+            ActionTarget::LiveCard(Box::new(card))
         };
         self.notice = None;
         if self.has_launch_result() {
             self.launch_exec = LaunchExecState::Idle;
         }
         self.takeover = Some(BodyTakeover::CardActions(Box::new(CardActionsState::open(
-            card,
+            target,
             self.input_mode,
         ))));
     }
@@ -5483,7 +5538,8 @@ impl PaletteState {
             }
             (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
                 if let Some(actions) = self.card_actions_mut() {
-                    actions.selected = (actions.selected + 1).min(actions.row_count() - 1);
+                    actions.selected =
+                        (actions.selected + 1).min(actions.row_count().saturating_sub(1));
                 }
                 self.notice = None;
                 KeyOutcome::Continue
@@ -5497,13 +5553,16 @@ impl PaletteState {
             }
             (KeyCode::Char('n' | 'j'), mods) if mods.contains(KeyModifiers::CONTROL) => {
                 if let Some(actions) = self.card_actions_mut() {
-                    actions.selected = (actions.selected + 1).min(actions.row_count() - 1);
+                    actions.selected =
+                        (actions.selected + 1).min(actions.row_count().saturating_sub(1));
                 }
                 self.notice = None;
                 KeyOutcome::Continue
             }
             (KeyCode::Enter, _) => {
-                let Some(invoke) = self.card_actions().map(CardActionsState::invoke_selected)
+                let Some(invoke) = self
+                    .card_actions()
+                    .and_then(CardActionsState::invoke_selected)
                 else {
                     return KeyOutcome::Continue;
                 };
@@ -5517,6 +5576,7 @@ impl PaletteState {
                         self.notice = None;
                         KeyOutcome::ResumeLaunch(Box::new(pending))
                     }
+                    CardActionInvoke::RunAction(_) => KeyOutcome::Activate,
                     CardActionInvoke::Muted(text) => {
                         self.notice = Some(Notice {
                             tone: NoticeTone::Alarm,
@@ -6588,18 +6648,25 @@ impl PaletteState {
                 enabled: false,
             };
         }
-        entries
-            .get(self.selected)
-            .and_then(|entry| entry.action.as_ref())
-            .map_or_else(
-                || FooterCommand {
-                    text: "nothing to run".to_owned(),
+        if let Some(entry) = entries.get(self.selected) {
+            if entry.continue_launch.is_some() {
+                return FooterCommand {
+                    text: format!("$ rimz {}", entry.label),
                     prompt: None,
-                    muted_suffix: None,
-                    enabled: false,
-                },
-                |action| FooterCommand::from_action(action, true),
-            )
+                    muted_suffix: entry.command_muted_suffix.clone(),
+                    enabled: true,
+                };
+            }
+            if let Some(action) = entry.action.as_ref() {
+                return FooterCommand::from_action(action, true);
+            }
+        }
+        FooterCommand {
+            text: "nothing to run".to_owned(),
+            prompt: None,
+            muted_suffix: None,
+            enabled: false,
+        }
     }
 
     #[cfg(test)]
@@ -6717,6 +6784,8 @@ impl PaletteState {
             new_section: Some(section),
             recent_display: Some(display),
             rowless_group: None,
+            command_muted_suffix: None,
+            continue_launch: None,
             highlight,
             action: None,
         };
@@ -6735,6 +6804,8 @@ impl PaletteState {
             new_section: Some(section),
             recent_display: None,
             rowless_group: None,
+            command_muted_suffix: None,
+            continue_launch: None,
             highlight,
             action: None,
         };
@@ -6754,6 +6825,8 @@ impl PaletteState {
             new_section: Some(section),
             recent_display: None,
             rowless_group: None,
+            command_muted_suffix: None,
+            continue_launch: None,
             highlight,
             action: None,
         };
@@ -6995,12 +7068,29 @@ impl PaletteState {
         }
         let mut disappeared = None;
         if let Some(BodyTakeover::CardActions(actions)) = self.takeover.as_mut() {
-            let refreshed_id = same_card(&previous, &self.cards, &actions.card.id)
-                .unwrap_or_else(|| actions.card.id.clone());
-            if let Some(updated) = self.cards.iter().find(|card| card.id == refreshed_id) {
-                actions.update_card(updated.clone());
-            } else if !read_error {
-                disappeared = Some((actions.card.label.clone(), actions.return_input_mode));
+            match &actions.target {
+                ActionTarget::LiveCard(card) => {
+                    let refreshed_id = same_card(&previous, &self.cards, &card.id)
+                        .unwrap_or_else(|| card.id.clone());
+                    if let Some(updated) = self.cards.iter().find(|c| c.id == refreshed_id) {
+                        actions.update_target(ActionTarget::LiveCard(Box::new(updated.clone())));
+                    } else if !read_error {
+                        disappeared = Some((card.label.clone(), actions.return_input_mode));
+                    }
+                }
+                ActionTarget::RowlessGroup(group) => {
+                    if let Some(updated) = self
+                        .groups
+                        .iter()
+                        .find(|g| g.key == group.key && g.stands_without_rows)
+                    {
+                        actions
+                            .update_target(ActionTarget::RowlessGroup(Box::new(updated.clone())));
+                    } else if !read_error {
+                        disappeared =
+                            Some((format!("#{}", group.label), actions.return_input_mode));
+                    }
+                }
             }
         }
         if let Some((label, return_input_mode)) = disappeared {
@@ -7029,7 +7119,25 @@ impl PaletteState {
                 Some(scope) => self.worktree_scope_entries(scope),
                 None => self.card_entries(query),
             },
-            Mode::Commands => ranked_commands(query, command_entries(self.target(), &self.session)),
+            Mode::Commands => {
+                let target = self.target();
+                let team_load = target
+                    .and_then(|card| card.cohort.as_ref())
+                    .and_then(|cohort| {
+                        self.commands_team_load
+                            .as_ref()
+                            .filter(|(team, _)| team == &cohort.team)
+                            .map(|(_, state)| state)
+                    });
+                ranked_commands(
+                    query,
+                    command_entries_with_team_load(
+                        target,
+                        team_load.unwrap_or(&TeamSeatLoadState::NotNeeded),
+                        &self.session,
+                    ),
+                )
+            }
             Mode::New => self.launch_entries(query),
         }
     }
@@ -7238,6 +7346,12 @@ impl PaletteState {
     }
 
     pub(super) fn selected_action(&self) -> Option<Action> {
+        if let Some(actions) = self.card_actions() {
+            return match actions.invoke_selected() {
+                Some(CardActionInvoke::RunAction(action)) => Some(action),
+                _ => None,
+            };
+        }
         if let Some(outcome) = self.continue_outcome() {
             let seat = outcome.selected_seat()?;
             if !seat.is_focusable() {
@@ -7280,9 +7394,15 @@ impl PaletteState {
         match runner(&action) {
             ChildOutcome::Success => self.closed = true,
             ChildOutcome::Failure(error) => {
+                let first = error.lines().next().unwrap_or_default().trim();
+                let stripped = first
+                    .strip_prefix("error:")
+                    .map(str::trim_start)
+                    .filter(|rest| !rest.is_empty())
+                    .unwrap_or(first);
                 self.notice = Some(Notice {
                     tone: NoticeTone::Alarm,
-                    text: error.lines().next().unwrap_or_default().to_owned(),
+                    text: stripped.to_owned(),
                 });
                 self.closed = matches!(action.effect, Effect::Show);
             }

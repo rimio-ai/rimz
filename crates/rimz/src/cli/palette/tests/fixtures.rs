@@ -1000,12 +1000,6 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_actions_continue_fresh,
     },
     PaletteFixture {
-        name: "actions_solo_muted",
-        sizes: &[FixtureSize::L, FixtureSize::S],
-        isolated_home: false,
-        build: build_actions_solo_muted,
-    },
-    PaletteFixture {
         name: "actions_all_live_muted",
         sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: true,
@@ -1016,6 +1010,36 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: true,
         build: build_actions_lane_not_worktree,
+    },
+    PaletteFixture {
+        name: "actions.restart",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_actions_restart,
+    },
+    PaletteFixture {
+        name: "actions.stop",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_actions_stop,
+    },
+    PaletteFixture {
+        name: "actions.stop-not-resumable",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_actions_stop_not_resumable,
+    },
+    PaletteFixture {
+        name: "actions.process",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_actions_process,
+    },
+    PaletteFixture {
+        name: "actions.rowless",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_actions_rowless,
     },
     PaletteFixture {
         name: "new_seeded_from_card",
@@ -4807,6 +4831,7 @@ fn build_actions_new_here() -> PaletteState {
     select_label(&mut state, "@coder");
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     load_actions_seats(&mut state);
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     state
 }
 
@@ -4864,50 +4889,19 @@ fn build_actions_continue_fresh() -> PaletteState {
     state
 }
 
-fn build_actions_solo_muted() -> PaletteState {
-    let root = PathBuf::from("/workspace/main");
-    let lane: Lane = serde_json::from_value(serde_json::json!({
-        "home": "trunk",
-        "path": root.display().to_string(),
-    }))
-    .expect("fixture trunk lane");
-    let (peer, peer_row) =
-        fixture_snapshot_agent("peer-1", "level-kernel", &root, &lane, None, None, 2);
-    let (agent, row) = fixture_snapshot_agent("solo-1", "witty-lens", &root, &lane, None, None, 10);
-    let mut snap = SidebarSnapshot::build_with_agents(
-        WorkspaceId::from_project_root(&root),
-        vec![peer, agent],
-        fixture_now(),
-    )
-    .with_project_root(Some(root.clone()))
-    .with_worktree_roots(vec![root.clone()], BTreeMap::new());
-    snap.worktree_groups = vec![fixture_actions_group(
-        "root",
-        "root",
-        "worktree",
-        &root,
-        None,
-        true,
-        vec![peer_row, row],
-    )]
-    .into();
-    let mut state = PaletteState::new(Mode::Cards, Some(pane(10)), SESSION);
-    state.refresh(candidates(&snap), true);
-    select_label(&mut state, "@witty-lens");
-    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
-    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
-    press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
-    state
-}
-
 fn build_actions_all_live_muted() -> PaletteState {
     write_fixture_forge_team();
     let snap = build_forge_worktree_snapshot(&["coder", "scout", "reviewer"]);
     let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), SESSION);
-    state.refresh(candidates(&snap), true);
+    state.refresh_room_at(
+        room_roster_with_root_at(&snap, snap.project_root.as_deref(), fixture_now()),
+        true,
+        fixture_now(),
+    );
     select_label(&mut state, "@coder");
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     load_actions_seats(&mut state);
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
     state
@@ -4958,12 +4952,102 @@ fn build_actions_lane_not_worktree() -> PaletteState {
     )]
     .into();
     let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), SESSION);
-    state.refresh(candidates(&snap), true);
+    state.refresh_room_at(
+        room_roster_with_root_at(&snap, snap.project_root.as_deref(), fixture_now()),
+        true,
+        fixture_now(),
+    );
     select_label(&mut state, "@coder");
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     load_actions_seats(&mut state);
     press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
+    state
+}
+
+fn build_actions_restart() -> PaletteState {
+    let mut state = build_agents_inbox();
+    select_label(&mut state, "@witty-lens");
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    for _ in 0..5 {
+        press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    }
+    state
+}
+
+fn build_actions_stop() -> PaletteState {
+    let mut state = build_actions_restart();
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    state
+}
+
+fn build_actions_stop_not_resumable() -> PaletteState {
+    let now = fixture_now();
+    let root = PathBuf::from("/workspace/main");
+    let trunk_lane: Lane = serde_json::from_value(serde_json::json!({
+        "home": "trunk",
+        "path": root.display().to_string(),
+    }))
+    .expect("fixture trunk lane");
+    let (mut warm_row, mut warm_agent) = inbox_fixture_agent(
+        "launch_warm-camp",
+        11,
+        "amp",
+        "warm-camp",
+        AgentStatus::Idle,
+        false,
+        inbox_mins_ago(now, 20),
+        AgentCard::default(),
+    );
+    warm_row.worktree_branch = Some("main".to_owned());
+    warm_row.lane = Some(trunk_lane.clone());
+    warm_agent.lane = Some(trunk_lane);
+    warm_agent.worktree_path = Some(root.display().to_string());
+    let mut g_main = inbox_fixture_group(
+        "root",
+        "main",
+        Some("main"),
+        SidebarWorktreeKind::Worktree,
+        true,
+        vec![warm_row],
+    );
+    g_main.place = Some(SidebarPlace {
+        path: root.clone(),
+        foreign: false,
+    });
+    let mut snap = SidebarSnapshot::build_with_agents(
+        WorkspaceId::from_project_root(&root),
+        vec![warm_agent],
+        now,
+    )
+    .with_project_root(Some(root.clone()))
+    .with_worktree_roots(vec![root], BTreeMap::new());
+    snap.worktree_groups = vec![g_main].into();
+    let mut state = PaletteState::new(Mode::Cards, None, SESSION);
+    state.refresh_room_at(
+        room_roster_with_root_at(&snap, snap.project_root.as_deref(), now),
+        true,
+        now,
+    );
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    for _ in 0..5 {
+        press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    }
+    state
+}
+
+fn build_actions_process() -> PaletteState {
+    let mut state = build_agents_inbox();
+    select_label(&mut state, "sh");
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    state
+}
+
+fn build_actions_rowless() -> PaletteState {
+    let mut state = build_agents_rowless();
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     state
 }
 
@@ -4981,6 +5065,7 @@ fn build_new_seeded_from_card() -> PaletteState {
     state.refresh(candidates(&snap), true);
     select_label(&mut state, "@coder");
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
     state
 }

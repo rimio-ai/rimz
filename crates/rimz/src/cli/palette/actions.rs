@@ -12,7 +12,7 @@ use rimz::utils::path::normalize_path_lexical;
 use super::launch::{
     ContinuePlan, ContinueSeatStep, PendingLaunch, layout_seat_label, root_checkout_name, same_path,
 };
-use super::model::{Candidate, FooterCommand, InputMode, command_line};
+use super::model::{Action, Candidate, Effect, FooterCommand, InputMode, RoomGroup, command_line};
 use super::new_draft::LaunchingSummary;
 use crate::cli::agents_cmd::draft::quote_word;
 
@@ -166,7 +166,6 @@ pub(super) struct CardActionRow {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ContinueStatus {
-    NotTeamSeat,
     LaneNotWorktree {
         instance: String,
         in_room_checkout: bool,
@@ -203,38 +202,749 @@ pub(super) enum ContinueStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ActionTarget {
+    LiveCard(Box<Candidate>),
+    RowlessGroup(Box<RoomGroup>),
+}
+
+impl ActionTarget {
+    pub(super) fn input_label(&self) -> String {
+        match self {
+            Self::LiveCard(card) => card.label.clone(),
+            Self::RowlessGroup(group) => format!("#{}", group.label),
+        }
+    }
+
+    pub(super) fn header_label(&self) -> String {
+        match self {
+            Self::LiveCard(card) if !card.agent => format!("ACTIONS for {} · process", card.label),
+            Self::LiveCard(card) => format!("ACTIONS for {}", card.label),
+            Self::RowlessGroup(group) => format!("ACTIONS for #{}", group.label),
+        }
+    }
+
+    pub(super) fn place(&self) -> &CardPlace {
+        match self {
+            Self::LiveCard(card) => &card.place,
+            Self::RowlessGroup(group) => &group.place,
+        }
+    }
+
+    pub(super) fn cohort(&self) -> Option<CardCohort> {
+        match self {
+            Self::LiveCard(card) => card.cohort.clone(),
+            Self::RowlessGroup(group) => {
+                group
+                    .team
+                    .as_deref()
+                    .filter(|team| !team.is_empty())
+                    .map(|team| {
+                        let lane = match &group.place {
+                            CardPlace::Worktree { name, .. } => name.clone(),
+                            _ => group.label.clone(),
+                        };
+                        CardCohort {
+                            team: team.to_owned(),
+                            lane: Some(lane),
+                            live_roles: Vec::new(),
+                            live_ordinals: Vec::new(),
+                            live_count: 0,
+                        }
+                    })
+            }
+        }
+    }
+
+    pub(super) fn card(&self) -> Option<&Candidate> {
+        match self {
+            Self::LiveCard(card) => Some(card),
+            Self::RowlessGroup(_) => None,
+        }
+    }
+
+    pub(super) fn rowless_group(&self) -> Option<&RoomGroup> {
+        match self {
+            Self::RowlessGroup(group) => Some(group),
+            Self::LiveCard(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TargetActionKind {
+    GoToPane,
+    NewAgentHere,
+    Continue,
+    Reopen,
+    Show,
+    Logs,
+    Compact,
+    Restart,
+    Stop,
+    PaneCapture,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum CardActionInvoke {
     SeedNew(CardPlace),
     ContinueTeam(PendingLaunch),
+    RunAction(Action),
     Muted(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct TargetAction {
+    pub(super) kind: TargetActionKind,
+    pub(super) in_actions: bool,
+    pub(super) label: String,
+    pub(super) right: String,
+    pub(super) muted: bool,
+    pub(super) footer_hint: Option<&'static str>,
+    pub(super) for_label: Option<String>,
+    pub(super) for_muted_suffix: Option<String>,
+    pub(super) invoke: CardActionInvoke,
+    pub(super) footer_command: FooterCommand,
+    pub(super) details_title: String,
+    pub(super) details_body: String,
+    pub(super) details_warn: Option<&'static str>,
+}
+
+pub(super) fn continue_status_for(
+    cohort: &CardCohort,
+    place: &CardPlace,
+    team_load: &TeamSeatLoadState,
+) -> ContinueStatus {
+    let instance = cohort.instance_label();
+    let Some(lane) = cohort.worktree_lane(place) else {
+        return ContinueStatus::LaneNotWorktree {
+            instance,
+            in_room_checkout: place.is_room_checkout(),
+        };
+    };
+    match team_load {
+        TeamSeatLoadState::NotNeeded | TeamSeatLoadState::Loading { .. } => {
+            ContinueStatus::Loading {
+                instance,
+                team: cohort.team.clone(),
+            }
+        }
+        TeamSeatLoadState::NotDefined => ContinueStatus::TeamNotDefined {
+            instance,
+            team: cohort.team.clone(),
+        },
+        TeamSeatLoadState::Failed(error) => ContinueStatus::TeamLoadFailed {
+            instance,
+            team: cohort.team.clone(),
+            error: error.clone(),
+        },
+        TeamSeatLoadState::Loaded(TeamSeats::Cells(_)) => ContinueStatus::NoRoles {
+            instance,
+            team: cohort.team.clone(),
+        },
+        TeamSeatLoadState::Loaded(seats) => {
+            let statuses = cohort.seat_statuses(seats);
+            let total = statuses.len();
+            let mut live_seats = Vec::new();
+            let mut closed_seats = Vec::new();
+            for seat in statuses {
+                if seat.live {
+                    live_seats.push(seat.name);
+                } else {
+                    closed_seats.push(seat.name);
+                }
+            }
+            let live = live_seats.len();
+            if closed_seats.is_empty() {
+                ContinueStatus::AllLive { instance }
+            } else {
+                ContinueStatus::Available {
+                    instance,
+                    team: cohort.team.clone(),
+                    lane: lane.to_owned(),
+                    live,
+                    total,
+                    live_seats,
+                    closed_seats,
+                }
+            }
+        }
+    }
+}
+
+fn build_new_here_action(target: &ActionTarget) -> TargetAction {
+    let place = target.place();
+    let subject = target.input_label();
+    let is_rowless = target.rowless_group().is_some();
+    let footer_command = match place.footer_where() {
+        Some(where_name) => FooterCommand {
+            text: format!("opens New in {where_name}"),
+            prompt: None,
+            muted_suffix: None,
+            enabled: false,
+        },
+        None => FooterCommand {
+            text: "nothing to run".to_owned(),
+            prompt: None,
+            muted_suffix: None,
+            enabled: false,
+        },
+    };
+    let invoke = if place.is_known() {
+        CardActionInvoke::SeedNew(place.clone())
+    } else {
+        CardActionInvoke::Muted(format!(
+            "{subject}'s checkout is not known; launch from New"
+        ))
+    };
+    let details_body = match place {
+        CardPlace::Worktree { name, .. } if is_rowless => format!(
+            "Opens New with where set to {name}. Nothing launches until you pick a profile and press ⏎."
+        ),
+        CardPlace::Worktree { name, .. } => format!(
+            "Opens New with where set to {name}, the worktree {subject} works in. Nothing launches until you pick a profile and press ⏎."
+        ),
+        CardPlace::RoomCheckout { name, .. } if is_rowless => format!(
+            "Opens New with where set to {name}. Nothing launches until you pick a profile and press ⏎."
+        ),
+        CardPlace::RoomCheckout { name, .. } => format!(
+            "Opens New with where set to {name}, the room checkout {subject} works in. Nothing launches until you pick a profile and press ⏎."
+        ),
+        CardPlace::OtherCheckout { path } if is_rowless => format!(
+            "Opens New with where set to {}. Nothing launches until you pick a profile and press ⏎.",
+            root_checkout_name(path)
+        ),
+        CardPlace::OtherCheckout { path } => format!(
+            "Opens New with where set to {}, the checkout {subject} works in. Nothing launches until you pick a profile and press ⏎.",
+            root_checkout_name(path)
+        ),
+        CardPlace::Unknown => format!(
+            "{subject}'s checkout is not published in the room snapshot. Open New directly to choose where to launch."
+        ),
+    };
+    TargetAction {
+        kind: TargetActionKind::NewAgentHere,
+        in_actions: true,
+        label: "New agent here".to_owned(),
+        right: place.right_label(),
+        muted: !place.is_known(),
+        footer_hint: place.is_known().then_some("open"),
+        for_label: None,
+        for_muted_suffix: None,
+        invoke,
+        footer_command,
+        details_title: "New agent here".to_owned(),
+        details_body,
+        details_warn: None,
+    }
+}
+
+fn build_continue_action(
+    opener_label: &str,
+    cohort: &CardCohort,
+    place: &CardPlace,
+    team_load: &TeamSeatLoadState,
+) -> TargetAction {
+    let status = continue_status_for(cohort, place, team_load);
+    let (label, right, muted) = match &status {
+        ContinueStatus::LaneNotWorktree { instance, .. } => (
+            format!("Continue {instance}"),
+            "lane not a worktree".to_owned(),
+            true,
+        ),
+        ContinueStatus::Loading { instance, .. } => (
+            format!("Continue {instance}"),
+            "checking seats…".to_owned(),
+            true,
+        ),
+        ContinueStatus::TeamNotDefined { instance, .. } => (
+            format!("Continue {instance}"),
+            "team not defined".to_owned(),
+            true,
+        ),
+        ContinueStatus::TeamLoadFailed { instance, .. } => (
+            format!("Continue {instance}"),
+            "team unavailable".to_owned(),
+            true,
+        ),
+        ContinueStatus::AllLive { instance } => (
+            format!("Continue {instance}"),
+            "every seat live".to_owned(),
+            true,
+        ),
+        ContinueStatus::NoRoles { instance, .. } => (
+            format!("Continue {instance}"),
+            "no named roles".to_owned(),
+            true,
+        ),
+        ContinueStatus::Available {
+            instance,
+            live,
+            total,
+            ..
+        } => (
+            format!("Continue {instance}"),
+            format!("{live} of {total} seats live"),
+            false,
+        ),
+    };
+
+    let (for_label, for_muted_suffix, footer_command, footer_hint, invoke, details_body) =
+        match status {
+            ContinueStatus::Available {
+                team,
+                lane,
+                live_seats,
+                closed_seats,
+                ..
+            } => {
+                let first = ContinueSeatStep::new(&team, &closed_seats[0], &lane);
+                let remaining = closed_seats.len().saturating_sub(1);
+                let cmd = command_line(&first.resume_args);
+                let stripped = cmd.strip_prefix("rimz ").unwrap_or(&cmd).to_owned();
+                let suffix = (remaining > 0).then(|| format!("+{remaining} more"));
+                let footer = FooterCommand {
+                    text: format!("$ {cmd}"),
+                    prompt: None,
+                    muted_suffix: suffix.clone(),
+                    enabled: true,
+                };
+                let steps = closed_seats
+                    .iter()
+                    .map(|role| ContinueSeatStep::new(&team, role, &lane))
+                    .collect();
+                let plan = ContinuePlan::new(
+                    team.clone(),
+                    lane.clone(),
+                    opener_label.to_owned(),
+                    steps,
+                    live_seats,
+                );
+                let pending = PendingLaunch::continue_seats(
+                    plan,
+                    LaunchingSummary::for_continue(team.clone(), lane.clone()),
+                );
+                let body = format!(
+                    "Resumes {team}'s closed seats in {lane} from their saved sessions, or starts a seat fresh when it has nothing to resume, each in its own background tab. Live seats stay as they are. Sends no prompt."
+                );
+                (
+                    Some(stripped),
+                    suffix,
+                    footer,
+                    Some("continue"),
+                    CardActionInvoke::ContinueTeam(pending),
+                    body,
+                )
+            }
+            ContinueStatus::AllLive { instance } => (
+                None,
+                None,
+                disabled_footer(),
+                None,
+                CardActionInvoke::Muted(format!(
+                    "every {instance} seat is live; nothing to reopen"
+                )),
+                format!("Every seat of {instance} is already live. Nothing needs to be reopened."),
+            ),
+            ContinueStatus::NoRoles { instance, team } => (
+                None,
+                None,
+                disabled_footer(),
+                None,
+                CardActionInvoke::Muted(format!(
+                    "{instance} has no named roles; Continue reopens seats by role"
+                )),
+                format!(
+                    "Team {team} declares no roles, so no command names one seat of {instance}. Continue reopens seats by role."
+                ),
+            ),
+            ContinueStatus::LaneNotWorktree {
+                instance,
+                in_room_checkout,
+            } => {
+                let notice = if in_room_checkout {
+                    format!("{instance} runs in the room checkout; Continue needs a worktree lane")
+                } else {
+                    format!("{instance}'s lane is not a worktree; Continue needs a worktree lane")
+                };
+                let body = if in_room_checkout {
+                    format!(
+                        "{instance} runs in the room checkout, not a RimZ worktree. Continue needs a worktree lane."
+                    )
+                } else {
+                    format!(
+                        "{instance}'s lane is not a RimZ worktree. Continue needs a worktree lane."
+                    )
+                };
+                (
+                    None,
+                    None,
+                    disabled_footer(),
+                    None,
+                    CardActionInvoke::Muted(notice),
+                    body,
+                )
+            }
+            ContinueStatus::Loading { instance, team } => (
+                None,
+                None,
+                disabled_footer(),
+                None,
+                CardActionInvoke::Muted(format!("still checking {instance} seats; wait a moment")),
+                format!(
+                    "Loading {team}'s team definition to check which seats of {instance} are closed."
+                ),
+            ),
+            ContinueStatus::TeamNotDefined { instance, team } => (
+                None,
+                None,
+                disabled_footer(),
+                None,
+                CardActionInvoke::Muted(format!(
+                    "team {team} is not defined for this room; cannot continue {instance}"
+                )),
+                format!("Team {team} is not defined in this room's trusted configuration."),
+            ),
+            ContinueStatus::TeamLoadFailed { team, error, .. } => (
+                None,
+                None,
+                disabled_footer(),
+                None,
+                CardActionInvoke::Muted(format!("could not load team {team}: {error}")),
+                format!("Could not load team {team}: {error}"),
+            ),
+        };
+
+    TargetAction {
+        kind: TargetActionKind::Continue,
+        in_actions: true,
+        details_title: label.clone(),
+        label,
+        right,
+        muted,
+        footer_hint,
+        for_label,
+        for_muted_suffix,
+        invoke,
+        footer_command,
+        details_body,
+        details_warn: None,
+    }
+}
+
+fn disabled_footer() -> FooterCommand {
+    FooterCommand {
+        text: "nothing to run".to_owned(),
+        prompt: None,
+        muted_suffix: None,
+        enabled: false,
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "constructs one TargetAction entry shared by ACTIONS and > FOR"
+)]
+fn command_target_action(
+    kind: TargetActionKind,
+    in_actions: bool,
+    label: &str,
+    right: String,
+    footer_hint: Option<&'static str>,
+    for_label: &str,
+    action: Action,
+    details_body: String,
+    details_warn: Option<&'static str>,
+) -> TargetAction {
+    let footer_command = FooterCommand::from_action(&action, true);
+    TargetAction {
+        kind,
+        in_actions,
+        details_title: label.to_owned(),
+        label: label.to_owned(),
+        right,
+        muted: false,
+        footer_hint,
+        for_label: Some(for_label.to_owned()),
+        for_muted_suffix: None,
+        invoke: CardActionInvoke::RunAction(action),
+        footer_command,
+        details_body,
+        details_warn,
+    }
+}
+
+pub(super) fn target_actions(
+    target: &ActionTarget,
+    team_load: &TeamSeatLoadState,
+) -> Vec<TargetAction> {
+    let mut actions = Vec::new();
+    match target {
+        ActionTarget::RowlessGroup(_) => {
+            actions.push(build_new_here_action(target));
+            if let Some(cohort) = target.cohort() {
+                actions.push(build_continue_action(
+                    &target.input_label(),
+                    &cohort,
+                    target.place(),
+                    team_load,
+                ));
+            }
+        }
+        ActionTarget::LiveCard(card) => {
+            if card.pane.is_some() {
+                let focus_right = if card.agent && !card.worktree.is_empty() {
+                    format!("#{}", card.worktree)
+                } else {
+                    card.pane
+                        .as_ref()
+                        .map_or_else(String::new, ToString::to_string)
+                };
+                actions.push(command_target_action(
+                    TargetActionKind::GoToPane,
+                    true,
+                    "Go to pane",
+                    focus_right,
+                    Some("go to pane"),
+                    "pane focus",
+                    Action {
+                        args: vec!["pane".into(), "focus".into(), card.target.clone()],
+                        effect: Effect::Act,
+                    },
+                    format!("Focuses {}'s pane and closes the palette.", card.label),
+                    None,
+                ));
+                actions.push(build_new_here_action(target));
+                if card.agent {
+                    if let Some(cohort) = card.cohort.as_ref() {
+                        actions.push(build_continue_action(
+                            &card.label,
+                            cohort,
+                            &card.place,
+                            team_load,
+                        ));
+                    }
+                    actions.push(command_target_action(
+                        TargetActionKind::Show,
+                        true,
+                        "Show",
+                        "report in this terminal".to_owned(),
+                        Some("print it"),
+                        "agents show",
+                        Action {
+                            args: vec!["agents".into(), "show".into(), card.target.clone()],
+                            effect: Effect::Show,
+                        },
+                        format!(
+                            "Prints {}'s status, asks and its last six turns in this terminal. A key closes it.",
+                            card.label
+                        ),
+                        None,
+                    ));
+                    actions.push(command_target_action(
+                        TargetActionKind::Logs,
+                        true,
+                        "Logs",
+                        "last 40 entries".to_owned(),
+                        Some("print it"),
+                        "agents logs -n 40",
+                        Action {
+                            args: vec![
+                                "agents".into(),
+                                "logs".into(),
+                                card.target.clone(),
+                                "-n".into(),
+                                "40".into(),
+                            ],
+                            effect: Effect::Show,
+                        },
+                        format!(
+                            "Prints {}'s last 40 transcript entries in this terminal.",
+                            card.label
+                        ),
+                        None,
+                    ));
+                    if card.compact {
+                        let right = card
+                            .context_percent
+                            .map_or_else(String::new, |pct| format!("context {pct}%"));
+                        actions.push(command_target_action(
+                            TargetActionKind::Compact,
+                            true,
+                            "Compact",
+                            right,
+                            Some("compact"),
+                            "agents compact",
+                            Action {
+                                args: vec!["agents".into(), "compact".into(), card.target.clone()],
+                                effect: Effect::Act,
+                            },
+                            format!("Condenses {}'s context window now.", card.label),
+                            None,
+                        ));
+                    }
+                    actions.push(command_target_action(
+                        TargetActionKind::Restart,
+                        true,
+                        "Restart",
+                        "same session, same pane".to_owned(),
+                        Some("restart"),
+                        "agents restart",
+                        Action {
+                            args: vec!["agents".into(), "restart".into(), card.target.clone()],
+                            effect: Effect::Act,
+                        },
+                        format!(
+                            "Replaces {}'s process in its pane and resumes the same provider session when it can, else starts fresh.",
+                            card.label
+                        ),
+                        None,
+                    ));
+                    let stop_body = if card.resumable {
+                        format!(
+                            "Stops {} and its children and closes its pane. Its session stays resumable: it moves to CLOSED, where ⏎ reopens it.",
+                            card.label
+                        )
+                    } else {
+                        format!("Stops {} and its children and closes its pane.", card.label)
+                    };
+                    let stop_warn =
+                        (!card.resumable).then_some("no saved conversation: it cannot be reopened");
+                    actions.push(command_target_action(
+                        TargetActionKind::Stop,
+                        true,
+                        "Stop",
+                        "closes its pane".to_owned(),
+                        Some("stop"),
+                        "agents stop",
+                        Action {
+                            args: vec!["agents".into(), "stop".into(), card.target.clone()],
+                            effect: Effect::Act,
+                        },
+                        stop_body,
+                        stop_warn,
+                    ));
+                }
+                actions.push(command_target_action(
+                    TargetActionKind::PaneCapture,
+                    false,
+                    "Capture pane",
+                    String::new(),
+                    Some("print it"),
+                    "pane capture",
+                    Action {
+                        args: vec!["pane".into(), "capture".into(), card.target.clone()],
+                        effect: Effect::Show,
+                    },
+                    format!("Prints {}'s pane contents in this terminal.", card.label),
+                    None,
+                ));
+            } else {
+                actions.push(command_target_action(
+                    TargetActionKind::Reopen,
+                    true,
+                    "Reopen",
+                    "in its parent's zone".to_owned(),
+                    Some("reopen"),
+                    "agents resume",
+                    Action {
+                        args: vec!["agents".into(), "resume".into(), format!("@{}", card.id)],
+                        effect: Effect::Act,
+                    },
+                    format!("Reopens {} in its parent's subagent zone.", card.label),
+                    None,
+                ));
+                if card.agent {
+                    actions.push(command_target_action(
+                        TargetActionKind::Show,
+                        true,
+                        "Show",
+                        "report in this terminal".to_owned(),
+                        Some("print it"),
+                        "agents show",
+                        Action {
+                            args: vec!["agents".into(), "show".into(), card.target.clone()],
+                            effect: Effect::Show,
+                        },
+                        format!(
+                            "Prints {}'s status, asks and its last six turns in this terminal. A key closes it.",
+                            card.label
+                        ),
+                        None,
+                    ));
+                    actions.push(command_target_action(
+                        TargetActionKind::Logs,
+                        true,
+                        "Logs",
+                        "last 40 entries".to_owned(),
+                        Some("print it"),
+                        "agents logs -n 40",
+                        Action {
+                            args: vec![
+                                "agents".into(),
+                                "logs".into(),
+                                card.target.clone(),
+                                "-n".into(),
+                                "40".into(),
+                            ],
+                            effect: Effect::Show,
+                        },
+                        format!(
+                            "Prints {}'s last 40 transcript entries in this terminal.",
+                            card.label
+                        ),
+                        None,
+                    ));
+                }
+            }
+        }
+    }
+    actions
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CardActionsState {
-    pub(super) card: Candidate,
+    pub(super) target: ActionTarget,
     pub(super) selected: usize,
     pub(super) return_input_mode: InputMode,
     pub(super) team_load: TeamSeatLoadState,
 }
 
 impl CardActionsState {
-    pub(super) fn open(card: Candidate, return_input_mode: InputMode) -> Self {
-        let team_load = match card.cohort.as_ref() {
-            Some(cohort) => TeamSeatLoadState::Loading {
-                team: cohort.team.clone(),
-            },
+    pub(super) fn open(target: ActionTarget, return_input_mode: InputMode) -> Self {
+        let team_load = match target.cohort() {
+            Some(cohort) => TeamSeatLoadState::Loading { team: cohort.team },
             None => TeamSeatLoadState::NotNeeded,
         };
         Self {
-            card,
+            target,
             selected: 0,
             return_input_mode,
             team_load,
         }
     }
 
-    pub(super) const fn row_count(&self) -> usize {
-        2
+    pub(super) fn input_label(&self) -> String {
+        self.target.input_label()
+    }
+
+    pub(super) fn header_label(&self) -> String {
+        self.target.header_label()
+    }
+
+    fn actions(&self) -> Vec<TargetAction> {
+        target_actions(&self.target, &self.team_load)
+            .into_iter()
+            .filter(|action| action.in_actions)
+            .collect()
+    }
+
+    pub(super) fn row_count(&self) -> usize {
+        self.actions().len()
+    }
+
+    pub(super) fn selected_action(&self) -> Option<TargetAction> {
+        let actions = self.actions();
+        actions.get(self.selected).cloned()
     }
 
     pub(super) fn pending_team(&self) -> Option<&str> {
@@ -244,29 +954,33 @@ impl CardActionsState {
         }
     }
 
-    pub(super) fn update_card(&mut self, updated: Candidate) {
-        let old_team = self.card.cohort.as_ref().map(|cohort| cohort.team.as_str());
-        let new_team = updated.cohort.as_ref().map(|cohort| cohort.team.as_str());
+    pub(super) fn update_target(&mut self, updated: ActionTarget) {
+        let old_team = self.target.cohort().map(|cohort| cohort.team);
+        let new_team = updated.cohort().map(|cohort| cohort.team);
         match new_team {
             Some(team)
-                if old_team != Some(team)
+                if old_team.as_deref() != Some(team.as_str())
                     || matches!(self.team_load, TeamSeatLoadState::NotNeeded) =>
             {
-                self.team_load = TeamSeatLoadState::Loading {
-                    team: team.to_owned(),
-                };
+                self.team_load = TeamSeatLoadState::Loading { team };
             }
             Some(_) => {}
             None => {
                 self.team_load = TeamSeatLoadState::NotNeeded;
             }
         }
-        self.card = updated;
+        self.target = updated;
+        let count = self.row_count();
+        if count == 0 {
+            self.selected = 0;
+        } else {
+            self.selected = self.selected.min(count - 1);
+        }
     }
 
     pub(super) fn apply_load(&mut self, team: &str, outcome: TeamSeatLoadOutcome) -> bool {
-        let expected = self.card.cohort.as_ref().map(|cohort| cohort.team.as_str());
-        if expected != Some(team) {
+        let expected = self.target.cohort().map(|cohort| cohort.team);
+        if expected.as_deref() != Some(team) {
             return false;
         }
         let next = match outcome {
@@ -282,318 +996,48 @@ impl CardActionsState {
     }
 
     pub(super) fn seat_statuses(&self) -> Option<Vec<SeatStatus>> {
-        let cohort = self.card.cohort.as_ref()?;
+        let cohort = self.target.cohort()?;
         let TeamSeatLoadState::Loaded(seats) = &self.team_load else {
             return None;
         };
         Some(cohort.seat_statuses(seats))
     }
 
-    pub(super) fn continue_status(&self) -> ContinueStatus {
-        let Some(cohort) = self.card.cohort.as_ref() else {
-            return ContinueStatus::NotTeamSeat;
-        };
-        let instance = cohort.instance_label();
-        let Some(lane) = cohort.worktree_lane(&self.card.place) else {
-            return ContinueStatus::LaneNotWorktree {
-                instance,
-                in_room_checkout: self.card.place.is_room_checkout(),
-            };
-        };
-        match &self.team_load {
-            TeamSeatLoadState::NotNeeded | TeamSeatLoadState::Loading { .. } => {
-                ContinueStatus::Loading {
-                    instance,
-                    team: cohort.team.clone(),
-                }
-            }
-            TeamSeatLoadState::NotDefined => ContinueStatus::TeamNotDefined {
-                instance,
-                team: cohort.team.clone(),
-            },
-            TeamSeatLoadState::Failed(error) => ContinueStatus::TeamLoadFailed {
-                instance,
-                team: cohort.team.clone(),
-                error: error.clone(),
-            },
-            TeamSeatLoadState::Loaded(TeamSeats::Cells(_)) => ContinueStatus::NoRoles {
-                instance,
-                team: cohort.team.clone(),
-            },
-            TeamSeatLoadState::Loaded(seats) => {
-                let statuses = cohort.seat_statuses(seats);
-                let total = statuses.len();
-                let mut live_seats = Vec::new();
-                let mut closed_seats = Vec::new();
-                for seat in statuses {
-                    if seat.live {
-                        live_seats.push(seat.name);
-                    } else {
-                        closed_seats.push(seat.name);
-                    }
-                }
-                let live = live_seats.len();
-                if closed_seats.is_empty() {
-                    ContinueStatus::AllLive { instance }
-                } else {
-                    ContinueStatus::Available {
-                        instance,
-                        team: cohort.team.clone(),
-                        lane: lane.to_owned(),
-                        live,
-                        total,
-                        live_seats,
-                        closed_seats,
-                    }
-                }
-            }
-        }
+    pub(super) fn continue_status(&self) -> Option<ContinueStatus> {
+        let cohort = self.target.cohort()?;
+        Some(continue_status_for(
+            &cohort,
+            self.target.place(),
+            &self.team_load,
+        ))
     }
 
-    pub(super) fn rows(&self) -> [CardActionRow; 2] {
-        let new_here = CardActionRow {
-            label: "New agent here".to_owned(),
-            right: self.card.place.right_label(),
-            muted: !self.card.place.is_known(),
-        };
-        let continue_row = match self.continue_status() {
-            ContinueStatus::NotTeamSeat => CardActionRow {
-                label: "Continue its cohort".to_owned(),
-                right: "not a team seat".to_owned(),
-                muted: true,
-            },
-            ContinueStatus::LaneNotWorktree { instance, .. } => CardActionRow {
-                label: format!("Continue {instance}"),
-                right: "lane not a worktree".to_owned(),
-                muted: true,
-            },
-            ContinueStatus::Loading { instance, .. } => CardActionRow {
-                label: format!("Continue {instance}"),
-                right: "checking seats…".to_owned(),
-                muted: true,
-            },
-            ContinueStatus::TeamNotDefined { instance, .. } => CardActionRow {
-                label: format!("Continue {instance}"),
-                right: "team not defined".to_owned(),
-                muted: true,
-            },
-            ContinueStatus::TeamLoadFailed { instance, .. } => CardActionRow {
-                label: format!("Continue {instance}"),
-                right: "team unavailable".to_owned(),
-                muted: true,
-            },
-            ContinueStatus::AllLive { instance } => CardActionRow {
-                label: format!("Continue {instance}"),
-                right: "every seat live".to_owned(),
-                muted: true,
-            },
-            ContinueStatus::NoRoles { instance, .. } => CardActionRow {
-                label: format!("Continue {instance}"),
-                right: "no named roles".to_owned(),
-                muted: true,
-            },
-            ContinueStatus::Available {
-                instance,
-                live,
-                total,
-                ..
-            } => CardActionRow {
-                label: format!("Continue {instance}"),
-                right: format!("{live} of {total} seats live"),
-                muted: false,
-            },
-        };
-        [new_here, continue_row]
+    pub(super) fn rows(&self) -> Vec<CardActionRow> {
+        self.actions()
+            .into_iter()
+            .map(|action| CardActionRow {
+                label: action.label,
+                right: action.right,
+                muted: action.muted,
+            })
+            .collect()
     }
 
     pub(super) fn footer_command(&self) -> FooterCommand {
-        if self.selected == 0 {
-            return match self.card.place.footer_where() {
-                Some(place) => FooterCommand {
-                    text: format!("opens New in {place}"),
-                    prompt: None,
-                    muted_suffix: None,
-                    enabled: false,
-                },
-                None => FooterCommand {
-                    text: "nothing to run".to_owned(),
-                    prompt: None,
-                    muted_suffix: None,
-                    enabled: false,
-                },
-            };
-        }
-        match self.continue_status() {
-            ContinueStatus::Available {
-                team,
-                lane,
-                closed_seats,
-                ..
-            } => {
-                let first = ContinueSeatStep::new(&team, &closed_seats[0], &lane);
-                let remaining = closed_seats.len().saturating_sub(1);
-                FooterCommand {
-                    text: format!("$ {}", command_line(&first.resume_args)),
-                    prompt: None,
-                    muted_suffix: (remaining > 0).then(|| format!("+{remaining} more")),
-                    enabled: true,
-                }
-            }
-            _ => FooterCommand {
-                text: "nothing to run".to_owned(),
-                prompt: None,
-                muted_suffix: None,
-                enabled: false,
-            },
-        }
+        self.selected_action()
+            .map_or_else(disabled_footer, |action| action.footer_command)
     }
 
     pub(super) fn selected_footer_hint(&self) -> Option<&'static str> {
-        if self.selected == 0 {
-            self.card.place.is_known().then_some("open")
-        } else {
-            matches!(self.continue_status(), ContinueStatus::Available { .. }).then_some("continue")
-        }
+        self.selected_action().and_then(|action| action.footer_hint)
     }
 
-    pub(super) fn invoke_selected(&self) -> CardActionInvoke {
-        if self.selected == 0 {
-            return if self.card.place.is_known() {
-                CardActionInvoke::SeedNew(self.card.place.clone())
-            } else {
-                CardActionInvoke::Muted(format!(
-                    "{}'s checkout is not known; launch from New",
-                    self.card.label
-                ))
-            };
-        }
-        match self.continue_status() {
-            ContinueStatus::Available {
-                team,
-                lane,
-                live_seats,
-                closed_seats,
-                ..
-            } => {
-                let steps = closed_seats
-                    .iter()
-                    .map(|role| ContinueSeatStep::new(&team, role, &lane))
-                    .collect();
-                let plan = ContinuePlan::new(
-                    team.clone(),
-                    lane.clone(),
-                    self.card.label.clone(),
-                    steps,
-                    live_seats,
-                );
-                CardActionInvoke::ContinueTeam(PendingLaunch::continue_seats(
-                    plan,
-                    LaunchingSummary::for_continue(team, lane),
-                ))
-            }
-            ContinueStatus::NotTeamSeat => CardActionInvoke::Muted(format!(
-                "{} is not a team seat; nothing to continue",
-                self.card.label
-            )),
-            ContinueStatus::AllLive { instance } => {
-                CardActionInvoke::Muted(format!("every {instance} seat is live; nothing to reopen"))
-            }
-            ContinueStatus::NoRoles { instance, .. } => CardActionInvoke::Muted(format!(
-                "{instance} has no named roles; Continue reopens seats by role"
-            )),
-            ContinueStatus::LaneNotWorktree {
-                instance,
-                in_room_checkout,
-            } => {
-                let text = if in_room_checkout {
-                    format!("{instance} runs in the room checkout; Continue needs a worktree lane")
-                } else {
-                    format!("{instance}'s lane is not a worktree; Continue needs a worktree lane")
-                };
-                CardActionInvoke::Muted(text)
-            }
-            ContinueStatus::Loading { instance, .. } => {
-                CardActionInvoke::Muted(format!("still checking {instance} seats; wait a moment"))
-            }
-            ContinueStatus::TeamNotDefined { instance, team } => CardActionInvoke::Muted(format!(
-                "team {team} is not defined for this room; cannot continue {instance}"
-            )),
-            ContinueStatus::TeamLoadFailed { team, error, .. } => {
-                CardActionInvoke::Muted(format!("could not load team {team}: {error}"))
-            }
-        }
+    pub(super) fn invoke_selected(&self) -> Option<CardActionInvoke> {
+        self.selected_action().map(|action| action.invoke)
     }
 
-    pub(super) fn details_title_and_body(&self) -> (String, String) {
-        if self.selected == 0 {
-            let body = match &self.card.place {
-                CardPlace::Worktree { name, .. } => format!(
-                    "Opens New with where set to {name}, the worktree {} works in. Nothing launches until you pick a profile and press ⏎.",
-                    self.card.label
-                ),
-                CardPlace::RoomCheckout { name, .. } => format!(
-                    "Opens New with where set to {name}, the room checkout {} works in. Nothing launches until you pick a profile and press ⏎.",
-                    self.card.label
-                ),
-                CardPlace::OtherCheckout { path } => format!(
-                    "Opens New with where set to {}, the checkout {} works in. Nothing launches until you pick a profile and press ⏎.",
-                    root_checkout_name(path),
-                    self.card.label
-                ),
-                CardPlace::Unknown => format!(
-                    "{}'s checkout is not published in the room snapshot. Open New directly to choose where to launch.",
-                    self.card.label
-                ),
-            };
-            return ("New agent here".to_owned(), body);
-        }
-        let rows = self.rows();
-        let title = rows[1].label.clone();
-        let body = match self.continue_status() {
-            ContinueStatus::Available { team, lane, .. } => format!(
-                "Resumes {team}'s closed seats in {lane} from their saved sessions, or starts a seat fresh when it has nothing to resume, each in its own background tab. Live seats stay as they are. Sends no prompt."
-            ),
-            ContinueStatus::NotTeamSeat => format!(
-                "{} is not a team seat; there is no team cohort to continue.",
-                self.card.label
-            ),
-            ContinueStatus::AllLive { instance } => {
-                format!("Every seat of {instance} is already live. Nothing needs to be reopened.")
-            }
-            ContinueStatus::NoRoles { instance, team } => format!(
-                "Team {team} declares no roles, so no command names one seat of {instance}. Continue reopens seats by role."
-            ),
-            ContinueStatus::LaneNotWorktree {
-                instance,
-                in_room_checkout,
-            } => {
-                if in_room_checkout {
-                    format!(
-                        "{instance} runs in the room checkout, not a RimZ worktree. Continue needs a worktree lane."
-                    )
-                } else {
-                    format!(
-                        "{instance}'s lane is not a RimZ worktree. Continue needs a worktree lane."
-                    )
-                }
-            }
-            ContinueStatus::Loading { instance, team } => {
-                format!(
-                    "Loading {team}'s team definition to check which seats of {instance} are closed."
-                )
-            }
-            ContinueStatus::TeamNotDefined { team, .. } => {
-                format!("Team {team} is not defined in this room's trusted configuration.")
-            }
-            ContinueStatus::TeamLoadFailed { team, error, .. } => {
-                format!("Could not load team {team}: {error}")
-            }
-        };
-        (title, body)
-    }
-
-    pub(super) fn strip_text(&self) -> String {
-        if let Some(cohort) = self.card.cohort.as_ref() {
+    pub(super) fn cohort_strip_text(&self) -> String {
+        if let Some(cohort) = self.target.cohort() {
             let instance = cohort.instance_label();
             return match &self.team_load {
                 TeamSeatLoadState::Loaded(seats) => {
@@ -615,7 +1059,7 @@ impl CardActionsState {
                 TeamSeatLoadState::NotNeeded => instance,
             };
         }
-        self.card.place.right_label()
+        self.target.place().right_label()
     }
 }
 
