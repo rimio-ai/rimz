@@ -437,7 +437,7 @@ fn read_record(root: &Path) -> std::result::Result<Record, Problem> {
         version: u32,
     }
 
-    let path = root.join("installed.json");
+    let path = root.join(layout::RECORD_FILE);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Record::default()),
@@ -506,7 +506,7 @@ impl Manifest {
         for pack in &manifest.packs {
             if let Some(Err(error)) = roots.get(&pack.name) {
                 return Err(problem(
-                    &source.join("rimz-packs.toml"),
+                    &source.join(layout::MANIFEST_FILE),
                     format!("pack {} path: {error}", pack.name),
                 ));
             }
@@ -522,7 +522,7 @@ fn read_manifest(source: &Path) -> std::result::Result<Manifest, Problem> {
         pack: Vec<PackManifest>,
     }
 
-    let path = source.join("rimz-packs.toml");
+    let path = source.join(layout::MANIFEST_FILE);
     let invalid = |message: String| {
         problem(
             &path,
@@ -616,7 +616,7 @@ fn manifest_roots(
             && let Some(previous) = canonical_paths.insert(canonical.clone(), pack.name.clone())
         {
             let error = problem(
-                &source.join("rimz-packs.toml"),
+                &source.join(layout::MANIFEST_FILE),
                 format!("duplicate path for packs {previous} and {}", pack.name),
             );
             roots.insert(previous, Err(error.clone()));
@@ -748,7 +748,7 @@ fn resolve_record(
                     "recorded pack {name} is no longer listed; restore its manifest entry \
                      or run `rimz packs remove {name}`"
                 );
-                let error = problem(&entry.join("rimz-packs.toml"), message);
+                let error = problem(&entry.join(layout::MANIFEST_FILE), message);
                 pack_problems
                     .entry(name.clone())
                     .or_default()
@@ -787,7 +787,7 @@ fn resolve_record(
                     format!("run `rimz packs update {}`", pack.name)
                 };
                 warnings.push(problem(
-                    &entry.join("rimz-packs.toml"),
+                    &entry.join(layout::MANIFEST_FILE),
                     format!(
                         "pack {} requires RimZ {rimz}, but the running version is {version}; \
                          the pack still loads; {remedy}",
@@ -1013,7 +1013,7 @@ pub fn install(agents_home: &Path, source: &Path) -> Result<InstallOutcome> {
         .to_str()
         .ok_or_else(|| problem(source, "source path must be valid UTF-8"))?;
     let root = paths::packs_dir(agents_home);
-    let _guard = WorkspaceLock::acquire(&root.join("installed.lock"))?;
+    let _guard = WorkspaceLock::acquire(&root.join(layout::RECORD_LOCK))?;
     let mut record = read_record(&root)?;
     layout::maintain(&root, &record)?;
     let manifest = Manifest::read(&source_path)?;
@@ -1106,7 +1106,7 @@ pub fn install(agents_home: &Path, source: &Path) -> Result<InstallOutcome> {
             let command = shlex::try_join(["rimz", "packs", "install", &argument])
                 .expect("paths and requirements carry no NUL byte");
             warnings.push(problem(
-                &source_path.join("rimz-packs.toml"),
+                &source_path.join(layout::MANIFEST_FILE),
                 format!(
                     "pack {} has an unmet requirement {}; run `{command}`",
                     pack.name,
@@ -1168,7 +1168,7 @@ fn write_record(root: &Path, record: &Record) -> Result<()> {
     let mut record = record.clone();
     record.version = 1;
     atomic::write_bytes_atomically(
-        &root.join("installed.json"),
+        &root.join(layout::RECORD_FILE),
         &serde_json::to_vec_pretty(&record)?,
     )?;
     Ok(())
@@ -1184,7 +1184,7 @@ pub struct RemoveOutcome {
 /// Commit removal before entry cleanup, returning any cleanup failure alongside the receipt.
 pub fn remove(agents_home: &Path, name: &PackName) -> Result<RemoveOutcome> {
     let root = paths::packs_dir(agents_home);
-    let _guard = WorkspaceLock::acquire(&root.join("installed.lock"))?;
+    let _guard = WorkspaceLock::acquire(&root.join(layout::RECORD_LOCK))?;
     let mut record = read_record(&root)?;
     let mut cleanup_warning = layout::maintain(&root, &record)
         .err()
@@ -1255,7 +1255,7 @@ fn change_exclusion(
     exclude: bool,
 ) -> Result<ExclusionOutcome> {
     let root = paths::packs_dir(agents_home);
-    let _guard = WorkspaceLock::acquire(&root.join("installed.lock"))?;
+    let _guard = WorkspaceLock::acquire(&root.join(layout::RECORD_LOCK))?;
     let mut record = read_record(&root)?;
     layout::maintain(&root, &record)?;
     let index = record.source_index(name)?;

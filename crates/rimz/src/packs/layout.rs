@@ -1,5 +1,22 @@
 use super::*;
 
+pub(super) const RECORD_FILE: &str = "installed.json";
+pub(super) const RECORD_LOCK: &str = "installed.lock";
+pub(super) const MANIFEST_FILE: &str = "rimz-packs.toml";
+pub(super) const CHECKOUTS_DIR: &str = ".checkouts";
+const LOCK_EXTENSION: &str = "lock";
+
+pub(super) fn checkout_lock(checkout: &Path) -> PathBuf {
+    checkout.with_extension(LOCK_EXTENSION)
+}
+
+pub(super) fn ensure_symlink(target: &Path, entry: &Path) -> Result<()> {
+    if !fs::read_link(entry).is_ok_and(|current| current == target) {
+        atomic::symlink_atomically(target, entry)?;
+    }
+    Ok(())
+}
+
 pub(super) fn checkout(root: &Path, source: &InstalledSource) -> Result<PathBuf> {
     let target = checkout_target(root, source)?;
     let root = crate::utils::env::absolute_path(root).map_err(|error| io_err(root, error))?;
@@ -13,11 +30,11 @@ pub(super) fn checkout_target(root: &Path, source: &InstalledSource) -> Result<P
         .filter(|commit| is_commit(commit))
         .ok_or_else(|| {
             problem(
-                &root.join("installed.json"),
+                &root.join(RECORD_FILE),
                 format!("Git source {} needs a full 40-hex commit", source.source),
             )
         })?;
-    Ok(Path::new(".checkouts").join(format!("{}-{commit}", source.entry)))
+    Ok(Path::new(CHECKOUTS_DIR).join(format!("{}-{commit}", source.entry)))
 }
 
 pub(super) fn maintain(root: &Path, record: &Record) -> Result<()> {
@@ -34,11 +51,9 @@ pub(super) fn maintain(root: &Path, record: &Record) -> Result<()> {
         keep.insert(checkout(root, source)?);
         let target = checkout_target(root, source)?;
         let entry = root.join(&source.entry);
-        if !fs::read_link(&entry).is_ok_and(|current| current == target) {
-            atomic::symlink_atomically(&target, &entry)?;
-        }
+        ensure_symlink(&target, &entry)?;
     }
-    let checkouts = root.join(".checkouts");
+    let checkouts = root.join(CHECKOUTS_DIR);
     let entries = match fs::read_dir(&checkouts) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -54,7 +69,7 @@ pub(super) fn maintain(root: &Path, record: &Record) -> Result<()> {
         } else if kind.is_file()
             && path
                 .extension()
-                .is_some_and(|extension| extension == "lock")
+                .is_some_and(|extension| extension == LOCK_EXTENSION)
         {
             candidates.insert(path.with_extension(""));
         }
@@ -66,7 +81,7 @@ pub(super) fn maintain(root: &Path, record: &Record) -> Result<()> {
         if keep.contains(&normalize_path_lexical(&absolute)) {
             continue;
         }
-        let lock = path.with_extension("lock");
+        let lock = checkout_lock(&path);
         let Some(_hold) = WorkspaceLock::try_acquire(&lock)? else {
             continue;
         };
