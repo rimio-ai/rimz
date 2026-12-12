@@ -36,10 +36,17 @@ pub fn wake_store_delta(rt: &RuntimePaths) -> std::result::Result<(), WakeupErr>
 }
 
 pub fn reload_all(rt: &RuntimePaths) -> std::result::Result<usize, WakeupErr> {
+    reload_all_with(rt, sender_socket())
+}
+
+fn reload_all_with(
+    rt: &RuntimePaths,
+    sender: Option<UnixDatagram>,
+) -> std::result::Result<usize, WakeupErr> {
     let sidebars = collect_fresh_sidebars(rt)?;
     let signaled = sidebars.len();
-    let Some(sender) = sender_socket() else {
-        return Ok(signaled);
+    let Some(sender) = sender else {
+        return Ok(0);
     };
     send_datagrams_with(
         &sender,
@@ -237,5 +244,47 @@ mod tests {
         let rt = RuntimePaths::under(ws, dir.path()).unwrap();
 
         wake_store_delta(&rt).unwrap();
+    }
+
+    #[test]
+    fn reload_all_reports_zero_when_sender_socket_is_unavailable() {
+        let dir = tempfile::Builder::new()
+            .prefix("wk")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let ws = WorkspaceId::from_project_root(dir.path());
+        let rt = RuntimePaths::under(ws.clone(), dir.path()).unwrap();
+        fs::create_dir_all(&rt.heartbeat_dir).unwrap();
+        fs::create_dir_all(&rt.sock_dir).unwrap();
+
+        let instance_id = crate::ids::SidebarInstanceId::new();
+        let wake_path = rt.sidebar_host_wake_socket_path(MuxName::Tmux, "rimz-test");
+        let heartbeat = SidebarHeartbeat::new(
+            ws,
+            instance_id,
+            MuxName::Tmux,
+            "rimz-test",
+            wake_path.clone(),
+            None,
+        );
+        fs::write(
+            rt.sidebar_heartbeat_path(&heartbeat.instance_id),
+            serde_json::to_vec(&heartbeat).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(reload_all_with(&rt, None).unwrap(), 0);
+
+        let recv = match UnixDatagram::bind(&wake_path) {
+            Ok(sock) => sock,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return,
+            Err(error) => panic!("bind sidebar wakeup socket: {error}"),
+        };
+        recv.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let sender = sender_socket().expect("sender socket");
+        assert_eq!(reload_all_with(&rt, Some(sender)).unwrap(), 1);
+        let mut buf = [0u8; 64];
+        let n = recv.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], RELOAD_CONTROL_WORD.as_bytes());
     }
 }
