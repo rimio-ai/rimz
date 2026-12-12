@@ -1055,3 +1055,64 @@ fn rendered_layouts_have_no_children_node_and_one_focused_pane_per_tab() {
         );
     }
 }
+
+#[test]
+fn tab_layout_escapes_control_characters_with_kdl_v1_unicode_escapes() {
+    let control_name = "tab\x1b[31m\x07\x08\x0c\x7f\u{85}";
+    let control_arg = "arg\x00\x1b[0m\t\r\n\"\\end";
+    let tab_opts = TabOptions {
+        env: std::collections::BTreeMap::new(),
+        title: control_name.to_owned(),
+        panes: crate::mux::LayoutPanes {
+            columns: vec![crate::mux::LayoutColumn {
+                stacked: false,
+                panes: vec![PaneCmd {
+                    argv: vec!["claude".to_owned(), control_arg.to_owned()],
+                    name: Some(control_name.into()),
+                }],
+            }],
+            focused_pane: 0,
+        },
+        focus: true,
+        after: None,
+        sidebar: sidebar_opts("rimz-contract", None, None),
+    };
+
+    let rendered = render_tab_layout(&tab_opts, 25).expect("render layout with control chars");
+    let doc: kdl::KdlDocument = rendered.parse().unwrap_or_else(|err| {
+        panic!("layout with control chars must parse as KDL v1: {err}\n{rendered}")
+    });
+
+    fn find_pane_by_command<'a>(doc: &'a kdl::KdlDocument, cmd: &str) -> Option<&'a kdl::KdlNode> {
+        for node in doc.nodes() {
+            if let Some(children) = node.children() {
+                if node.name().value() == "pane"
+                    && children
+                        .get("command")
+                        .and_then(|c| c.entries().first())
+                        .and_then(|e| e.value().as_string())
+                        == Some(cmd)
+                {
+                    return Some(node);
+                }
+                if let Some(found) = find_pane_by_command(children, cmd) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    let pane = find_pane_by_command(&doc, "claude")
+        .unwrap_or_else(|| panic!("claude pane missing:\n{rendered}"));
+    assert_eq!(
+        pane.get("name").and_then(|v| v.value().as_string()),
+        Some(control_name)
+    );
+    let parsed_arg = pane
+        .children()
+        .and_then(|c| c.get("args"))
+        .and_then(|a| a.entries().first())
+        .and_then(|e| e.value().as_string());
+    assert_eq!(parsed_arg, Some(control_arg));
+}

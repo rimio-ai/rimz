@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::config::MuxStatusBar;
@@ -46,31 +47,27 @@ fn status_bar_kdl(mode: MuxStatusBar) -> &'static str {
     }
 }
 
-fn sidebar_pane_kdl(
-    opts: &SidebarPaneOptions,
-    cwd: Option<&Path>,
-    width_percent: u16,
-) -> Result<String> {
-    let rimz_bin = kdl_string(&opts.rimz_bin.to_string_lossy())?;
-    let size = kdl_string(&format!("{}%", width_percent.clamp(1, 100)))?;
-    let pane_name = kdl_string(SIDEBAR_CHROME_TITLE)?;
+fn sidebar_pane_kdl(opts: &SidebarPaneOptions, cwd: Option<&Path>, width_percent: u16) -> String {
+    let rimz_bin = kdl_string(&opts.rimz_bin.to_string_lossy());
+    let size = kdl_string(&format!("{}%", width_percent.clamp(1, 100)));
+    let pane_name = kdl_string(SIDEBAR_CHROME_TITLE);
     let cwd_attr = match cwd {
-        Some(cwd) => format!(" cwd={}", kdl_string(&cwd.to_string_lossy())?),
+        Some(cwd) => format!(" cwd={}", kdl_string(&cwd.to_string_lossy())),
         None => String::new(),
     };
     let serve_args = sidebar_serve_args(MuxName::Zellij, opts)
         .into_iter()
         .map(|arg| kdl_string(&arg))
-        .collect::<Result<Vec<_>>>()?
+        .collect::<Vec<_>>()
         .join(" ");
-    Ok(format!(
+    format!(
         r#"pane size={size} name={pane_name} borderless=true{cwd_attr} {{
             command {rimz_bin}
             args {serve_args}
             start_suspended false
             close_on_exit true
         }}"#,
-    ))
+    )
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -93,13 +90,13 @@ pub(super) fn render_session_layout(
             opts.max_percent,
         )
         .0;
-    let sidebar = sidebar_pane_kdl(opts, None, percent)?;
+    let sidebar = sidebar_pane_kdl(opts, None, percent);
     let status_bar = status_bar_kdl(opts.config.status_bar);
 
     let mut leading_tabs = Vec::new();
     let mut trailing_tabs = Vec::new();
     for view in background_views {
-        let view_name = kdl_string(&view.name)?;
+        let view_name = kdl_string(&view.name);
         let body = render_background_view_panes(&sidebar, &view.panes, 8)?;
         let rendered = format!(
             r#"    tab name={view_name} {{
@@ -117,7 +114,7 @@ pub(super) fn render_session_layout(
 
     let mut agent_tabs = Vec::with_capacity(resume.len());
     for (index, tab) in resume.iter().enumerate() {
-        let tab_name = kdl_string(&tab.label)?;
+        let tab_name = kdl_string(&tab.label);
         let mut position = 0;
         let focus_position = tab.layout.focus_position();
         let mut agent_panes = String::new();
@@ -143,7 +140,7 @@ pub(super) fn render_session_layout(
     }
 
     let work_focus = if resume.is_empty() { " focus=true" } else { "" };
-    let work_pane = render_plain_terminal_pane()?;
+    let work_pane = render_plain_terminal_pane();
     let work_body = render_sidebar_work_area(&sidebar, &work_pane, 8);
     let work_tab = format!(
         r#"    tab{work_focus} {{
@@ -188,7 +185,7 @@ pub(super) fn render_session_layout(
             }
         }
     }
-    let new_tab_pane = render_plain_terminal_pane()?;
+    let new_tab_pane = render_plain_terminal_pane();
     let new_tab_body = render_sidebar_work_area(&sidebar, &new_tab_pane, 8);
     let session_options = super::zellij_session_options(&opts.config.zellij)
         .into_iter()
@@ -211,9 +208,26 @@ default_mode "locked"
     ))
 }
 
-fn kdl_string(value: &str) -> Result<String> {
-    serde_json::to_string(value)
-        .map_err(|err| super::output_error(format!("escaping layout string: {err}")))
+fn kdl_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if ch.is_control() => {
+                let _ = write!(out, "\\u{{{:04x}}}", ch as u32);
+            }
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
 }
 
 pub(super) fn render_background_view_layout(opts: &BackgroundViewOptions) -> Result<String> {
@@ -225,7 +239,7 @@ pub(super) fn render_background_view_layout(opts: &BackgroundViewOptions) -> Res
             opts.sidebar.max_percent,
         )
         .0;
-    let sidebar = sidebar_pane_kdl(&opts.sidebar, Some(&opts.sidebar.cwd), percent)?;
+    let sidebar = sidebar_pane_kdl(&opts.sidebar, Some(&opts.sidebar.cwd), percent);
     let status_bar = status_bar_kdl(opts.sidebar.config.status_bar);
     let body = render_background_view_panes(&sidebar, &opts.view.panes, 4)?;
     Ok(format!(
@@ -239,7 +253,7 @@ pub(super) fn render_background_view_layout(opts: &BackgroundViewOptions) -> Res
 
 pub(super) fn render_tab_layout(opts: &TabOptions, sidebar_percent: u16) -> Result<String> {
     opts.panes.leading_pane("zellij")?;
-    let sidebar = sidebar_pane_kdl(&opts.sidebar, Some(&opts.sidebar.cwd), sidebar_percent)?;
+    let sidebar = sidebar_pane_kdl(&opts.sidebar, Some(&opts.sidebar.cwd), sidebar_percent);
     let status_bar = status_bar_kdl(opts.sidebar.config.status_bar);
     let mut position = 0;
     let focus_position = opts.panes.focus_position();
@@ -304,13 +318,13 @@ fn render_sidebar_work_area(sidebar: &str, work_panes: &str, indent: usize) -> S
     )
 }
 
-fn render_plain_terminal_pane() -> Result<String> {
+fn render_plain_terminal_pane() -> String {
     let name = crate::proc::shell_pane_name();
-    Ok(format!(
+    format!(
         "{}pane focus=true name={}\n",
         " ".repeat(16),
-        kdl_string(&name)?,
-    ))
+        kdl_string(&name)
+    )
 }
 
 fn render_tab_column(
@@ -385,10 +399,10 @@ fn render_named_command_pane(
     let (program, args) = argv
         .split_first()
         .ok_or_else(|| super::output_error("command pane has no program"))?;
-    let program = kdl_string(program)?;
-    let cwd = kdl_string(&cwd.to_string_lossy())?;
+    let program = kdl_string(program);
+    let cwd = kdl_string(&cwd.to_string_lossy());
     let name_attr = match name {
-        Some(name) => format!(" name={}", kdl_string(name)?),
+        Some(name) => format!(" name={}", kdl_string(name)),
         None => String::new(),
     };
     let focus_attr = if focus { " focus=true" } else { "" };
@@ -398,7 +412,7 @@ fn render_named_command_pane(
         let rendered = args
             .iter()
             .map(|arg| kdl_string(arg))
-            .collect::<Result<Vec<_>>>()?
+            .collect::<Vec<_>>()
             .join(" ");
         format!("\n{}args {rendered}", " ".repeat(indent + 4))
     };
