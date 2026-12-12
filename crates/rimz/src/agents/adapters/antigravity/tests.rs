@@ -3333,12 +3333,12 @@ fn permission_ask_key_rule_table() {
         ),
         (
             "user input after planner yields no key",
-            format!("{}\n{}\n", step_planner_row(1, 1), step_user_input_row(2)),
+            format!("{}\n{}\n", step_planner_row(1, 2), step_user_input_row(2)),
             None,
         ),
         (
             "checkpoint after planner yields no key",
-            format!("{}\n{}\n", step_planner_row(1, 1), checkpoint(2)),
+            format!("{}\n{}\n", step_planner_row(1, 2), checkpoint(2)),
             None,
         ),
         (
