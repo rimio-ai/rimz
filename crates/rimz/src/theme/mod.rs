@@ -21,7 +21,8 @@ pub(crate) use glyphs::agent_status_glyph_role;
 pub(crate) use glyphs::unicode_glyph;
 pub(crate) use glyphs::{GlyphSet, GlyphSetKind};
 pub use glyphs::{
-    nerd_font_probe_glyphs, nerd_font_probe_gradient, strip_status_glyph_suffix, theme_glyphs,
+    agent_status_head, nerd_font_probe_glyphs, nerd_font_probe_gradient, status_head_glyph,
+    status_head_tone, strip_status_glyph_suffix, theme_glyphs,
 };
 pub use identity::Identity;
 pub(crate) use palette::HEAT_RAMP_WARM_START;

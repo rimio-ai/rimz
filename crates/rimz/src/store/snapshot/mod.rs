@@ -65,9 +65,9 @@ pub use row::{
 };
 pub(crate) use view::sort_windows;
 pub use view::{
-    AgentWorktreeGroup, HookDrainLag, HookDrainerOutage, HookDrainerOutageAgent, NeedsYou,
-    SkippedSettings, agent_idle_since, card_status, find_agent, group_live_agents_by_worktree,
-    needs_you,
+    AgentWorktreeGroup, HookDrainLag, HookDrainerOutage, HookDrainerOutageAgent, InboxKey,
+    InboxTier, NeedsYou, NeedsYouAsk, SkippedSettings, WaitClock, agent_idle_since, card_status,
+    find_agent, group_live_agents_by_worktree, inbox_key, needs_you,
 };
 pub(crate) use view::{
     BalanceBar, BalanceBarKind, CreditDisplay, ProviderBar, ProviderBudget, WindowReading,
@@ -79,8 +79,8 @@ pub use view::{
     SidebarProviderPanel, SidebarSeatEffort, SidebarSnapshot, SidebarStallItem, SidebarStallPhase,
     SidebarStallResource, SidebarStatusCount, SidebarUnitKey, SidebarUpload, SidebarWorkflow,
     SidebarWorkflowStep, SidebarWorktreeGroup, SidebarWorktreeKind, StackPr, ThrottleNotice,
-    TruthNotice, UnitStatus, WorktreeCi, WorktreePrQueue, WorktreePrState, WorktreeTrunkSync,
-    lead_unread_row,
+    TruthNotice, UnitStatus, WorktreeCi, WorktreeMarker, WorktreePrQueue, WorktreePrState,
+    WorktreeTrunkSync, lead_unread_row,
 };
 pub(crate) use view::{HeldRank, group_partition};
 pub(crate) use view::{actionable_unread_count, triage_key};

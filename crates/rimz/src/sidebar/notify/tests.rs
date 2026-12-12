@@ -1380,6 +1380,114 @@ fn command_spawn_receives_unread_env_for_reminders() {
     assert_eq!(text, expected);
 }
 
+#[test]
+fn raised_ask_after_left_model_delegated_park_keeps_stale_label_today() {
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::agents::{
+        AgentContext, AgentTurnError, ParkDemotion, ProviderCapacity, TurnErrorClass,
+    };
+    use crate::sidebar::read_marks::ReadMarks;
+    use crate::sidebar::unread::UnreadEpisodes;
+    use crate::store::snapshot::{WaitClock, needs_you};
+
+    let t0 = Timestamp::from_second(1_000).unwrap();
+    let t1 = Timestamp::from_second(1_010).unwrap();
+    let now = Timestamp::from_second(1_020).unwrap();
+
+    let mut parent = agent("parent", AgentStatus::Success, false);
+    parent.name = Some("parent".to_owned());
+    parent.name_explicit = true;
+    parent.last_activity = t0;
+    parent.raised_ask = Some(RaisedAsk {
+        ask_id: AskId::new(),
+        state: RaisedAskState::Open,
+        raised_at: t1,
+        basis_at: t0,
+        opened_at: Some(t1),
+        raised_by: None,
+        text: Some("Which option?".into()),
+        brief: None,
+    });
+    let parent_pane = parent.pane.clone().unwrap();
+
+    let mut child = agent("child", AgentStatus::Running, false);
+    child.parent_agent_id = Some(parent.agent_id.clone());
+    child.parent_agent_kind = Some(parent.kind.clone());
+    child.launch_depth = Some(1);
+    child.name = Some("child".to_owned());
+    child.registered_at = Some(t0);
+    child.last_activity = t0;
+    child.model = Some("model-b".to_owned());
+    let mut ctx = AgentContext::new("claude", t1);
+    ctx.turn_error = Some(AgentTurnError {
+        model: Some("model-a".to_owned()),
+        ended_turn: false,
+        class: TurnErrorClass::PausedRateLimit,
+        at: t1,
+        label: Some("rate limit on model-a".to_owned()),
+        refill_at: None,
+    });
+    child.context = Some(ctx);
+    let child_pane = child.pane.clone().unwrap();
+
+    let capacities = BTreeMap::from([(
+        child.login_key(),
+        ProviderCapacity::default().with_refusal("model-a", t1, "model-a refused"),
+    )]);
+    let demotion = ParkDemotion::new(&capacities, Default::default(), now);
+    assert!(demotion.left_model(&child, now));
+
+    let mut snap = SidebarSnapshot::build_with_agents(workspace(), vec![parent, child], now)
+        .with_live_panes_and_provider_capacities(vec![parent_pane, child_pane], None, &capacities);
+    snap.panes_produced_at_ms = Some(now.as_millisecond() as u64);
+
+    let parent_row = snap
+        .rows()
+        .find(|row| row.id == "parent")
+        .expect("parent row");
+    let parent_card = parent_row.as_agent().expect("parent card");
+    assert_eq!(parent_card.status, AgentStatus::Waiting);
+    assert_eq!(parent_card.overlay_raised_at, Some(t1));
+    assert_eq!(parent_card.ask_detail.as_deref(), Some("Which option?"));
+    assert_eq!(
+        parent_card.turn_error_label.as_deref(),
+        Some("@child: rate limit on model-a")
+    );
+    assert!(!parent_card.projects_raised_ask());
+
+    let parent_state = find_agent(
+        &snap.agents,
+        &AgentKind::new_unchecked("claude"),
+        &AgentSessionId::from("parent"),
+    )
+    .expect("parent state");
+    let attention =
+        needs_you(parent_state, Some(parent_row), None, &demotion, now).expect("parent needs you");
+    assert_eq!(attention.status, AgentStatus::Waiting);
+    assert_eq!(attention.reason.as_deref(), Some("Which option?"));
+    assert_eq!(attention.since, t1);
+    assert_eq!(attention.clock, WaitClock::NoRequest);
+    assert_eq!(attention.ask, None);
+
+    let mut episodes = UnreadEpisodes::default();
+    let mut notify_state = NotificationState::default();
+    let opened = episodes
+        .reconcile(&mut snap, &ReadMarks::default(), false)
+        .opened;
+    assert_eq!(opened.len(), 1);
+    let notes = notify_state.evaluate(&snap, &opened, &prefs(), now.as_millisecond() as u64);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        notes[0].title,
+        format!("RimZ: {} needs you", opened[0].label)
+    );
+    assert_eq!(
+        notes[0].body,
+        format!("{} is waiting for input.", opened[0].label)
+    );
+    assert_eq!(notes[0].agents[0].ask_id, None);
+}
+
 fn sh_quote(path: &std::path::Path) -> String {
     let raw = path.to_string_lossy();
     format!("'{}'", raw.replace('\'', "'\\''"))

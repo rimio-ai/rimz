@@ -97,10 +97,11 @@ pub(crate) use agents::{
     ProfileKey, ProfileReferrer, profile_key_claimed, qualify_profile_spec, repo_profile_key,
     resolve_profile_name, split_profile_key,
 };
+pub use animation::AnimationRole;
 use animation::validate_glyph_cells;
 pub(crate) use animation::{
-    AnimationColor, AnimationEffect, AnimationRole, AnimationSpec, AnimationSpeed,
-    ThemeAnimationsConfig, UnreadEffect,
+    AnimationColor, AnimationEffect, AnimationSpec, AnimationSpeed, ThemeAnimationsConfig,
+    UnreadEffect,
 };
 pub use attention::AttentionConfig;
 use auto_redeem::parse_min_gain;

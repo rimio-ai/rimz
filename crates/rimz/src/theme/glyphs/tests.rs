@@ -504,3 +504,90 @@ fn template_glyph_defaults_match_presets() {
         );
     }
 }
+
+#[test]
+fn status_head_maps_every_agent_status_and_animation_role() {
+    use crate::config::{AnimationColor, AnimationRole, ColorDepth};
+
+    let status_cases = [
+        (AgentStatus::Waiting, AnimationRole::Waiting),
+        (AgentStatus::Failed, AnimationRole::Failed),
+        (AgentStatus::Running, AnimationRole::Working),
+        (AgentStatus::Idle, AnimationRole::Idle),
+        (AgentStatus::Success, AnimationRole::Success),
+        (AgentStatus::Paused, AnimationRole::Paused),
+        (AgentStatus::Sleeping, AnimationRole::Sleeping),
+    ];
+    for (status, expected_head) in status_cases {
+        let head = agent_status_head(status);
+        assert_eq!(head, expected_head, "{status:?}");
+        assert_eq!(
+            agent_status_glyph_role(status),
+            status_head_glyph(head),
+            "{status:?}"
+        );
+    }
+
+    let role_cases = [
+        (
+            AnimationRole::Thinking,
+            GlyphRole::StatusWorking,
+            Some(AnimationColor::Clay),
+        ),
+        (
+            AnimationRole::Working,
+            GlyphRole::StatusWorking,
+            Some(AnimationColor::Clay),
+        ),
+        (
+            AnimationRole::Compacting,
+            GlyphRole::StatusCompacting,
+            Some(AnimationColor::Meta),
+        ),
+        (
+            AnimationRole::Delegating,
+            GlyphRole::StatusWorking,
+            Some(AnimationColor::Clay),
+        ),
+        (AnimationRole::Idle, GlyphRole::StatusIdle, None),
+        (
+            AnimationRole::Success,
+            GlyphRole::StatusDone,
+            Some(AnimationColor::Good),
+        ),
+        (
+            AnimationRole::Paused,
+            GlyphRole::StatusPaused,
+            Some(AnimationColor::Cool),
+        ),
+        (
+            AnimationRole::Sleeping,
+            GlyphRole::StatusSleeping,
+            Some(AnimationColor::Cool),
+        ),
+        (
+            AnimationRole::Waiting,
+            GlyphRole::StatusWaiting,
+            Some(AnimationColor::Warn),
+        ),
+        (
+            AnimationRole::Failed,
+            GlyphRole::StatusAttention,
+            Some(AnimationColor::Alarm),
+        ),
+    ];
+    assert_eq!(role_cases.len(), AnimationRole::ALL.len());
+    for (index, &(role, expected_glyph, expected_color)) in role_cases.iter().enumerate() {
+        assert_eq!(AnimationRole::ALL[index], role);
+        assert_eq!(status_head_glyph(role), expected_glyph, "{role:?}");
+        for depth in [ColorDepth::Truecolor, ColorDepth::Indexed] {
+            let palette = Palette::resolve(&ThemeConfig::default(), depth);
+            let expected_tone = expected_color.map(|color| palette.animation_color(color));
+            assert_eq!(
+                status_head_tone(role, &palette),
+                expected_tone,
+                "{role:?} at {depth:?}"
+            );
+        }
+    }
+}

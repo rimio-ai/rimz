@@ -3,9 +3,9 @@
 use std::borrow::Cow;
 
 use crate::agents::AgentStatus;
-use crate::config::{GlyphRole, ThemeConfig};
+use crate::config::{AnimationColor, AnimationRole, GlyphRole, ThemeConfig};
 
-use super::ramp_tone;
+use super::{Palette, Tone, ramp_tone};
 
 #[derive(Clone, Copy, Debug)]
 struct GlyphCatalogRow {
@@ -258,18 +258,55 @@ pub fn theme_glyphs(theme: &ThemeConfig) -> impl Fn(GlyphRole) -> String {
     move |role| glyphs.glyph(role).to_owned()
 }
 
+pub fn agent_status_head(status: AgentStatus) -> AnimationRole {
+    match status {
+        AgentStatus::Waiting => AnimationRole::Waiting,
+        AgentStatus::Failed => AnimationRole::Failed,
+        AgentStatus::Running => AnimationRole::Working,
+        AgentStatus::Idle => AnimationRole::Idle,
+        AgentStatus::Success => AnimationRole::Success,
+        AgentStatus::Paused => AnimationRole::Paused,
+        AgentStatus::Sleeping => AnimationRole::Sleeping,
+    }
+}
+
+pub fn status_head_glyph(head: AnimationRole) -> GlyphRole {
+    match head {
+        AnimationRole::Thinking | AnimationRole::Working | AnimationRole::Delegating => {
+            GlyphRole::StatusWorking
+        }
+        AnimationRole::Compacting => GlyphRole::StatusCompacting,
+        AnimationRole::Idle => GlyphRole::StatusIdle,
+        AnimationRole::Success => GlyphRole::StatusDone,
+        AnimationRole::Paused => GlyphRole::StatusPaused,
+        AnimationRole::Sleeping => GlyphRole::StatusSleeping,
+        AnimationRole::Waiting => GlyphRole::StatusWaiting,
+        AnimationRole::Failed => GlyphRole::StatusAttention,
+    }
+}
+
+fn status_head_color(head: AnimationRole) -> Option<AnimationColor> {
+    match head {
+        AnimationRole::Thinking | AnimationRole::Working | AnimationRole::Delegating => {
+            Some(AnimationColor::Clay)
+        }
+        AnimationRole::Compacting => Some(AnimationColor::Meta),
+        AnimationRole::Idle => None,
+        AnimationRole::Success => Some(AnimationColor::Good),
+        AnimationRole::Paused | AnimationRole::Sleeping => Some(AnimationColor::Cool),
+        AnimationRole::Waiting => Some(AnimationColor::Warn),
+        AnimationRole::Failed => Some(AnimationColor::Alarm),
+    }
+}
+
+pub fn status_head_tone(head: AnimationRole, palette: &Palette) -> Option<Tone> {
+    status_head_color(head).map(|color| palette.animation_color(color))
+}
+
 /// The still glyph role carrying an agent lifecycle state across every
 /// human-facing surface.
 pub(crate) fn agent_status_glyph_role(status: AgentStatus) -> GlyphRole {
-    match status {
-        AgentStatus::Waiting => GlyphRole::StatusWaiting,
-        AgentStatus::Failed => GlyphRole::StatusAttention,
-        AgentStatus::Running => GlyphRole::StatusWorking,
-        AgentStatus::Idle => GlyphRole::StatusIdle,
-        AgentStatus::Success => GlyphRole::StatusDone,
-        AgentStatus::Paused => GlyphRole::StatusPaused,
-        AgentStatus::Sleeping => GlyphRole::StatusSleeping,
-    }
+    status_head_glyph(agent_status_head(status))
 }
 
 /// Strip one status glyph suffix emitted by any built-in or configured glyph

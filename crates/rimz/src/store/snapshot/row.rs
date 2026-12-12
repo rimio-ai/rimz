@@ -1230,6 +1230,12 @@ impl AgentCard {
         self.ask_detail.as_deref()
     }
 
+    pub(crate) fn projects_raised_ask(&self) -> bool {
+        self.status == AgentStatus::Waiting
+            && self.overlay_raised_at.is_some()
+            && self.turn_error_label.is_none()
+    }
+
     /// Waiting-subagent label, error reason, a resting turn's wait, activity,
     /// or no description, at the view's clock.
     pub fn description(&self, now: Timestamp) -> CardDescription {
@@ -1419,6 +1425,14 @@ impl ProcessState {
 
     pub fn is_busy(&self) -> bool {
         *self == Self::Busy
+    }
+
+    pub fn status_head(self) -> crate::config::AnimationRole {
+        match self {
+            Self::Busy => crate::config::AnimationRole::Working,
+            Self::Stuck => crate::config::AnimationRole::Failed,
+            Self::Idle => crate::config::AnimationRole::Idle,
+        }
     }
 }
 

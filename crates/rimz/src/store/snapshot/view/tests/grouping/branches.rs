@@ -62,3 +62,199 @@ fn one_branch_path_keeps_agent_and_shell_in_one_group() {
     assert!(rows.iter().any(|row| row.is_agent()));
     assert!(rows.iter().any(|row| row.is_process() && row.name == "zsh"));
 }
+
+#[test]
+fn worktree_and_process_marks_pin_priority_glyphs_and_tones() {
+    use crate::config::{AnimationRole, ColorDepth, GlyphRole, ThemeConfig};
+    use crate::store::snapshot::{
+        ProcessState, WorktreeCi, WorktreeMarker, WorktreePrQueue, WorktreeTrunkSync,
+    };
+    use crate::theme::Palette;
+
+    let base = room_with_agent_panes(vec![
+        agent("claude", "a", AgentStatus::Idle, 0).worktree("/repo/main"),
+    ])
+    .worktree_groups[0]
+        .clone();
+    let group_with = |sync, pr_state, pr_queue, pr_conflicting| {
+        let mut group = base.clone();
+        group.trunk_sync = sync;
+        group.pr_state = pr_state;
+        group.pr_queue = pr_queue;
+        group.pr_conflicting = pr_conflicting;
+        group
+    };
+
+    assert_eq!(
+        group_with(None, Some(WorktreePrState::Open), None, true).trunk_marker(),
+        None
+    );
+    assert_eq!(
+        group_with(
+            Some(WorktreeTrunkSync::Reconciling),
+            Some(WorktreePrState::Open),
+            Some(WorktreePrQueue::Dequeued),
+            true,
+        )
+        .trunk_marker(),
+        Some(WorktreeMarker::Reconciling)
+    );
+    assert_eq!(
+        group_with(
+            Some(WorktreeTrunkSync::Diverged),
+            Some(WorktreePrState::Open),
+            Some(WorktreePrQueue::Dequeued),
+            true,
+        )
+        .trunk_marker(),
+        Some(WorktreeMarker::PrDequeued)
+    );
+    assert_eq!(
+        group_with(
+            Some(WorktreeTrunkSync::Diverged),
+            Some(WorktreePrState::Open),
+            Some(WorktreePrQueue::Queued),
+            true,
+        )
+        .trunk_marker(),
+        Some(WorktreeMarker::PrConflict)
+    );
+    assert_eq!(
+        group_with(
+            Some(WorktreeTrunkSync::Diverged),
+            Some(WorktreePrState::Open),
+            Some(WorktreePrQueue::Queued),
+            false,
+        )
+        .trunk_marker(),
+        Some(WorktreeMarker::PrQueued)
+    );
+    assert_eq!(
+        group_with(
+            Some(WorktreeTrunkSync::Diverged),
+            Some(WorktreePrState::Open),
+            None,
+            false,
+        )
+        .trunk_marker(),
+        Some(WorktreeMarker::PrOpen)
+    );
+    assert_eq!(
+        group_with(
+            Some(WorktreeTrunkSync::Diverged),
+            Some(WorktreePrState::Merged),
+            None,
+            true,
+        )
+        .trunk_marker(),
+        Some(WorktreeMarker::PrMerged)
+    );
+    assert_eq!(
+        group_with(
+            Some(WorktreeTrunkSync::Diverged),
+            Some(WorktreePrState::Closed),
+            None,
+            true,
+        )
+        .trunk_marker(),
+        Some(WorktreeMarker::PrClosed)
+    );
+    assert_eq!(
+        group_with(Some(WorktreeTrunkSync::Merged), None, None, false).trunk_marker(),
+        Some(WorktreeMarker::TrunkMerged)
+    );
+    assert_eq!(
+        group_with(Some(WorktreeTrunkSync::Pristine), None, None, false).trunk_marker(),
+        Some(WorktreeMarker::TrunkPristine)
+    );
+    assert_eq!(
+        group_with(Some(WorktreeTrunkSync::Diverged), None, None, false).trunk_marker(),
+        Some(WorktreeMarker::TrunkDiverged)
+    );
+
+    for depth in [ColorDepth::Truecolor, ColorDepth::Indexed] {
+        let palette = Palette::resolve(&ThemeConfig::default(), depth);
+        let marker_cases = [
+            (
+                WorktreeMarker::Reconciling,
+                GlyphRole::WorktreeReconciling,
+                palette.warn(),
+            ),
+            (
+                WorktreeMarker::PrDequeued,
+                GlyphRole::WorktreePrQueue,
+                palette.alarm(),
+            ),
+            (
+                WorktreeMarker::PrConflict,
+                GlyphRole::WorktreePrConflict,
+                palette.caution,
+            ),
+            (
+                WorktreeMarker::PrQueued,
+                GlyphRole::WorktreePrQueue,
+                palette.cool(),
+            ),
+            (
+                WorktreeMarker::PrOpen,
+                GlyphRole::WorktreePrOpen,
+                palette.cool(),
+            ),
+            (
+                WorktreeMarker::PrMerged,
+                GlyphRole::WorktreeTrunkMerge,
+                palette.muted(),
+            ),
+            (
+                WorktreeMarker::PrClosed,
+                GlyphRole::WorktreePrClosed,
+                palette.alarm(),
+            ),
+            (
+                WorktreeMarker::TrunkMerged,
+                GlyphRole::WorktreeTrunkMerge,
+                palette.muted(),
+            ),
+            (
+                WorktreeMarker::TrunkPristine,
+                GlyphRole::WorktreeTrunkEqual,
+                palette.faint(),
+            ),
+            (
+                WorktreeMarker::TrunkDiverged,
+                GlyphRole::WorktreeTrunkBranch,
+                palette.body(),
+            ),
+        ];
+        for (marker, glyph, tone) in marker_cases {
+            assert_eq!(marker.glyph(), glyph, "{marker:?}");
+            assert_eq!(marker.tone(&palette), tone, "{marker:?} at {depth:?}");
+        }
+
+        let ci_cases = [
+            (
+                WorktreeCi::Pending,
+                GlyphRole::WorktreeCiPending,
+                palette.warn(),
+            ),
+            (
+                WorktreeCi::Passing,
+                GlyphRole::WorktreeCiPassing,
+                palette.good(),
+            ),
+            (
+                WorktreeCi::Failing,
+                GlyphRole::WorktreeCiFailing,
+                palette.alarm(),
+            ),
+        ];
+        for (ci, glyph, tone) in ci_cases {
+            assert_eq!(ci.glyph(), glyph, "{ci:?}");
+            assert_eq!(ci.tone(&palette), tone, "{ci:?} at {depth:?}");
+        }
+    }
+
+    assert_eq!(ProcessState::Busy.status_head(), AnimationRole::Working);
+    assert_eq!(ProcessState::Stuck.status_head(), AnimationRole::Failed);
+    assert_eq!(ProcessState::Idle.status_head(), AnimationRole::Idle);
+}

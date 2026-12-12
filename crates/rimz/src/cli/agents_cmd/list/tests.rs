@@ -23,6 +23,8 @@ fn entry(status: AgentStatus) -> AgentReportEntry {
                 status,
                 reason: entry.description.clone(),
                 since: jiff::Timestamp::UNIX_EPOCH,
+                clock: rimz::store::snapshot::WaitClock::Activity,
+                ask: None,
             })
         }
         _ => None,
