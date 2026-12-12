@@ -346,10 +346,22 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_agents_rowless,
     },
     PaletteFixture {
+        name: "agents.unloaded",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_unloaded,
+    },
+    PaletteFixture {
         name: "agents.paused-unread",
         sizes: &[FixtureSize::S],
         isolated_home: false,
         build: build_agents_paused_unread,
+    },
+    PaletteFixture {
+        name: "agents.sleeping",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_agents_sleeping,
     },
     PaletteFixture {
         name: "agents.process-stuck",
@@ -1344,6 +1356,18 @@ fn agent_card(
         age_clock: RowAgeClock::None,
         unread: false,
         inbox_key: rest_inbox_key(num as usize),
+        ask_kind: None,
+        ask_detail: None,
+        extra_asks: 0,
+        error_or_pause_reason: None,
+        unloaded: false,
+        model_display: None,
+        effort: None,
+        fast: false,
+        last_activity: None,
+        registered_at: None,
+        context_percent: None,
+        resumable: true,
     }
 }
 
@@ -1527,6 +1551,18 @@ fn room16() -> Vec<Candidate> {
             age_clock: RowAgeClock::None,
             unread: false,
             inbox_key: rest_inbox_key(16),
+            ask_kind: None,
+            ask_detail: None,
+            extra_asks: 0,
+            error_or_pause_reason: None,
+            unloaded: false,
+            model_display: None,
+            effort: None,
+            fast: false,
+            last_activity: None,
+            registered_at: None,
+            context_percent: None,
+            resumable: false,
         },
     ]
 }
@@ -1595,6 +1631,18 @@ fn room16_with_child() -> Vec<Candidate> {
         age_clock: RowAgeClock::None,
         unread: false,
         inbox_key: rest_inbox_key(100),
+        ask_kind: None,
+        ask_detail: None,
+        extra_asks: 0,
+        error_or_pause_reason: None,
+        unloaded: false,
+        model_display: None,
+        effort: None,
+        fast: false,
+        last_activity: None,
+        registered_at: None,
+        context_percent: None,
+        resumable: true,
     };
     cards.insert(10, child);
     cards
@@ -2208,6 +2256,7 @@ fn inbox_fixture_agent(
         "session_name": SESSION,
     }))
     .expect("fixture pane ref");
+    let registered_at = card.registered_at;
     let row = SidebarRow {
         id: id.to_owned(),
         name: kind.to_owned(),
@@ -2230,6 +2279,7 @@ fn inbox_fixture_agent(
     agent.name_explicit = true;
     agent.last_activity = last_activity;
     agent.last_seen = last_activity;
+    agent.registered_at = registered_at;
     agent.waiting_since = (status == AgentStatus::Waiting).then_some(last_activity);
     (row, agent)
 }
@@ -2331,10 +2381,14 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
         AgentCard {
             ask_detail: Some("Bash: cargo xtask check --all".to_owned()),
             description: Some("palette overhaul".to_owned()),
+            model: Some("Opus 5.5".to_owned()),
+            effort: Some("high".to_owned()),
+            registered_at: Some(inbox_mins_ago(now, 37)),
             ..Default::default()
         },
     );
     level_row.worktree_branch = Some("main".to_owned());
+    level_agent.worktree_path = Some(root.display().to_string());
     level_agent.open_ask = Some(OpenAsk {
         id: AskId::new(),
         kind: AskKind::Permission,
@@ -2345,7 +2399,16 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
         since: inbox_mins_ago(now, 4),
     });
 
-    let (mut witty_row, witty_agent) = inbox_fixture_agent(
+    let mut witty_card = AgentCard {
+        turn_error_label: Some("API Error: 529 overloaded".to_owned()),
+        description: Some("triage hooks".to_owned()),
+        model: Some("Opus 5.5".to_owned()),
+        effort: Some("high".to_owned()),
+        registered_at: Some(inbox_mins_ago(now, 30)),
+        ..Default::default()
+    };
+    witty_card.usage.context_pct = Some(17);
+    let (mut witty_row, mut witty_agent) = inbox_fixture_agent(
         "witty-lens",
         3,
         "claude",
@@ -2353,15 +2416,12 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
         AgentStatus::Failed,
         false,
         inbox_mins_ago(now, 9),
-        AgentCard {
-            turn_error_label: Some("API Error: 529 overloaded".to_owned()),
-            description: Some("triage hooks".to_owned()),
-            ..Default::default()
-        },
+        witty_card,
     );
     witty_row.worktree_branch = Some("main".to_owned());
+    witty_agent.worktree_path = Some(root.display().to_string());
 
-    let (mut sure_row, sure_agent) = inbox_fixture_agent(
+    let (mut sure_row, mut sure_agent) = inbox_fixture_agent(
         "sure-vista",
         4,
         "codex",
@@ -2375,8 +2435,9 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
         },
     );
     sure_row.worktree_branch = Some("main".to_owned());
+    sure_agent.worktree_path = Some(root.display().to_string());
 
-    let (mut even_row, even_agent) = inbox_fixture_agent(
+    let (mut even_row, mut even_agent) = inbox_fixture_agent(
         "even-glyph",
         5,
         "codex",
@@ -2390,8 +2451,9 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
         },
     );
     even_row.worktree_branch = Some("main".to_owned());
+    even_agent.worktree_path = Some(root.display().to_string());
 
-    let (mut ux_row, ux_agent) = inbox_fixture_agent(
+    let (mut ux_row, mut ux_agent) = inbox_fixture_agent(
         "ux-palette-r4",
         1,
         "claude",
@@ -2401,12 +2463,16 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
         now,
         AgentCard {
             description: Some("palette UX round 4".to_owned()),
+            model: Some("Opus 5.5".to_owned()),
+            effort: Some("high".to_owned()),
+            registered_at: Some(inbox_mins_ago(now, 50)),
             ..Default::default()
         },
     );
     ux_row.worktree_branch = Some("main".to_owned());
+    ux_agent.worktree_path = Some(root.display().to_string());
 
-    let (mut early_row, early_agent) = inbox_fixture_agent(
+    let (mut early_row, mut early_agent) = inbox_fixture_agent(
         "early-flare",
         6,
         "claude",
@@ -2420,8 +2486,9 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
         },
     );
     early_row.worktree_branch = Some("main".to_owned());
+    early_agent.worktree_path = Some(root.display().to_string());
 
-    let (mut open_row, open_agent) = inbox_fixture_agent(
+    let (mut open_row, mut open_agent) = inbox_fixture_agent(
         "open-river",
         7,
         "claude",
@@ -2431,12 +2498,17 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
         inbox_hours_ago(now, 2),
         AgentCard {
             description: Some("stage the file split".to_owned()),
+            unloaded: true,
+            model: Some("Opus 5.5".to_owned()),
+            effort: Some("high".to_owned()),
+            registered_at: Some(inbox_hours_ago(now, 3)),
             ..Default::default()
         },
     );
     open_row.worktree_branch = Some("main".to_owned());
+    open_agent.worktree_path = Some(root.display().to_string());
 
-    let (mut stable_row, stable_agent) = inbox_fixture_agent(
+    let (mut stable_row, mut stable_agent) = inbox_fixture_agent(
         "stable-module",
         8,
         "claude",
@@ -2446,10 +2518,14 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
         inbox_mins_ago(now, 49),
         AgentCard {
             description: Some("wakes when pr[target-pruned]".to_owned()),
+            model: Some("Opus 5.5".to_owned()),
+            effort: Some("high".to_owned()),
+            registered_at: Some(inbox_hours_ago(now, 1)),
             ..Default::default()
         },
     );
     stable_row.worktree_branch = Some("main".to_owned());
+    stable_agent.worktree_path = Some(root.display().to_string());
 
     let sh_row = inbox_fixture_process(
         "proc-sh",
@@ -2460,7 +2536,7 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
         ProcessState::Idle,
     );
 
-    let (mut tidy_row, tidy_agent) = inbox_fixture_agent(
+    let (mut tidy_row, mut tidy_agent) = inbox_fixture_agent(
         "tidy-valley",
         10,
         "claude",
@@ -2470,6 +2546,9 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
         inbox_mins_ago(now, 11),
         AgentCard {
             description: Some("cli engine debt".to_owned()),
+            model: Some("Opus 5.5".to_owned()),
+            effort: Some("high".to_owned()),
+            registered_at: Some(inbox_mins_ago(now, 24)),
             delegated_wait: Some(DelegatedWait {
                 child_id: "explore-3".to_owned(),
                 kind: AgentKind::new_unchecked("claude"),
@@ -2484,8 +2563,9 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
     );
     tidy_row.worktree_path = Some(wt_engine.display().to_string());
     tidy_row.worktree_branch = Some("engine-dedup".to_owned());
+    tidy_agent.worktree_path = Some(wt_engine.display().to_string());
 
-    let (mut kind_row, kind_agent) = inbox_fixture_agent(
+    let (mut kind_row, mut kind_agent) = inbox_fixture_agent(
         "kind-cloud",
         11,
         "claude",
@@ -2496,13 +2576,17 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
         AgentCard {
             turn_error_label: Some("usage limit; resets 14:00".to_owned()),
             description: Some("pause test".to_owned()),
+            model: Some("Opus 5.5".to_owned()),
+            effort: Some("high".to_owned()),
+            registered_at: Some(inbox_mins_ago(now, 40)),
             ..Default::default()
         },
     );
     kind_row.worktree_path = Some(wt_stage.display().to_string());
     kind_row.worktree_branch = Some("stage-file".to_owned());
+    kind_agent.worktree_path = Some(wt_stage.display().to_string());
 
-    let (mut deft_row, deft_agent) = inbox_fixture_agent(
+    let (mut deft_row, mut deft_agent) = inbox_fixture_agent(
         "deft-forge",
         12,
         "codex",
@@ -2517,6 +2601,7 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
     );
     deft_row.worktree_path = Some(wt_stage.display().to_string());
     deft_row.worktree_branch = Some("stage-file".to_owned());
+    deft_agent.worktree_path = Some(wt_stage.display().to_string());
 
     let (mut coder_row, mut coder_agent) = inbox_fixture_agent(
         "coder",
@@ -2529,11 +2614,15 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
         AgentCard {
             description: Some("m2 palette seams".to_owned()),
             team: Some("forge".to_owned()),
+            model: Some("Opus 5.5".to_owned()),
+            effort: Some("high".to_owned()),
+            registered_at: Some(inbox_mins_ago(now, 45)),
             ..Default::default()
         },
     );
     coder_row.worktree_path = Some(wt_seams.display().to_string());
     coder_row.worktree_branch = Some("palette-seams".to_owned());
+    coder_agent.worktree_path = Some(wt_seams.display().to_string());
     coder_agent.team = Some("forge".to_owned());
     coder_agent.role = Some("coder".to_owned());
 
@@ -2553,10 +2642,11 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
     );
     scout_row.worktree_path = Some(wt_seams.display().to_string());
     scout_row.worktree_branch = Some("palette-seams".to_owned());
+    scout_agent.worktree_path = Some(wt_seams.display().to_string());
     scout_agent.team = Some("forge".to_owned());
     scout_agent.role = Some("scout".to_owned());
 
-    let (mut hardy_row, hardy_agent) = inbox_fixture_agent(
+    let (mut hardy_row, mut hardy_agent) = inbox_fixture_agent(
         "hardy-badge",
         15,
         "codex",
@@ -2571,6 +2661,7 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
     );
     hardy_row.worktree_path = Some(wt_account.display().to_string());
     hardy_row.worktree_branch = Some("account-facts".to_owned());
+    hardy_agent.worktree_path = Some(wt_account.display().to_string());
 
     let mut g_main = inbox_fixture_group(
         "root",
@@ -2968,9 +3059,21 @@ fn build_agents_rowless() -> PaletteState {
     state
 }
 
+fn build_agents_unloaded() -> PaletteState {
+    let mut state = build_agents_inbox();
+    select_label(&mut state, "@open-river");
+    state
+}
+
 fn build_agents_paused_unread() -> PaletteState {
     let mut state = build_agents_inbox();
     select_label(&mut state, "@kind-cloud");
+    state
+}
+
+fn build_agents_sleeping() -> PaletteState {
+    let mut state = build_agents_inbox();
+    select_label(&mut state, "@stable-module");
     state
 }
 
@@ -4696,7 +4799,11 @@ fn build_actions_new_here() -> PaletteState {
     write_fixture_forge_team();
     let snap = build_forge_worktree_snapshot(&["coder"]);
     let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), SESSION);
-    state.refresh(candidates(&snap), true);
+    state.refresh_room_at(
+        room_roster_with_root_at(&snap, snap.project_root.as_deref(), fixture_now()),
+        true,
+        fixture_now(),
+    );
     select_label(&mut state, "@coder");
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     load_actions_seats(&mut state);
@@ -4718,7 +4825,11 @@ fn build_actions_continue_fresh() -> PaletteState {
     };
     state.begin_launch(pending.summary);
     let published = build_forge_worktree_snapshot(&["coder", "scout", "reviewer"]);
-    state.refresh(candidates(&published), true);
+    state.refresh_room_at(
+        room_roster_with_root_at(&published, published.project_root.as_deref(), fixture_now()),
+        true,
+        fixture_now(),
+    );
     state.finish_launch(LaunchChildOutcome::ContinueOutcome(Box::new(
         ContinueReport {
             team: "forge".to_owned(),

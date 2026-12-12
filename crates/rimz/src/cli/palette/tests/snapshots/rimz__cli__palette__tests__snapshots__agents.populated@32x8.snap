@@ -8,5 +8,5 @@ expression: buffer_text(&buffer)
 ▶⢿ @level-kernel
  ✓ @sure-vista
  ✓ @even-glyph                 ↓
- #root · branch main · running
+ ⢿ working · #root · branch main
  $ rimz pane focus @level-kerne…

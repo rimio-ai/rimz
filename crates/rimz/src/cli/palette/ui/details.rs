@@ -1,6 +1,12 @@
+use jiff::Timestamp;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
+use rimz::config::{AnimationRole, GlyphRole};
+use rimz::store::snapshot::{
+    NeedsYouAsk, ProcessState, SidebarWorktreeKind, WorktreeCi, WorktreeMarker, WorktreePrQueue,
+    WorktreePrState,
+};
 use unicode_width::UnicodeWidthStr;
 
 use super::{
@@ -11,9 +17,10 @@ use crate::cli::palette::Mode;
 use crate::cli::palette::actions::{
     CardActionsState, CardPlace, ContinueStatus, TeamSeatLoadState,
 };
-use crate::cli::palette::launch::{ContinueSeatOutcome, SeatOutcomeKind};
+use crate::cli::palette::launch::{ContinueSeatOutcome, SeatOutcomeKind, root_checkout_name};
 use crate::cli::palette::model::{
-    CommandGroup, ContinueOutcomeState, Effect, Entry, LaunchFailure, PaletteState, SelectedNewRow,
+    Candidate, CommandGroup, ContinueOutcomeState, Effect, Entry, LaunchFailure, PaletteState,
+    RoomGroup, RowAgeClock, RowStatusHead, SelectedNewRow, format_details_ago, format_row_age,
 };
 use crate::cli::palette::new_draft::{FormRow, FormTone, NewDraftView, PreviewWarningsView};
 use crate::cli::palette::picker::PickerView;
@@ -103,6 +110,30 @@ impl PaneCursor {
                 break;
             }
             put_truncated(buf, self.x, self.y, self.inner_w, &line, style);
+            self.y += 1;
+        }
+    }
+
+    fn indented_wrapped(
+        &mut self,
+        buf: &mut Buffer,
+        text: &str,
+        style: Style,
+        max_lines: Option<usize>,
+    ) {
+        let width = self.inner_w.saturating_sub(2);
+        if width == 0 {
+            return;
+        }
+        let lines = match max_lines {
+            Some(cap) => wrap_lines_capped(text, width, cap),
+            None => wrap_lines(text, width),
+        };
+        for line in lines {
+            if !self.has_space() {
+                break;
+            }
+            put_truncated(buf, self.x + 2, self.y, width, &line, style);
             self.y += 1;
         }
     }
@@ -461,26 +492,21 @@ fn render_continue_outcome_details(
     cur.rule(buf, theme);
     cur.wrapped(buf, &body, theme.body(), None);
     if let Some(card) = published {
-        cur.rule(buf, theme);
-        let mut where_parts = Vec::new();
-        if !card.worktree.is_empty() {
-            where_parts.push(format!("#{}", card.worktree));
-        }
-        if !card.branch.is_empty() {
-            where_parts.push(format!("branch {}", card.branch));
-        }
-        if !where_parts.is_empty() {
-            cur.kv_single(
+        let group = state.group_by_key(&card.group_key);
+        let fallback_team = Some((seat.team.as_str(), seat.role.as_str()));
+        if has_card_kv_fields(card, group, fallback_team, true) {
+            cur.rule(buf, theme);
+            render_card_kv_fields(
                 buf,
-                false,
-                "where",
-                &where_parts.join(" · "),
-                theme.body(),
+                cur,
+                card,
+                group,
+                state.now(),
+                fallback_team,
+                true,
                 theme,
             );
         }
-        let team_val = format!("{} · {}", seat.team, seat.role);
-        cur.kv_single(buf, false, "team", &team_val, theme.body(), theme);
     }
     if let Some(failure) = state.launch_failure() {
         render_launch_failure_block(buf, cur, failure, theme);
@@ -599,6 +625,370 @@ fn render_prompt_history_details(
     cur.wrapped_head_lines(buf, &visual_lines, theme.body(), theme.muted());
 }
 
+fn status_word(head: RowStatusHead) -> &'static str {
+    match head {
+        RowStatusHead::Agent(AnimationRole::Waiting) => "waiting",
+        RowStatusHead::Agent(AnimationRole::Failed) => "failed",
+        RowStatusHead::Agent(AnimationRole::Paused) => "paused",
+        RowStatusHead::Agent(AnimationRole::Success) => "done",
+        RowStatusHead::Agent(AnimationRole::Working | AnimationRole::Thinking) => "working",
+        RowStatusHead::Agent(AnimationRole::Compacting) => "compacting",
+        RowStatusHead::Agent(AnimationRole::Sleeping) => "sleeping",
+        RowStatusHead::Agent(_) => "idle",
+        RowStatusHead::Process(ProcessState::Idle) => "idle",
+        RowStatusHead::Process(ProcessState::Busy) => "busy",
+        RowStatusHead::Process(ProcessState::Stuck) => "stuck",
+    }
+}
+
+fn ask_kind_label(ask: &NeedsYouAsk) -> String {
+    match ask {
+        NeedsYouAsk::Kind(kind) => kind.short_label().to_owned(),
+        NeedsYouAsk::Delegated { child } => format!("via @{}", child.trim_start_matches('@')),
+    }
+}
+
+fn ci_word(ci: WorktreeCi) -> &'static str {
+    match ci {
+        WorktreeCi::Pending => "running",
+        WorktreeCi::Passing => "passing",
+        WorktreeCi::Failing => "failing",
+    }
+}
+
+fn pr_stack_badge(group: &RoomGroup, pr_number: u64, theme: &PaletteTheme) -> String {
+    if group.pr_stack.is_empty() {
+        return format!("#{pr_number}");
+    }
+    let arrow = theme.glyph(GlyphRole::WorktreePrStack);
+    let mut out = String::new();
+    for (idx, pr) in group.pr_stack.below.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(arrow);
+        }
+        out.push_str(&format!("#{}", pr.number));
+    }
+    if !out.is_empty() {
+        out.push_str(arrow);
+    }
+    out.push_str(&format!("#{pr_number}"));
+    for level in &group.pr_stack.above {
+        for (idx, pr) in level.iter().enumerate() {
+            out.push_str(if idx == 0 { arrow } else { "," });
+            out.push_str(&format!("#{}", pr.number));
+        }
+    }
+    out
+}
+
+fn group_shows_pr(group: &RoomGroup) -> bool {
+    !group.root_lane
+        && !matches!(
+            group.kind,
+            SidebarWorktreeKind::Root | SidebarWorktreeKind::External
+        )
+}
+
+fn pr_kv_segments(
+    group: Option<&RoomGroup>,
+    fallback_pr: Option<u64>,
+    include_inline_ci: bool,
+    theme: &PaletteTheme,
+) -> Option<Vec<(String, Style)>> {
+    let Some(group) = group else {
+        let pr = fallback_pr?;
+        return Some(vec![(format!("#{pr}"), theme.body())]);
+    };
+    if !group_shows_pr(group) {
+        return None;
+    }
+    let pr_number = group.pr_number.or(fallback_pr)?;
+    let mut segs = vec![(pr_stack_badge(group, pr_number, theme), theme.body())];
+    if let Some(state) = group.pr_state {
+        let (marker, word) = match state {
+            WorktreePrState::Open => (WorktreeMarker::PrOpen, "open"),
+            WorktreePrState::Merged => (WorktreeMarker::PrMerged, "merged"),
+            WorktreePrState::Closed => (WorktreeMarker::PrClosed, "closed"),
+        };
+        let (glyph, style) = theme.worktree_marker_glyph_and_style(marker);
+        segs.push((format!(" {glyph} {word}"), style));
+    }
+    if group.pr_state == Some(WorktreePrState::Open) {
+        if group.pr_conflicting {
+            let (glyph, style) = theme.worktree_marker_glyph_and_style(WorktreeMarker::PrConflict);
+            segs.push((" · ".to_owned(), theme.muted()));
+            segs.push((format!("{glyph} conflicts"), style));
+        } else if let Some(queue) = group.pr_queue {
+            let (marker, word) = match queue {
+                WorktreePrQueue::Queued => (WorktreeMarker::PrQueued, "queued"),
+                WorktreePrQueue::Dequeued => (WorktreeMarker::PrDequeued, "dequeued"),
+            };
+            let (glyph, style) = theme.worktree_marker_glyph_and_style(marker);
+            segs.push((" · ".to_owned(), theme.muted()));
+            segs.push((format!("{glyph} {word}"), style));
+        }
+        if include_inline_ci && let Some(ci) = group.ci {
+            let (glyph, style) = theme.worktree_ci_glyph_and_style(ci);
+            segs.push((" · ".to_owned(), theme.muted()));
+            segs.push(("CI ".to_owned(), theme.muted()));
+            segs.push((format!("{glyph} {}", ci_word(ci)), style));
+        }
+    }
+    Some(segs)
+}
+
+fn card_status_segments(
+    card: &Candidate,
+    now: Timestamp,
+    theme: &PaletteTheme,
+) -> Vec<(String, Style)> {
+    let (glyph, glyph_style) = theme.row_status_glyph_and_style(card.status_head, false);
+    let mut segs = vec![
+        (glyph.to_owned(), glyph_style),
+        (format!(" {}", status_word(card.status_head)), theme.body()),
+    ];
+    match card.status_head {
+        RowStatusHead::Agent(AnimationRole::Waiting) => {
+            if let Some((age, observed)) = format_row_age(card.age_clock, now) {
+                let style = if observed {
+                    theme.body()
+                } else {
+                    theme.muted()
+                };
+                segs.push((format!(" {age}"), style));
+            }
+        }
+        RowStatusHead::Agent(
+            AnimationRole::Failed | AnimationRole::Paused | AnimationRole::Success,
+        ) => {
+            let ts = card.last_activity.or(match card.age_clock {
+                RowAgeClock::Activity(ts) => Some(ts),
+                _ => None,
+            });
+            if let Some(ts) = ts {
+                segs.push((format!(" {}", format_details_ago(ts, now)), theme.muted()));
+            }
+        }
+        RowStatusHead::Agent(AnimationRole::Idle) => {
+            if let Some((age, _)) = format_row_age(card.age_clock, now) {
+                segs.push((format!(" {age}"), theme.muted()));
+            }
+        }
+        RowStatusHead::Agent(_) | RowStatusHead::Process(_) => {}
+    }
+    if matches!(
+        card.status_head,
+        RowStatusHead::Agent(AnimationRole::Waiting)
+    ) && let Some(ask) = card.ask_kind.as_ref()
+    {
+        segs.push((" · ".to_owned(), theme.muted()));
+        segs.push((ask_kind_label(ask), theme.body()));
+    }
+    if card.unread {
+        segs.push((" · ".to_owned(), theme.muted()));
+        segs.push(("unread".to_owned(), theme.body()));
+    }
+    if card.unloaded {
+        segs.push((" · ".to_owned(), theme.muted()));
+        segs.push((
+            format!("unloaded {}", theme.glyph(GlyphRole::CardUnloaded)),
+            theme.muted(),
+        ));
+    }
+    segs
+}
+
+fn card_where_value(card: &Candidate) -> Option<String> {
+    let mut where_parts = Vec::new();
+    if !card.worktree.is_empty() {
+        where_parts.push(format!("#{}", card.worktree));
+    }
+    if !card.branch.is_empty() {
+        where_parts.push(format!("branch {}", card.branch));
+    }
+    (!where_parts.is_empty()).then(|| where_parts.join(" · "))
+}
+
+fn card_team_value(card: &Candidate, fallback_team: Option<(&str, &str)>) -> Option<String> {
+    let team = card
+        .team
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or_else(|| fallback_team.map(|(team, _)| team))?;
+    let role = card
+        .role
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or_else(|| fallback_team.map(|(_, role)| role));
+    Some(match role {
+        Some(role) => format!("{team} · {role}"),
+        None => team.to_owned(),
+    })
+}
+
+fn card_model_value(card: &Candidate) -> Option<String> {
+    let model = card.model_display.as_deref().filter(|s| !s.is_empty())?;
+    let mut parts = vec![model];
+    if let Some(effort) = card.effort.as_deref().filter(|s| !s.is_empty()) {
+        parts.push(effort);
+    }
+    if card.fast {
+        parts.push("fast");
+    }
+    Some(parts.join(" · "))
+}
+
+fn has_card_kv_fields(
+    card: &Candidate,
+    group: Option<&RoomGroup>,
+    fallback_team: Option<(&str, &str)>,
+    full: bool,
+) -> bool {
+    if card_where_value(card).is_some()
+        || card_team_value(card, fallback_team).is_some()
+        || card_model_value(card).is_some()
+    {
+        return true;
+    }
+    if !full {
+        return false;
+    }
+    let has_pr = match group {
+        Some(g) => group_shows_pr(g) && g.pr_number.or(card.pr).is_some(),
+        None => card.pr.is_some(),
+    };
+    let has_trunk_ci = group.is_some_and(|g| g.root_lane && g.ci.is_some());
+    has_pr || has_trunk_ci || card.last_activity.is_some() || card.registered_at.is_some()
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "renders shared card key-value rows across Agents, Continue outcome, and ACTIONS panes"
+)]
+fn render_card_kv_fields(
+    buf: &mut Buffer,
+    cur: &mut PaneCursor,
+    card: &Candidate,
+    group: Option<&RoomGroup>,
+    now: Timestamp,
+    fallback_team: Option<(&str, &str)>,
+    full: bool,
+    theme: &PaletteTheme,
+) {
+    if let Some(where_val) = card_where_value(card) {
+        cur.kv_single(buf, false, "where", &where_val, theme.body(), theme);
+    }
+    if full {
+        if let Some(owned) = pr_kv_segments(group, card.pr, true, theme) {
+            let segs: Vec<StyledSeg<'_>> = owned
+                .iter()
+                .map(|(text, style)| StyledSeg::plain(text.as_str(), *style))
+                .collect();
+            cur.kv_segments(buf, false, Some("pr"), &segs, theme);
+        }
+        if let Some(group) = group
+            && group.root_lane
+            && let Some(ci) = group.ci
+        {
+            let (glyph, style) = theme.worktree_ci_glyph_and_style(ci);
+            let branch = if !group.branch.is_empty() {
+                group.branch.as_str()
+            } else if !card.branch.is_empty() {
+                card.branch.as_str()
+            } else {
+                group.label.as_str()
+            };
+            let ci_text = format!("{glyph} {}", ci_word(ci));
+            let on_text = format!(" on {branch}");
+            let segs = [
+                StyledSeg::plain(&ci_text, style),
+                StyledSeg::plain(&on_text, theme.body()),
+            ];
+            cur.kv_segments(buf, false, Some("ci"), &segs, theme);
+        }
+    }
+    if let Some(team_val) = card_team_value(card, fallback_team) {
+        cur.kv_single(buf, false, "team", &team_val, theme.body(), theme);
+    }
+    if let Some(model_val) = card_model_value(card) {
+        cur.kv_single(buf, false, "model", &model_val, theme.body(), theme);
+    }
+    if full {
+        if let Some(ts) = card.last_activity {
+            cur.kv_single(
+                buf,
+                false,
+                "active",
+                &format_details_ago(ts, now),
+                theme.body(),
+                theme,
+            );
+        }
+        if let Some(ts) = card.registered_at {
+            cur.kv_single(
+                buf,
+                false,
+                "started",
+                &format_details_ago(ts, now),
+                theme.body(),
+                theme,
+            );
+        }
+    }
+}
+
+fn render_rowless_group_details(
+    buf: &mut Buffer,
+    cur: &mut PaneCursor,
+    group: &RoomGroup,
+    failure: Option<&LaunchFailure>,
+    theme: &PaletteTheme,
+) {
+    let title = format!("#{}", group.label);
+    cur.title(buf, &title, Some(("no agents", theme.muted())), theme);
+    if !group.branch.is_empty() {
+        cur.text_line(buf, &format!("branch {}", group.branch), theme.muted());
+    }
+    let pr_segs = pr_kv_segments(Some(group), None, false, theme);
+    let has_kv = pr_segs.is_some() || group.ci.is_some() || group.team.is_some();
+    if has_kv {
+        cur.rule(buf, theme);
+        if let Some(owned) = pr_segs {
+            let segs: Vec<StyledSeg<'_>> = owned
+                .iter()
+                .map(|(text, style)| StyledSeg::plain(text.as_str(), *style))
+                .collect();
+            cur.kv_segments(buf, false, Some("pr"), &segs, theme);
+        }
+        if let Some(ci) = group.ci {
+            let (glyph, style) = theme.worktree_ci_glyph_and_style(ci);
+            let text = format!("{glyph} {}", ci_word(ci));
+            cur.kv_single(buf, false, "ci", &text, style, theme);
+        }
+        if let Some(team) = group.team.as_deref().filter(|s| !s.is_empty()) {
+            cur.kv_single(buf, false, "team", team, theme.body(), theme);
+        }
+    }
+    cur.rule(buf, theme);
+    let body = match &group.place {
+        CardPlace::Worktree { name, .. } | CardPlace::RoomCheckout { name, .. } => format!(
+            "⏎ opens New with where set to {name}. Nothing launches until you pick a profile and press ⏎."
+        ),
+        CardPlace::OtherCheckout { path } => format!(
+            "⏎ opens New with where set to {}. Nothing launches until you pick a profile and press ⏎.",
+            root_checkout_name(path)
+        ),
+        CardPlace::Unknown => {
+            "⏎ opens New so you can choose where to launch. Nothing launches until you pick a profile and press ⏎."
+                .to_owned()
+        }
+    };
+    cur.wrapped(buf, &body, theme.body(), None);
+    if let Some(failure) = failure {
+        render_launch_failure_block(buf, cur, failure, theme);
+    }
+}
+
 fn render_agent_details(
     buf: &mut Buffer,
     cur: &mut PaneCursor,
@@ -613,13 +1003,7 @@ fn render_agent_details(
         let Some(group) = state.group_by_key(group_key) else {
             return;
         };
-        cur.title(buf, &group.label, None, theme);
-        cur.text_line(buf, "no agents", theme.muted());
-        cur.rule(buf, theme);
-        cur.wrapped(buf, "Enter opens New in this worktree.", theme.body(), None);
-        if let Some(failure) = state.launch_failure() {
-            render_launch_failure_block(buf, cur, failure, theme);
-        }
+        render_rowless_group_details(buf, cur, group, state.launch_failure(), theme);
         return;
     }
     let Some(card) = state.card_by_id(&entry.id) else {
@@ -628,7 +1012,42 @@ fn render_agent_details(
     let kind_sec =
         (!card.kind.is_empty()).then(|| (card.kind.as_str(), theme.brand(&card.kind, false)));
     cur.title(buf, &card.label, kind_sec, theme);
-    cur.text_line(buf, &card.status, theme.body());
+    let status_owned = card_status_segments(card, state.now(), theme);
+    let status_segs: Vec<StyledSeg<'_>> = status_owned
+        .iter()
+        .map(|(text, style)| StyledSeg::plain(text.as_str(), *style))
+        .collect();
+    cur.segments_line(buf, &status_segs, theme);
+    match card.status_head {
+        RowStatusHead::Agent(AnimationRole::Waiting) => {
+            if let Some(ask) = card.ask_detail.as_deref() {
+                cur.indented_wrapped(buf, ask, theme.body(), Some(4));
+            }
+            if card.extra_asks > 0 {
+                let noun = if card.extra_asks == 1 { "ask" } else { "asks" };
+                cur.indented_wrapped(
+                    buf,
+                    &format!("+{} more {noun}", card.extra_asks),
+                    theme.muted(),
+                    Some(1),
+                );
+            }
+            if matches!(card.age_clock, RowAgeClock::FallbackWait(_)) {
+                cur.indented_wrapped(
+                    buf,
+                    "~ counts from its last activity; the ask time is not recorded",
+                    theme.muted(),
+                    None,
+                );
+            }
+        }
+        RowStatusHead::Agent(AnimationRole::Failed | AnimationRole::Paused) => {
+            if let Some(reason) = card.error_or_pause_reason.as_deref() {
+                cur.indented_wrapped(buf, reason, theme.body(), Some(4));
+            }
+        }
+        _ => {}
+    }
     if card.pane.is_none() {
         cur.wrapped(buf, NO_PANE_DETAIL, theme.muted(), None);
     }
@@ -636,29 +1055,14 @@ fn render_agent_details(
         cur.rule(buf, theme);
         cur.wrapped(buf, &card.description, theme.body(), None);
     }
-    cur.rule(buf, theme);
-    let mut where_parts = Vec::new();
-    if !card.worktree.is_empty() {
-        where_parts.push(format!("#{}", card.worktree));
+    let group = state.group_by_key(&card.group_key);
+    if has_card_kv_fields(card, group, None, true) {
+        cur.rule(buf, theme);
+        render_card_kv_fields(buf, cur, card, group, state.now(), None, true, theme);
     }
-    if !card.branch.is_empty() {
-        where_parts.push(format!("branch {}", card.branch));
-    }
-    if !where_parts.is_empty() {
-        cur.kv_single(
-            buf,
-            false,
-            "where",
-            &where_parts.join(" · "),
-            theme.body(),
-            theme,
-        );
-    }
-    if let Some(pr) = card.pr {
-        cur.kv_single(buf, false, "pr", &format!("#{pr}"), theme.body(), theme);
-    }
-    if !card.name.is_empty() {
-        cur.kv_single(buf, false, "pet", &card.name, theme.body(), theme);
+    if card.unloaded {
+        cur.rule(buf, theme);
+        cur.wrapped(buf, "⏎ wakes it in about a second", theme.body(), None);
     }
     if let Some(failure) = state.launch_failure() {
         render_launch_failure_block(buf, cur, failure, theme);
@@ -1192,7 +1596,7 @@ pub(super) fn render_strip(
         }
         return;
     }
-    let Some(text) = strip_text(state, view.entries, view.new_draft) else {
+    let Some(text) = strip_text(state, view.entries, view.new_draft, theme) else {
         return;
     };
     put_truncated(
@@ -1205,39 +1609,143 @@ pub(super) fn render_strip(
     );
 }
 
+fn rowless_group_strip(group: &RoomGroup) -> String {
+    let mut parts = vec![format!("#{}", group.label)];
+    if group_shows_pr(group)
+        && let Some(pr) = group.pr_number
+    {
+        let pr_part = match group.pr_state {
+            Some(WorktreePrState::Open) if group.pr_conflicting => format!("PR #{pr} conflicts"),
+            Some(WorktreePrState::Open) if group.pr_queue == Some(WorktreePrQueue::Dequeued) => {
+                format!("PR #{pr} dequeued")
+            }
+            Some(WorktreePrState::Open) if group.pr_queue == Some(WorktreePrQueue::Queued) => {
+                format!("PR #{pr} queued")
+            }
+            Some(WorktreePrState::Open) => format!("PR #{pr} open"),
+            Some(WorktreePrState::Merged) => format!("PR #{pr} merged"),
+            Some(WorktreePrState::Closed) => format!("PR #{pr} closed"),
+            None => format!("PR #{pr}"),
+        };
+        parts.push(pr_part);
+    }
+    if let Some(ci) = group.ci {
+        parts.push(format!("CI {}", ci_word(ci)));
+    }
+    if parts.len() == 1 {
+        parts.push("no agents".to_owned());
+    }
+    parts.join(" · ")
+}
+
+fn card_strip_text(
+    card: &Candidate,
+    group: Option<&RoomGroup>,
+    now: Timestamp,
+    theme: &PaletteTheme,
+) -> String {
+    if card.pane.is_none() {
+        return NO_PANE_DETAIL.to_owned();
+    }
+    if matches!(card.status_head, RowStatusHead::Process(_)) {
+        let mut parts = vec!["process".to_owned()];
+        if !card.worktree.is_empty() {
+            parts.push(format!("#{}", card.worktree));
+        }
+        parts.push(status_word(card.status_head).to_owned());
+        return parts.join(" · ");
+    }
+    let (glyph, _) = theme.row_status_glyph_and_style(card.status_head, false);
+    let word = status_word(card.status_head);
+    if matches!(
+        card.status_head,
+        RowStatusHead::Agent(AnimationRole::Waiting)
+    ) {
+        let mut head = glyph.to_owned();
+        if let Some((age, _)) = format_row_age(card.age_clock, now) {
+            head.push(' ');
+            head.push_str(&age);
+        }
+        if let Some(ask) = card.ask_kind.as_ref() {
+            head.push(' ');
+            head.push_str(&ask_kind_label(ask));
+        }
+        if matches!(card.age_clock, RowAgeClock::FallbackWait(_)) {
+            return format!("{head} · age from its last activity");
+        }
+        let detail = card.ask_detail.as_deref().or_else(|| {
+            (!card.row_description.is_empty()).then_some(card.row_description.as_str())
+        });
+        return match detail {
+            Some(detail) => format!("{head} · {detail}"),
+            None => head,
+        };
+    }
+    if matches!(
+        card.status_head,
+        RowStatusHead::Agent(AnimationRole::Failed | AnimationRole::Paused)
+    ) {
+        let mut head = format!("{glyph} {word}");
+        if let Some((age, _)) = format_row_age(card.age_clock, now) {
+            head.push(' ');
+            head.push_str(&age);
+        }
+        let reason = card.error_or_pause_reason.as_deref().or_else(|| {
+            (!card.row_description.is_empty()).then_some(card.row_description.as_str())
+        });
+        return match reason {
+            Some(reason) => format!("{head} · {reason}"),
+            None => head,
+        };
+    }
+    let mut head = format!("{glyph} {word}");
+    if let Some((age, _)) = format_row_age(card.age_clock, now) {
+        head.push(' ');
+        head.push_str(&age);
+    }
+    if card.unloaded {
+        return format!(
+            "{head} · unloaded {} · ⏎ wakes it in about a second",
+            theme.glyph(GlyphRole::CardUnloaded)
+        );
+    }
+    let mut parts = vec![head];
+    if !card.worktree.is_empty() {
+        parts.push(format!("#{}", card.worktree));
+    }
+    if let Some(team) = card.team.as_deref().filter(|s| !s.is_empty()) {
+        parts.push(team.to_owned());
+        if let Some(role) = card.role.as_deref().filter(|s| !s.is_empty()) {
+            parts.push(role.to_owned());
+        }
+    } else if group.is_some_and(|g| g.landed_glyph) {
+        parts.push(format!("{} landed", theme.glyph(GlyphRole::WorktreeMerge)));
+    } else if !card.branch.is_empty() {
+        parts.push(format!("branch {}", card.branch));
+    }
+    parts.join(" · ")
+}
+
 fn strip_text(
     state: &PaletteState,
     entries: &[Entry],
     new_draft: Option<&NewDraftView>,
+    theme: &PaletteTheme,
 ) -> Option<String> {
     match state.mode() {
         Mode::Cards => {
             let entry = entries.get(state.selected)?;
             if let Some(group_key) = entry.rowless_group.as_deref() {
                 let group = state.group_by_key(group_key)?;
-                return Some(format!("#{} · no agents", group.label));
+                return Some(rowless_group_strip(group));
             }
             let card = state.card_by_id(&entry.id)?;
-            if card.pane.is_none() {
-                return Some(NO_PANE_DETAIL.to_owned());
-            }
-            let mut parts = Vec::new();
-            if card.kind.is_empty() {
-                parts.push("process".to_owned());
-                if !card.worktree.is_empty() {
-                    parts.push(format!("#{}", card.worktree));
-                }
-                parts.push(card.status.clone());
-            } else {
-                if !card.worktree.is_empty() {
-                    parts.push(format!("#{}", card.worktree));
-                }
-                if !card.branch.is_empty() {
-                    parts.push(format!("branch {}", card.branch));
-                }
-                parts.push(card.status.clone());
-            }
-            Some(parts.join(" · "))
+            Some(card_strip_text(
+                card,
+                state.group_by_key(&card.group_key),
+                state.now(),
+                theme,
+            ))
         }
         Mode::Commands => {
             let entry = entries.get(state.selected)?;

@@ -6,16 +6,16 @@ expression: buffer_text(&buffer)
  forge█                                                                                           3
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  ○ @deft-forge     codex   ralph schema               3h  │ @coder · claude
-▶⢿ @coder          claude  forge · coder                  │ running
+▶⢿ @coder          claude  forge · coder                  │ ⢿ working
  ○ @scout          claude  forge · scout             12m  │ ───────────────────────────────────────
                                                           │ m2 palette seams
                                                           │ ───────────────────────────────────────
                                                           │   where   #palette-seams · branch pale…
-                                                          │   pr      #2231
-                                                          │   pet     coder
-                                                          │
-                                                          │
-                                                          │
+                                                          │   pr      #2231 ⑃ open · CI ◌ running
+                                                          │   team    forge · coder
+                                                          │   model   Opus 5.5 · high
+                                                          │   active  just now
+                                                          │   started 45m ago
                                                           │
                                                           │
                                                           │

@@ -8,5 +8,5 @@ expression: buffer_text(&buffer)
  ? @level-kernel            4m
  ! @witty-lens              9m
  ✓ @sure-vista             18m ↓
- #engine-dedup · branch engine-…
+ ? ~11m via @explore-3 · age fr…
  $ rimz pane focus @tidy-valley

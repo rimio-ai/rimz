@@ -6,7 +6,7 @@ expression: buffer_text(&buffer)
  palette█                                                                                         6
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
 ▶⢿ @ux-palette-r1  claude  palette UX round 1             │ @ux-palette-r1 · claude
- ⢿ @level-kernel   claude  palette overhaul               │ running
+ ⢿ @level-kernel   claude  palette overhaul               │ ⢿ working
  ✓ @early-flare    claude  palette pop-up brief           │ ───────────────────────────────────────
  ✓ @simple-trace   codex   palette launch feasibil…       │ palette UX round 1
  ✓ @prompt-mirror  claude  palette capture + laten…       │ ───────────────────────────────────────

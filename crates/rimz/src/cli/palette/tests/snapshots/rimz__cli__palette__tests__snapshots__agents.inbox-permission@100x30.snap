@@ -6,16 +6,16 @@ expression: buffer_text(&buffer)
  █                                                                                               16
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  NEEDS YOU                                             3  │ @level-kernel · claude
- ? @tidy-valley    claude  @explore-3: waiting for… ~11m  │ waiting
-▶? @level-kernel   claude  Bash: cargo xtask check…   4m  │ ───────────────────────────────────────
- ! @witty-lens     claude  API Error: 529 overload…   9m  │ palette overhaul
- UNREAD                                                3  │ ───────────────────────────────────────
- ✓ @sure-vista     codex   m2 anchors                18m  │   where   #main · branch main
- ✓ @even-glyph     codex   m1 anchors                25m  │   pet     level-kernel
- ⏸︎ @kind-cloud     claude  usage limit; resets 14:…   6m  │
- ⑂ main ✓                                                 │
- ⢿ @ux-palette-r4  claude  palette UX round 4             │
- ✓ @early-flare    claude  palette pop-up brief       1h  │
+ ? @tidy-valley    claude  @explore-3: waiting for… ~11m  │ ? waiting 4m · permission · unread
+▶? @level-kernel   claude  Bash: cargo xtask check…   4m  │   Bash: cargo xtask check --all
+ ! @witty-lens     claude  API Error: 529 overload…   9m  │ ───────────────────────────────────────
+ UNREAD                                                3  │ palette overhaul
+ ✓ @sure-vista     codex   m2 anchors                18m  │ ───────────────────────────────────────
+ ✓ @even-glyph     codex   m1 anchors                25m  │   where   #main · branch main
+ ⏸︎ @kind-cloud     claude  usage limit; resets 14:…   6m  │   ci      ✓ passing on main
+ ⑂ main ✓                                                 │   model   Opus 5.5 · high
+ ⢿ @ux-palette-r4  claude  palette UX round 4             │   active  4m ago
+ ✓ @early-flare    claude  palette pop-up brief       1h  │   started 37m ago
  ○ @open-river     claude  stage the file split       2h  │
  ☾ @stable-module  claude  wakes when pr[target-pr…  49m  │
  ○ sh                                                     │

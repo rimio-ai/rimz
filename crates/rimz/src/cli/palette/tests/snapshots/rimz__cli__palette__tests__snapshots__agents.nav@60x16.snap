@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
  ✓ @novel-cobalt   codex   palette find/commands fea…
  ○ @deft-forge     codex   ralph schema
  ○ @hardy-badge    codex   ralph usable                    ↓
- #root · branch main · success
+ ✓ done · #root · branch main
  $ rimz pane focus @early-flare#root              esc close

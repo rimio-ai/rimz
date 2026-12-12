@@ -6,7 +6,7 @@ expression: buffer_text(&buffer)
                                                                                             j/k  16
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  NEEDS YOU                                             0  │ @early-flare · claude
- ⑂ root                                                   │ success
+ ⑂ root                                                   │ ✓ done
  ⢿ @ux-palette-r1  claude  palette UX round 1             │ ───────────────────────────────────────
  ⢿ @level-kernel   claude  palette overhaul               │ palette pop-up brief
  ✓ @sure-vista     codex   m2 anchors                     │ ───────────────────────────────────────
