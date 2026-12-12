@@ -3277,3 +3277,407 @@ fn workflow_replay_growth(bencher: Bencher) {
         .unwrap();
     });
 }
+
+fn seed_fresh_spending_caches(
+    runtime: &rimz::RuntimePaths,
+    base: &rimz::store::snapshot::SidebarSnapshot,
+) {
+    let now_secs = rimz::agents::spending::unix_secs_now();
+    let now_ms = now_secs.saturating_mul(1_000);
+    let mut provider = rimz::agents::spending::ProviderSpendingCache {
+        refreshed_at_ms: now_ms,
+        month_cutoff_secs: rimz::agents::spending::utc_month_start_secs(now_secs).unwrap_or(0),
+        timezone: "UTC".into(),
+        ..Default::default()
+    };
+    provider.chart.today =
+        rimz::agents::spending::local_day_index(now_secs, Some("UTC")).unwrap_or(0);
+    let provider_path = runtime.shared_provider_spending_path();
+    if let Some(parent) = provider_path.parent() {
+        std::fs::create_dir_all(parent).expect("provider spending dir");
+    }
+    assert!(
+        rimz::agents::spending::write_provider_spending_cache(&provider_path, &provider),
+        "seed provider spending cache"
+    );
+    let read_provider = rimz::agents::spending::read_provider_spending_cache(&provider_path);
+    assert!(
+        read_provider.is_fresh(now_ms),
+        "seeded provider spending cache must be fresh"
+    );
+    let scope = rimz::agents::spending::SpendScope::for_workspace(
+        base.project_root.as_deref(),
+        &base.worktree_roots,
+        base.worktree_home.as_deref(),
+    );
+    if !scope.is_empty() {
+        let scope_hash = scope.hash();
+        let workspace = rimz::agents::spending::WorkspaceSpendingCache {
+            refreshed_at_ms: now_ms,
+            scope_hash: scope_hash.clone(),
+            ..Default::default()
+        };
+        let workspace_path = runtime.workspace_spending_path(&scope_hash);
+        if let Some(parent) = workspace_path.parent() {
+            std::fs::create_dir_all(parent).expect("workspace spending dir");
+        }
+        rimz::agents::spending::write_workspace_spending_cache(&workspace_path, &workspace);
+        let read_workspace = rimz::agents::spending::read_workspace_spending_cache(&workspace_path);
+        assert!(
+            read_workspace.is_fresh(now_ms, &scope_hash),
+            "seeded workspace spending cache must be fresh"
+        );
+    }
+}
+
+struct TrustBenchFixture {
+    _work: TempDir,
+    env: BTreeMap<String, String>,
+    home: PathBuf,
+    project_root: PathBuf,
+    store: rimz::Store,
+    runtime: rimz::RuntimePaths,
+    frame: rimz::sidebar::frame::PaneFrame,
+    cursor: rimz::sidebar::consumer::RollupCursor,
+    refresh: rimz::sidebar::refresh::ProducerRefreshState,
+    now: jiff::ZonedDateTime,
+}
+
+impl TrustBenchFixture {
+    fn new(open_room_agent: bool) -> Self {
+        let work = tempfile::Builder::new()
+            .prefix("rimz-trust-bench-")
+            .tempdir_in("/tmp")
+            .expect("tempdir");
+        let root = work.path();
+        let home = root.join("home");
+        let xdg_config = root.join("config");
+        let xdg_data = root.join("data");
+        let xdg_cache = root.join("cache");
+        let xdg_state = root.join("xdg-state");
+        let runtime_root = root.join("runtime");
+        let project_root = root.join("repo");
+        for dir in [
+            &home,
+            &xdg_config,
+            &xdg_data,
+            &xdg_cache,
+            &xdg_state,
+            &runtime_root,
+            &project_root,
+        ] {
+            std::fs::create_dir_all(dir).expect("mkdir bench dir");
+        }
+        let mut env = BTreeMap::new();
+        env.insert("HOME".into(), root.to_string_lossy().into_owned());
+        env.insert("RIMZ_HOME".into(), home.to_string_lossy().into_owned());
+        env.insert(
+            "XDG_CONFIG_HOME".into(),
+            xdg_config.to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "XDG_DATA_HOME".into(),
+            xdg_data.to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "XDG_CACHE_HOME".into(),
+            xdg_cache.to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "XDG_STATE_HOME".into(),
+            xdg_state.to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "XDG_RUNTIME_DIR".into(),
+            runtime_root.to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "CLAUDE_CONFIG_DIR".into(),
+            root.join("claude").to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "CODEX_HOME".into(),
+            root.join("codex").to_string_lossy().into_owned(),
+        );
+        env.insert("PATH".into(), "/usr/bin:/bin".into());
+        env.insert("RIMZ_OAUTH_USAGE_OFFLINE".into(), "1".into());
+
+        rimz::testkit::seed_trust_hotpath_repo(&project_root, &home, &xdg_config.join("rimz"));
+        let resolved =
+            rimz::workspace::WorkspaceResolver::resolve_under(&project_root, None, &home)
+                .expect("resolve");
+        let state_paths =
+            rimz::StatePaths::for_project_root_under(&project_root, &home).expect("state paths");
+        let runtime = rimz::RuntimePaths::for_state_under(&state_paths, &runtime_root);
+        let store = rimz::Store::open(state_paths, runtime.clone()).expect("store");
+        store.record_workspace(&resolved).expect("record workspace");
+        let frame = rimz::testkit::fleet::seed_scale_room(
+            store.paths(),
+            &runtime,
+            rimz::testkit::fleet::ScaleRoom {
+                agents: usize::from(open_room_agent),
+                panes: 1,
+                ended_sessions: 0,
+                orphan_contexts: 0,
+            },
+        )
+        .expect("seed room");
+        let now = jiff::Timestamp::from_second(1_781_524_800)
+            .expect("timestamp")
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC);
+        Self {
+            _work: work,
+            env,
+            home,
+            project_root,
+            store,
+            runtime,
+            frame,
+            cursor: rimz::sidebar::consumer::RollupCursor::new(),
+            refresh: rimz::sidebar::refresh::ProducerRefreshState::default(),
+            now,
+        }
+    }
+
+    fn enrich_once(&mut self) -> rimz::sidebar::enrich::WorkspaceSnapshot {
+        let base = rimz::sidebar::consumer::rollup_snapshot(self.store.paths(), &mut self.cursor)
+            .expect("rollup");
+        rimz::sidebar::enrich::enrich_workspace(
+            base,
+            Some(&self.frame),
+            self.store.paths(),
+            &self.runtime,
+            Some(&self.store),
+            rimz::sidebar::enrich::FoldOpts {
+                producing: false,
+                fresh_roots: None,
+                config: None,
+                lanes: None,
+                agent_projection: Default::default(),
+            },
+            &rimz::diag::DiagSink::disabled(),
+        )
+    }
+
+    fn heavy_pass_once(&mut self) {
+        let workspace = self.enrich_once();
+        rimz::sidebar::produce::refresh_producer_caches(
+            workspace,
+            Some(&self.frame),
+            self.store.paths(),
+            &self.runtime,
+            &rimz::diag::DiagSink::disabled(),
+            &mut self.refresh,
+        )
+        .expect("refresh");
+    }
+
+    fn fire_timers_once(&self) {
+        let ci_source = rimz::harness::when::CiSource::read(&self.runtime);
+        rimz::harness::schedule::fire::fire_due_tasks(
+            &self.runtime,
+            Some(&self.project_root),
+            &self.now,
+            rimz::harness::schedule::fire::LoopRunHost::Detached,
+            Some(&ci_source),
+        );
+    }
+
+    fn loop_tick_in_process_once(&self) {
+        let discovered =
+            rimz::harness::schedule::catalog::discover_task_roots(false).expect("discover");
+        for root in discovered
+            .active_roots
+            .union(&discovered.granted_project_roots)
+        {
+            if discovered.granted_project_roots.contains(root) {
+                let _ = rimz::config::effective::project_task_failures(root, &self.home);
+            }
+            if discovered.active_roots.contains(root) {
+                rimz::harness::schedule::fire::fire_due_tasks(
+                    &self.runtime,
+                    Some(root),
+                    &self.now,
+                    rimz::harness::schedule::fire::LoopRunHost::IsolatedProcessGroup,
+                    None,
+                );
+            }
+        }
+    }
+}
+
+#[divan::bench(args = [false, true], sample_count = 15, sample_size = 1, skip_ext_time)]
+fn trust_enrich(bencher: Bencher, warm: bool) {
+    bencher
+        .with_inputs(|| {
+            let mut fixture = TrustBenchFixture::new(true);
+            if warm {
+                rimz::utils::env::with_frame(
+                    fixture.env.clone(),
+                    fixture.project_root.clone(),
+                    || {
+                        let _ = fixture.enrich_once();
+                    },
+                );
+            } else {
+                rimz::testkit::clear_trust_cache();
+            }
+            fixture
+        })
+        .bench_local_values(|mut fixture| {
+            let env = fixture.env.clone();
+            let cwd = fixture.project_root.clone();
+            let result = rimz::utils::env::with_frame(env, cwd, || fixture.enrich_once());
+            (divan::black_box(result), fixture)
+        });
+}
+
+#[divan::bench(args = [false, true], sample_count = 10, sample_size = 1, skip_ext_time)]
+fn trust_sidebar_heavy_pass(bencher: Bencher, warm: bool) {
+    bencher
+        .with_inputs(|| {
+            let mut fixture = TrustBenchFixture::new(true);
+            let seed_ws = rimz::utils::env::with_frame(
+                fixture.env.clone(),
+                fixture.project_root.clone(),
+                || fixture.enrich_once(),
+            );
+            let seed_base =
+                rimz::sidebar::enrich::project_local(seed_ws, Some(&fixture.frame), None);
+            seed_fresh_spending_caches(&fixture.runtime, &seed_base);
+            if warm {
+                rimz::utils::env::with_frame(
+                    fixture.env.clone(),
+                    fixture.project_root.clone(),
+                    || {
+                        fixture.heavy_pass_once();
+                    },
+                );
+            }
+            let workspace = rimz::utils::env::with_frame(
+                fixture.env.clone(),
+                fixture.project_root.clone(),
+                || fixture.enrich_once(),
+            );
+            if !warm {
+                rimz::testkit::clear_trust_cache();
+            }
+            (fixture, workspace)
+        })
+        .bench_local_values(|(mut fixture, workspace)| {
+            let env = fixture.env.clone();
+            let cwd = fixture.project_root.clone();
+            rimz::utils::env::with_frame(env, cwd, || {
+                rimz::sidebar::produce::refresh_producer_caches(
+                    workspace,
+                    Some(&fixture.frame),
+                    fixture.store.paths(),
+                    &fixture.runtime,
+                    &rimz::diag::DiagSink::disabled(),
+                    &mut fixture.refresh,
+                )
+                .expect("refresh");
+            });
+            fixture
+        });
+}
+
+#[divan::bench(args = [false, true], sample_count = 15, sample_size = 1, skip_ext_time)]
+fn trust_fire_timers(bencher: Bencher, warm: bool) {
+    bencher
+        .with_inputs(|| {
+            let fixture = TrustBenchFixture::new(true);
+            if warm {
+                rimz::utils::env::with_frame(
+                    fixture.env.clone(),
+                    fixture.project_root.clone(),
+                    || {
+                        fixture.fire_timers_once();
+                    },
+                );
+            } else {
+                rimz::testkit::clear_trust_cache();
+            }
+            fixture
+        })
+        .bench_local_values(|fixture| {
+            let env = fixture.env.clone();
+            let cwd = fixture.project_root.clone();
+            rimz::utils::env::with_frame(env, cwd, || fixture.fire_timers_once());
+            fixture
+        });
+}
+
+#[divan::bench(args = [false, true], sample_count = 15, sample_size = 1, skip_ext_time)]
+fn trust_loop_tick_in_process(bencher: Bencher, warm: bool) {
+    bencher
+        .with_inputs(|| {
+            let fixture = TrustBenchFixture::new(false);
+            if warm {
+                rimz::utils::env::with_frame(
+                    fixture.env.clone(),
+                    fixture.project_root.clone(),
+                    || {
+                        fixture.loop_tick_in_process_once();
+                    },
+                );
+            } else {
+                rimz::testkit::clear_trust_cache();
+            }
+            fixture
+        })
+        .bench_local_values(|fixture| {
+            let env = fixture.env.clone();
+            let cwd = fixture.project_root.clone();
+            rimz::utils::env::with_frame(env, cwd, || fixture.loop_tick_in_process_once());
+            fixture
+        });
+}
+
+#[divan::bench(args = [false, true], sample_count = 10, sample_size = 1, skip_ext_time)]
+fn trust_loop_tick_subprocess(bencher: Bencher, warm: bool) {
+    let binary = std::env::current_exe()
+        .expect("current exe")
+        .parent()
+        .expect("deps dir")
+        .parent()
+        .expect("profile dir")
+        .join("rimz");
+    assert!(
+        binary.is_file(),
+        "build release binary first: {}",
+        binary.display()
+    );
+    bencher
+        .with_inputs(|| {
+            let fixture = TrustBenchFixture::new(false);
+            if warm {
+                let output = std::process::Command::new(&binary)
+                    .env_clear()
+                    .envs(&fixture.env)
+                    .args(["loop", "tick"])
+                    .output()
+                    .expect("warmup rimz loop tick");
+                assert!(
+                    output.status.success(),
+                    "warmup rimz loop tick failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            fixture
+        })
+        .bench_local_values(|fixture| {
+            let output = std::process::Command::new(&binary)
+                .env_clear()
+                .envs(&fixture.env)
+                .args(["loop", "tick"])
+                .output()
+                .expect("run rimz loop tick");
+            assert!(
+                output.status.success(),
+                "rimz loop tick failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            (divan::black_box(output.status.code()), fixture)
+        });
+}
