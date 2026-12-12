@@ -1137,9 +1137,10 @@ pub(super) fn collect_diagnostics(
     cleared_at: Option<jiff::Timestamp>,
 ) -> model::Diagnostics {
     const RECENT_DIAG_INCIDENTS: usize = 12;
-    let Some((path, records)) = rimz::diag::recent_records(ws.workspace_id.clone()) else {
+    let Ok(state) = rimz::StatePaths::for_project_root(&ws.project_root) else {
         return model::Diagnostics::Unavailable;
     };
+    let (path, records) = rimz::diag::recent_records(&state);
     let cleared_at_ms = cleared_at.and_then(|at| u64::try_from(at.as_millisecond()).ok());
     let summary = diagnostic_incidents(
         records,
@@ -1532,6 +1533,7 @@ fn classify_diagnostic(
         }
         | DiagEvent::SidebarKeyFailed { .. }
         | DiagEvent::UploadFailed { .. }
+        | DiagEvent::LoopProjectTasksFailed { .. }
         | DiagEvent::FrameAnomaly { .. } => model::DoctorState::Investigate,
     };
     let impact = if state == model::DoctorState::Investigate {

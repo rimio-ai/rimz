@@ -894,6 +894,13 @@ pub enum DiagEvent {
     UploadFailed {
         reason: String,
     },
+    LoopProjectTasksFailed {
+        project_root: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        load_error: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        refused_rows: BTreeMap<String, String>,
+    },
 }
 
 /// The sidebar key action behind a [`DiagEvent::SidebarKeyFailed`] record.
@@ -1007,7 +1014,8 @@ impl DiagEvent {
             | Self::ForeignSessionPane { .. }
             | Self::LiveRosterHeld { .. }
             | Self::SidebarKeyFailed { .. }
-            | Self::UploadFailed { .. } => DiagSeverity::Warn,
+            | Self::UploadFailed { .. }
+            | Self::LoopProjectTasksFailed { .. } => DiagSeverity::Warn,
             Self::HostedCarryDropped {
                 reason:
                     HostedCarryDropReason::StartRegressed
@@ -1158,6 +1166,7 @@ impl DiagEvent {
             Self::FrameAnomaly { .. } => "frame_anomaly",
             Self::SidebarKeyFailed { .. } => "sidebar_key_failed",
             Self::UploadFailed { .. } => "upload_failed",
+            Self::LoopProjectTasksFailed { .. } => "loop_project_tasks_failed",
         }
     }
 
@@ -1527,6 +1536,25 @@ impl DiagEvent {
                 target.as_deref().unwrap_or("")
             ),
             Self::UploadFailed { reason } => format!("{}:{reason}", self.kind_name()),
+            Self::LoopProjectTasksFailed {
+                project_root,
+                load_error,
+                refused_rows,
+            } => {
+                let mut parts = Vec::new();
+                if let Some(load_error) = load_error {
+                    parts.push(format!("load={load_error}"));
+                }
+                for (name, reason) in refused_rows {
+                    parts.push(format!("row:{name}={reason}"));
+                }
+                format!(
+                    "{}:{}:{}",
+                    self.kind_name(),
+                    project_root.display(),
+                    parts.join(";")
+                )
+            }
         }
     }
 
@@ -2297,6 +2325,31 @@ impl DiagEvent {
                 None => format!("sidebar key failed: {}: {error}", action.label()),
             },
             Self::UploadFailed { reason } => format!("upload failed: {reason}"),
+            Self::LoopProjectTasksFailed {
+                project_root,
+                load_error,
+                refused_rows,
+            } => {
+                let mut parts = Vec::new();
+                if let Some(load_error) = load_error {
+                    parts.push(format!(
+                        "load failed: {}",
+                        crate::packs::one_line(load_error)
+                    ));
+                }
+                for (name, reason) in refused_rows {
+                    parts.push(format!(
+                        "refused `{}`: {}",
+                        crate::packs::one_line(name),
+                        crate::packs::one_line(reason),
+                    ));
+                }
+                format!(
+                    "repo loop tasks in {} failed: {}",
+                    crate::packs::one_line(&project_root.display().to_string()),
+                    parts.join("; ")
+                )
+            }
         }
     }
 }

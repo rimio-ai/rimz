@@ -1749,3 +1749,16 @@ fn legacy_agent_override_discarded_classifies_as_contained_info() {
         (model::DoctorState::Contained, model::DoctorImpact::Info)
     );
 }
+
+#[test]
+fn loop_project_tasks_failed_classifies_as_investigate_warn() {
+    let event = DiagEvent::LoopProjectTasksFailed {
+        project_root: PathBuf::from("/repo"),
+        load_error: None,
+        refused_rows: BTreeMap::from([("bad".to_owned(), "must repeat".to_owned())]),
+    };
+    assert_eq!(
+        classify_diagnostic(&event, event.severity()),
+        (model::DoctorState::Investigate, model::DoctorImpact::Warn)
+    );
+}
