@@ -225,7 +225,7 @@ A subagent payload carries two transcripts: `transcript_path` is the parent's an
 
 `SubagentStop` has no outcome or exit-code field, so the close is always non-errored. The reducer carries the child's type label forward: a stop that omits or blanks `agent_type` leaves a started child labelled. A stop-only child with no type has too little identity for a row and is ignored at reduction.
 
-Claude runs `/btw` as a sidechain that emits only `SubagentStop`, with a short child `agent_id` and the main session as parent, and writes no start hook, prompt hook, or main-session transcript entry. That stop stays out of the child rollup. It touches the parent's activity heartbeat and pulses an already-open active-time span without opening one.
+Claude runs `/btw` as a sidechain that emits only `SubagentStop`, with a short child `agent_id` and the main session as parent, and writes no start hook, prompt hook, or main-session `user` or `assistant` transcript line. That stop stays out of the child rollup. It touches the parent's activity heartbeat and pulses an already-open active-time span without opening one.
 
 ### Interrupted children
 
