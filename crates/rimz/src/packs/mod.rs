@@ -24,6 +24,11 @@ mod tests;
 
 const RUNNING_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+fn running_version() -> semver::Version {
+    // Cargo validates the package version as SemVer.
+    semver::Version::parse(RUNNING_VERSION).expect("valid Cargo package version")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct PackName(String);
@@ -492,6 +497,15 @@ struct PackManifest {
     rimz_requirement: Option<semver::VersionReq>,
 }
 
+impl PackManifest {
+    fn incompatible_rimz(&self, running: &semver::Version) -> Option<&str> {
+        let (Some(range), Some(requirement)) = (&self.rimz, &self.rimz_requirement) else {
+            return None;
+        };
+        (!requirement.matches(running)).then_some(range.as_str())
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Manifest {
     packs: Vec<PackManifest>,
@@ -711,8 +725,7 @@ fn resolve_record(
     record: Record,
     overrides: &BTreeMap<String, PathBuf>,
 ) -> ResolvedPacks {
-    // Cargo validates the package version as SemVer.
-    let version = semver::Version::parse(RUNNING_VERSION).expect("valid Cargo package version");
+    let version = running_version();
     let mut packs = Vec::new();
     let mut problems = Vec::new();
     let mut warnings = Vec::new();
@@ -769,9 +782,7 @@ fn resolve_record(
                 // Each manifest entry was checked above; names are unique.
                 None => unreachable!("manifest pack has a checked root"),
             };
-            if let (Some(rimz), Some(requirement)) = (&pack.rimz, &pack.rimz_requirement)
-                && !requirement.matches(&version)
-            {
+            if let Some(rimz) = pack.incompatible_rimz(&version) {
                 let remedy = if source.linked {
                     format!("update the linked checkout at {}", source.source)
                 } else if source.pinned {

@@ -398,8 +398,7 @@ impl Transaction {
     /// caller publishes nothing while any remain; a pack left at its installed commit only
     /// warns at load.
     pub fn incompatible(&self) -> Vec<String> {
-        // Cargo validates the package version as SemVer.
-        let version = semver::Version::parse(RUNNING_VERSION).expect("valid Cargo package version");
+        let version = running_version();
         let mut found = Vec::new();
         for source in &self.after.sources {
             let Some(staged) = self.staged.get(&source.source) else {
@@ -420,9 +419,7 @@ impl Transaction {
                 else {
                     continue;
                 };
-                if let (Some(range), Some(requirement)) = (&pack.rimz, &pack.rimz_requirement)
-                    && !requirement.matches(&version)
-                {
+                if let Some(range) = pack.incompatible_rimz(&version) {
                     let spelling = source.git_source().spelling();
                     let commit = source.commit.as_deref().unwrap_or_default();
                     found.push(format!(
