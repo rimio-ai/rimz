@@ -11,7 +11,7 @@ use super::options::{
 };
 use super::parse::{parse_client_view, parse_floating_pane_ids, parse_pane_line};
 use super::window::{SplitAxis, TmuxPaneGeometry};
-use super::{TmuxBackend, output_error};
+use super::{TmuxBackend, format_literal, output_error};
 use crate::ids::{MuxName, PaneId, WorkspaceId};
 use crate::mux::LayoutPanes;
 use crate::mux::popup::PopupSize;
@@ -331,7 +331,7 @@ impl TmuxBackend {
             spec = spec.args(["-e".to_owned(), format!("{key}={value}")]);
         }
         if let Some(cwd) = opts.cwd {
-            spec = spec.args(["-c".to_owned(), cwd.replace('#', "##")]);
+            spec = spec.args(["-c".to_owned(), format_literal(&cwd)]);
         }
         if let Some(command) = opts.command {
             spec = spec.args(command);
@@ -413,7 +413,7 @@ impl TmuxBackend {
             "-s".to_owned(),
             opts.session_name.clone(),
             "-c".to_owned(),
-            opts.cwd.to_string_lossy().into_owned(),
+            format_literal(&opts.cwd.to_string_lossy()),
         ]);
         for key in crate::mux::REMOTE_CLIENT_ENV {
             spec = spec.env_remove(key);
@@ -540,7 +540,7 @@ impl MuxBackend for TmuxBackend {
                 "rimz palette",
                 "-d",
             ])
-            .arg(request.cwd.to_string_lossy())
+            .arg(format_literal(&request.cwd.to_string_lossy()))
             .arg(&request.program)
             .args(&request.args);
         let output = spec

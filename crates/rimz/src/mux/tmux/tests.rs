@@ -2798,3 +2798,84 @@ esac
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn literal_cwd_flags_double_tmux_format_prefixes() {
+    let cwd = PathBuf::from("/tmp/proj#h/work");
+    let expected = "/tmp/proj##h/work";
+
+    let mut session_opts = session_options();
+    session_opts.cwd = cwd.clone();
+    let new_session = TmuxBackend::with_socket("/test/socket")
+        .new_session_command(&session_opts, &Default::default());
+    let new_session_args = verb_args(&new_session);
+    let c_pos = new_session_args
+        .iter()
+        .position(|arg| arg == "-c")
+        .expect("new-session -c");
+    assert_eq!(new_session_args[c_pos + 1], expected);
+
+    let (temp, shim) = crate::mux::zellij::tests::support::zellij_shim(
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+shift 3
+printf '%s\n' "$@" > "$dir/argv"
+case "$1" in
+  new-window) printf '@23 %%24\n' ;;
+  split-window) printf '%%25\n' ;;
+esac
+"#,
+    );
+    let mut backend = TmuxBackend::with_socket(temp.path().join("server"));
+    backend.program = Some(shim);
+
+    backend
+        .open_named_window_after(
+            "room",
+            "coder",
+            &cwd,
+            &["true".to_owned()],
+            None,
+            &Default::default(),
+        )
+        .unwrap();
+    let window_argv = std::fs::read_to_string(temp.path().join("argv")).unwrap();
+    let window_words: Vec<_> = window_argv.lines().collect();
+    let c_pos = window_words
+        .iter()
+        .position(|word| *word == "-c")
+        .expect("new-window -c");
+    assert_eq!(window_words[c_pos + 1], expected);
+
+    let host_pane = crate::mux::HostPane {
+        argv: vec!["true".to_owned()],
+        cwd: cwd.clone(),
+    };
+    backend
+        .append_equal_host_columns("%24", 2, [&host_pane], "missing pane id")
+        .unwrap();
+    let split_argv = std::fs::read_to_string(temp.path().join("argv")).unwrap();
+    let split_words: Vec<_> = split_argv.lines().collect();
+    let c_pos = split_words
+        .iter()
+        .position(|word| *word == "-c")
+        .expect("split-window -c");
+    assert_eq!(split_words[c_pos + 1], expected);
+
+    let popup_request = crate::mux::PopupRequest {
+        session_name: "room".to_owned(),
+        program: "/bin/true".to_owned(),
+        args: Vec::new(),
+        cwd,
+        ..Default::default()
+    };
+    backend.open_popup(&popup_request).unwrap();
+    let popup_argv = std::fs::read_to_string(temp.path().join("argv")).unwrap();
+    let popup_words: Vec<_> = popup_argv.lines().collect();
+    let d_pos = popup_words
+        .iter()
+        .position(|word| *word == "-d")
+        .expect("display-popup -d");
+    assert_eq!(popup_words[d_pos + 1], expected);
+}

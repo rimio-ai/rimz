@@ -16,7 +16,7 @@ use super::options::{
 };
 use super::parse::parse_new_window_ids;
 use super::status::swap_window_commands;
-use super::{TmuxBackend, join_commands, output_error};
+use super::{TmuxBackend, format_literal, join_commands, output_error};
 
 const RENAME_OBSERVED_OPTION: &str = "@rimz_rename_observed";
 const RENAME_TARGET_OPTION: &str = "@rimz_rename_target";
@@ -134,7 +134,7 @@ impl SplitAxis {
 }
 
 pub(super) fn window_name_arg(raw: &str) -> String {
-    tmux_window_name(raw).replace('#', "##")
+    format_literal(&tmux_window_name(raw))
 }
 
 impl TmuxBackend {
@@ -649,7 +649,7 @@ impl TmuxBackend {
             "-n".to_owned(),
             birth_name,
             "-c".to_owned(),
-            cwd.to_string_lossy().into_owned(),
+            format_literal(&cwd.to_string_lossy()),
         ]);
         for (key, value) in env {
             args.extend(["-e".to_owned(), format!("{key}={value}")]);
@@ -1337,7 +1337,7 @@ impl TmuxBackend {
         if let Some(size) = size {
             args.extend(["-l".to_owned(), size.to_owned()]);
         }
-        args.extend(["-c".to_owned(), cwd.to_string_lossy().into_owned()]);
+        args.extend(["-c".to_owned(), format_literal(&cwd.to_string_lossy())]);
         for (key, value) in env {
             args.extend(["-e".to_owned(), format!("{key}={value}")]);
         }

@@ -74,7 +74,7 @@ pub(super) fn birth_split_commands(
         "-t".to_owned(),
         sidebar_pane.to_owned(),
         "-c".to_owned(),
-        cwd.to_string_lossy().into_owned(),
+        super::format_literal(&cwd.to_string_lossy()),
     ];
     vec![respawn, split]
 }

@@ -46,6 +46,10 @@ fn quote_word(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
 
+fn format_literal(value: &str) -> String {
+    value.replace('#', "##")
+}
+
 fn join_commands(commands: &[Vec<String>]) -> String {
     commands
         .iter()
