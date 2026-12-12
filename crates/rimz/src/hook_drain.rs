@@ -1643,6 +1643,7 @@ pub mod testkit {
         recovered: &[EventEnvelope],
     ) -> anyhow::Result<HookReply> {
         with_fixture_user_input_root(|| {
+            let login_env = crate::utils::env::frame_env().unwrap_or_default();
             lifecycle::handle_lifecycle_frame(
                 workspace,
                 hook_cwd,
@@ -1650,6 +1651,7 @@ pub mod testkit {
                 agent,
                 decoded,
                 payload,
+                &login_env,
                 ingress_owner,
                 mux_hint,
                 recovered,

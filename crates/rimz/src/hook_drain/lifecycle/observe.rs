@@ -79,17 +79,21 @@ pub(super) fn record_lifecycle_observation(
 /// (`SubagentAskAnswered`), recorded first so the fold closes the ask before
 /// the incoming event registers work.
 /// Fails safe: no proof leaves the ask open for the next event to retry.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn release_resolved_keyed_ask(
     workspace: &ResolvedWorkspace,
     store: &Store,
     agent: &AgentDefinition,
     decoded: &HookOutput,
     payload: &Value,
+    login_env: &BTreeMap<String, String>,
     ingress_owner: HookIngressOwner,
     mux_hint: Option<MuxName>,
 ) -> Result<Option<RecordedLifecycle>> {
     let Some(derived) = decoded.lifecycle().and_then(|observation| {
-        observation.resolved_keyed_ask(agent, payload, |id| agent_state(store, agent, id))
+        observation.resolved_keyed_ask(agent, payload, login_env, |id| {
+            agent_state(store, agent, id)
+        })
     }) else {
         return Ok(None);
     };

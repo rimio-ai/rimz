@@ -1648,9 +1648,9 @@ fn record_lifecycle_observation(
     obs.pane_id.get_or_insert_with(synthetic_pane_id);
     let released = if !is_state_snapshot
         && let Some(payload) = hook_payload
-        && let Some(derived) =
-            obs.resolved_keyed_ask(agent, payload, |id| pre_rollup.find(agent.spec().kind, id))
-    {
+        && let Some(derived) = obs.resolved_keyed_ask(agent, payload, login_env, |id| {
+            pre_rollup.find(agent.spec().kind, id)
+        }) {
         append_lifecycle_observation(
             agent,
             workspace_id,

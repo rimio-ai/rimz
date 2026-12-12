@@ -553,8 +553,9 @@ fn resolved_keyed_ask_releases_only_root_proven_resolved_waiting_asks() {
             turn_id: None,
         },
     );
+    let empty_env = std::collections::BTreeMap::new();
     let derived = sibling_tool
-        .resolved_keyed_ask(claude, &resolved_payload, |_| Some(&waiting))
+        .resolved_keyed_ask(claude, &resolved_payload, &empty_env, |_| Some(&waiting))
         .expect("proven resolved ask releases before sibling tool");
     assert_eq!(derived.agent_id.as_deref(), Some("sess-1"));
     assert_eq!(
@@ -568,7 +569,7 @@ fn resolved_keyed_ask_releases_only_root_proven_resolved_waiting_asks() {
     );
     assert!(
         sibling_tool
-            .resolved_keyed_ask(claude, &unresolved_payload, |_| Some(&waiting))
+            .resolved_keyed_ask(claude, &unresolved_payload, &empty_env, |_| Some(&waiting))
             .is_none(),
         "missing transcript proof must keep the ask open"
     );
@@ -583,7 +584,7 @@ fn resolved_keyed_ask_releases_only_root_proven_resolved_waiting_asks() {
     );
     assert!(
         parked_end
-            .resolved_keyed_ask(claude, &resolved_payload, |_| Some(&waiting))
+            .resolved_keyed_ask(claude, &resolved_payload, &empty_env, |_| Some(&waiting))
             .is_some(),
         "proven resolved ask releases before clean parked turn end"
     );
@@ -599,7 +600,7 @@ fn resolved_keyed_ask_releases_only_root_proven_resolved_waiting_asks() {
     );
     assert!(
         matching_tool
-            .resolved_keyed_ask(claude, &resolved_payload, |_| Some(&waiting))
+            .resolved_keyed_ask(claude, &resolved_payload, &empty_env, |_| Some(&waiting))
             .is_none()
     );
 
@@ -608,10 +609,15 @@ fn resolved_keyed_ask_releases_only_root_proven_resolved_waiting_asks() {
     child_tool.parent_agent_id = Some("parent-1".into());
     assert!(
         child_tool
-            .resolved_keyed_ask(claude, &resolved_payload, |_| -> Option<&AgentState> {
-                child_lookups += 1;
-                Some(&waiting)
-            })
+            .resolved_keyed_ask(
+                claude,
+                &resolved_payload,
+                &empty_env,
+                |_| -> Option<&AgentState> {
+                    child_lookups += 1;
+                    Some(&waiting)
+                }
+            )
             .is_none()
     );
     assert_eq!(
@@ -626,10 +632,15 @@ fn resolved_keyed_ask_releases_only_root_proven_resolved_waiting_asks() {
     );
     assert!(
         turn_start
-            .resolved_keyed_ask(claude, &resolved_payload, |_| -> Option<&AgentState> {
-                turn_start_lookups += 1;
-                Some(&waiting)
-            })
+            .resolved_keyed_ask(
+                claude,
+                &resolved_payload,
+                &empty_env,
+                |_| -> Option<&AgentState> {
+                    turn_start_lookups += 1;
+                    Some(&waiting)
+                }
+            )
             .is_none()
     );
     assert_eq!(
