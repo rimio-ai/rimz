@@ -174,6 +174,7 @@ pub(crate) fn tmux_cmd(socket: &Path) -> CommandSpec {
         .cwd(MANAGED_SERVER_CWD)
         .env_remove("TMUX")
         .restore_process_user_tmpdir()
+        .track_mux_wait()
 }
 
 pub fn managed_cmd() -> CommandSpec {

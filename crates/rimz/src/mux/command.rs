@@ -21,7 +21,8 @@ pub struct CommandSpec {
     pub cwd: Option<PathBuf>,
     stdin: Option<Vec<u8>>,
     refusal_retry: Option<Box<RefusalRetry>>,
-    error_redaction: Option<(usize, &'static str)>,
+    error_redaction: Option<Box<(usize, &'static str)>>,
+    track_mux_wait: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -46,13 +47,13 @@ impl std::fmt::Debug for CommandSpec {
 
 impl CommandSpec {
     pub(super) fn redact_arg_in_errors(mut self, index: usize, replacement: &'static str) -> Self {
-        self.error_redaction = Some((index, replacement));
+        self.error_redaction = Some(Box::new((index, replacement)));
         self
     }
 
     fn error_text(&self, text: String) -> String {
-        match self.error_redaction {
-            Some((index, replacement)) => text.replace(&self.args[index], replacement),
+        match self.error_redaction.as_deref() {
+            Some(&(index, replacement)) => text.replace(&self.args[index], replacement),
             None => text,
         }
     }
@@ -75,11 +76,17 @@ impl CommandSpec {
             stdin: None,
             refusal_retry: None,
             error_redaction: None,
+            track_mux_wait: false,
         }
     }
 
     pub(in crate::mux) fn retry_refusal(mut self, retry: RefusalRetry) -> Self {
         self.refusal_retry = Some(Box::new(retry));
+        self
+    }
+
+    pub(in crate::mux) fn track_mux_wait(mut self) -> Self {
+        self.track_mux_wait = true;
         self
     }
 
@@ -191,7 +198,9 @@ impl CommandSpec {
             reruns += 1;
             std::thread::sleep(retry.delay);
         };
-        crate::lane::add_mux_wait_ms(duration_ms(started.elapsed()));
+        if self.track_mux_wait {
+            crate::lane::add_mux_wait_ms(duration_ms(started.elapsed()));
+        }
         result
     }
 
@@ -372,6 +381,35 @@ mod tests {
                 .and_then(|(_, value)| value),
             Some(std::ffi::OsStr::new("/run/test")),
             "an explicit spec TMPDIR still wins"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_tracked_commands_record_mux_wait_ms() {
+        let lane = crate::lane::WorkLane::Other;
+        crate::lane::set(lane);
+
+        let before_untracked = crate::lane::mux_wait_ms(lane);
+        CommandSpec::new("/bin/sh")
+            .args(["-c", "sleep 0.05"])
+            .output_raw_with_timeout(Duration::from_secs(2))
+            .expect("untracked command runs");
+        assert_eq!(
+            crate::lane::mux_wait_ms(lane),
+            before_untracked,
+            "untracked CommandSpec must not record mux_wait_ms"
+        );
+
+        let before_tracked = crate::lane::mux_wait_ms(lane);
+        CommandSpec::new("/bin/sh")
+            .args(["-c", "sleep 0.05"])
+            .track_mux_wait()
+            .output_raw_with_timeout(Duration::from_secs(2))
+            .expect("tracked command runs");
+        assert!(
+            crate::lane::mux_wait_ms(lane) > before_tracked,
+            "tracked CommandSpec must record mux_wait_ms"
         );
     }
 }

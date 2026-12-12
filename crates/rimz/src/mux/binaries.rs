@@ -57,6 +57,7 @@ fn program_version_args(mux: MuxName) -> (&'static str, &'static [&'static str])
 fn version_for(path: &Path, args: &[&str]) -> Option<String> {
     let output = CommandSpec::new(path.to_string_lossy().into_owned())
         .args(args.iter().copied())
+        .track_mux_wait()
         .run()
         .ok()?;
     let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
