@@ -16,18 +16,6 @@ pub(super) fn add(args: AddArgs) -> Result<()> {
     let project_root = workspace.project_root.clone();
     let mut entry = build_task_entry(&args, args.name.as_deref(), &workspace)?;
     let launch = check_launch(&args, args.name.as_deref(), &workspace.project_root)?;
-    if args.project
-        && (launch.auto_approve || crate::cli::loop_launch::task_entry_uses_auto_approve(&entry))
-    {
-        match &args.name {
-            Some(name) => bail!(
-                "project task `{name}` sets `auto-approve`; declare it in a local profile or pass --auto-approve on a local task"
-            ),
-            None => bail!(
-                "project task sets `auto-approve`; declare it in a local profile or pass --auto-approve on a local task"
-            ),
-        }
-    }
     if launch.tail_names_worktree {
         entry.worktree = None;
     }

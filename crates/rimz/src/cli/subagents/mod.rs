@@ -280,20 +280,6 @@ struct SubagentLaunchArgs {
 }
 
 impl SubagentsArgs {
-    pub(super) fn requests_auto_approve(&self) -> bool {
-        let launch_requests = |launch: &SubagentLaunchArgs| {
-            launch.auto_approve
-                || launch.profile.as_deref().is_some_and(|spec| {
-                    rimz::harness::spec::auto_approve_cell_in_layout(spec, |_| false).is_some()
-                })
-        };
-        match &self.command {
-            None => launch_requests(&self.launch),
-            Some(SubagentsSubcmd::Launch(args)) => launch_requests(&args.launch),
-            _ => false,
-        }
-    }
-
     /// Whether this command forwards to the host wrapper when run inside a mount view.
     pub(super) fn forward_spec(&self) -> Option<super::ForwardSpec> {
         match &self.command {

@@ -674,21 +674,6 @@ impl AgentsArgs {
         }
     }
 
-    pub(super) fn requests_auto_approve(&self) -> bool {
-        let launch_requests = |launch: &AgentLaunchArgs| {
-            launch.overrides.auto_approve
-                || launch.spec.as_deref().is_some_and(|spec| {
-                    rimz::harness::spec::auto_approve_cell_in_layout(spec, |_| false).is_some()
-                })
-        };
-        match &self.command {
-            None => launch_requests(&self.launch),
-            Some(AgentsSubcmd::Launch(launch)) => launch_requests(launch),
-            Some(AgentsSubcmd::Resume { overrides, .. }) => overrides.auto_approve,
-            _ => false,
-        }
-    }
-
     /// `rimz agents launch <SPEC>`: the explicit verb, whose refusal of an
     /// unresolved name leaves the scene's verbs out of its suggestions.
     pub(crate) fn launch_verb(launch: AgentLaunchArgs) -> Self {

@@ -630,10 +630,6 @@ impl TeamsArgs {
                 .is_some_and(|name| !name.trim().is_empty()),
         }
     }
-
-    pub(super) fn requests_auto_approve(&self) -> bool {
-        matches!(&self.command, Some(TeamsSubcmd::Resume(args)) if args.auto_approve)
-    }
 }
 
 /// `rimz loop add --team`'s check: refuse what a fire's launch cannot carry, then resolve the

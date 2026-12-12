@@ -398,15 +398,6 @@ fn resolve_caller_workspace() -> Result<rimz::ResolvedWorkspace> {
         .with_context(|| format!("resolving the caller's checkout `{checkout}`"))
 }
 
-/// Register the one CLI-to-library callback that stays at dispatch: project task validation in
-/// `config::effective` parses persisted raw task tails with the binary's clap grammar
-/// (`cli::try_parse_cli_from`), which lives only in the binary crate.
-pub(super) fn register_project_task_auto_approve_check() {
-    rimz::config::effective::on_project_task_auto_approve_check(
-        crate::cli::loop_launch::task_entry_uses_auto_approve,
-    );
-}
-
 impl LoopArgs {
     /// Whether this command forwards to the host wrapper when run inside a mount view.
     pub(super) fn forward_spec(&self) -> Option<super::ForwardSpec> {
