@@ -15,7 +15,7 @@ use super::launch::{
     resolve_provider_and_fast, root_checkout_name, same_path, split_new_query, strip_launch_prefix,
     switched_provider, team_open_label,
 };
-use super::model::{Candidate, InputMode, Notice, NoticeTone, SelectedNewRow};
+use super::model::{Candidate, InputMode, Notice, NoticeTone, SelectedNewRow, strip_existing_flag};
 use super::new_draft::{
     DefaultPlace, DraftSummary, OwnedPlace, nearest_catalog_model, open_picker_no_pane_info,
     strip_long_flag_value,
@@ -1148,6 +1148,16 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
     }
 }
 
+fn find_live_lane<'a>(live_lanes: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    let canonical = rimz::worktree::parse_requested_name(name)
+        .ok()
+        .map(|req| req.name);
+    live_lanes
+        .iter()
+        .find(|(lane, _)| lane == name || canonical.as_deref() == Some(lane.as_str()))
+        .map(|(lane, _)| lane.as_str())
+}
+
 fn is_checked_team_where(
     ctx: &PickerContext<'_>,
     live_lanes: &[(String, String)],
@@ -1161,20 +1171,12 @@ fn is_checked_team_where(
         Some(OwnedPlace::Worktree { name, .. }) => {
             if name.is_empty() {
                 matches!(choice, PickerChoice::WhereNewUnnamed)
+            } else if let Some(lane) = find_live_lane(live_lanes, name) {
+                matches!(choice, PickerChoice::WhereTree(t) if t == lane)
+            } else if let Some(tree) = ctx.setup.tree_for(name) {
+                matches!(choice, PickerChoice::WhereTree(t) if t == &tree.name)
             } else {
-                let canonical = rimz::worktree::parse_requested_name(name)
-                    .ok()
-                    .map(|req| req.name);
-                if let Some((lane, _)) = live_lanes
-                    .iter()
-                    .find(|(l, _)| l == name || canonical.as_deref() == Some(l.as_str()))
-                {
-                    matches!(choice, PickerChoice::WhereTree(t) if t == lane)
-                } else if let Some(tree) = ctx.setup.tree_for(name) {
-                    matches!(choice, PickerChoice::WhereTree(t) if t == &tree.name)
-                } else {
-                    matches!(choice, PickerChoice::WhereNewNamed(n) if n == name)
-                }
+                matches!(choice, PickerChoice::WhereNewNamed(n) if n == name)
             }
         }
         Some(OwnedPlace::Cwd(_)) => false,
@@ -1266,7 +1268,7 @@ fn build_team_where_picker(
             && let Some(OwnedPlace::Worktree { name, .. }) = &ctx.summary.place
             && !name.is_empty()
             && ctx.setup.tree_for(name).is_none()
-            && !live_lanes.iter().any(|(lane, _)| lane == name)
+            && find_live_lane(&live_lanes, name).is_none()
         {
             let idx = choices.len();
             let choice = PickerChoice::WhereNewNamed(name.clone());
@@ -1340,9 +1342,7 @@ fn build_team_where_picker(
             .map(|req| req.name.as_str())
             .filter(|name| *name != filter);
         let is_exact_existing = root_name == filter
-            || live_lanes
-                .iter()
-                .any(|(lane, _)| lane == filter || canonical_filter == Some(lane.as_str()))
+            || find_live_lane(&live_lanes, filter).is_some()
             || ctx.setup.tree_for(filter).is_some();
 
         struct TeamWhereItem {
@@ -1947,6 +1947,7 @@ fn apply_where_choice(
     } else {
         false
     };
+    *raw = strip_existing_flag(raw);
     *raw = set_flag(raw, Slot::Place, flag);
     if notify_cwd && ctx.summary.query_slots.place_is_cwd {
         match flag {
@@ -2124,6 +2125,7 @@ fn apply_team_where_choice(
     } else {
         false
     };
+    *raw = strip_existing_flag(raw);
     *raw = set_team_flag(raw, TeamSlot::Place, flag);
     if channel_removed {
         match flag {
@@ -2146,9 +2148,19 @@ pub(super) fn apply_text_field_to_query(
             return raw_query.to_owned();
         }
         let value = (!text.is_empty()).then_some(text);
-        let mut updated = if value.is_some() && split_new_query(raw_query).0.is_empty() {
-            let stripped = strip_launch_prefix(raw_query);
-            let prefix = &raw_query[..raw_query.len() - stripped.len()];
+        let stripped = strip_launch_prefix(raw_query);
+        let prefix = &raw_query[..raw_query.len() - stripped.len()];
+        let mut prefix_words = prefix.split_ascii_whitespace();
+        let agents_prefix = matches!(
+            (prefix_words.next(), prefix_words.next()),
+            (Some("rimz"), Some("agents"))
+        );
+        let (base, prefix) = if agents_prefix {
+            (stripped, "")
+        } else {
+            (raw_query, prefix)
+        };
+        let mut updated = if value.is_some() && split_new_query(base).0.is_empty() {
             let mut seeded = String::from(prefix);
             if !seeded.is_empty() && !seeded.ends_with(char::is_whitespace) {
                 seeded.push(' ');
@@ -2160,7 +2172,7 @@ pub(super) fn apply_text_field_to_query(
             }
             set_team_flag(&seeded, TeamSlot::Prompt, value)
         } else {
-            set_team_flag(raw_query, TeamSlot::Prompt, value)
+            set_team_flag(base, TeamSlot::Prompt, value)
         };
         if updated.trim().is_empty() {
             updated.clear();

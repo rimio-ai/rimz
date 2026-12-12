@@ -988,6 +988,36 @@ fn refresh(
     }
 }
 
+fn build_launch_data(
+    machine: Arc<MachineConfig>,
+    sources: &rimz::config::AgentSpecSources,
+    project_root: &Path,
+    runtime_paths: &RuntimePaths,
+    state_paths: &StatePaths,
+    mux: MuxName,
+) -> (LaunchDataState, Option<Arc<PreviewEnv>>) {
+    let now = Timestamp::now();
+    let setup = launch_setup(
+        &machine,
+        sources,
+        project_root,
+        runtime_paths,
+        state_paths,
+        mux,
+        now,
+    );
+    let repo_root = setup.trees.is_some().then(|| project_root.to_path_buf());
+    let preview_env = Arc::new(PreviewEnv {
+        machine,
+        project_root: project_root.to_path_buf(),
+        repo_root,
+        runtime_paths: runtime_paths.clone(),
+        state_paths: state_paths.clone(),
+        now: None,
+    });
+    (LaunchDataState::Ready(Box::new(setup)), Some(preview_env))
+}
+
 fn load_launch(
     workspace: &ResolvedWorkspace,
     runtime_paths: &RuntimePaths,
@@ -998,32 +1028,14 @@ fn load_launch(
         return (LaunchDataState::NoLiveRoom(error.to_string()), None);
     }
     match MachineConfig::load_with_agent_spec_sources() {
-        Ok((machine, sources)) => {
-            let machine = Arc::new(machine);
-            let now = Timestamp::now();
-            let setup = launch_setup(
-                &machine,
-                &sources,
-                &workspace.project_root,
-                runtime_paths,
-                state_paths,
-                mux,
-                now,
-            );
-            let repo_root = setup
-                .trees
-                .is_some()
-                .then(|| workspace.project_root.clone());
-            let preview_env = Arc::new(PreviewEnv {
-                machine,
-                project_root: workspace.project_root.clone(),
-                repo_root,
-                runtime_paths: runtime_paths.clone(),
-                state_paths: state_paths.clone(),
-                now,
-            });
-            (LaunchDataState::Ready(Box::new(setup)), Some(preview_env))
-        }
+        Ok((machine, sources)) => build_launch_data(
+            Arc::new(machine),
+            &sources,
+            &workspace.project_root,
+            runtime_paths,
+            state_paths,
+            mux,
+        ),
         Err(error) => (
             LaunchDataState::ConfigError(format!("loading machine config: {error:#}")),
             None,
