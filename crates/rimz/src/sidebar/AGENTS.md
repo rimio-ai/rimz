@@ -2,6 +2,8 @@
 
 Local contract for `crates/rimz/src/sidebar/`, the view-model the renderer draws. Extends [crates/rimz/AGENTS.md](../../AGENTS.md). Behaviour lives in [sidebar.md](../../../../docs/internals/sidebar/sidebar.md) (presence, binding, ranking, cards, reload) and [state.md](../../../../docs/internals/sidebar/state.md) (fetch cycle, lanes, events, fusion, focus intent, cadences): read the matching section before changing one.
 
+Before code the host runs starts a thread, read [Long-lived processes](../../../../docs/contributing/rust-conventions.md#long-lived-processes): one reused named worker, or scoped fan-out joined before the pass returns.
+
 ## Invariants
 
 `cargo xtask invariants` enforces each of these.
