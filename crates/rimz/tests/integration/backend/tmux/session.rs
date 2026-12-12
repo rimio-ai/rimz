@@ -810,3 +810,112 @@ fn client_view_tracks_attached_client() {
         "an attached client focuses the session's lone pane: {focused:?}",
     );
 }
+
+#[test]
+fn doctor_reads_managed_tmux_server_log_and_ignores_other_servers() {
+    require_tmux!();
+    let env = Env::new();
+    let other_dir = TempDir::new().expect("other log dir");
+    let other_server = TmuxServer::new();
+    let other_start = Command::new("tmux")
+        .scrub_session_env()
+        .current_dir(other_dir.path())
+        .args([
+            "-v",
+            "-S",
+            other_server.socket.to_str().expect("other socket"),
+            "new-session",
+            "-d",
+            "-s",
+            "other-log",
+            "sleep",
+            "60",
+        ])
+        .output()
+        .expect("start unrelated logged tmux server");
+    assert!(
+        other_start.status.success(),
+        "unrelated logged tmux server failed: {}",
+        String::from_utf8_lossy(&other_start.stderr),
+    );
+    let other_pid = other_server.display("other-log", "#{pid}");
+    let other_log = other_dir
+        .path()
+        .join(format!("tmux-server-{other_pid}.log"));
+    assert!(other_log.is_file(), "unrelated server wrote {other_log:?}");
+
+    let managed_server = TmuxServer::in_runtime_root(&env.runtime_root);
+    managed_server.ensure_with_shell("managed-unlogged");
+    let unlogged = env
+        .rimz()
+        .args(["--mux", "tmux", "doctor", "--json"])
+        .output()
+        .expect("run doctor without managed log");
+    assert!(
+        unlogged.status.success(),
+        "doctor failed: {}",
+        String::from_utf8_lossy(&unlogged.stderr),
+    );
+    let unlogged_json: serde_json::Value =
+        serde_json::from_slice(&unlogged.stdout).expect("doctor json");
+    assert_eq!(
+        unlogged_json["mux"]["ready"]["log"]["state"],
+        serde_json::json!("disabled"),
+        "doctor must not read an unrelated tmux server log: {unlogged_json}",
+    );
+    let _ = managed_server.output(&["kill-server"]);
+
+    let managed_dir = TempDir::new().expect("managed log dir");
+    let canonical_managed_dir =
+        std::fs::canonicalize(managed_dir.path()).expect("canonical managed dir");
+    let managed_start = Command::new("tmux")
+        .scrub_session_env()
+        .current_dir(&canonical_managed_dir)
+        .args([
+            "-v",
+            "-S",
+            managed_server.socket.to_str().expect("managed socket"),
+            "new-session",
+            "-d",
+            "-s",
+            "managed-logged",
+            "sleep",
+            "60",
+        ])
+        .output()
+        .expect("start managed logged tmux server");
+    assert!(
+        managed_start.status.success(),
+        "managed logged tmux server failed: {}",
+        String::from_utf8_lossy(&managed_start.stderr),
+    );
+    let managed_pid = managed_server.display("managed-logged", "#{pid}");
+    let expected_log = canonical_managed_dir.join(format!("tmux-server-{managed_pid}.log"));
+    assert!(
+        expected_log.is_file(),
+        "managed server wrote {expected_log:?}",
+    );
+
+    let logged = env
+        .rimz()
+        .args(["--mux", "tmux", "doctor", "--json"])
+        .output()
+        .expect("run doctor with managed log");
+    assert!(
+        logged.status.success(),
+        "doctor failed: {}",
+        String::from_utf8_lossy(&logged.stderr),
+    );
+    let logged_json: serde_json::Value =
+        serde_json::from_slice(&logged.stdout).expect("doctor json");
+    assert_eq!(
+        logged_json["mux"]["ready"]["log"]["state"],
+        serde_json::json!("ready"),
+        "doctor must find the managed tmux server log: {}",
+        logged_json["mux"]["ready"]["log"],
+    );
+    assert_eq!(
+        logged_json["mux"]["ready"]["log"]["path"],
+        serde_json::json!(expected_log.display().to_string()),
+    );
+}

@@ -2957,3 +2957,71 @@ esac
         .expect("display-popup -d");
     assert_eq!(popup_words[d_pos + 1], expected);
 }
+
+#[cfg(unix)]
+#[test]
+fn server_log_file_queries_managed_socket_without_starting_server() {
+    struct KillOnDrop(std::process::Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let (temp, shim) = crate::mux::zellij::tests::support::zellij_shim(
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+printf '%s\n' "$@" > "$dir/argv"
+if [ -f "$dir/fail" ]; then
+  exit 1
+fi
+cat "$dir/pid"
+"#,
+    );
+    let socket = temp.path().join("server");
+    let mut backend = TmuxBackend::with_socket(&socket);
+    backend.program = Some(shim);
+
+    assert_eq!(backend.server_log_file(), None);
+    assert!(
+        !temp.path().join("argv").exists(),
+        "missing socket must skip spawning tmux",
+    );
+
+    let cwd_dir = tempfile::tempdir().expect("cwd dir");
+    let canonical_cwd = std::fs::canonicalize(cwd_dir.path()).expect("canonical cwd");
+    let child = KillOnDrop(
+        std::process::Command::new("sleep")
+            .arg("60")
+            .current_dir(&canonical_cwd)
+            .spawn()
+            .expect("spawn sleep"),
+    );
+    let pid = child.0.id();
+    std::fs::write(&socket, "").expect("socket placeholder");
+    std::fs::write(temp.path().join("pid"), format!("{pid}\n")).expect("pid fixture");
+
+    assert_eq!(backend.server_log_file(), None);
+    let argv = std::fs::read_to_string(temp.path().join("argv")).expect("argv log");
+    let words: Vec<_> = argv.lines().collect();
+    assert_eq!(
+        words,
+        vec![
+            "-S",
+            socket.to_str().expect("utf-8 socket"),
+            "-u",
+            "-N",
+            "display-message",
+            "-p",
+            "#{pid}",
+        ],
+    );
+
+    let expected_log = canonical_cwd.join(format!("tmux-server-{pid}.log"));
+    std::fs::write(&expected_log, "1700000000.000000 server started\n").expect("server log");
+    assert_eq!(backend.server_log_file(), Some(expected_log));
+
+    std::fs::write(temp.path().join("fail"), "").expect("fail marker");
+    assert_eq!(backend.server_log_file(), None);
+}
