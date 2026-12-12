@@ -747,3 +747,60 @@ fn explicit_instant_ask_helpers_stay_stable_years_from_wall_clock() {
         );
     }
 }
+
+#[test]
+fn latest_early_exit_scans_order_same_bucket_entries_by_timestamp() {
+    let (_dir, paths) = paths();
+    let newer_assistant = entry(
+        TranscriptKind::Assistant,
+        "newer reply",
+        "2026-06-01T00:00:10Z",
+    );
+    let older_assistant = entry(
+        TranscriptKind::Assistant,
+        "older reply",
+        "2026-06-01T00:00:01Z",
+    );
+    append(&paths, &newer_assistant).expect("append newer assistant");
+    append(&paths, &older_assistant).expect("append older assistant");
+
+    let since: Timestamp = "2026-06-01T00:00:00Z".parse().expect("timestamp");
+    assert_eq!(
+        latest_assistant(
+            &paths,
+            &newer_assistant.kind,
+            &newer_assistant.agent_id,
+            since
+        )
+        .expect("latest assistant")
+        .map(|entry| entry.text),
+        Some("newer reply".to_owned()),
+    );
+
+    let now: Timestamp = "2026-06-01T01:00:00Z".parse().expect("now");
+    let newer_ask = entry(TranscriptKind::Ask, "newer ask?", "2026-06-01T00:00:20Z");
+    let older_answer = entry(
+        TranscriptKind::Answer,
+        "older answer",
+        "2026-06-01T00:00:05Z",
+    );
+    let older_ask = entry(TranscriptKind::Ask, "older ask?", "2026-06-01T00:00:04Z");
+    append(&paths, &newer_ask).expect("append newer ask");
+    append(&paths, &older_answer).expect("append older answer");
+    append(&paths, &older_ask).expect("append older ask");
+
+    assert_eq!(
+        latest_open_ask_at(&paths, &newer_ask.kind, &newer_ask.agent_id, now)
+            .expect("latest open ask")
+            .map(|entry| entry.text),
+        Some("newer ask?".to_owned()),
+    );
+
+    let tie_answer = entry(TranscriptKind::Answer, "tie answer", "2026-06-01T00:00:20Z");
+    append(&paths, &tie_answer).expect("append same-timestamp answer");
+    assert_eq!(
+        latest_open_ask_at(&paths, &newer_ask.kind, &newer_ask.agent_id, now)
+            .expect("closed on same-timestamp answer"),
+        None,
+    );
+}

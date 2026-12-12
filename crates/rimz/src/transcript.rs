@@ -460,7 +460,9 @@ pub(crate) fn latest_open_ask_at(
     let mut closed = std::collections::BTreeSet::new();
 
     for path in files {
-        for entry in read_bucket(&path)?.into_iter().rev() {
+        let mut entries = read_bucket(&path)?;
+        entries.sort_by_key(|entry| entry.at);
+        for entry in entries.into_iter().rev() {
             if &entry.kind != kind || &entry.agent_id != agent_id {
                 continue;
             }
@@ -507,7 +509,8 @@ pub(crate) fn latest_assistant(
 ) -> Result<Option<TranscriptEntry>> {
     let (files, _) = files_since(paths, since)?;
     for path in files {
-        let entries = read_bucket(&path)?;
+        let mut entries = read_bucket(&path)?;
+        entries.sort_by_key(|entry| entry.at);
         if let Some(entry) = entries.into_iter().rev().find(|entry| {
             entry.at >= since
                 && entry.entry == TranscriptKind::Assistant
