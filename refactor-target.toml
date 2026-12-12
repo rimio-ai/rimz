@@ -90,7 +90,7 @@ surface-budget = 123
 
 [[module]]
 path = "crates/rimz/src/agent_activity.rs"
-surface-budget = 9
+surface-budget = 8
 
 [[module]]
 path = "crates/rimz/src/agents"
@@ -323,7 +323,7 @@ surface-budget = 4
 
 [[module]]
 path = "crates/rimz/src/pane"
-surface-budget = 60
+surface-budget = 57
 
 [[module]]
 path = "crates/rimz/src/proc"
@@ -447,11 +447,11 @@ surface-budget = 55
 
 [[module]]
 path = "crates/rimz/src/workspace.rs"
-surface-budget = 31
+surface-budget = 29
 
 [[module]]
 path = "crates/rimz/src/wakeup"
-surface-budget = 30
+surface-budget = 28
 
 [[module]]
 path = "crates/rimz/src/worktree"
@@ -2273,3 +2273,8 @@ reason = "Separate retention policy for sidebar refresh traces that equals ROTAT
 kind = "item"
 key = "disk::usage::StorageKind"
 reason = "StorageKind::label carries the user-visible home and runtime labels shared by doctor and uninstall; moving the labels into cli moves code sideways across two commands (pass r1-002)."
+
+[[verdict]]
+kind = "item"
+key = "pane::keys::UnknownKey"
+reason = "FromStr::Err of pub enum pane::keys::NamedKey, generated inside the named_keys! macro so SCIP sees zero referrers and inspect flags it vestigial; live in cli::pane::parse_key and floored at pub by FromStr::Err (pass r1-003)."
