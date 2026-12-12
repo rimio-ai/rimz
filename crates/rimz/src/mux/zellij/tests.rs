@@ -733,10 +733,11 @@ use crate::utils::time::unix_now_ms;
 
 #[test]
 fn tab_move_count_places_new_last_tab_after_anchor() {
-    assert_eq!(backend::moves_to_place_after(2, 5), 1);
-    assert_eq!(backend::moves_to_place_after(3, 5), 0);
-    assert_eq!(backend::moves_to_place_after(4, 5), 0);
-    assert_eq!(backend::moves_to_place_after(8, 5), 0);
+    assert_eq!(backend::moves_to_place_after(0, 2), 1);
+    assert_eq!(backend::moves_to_place_after(2, 4), 1);
+    assert_eq!(backend::moves_to_place_after(3, 4), 0);
+    assert_eq!(backend::moves_to_place_after(4, 4), 0);
+    assert_eq!(backend::moves_to_place_after(8, 4), 0);
 }
 
 #[test]
@@ -5661,6 +5662,82 @@ exit 0
     assert!(
         !log.contains("focus-pane-id") && !log.contains("list-clients"),
         "{log}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn open_tab_moves_confirmed_tab_when_another_tab_appends_last() {
+    let room = TestRoom::new();
+    let (temp, shim) = zellij_shim(
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+if [ "$1" = "--version" ]; then printf 'zellij 0.45.0\n'; exit 0; fi
+case " $* " in
+  *" action move-tab "*) printf '%s | pane=%s\n' "$*" "$ZELLIJ_PANE_ID" >> "$dir/zellij.log" ;;
+  *) printf '%s\n' "$*" >> "$dir/zellij.log" ;;
+esac
+case " $* " in
+  *" action new-tab "*) touch "$dir/opened"; printf '45\n' ;;
+  *" action move-tab left --tab-id 45 "*)
+    pos=$(cat "$dir/pos45" 2>/dev/null || printf 2)
+    printf '%s' "$((pos - 1))" > "$dir/pos45" ;;
+  *" action move-tab left --tab-id 46 "*)
+    pos=$(cat "$dir/pos46" 2>/dev/null || printf 3)
+    printf '%s' "$((pos - 1))" > "$dir/pos46" ;;
+  *" action list-tabs "*)
+    printf '[{"tab_id":42,"name":"main","selectable_tiled_panes_count":1},{"tab_id":43,"name":"two","selectable_tiled_panes_count":1}'
+    if [ -f "$dir/opened" ]; then
+      printf ',{"tab_id":45,"name":"new","selectable_tiled_panes_count":1},{"tab_id":46,"name":"racer","selectable_tiled_panes_count":1}'
+    fi
+    printf ']\n' ;;
+  *" action list-panes "*)
+    pos45=$(cat "$dir/pos45" 2>/dev/null || printf 2)
+    pos46=$(cat "$dir/pos46" 2>/dev/null || printf 3)
+    printf '[{"id":7,"tab_id":42,"tab_position":0,"pane_columns":120,"pane_x":0},{"id":8,"tab_id":45,"tab_position":%s,"pane_columns":120,"pane_x":0},{"id":9,"tab_id":46,"tab_position":%s,"pane_columns":120,"pane_x":0}]\n' "$pos45" "$pos46" ;;
+esac
+exit 0
+"#,
+    );
+    room.backend(&shim)
+        .open_tab(&TabOptions {
+            env: Default::default(),
+            title: "new".to_owned(),
+            panes: LayoutPanes {
+                columns: vec![LayoutColumn {
+                    panes: vec![PaneCmd {
+                        argv: vec!["sleep".to_owned(), "600".to_owned()],
+                        name: None,
+                    }],
+                    stacked: false,
+                }],
+                focused_pane: 0,
+            },
+            focus: false,
+            after: Some(PaneId::from_parts(crate::MuxName::Zellij, "terminal_7")),
+            sidebar: room.sidebar_options(120),
+        })
+        .expect("open tab with racing appended tab");
+    let log = shim_log(&temp);
+    let move_tabs = log
+        .lines()
+        .filter(|line| line.contains("action move-tab"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        move_tabs,
+        vec!["--session rimz-test action move-tab left --tab-id 45 | pane="],
+        "expected only confirmed tab 45 to move once:\n{log}"
+    );
+    assert!(
+        !log.contains("--tab-id 46"),
+        "racing tab 46 must never be moved:\n{log}"
+    );
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.contains("action list-tabs"))
+            .count(),
+        2,
+        "move_new_tab_after should not re-query list-tabs:\n{log}"
     );
 }
 
