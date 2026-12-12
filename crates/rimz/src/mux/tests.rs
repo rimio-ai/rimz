@@ -600,3 +600,56 @@ fn focus_index_past_the_last_pane_falls_to_the_leading_pane() {
         0
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn memoized_version_counts_spawn_and_reads_nonzero_stdout() {
+    let lane = crate::lane::WorkLane::Other;
+    crate::lane::set(lane);
+    let cache = OnceLock::new();
+    let proc_before = crate::proc::testkit::spawn_count();
+    let lane_before = crate::lane::spawn_count(lane);
+
+    let first = memoized_version(
+        &cache,
+        &CommandSpec::new("/bin/sh").args(["-c", "printf 'zellij 0.46.0\\n'; exit 1"]),
+    )
+    .expect("version probe reads stdout even on nonzero exit");
+    assert_eq!(first, "zellij 0.46.0");
+    assert_eq!(crate::proc::testkit::spawn_count(), proc_before + 1);
+    assert_eq!(crate::lane::spawn_count(lane), lane_before + 1);
+
+    let cached = memoized_version(
+        &cache,
+        &CommandSpec::new("/bin/sh").args(["-c", "printf 'other\\n'"]),
+    )
+    .expect("cached version probe does not re-run");
+    assert_eq!(cached, "zellij 0.46.0");
+    assert_eq!(crate::proc::testkit::spawn_count(), proc_before + 1);
+    assert_eq!(crate::lane::spawn_count(lane), lane_before + 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn memoized_version_enforces_timeout_without_caching_failure() {
+    let cache = OnceLock::new();
+    let err = memoized_version_with_timeout(
+        &cache,
+        &CommandSpec::new("/bin/sh").args(["-c", "sleep 1"]),
+        Duration::from_millis(50),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, MuxErr::Timeout { .. }),
+        "expected Timeout error, got {err:?}"
+    );
+    assert!(cache.get().is_none(), "timeout must not populate cache");
+
+    let ok = memoized_version_with_timeout(
+        &cache,
+        &CommandSpec::new("/bin/sh").args(["-c", "printf 'tmux 3.5a\\n'"]),
+        Duration::from_secs(2),
+    )
+    .expect("subsequent probe succeeds after timeout");
+    assert_eq!(ok, "tmux 3.5a");
+}
