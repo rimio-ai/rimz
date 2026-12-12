@@ -277,10 +277,11 @@ pub fn answers_text(answers: &[AskAnswer]) -> String {
                 .filter_map(|choice| non_empty(choice))
                 .collect::<Vec<_>>()
                 .join(", ");
+            let note = answer.note.as_deref().and_then(non_empty);
             if line.is_empty() {
-                return None;
+                return note.map(str::to_owned);
             }
-            if let Some(note) = answer.note.as_deref().and_then(non_empty) {
+            if let Some(note) = note {
                 line.push_str(" (note: ");
                 line.push_str(note);
                 line.push(')');
