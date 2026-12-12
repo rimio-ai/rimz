@@ -9,7 +9,7 @@ use rimz::ids::Lane;
 use rimz::store::snapshot::{SidebarRow, SidebarSnapshot, SidebarWorktreeGroup};
 use rimz::utils::path::normalize_path_lexical;
 
-use super::launch::{root_checkout_name, same_path};
+use super::launch::{layout_seat_label, root_checkout_name, same_path};
 use super::model::{Candidate, FooterCommand, InputMode, PendingLaunch};
 use super::new_draft::LaunchingSummary;
 use crate::cli::agents_cmd::draft::quote_word;
@@ -44,7 +44,7 @@ impl CardPlace {
         match self {
             Self::Worktree { name, .. } => format!("{name} · worktree"),
             Self::RoomCheckout { name, .. } => format!("{name} · room checkout"),
-            Self::OtherCheckout { path } => format!("{} · checkout", short_checkout_label(path)),
+            Self::OtherCheckout { path } => format!("{} · checkout", root_checkout_name(path)),
             Self::Unknown => "checkout not published".to_owned(),
         }
     }
@@ -52,7 +52,7 @@ impl CardPlace {
     pub(super) fn footer_where(&self) -> Option<String> {
         match self {
             Self::Worktree { name, .. } | Self::RoomCheckout { name, .. } => Some(name.clone()),
-            Self::OtherCheckout { path } => Some(short_checkout_label(path)),
+            Self::OtherCheckout { path } => Some(root_checkout_name(path)),
             Self::Unknown => None,
         }
     }
@@ -492,7 +492,7 @@ impl CardActionsState {
                 ),
                 CardPlace::OtherCheckout { path } => format!(
                     "Opens New with where set to {}, the checkout {} works in. Nothing launches until you pick a profile and press ⏎.",
-                    short_checkout_label(path),
+                    root_checkout_name(path),
                     self.card.label
                 ),
                 CardPlace::Unknown => format!(
@@ -778,25 +778,11 @@ pub(super) fn load_team_seats(project_root: &Path, team_name: &str) -> TeamSeatL
         &machine.agents.commands,
     ) {
         Ok(layout) => {
-            let cells = layout
-                .agent_cells()
-                .enumerate()
-                .map(|(idx, cell)| {
-                    cell.launch
-                        .role
-                        .clone()
-                        .or_else(|| cell.launch.profile.clone())
-                        .unwrap_or_else(|| format!("seat {}", idx + 1))
-                })
-                .collect();
+            let cells = layout.agent_cells().map(layout_seat_label).collect();
             TeamSeatLoadOutcome::Loaded(TeamSeats::Cells(cells))
         }
         Err(error) => TeamSeatLoadOutcome::Failed(error.to_string()),
     }
-}
-
-pub(super) fn short_checkout_label(path: &Path) -> String {
-    root_checkout_name(path)
 }
 
 fn single_quote(text: &str) -> String {

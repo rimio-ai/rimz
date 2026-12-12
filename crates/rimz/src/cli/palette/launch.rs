@@ -813,6 +813,20 @@ pub(super) fn load_teams(
         .collect()
 }
 
+pub(super) fn layout_seat_label(cell: &rimz::harness::spec::AgentCell) -> String {
+    cell.launch
+        .role
+        .as_deref()
+        .or_else(|| {
+            cell.launch
+                .profile
+                .as_deref()
+                .map(rimz::config::public_profile_name)
+        })
+        .unwrap_or(cell.kind.as_str())
+        .to_owned()
+}
+
 fn build_team_entry(
     name: &str,
     team: &rimz::config::Team,
@@ -834,18 +848,7 @@ fn build_team_entry(
                     .agent_cells()
                     .enumerate()
                     .map(|(idx, cell)| {
-                        let role = cell
-                            .launch
-                            .role
-                            .as_deref()
-                            .or_else(|| {
-                                cell.launch
-                                    .profile
-                                    .as_deref()
-                                    .map(rimz::config::public_profile_name)
-                            })
-                            .unwrap_or(cell.kind.as_str())
-                            .to_owned();
+                        let role = layout_seat_label(cell);
                         let tier = cell
                             .launch
                             .profile
@@ -1116,7 +1119,18 @@ pub(super) fn place_args(place: &Place) -> Vec<String> {
     args
 }
 
+pub(super) fn worktree_flag_text(name: &str) -> String {
+    if name.starts_with('-') {
+        quote_word(&format!("--worktree={name}"))
+    } else {
+        format!("-w {}", quote_word(name))
+    }
+}
+
 pub(super) fn place_flag_text(place: &Place) -> Option<String> {
+    if let Place::Tree(name) = place {
+        return Some(worktree_flag_text(name));
+    }
     let args = place_args(place);
     (!args.is_empty()).then(|| {
         args.iter()
