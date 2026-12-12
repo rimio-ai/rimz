@@ -2050,7 +2050,7 @@ fn plan_discovered_lane(
         .iter()
         .filter_map(|observation| ResumeCandidate::from_observation(observation, project_root))
         .collect::<Vec<_>>();
-    let (flat, _) = plan_resume_candidates_detailed(
+    let (flat, _, _) = plan_resume_candidates_detailed(
         candidates,
         request.context(restore),
         path_exists,
@@ -2110,7 +2110,7 @@ fn plan_live_lane_split(
             ResumeCandidate::from_agent(agent, None, request.accounts, || session_backed(agent))
         })
         .collect();
-    let (flat, _) = plan_resume_candidates_detailed(
+    let (flat, _, _) = plan_resume_candidates_detailed(
         candidates,
         request.context(restore),
         path_exists,
@@ -2862,9 +2862,54 @@ pub fn plan_recorded_resume(
         ResumeCandidate::from_agent(agent, options.login, ctx.accounts, || session_backed(agent))
             .into_iter()
             .collect();
-    let (plan, facts) =
+    let (plan, facts, _) =
         plan_resume_candidates_detailed(candidates, ctx, worktree_exists, Some(options), None);
     (plan.lower(), facts)
+}
+
+pub fn plan_recorded_seat_resume(
+    agent: &AgentState,
+    peers: &[AgentState],
+    restore: &LaneRestoreConfig,
+    ctx: ResumeContext<'_>,
+    options: &SingleResumeOptions<'_>,
+    worktree_exists: impl Fn(&Path) -> bool,
+    session_backed: impl Fn(&AgentState) -> bool,
+) -> (
+    ResumePlan,
+    Option<ResumeLaunchFacts>,
+    Option<crate::config::Team>,
+) {
+    let candidates =
+        ResumeCandidate::from_agent(agent, options.login, ctx.accounts, || session_backed(agent))
+            .into_iter()
+            .collect();
+    let mut peer_refs: Vec<&AgentState> = peers.iter().collect();
+    if !peer_refs
+        .iter()
+        .any(|peer| peer.kind == agent.kind && peer.agent_id == agent.agent_id)
+    {
+        peer_refs.push(agent);
+    }
+    let lane_name = agent.lane_name();
+    let worktree = agent
+        .lane_path()
+        .map(Path::new)
+        .or(ctx.project_root)
+        .unwrap_or_else(|| Path::new(""));
+    let label = channel_label(lane_name.as_ref().map(LaneName::as_str), worktree);
+    let (plan, facts, team) = plan_resume_candidates_detailed(
+        candidates,
+        ctx,
+        worktree_exists,
+        Some(options),
+        Some(SplitMemberRestore {
+            restore,
+            peers: &peer_refs,
+            label,
+        }),
+    );
+    (plan.lower(), facts, team.cloned())
 }
 
 /// Adopt an exact provider session with a new handle and the selected solo profile.
@@ -2888,7 +2933,7 @@ pub fn plan_provider_resume(
         })
         .into_iter()
         .collect();
-    let (plan, facts) =
+    let (plan, facts, _) =
         plan_resume_candidates_detailed(candidates, ctx, Path::is_dir, Some(options), None);
     let mut plan = plan.lower();
     // An unrecorded session has no RimZ row to end when its cwd is gone.
@@ -2930,23 +2975,24 @@ struct SplitMemberWarning {
     handles: Vec<String>,
 }
 
-impl SplitMemberRestore<'_> {
+impl<'a> SplitMemberRestore<'a> {
     fn posture(
         &self,
         candidate: &ResumeCandidate,
         request: PostureRequest<'_>,
         profiles: &ProfilesConfig,
         fallback: Option<&ProfilesConfig>,
-    ) -> (ResumePosture, Option<SplitMemberWarning>) {
+        selection: &crate::config::Selection,
+    ) -> (
+        ResumePosture,
+        Option<SplitMemberWarning>,
+        Option<&'a crate::config::Team>,
+    ) {
         let identity = &candidate.identity;
-        let seat_login = identity.login.clone().unwrap_or_default();
-        let selection = self
-            .restore
-            .selection
-            .for_login(identity.kind.as_str(), Some(&seat_login));
         let Some((name, role)) = identity.team.as_deref().zip(identity.role.as_deref()) else {
             return (
-                resolve_posture_under(request, profiles, fallback, &selection),
+                resolve_posture_under(request, profiles, fallback, selection),
+                None,
                 None,
             );
         };
@@ -2969,8 +3015,8 @@ impl SplitMemberRestore<'_> {
             );
         let Some((team, binding)) = member_binding(teams, name, role) else {
             let warning = self.warning(identity, name, self.unbound_cause(teams, name, role));
-            let solo = resolve_posture_under(request, profiles, fallback, &selection);
-            return (solo, Some(warning));
+            let solo = resolve_posture_under(request, profiles, fallback, selection);
+            return (solo, Some(warning), None);
         };
         match resolve_posture_with_role(
             request,
@@ -2978,7 +3024,7 @@ impl SplitMemberRestore<'_> {
             fallback,
             Some(binding),
             Some((name, team)),
-            &selection,
+            selection,
         ) {
             Ok(launch) => (
                 ResumePosture {
@@ -2986,16 +3032,17 @@ impl SplitMemberRestore<'_> {
                     degraded: None,
                 },
                 None,
+                Some(team),
             ),
             Err(reason) => {
-                let solo = resolve_posture_under(request, profiles, fallback, &selection);
+                let solo = resolve_posture_under(request, profiles, fallback, selection);
                 // A solo posture that degrades too warns for itself, and a team
                 // notice would only repeat the broken profile.
                 let warning = solo
                     .degraded
                     .is_none()
                     .then(|| self.warning(identity, name, reason.to_string()));
-                (solo, warning)
+                (solo, warning, None)
             }
         }
     }
@@ -3041,13 +3088,17 @@ impl SplitMemberRestore<'_> {
     }
 }
 
-fn plan_resume_candidates_detailed(
+fn plan_resume_candidates_detailed<'a>(
     mut candidates: Vec<ResumeCandidate>,
     ctx: ResumeContext<'_>,
     worktree_exists: impl Fn(&Path) -> bool,
     single: Option<&SingleResumeOptions<'_>>,
-    split: Option<SplitMemberRestore<'_>>,
-) -> (DetailedResumePlan, Option<ResumeLaunchFacts>) {
+    split: Option<SplitMemberRestore<'a>>,
+) -> (
+    DetailedResumePlan,
+    Option<ResumeLaunchFacts>,
+    Option<&'a crate::config::Team>,
+) {
     candidates.sort_by(|left, right| {
         newest_cmp(
             left.last_activity,
@@ -3062,6 +3113,7 @@ fn plan_resume_candidates_detailed(
     let mut tabs: Vec<PlannedResumeTab> = Vec::new();
     let mut member_warnings: Vec<SplitMemberWarning> = Vec::new();
     let mut facts = None;
+    let mut resolved_team = None;
     for mut candidate in candidates {
         // An older relaunch that re-used a pane is superseded by the newest
         // stamp. Rebirth-retired stamps fall back to provider session identity.
@@ -3145,11 +3197,12 @@ fn plan_resume_candidates_detailed(
             .selection
             .for_login(candidate.identity.kind.as_str(), Some(&seat_login))
             .harness(single_harness.or_else(|| ctx.selection.harness_flag()));
-        let (mut posture, member_warning) = if let Some(split) = &split {
-            split.posture(&candidate, request, profiles, fallback)
+        let (mut posture, member_warning, candidate_team) = if let Some(split) = &split {
+            split.posture(&candidate, request, profiles, fallback, &seat_selection)
         } else {
             (
                 resolve_posture_under(request, profiles, fallback, &seat_selection),
+                None,
                 None,
             )
         };
@@ -3165,6 +3218,14 @@ fn plan_resume_candidates_detailed(
                     candidate.identity.kind.clone(),
                     candidate.identity.profile.clone(),
                 );
+                cell.launch.team = candidate.identity.team.clone();
+                cell.launch.role = candidate.identity.role.clone();
+                let effective_overrides = ResumeOverrides {
+                    team: candidate_team.or(overrides.team),
+                    permission_mode: overrides.permission_mode,
+                    preset: overrides.preset.clone(),
+                    selection: overrides.selection.clone(),
+                };
                 let override_selection = overrides
                     .selection
                     .for_login(candidate.identity.kind.as_str(), Some(&seat_login));
@@ -3173,7 +3234,7 @@ fn plan_resume_candidates_detailed(
                     request,
                     profiles,
                     fallback,
-                    overrides,
+                    &effective_overrides,
                     &override_selection,
                     Some(&posture),
                     true,
@@ -3349,6 +3410,7 @@ fn plan_resume_candidates_detailed(
             resumed,
         });
         plan.resumed.insert(resumed_key);
+        resolved_team = resolved_team.or(candidate_team);
     }
     if let Some(split) = split {
         plan.warnings
@@ -3361,7 +3423,7 @@ fn plan_resume_candidates_detailed(
             }));
     }
     plan.tabs = tabs;
-    (plan, facts)
+    (plan, facts, resolved_team)
 }
 
 /// The pane identity pin a resume tab starts its panes with. Only planner

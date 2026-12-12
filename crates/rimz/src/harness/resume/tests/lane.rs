@@ -853,6 +853,187 @@ fn lane_split_keeps_the_fresh_role_and_team_prompt_layers() {
 }
 
 #[test]
+fn single_seat_resume_keeps_role_binding_team_prompt_and_identity() {
+    let root = tempfile::tempdir().unwrap();
+    let restore = split_team_restore(root.path());
+    let fresh = crate::harness::spec::resolve_team(
+        "forge",
+        restore.teams(),
+        &restore.profiles,
+        &restore.commands,
+    )
+    .unwrap();
+    let planner = fresh.agent_cells().next().unwrap();
+    assert!(planner.team_prompt.is_some());
+    let mut member = split_member("closed", "planner", 2);
+    member.launch_id = Some("launch-seat-1".into());
+    let peers = [split_member("live", "coder", 1), member.clone()];
+    let (plan, facts, team) = plan_recorded_seat_resume(
+        &member,
+        &peers,
+        &restore,
+        ctx(1, None, &restore.profiles),
+        &SingleResumeOptions::default(),
+        |_| true,
+        |_| true,
+    );
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
+    assert!(facts.is_some());
+    assert!(team.is_some());
+    let request = decode_exec_request(&single_pane_argv(&plan));
+    assert_eq!(request.team_prompt, planner.team_prompt);
+    assert_eq!(request.system_prompt_file, planner.system_prompt_file);
+    assert_eq!(request.identity.params.team.as_deref(), Some("forge"));
+    assert_eq!(request.identity.params.role.as_deref(), Some("planner"));
+    assert_eq!(request.identity.params.effort.as_deref(), Some("high"));
+    assert_eq!(request.identity.params.lane, member.lane);
+    assert_eq!(request.identity.name.as_deref(), Some("closed"));
+    assert_eq!(request.identity.launch_id.as_deref(), Some("launch-seat-1"));
+}
+
+#[test]
+fn single_seat_resume_honors_launch_overrides_while_keeping_team_prompt() {
+    let root = tempfile::tempdir().unwrap();
+    let restore = split_team_restore(root.path());
+    let fresh = crate::harness::spec::resolve_team(
+        "forge",
+        restore.teams(),
+        &restore.profiles,
+        &restore.commands,
+    )
+    .unwrap();
+    let planner = fresh.agent_cells().next().unwrap();
+    let member = split_member("closed", "planner", 2);
+    let options = SingleResumeOptions {
+        overrides: ResumeOverrides {
+            permission_mode: Some(PermissionMode::Yolo),
+            preset: crate::agents::LaunchPreset {
+                model: Some("opus".into()),
+                effort: Some("low".into()),
+                fast: Some(true),
+                ..Default::default()
+            },
+            selection: crate::config::Selection::default(),
+            team: None,
+        },
+        isolation: Some(crate::config::Isolation::Host),
+        ..Default::default()
+    };
+    let (plan, facts, team) = plan_recorded_seat_resume(
+        &member,
+        std::slice::from_ref(&member),
+        &restore,
+        ctx(1, None, &restore.profiles),
+        &options,
+        |_| true,
+        |_| true,
+    );
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
+    assert!(team.is_some());
+    assert_eq!(facts.unwrap().isolation, crate::config::Isolation::Host);
+    let request = decode_exec_request(&single_pane_argv(&plan));
+    assert_eq!(request.team_prompt, planner.team_prompt);
+    assert_eq!(request.identity.params.mode, Some(PermissionMode::Yolo));
+    assert_eq!(request.identity.params.model.as_deref(), Some("opus"));
+    assert_eq!(request.identity.params.effort.as_deref(), Some("low"));
+    assert_eq!(request.identity.params.fast, Some(true));
+
+    let model_only = SingleResumeOptions {
+        overrides: ResumeOverrides {
+            preset: crate::agents::LaunchPreset {
+                model: Some("opus".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let (model_plan, _, model_team) = plan_recorded_seat_resume(
+        &member,
+        std::slice::from_ref(&member),
+        &restore,
+        ctx(1, None, &restore.profiles),
+        &model_only,
+        |_| true,
+        |_| true,
+    );
+    assert!(model_plan.skipped.is_empty(), "{:?}", model_plan.skipped);
+    assert!(model_team.is_some());
+    let model_req = decode_exec_request(&single_pane_argv(&model_plan));
+    assert_eq!(model_req.team_prompt, planner.team_prompt);
+    assert_eq!(model_req.identity.params.model.as_deref(), Some("opus"));
+    assert_eq!(model_req.identity.params.effort.as_deref(), Some("high"));
+}
+
+#[test]
+fn single_seat_resume_degrades_with_warning_when_team_or_role_is_gone() {
+    let root = tempfile::tempdir().unwrap();
+    let (_, profiles, commands) = team_configs();
+    let missing_team = LaneRestoreConfig::from_test_tables(
+        TeamsConfig::default(),
+        profiles,
+        commands,
+        crate::config::Selection::default(),
+    );
+    let member = split_member("closed", "planner", 2);
+    let (plan, _, team) = plan_recorded_seat_resume(
+        &member,
+        std::slice::from_ref(&member),
+        &missing_team,
+        ctx(1, None, &missing_team.profiles),
+        &SingleResumeOptions::default(),
+        |_| true,
+        |_| true,
+    );
+    assert!(team.is_none());
+    assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
+    let request = decode_exec_request(&single_pane_argv(&plan));
+    assert_eq!(request.team_prompt, None);
+    assert_eq!(request.identity.params.team.as_deref(), Some("forge"));
+    assert_eq!(request.identity.params.role.as_deref(), Some("planner"));
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|warning| warning.contains("forge") && warning.contains("individual sessions")),
+        "{:?}",
+        plan.warnings
+    );
+
+    let mut missing_role_restore = split_team_restore(root.path());
+    missing_role_restore
+        .effective
+        .teams
+        .0
+        .get_mut("forge")
+        .unwrap()
+        .roles
+        .retain(|role| role.role != "planner");
+    let (role_plan, _, role_team) = plan_recorded_seat_resume(
+        &member,
+        std::slice::from_ref(&member),
+        &missing_role_restore,
+        ctx(1, None, &missing_role_restore.profiles),
+        &SingleResumeOptions::default(),
+        |_| true,
+        |_| true,
+    );
+    assert!(role_team.is_none());
+    assert!(role_plan.skipped.is_empty(), "{:?}", role_plan.skipped);
+    let role_req = decode_exec_request(&single_pane_argv(&role_plan));
+    assert_eq!(role_req.team_prompt, None);
+    assert!(
+        role_plan
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("forge") && warning.contains("planner")),
+        "{:?}",
+        role_plan.warnings
+    );
+}
+
+#[test]
 fn lane_split_warns_with_the_missing_teams_definition_cause() {
     let root = tempfile::tempdir().unwrap();
     let agents = [

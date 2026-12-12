@@ -14,18 +14,26 @@ use rimz::harness::ancestry::{LaunchFocus, resolve_caller};
 use rimz::harness::resume::{
     LaneRestoreConfig, LaneResumeAction, LaneResumeError, LaneResumeRequest, LaneResumeSelector,
     LaneSummary, LaneWorktree, MaterializedRecovery, ResumeContext, ResumeSkip, ResumeSkipReason,
-    SingleResumeOptions, plan_lane_resume, plan_recorded_resume, resume_session_present,
+    SingleResumeOptions, plan_lane_resume, plan_recorded_resume, plan_recorded_seat_resume,
+    resume_session_present,
 };
 use rimz::mux::{ResumeTab, SplitPaneOptions, SplitPlacement, SplitTarget};
 
 use super::placement::{self, Placement, PlacementErrors, PlacementRequest};
 use super::{GlobalFlags, RoomContext, RoomSizing};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecordedResumeMode {
+    Agent,
+    Provider,
+}
+
 fn validate_recorded_resume(
     agent: &rimz::agents::AgentState,
     audit_rows: &[rimz::agents::AgentState],
     kind: &rimz::ids::AgentKind,
     profile: Option<&str>,
+    mode: RecordedResumeMode,
 ) -> Result<()> {
     let name = agent.name.as_deref().unwrap_or(agent.agent_id.as_str());
     if &agent.kind != kind
@@ -82,9 +90,67 @@ fn validate_recorded_resume(
         }
     }
     if let (Some(team), Some(role)) = (&agent.team, &agent.role) {
-        bail!(
-            "@{name} is a member of team `{team}`; reopen it with `rimz agents {team}.{role} --continue`"
-        );
+        if mode == RecordedResumeMode::Provider {
+            bail!(
+                "@{name} is a member of team `{team}`; reopen it with `rimz agents resume @{name}`"
+            );
+        }
+        if let Some(instance) = agent.team_instance() {
+            let holders = rimz::agents::state::LaunchHolders::new(audit_rows);
+            for other in audit_rows {
+                if (other.kind == agent.kind && other.agent_id == agent.agent_id)
+                    || other.is_child_session()
+                    || other.replaced
+                    || other.role.as_deref() != Some(role.as_str())
+                    || other.team_instance().as_ref() != Some(&instance)
+                {
+                    continue;
+                }
+                let other_name = other.name.as_deref().unwrap_or(other.agent_id.as_str());
+                if other.ended_at.is_none() {
+                    match rimz::store::runtime::agent_liveness(other) {
+                        rimz::store::runtime::AgentLiveness::Live { .. } => {
+                            bail!(
+                                "team `{team}` role `{role}` is already live as `{}:{other_name}`; \
+                                 `rimz agents focus @{other_name}` reaches it, \
+                                 or stop it with `rimz agents stop @{other_name}`",
+                                other.kind
+                            );
+                        }
+                        rimz::store::runtime::AgentLiveness::ForeignNamespace => {
+                            bail!(
+                                "cannot verify whether team `{team}` role `{role}` (`{}:{other_name}`) \
+                                 is stopped from a private PID namespace; \
+                                 run `rimz agents resume @{name}` from the host room",
+                                other.kind
+                            );
+                        }
+                        rimz::store::runtime::AgentLiveness::Dead
+                        | rimz::store::runtime::AgentLiveness::Unknown => {}
+                    }
+                } else {
+                    match rimz::store::runtime::straggler_liveness(audit_rows, &holders, other) {
+                        rimz::store::runtime::StragglerLiveness::Live { .. } => {
+                            bail!(
+                                "team `{team}` role `{role}` (`{}:{other_name}`) ended, \
+                                 but its process is still running; \
+                                 stop it with `rimz agents stop @{other_name}` before resuming",
+                                other.kind
+                            );
+                        }
+                        rimz::store::runtime::StragglerLiveness::ForeignNamespace => {
+                            bail!(
+                                "cannot verify whether team `{team}` role `{role}` (`{}:{other_name}`) \
+                                 is stopped from a private PID namespace; \
+                                 run `rimz agents resume @{name}` from the host room",
+                                other.kind
+                            );
+                        }
+                        rimz::store::runtime::StragglerLiveness::None => {}
+                    }
+                }
+            }
+        }
     }
     if agent.is_provider_subagent() {
         bail!("@{name} is a provider-native subagent and cannot be reopened");
@@ -96,7 +162,7 @@ fn validate_recorded_resume(
 }
 
 enum ResumeSource<'a> {
-    Recorded(&'a rimz::agents::AgentState),
+    Recorded(&'a rimz::agents::AgentState, &'a [rimz::agents::AgentState]),
     Provider(&'a LocalSessionObservation, Option<&'a str>),
 }
 
@@ -138,8 +204,20 @@ pub(super) fn resume_provider(
         .find(|agent| agent.agent_id.as_str() == session_id)
     {
         super::refuse_held_step(&ctx.store, agent)?;
-        validate_recorded_resume(agent, &projection.agents, &cell.kind, profile)?;
-        return resume_selected(ResumeSource::Recorded(agent), args, globals, ctx).map(|()| true);
+        validate_recorded_resume(
+            agent,
+            &projection.agents,
+            &cell.kind,
+            profile,
+            RecordedResumeMode::Provider,
+        )?;
+        return resume_selected(
+            ResumeSource::Recorded(agent, &projection.agents),
+            args,
+            globals,
+            ctx,
+        )
+        .map(|()| true);
     }
     let machine = crate::cli::machine_config();
     let logins = rimz::agents::room_accounts(
@@ -236,7 +314,13 @@ pub(super) fn resume_agent(
         );
     }
     super::refuse_held_step(store, &agent)?;
-    validate_recorded_resume(&agent, &audit.agents, &agent.kind, None)?;
+    validate_recorded_resume(
+        &agent,
+        &audit.agents,
+        &agent.kind,
+        None,
+        RecordedResumeMode::Agent,
+    )?;
     let mut launch_overrides = overrides.into_launch_overrides();
     launch_overrides.account = account;
     let args = super::AgentLaunchArgs {
@@ -247,7 +331,12 @@ pub(super) fn resume_agent(
         },
         ..Default::default()
     };
-    resume_selected(ResumeSource::Recorded(&agent), &args, globals, &ctx)
+    resume_selected(
+        ResumeSource::Recorded(&agent, &audit.agents),
+        &args,
+        globals,
+        &ctx,
+    )
 }
 
 #[expect(
@@ -373,7 +462,7 @@ fn resume_selected(
     let snapshot = ctx.alive_snapshot()?;
     let machine = crate::cli::machine_config();
     let provider_login = match source {
-        ResumeSource::Recorded(agent) => rimz::harness::resume::relaunch_login(
+        ResumeSource::Recorded(agent, _) => rimz::harness::resume::relaunch_login(
             agent,
             args.overrides.account.as_ref(),
             true,
@@ -386,7 +475,7 @@ fn resume_selected(
         )?,
     };
     let (kind, cwd, stored_lane) = match source {
-        ResumeSource::Recorded(agent) => {
+        ResumeSource::Recorded(agent, _) => {
             let name = agent.name.as_deref().unwrap_or(agent.agent_id.as_str());
             let cwd = agent
                 .worktree_path
@@ -410,7 +499,7 @@ fn resume_selected(
     let caller = resolve_caller(&snapshot.agents);
     let focus = LaunchFocus::resolve(args.cohort.bg, caller.as_ref());
     let lane_path = match source {
-        ResumeSource::Recorded(agent) => agent.lane_path().map(Path::new).unwrap_or(cwd),
+        ResumeSource::Recorded(agent, _) => agent.lane_path().map(Path::new).unwrap_or(cwd),
         ResumeSource::Provider(..) => cwd,
     };
     let outside_launch_dir = placement::resume_outside_launch_dir(
@@ -474,15 +563,28 @@ fn resume_selected(
         isolation: args.overrides.isolation,
         machine_isolation: machine.agents.isolation,
     };
-    let (name, session_id, plan, facts) = match source {
-        ResumeSource::Recorded(agent) => {
-            let (plan, facts) = plan_recorded_resume(
-                agent,
-                resume_ctx,
-                &options,
-                Path::is_dir,
-                resume_session_present,
-            );
+    let (name, session_id, plan, facts, resolved_team) = match source {
+        ResumeSource::Recorded(agent, peers) => {
+            let (plan, facts, resolved_team) = if agent.team.is_some() && agent.role.is_some() {
+                plan_recorded_seat_resume(
+                    agent,
+                    peers,
+                    &config,
+                    resume_ctx,
+                    &options,
+                    Path::is_dir,
+                    resume_session_present,
+                )
+            } else {
+                let (plan, facts) = plan_recorded_resume(
+                    agent,
+                    resume_ctx,
+                    &options,
+                    Path::is_dir,
+                    resume_session_present,
+                );
+                (plan, facts, None)
+            };
             (
                 agent
                     .name
@@ -492,6 +594,7 @@ fn resume_selected(
                 &agent.agent_id,
                 plan,
                 facts,
+                resolved_team,
             )
         }
         ResumeSource::Provider(observation, profile) => {
@@ -502,7 +605,7 @@ fn resume_selected(
                 resume_ctx,
                 &options,
             );
-            (name, &observation.session_id, plan, facts)
+            (name, &observation.session_id, plan, facts, None)
         }
     };
     report_posture_warnings(&plan.warnings)?;
@@ -543,7 +646,7 @@ fn resume_selected(
     machine
         .accounts
         .validate_budget_for_login(&provider_login.key())?;
-    let account_hint = (args.resume.is_none() && matches!(source, ResumeSource::Recorded(_)))
+    let account_hint = (args.resume.is_none() && matches!(source, ResumeSource::Recorded(..)))
         .then(|| rimz::harness::resume::account_move_hint(&provider_login, true, &machine.accounts))
         .flatten();
     if let Err(err) = crate::cli::launch_interaction::preflight_hooks(
@@ -555,7 +658,7 @@ fn resume_selected(
         },
         || {
             let (profile, profiles, relaunch) = match source {
-                ResumeSource::Recorded(agent) => (
+                ResumeSource::Recorded(agent, _) => (
                     agent.profile.as_deref(),
                     None,
                     Some((agent, "resume", args.overrides.account.as_ref())),
@@ -581,7 +684,7 @@ fn resume_selected(
         ));
     }
     let repo_root = match source {
-        ResumeSource::Recorded(agent) if agent.checkout.is_some() => None,
+        ResumeSource::Recorded(agent, _) if agent.checkout.is_some() => None,
         _ => workspace.at_launch_dir(&tab.cwd)?.cwd_project_root,
     };
     crate::cli::launch_interaction::preflight(
@@ -594,6 +697,17 @@ fn resume_selected(
         ),
         None,
     )?;
+    if let (ResumeSource::Recorded(agent, _), Some(team_def)) = (source, resolved_team.as_ref())
+        && let Some(team_name) = agent.team.as_deref()
+    {
+        rimz::harness::team_notes::register(
+            store,
+            &tab.cwd,
+            team_name,
+            team_def,
+            rimz::harness::team_notes::Launch::Resume,
+        )?;
+    }
     let record_tier_fallback = || {
         if let Some(launch) = facts
             .as_ref()
@@ -1330,15 +1444,27 @@ mod tests {
             kind: rimz::ids::AgentKind::new_unchecked("codex"),
             agent_id: "launcher".into(),
         });
-        validate_recorded_resume(&agent, std::slice::from_ref(&agent), &agent.kind, None).unwrap();
+        validate_recorded_resume(
+            &agent,
+            std::slice::from_ref(&agent),
+            &agent.kind,
+            None,
+            RecordedResumeMode::Agent,
+        )
+        .unwrap();
 
         agent.parent_agent_id = Some("parent".into());
         agent.launched_by = None;
         agent.launch_depth = Some(1);
-        let error =
-            validate_recorded_resume(&agent, std::slice::from_ref(&agent), &agent.kind, None)
-                .unwrap_err()
-                .to_string();
+        let error = validate_recorded_resume(
+            &agent,
+            std::slice::from_ref(&agent),
+            &agent.kind,
+            None,
+            RecordedResumeMode::Provider,
+        )
+        .unwrap_err()
+        .to_string();
         assert_eq!(
             error,
             "@peer is a child session; reopen it with `rimz agents resume @peer`"
@@ -1346,10 +1472,15 @@ mod tests {
         assert!(!error.contains("rimz subagents"), "{error}");
 
         agent.launch_depth = None;
-        let error =
-            validate_recorded_resume(&agent, std::slice::from_ref(&agent), &agent.kind, None)
-                .unwrap_err()
-                .to_string();
+        let error = validate_recorded_resume(
+            &agent,
+            std::slice::from_ref(&agent),
+            &agent.kind,
+            None,
+            RecordedResumeMode::Agent,
+        )
+        .unwrap_err()
+        .to_string();
         assert_eq!(
             error,
             "@peer is a provider-native subagent and cannot be reopened"
@@ -1368,6 +1499,7 @@ mod tests {
                 std::slice::from_ref(&agent),
                 &rimz::ids::AgentKind::new_unchecked(kind),
                 profile,
+                RecordedResumeMode::Provider,
             )
             .unwrap_err()
             .to_string();
@@ -1379,6 +1511,7 @@ mod tests {
             std::slice::from_ref(&agent),
             &rimz::ids::AgentKind::new_unchecked("claude"),
             Some("different"),
+            RecordedResumeMode::Provider,
         )
         .unwrap_err()
         .to_string();
@@ -1514,9 +1647,14 @@ mod tests {
             rimz::testkit::agent_state("claude", "sess-live", Timestamp::UNIX_EPOCH);
         live_solo.name = Some("bright-otter".into());
         live_solo.runtime_owner = Some(current_owner.clone());
-        let err =
-            validate_recorded_resume(&live_solo, std::slice::from_ref(&live_solo), &kind, None)
-                .expect_err("unended live solo must refuse");
+        let err = validate_recorded_resume(
+            &live_solo,
+            std::slice::from_ref(&live_solo),
+            &kind,
+            None,
+            RecordedResumeMode::Agent,
+        )
+        .expect_err("unended live solo must refuse");
         let text = err.to_string();
         assert!(
             text.contains("rimz agents focus @bright-otter")
@@ -1528,9 +1666,14 @@ mod tests {
         let mut straggler = live_solo.clone();
         straggler.agent_id = "sess-straggler".into();
         straggler.ended_at = Some(Timestamp::UNIX_EPOCH);
-        let err =
-            validate_recorded_resume(&straggler, std::slice::from_ref(&straggler), &kind, None)
-                .expect_err("ended live straggler must refuse");
+        let err = validate_recorded_resume(
+            &straggler,
+            std::slice::from_ref(&straggler),
+            &kind,
+            None,
+            RecordedResumeMode::Agent,
+        )
+        .expect_err("ended live straggler must refuse");
         let text = err.to_string();
         assert!(
             text.contains("ended, but its process is still running")
@@ -1554,6 +1697,7 @@ mod tests {
             &[bare_predecessor.clone(), unended_successor],
             &kind,
             None,
+            RecordedResumeMode::Agent,
         )
         .expect("same-PID /clear predecessor must not block resume");
 
@@ -1569,9 +1713,144 @@ mod tests {
                 std::process::id(),
                 Some(format!("ns:{foreign_ns}:12345")),
             ));
-            let err =
-                validate_recorded_resume(&foreign, std::slice::from_ref(&foreign), &kind, None)
-                    .expect_err("foreign-ns straggler must fail closed");
+            let err = validate_recorded_resume(
+                &foreign,
+                std::slice::from_ref(&foreign),
+                &kind,
+                None,
+                RecordedResumeMode::Agent,
+            )
+            .expect_err("foreign-ns straggler must fail closed");
+            assert!(err.to_string().contains("private PID namespace"), "{err}");
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn validate_recorded_resume_handles_team_seats_and_same_role_liveness() {
+        let kind = rimz::ids::AgentKind::new_unchecked("claude");
+        let current_owner = rimz::store::runtime::current_process_owner(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            "live-seat-owner",
+        );
+        let lane_saved: rimz::ids::Lane = serde_json::from_value(serde_json::json!({
+            "home": "worktree",
+            "path": "/repo/.wt/saved",
+            "name": "saved"
+        }))
+        .unwrap();
+        let lane_other: rimz::ids::Lane = serde_json::from_value(serde_json::json!({
+            "home": "worktree",
+            "path": "/repo/.wt/other",
+            "name": "other"
+        }))
+        .unwrap();
+
+        let mut closed_seat =
+            rimz::testkit::agent_state("claude", "sess-closed-seat", Timestamp::UNIX_EPOCH);
+        closed_seat.name = Some("coder-pet".into());
+        closed_seat.team = Some("forge".into());
+        closed_seat.role = Some("coder".into());
+        closed_seat.lane = Some(lane_saved.clone());
+        closed_seat.ended_at = Some(Timestamp::UNIX_EPOCH);
+
+        validate_recorded_resume(
+            &closed_seat,
+            std::slice::from_ref(&closed_seat),
+            &kind,
+            None,
+            RecordedResumeMode::Agent,
+        )
+        .expect("closed team seat must pass on single-agent resume");
+
+        let provider_err = validate_recorded_resume(
+            &closed_seat,
+            std::slice::from_ref(&closed_seat),
+            &kind,
+            None,
+            RecordedResumeMode::Provider,
+        )
+        .expect_err("provider --resume=<id> must refuse recorded team seat")
+        .to_string();
+        assert_eq!(
+            provider_err,
+            "@coder-pet is a member of team `forge`; reopen it with `rimz agents resume @coder-pet`"
+        );
+
+        let mut live_same_role =
+            rimz::testkit::agent_state("claude", "sess-live-coder", Timestamp::UNIX_EPOCH);
+        live_same_role.name = Some("fresh-coder".into());
+        live_same_role.team = Some("forge".into());
+        live_same_role.role = Some("coder".into());
+        live_same_role.lane = Some(lane_saved.clone());
+        live_same_role.runtime_owner = Some(current_owner.clone());
+        let live_err = validate_recorded_resume(
+            &closed_seat,
+            &[closed_seat.clone(), live_same_role.clone()],
+            &kind,
+            None,
+            RecordedResumeMode::Agent,
+        )
+        .expect_err("live same-role seat in same team instance must refuse")
+        .to_string();
+        assert!(
+            live_err.contains("claude:fresh-coder")
+                && live_err.contains("rimz agents focus @fresh-coder"),
+            "{live_err}"
+        );
+
+        let mut straggler_same_role = live_same_role.clone();
+        straggler_same_role.ended_at = Some(Timestamp::UNIX_EPOCH);
+        let straggler_err = validate_recorded_resume(
+            &closed_seat,
+            &[closed_seat.clone(), straggler_same_role],
+            &kind,
+            None,
+            RecordedResumeMode::Agent,
+        )
+        .expect_err("ended straggler same-role seat must refuse")
+        .to_string();
+        assert!(
+            straggler_err.contains("rimz agents stop @fresh-coder"),
+            "{straggler_err}"
+        );
+
+        let mut live_other_role = live_same_role.clone();
+        live_other_role.agent_id = "sess-live-reviewer".into();
+        live_other_role.name = Some("live-reviewer".into());
+        live_other_role.role = Some("reviewer".into());
+        let mut live_other_lane = live_same_role.clone();
+        live_other_lane.agent_id = "sess-other-lane-coder".into();
+        live_other_lane.name = Some("other-coder".into());
+        live_other_lane.lane = Some(lane_other);
+        validate_recorded_resume(
+            &closed_seat,
+            &[closed_seat.clone(), live_other_role, live_other_lane],
+            &kind,
+            None,
+            RecordedResumeMode::Agent,
+        )
+        .expect("different role or different lane must not block closed seat");
+
+        #[cfg(target_os = "linux")]
+        {
+            let ns = rimz::proc::pid_namespace_id().expect("Linux PID namespace");
+            let foreign_ns = ns.parse::<u64>().unwrap().wrapping_add(1);
+            let mut foreign_same_role = live_same_role;
+            foreign_same_role.runtime_owner = Some(rimz::pane::RuntimeOwner::new(
+                rimz::pane::RuntimeOwnerKind::Agent,
+                "foreign-seat",
+                std::process::id(),
+                Some(format!("ns:{foreign_ns}:12345")),
+            ));
+            let err = validate_recorded_resume(
+                &closed_seat,
+                &[closed_seat.clone(), foreign_same_role],
+                &kind,
+                None,
+                RecordedResumeMode::Agent,
+            )
+            .expect_err("foreign-ns same-role seat must fail closed");
             assert!(err.to_string().contains("private PID namespace"), "{err}");
         }
     }
