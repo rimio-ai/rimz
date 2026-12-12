@@ -253,7 +253,7 @@ fn parse_window_pane_changed(line: &str) -> Option<ControlLine> {
 fn parse_layout_change(line: &str) -> Option<ControlLine> {
     let mut fields = line.split_whitespace();
     (fields.next()? == "%layout-change").then_some(())?;
-    let window = fields.next()?;
+    let window = fields.next().filter(|value| value.starts_with('@'))?;
     let layout = fields.next()?;
     let (window_width, panes) = layout_geometry(layout)?;
     Some(ControlLine::LayoutChange {
@@ -363,6 +363,10 @@ mod tests {
             ("%window-pane-changed @1", None),
             (
                 "%layout-change @1 b25d,208x60,0,0{104x60,0,0",
+                Some(ControlLine::Nudge),
+            ),
+            (
+                "%layout-change 1 b25d,208x60,0,0{104x60,0,0,1,103x60,105,0,2} 208x60,0,0 0",
                 Some(ControlLine::Nudge),
             ),
             ("%begin 1622 0 1", None),
