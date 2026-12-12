@@ -219,6 +219,7 @@ impl ContextWindow {
             current_context_tokens,
             current_usage,
             session_usage,
+            ..AgentTokenUsage::default()
         };
         (usage.context_window_size.is_some()
             || usage.used_percentage.is_some()

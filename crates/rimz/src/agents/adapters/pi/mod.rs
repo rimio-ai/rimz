@@ -1153,6 +1153,7 @@ fn pi_observed_context(source: &str, payload: &Value) -> Option<super::ContextOb
             current_context_tokens: None,
             current_usage,
             session_usage: None,
+            ..AgentTokenUsage::default()
         };
         (usage.context_window_size.is_some()
             || usage.used_percentage.is_some()

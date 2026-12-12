@@ -519,6 +519,7 @@ fn context_from_fields(
                 cache_read_input_tokens: map_u64(usage, "cache_read_input_tokens"),
             }),
             session_usage: None,
+            ..AgentTokenUsage::default()
         };
         if percentages_measure_auto_compact_window {
             rescale_percentages_to_full_window(&mut tokens);

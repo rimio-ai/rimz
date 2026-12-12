@@ -200,6 +200,7 @@ impl<'a> StatuslinePayload<'a> {
             current_context_tokens: reported_context_tokens(used_pct, window_size),
             current_usage,
             session_usage: None,
+            ..AgentTokenUsage::default()
         });
         let plan = str_field(self.0, "plan_tier").and_then(non_empty_trimmed);
         let account_id = str_field(self.0, "email").and_then(non_empty_trimmed);

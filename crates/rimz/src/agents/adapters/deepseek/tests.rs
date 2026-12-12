@@ -2132,12 +2132,20 @@ fn local_context_refresh_distinguishes_fresh_zero_torn_tail_and_unreadable_unkno
             .context
             .tokens
             .as_ref()
+            .and_then(|tokens| tokens.context_window_size),
+        Some(1_048_576)
+    );
+    assert_eq!(
+        fresh_record
+            .context
+            .tokens
+            .as_ref()
             .and_then(crate::agents::AgentTokenUsage::used_tokens),
-        Some(0)
+        None
     );
     assert_eq!(
         card_from_context(fresh_record.context.clone(), None).context_gauge_percent(),
-        Some(0)
+        None
     );
 
     // Applying the fresh-zero patch onto an established 40% record preserves 40%.

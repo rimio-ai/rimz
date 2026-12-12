@@ -604,6 +604,7 @@ impl crate::agents::capabilities::ContextCapability for DroidAdapter {
             current_context_tokens: None,
             current_usage: refresh.telemetry.current_usage,
             session_usage: refresh.telemetry.session_usage,
+            ..AgentTokenUsage::default()
         });
         Some(LocalContextRefresh {
             context: LocalContextPatch {

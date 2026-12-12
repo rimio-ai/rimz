@@ -1068,6 +1068,7 @@ fn refresh_resolved_context(
             current_context_tokens: None,
             current_usage: None,
             session_usage,
+            ..AgentTokenUsage::default()
         });
     let prices = super::pricing::cached_book(ctx.shared_pricing_cache_path);
     let cost = session_dir

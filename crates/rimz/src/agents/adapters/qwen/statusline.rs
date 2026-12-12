@@ -185,6 +185,7 @@ impl StatuslinePayload {
             current_context_tokens: self.context_window.current_usage,
             current_usage: None,
             session_usage: None,
+            ..AgentTokenUsage::default()
         });
         let cost = (self.metrics.files.total_lines_added.is_some()
             || self.metrics.files.total_lines_removed.is_some())

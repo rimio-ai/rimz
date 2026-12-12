@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use super::AgentCurrentUsage;
+use super::{AgentCurrentUsage, AgentTokenUsage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallSplit {
@@ -240,11 +240,14 @@ impl ContextReading {
         }
     }
 
-    pub const fn provider_and_call(
+    pub fn provider_and_call(
         occupancy: Occupancy,
         call: CallSplit,
         observed_at: Timestamp,
     ) -> Self {
+        if occupancy.is_nonzero() && call.is_zero_input() {
+            return Self::occupancy_only(occupancy, OccupancyMeasure::ProviderFigure, observed_at);
+        }
         Self {
             body: ReadingBody::ProviderAndCall { occupancy, call },
             observed_at,
@@ -272,6 +275,19 @@ impl ContextReading {
             },
             observed_at,
             basis: ReadingBasis::PostCompactionEstimate,
+        }
+    }
+
+    pub(super) const fn occupancy_only_with_basis(
+        occupancy: Occupancy,
+        measure: OccupancyMeasure,
+        observed_at: Timestamp,
+        basis: ReadingBasis,
+    ) -> Self {
+        Self {
+            body: ReadingBody::OccupancyOnly { occupancy, measure },
+            observed_at,
+            basis,
         }
     }
 
@@ -487,4 +503,103 @@ impl ContextReadingShape {
             Self::PerChannel { .. } => self.reports_tokens(),
         }
     }
+}
+
+pub fn legacy_reading_shim(
+    kind: &str,
+    channel: ReadingChannel,
+    tokens: &AgentTokenUsage,
+    observed_at: Timestamp,
+) -> Option<ContextReading> {
+    let observed_at = tokens.reading_observed_at.unwrap_or(observed_at);
+    if tokens.reading_shape.is_some() {
+        return tokens.decode_reading(observed_at).reading;
+    }
+    let Some(spec) = crate::agents::spec_by_kind(kind) else {
+        return tokens.decode_reading(observed_at).reading;
+    };
+    let shape = spec.capabilities.context_reading.for_channel(channel);
+    let call = tokens
+        .current_usage
+        .as_ref()
+        .and_then(CallSplit::from_current_usage);
+    let pct = tokens
+        .used_percentage_exact
+        .and_then(Occupancy::percent)
+        .or_else(|| tokens.used_percentage.map(Occupancy::percent_u8));
+    let occ = tokens.current_context_tokens.map(Occupancy::tokens).or(pct);
+    match shape {
+        ChannelReadingShape::None => None,
+        ChannelReadingShape::Call => {
+            if let Some(scalar) = tokens.current_context_tokens {
+                Some(ContextReading::occupancy_only(
+                    Occupancy::tokens(scalar),
+                    OccupancyMeasure::ProviderFigure,
+                    observed_at,
+                ))
+            } else if let Some(call) = call {
+                Some(ContextReading::from_call(call, observed_at))
+            } else {
+                pct.map(|pct| {
+                    ContextReading::occupancy_only(
+                        pct,
+                        OccupancyMeasure::ProviderFigure,
+                        observed_at,
+                    )
+                })
+            }
+        }
+        ChannelReadingShape::ProviderAndCall {
+            occupancy_only_measure,
+        } => match (occ, call) {
+            (Some(occ), Some(call)) => {
+                Some(ContextReading::provider_and_call(occ, call, observed_at))
+            }
+            (Some(occ), None) => Some(ContextReading::occupancy_only(
+                occ,
+                occupancy_only_measure,
+                observed_at,
+            )),
+            (None, Some(call)) => Some(ContextReading::from_call(call, observed_at)),
+            (None, None) => None,
+        },
+        ChannelReadingShape::OccupancyOnly(measure) => {
+            occ.map(|occ| ContextReading::occupancy_only(occ, measure, observed_at))
+        }
+        ChannelReadingShape::PluginWire => match (tokens.current_context_tokens, call, pct) {
+            (Some(scalar), Some(call), _) => Some(ContextReading::provider_and_call(
+                Occupancy::tokens(scalar),
+                call,
+                observed_at,
+            )),
+            (None, Some(call), _) => Some(ContextReading::from_call(call, observed_at)),
+            (Some(scalar), None, _) => Some(ContextReading::occupancy_only(
+                Occupancy::tokens(scalar),
+                OccupancyMeasure::CallInput,
+                observed_at,
+            )),
+            (None, None, Some(pct)) => Some(ContextReading::occupancy_only(
+                pct,
+                OccupancyMeasure::ProviderFigure,
+                observed_at,
+            )),
+            (None, None, None) => None,
+        },
+    }
+}
+
+pub(super) fn normalize_tokens_with_shim(
+    kind: &str,
+    channel: ReadingChannel,
+    tokens: &mut AgentTokenUsage,
+    observed_at: Timestamp,
+) -> Option<ContextReading> {
+    let reading = legacy_reading_shim(kind, channel, tokens, observed_at);
+    let legacy_pct = tokens.used_percentage;
+    let legacy_rem = tokens.remaining_percentage;
+    tokens.clear_reading();
+    if let Some(reading) = reading {
+        tokens.write_reading_with_legacy_percentages(reading, legacy_pct, legacy_rem);
+    }
+    reading
 }

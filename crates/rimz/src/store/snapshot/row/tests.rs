@@ -1346,6 +1346,7 @@ fn context_gauge_percent_only_trusts_a_sidecar_percentage_paired_with_a_window()
             current_context_tokens: None,
             current_usage: None,
             session_usage: None,
+            ..AgentTokenUsage::default()
         })),
         ..AgentCard::default()
     };
@@ -1365,6 +1366,7 @@ fn context_gauge_percent_only_trusts_a_sidecar_percentage_paired_with_a_window()
             current_context_tokens: None,
             current_usage: None,
             session_usage: None,
+            ..AgentTokenUsage::default()
         })),
         ..AgentCard::default()
     };
@@ -1408,6 +1410,7 @@ fn context_gauge_percent_derives_from_sidecar_usage_when_percentage_is_absent() 
                 cache_read_input_tokens: Some(56_900),
             }),
             session_usage: None,
+            ..AgentTokenUsage::default()
         })),
         ..AgentCard::default()
     };

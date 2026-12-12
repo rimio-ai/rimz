@@ -1133,6 +1133,7 @@ fn droid_waiting_card_renders_native_ask_and_last_call_context_fill() {
             cache_read_input_tokens: Some(17_920),
         }),
         session_usage: None,
+        ..AgentTokenUsage::default()
     });
     context.rate_limits = None;
     droid.context = Some(context);
@@ -1551,6 +1552,7 @@ fn qwen_card_combines_live_gauge_with_correlated_call_split() {
             cache_read_input_tokens: Some(7_000),
             thinking_tokens: Some(500),
         }),
+        ..AgentTokenUsage::default()
     });
     qwen.context = Some(context);
 
@@ -1623,6 +1625,7 @@ fn codex_card_fills_bar_from_rich_context_usage_without_reported_percentage() {
             cache_read_input_tokens: Some(56_900),
         }),
         session_usage: None,
+        ..AgentTokenUsage::default()
     });
     codex.context = Some(context);
     let snapshot = snapshot_with(vec![codex]);
@@ -2078,6 +2081,7 @@ fn calm_context_bar_orders_segments_left_to_right() {
                 cache_read_input_tokens: Some(reads),
             }),
             session_usage: None,
+            ..AgentTokenUsage::default()
         });
         agent.context = Some(context);
         agent
@@ -2183,6 +2187,7 @@ fn calm_context_bar_orders_segments_left_to_right() {
             cache_read_input_tokens: Some(10_000),
         }),
         session_usage: None,
+        ..AgentTokenUsage::default()
     });
     claude.context = Some(context);
     let bar_styles = bar_styles_for(claude);
@@ -3261,6 +3266,7 @@ fn a_correlated_zero_rich_call_stops_the_lifecycle_split_in_bar_and_legend() {
             cache_read_input_tokens: Some(0),
         }),
         session_usage: None,
+        ..AgentTokenUsage::default()
     });
     codex.context = Some(context);
     let render = |agent: crate::agents::AgentState| {

@@ -32,6 +32,7 @@ fn droid_local_merge_replaces_current_call_and_keeps_session_usage_monotonic() {
             cache_read_input_tokens: Some(400),
             thinking_tokens: Some(5),
         }),
+        ..AgentTokenUsage::default()
     });
     let refresh = LocalContextRefresh {
         model_context_limits_key: None,
@@ -52,6 +53,7 @@ fn droid_local_merge_replaces_current_call_and_keeps_session_usage_monotonic() {
                     cache_read_input_tokens: Some(390),
                     thinking_tokens: Some(7),
                 }),
+                ..AgentTokenUsage::default()
             })),
             cost: FieldPatch::Clear,
             settle: FieldPatch::Set(TurnSettle::new(
@@ -708,6 +710,7 @@ fn observed_context_merge_preserves_fields_cost_coverage_and_monotonicity() {
         current_context_tokens: None,
         current_usage: None,
         session_usage: None,
+        ..AgentTokenUsage::default()
     });
     assert!(merge_observed(&runtime, "pi", "sess-1", partial_tokens).unwrap());
     let merged = read_one(&runtime, "pi", "sess-1").unwrap();
@@ -1098,6 +1101,7 @@ fn tokens(
         current_context_tokens: None,
         current_usage,
         session_usage: None,
+        ..AgentTokenUsage::default()
     }
 }
 
@@ -1188,6 +1192,7 @@ fn observed_context() -> AgentContext {
                 cache_read_input_tokens: Some(30),
             }),
             session_usage: None,
+            ..AgentTokenUsage::default()
         }),
         rate_limits: Some(AgentRateLimits {
             windows: vec![RateLimitWindow {
@@ -1951,4 +1956,151 @@ fn later_writes_preserve_wait_observed_at_across_write_shapes() {
         .map(|&(name, _, _)| (name, Some(ts(300))))
         .collect();
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn merge_observed_replaces_reading_whole_and_rejects_strictly_older_timestamps() {
+    use crate::agents::context::reading::ReadingShapeMarker;
+
+    let (_dir, runtime) = runtime();
+    let t = |secs: i64| Timestamp::from_second(1_700_000_000 + secs).unwrap();
+
+    let mut first = AgentContext::new("pi", t(20));
+    first.tokens = Some(AgentTokenUsage {
+        context_window_size: Some(200_000),
+        used_percentage: Some(10),
+        current_usage: Some(current_usage(100, 10, 50, 20_000)),
+        session_usage: Some(AgentSessionUsage {
+            input_tokens: Some(500),
+            ..AgentSessionUsage::default()
+        }),
+        ..AgentTokenUsage::default()
+    });
+    assert!(merge_observed(&runtime, "pi", "sess-order", first).unwrap());
+
+    let mut older = AgentContext::new("pi", t(10));
+    older.tokens = Some(AgentTokenUsage {
+        current_usage: Some(current_usage(1, 1, 0, 5)),
+        ..AgentTokenUsage::default()
+    });
+    assert!(!merge_observed(&runtime, "pi", "sess-order", older).unwrap());
+    let stored = read_one(&runtime, "pi", "sess-order").unwrap();
+    let tokens = stored.context.tokens.as_ref().unwrap();
+    assert_eq!(tokens.reading_shape, Some(ReadingShapeMarker::Call));
+    assert_eq!(tokens.reading_observed_at, Some(t(20)));
+    assert_eq!(tokens.used_tokens(), Some(20_150));
+
+    let mut tie_occ_only = AgentContext::new("pi", t(20));
+    tie_occ_only.tokens = Some(AgentTokenUsage {
+        current_context_tokens: Some(9_000),
+        ..AgentTokenUsage::default()
+    });
+    assert!(merge_observed(&runtime, "pi", "sess-order", tie_occ_only).unwrap());
+    let after_tie = read_one(&runtime, "pi", "sess-order").unwrap();
+    let tokens = after_tie.context.tokens.as_ref().unwrap();
+    assert_eq!(
+        tokens.reading_shape,
+        Some(ReadingShapeMarker::OccupancyProviderFigure)
+    );
+    assert_eq!(tokens.current_context_tokens, Some(9_000));
+    assert_eq!(tokens.current_usage, None);
+    assert_eq!(tokens.used_percentage, None);
+    assert_eq!(tokens.context_window_size, Some(200_000));
+    assert_eq!(
+        tokens
+            .session_usage
+            .as_ref()
+            .and_then(|session| session.input_tokens),
+        Some(500)
+    );
+
+    let mut newer_call = AgentContext::new("pi", t(30));
+    newer_call.tokens = Some(AgentTokenUsage {
+        current_usage: Some(current_usage(50, 5, 0, 1_000)),
+        ..AgentTokenUsage::default()
+    });
+    assert!(merge_observed(&runtime, "pi", "sess-order", newer_call).unwrap());
+    let after_call = read_one(&runtime, "pi", "sess-order").unwrap();
+    let tokens = after_call.context.tokens.as_ref().unwrap();
+    assert_eq!(tokens.reading_shape, Some(ReadingShapeMarker::Call));
+    assert_eq!(tokens.current_context_tokens, None);
+    assert_eq!(tokens.used_tokens(), Some(1_050));
+    assert_eq!(tokens.reading_observed_at, Some(t(30)));
+}
+
+#[test]
+fn apply_observation_marks_provider_and_call_and_preserves_newer_hook_reading() {
+    use crate::agents::context::reading::{
+        CallSplit, ContextReading, Occupancy, ReadingShapeMarker,
+    };
+
+    let (_dir, runtime) = runtime();
+    let t = |secs: i64| Timestamp::from_second(1_700_000_000 + secs).unwrap();
+
+    for (kind, occ, split) in [
+        ("antigravity", 14_383, current_usage(2_052, 14, 0, 8_075)),
+        ("copilot", 48_600, current_usage(8_000, 900, 0, 40_000)),
+    ] {
+        let mut pushed = AgentContext::new(kind, t(20));
+        pushed.tokens = Some(AgentTokenUsage {
+            context_window_size: Some(1_000_000),
+            used_percentage: Some(5),
+            current_context_tokens: Some(occ),
+            current_usage: Some(split.clone()),
+            ..AgentTokenUsage::default()
+        });
+        write(&runtime, kind, "sess-pair", &pushed, None, false).unwrap();
+        let stored = read_one(&runtime, kind, "sess-pair").unwrap();
+        let tokens = stored.context.tokens.as_ref().unwrap();
+        assert_eq!(
+            tokens.reading_shape,
+            Some(ReadingShapeMarker::ProviderAndCall),
+            "{kind}"
+        );
+        assert_eq!(tokens.reading_observed_at, Some(t(20)), "{kind}");
+        assert_eq!(
+            tokens.reading(),
+            Some(ContextReading::provider_and_call(
+                Occupancy::tokens(occ),
+                CallSplit::from_current_usage(&split).unwrap(),
+                t(20),
+            )),
+            "{kind}"
+        );
+    }
+
+    let mut hook_newer = AgentContext::new("antigravity", t(50));
+    hook_newer.tokens = Some(AgentTokenUsage {
+        context_window_size: Some(1_000_000),
+        current_context_tokens: Some(55_000),
+        ..AgentTokenUsage::default()
+    });
+    assert!(merge_observed(&runtime, "antigravity", "sess-cross", hook_newer).unwrap());
+
+    let mut push_older = AgentContext::new("antigravity", t(30));
+    push_older.session_name = Some("older-push-name".to_owned());
+    push_older.tokens = Some(AgentTokenUsage {
+        context_window_size: Some(1_000_000),
+        current_context_tokens: Some(10_000),
+        current_usage: Some(current_usage(1_000, 10, 0, 9_000)),
+        ..AgentTokenUsage::default()
+    });
+    write(
+        &runtime,
+        "antigravity",
+        "sess-cross",
+        &push_older,
+        None,
+        false,
+    )
+    .unwrap();
+    let stored = read_one(&runtime, "antigravity", "sess-cross").unwrap();
+    assert_eq!(
+        stored.context.session_name.as_deref(),
+        Some("older-push-name")
+    );
+    let tokens = stored.context.tokens.as_ref().unwrap();
+    assert_eq!(tokens.current_context_tokens, Some(55_000));
+    assert_eq!(tokens.current_usage, None);
+    assert_eq!(tokens.reading_observed_at, Some(t(50)));
 }

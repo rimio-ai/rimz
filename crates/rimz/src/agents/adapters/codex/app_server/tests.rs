@@ -917,6 +917,7 @@ fn transcript_tokens() -> AgentTokenUsage {
             cache_read_input_tokens: Some(50),
         }),
         session_usage: None,
+        ..AgentTokenUsage::default()
     }
 }
 

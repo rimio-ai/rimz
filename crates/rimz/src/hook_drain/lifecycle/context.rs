@@ -164,9 +164,12 @@ pub(super) fn merge_observed_context(
     agent: &AgentDefinition,
     decoded: &mut HookOutput,
 ) {
-    let Some(context) = decoded.take_observed_context() else {
+    let Some(mut context) = decoded.take_observed_context() else {
         return;
     };
+    let frame_at = crate::hook_drain::frame_timestamp();
+    context.context.observed_at = frame_at;
+    context.context.set_reading_observed_at(frame_at);
     let kind = agent.spec().kind;
     match crate::store::agent_context::merge_observed(
         store.runtime_paths(),
@@ -806,6 +809,73 @@ mod tests {
             &mut silent_refresh,
         );
         assert!(silent_refresh.is_none());
+    }
+
+    #[test]
+    fn merge_observed_context_uses_frame_timestamp_for_reading_ordering() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let workspace_id =
+            crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/hooks-test"));
+        let paths =
+            crate::disk::paths::StatePaths::under(workspace_id.clone(), dir.path()).unwrap();
+        let runtime = crate::disk::paths::RuntimePaths::under(workspace_id, dir.path()).unwrap();
+        let store = Store::open(paths, runtime).unwrap();
+        let agent = crate::agents::definition_by_kind("pi").unwrap();
+
+        let t = |secs: i64| jiff::Timestamp::from_second(1_700_000_000 + secs).unwrap();
+        let make_frame = |ts: jiff::Timestamp| crate::store::ingress::HookIngress {
+            boot_id: None,
+            schema_version: "1".to_owned(),
+            event_id: crate::ids::EventId::new(),
+            ts,
+            source: crate::ids::AgentKind::new_unchecked("pi"),
+            event: Some("turn_end".to_owned()),
+            payload: "{}".to_owned(),
+            cwd: std::path::PathBuf::from("/tmp/hooks-test"),
+            hook_pid: 1,
+            env: std::collections::BTreeMap::new(),
+            soft_compact_claim: None,
+        };
+        let make_output = |input: u64| {
+            agent
+                .decode_hook(
+                    "agent_end",
+                    &serde_json::json!({
+                        "session_id": "sess-frame",
+                        "context_window": 200_000,
+                        "input_tokens": input,
+                        "output_tokens": 5,
+                    }),
+                    &std::collections::BTreeMap::new(),
+                )
+                .expect("pi agent_end decodes")
+        };
+
+        let newer_frame = make_frame(t(200));
+        crate::hook_drain::with_frame_env(
+            &newer_frame,
+            crate::hook_drain::FrameAttempt::First,
+            || {
+                let mut decoded = make_output(20_000);
+                merge_observed_context(&store, agent, &mut decoded);
+            },
+        );
+        let older_frame = make_frame(t(100));
+        crate::hook_drain::with_frame_env(
+            &older_frame,
+            crate::hook_drain::FrameAttempt::First,
+            || {
+                let mut decoded = make_output(5_000);
+                merge_observed_context(&store, agent, &mut decoded);
+            },
+        );
+
+        let stored =
+            crate::store::agent_context::read_one(store.runtime_paths(), "pi", "sess-frame")
+                .unwrap();
+        let tokens = stored.context.tokens.as_ref().unwrap();
+        assert_eq!(tokens.reading_observed_at, Some(t(200)));
+        assert_eq!(tokens.used_tokens(), Some(20_000));
     }
 
     // Capabilities this test double has no behavior for.

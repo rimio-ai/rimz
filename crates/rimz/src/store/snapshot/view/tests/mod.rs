@@ -244,6 +244,7 @@ fn capacity_and_session_usage_do_not_fabricate_a_context_percentage() {
             input_tokens: Some(12_000),
             ..Default::default()
         }),
+        ..Default::default()
     });
     state.context = Some(context);
 

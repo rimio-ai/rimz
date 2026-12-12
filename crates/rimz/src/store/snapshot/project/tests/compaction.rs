@@ -1223,6 +1223,7 @@ fn stamped_retired_context_tokens_retires_sidecar_reading_and_hook_usage_still_w
             current_context_tokens: Some(used),
             current_usage: None,
             session_usage: None,
+            ..AgentTokenUsage::default()
         });
         ctx
     };

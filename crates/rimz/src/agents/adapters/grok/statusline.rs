@@ -75,6 +75,7 @@ impl<'a> StatuslinePayload<'a> {
             current_context_tokens,
             current_usage: None,
             session_usage: None,
+            ..AgentTokenUsage::default()
         });
 
         AgentContext {

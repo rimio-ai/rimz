@@ -100,9 +100,8 @@ fn a_mod_reading_sets_its_fields_and_keeps_the_statusline_rest() {
         (Some(38_328), Some(1_000_000), Some(4))
     );
     assert_eq!(
-        tokens.current_usage,
-        pushed.tokens.as_ref().unwrap().current_usage,
-        "the split stays"
+        tokens.current_usage, None,
+        "a count-only mod reading replaces the stored reading whole"
     );
     assert_eq!(
         context.rate_limits.as_ref().unwrap().windows[0].used_percentage,
@@ -364,10 +363,10 @@ fn a_reading_the_mod_never_carried_stays_with_the_statusline() {
             Some("claude-opus-4-9".into()),
             Some("Opus 4.8".into()),
             Some("2.1.330".into()),
-            Some(split(5, 30_000)),
+            None,
             Some(38_328)
         ),
-        "a count-only mod keeps its count and leaves the rest to the push"
+        "a count-only mod owns the whole reading and leaves model and version to the push"
     );
 }
 

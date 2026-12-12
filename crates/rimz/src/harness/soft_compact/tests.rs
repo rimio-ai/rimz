@@ -798,6 +798,7 @@ fn reminder_stays_suppressed_on_withheld_lagging_sidecar_through_first_prompt_th
             current_context_tokens: Some(used),
             current_usage: None,
             session_usage: None,
+            ..AgentTokenUsage::default()
         });
         agent_context::write(
             store.runtime_paths(),
