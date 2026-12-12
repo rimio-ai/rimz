@@ -2291,11 +2291,11 @@ pub struct Capabilities {
     /// Local transcript/rollout tail is a live context source refreshable
     /// outside hooks. Drives producer ticks and renderer transcript watches.
     pub transcript_tail_context: bool,
-    /// The provider's context sidecar keeps its pre-compaction occupancy
-    /// reading across a compaction until a later turn updates it, so the store
-    /// stamps that reading onto a usage-retiring close event for the fold to
-    /// retire, and `AgentState::attach_context` also withholds a sidecar whose
-    /// `current_usage` input sum matches that retired value.
+    /// The provider's context sidecar keeps its pre-compaction reading across
+    /// a compaction until a later turn updates it, so an unbracketed non-auto
+    /// usage-retiring close event falls back to sampling that sidecar onto
+    /// `compaction_evidence` for the fold and `AgentState::attach_context` to
+    /// retire by occupancy and call split when no opener captured it.
     pub context_lags_compaction: bool,
     /// Lifecycle hook events report context fill during the turn, so the
     /// smart-compaction reminder's repeat guard requires a fold-observed
