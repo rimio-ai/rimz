@@ -515,7 +515,7 @@ Every fsync call funnels through [`disk/atomic.rs`](../../crates/rimz/src/disk/a
 
 The whole-file replacers in `crates/rimz/src/disk/atomic.rs` (everything through `publish_temp`) and `append_record_bytes` create a missing parent directory, `write_checkpoint` skips publication when it is missing, and `write_bytes_new_mode`, `write_bytes_if_absent_mode`, `append_record_bytes_mode`, `publish_staged_no_replace`, `publish_staged_replace` and `crates/rimz/src/disk/lock.rs::WorkspaceLock::try_acquire_mode` need a parent the caller prepared, on the same filesystem for the staged publishers.
 
-A rename over a path replaces a symlink there with a regular file. To write through a link, resolve it first.
+A rename over a path replaces a symlink there with a regular file. To write through a link, resolve it first. `crates/rimz/src/disk/atomic.rs::symlink_atomically` uses the same temp-sibling rename, so it atomically replaces absent paths, regular files, and existing symlinks, and refuses an existing directory with `EISDIR` (`io::ErrorKind::IsADirectory`) rather than removing it; callers that intentionally replace a directory remove it themselves first.
 
 ### Wakeups
 

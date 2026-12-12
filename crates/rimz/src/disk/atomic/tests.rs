@@ -484,3 +484,65 @@ fn created_directories_sync_each_new_parent_entry() {
     create_dir_all_mode(&leaf, 0o755).unwrap();
     assert_eq!(testkit::fsync_count() - after, 0);
 }
+
+#[test]
+fn symlink_atomically_replaces_non_directories_and_refuses_directories() {
+    let dir = tempdir().unwrap();
+    let link = dir.path().join("nested/entry");
+    let first = Path::new("first-target");
+    let second = Path::new("second-target");
+
+    let before = testkit::fsync_count();
+    symlink_atomically(first, &link).unwrap();
+    assert_eq!(testkit::fsync_count() - before, 1);
+    assert_eq!(std::fs::read_link(&link).unwrap(), first);
+
+    symlink_atomically(second, &link).unwrap();
+    assert_eq!(std::fs::read_link(&link).unwrap(), second);
+
+    let file = dir.path().join("regular");
+    std::fs::write(&file, b"old").unwrap();
+    symlink_atomically(first, &file).unwrap();
+    assert_eq!(std::fs::read_link(&file).unwrap(), first);
+
+    let occupied = dir.path().join("occupied");
+    std::fs::create_dir(&occupied).unwrap();
+    std::fs::write(occupied.join("keep"), b"keep").unwrap();
+    let before_err = testkit::fsync_count();
+    let err = symlink_atomically(first, &occupied).unwrap_err();
+    assert_eq!(testkit::fsync_count() - before_err, 0);
+    assert!(
+        matches!(
+            err,
+            AtomicErr::Io { ref path, ref source }
+                if path == &occupied && source.kind() == io::ErrorKind::IsADirectory
+        ),
+        "expected IsADirectory at {occupied:?}, got {err:?}"
+    );
+    assert!(std::fs::symlink_metadata(&occupied).unwrap().is_dir());
+    assert_eq!(std::fs::read(occupied.join("keep")).unwrap(), b"keep");
+    let leftovers = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("occupied.tmp."))
+        })
+        .count();
+    assert_eq!(leftovers, 0);
+
+    let empty = dir.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let empty_err = symlink_atomically(first, &empty).unwrap_err();
+    assert!(
+        matches!(
+            empty_err,
+            AtomicErr::Io { ref path, ref source }
+                if path == &empty && source.kind() == io::ErrorKind::IsADirectory
+        ),
+        "expected IsADirectory at {empty:?}, got {empty_err:?}"
+    );
+    assert!(std::fs::symlink_metadata(&empty).unwrap().is_dir());
+}
