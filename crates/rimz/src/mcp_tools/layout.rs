@@ -255,6 +255,9 @@ fn caller_room(
         .with_hint("serve this tool to an agent RimZ launched in this room"));
     }
     let machine = MachineConfig::load_lenient();
+    machine
+        .require_readable_core_for_launch()
+        .map_err(|err| Failure::from(anyhow::Error::from(err)))?;
     let effective = crate::config::effective::load(&machine, &room.workspace.project_root)
         .map_err(|err| Failure::from(anyhow::Error::from(err)))?;
     Ok((room, machine, effective))

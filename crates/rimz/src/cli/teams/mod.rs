@@ -423,6 +423,7 @@ pub fn run(args: TeamsArgs, globals: &GlobalFlags) -> Result<()> {
     match args.command {
         None => match args.name.filter(|name| !name.trim().is_empty()) {
             Some(name) => {
+                crate::cli::machine_config().require_readable_core_for_launch()?;
                 let (effective, commands) = list::effective_catalog(globals)?;
                 effective.block_set_failure()?;
                 let team = name.split_once('#').map_or(name.as_str(), |(team, _)| team);
@@ -476,6 +477,7 @@ pub fn run(args: TeamsArgs, globals: &GlobalFlags) -> Result<()> {
             globals,
         ),
         Some(TeamsSubcmd::Resume(mut args)) => {
+            crate::cli::machine_config().require_readable_core_for_launch()?;
             (args.name, args.worktree) = team_lane(args.name, args.worktree)?;
             ensure_defined(&args.name, globals)?;
             agents_cmd::run(args.into_agents_args(), globals)
@@ -497,6 +499,7 @@ fn launch_team(
     timeout: Option<std::time::Duration>,
     globals: &GlobalFlags,
 ) -> Result<()> {
+    crate::cli::machine_config().require_readable_core_for_launch()?;
     let (name, worktree) = launch_place(name, &launch)?;
     launch.worktree = worktree;
     ensure_launch_defined(&name, globals)?;

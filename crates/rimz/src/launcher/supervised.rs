@@ -155,6 +155,7 @@ fn prepare(
     history_origin: Option<crate::launch_history::LaunchOrigin>,
     interaction: &mut dyn Interaction,
 ) -> Result<Preparation> {
+    context.machine.require_readable_core_for_launch()?;
     // Harness-owned launches have no agent caller, from either env or ancestry: a launch under
     // a loop fire, and a workflow step's.
     let harness_owned = request.loop_fire.is_some()
@@ -173,9 +174,6 @@ fn prepare(
     let machine_config = context.machine;
     machine_config.agents.startup_relaunch_wait()?;
     let worktree_launch = request.worktree.is_some();
-    if worktree_launch {
-        machine_config.require_readable_core("create a worktree")?;
-    }
     let store = match &run_layout {
         Some((layout, _)) => layout.context.store.clone(),
         None => checkout::open_launch_store(&workspace)?,

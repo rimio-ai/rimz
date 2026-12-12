@@ -407,6 +407,7 @@ impl WorkflowRoom {
     /// The seats an agent or team call opens, each on the account it runs under.
     fn demand(&self, block: BlockName, object: &Value, owner: Option<&str>) -> Result<Vec<Seat>> {
         let machine = crate::config::MachineConfig::load_lenient();
+        machine.require_readable_core_for_launch()?;
         let project_root = self.project_root()?;
         let effective = crate::config::effective::load(&machine, &project_root)?;
         let room_logins = crate::agents::RoomLoginSet::resolve(

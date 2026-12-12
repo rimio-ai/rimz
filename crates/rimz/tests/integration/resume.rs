@@ -1948,6 +1948,76 @@ mod agent_ref {
         assert!(!stderr.contains("forked "), "{stderr}");
     }
 
+    #[test]
+    fn fork_refuses_under_unreadable_core_config() {
+        let fixture = Fixture::new(LaunchParams::default(), false, None);
+        let config = fixture.env.rimz_home().join("config.toml");
+        std::fs::write(&config, "[middleware]\nlaunch = [\"bad/name\"]\n").unwrap();
+        let events_before = fixture.env.store().read_events().unwrap().len();
+        let output = fixture
+            .command_args(&["fork", "@bright-otter", "--new-tab", "--name", "twin"])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("cannot launch:")
+                && stderr.contains(&config.display().to_string())
+                && stderr.contains("rimz config get"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("rimz: warning:"), "{stderr}");
+        assert_eq!(
+            fixture.env.store().read_events().unwrap().len(),
+            events_before,
+            "refused fork must not append store events"
+        );
+    }
+
+    #[test]
+    fn molt_with_overrides_refuses_under_unreadable_core_config_while_plain_molt_succeeds() {
+        let fixture = Fixture::new(LaunchParams::default(), true, None);
+        let config = fixture.env.rimz_home().join("config.toml");
+        std::fs::write(&config, "[middleware]\nlaunch = [\"bad/name\"]\n").unwrap();
+        let events_before = fixture.env.store().read_events().unwrap().len();
+
+        let refused = fixture
+            .command_args(&["molt", "--model", "claude-sonnet-4-6", "continue the work"])
+            .env("RIMZ_AGENT_KIND", "claude")
+            .env("RIMZ_AGENT_ID", "saved-launch")
+            .bounded_output()
+            .unwrap();
+        let refused_stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success(), "{refused_stderr}");
+        assert!(
+            refused_stderr.contains("cannot launch:")
+                && refused_stderr.contains(&config.display().to_string())
+                && refused_stderr.contains("rimz config get"),
+            "{refused_stderr}"
+        );
+        assert!(
+            !refused_stderr.contains("rimz: warning:"),
+            "{refused_stderr}"
+        );
+        assert_eq!(
+            fixture.env.store().read_events().unwrap().len(),
+            events_before,
+            "refused molt with overrides must not append store events"
+        );
+
+        let plain = fixture
+            .command_args(&["molt", "continue the work"])
+            .env("RIMZ_AGENT_KIND", "claude")
+            .env("RIMZ_AGENT_ID", "saved-launch")
+            .bounded_output()
+            .unwrap();
+        let plain_stderr = String::from_utf8_lossy(&plain.stderr);
+        assert!(
+            plain.status.success(),
+            "plain molt without overrides must still succeed under unreadable core:\n{plain_stderr}"
+        );
+    }
+
     fn install_named_codex_account(fixture: &Fixture, name: &str) -> PathBuf {
         let home = fixture.env.home_root.join(format!("codex-{name}"));
         std::fs::create_dir_all(&home).unwrap();
@@ -2340,6 +2410,89 @@ mod agent_ref {
                 );
             }
         }
+    }
+
+    #[test]
+    fn lane_resume_fresh_refuses_under_unreadable_core_while_recorded_restore_succeeds() {
+        let env = Env::new();
+        let cwd = env.project_root.join("checkout");
+        let fixture = Fixture::at_cwd(
+            env,
+            cwd,
+            LaunchParams {
+                team: Some("solo".into()),
+                role: Some("lead".into()),
+                ..Default::default()
+            },
+            false,
+            None,
+            "claude",
+        );
+        write_definition(
+            &fixture.env,
+            "teams",
+            "solo",
+            "description: Solo\nleader: lead\nlayout: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build]}",
+            "Work.",
+        );
+        let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);
+        let pin = fixture
+            .env
+            .rimz()
+            .envs(rimz::workspace::pin_env(
+                &workspace.workspace_id,
+                &fixture.env.project_root,
+            ))
+            .args(["accounts", "use", "claude", "default"])
+            .bounded_output()
+            .unwrap();
+        assert!(pin.status.success(), "{pin:?}");
+
+        let config = fixture.env.rimz_home().join("config.toml");
+        std::fs::write(&config, "[middleware]\nlaunch = [\"bad/name\"]\n").unwrap();
+        let events_before = fixture.env.store().read_events().unwrap().len();
+
+        let fresh = fixture
+            .command_args(&["resume", "saved", "--fresh"])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&fresh.stderr);
+        assert!(
+            !fresh.status.success(),
+            "lane --fresh under unreadable core must refuse:\nstdout: {}\nstderr: {stderr}",
+            String::from_utf8_lossy(&fresh.stdout)
+        );
+        assert!(
+            stderr.contains("cannot launch:")
+                && stderr.contains(&config.display().to_string())
+                && stderr.contains("rimz config get"),
+            "lane --fresh refusal missing details:\n{stderr}"
+        );
+        assert_eq!(
+            fixture.env.store().read_events().unwrap().len(),
+            events_before,
+            "refused lane --fresh must not write a launch batch"
+        );
+        let trace = fixture.trace();
+        assert!(
+            !trace.contains("layout-json\t") && !trace.contains("action\tnew-tab"),
+            "refused lane --fresh must not open a tab:\n{trace}"
+        );
+
+        let replay = fixture
+            .command_args(&["resume", "saved"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            replay.status.success(),
+            "pure recorded lane restore must stay allowed under unreadable core:\n{}",
+            String::from_utf8_lossy(&replay.stderr)
+        );
+        assert!(
+            fixture.trace().contains("action\tnew-tab"),
+            "recorded restore must open its tab:\n{}",
+            fixture.trace()
+        );
     }
 
     #[test]

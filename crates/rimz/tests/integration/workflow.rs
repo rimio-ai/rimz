@@ -215,6 +215,61 @@ fn an_agent_step_whose_launch_cannot_start_settles_as_a_failure_the_script_catch
 }
 
 #[test]
+fn workflow_agent_step_refuses_under_unreadable_core_config() {
+    let env = room();
+    let config = env.rimz_home().join("config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "[middleware]\nlaunch = [\"bad/name\"]\n").unwrap();
+
+    install(
+        &env,
+        "caught-broken-core",
+        "try { await agent({ profile: 'claude', prompt: 'p' }); return { caught: false } } \
+         catch (e) { return { caught: true, cause: e.cause, reason: e.reason } }",
+    );
+    let id = start(&env, "caught-broken-core");
+    let (code, waited) = wait(&env, &id, "60s");
+    let shown = show(&env, &id);
+    assert_eq!(code, Some(0), "{waited}{shown:#}");
+    let result = &shown["record"]["ended"]["ending"]["result"];
+    assert_eq!(result["caught"], true, "{shown:#}");
+    assert_eq!(result["cause"], "invalid", "{shown:#}");
+    assert_eq!(shown["record"]["launches"], 0, "{shown:#}");
+    let reason = result["reason"].as_str().unwrap_or("");
+    assert!(
+        reason.contains("cannot launch:")
+            && reason.contains(&config.display().to_string())
+            && reason.contains("rimz config get"),
+        "expected unreadable-core refusal reason, got {shown:#}"
+    );
+    let events = env.store().read_events().unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event.kind(), rimz::store::event::EventKind::AgentLaunch(_))),
+        "refused workflow step must not record an agent launch: {events:?}"
+    );
+
+    install(
+        &env,
+        "uncaught-broken-core",
+        "await agent({ profile: 'claude', prompt: 'p' })",
+    );
+    let uncaught_id = start(&env, "uncaught-broken-core");
+    let (uncaught_code, uncaught_waited) = wait(&env, &uncaught_id, "60s");
+    let uncaught_shown = show(&env, &uncaught_id);
+    assert_ne!(
+        uncaught_code,
+        Some(0),
+        "{uncaught_waited}{uncaught_shown:#}"
+    );
+    assert_eq!(
+        uncaught_shown["record"]["ended"]["ending"]["state"], "failed",
+        "{uncaught_shown:#}"
+    );
+}
+
+#[test]
 fn a_script_that_does_not_load_refuses_the_start_and_leaves_no_home() {
     let env = room();
     install(&env, "broken", "return (");

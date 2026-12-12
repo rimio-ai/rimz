@@ -491,6 +491,7 @@ pub fn prepare_layout(
     mut request: LayoutRequest,
     interaction: &mut dyn Interaction,
 ) -> Result<Preparation> {
+    request.context.machine.require_readable_core_for_launch()?;
     // A team keeps its leader's run but launches as a staying loop task's team does.
     let embedded = request.embedded_workflow.as_deref().map_or(
         crate::harness::plan::EmbeddedAdmission::None,

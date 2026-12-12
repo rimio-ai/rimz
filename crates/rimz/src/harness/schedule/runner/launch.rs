@@ -21,7 +21,18 @@ impl Fire<'_> {
         if let Some(plan) = self.before_lease()? {
             return Ok(plan);
         }
-        if let Some(plan) = self.admit(before_launch)? {
+        let core = if matches!(launch.launch.kind, LaunchKind::Agent | LaunchKind::Team) {
+            self.config.require_readable_core_for_launch()
+        } else {
+            Ok(())
+        };
+        let mut skip_room = |_: &Path| -> Result<()> { Ok(()) };
+        let ready_room: &mut dyn FnMut(&Path) -> Result<()> = if core.is_ok() {
+            before_launch
+        } else {
+            &mut skip_room
+        };
+        if let Some(plan) = self.admit(ready_room)? {
             return Ok(plan);
         }
         let state = StatePaths::for_project_root(&self.entry.resolved_root())?;
@@ -30,6 +41,7 @@ impl Fire<'_> {
         {
             return self.prepare_overlap(&blocker);
         }
+        core?;
         let workflow = launch.launch.kind == LaunchKind::Workflow;
         if workflow && let Some(run) = self.hand_started_run(&state, &launch.launch.target)? {
             return Ok(TaskFirePlan::Done(self.record_hand_started(&run)));

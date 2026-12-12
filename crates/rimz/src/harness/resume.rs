@@ -275,6 +275,19 @@ impl LaneRestorePlan {
         &self.discovered_logins
     }
 
+    pub fn has_fresh_seats(&self) -> bool {
+        self.recovery.entries.iter().any(|entry| {
+            let RecoveryEntry::Team(planned) = entry else {
+                return false;
+            };
+            planned
+                .cohort
+                .seeds
+                .iter()
+                .any(|seed| matches!(seed, CohortSeed::Fresh))
+        })
+    }
+
     /// Resolve and pin the account for every fresh refill seat in this plan's team tabs
     /// before [`Self::materialize`] allocates durable identities.
     pub fn pin_fresh_logins(

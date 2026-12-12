@@ -4727,3 +4727,50 @@ fn lenient_load_records_malformed_middleware_as_unreadable_core_only() {
     );
     assert_eq!(with_semantic_only.middleware.launch, vec!["audit"]);
 }
+
+#[test]
+fn legacy_roots_core_refusal_omits_config_get_hint() {
+    if std::env::var_os("RIMZ_TEST_LEGACY_CORE_HINT_HOME").is_none() {
+        let root = tempdir().unwrap();
+        let home = root.path().join("rimz-home");
+        let xdg_config = root.path().join("xdg-config");
+        let xdg_state = root.path().join("xdg-state");
+        let xdg_data = root.path().join("xdg-data");
+        std::fs::create_dir_all(xdg_config.join("rimz")).unwrap();
+        std::fs::write(xdg_config.join("rimz/config.toml"), "").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "config::tests::legacy_roots_core_refusal_omits_config_get_hint",
+                "--nocapture",
+            ])
+            .env("RIMZ_UNIT_TEST_RIMZ_HOME", &home)
+            .env("RIMZ_UNIT_TEST_XDG_CONFIG_HOME", &xdg_config)
+            .env("RIMZ_UNIT_TEST_XDG_STATE_HOME", &xdg_state)
+            .env("RIMZ_UNIT_TEST_XDG_DATA_HOME", &xdg_data)
+            .env("RIMZ_TEST_LEGACY_CORE_HINT_HOME", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let core_path = MachineConfig::config_path();
+    let loaded = load_lenient_no_fragments(&core_path);
+    let err = loaded
+        .require_readable_core_for_launch()
+        .expect_err("legacy roots without config.toml must refuse launches")
+        .to_string();
+    assert!(
+        err.contains("cannot launch:") && err.contains("legacy RimZ roots exist"),
+        "{err}"
+    );
+    assert!(
+        !err.contains("rimz config get"),
+        "legacy-roots refusal must not point at `rimz config get`:\n{err}"
+    );
+}

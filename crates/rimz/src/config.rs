@@ -420,12 +420,18 @@ struct FileMemo<T> {
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigErr {
     #[error(
-        "cannot {action}: {message}; correct {path}, then retry; `rimz config get` shows the strict error"
+        "cannot {action}: {message}; correct {path}, then retry{}",
+        if *.show_strict_hint {
+            "; `rimz config get` shows the strict error"
+        } else {
+            ""
+        }
     )]
     UnreadableCore {
         path: PathBuf,
         action: &'static str,
         message: String,
+        show_strict_hint: bool,
     },
     #[error("invalid per-machine worktree config at {path}: {source}")]
     Worktree {
@@ -538,6 +544,7 @@ pub type Result<T> = std::result::Result<T, ConfigErr>;
 pub struct ConfigNotices {
     /// Load errors, including TOML diagnoses, retained when a file falls back to defaults.
     pub unreadable_files: BTreeMap<PathBuf, String>,
+    legacy_core_roots: bool,
     pub unknown_keys: Vec<UnknownConfigKey>,
     pub key_bindings: BTreeMap<String, String>,
     pub definition_errors: Vec<definitions::DefinitionErr>,
@@ -794,6 +801,7 @@ impl MachineConfig {
                 path,
                 action,
                 message: message.clone(),
+                show_strict_hint: !self.notices.legacy_core_roots,
             });
         }
         Ok(())
@@ -987,6 +995,7 @@ impl MachineConfig {
         let legacy = legacy_roots_without_core(config_path);
         if !legacy.is_empty() {
             let home = paths::rimz_home();
+            notices.legacy_core_roots = true;
             notices.unreadable_files.insert(
                 config_path.to_path_buf(),
                 format!(

@@ -369,6 +369,9 @@ fn launch_replacement(
         .map_or_else(|| workspace.worktree_root.clone(), PathBuf::from);
     let fresh_overrides = !overrides.is_empty();
     let (kind, posture, loaded_effective) = if fresh_overrides {
+        machine
+            .require_readable_core_for_launch()
+            .map_err(MoltErr::other)?;
         let effective = crate::config::effective::load(machine, &workspace.project_root)
             .map_err(MoltErr::other)?;
         effective.block_set_failure().map_err(MoltErr::other)?;
