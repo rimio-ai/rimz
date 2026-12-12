@@ -3,7 +3,6 @@ pub mod keys;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 
 use crate::ids::{AgentKind, AgentSessionId, MuxClientId, PaneId, ViewKind};
 
@@ -187,18 +186,44 @@ pub(crate) fn command_is_sidebar_chrome(command: &str) -> bool {
         && crate::proc::command::program_label(command) == SIDEBAR_CHROME_TITLE
 }
 
-pub fn command_is_launch_chrome(command: &str) -> bool {
-    let mut tokens = command.split_whitespace();
+fn skip_cli_flags<'a>(
+    tokens: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>,
+    allow_host_relay_fd: bool,
+) {
+    while let Some(&token) = tokens.peek() {
+        if matches!(token, "--zellij" | "--tmux")
+            || token.starts_with("--mux=")
+            || token.starts_with("--root=")
+            || token.starts_with("--color=")
+            || (allow_host_relay_fd && token.starts_with("--host-relay-fd="))
+        {
+            tokens.next();
+            continue;
+        }
+        if matches!(token, "--mux" | "--root" | "--color")
+            || (allow_host_relay_fd && token == "--host-relay-fd")
+        {
+            tokens.next();
+            tokens.next();
+            continue;
+        }
+        break;
+    }
+}
+
+fn words_are_launch_chrome<'a>(words: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut tokens = words.into_iter().peekable();
     let Some(program) = tokens.next() else {
         return false;
     };
-    let program = Path::new(program)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(program);
-    if program != "rimz" || tokens.next() != Some("agents") {
+    if crate::proc::command::basename(program) != "rimz" {
         return false;
     }
+    skip_cli_flags(&mut tokens, true);
+    if tokens.next() != Some("agents") {
+        return false;
+    }
+    skip_cli_flags(&mut tokens, false);
     let Some(spec_or_command) = tokens.next() else {
         return false;
     };
@@ -261,6 +286,19 @@ pub fn command_is_launch_chrome(command: &str) -> bool {
             | "-h"
             | "--help"
     )
+}
+
+pub fn command_is_launch_chrome(command: &str) -> bool {
+    let argv = crate::proc::command::effective_argv(command);
+    if argv.words.len() > 1 {
+        return words_are_launch_chrome(argv.words.iter().copied());
+    }
+    if let [single] = argv.words.as_slice()
+        && single.contains(char::is_whitespace)
+    {
+        return words_are_launch_chrome(single.split_whitespace());
+    }
+    words_are_launch_chrome(command.split_whitespace())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -534,6 +572,49 @@ mod tests {
             ("rimz agents restart @coder", false),
             ("rimz agents --help", false),
             ("rimz agents -h", false),
+        ];
+        assert_eq!(
+            cases.map(|(command, _)| (command, command_is_launch_chrome(command))),
+            cases
+        );
+    }
+
+    #[test]
+    fn launch_chrome_unwraps_wrappers_and_global_flags() {
+        let cases = [
+            ("FOO=1 rimz agents claude", true),
+            ("env FOO=1 /bin/rimz agents claude", true),
+            ("sh -c 'rimz agents claude --worktree'", true),
+            ("rimz --tmux agents claude", true),
+            ("rimz --zellij agents claude", true),
+            (
+                "rimz --mux zellij --root /repo --color=never agents claude",
+                true,
+            ),
+            ("rimz --host-relay-fd 7 agents claude", true),
+            ("rimz --host-relay-fd=7 agents claude", true),
+            ("rimz agents --tmux claude", true),
+            ("rimz agents --root /repo claude", true),
+            ("rimz --mux zellij agents -n 5 logs", true),
+            ("rimz --tmux agents logs", false),
+            ("rimz agents --tmux logs", false),
+            ("rimz agents --root /repo logs", false),
+            ("rimz agents --color=never --help", false),
+            ("rimz agents --tmux", false),
+            ("rimz agents --root /repo", false),
+            ("rimz agents --root", false),
+            ("env FOO=1 rimz --mux=tmux agents list", false),
+            ("rimz --host-relay-fd 7 agents logs", false),
+            ("rimz agents claude don't stop", true),
+            ("rimz agents logs don't", false),
+            ("rimz --tmux agents claude don't stop", true),
+            ("rimz --root /Users/o'neil/repo agents claude", true),
+            ("rimz --root /Users/o'neil/repo agents logs", false),
+            ("rimz agents --root \"/my repo\" logs", false),
+            ("sh -c \"rimz agents claude don't stop\"", true),
+            ("sh -c \"rimz agents logs don't\"", false),
+            ("rimz agents claude trailing\\", true),
+            ("rimz agents logs trailing\\", false),
         ];
         assert_eq!(
             cases.map(|(command, _)| (command, command_is_launch_chrome(command))),
