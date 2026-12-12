@@ -3,13 +3,13 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
  [Agents]  + New   > Commands                                                             rimz-7552
- forge█                                                                                           3
+ forge█                                                                                           4
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  ○ @deft-forge     codex   ralph schema               3h  │ @coder · claude
 ▶⢿ @coder          claude  forge · coder                  │ ⢿ working
  ○ @scout          claude  forge · scout             12m  │ ───────────────────────────────────────
-                                                          │ m2 palette seams
-                                                          │ ───────────────────────────────────────
+ CLOSED                                                1  │ m2 palette seams
+ – @reviewer       claude  forge · reviewer           2h  │ ───────────────────────────────────────
                                                           │   where   #palette-seams · branch pale…
                                                           │   pr      #2231 ⑃ open · CI ◌ running
                                                           │   team    forge · coder

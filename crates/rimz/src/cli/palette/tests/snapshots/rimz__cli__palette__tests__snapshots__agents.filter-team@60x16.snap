@@ -3,12 +3,12 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
  [Agents]  + New   > Commands                     rimz-7552
- forge█                                                   3
+ forge█                                                   4
  ○ @deft-forge     codex   ralph schema                 3h
 ▶⢿ @coder          claude  forge · coder
  ○ @scout          claude  forge · scout               12m
-
-
+ CLOSED                                                  1
+ – @reviewer       claude  forge · reviewer             2h
 
 
 

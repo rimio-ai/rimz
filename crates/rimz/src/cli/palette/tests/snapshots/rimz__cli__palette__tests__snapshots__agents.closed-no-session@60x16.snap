@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                     rimz-7552
+ █                                                        3
+ NEEDS YOU                                               0
+ ⑂ main ✓
+ ⢿ @ux-palette-r4  claude  palette UX round 4
+ ○ @deft-forge     codex   ralph schema                 3h
+ CLOSED                                                  1
+▶– @calm-reef      claude  session file pruned          8h
+
+
+
+
+
+
+ – closed 8h · no resumable session
+ $ rimz agents resume @unbacked-01 --…  no resumable session

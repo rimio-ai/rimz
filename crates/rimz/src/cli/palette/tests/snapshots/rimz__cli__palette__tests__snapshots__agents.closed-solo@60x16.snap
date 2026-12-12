@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                     rimz-7552
+ █                                                       19
+ ○ @deft-forge     codex   ralph schema                 3h ↑
+ ⑂ palette-seams ◌ #2231                                 ⑃
+ ⢿ @coder          claude  m2 palette seams
+ ○ @scout          claude  map draft.rs callers        12m
+ ⑂ compact-strand ✕ #2149                                ↯
+   no agents · ⏎ new agent here
+ INACTIVE
+ ↩ account-facts ✓ #2140                                 ✓
+ ○ @hardy-badge    codex   ralph usable                 2d
+ CLOSED                                                  3
+ – @reviewer       claude  review palette seams PR      2h
+▶– @round-brook    codex   probe tmux focus wait        5h ↓
+ – closed 5h · branch main · reopens in background
+ $ rimz agents resume @8c…c-9a1f-5d2e8c7b6a4f --bg  ⏎ reopen

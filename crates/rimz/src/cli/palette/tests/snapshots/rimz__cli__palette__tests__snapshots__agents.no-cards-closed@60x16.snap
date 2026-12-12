@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                     rimz-7552
+ █                                                        2
+  no cards yet
+
+ CLOSED                                                  2
+▶– @reviewer       claude  review palette seams PR      2h
+ – @round-brook    codex   probe tmux focus wait        5h
+
+
+
+
+
+
+
+ – closed 2h · #palette-seams · reopens in background
+ $ rimz agents resume @rev-019a --bg    ⏎ reopen  ⇥ actions

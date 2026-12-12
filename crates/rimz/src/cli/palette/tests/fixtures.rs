@@ -11,6 +11,7 @@ use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
+use rimz::address::{AddressContext, ChannelOrigin, closed};
 use rimz::agents::account::{AccountProbeError, AccountsCache, ProviderRecord, RecordedLogin};
 use rimz::agents::{
     AgentState, AgentStatus, AskKind, DelegatedWait, DelegatedWaitStart, ModelCatalog, OpenAsk,
@@ -42,9 +43,9 @@ use crate::cli::palette::launch::{
     Tree, classify_continue_reason, load_teams,
 };
 use crate::cli::palette::model::{
-    Candidate, ChildOutcome, InputMode, KeyOutcome, LaunchChildOutcome, PaletteState,
-    PreviewApplyOutcome, RevalidationDecision, RowAgeClock, candidates, rest_inbox_key,
-    room_roster_with_root_at, status_head_from_str,
+    Candidate, ChildOutcome, ClosedRow, ClosedState, InputMode, KeyOutcome, LaunchChildOutcome,
+    PaletteState, PreviewApplyOutcome, RevalidationDecision, RowAgeClock, candidates,
+    rest_inbox_key, room_roster_with_root_at, status_head_from_str,
 };
 use crate::cli::palette::new_draft::{PreviewOutcome, PreviewResult};
 use crate::cli::palette::plan::ExplainPlan;
@@ -256,12 +257,6 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_agents_scrolled,
     },
     PaletteFixture {
-        name: "agents.paneless-child",
-        sizes: &[FixtureSize::S],
-        isolated_home: false,
-        build: build_agents_paneless_child,
-    },
-    PaletteFixture {
         name: "agents.process",
         sizes: &[FixtureSize::S],
         isolated_home: false,
@@ -322,10 +317,94 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_agents_inbox_opener_waits,
     },
     PaletteFixture {
+        name: "agents.closed-seat",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_agents_closed_seat,
+    },
+    PaletteFixture {
+        name: "agents.closed-solo",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_closed_solo,
+    },
+    PaletteFixture {
+        name: "agents.closed-child",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_closed_child,
+    },
+    PaletteFixture {
+        name: "agents.closed-capped",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_agents_closed_capped,
+    },
+    PaletteFixture {
+        name: "agents.closed-reopening",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_closed_reopening,
+    },
+    PaletteFixture {
+        name: "agents.closed-refused",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_agents_closed_refused,
+    },
+    PaletteFixture {
+        name: "agents.closed-worktree-gone",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_closed_worktree_gone,
+    },
+    PaletteFixture {
+        name: "agents.closed-worktree-gone-notice",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_closed_worktree_gone_notice,
+    },
+    PaletteFixture {
+        name: "agents.closed-no-session",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_closed_no_session,
+    },
+    PaletteFixture {
+        name: "agents.closed-loading",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_closed_loading,
+    },
+    PaletteFixture {
+        name: "agents.closed-error",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_closed_error,
+    },
+    PaletteFixture {
+        name: "agents.no-cards-closed",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_no_cards_closed,
+    },
+    PaletteFixture {
         name: "agents.filter-team",
         sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: false,
         build: build_agents_filter_team,
+    },
+    PaletteFixture {
+        name: "agents.filter-closed-only",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_agents_filter_closed_only,
+    },
+    PaletteFixture {
+        name: "agents.no-match-loading",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_no_match_loading,
     },
     PaletteFixture {
         name: "agents.scope-all",
@@ -1030,6 +1109,12 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_actions_stop_not_resumable,
     },
     PaletteFixture {
+        name: "actions.closed-seat",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: true,
+        build: build_actions_closed_seat,
+    },
+    PaletteFixture {
         name: "actions.process",
         sizes: &[FixtureSize::S],
         isolated_home: false,
@@ -1625,53 +1710,6 @@ fn room31() -> Vec<Candidate> {
     cards
 }
 
-fn room16_with_child() -> Vec<Candidate> {
-    let mut cards = room16();
-    let child = Candidate {
-        id: "0b7d93c1-4e5a-4c1f-9d2e-6a8f1c2b3d4e".to_owned(),
-        pane: None,
-        target: "@0b7d93c1-4e5a-4c1f-9d2e-6a8f1c2b3d4e".to_owned(),
-        agent: true,
-        compact: false,
-        label: "explore-1".to_owned(),
-        name: "explore-1".to_owned(),
-        role: None,
-        kind: "claude".to_owned(),
-        status: "success".to_owned(),
-        description: "map sidebar consumers".to_owned(),
-        row_description: "map sidebar consumers".to_owned(),
-        worktree: "root".to_owned(),
-        branch: "main".to_owned(),
-        pr: None,
-        group_key: "root".to_owned(),
-        checkout: Some(PathBuf::from("/workspace/main")),
-        place: CardPlace::RoomCheckout {
-            name: "main".to_owned(),
-            path: PathBuf::from("/workspace/main"),
-        },
-        cohort: None,
-        team: None,
-        status_head: status_head_from_str(true, "success"),
-        age_clock: RowAgeClock::None,
-        unread: false,
-        inbox_key: rest_inbox_key(100),
-        ask_kind: None,
-        ask_detail: None,
-        extra_asks: 0,
-        error_or_pause_reason: None,
-        unloaded: false,
-        model_display: None,
-        effort: None,
-        fast: false,
-        last_activity: None,
-        registered_at: None,
-        context_percent: None,
-        resumable: true,
-    };
-    cards.insert(10, child);
-    cards
-}
-
 fn profile(name: &str, kind: &str, model: &str, effort: &str, description: &str) -> Profile {
     let brand_kind = (!kind.is_empty() && kind != "command").then(|| kind.to_owned());
     Profile {
@@ -2199,13 +2237,6 @@ fn build_agents_scrolled() -> PaletteState {
     state.refresh(room31(), true);
     select_label(&mut state, "@fair-pine");
     state.scroll = 4;
-    state
-}
-
-fn build_agents_paneless_child() -> PaletteState {
-    let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), SESSION);
-    state.refresh(room16_with_child(), true);
-    select_label(&mut state, "explore-1");
     state
 }
 
@@ -3053,10 +3084,396 @@ fn build_agents_inbox_opener_waits() -> PaletteState {
     inbox_state(&snap, Some(pane(10)), now)
 }
 
+fn closed_fixture_agent(
+    session_id: &str,
+    kind: &str,
+    name: &str,
+    worktree_path: &str,
+    branch: &str,
+    description: &str,
+    ended_at: Timestamp,
+) -> AgentState {
+    let mut agent = rimz::testkit::agent_state(kind, session_id, ended_at);
+    agent.name = Some(name.to_owned());
+    agent.name_explicit = true;
+    agent.kind_ordinal = None;
+    agent.status = AgentStatus::Idle;
+    agent.ended_at = Some(ended_at);
+    agent.last_activity = ended_at;
+    agent.pane = None;
+    agent.worktree_path = Some(worktree_path.to_owned());
+    agent.worktree_branch = Some(branch.to_owned());
+    agent.description = Some(description.to_owned());
+    rimz::testkit::set_own_lane(&mut agent);
+    agent
+}
+
+fn filter_closed_fixture(
+    live: &SidebarSnapshot,
+    audit_agents: Vec<AgentState>,
+    now: Timestamp,
+    missing_dirs: &[&str],
+) -> Vec<ClosedRow> {
+    let audit = SidebarSnapshot::build_with_agents(live.workspace_id.clone(), audit_agents, now);
+    let closed_agents = closed::filter(
+        &audit,
+        live,
+        &AddressContext {
+            channel: None,
+            origin: ChannelOrigin::Stamped,
+        },
+        now,
+        Duration::from_secs(7 * 24 * 3600),
+        |path| {
+            live.worktree_channels.get(path).cloned().or_else(|| {
+                let prefix = Path::new("/workspace/worktrees");
+                path.strip_prefix(prefix)
+                    .ok()
+                    .and_then(|rel| rel.to_str())
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            })
+        },
+        |path| !missing_dirs.iter().any(|gone| Path::new(gone) == path),
+    );
+    closed_agents
+        .into_iter()
+        .map(|agent| ClosedRow::new(agent, true))
+        .collect()
+}
+
+fn inbox_closed_audit_agents(snap: &SidebarSnapshot, now: Timestamp) -> Vec<AgentState> {
+    let mut reviewer = closed_fixture_agent(
+        "rev-019a",
+        "claude",
+        "reviewer",
+        "/workspace/worktrees/palette-seams",
+        "palette-seams",
+        "review palette seams PR",
+        inbox_hours_ago(now, 2),
+    );
+    reviewer.team = Some("forge".to_owned());
+    reviewer.role = Some("reviewer".to_owned());
+    reviewer.channel = Some("palette-seams".to_owned());
+    reviewer.model = Some("Opus 5.5".to_owned());
+    reviewer.effort = Some("high".to_owned());
+
+    let mut solo = closed_fixture_agent(
+        "8c4f1a2d-7e90-4b3c-9a1f-5d2e8c7b6a4f",
+        "codex",
+        "round-brook",
+        "/workspace/main",
+        "main",
+        "probe tmux focus wait",
+        inbox_hours_ago(now, 5),
+    );
+    solo.model = Some("gpt-5.4".to_owned());
+    solo.effort = Some("medium".to_owned());
+
+    let mut child = closed_fixture_agent(
+        "0b7d93c1-4e5a-4c1f-9d2e-6a8f1c2b3d4e",
+        "claude",
+        "explore-1",
+        "/workspace/main",
+        "main",
+        "map sidebar consumers",
+        inbox_hours_ago(now, 26),
+    );
+    child.parent_agent_id = Some("level-kernel".into());
+    child.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
+    child.launch_depth = Some(1);
+    child.subagent_description = Some("map sidebar consumers".to_owned());
+
+    let mut audit = Vec::new();
+    if let Some(parent) = snap
+        .agents
+        .iter()
+        .find(|agent| agent.agent_id.as_str() == "level-kernel")
+    {
+        audit.push(parent.clone());
+    }
+    audit.push(reviewer);
+    audit.push(solo);
+    audit.push(child);
+    audit
+}
+
+fn select_closed_session(state: &mut PaletteState, session: &str) {
+    let idx = state
+        .entries()
+        .iter()
+        .position(|entry| entry.closed_session.as_deref() == Some(session))
+        .unwrap_or_else(|| panic!("missing closed entry for session {session}"));
+    state.selected = idx;
+}
+
+fn inbox_state_with_closed() -> PaletteState {
+    let now = inbox_fixture_now();
+    let snap = inbox_room_snapshot(now);
+    let mut state = inbox_state(&snap, Some(pane(1)), now);
+    let rows = filter_closed_fixture(&snap, inbox_closed_audit_agents(&snap, now), now, &[]);
+    state.set_closed_state(ClosedState::Ready(rows));
+    state
+}
+
+fn compact_closed_host_state(now: Timestamp) -> (SidebarSnapshot, PaletteState) {
+    let root = PathBuf::from("/workspace/main");
+    let (mut ux_row, ux_agent) = inbox_fixture_agent(
+        "ux-palette-r4",
+        1,
+        "claude",
+        "ux-palette-r4",
+        AgentStatus::Running,
+        false,
+        now,
+        AgentCard {
+            description: Some("palette UX round 4".to_owned()),
+            ..Default::default()
+        },
+    );
+    ux_row.worktree_branch = Some("main".to_owned());
+    let (mut deft_row, deft_agent) = inbox_fixture_agent(
+        "deft-forge",
+        12,
+        "codex",
+        "deft-forge",
+        AgentStatus::Idle,
+        false,
+        inbox_hours_ago(now, 3),
+        AgentCard {
+            description: Some("ralph schema".to_owned()),
+            ..Default::default()
+        },
+    );
+    deft_row.worktree_branch = Some("main".to_owned());
+    let mut g_main = inbox_fixture_group(
+        "root",
+        "main",
+        Some("main"),
+        SidebarWorktreeKind::Worktree,
+        true,
+        vec![ux_row, deft_row],
+    );
+    g_main.place = Some(SidebarPlace {
+        path: root.clone(),
+        foreign: false,
+    });
+    g_main.ci = Some(WorktreeCi::Passing);
+    let ws = WorkspaceId::from_project_root(&root);
+    let mut snap = SidebarSnapshot::build_with_agents(ws, vec![ux_agent, deft_agent], now);
+    snap.project_root = Some(root);
+    snap.worktree_groups = vec![g_main].into();
+    let state = inbox_state(&snap, Some(pane(1)), now);
+    (snap, state)
+}
+
+fn build_agents_closed_seat() -> PaletteState {
+    let mut state = inbox_state_with_closed();
+    select_closed_session(&mut state, "rev-019a");
+    state
+}
+
+fn build_agents_closed_solo() -> PaletteState {
+    let mut state = inbox_state_with_closed();
+    select_closed_session(&mut state, "8c4f1a2d-7e90-4b3c-9a1f-5d2e8c7b6a4f");
+    state
+}
+
+fn build_agents_closed_child() -> PaletteState {
+    let mut state = inbox_state_with_closed();
+    select_closed_session(&mut state, "0b7d93c1-4e5a-4c1f-9d2e-6a8f1c2b3d4e");
+    state
+}
+
+fn build_agents_closed_capped() -> PaletteState {
+    let now = inbox_fixture_now();
+    let snap = inbox_room_snapshot(now);
+    let mut state = inbox_state(&snap, Some(pane(1)), now);
+    let audit: Vec<AgentState> = (1..=37)
+        .map(|idx| {
+            closed_fixture_agent(
+                &format!("closed-sess-{idx:02}"),
+                if idx % 2 == 0 { "codex" } else { "claude" },
+                &format!("closed-agent-{idx:02}"),
+                "/workspace/main",
+                "main",
+                &format!("task batch {idx}"),
+                inbox_hours_ago(now, idx * 2),
+            )
+        })
+        .collect();
+    let rows = filter_closed_fixture(&snap, audit, now, &[]);
+    assert_eq!(rows.len(), 37, "closed-capped fixture must build 37 rows");
+    state.set_closed_state(ClosedState::Ready(rows));
+    select_closed_session(&mut state, "closed-sess-01");
+    state
+}
+
+fn build_agents_closed_reopening() -> PaletteState {
+    let mut state = build_agents_closed_solo();
+    let KeyOutcome::ResumeLaunch(pending) =
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("agents.closed-reopening must dispatch reopen launch");
+    };
+    state.begin_launch(pending.summary);
+    state
+}
+
+fn build_agents_closed_refused() -> PaletteState {
+    let mut state = build_agents_closed_solo();
+    let KeyOutcome::ResumeLaunch(pending) =
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("agents.closed-refused must dispatch reopen launch");
+    };
+    state.begin_launch(pending.summary);
+    let raw_stderr =
+        "codex account work is not logged in; run `rimz agents login codex` to sign in";
+    let reason = classify_continue_reason(raw_stderr);
+    state.finish_launch(LaunchChildOutcome::ContinueOutcome(Box::new(
+        ContinueReport {
+            kind: ContinueRunKind::Reopen {
+                handle: "@round-brook".to_owned(),
+                kind: "codex".to_owned(),
+                is_child: false,
+            },
+            team: String::new(),
+            lane: "main".to_owned(),
+            opener_label: "@round-brook".to_owned(),
+            seats: vec![ContinueSeatOutcome {
+                team: String::new(),
+                role: "@round-brook".to_owned(),
+                lane: "main".to_owned(),
+                seat: "@round-brook".to_owned(),
+                focus_target: ContinueFocusTarget::Session {
+                    id: "8c4f1a2d-7e90-4b3c-9a1f-5d2e8c7b6a4f".to_owned(),
+                    handle: "@round-brook".to_owned(),
+                    seat: None,
+                },
+                kind: SeatOutcomeKind::NotReopened { reason },
+            }],
+            stop: ContinueStopKind::Failed {
+                seat: "@round-brook".to_owned(),
+                exit_code: Some(1),
+                stderr: raw_stderr.to_owned(),
+                unattempted: 0,
+            },
+        },
+    )));
+    state
+}
+
+fn build_agents_closed_worktree_gone() -> PaletteState {
+    let now = inbox_fixture_now();
+    let (snap, mut state) = compact_closed_host_state(now);
+    let gone = closed_fixture_agent(
+        "gone-wt-01",
+        "claude",
+        "bold-sprout",
+        "/workspace/worktrees/old-probe",
+        "old-probe",
+        "old probe worktree",
+        inbox_hours_ago(now, 14),
+    );
+    let rows = filter_closed_fixture(&snap, vec![gone], now, &["/workspace/worktrees/old-probe"]);
+    state.set_closed_state(ClosedState::Ready(rows));
+    select_closed_session(&mut state, "gone-wt-01");
+    state
+}
+
+fn build_agents_closed_worktree_gone_notice() -> PaletteState {
+    let mut state = build_agents_closed_worktree_gone();
+    press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
+    state
+}
+
+fn build_agents_closed_no_session() -> PaletteState {
+    let now = inbox_fixture_now();
+    let (snap, mut state) = compact_closed_host_state(now);
+    let unbacked = closed_fixture_agent(
+        "unbacked-01",
+        "claude",
+        "calm-reef",
+        "/workspace/main",
+        "main",
+        "session file pruned",
+        inbox_hours_ago(now, 8),
+    );
+    let rows: Vec<ClosedRow> = filter_closed_fixture(&snap, vec![unbacked], now, &[])
+        .into_iter()
+        .map(|row| ClosedRow::new(row.agent, false))
+        .collect();
+    state.set_closed_state(ClosedState::Ready(rows));
+    select_closed_session(&mut state, "unbacked-01");
+    state
+}
+
+fn build_agents_closed_loading() -> PaletteState {
+    let now = inbox_fixture_now();
+    let (_snap, mut state) = compact_closed_host_state(now);
+    state.set_closed_state(ClosedState::Loading);
+    state
+}
+
+fn build_agents_closed_error() -> PaletteState {
+    let now = inbox_fixture_now();
+    let (_snap, mut state) = compact_closed_host_state(now);
+    state.set_closed_state(ClosedState::Failed(
+        "audit.db: permission denied".to_owned(),
+    ));
+    state
+}
+
+fn build_agents_no_cards_closed() -> PaletteState {
+    let now = inbox_fixture_now();
+    let root = PathBuf::from("/workspace/main");
+    let mut snap =
+        SidebarSnapshot::build_with_agents(WorkspaceId::from_project_root(&root), Vec::new(), now);
+    snap.project_root = Some(root);
+    let mut state = inbox_state(&snap, None, now);
+    let audit = vec![
+        closed_fixture_agent(
+            "rev-019a",
+            "claude",
+            "reviewer",
+            "/workspace/worktrees/palette-seams",
+            "palette-seams",
+            "review palette seams PR",
+            inbox_hours_ago(now, 2),
+        ),
+        closed_fixture_agent(
+            "8c4f1a2d-7e90-4b3c-9a1f-5d2e8c7b6a4f",
+            "codex",
+            "round-brook",
+            "/workspace/main",
+            "main",
+            "probe tmux focus wait",
+            inbox_hours_ago(now, 5),
+        ),
+    ];
+    let rows = filter_closed_fixture(&snap, audit, now, &[]);
+    state.set_closed_state(ClosedState::Ready(rows));
+    state
+}
+
 fn build_agents_filter_team() -> PaletteState {
-    let mut state = build_agents_inbox();
+    let mut state = inbox_state_with_closed();
     state.set_query("forge".to_owned());
     select_label(&mut state, "@coder");
+    state
+}
+
+fn build_agents_filter_closed_only() -> PaletteState {
+    let mut state = inbox_state_with_closed();
+    state.set_query("round-brook".to_owned());
+    state
+}
+
+fn build_agents_no_match_loading() -> PaletteState {
+    let mut state = build_agents_inbox();
+    state.set_closed_state(ClosedState::Loading);
+    state.set_query("zzq".to_owned());
     state
 }
 
@@ -5045,6 +5462,14 @@ fn build_actions_stop_not_resumable() -> PaletteState {
     for _ in 0..5 {
         press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     }
+    state
+}
+
+fn build_actions_closed_seat() -> PaletteState {
+    write_fixture_forge_team();
+    let mut state = build_agents_closed_seat();
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    load_actions_seats(&mut state);
     state
 }
 

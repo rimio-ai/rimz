@@ -29,8 +29,6 @@ use crate::cli::palette::model::{
 use crate::cli::palette::new_draft::{FormRow, FormTone, NewDraftView, PreviewWarningsView};
 use crate::cli::palette::picker::PickerView;
 
-const NO_PANE_DETAIL: &str = "no pane · Enter reopens it in its parent's subagent zone";
-
 struct PaneCursor {
     x: u16,
     y: u16,
@@ -1358,9 +1356,6 @@ fn render_agent_details(
         }
         _ => {}
     }
-    if card.pane.is_none() {
-        cur.wrapped(buf, NO_PANE_DETAIL, theme.muted(), None);
-    }
     if !card.description.is_empty() {
         cur.rule(buf, theme);
         cur.wrapped(buf, &card.description, theme.body(), None);
@@ -2063,9 +2058,6 @@ fn card_strip_text(
     now: Timestamp,
     theme: &PaletteTheme,
 ) -> String {
-    if card.pane.is_none() {
-        return NO_PANE_DETAIL.to_owned();
-    }
     if matches!(card.status_head, RowStatusHead::Process { .. }) {
         let mut parts = vec!["process".to_owned()];
         if !card.worktree.is_empty() {

@@ -26997,46 +26997,98 @@ fn closed_test_live_card(
     }
 }
 
-fn make_closed_row(
-    session: &str,
-    handle: &str,
-    kind: &str,
-    description: Option<&str>,
-    worktree: Option<&str>,
-    branch: Option<&str>,
-    team_role: Option<(&str, &str)>,
-    parent: Option<&str>,
-    closed: rimz::address::closed::ClosedClock,
-    reopen: rimz::address::closed::Reopen,
-    blocked: Option<rimz::address::closed::ClosedBlock>,
+struct ClosedRowBuilder {
+    agent: rimz::address::closed::ClosedAgent,
     session_backed: bool,
-) -> ClosedRow {
-    ClosedRow::new(
-        rimz::address::closed::ClosedAgent {
-            session: rimz::ids::AgentSessionId::from(session),
-            kind: rimz::ids::AgentKind::new_unchecked(kind),
-            handle: handle.to_owned(),
-            profile: None,
-            description: description.map(ToOwned::to_owned),
-            worktree: worktree.map(ToOwned::to_owned),
-            worktree_path: worktree.map(|wt| format!("/repo-worktrees/{wt}")),
-            branch: branch.map(ToOwned::to_owned),
-            team: team_role.map(|(team, _)| team.to_owned()),
-            role: team_role.map(|(_, role)| role.to_owned()),
-            parent: parent.map(ToOwned::to_owned),
-            closed,
-            model: Some("Opus 5.5".to_owned()),
-            effort: Some("high".to_owned()),
-            reopen,
-            blocked,
-        },
-        session_backed,
-    )
+}
+
+impl ClosedRowBuilder {
+    fn new(
+        session: &str,
+        handle: &str,
+        kind: &str,
+        closed: rimz::address::closed::ClosedClock,
+    ) -> Self {
+        Self {
+            agent: rimz::address::closed::ClosedAgent {
+                session: rimz::ids::AgentSessionId::from(session),
+                kind: rimz::ids::AgentKind::new_unchecked(kind),
+                handle: handle.to_owned(),
+                profile: None,
+                description: None,
+                worktree: None,
+                worktree_path: None,
+                branch: None,
+                team: None,
+                role: None,
+                parent: None,
+                closed,
+                model: Some("Opus 5.5".to_owned()),
+                effort: Some("high".to_owned()),
+                reopen: rimz::address::closed::Reopen::Session {
+                    reference: format!("@{session}"),
+                },
+                blocked: None,
+            },
+            session_backed: true,
+        }
+    }
+
+    fn description(mut self, description: &str) -> Self {
+        self.agent.description = Some(description.to_owned());
+        self
+    }
+
+    fn worktree(mut self, worktree: &str) -> Self {
+        self.agent.worktree = Some(worktree.to_owned());
+        self.agent.worktree_path = Some(format!("/repo-worktrees/{worktree}"));
+        self
+    }
+
+    fn worktree_path(mut self, path: &str) -> Self {
+        self.agent.worktree_path = Some(path.to_owned());
+        self
+    }
+
+    fn branch(mut self, branch: &str) -> Self {
+        self.agent.branch = Some(branch.to_owned());
+        self
+    }
+
+    fn team_role(mut self, team: &str, role: &str) -> Self {
+        self.agent.team = Some(team.to_owned());
+        self.agent.role = Some(role.to_owned());
+        self
+    }
+
+    fn parent(mut self, parent: &str) -> Self {
+        self.agent.parent = Some(parent.to_owned());
+        self
+    }
+
+    fn reopen(mut self, reopen: rimz::address::closed::Reopen) -> Self {
+        self.agent.reopen = reopen;
+        self
+    }
+
+    fn blocked(mut self, blocked: rimz::address::closed::ClosedBlock) -> Self {
+        self.agent.blocked = Some(blocked);
+        self
+    }
+
+    fn session_backed(mut self, session_backed: bool) -> Self {
+        self.session_backed = session_backed;
+        self
+    }
+
+    fn build(self) -> ClosedRow {
+        ClosedRow::new(self.agent, self.session_backed)
+    }
 }
 
 #[test]
 fn closed_section_sits_last_caps_at_ten_and_omits_when_empty() {
-    use rimz::address::closed::{ClosedClock, Reopen};
+    use rimz::address::closed::ClosedClock;
 
     let now = closed_test_now();
     let mut live_card =
@@ -27057,22 +27109,16 @@ fn closed_section_sits_last_caps_at_ten_and_omits_when_empty() {
         .map(|idx| {
             let session = format!("closed-sess-{idx:02}");
             let handle = format!("@closed-{idx:02}");
-            make_closed_row(
+            ClosedRowBuilder::new(
                 &session,
                 &handle,
                 "codex",
-                Some(&format!("task {idx}")),
-                Some("main-wt"),
-                Some("feat/closed"),
-                None,
-                None,
                 ClosedClock::Ended(now - Duration::from_secs(3600 * (idx as u64 + 1))),
-                Reopen::Session {
-                    reference: format!("@{session}"),
-                },
-                None,
-                true,
             )
+            .description(&format!("task {idx}"))
+            .worktree("main-wt")
+            .branch("feat/closed")
+            .build()
         })
         .collect();
 
@@ -27114,7 +27160,7 @@ fn closed_section_sits_last_caps_at_ten_and_omits_when_empty() {
 
 #[test]
 fn closed_search_matches_all_rows_and_fields_and_hash_scope_excludes_closed() {
-    use rimz::address::closed::{ClosedClock, Reopen};
+    use rimz::address::closed::ClosedClock;
 
     let now = closed_test_now();
     let mut live_forge = closed_test_live_card(
@@ -27136,40 +27182,31 @@ fn closed_search_matches_all_rows_and_fields_and_hash_scope_excludes_closed() {
     let mut closed_rows: Vec<ClosedRow> = (0..11)
         .map(|idx| {
             let session = format!("filler-{idx:02}");
-            make_closed_row(
+            ClosedRowBuilder::new(
                 &session,
                 &format!("@filler-{idx:02}"),
                 "codex",
-                Some("filler work"),
-                Some("other-wt"),
-                Some("other-branch"),
-                None,
-                None,
                 ClosedClock::Ended(now - Duration::from_secs(600 * (idx as u64 + 1))),
-                Reopen::Session {
-                    reference: format!("@{session}"),
-                },
-                None,
-                true,
             )
+            .description("filler work")
+            .worktree("other-wt")
+            .branch("other-branch")
+            .build()
         })
         .collect();
-    closed_rows.push(make_closed_row(
-        "tail-seat",
-        "@reviewer",
-        "claude",
-        Some("audit sidebar consumer layout"),
-        Some("palette-seams"),
-        Some("feat/seams-branch"),
-        Some(("forge", "reviewer")),
-        None,
-        ClosedClock::Ended(now - Duration::from_secs(7200)),
-        Reopen::Session {
-            reference: "@tail-seat".to_owned(),
-        },
-        None,
-        true,
-    ));
+    closed_rows.push(
+        ClosedRowBuilder::new(
+            "tail-seat",
+            "@reviewer",
+            "claude",
+            ClosedClock::Ended(now - Duration::from_secs(7200)),
+        )
+        .description("audit sidebar consumer layout")
+        .worktree("palette-seams")
+        .branch("feat/seams-branch")
+        .team_role("forge", "reviewer")
+        .build(),
+    );
     state.set_closed_state(ClosedState::Ready(closed_rows));
 
     for query in [
@@ -27222,7 +27259,7 @@ fn closed_search_matches_all_rows_and_fields_and_hash_scope_excludes_closed() {
 
 #[test]
 fn closed_loading_failed_empty_roster_and_no_match_loading_states() {
-    use rimz::address::closed::{ClosedClock, Reopen};
+    use rimz::address::closed::ClosedClock;
 
     let now = closed_test_now();
     let live = closed_test_live_card("live-1", 1, "@coder", "codex", "idle", "working");
@@ -27257,22 +27294,17 @@ fn closed_loading_failed_empty_roster_and_no_match_loading_states() {
     empty_live.refresh_room_at(RoomRoster::default(), true, now);
     assert!(empty_live.is_direct_esc_close());
 
-    let closed_only = vec![make_closed_row(
-        "solo-1",
-        "@round-brook",
-        "codex",
-        Some("ralph coverage"),
-        None,
-        Some("main"),
-        None,
-        None,
-        ClosedClock::Ended(now - Duration::from_secs(3 * 3600)),
-        Reopen::Session {
-            reference: "@solo-1".to_owned(),
-        },
-        None,
-        true,
-    )];
+    let closed_only = vec![
+        ClosedRowBuilder::new(
+            "solo-1",
+            "@round-brook",
+            "codex",
+            ClosedClock::Ended(now - Duration::from_secs(3 * 3600)),
+        )
+        .description("ralph coverage")
+        .branch("main")
+        .build(),
+    ];
     assert!(empty_live.set_closed_state(ClosedState::Ready(closed_only)));
     assert!(
         !empty_live.is_direct_esc_close(),
@@ -27295,7 +27327,7 @@ fn closed_loading_failed_empty_roster_and_no_match_loading_states() {
 
 #[test]
 fn closed_loader_transitions_loading_ready_failed_and_disconnect() {
-    use rimz::address::closed::{ClosedClock, Reopen};
+    use rimz::address::closed::ClosedClock;
 
     let now = closed_test_now();
     let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
@@ -27305,22 +27337,15 @@ fn closed_loader_transitions_loading_ready_failed_and_disconnect() {
     assert!(!loader.is_pending());
     assert_eq!(*state.closed_state(), ClosedState::NotLoaded);
 
-    let expected_row = make_closed_row(
+    let expected_row = ClosedRowBuilder::new(
         "sess-ok",
         "@round-brook",
         "codex",
-        Some("ralph coverage"),
-        None,
-        Some("main"),
-        None,
-        None,
         ClosedClock::Ended(now - Duration::from_secs(3600)),
-        Reopen::Session {
-            reference: "@sess-ok".to_owned(),
-        },
-        None,
-        true,
-    );
+    )
+    .description("ralph coverage")
+    .branch("main")
+    .build();
     let row_for_worker = expected_row.clone();
     assert!(loader.start_with(&mut state, move || Ok(vec![row_for_worker])));
     assert_eq!(*state.closed_state(), ClosedState::Loading);
@@ -27366,72 +27391,54 @@ fn closed_rows_render_tones_child_prefix_ages_muted_states_and_details() {
 
     let now = closed_test_now();
     let rows = vec![
-        make_closed_row(
+        ClosedRowBuilder::new(
             "3f9c2d1e-5b7a-4e8c-9a1d-2c6b8e4f7a90",
             "@round-brook",
             "codex",
-            Some("ralph coverage"),
-            None,
-            Some("main"),
-            None,
-            None,
             ClosedClock::Ended(now - Duration::from_secs(3 * 3600)),
-            Reopen::Session {
-                reference: "@3f9c2d1e-5b7a-4e8c-9a1d-2c6b8e4f7a90".to_owned(),
-            },
-            None,
-            true,
-        ),
-        make_closed_row(
+        )
+        .description("ralph coverage")
+        .branch("main")
+        .build(),
+        ClosedRowBuilder::new(
             "0e2f1a8b-4c1f-9d2e-6a8f1c2b3d4e",
             "@explore-1",
             "claude",
-            Some("map sidebar consumers"),
-            Some("palette-seams"),
-            Some("palette-seams"),
-            None,
-            Some("@level-kernel"),
             ClosedClock::Activity(now - Duration::from_secs(40 * 60)),
-            Reopen::Session {
-                reference: "@0e2f1a8b-4c1f-9d2e-6a8f1c2b3d4e".to_owned(),
-            },
-            None,
-            true,
-        ),
-        make_closed_row(
+        )
+        .description("map sidebar consumers")
+        .worktree("palette-seams")
+        .branch("palette-seams")
+        .parent("@level-kernel")
+        .build(),
+        ClosedRowBuilder::new(
             "gone-sess-1",
             "@bold-sprout",
             "codex",
-            Some("emit flake repro"),
-            Some("emit-flake"),
-            Some("emit-flake"),
-            None,
-            None,
             ClosedClock::Ended(now - Duration::from_secs(5 * 3600)),
-            Reopen::Session {
-                reference: "@gone-sess-1".to_owned(),
-            },
-            Some(ClosedBlock::WorktreeGone),
-            true,
-        ),
-        make_closed_row(
+        )
+        .description("emit flake repro")
+        .worktree("emit-flake")
+        .branch("emit-flake")
+        .blocked(ClosedBlock::WorktreeGone)
+        .build(),
+        ClosedRowBuilder::new(
             "unbacked-sess-1",
             "@dry-moss",
             "claude",
-            Some("empty transcript"),
-            Some("palette-seams"),
-            Some("palette-seams"),
-            Some(("forge", "scout")),
-            None,
             ClosedClock::Ended(now - Duration::from_secs(2 * 3600)),
-            Reopen::TeamSeat {
-                team: "forge".to_owned(),
-                role: "scout".to_owned(),
-                worktree: "palette-seams".to_owned(),
-            },
-            None,
-            false,
-        ),
+        )
+        .description("empty transcript")
+        .worktree("palette-seams")
+        .branch("palette-seams")
+        .team_role("forge", "scout")
+        .reopen(Reopen::TeamSeat {
+            team: "forge".to_owned(),
+            role: "scout".to_owned(),
+            worktree: "palette-seams".to_owned(),
+        })
+        .session_backed(false)
+        .build(),
     ];
 
     let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
@@ -27784,56 +27791,43 @@ fn reopen_enter_yields_roster_argv_with_bg_no_fallback_and_strips_pane_env() {
     use rimz::address::closed::{ClosedClock, Reopen};
 
     let now = closed_test_now();
-    let solo = make_closed_row(
+    let solo = ClosedRowBuilder::new(
         "3f9c2d1e-5b7a-4e8c-9a1d-2c6b8e4f7a90",
         "@round-brook",
         "codex",
-        Some("ralph coverage"),
-        Some("main"),
-        Some("main"),
-        None,
-        None,
         ClosedClock::Ended(now - jiff::SignedDuration::from_hours(3)),
-        Reopen::Session {
-            reference: "@3f9c2d1e-5b7a-4e8c-9a1d-2c6b8e4f7a90".to_owned(),
-        },
-        None,
-        true,
-    );
-    let child = make_closed_row(
+    )
+    .description("ralph coverage")
+    .worktree("main")
+    .branch("main")
+    .build();
+    let child = ClosedRowBuilder::new(
         "0a1b2c3d-4c1f-9d2e-6a8f1c2b3d4e",
         "@explore-1",
         "claude",
-        Some("map sidebar consumers"),
-        Some("main"),
-        Some("main"),
-        None,
-        Some("@level-kernel"),
         ClosedClock::Ended(now - jiff::SignedDuration::from_mins(40)),
-        Reopen::Session {
-            reference: "@0a1b2c3d-4c1f-9d2e-6a8f1c2b3d4e".to_owned(),
-        },
-        None,
-        true,
-    );
-    let team_seat = make_closed_row(
+    )
+    .description("map sidebar consumers")
+    .worktree("main")
+    .branch("main")
+    .parent("@level-kernel")
+    .build();
+    let team_seat = ClosedRowBuilder::new(
         "sess-seat-1",
         "@reviewer",
         "claude",
-        Some("review palette-seams"),
-        Some("palette-seams"),
-        Some("palette-seams"),
-        Some(("forge", "reviewer")),
-        None,
         ClosedClock::Ended(now - jiff::SignedDuration::from_hours(2)),
-        Reopen::TeamSeat {
-            team: "forge".to_owned(),
-            role: "reviewer".to_owned(),
-            worktree: "palette-seams".to_owned(),
-        },
-        None,
-        true,
-    );
+    )
+    .description("review palette-seams")
+    .worktree("palette-seams")
+    .branch("palette-seams")
+    .team_role("forge", "reviewer")
+    .reopen(Reopen::TeamSeat {
+        team: "forge".to_owned(),
+        role: "reviewer".to_owned(),
+        worktree: "palette-seams".to_owned(),
+    })
+    .build();
 
     for row in [&solo, &child, &team_seat] {
         let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
@@ -27897,7 +27891,7 @@ fn reopen_enter_yields_roster_argv_with_bg_no_fallback_and_strips_pane_env() {
 
 #[test]
 fn reopen_clean_resume_waits_for_published_pane_focuses_and_closes_without_recording_repeat() {
-    use rimz::address::closed::{ClosedClock, Reopen};
+    use rimz::address::closed::ClosedClock;
 
     let now = closed_test_now();
     let cases = [
@@ -27906,14 +27900,12 @@ fn reopen_clean_resume_waits_for_published_pane_focuses_and_closes_without_recor
             "@round-brook",
             "codex",
             None,
-            None,
             "resumed codex:round-brook (sess-solo-1)\n",
         ),
         (
             "sess-child-1",
             "@explore-1",
             "claude",
-            None,
             Some("@level-kernel"),
             "reopened claude:explore-1 (sess-child-1)\n",
         ),
@@ -27922,33 +27914,29 @@ fn reopen_clean_resume_waits_for_published_pane_focuses_and_closes_without_recor
             "@quiet-fox",
             "claude",
             None,
-            None,
             "claude:quiet-fox is already live\n",
         ),
     ];
 
-    for (session, handle, kind, team_role, parent, receipt) in cases {
+    for (session, handle, kind, parent, receipt) in cases {
         let tmp = tempfile::tempdir().unwrap();
         let last_launch = tmp.path().join("last-launch.json");
         let prior = vec!["agents".to_owned(), "launch".to_owned(), "coder".to_owned()];
         record_last_launch_if_succeeded(&last_launch, &prior, &LaunchChildOutcome::Success);
 
-        let row = make_closed_row(
+        let mut builder = ClosedRowBuilder::new(
             session,
             handle,
             kind,
-            Some("task"),
-            Some("main"),
-            Some("main"),
-            team_role,
-            parent,
             ClosedClock::Ended(now - jiff::SignedDuration::from_hours(1)),
-            Reopen::Session {
-                reference: format!("@{session}"),
-            },
-            None,
-            true,
-        );
+        )
+        .description("task")
+        .worktree("main")
+        .branch("main");
+        if let Some(parent) = parent {
+            builder = builder.parent(parent);
+        }
+        let row = builder.build();
         let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
         state.refresh_room_at(RoomRoster::default(), true, now);
         state.set_closed_state(ClosedState::Ready(vec![row]));
@@ -28025,22 +28013,16 @@ fn reopen_clean_resume_waits_for_published_pane_focuses_and_closes_without_recor
         );
     }
 
-    let row = make_closed_row(
+    let row = ClosedRowBuilder::new(
         "sess-timeout-1",
         "@round-brook",
         "codex",
-        Some("ralph coverage"),
-        Some("main"),
-        Some("main"),
-        None,
-        None,
         ClosedClock::Ended(now - jiff::SignedDuration::from_hours(3)),
-        Reopen::Session {
-            reference: "@sess-timeout-1".to_owned(),
-        },
-        None,
-        true,
-    );
+    )
+    .description("ralph coverage")
+    .worktree("main")
+    .branch("main")
+    .build();
     let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
     state.refresh_room_at(RoomRoster::default(), true, now);
     state.set_closed_state(ClosedState::Ready(vec![row]));
@@ -28206,22 +28188,16 @@ fn reopen_not_clean_outcomes_open_outcome_view_with_command_free_reasons() {
     ];
 
     for (stderr_line, expected_short) in error_cases {
-        let row = make_closed_row(
+        let row = ClosedRowBuilder::new(
             "sess-fail-1",
             "@round-brook",
             "codex",
-            Some("ralph coverage"),
-            Some("main"),
-            Some("main"),
-            None,
-            None,
             ClosedClock::Ended(now - jiff::SignedDuration::from_hours(3)),
-            Reopen::Session {
-                reference: "@sess-fail-1".to_owned(),
-            },
-            None,
-            true,
-        );
+        )
+        .description("ralph coverage")
+        .worktree("main")
+        .branch("main")
+        .build();
         let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
         state.refresh_room_at(RoomRoster::default(), true, now);
         state.set_closed_state(ClosedState::Ready(vec![row]));
@@ -28298,24 +28274,22 @@ fn reopen_not_clean_outcomes_open_outcome_view_with_command_free_reasons() {
         assert_eq!(state.entries()[state.selected].id, "closed:sess-fail-1");
     }
 
-    let team_row = make_closed_row(
+    let team_row = ClosedRowBuilder::new(
         "sess-seat-fresh",
         "@reviewer",
         "claude",
-        Some("review palette-seams"),
-        Some("palette-seams"),
-        Some("palette-seams"),
-        Some(("forge", "reviewer")),
-        None,
         ClosedClock::Ended(now - jiff::SignedDuration::from_hours(2)),
-        Reopen::TeamSeat {
-            team: "forge".to_owned(),
-            role: "reviewer".to_owned(),
-            worktree: "palette-seams".to_owned(),
-        },
-        None,
-        true,
-    );
+    )
+    .description("review palette-seams")
+    .worktree("palette-seams")
+    .branch("palette-seams")
+    .team_role("forge", "reviewer")
+    .reopen(Reopen::TeamSeat {
+        team: "forge".to_owned(),
+        role: "reviewer".to_owned(),
+        worktree: "palette-seams".to_owned(),
+    })
+    .build();
     let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
     state.refresh_room_at(RoomRoster::default(), true, now);
     state.set_closed_state(ClosedState::Ready(vec![team_row]));
@@ -28395,57 +28369,41 @@ fn decline_launch_ask_during_reopen_keeps_launching_active() {
 
 #[test]
 fn reopen_muted_rows_run_nothing_and_set_alarm_notice() {
-    use rimz::address::closed::{ClosedBlock, ClosedClock, Reopen};
+    use rimz::address::closed::{ClosedBlock, ClosedClock};
 
     let now = closed_test_now();
-    let gone = make_closed_row(
+    let gone = ClosedRowBuilder::new(
         "sess-gone",
         "@bold-sprout",
         "codex",
-        Some("emit flake repro"),
-        Some("emit-flake"),
-        Some("emit-flake"),
-        None,
-        None,
         ClosedClock::Ended(now - jiff::SignedDuration::from_hours(5)),
-        Reopen::Session {
-            reference: "@sess-gone".to_owned(),
-        },
-        Some(ClosedBlock::WorktreeGone),
-        true,
-    );
-    let no_session = make_closed_row(
+    )
+    .description("emit flake repro")
+    .worktree("emit-flake")
+    .branch("emit-flake")
+    .blocked(ClosedBlock::WorktreeGone)
+    .build();
+    let no_session = ClosedRowBuilder::new(
         "sess-missing",
         "@quiet-lake",
         "claude",
-        Some("no saved convo"),
-        Some("main"),
-        Some("main"),
-        None,
-        None,
         ClosedClock::Ended(now - jiff::SignedDuration::from_hours(6)),
-        Reopen::Session {
-            reference: "@sess-missing".to_owned(),
-        },
-        None,
-        false,
-    );
-    let unmuted = make_closed_row(
+    )
+    .description("no saved convo")
+    .worktree("main")
+    .branch("main")
+    .session_backed(false)
+    .build();
+    let unmuted = ClosedRowBuilder::new(
         "sess-ok",
         "@round-brook",
         "codex",
-        Some("ralph coverage"),
-        Some("main"),
-        Some("main"),
-        None,
-        None,
         ClosedClock::Ended(now - jiff::SignedDuration::from_hours(3)),
-        Reopen::Session {
-            reference: "@sess-ok".to_owned(),
-        },
-        None,
-        true,
-    );
+    )
+    .description("ralph coverage")
+    .worktree("main")
+    .branch("main")
+    .build();
 
     let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
     state.refresh_room_at(RoomRoster::default(), true, now);
@@ -28493,90 +28451,63 @@ fn reopen_muted_rows_run_nothing_and_set_alarm_notice() {
 
 #[test]
 fn closed_actions_verbs_match_row_kind_and_reopen_dispatches_runner() {
-    use rimz::address::closed::{ClosedBlock, ClosedClock, Reopen};
+    use rimz::address::closed::{ClosedBlock, ClosedClock};
 
     let now = closed_test_now();
-    let solo = make_closed_row(
+    let solo = ClosedRowBuilder::new(
         "sess-solo",
         "@round-brook",
         "codex",
-        Some("ralph coverage"),
-        Some("palette-seams"),
-        Some("palette-seams"),
-        None,
-        None,
         ClosedClock::Ended(now - jiff::SignedDuration::from_hours(3)),
-        Reopen::Session {
-            reference: "@sess-solo".to_owned(),
-        },
-        None,
-        true,
-    );
-    let gone = make_closed_row(
+    )
+    .description("ralph coverage")
+    .worktree("palette-seams")
+    .branch("palette-seams")
+    .build();
+    let gone = ClosedRowBuilder::new(
         "sess-gone",
         "@bold-sprout",
         "codex",
-        Some("emit flake repro"),
-        Some("emit-flake"),
-        Some("emit-flake"),
-        None,
-        None,
         ClosedClock::Ended(now - jiff::SignedDuration::from_hours(5)),
-        Reopen::Session {
-            reference: "@sess-gone".to_owned(),
-        },
-        Some(ClosedBlock::WorktreeGone),
-        true,
-    );
-    let seat = make_closed_row(
+    )
+    .description("emit flake repro")
+    .worktree("emit-flake")
+    .branch("emit-flake")
+    .blocked(ClosedBlock::WorktreeGone)
+    .build();
+    let seat = ClosedRowBuilder::new(
         "sess-seat",
         "@reviewer",
         "claude",
-        Some("review palette-seams"),
-        Some("palette-seams"),
-        Some("palette-seams"),
-        Some(("forge", "reviewer")),
-        None,
         ClosedClock::Ended(now - jiff::SignedDuration::from_hours(2)),
-        Reopen::Session {
-            reference: "@sess-seat".to_owned(),
-        },
-        None,
-        true,
-    );
-    let mut room_seat = make_closed_row(
+    )
+    .description("review palette-seams")
+    .worktree("palette-seams")
+    .branch("palette-seams")
+    .team_role("forge", "reviewer")
+    .build();
+    let room_seat = ClosedRowBuilder::new(
         "sess-room-seat",
         "@reviewer-root",
         "claude",
-        Some("review main"),
-        None,
-        Some("main"),
-        Some(("forge", "reviewer")),
-        None,
         ClosedClock::Ended(now - jiff::SignedDuration::from_hours(4)),
-        Reopen::Session {
-            reference: "@sess-room-seat".to_owned(),
-        },
-        None,
-        true,
-    );
-    room_seat.agent.worktree_path = Some("/workspace/main".to_owned());
-    let child = make_closed_row(
+    )
+    .description("review main")
+    .worktree_path("/workspace/main")
+    .branch("main")
+    .team_role("forge", "reviewer")
+    .build();
+    let child = ClosedRowBuilder::new(
         "sess-child",
         "@explore-1",
         "claude",
-        Some("map sidebar consumers"),
-        Some("palette-seams"),
-        Some("palette-seams"),
-        None,
-        Some("@level-kernel"),
         ClosedClock::Ended(now - jiff::SignedDuration::from_mins(40)),
-        Reopen::Session {
-            reference: "@sess-child".to_owned(),
-        },
-        None,
-        true,
-    );
+    )
+    .description("map sidebar consumers")
+    .worktree("palette-seams")
+    .branch("palette-seams")
+    .parent("@level-kernel")
+    .build();
 
     let live_coder = actions_test_card(
         "live-coder",
@@ -28808,41 +28739,31 @@ fn closed_actions_verbs_match_row_kind_and_reopen_dispatches_runner() {
 
 #[test]
 fn closed_commands_for_rows_share_target_actions_builder() {
-    use rimz::address::closed::{ClosedBlock, ClosedClock, Reopen};
+    use rimz::address::closed::{ClosedBlock, ClosedClock};
 
     let now = closed_test_now();
-    let seat = make_closed_row(
+    let seat = ClosedRowBuilder::new(
         "sess-seat",
         "@reviewer",
         "claude",
-        Some("review palette-seams"),
-        Some("palette-seams"),
-        Some("palette-seams"),
-        Some(("forge", "reviewer")),
-        None,
         ClosedClock::Ended(now - jiff::SignedDuration::from_hours(2)),
-        Reopen::Session {
-            reference: "@sess-seat".to_owned(),
-        },
-        None,
-        true,
-    );
-    let gone = make_closed_row(
+    )
+    .description("review palette-seams")
+    .worktree("palette-seams")
+    .branch("palette-seams")
+    .team_role("forge", "reviewer")
+    .build();
+    let gone = ClosedRowBuilder::new(
         "sess-gone",
         "@bold-sprout",
         "codex",
-        Some("emit flake repro"),
-        Some("emit-flake"),
-        Some("emit-flake"),
-        None,
-        None,
         ClosedClock::Ended(now - jiff::SignedDuration::from_hours(5)),
-        Reopen::Session {
-            reference: "@sess-gone".to_owned(),
-        },
-        Some(ClosedBlock::WorktreeGone),
-        true,
-    );
+    )
+    .description("emit flake repro")
+    .worktree("emit-flake")
+    .branch("emit-flake")
+    .blocked(ClosedBlock::WorktreeGone)
+    .build();
     let live_coder = actions_test_card(
         "live-coder",
         10,

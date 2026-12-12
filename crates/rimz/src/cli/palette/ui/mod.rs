@@ -1335,17 +1335,7 @@ fn footer_hints(
             None => hint("⏎", "reopen"),
         },
         Mode::Cards if is_rowless_group => hint("⏎", "new agent here"),
-        Mode::Cards => {
-            let paneless = entries
-                .get(state.selected)
-                .and_then(|entry| state.card_by_id(&entry.id))
-                .is_some_and(|card| card.pane.is_none());
-            if paneless {
-                hint("⏎", "reopen")
-            } else {
-                hint("⏎", "go to pane")
-            }
-        }
+        Mode::Cards => hint("⏎", "go to pane"),
         Mode::Commands => {
             if let Some(pending) = entries
                 .get(state.selected)
