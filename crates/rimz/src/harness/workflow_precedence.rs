@@ -1,0 +1,409 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use crate::disk::paths;
+use crate::packs::{ClaimResolution, InstalledWorkflows, PackName};
+use crate::trust::{HeldItemRefusal, RepoWorkflowEntry, RepoWorkflowScan, TrustErr};
+
+#[derive(Debug, thiserror::Error)]
+pub enum WorkflowPrecedenceErr {
+    #[error("{0}")]
+    Held(#[from] HeldItemRefusal),
+    #[error("{name}: {reason}")]
+    Refused { name: String, reason: String },
+    #[error("{0}")]
+    Conflict(String),
+    #[error(transparent)]
+    Trust(#[from] TrustErr),
+    #[error("reading {path}: {source}")]
+    InstalledIo {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkflowOrigin {
+    Repo {
+        overrides_home: bool,
+        overrides: Vec<PackName>,
+    },
+    Home {
+        overrides: Vec<PackName>,
+    },
+    Pack(PackName),
+}
+
+impl WorkflowOrigin {
+    pub fn is_repo(&self) -> bool {
+        matches!(self, Self::Repo { .. })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedWorkflow {
+    pub name: String,
+    pub dir: PathBuf,
+    pub origin: WorkflowOrigin,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkflowCatalogItem {
+    Resolved(ResolvedWorkflow),
+    Held {
+        name: String,
+        overrides_home: bool,
+        overrides: Vec<PackName>,
+        refusal: HeldItemRefusal,
+    },
+    Refused {
+        name: String,
+        overrides_home: bool,
+        overrides: Vec<PackName>,
+        reason: String,
+    },
+    Conflict {
+        name: String,
+        packs: Vec<PackName>,
+        message: String,
+    },
+}
+
+pub struct InstalledWorkflowCatalog {
+    repo: RepoWorkflowScan,
+    installed: InstalledWorkflows,
+}
+
+impl InstalledWorkflowCatalog {
+    pub fn load(project_root: &Path) -> Result<Self, WorkflowPrecedenceErr> {
+        Self::load_with_roots(project_root, &paths::rimz_home(), &paths::agents_home())
+    }
+
+    pub fn load_with_roots(
+        project_root: &Path,
+        config_root: &Path,
+        agents_home: &Path,
+    ) -> Result<Self, WorkflowPrecedenceErr> {
+        let repo = crate::trust::repo_workflow_scan_with_roots(project_root, config_root)?;
+        let installed = InstalledWorkflows::load(agents_home).map_err(|source| {
+            WorkflowPrecedenceErr::InstalledIo {
+                path: paths::workflows_dir_under(agents_home),
+                source,
+            }
+        })?;
+        Ok(Self { repo, installed })
+    }
+
+    pub fn is_granted_repo(&self, name: &str) -> bool {
+        matches!(
+            self.repo.entries.get(name),
+            Some(RepoWorkflowEntry::Granted(_))
+        )
+    }
+
+    fn machine_entry(&self, name: &str) -> Option<(&ClaimResolution, Vec<&PackName>)> {
+        self.installed
+            .entries()
+            .find(|(entry_name, ..)| *entry_name == name)
+            .map(|(_, resolution, overrides)| (resolution, overrides))
+    }
+
+    pub fn resolve(&self, name: &str) -> Result<Option<ResolvedWorkflow>, WorkflowPrecedenceErr> {
+        match self.repo.entries.get(name) {
+            Some(RepoWorkflowEntry::Held(refusal)) => {
+                return Err(WorkflowPrecedenceErr::Held(refusal.clone()));
+            }
+            Some(RepoWorkflowEntry::Refused(reason)) => {
+                return Err(WorkflowPrecedenceErr::Refused {
+                    name: crate::packs::one_line(name),
+                    reason: reason.clone(),
+                });
+            }
+            Some(RepoWorkflowEntry::Granted(dir)) => {
+                let entry = self.machine_entry(name);
+                let (overrides_home, overrides) = repo_overrides(entry.as_ref());
+                return Ok(Some(ResolvedWorkflow {
+                    name: name.to_owned(),
+                    dir: dir.clone(),
+                    origin: WorkflowOrigin::Repo {
+                        overrides_home,
+                        overrides,
+                    },
+                }));
+            }
+            None => {}
+        }
+
+        let found = self
+            .installed
+            .find(name)
+            .map_err(|conflict| WorkflowPrecedenceErr::Conflict(conflict.to_string()))?;
+        match found {
+            Some(dir) => {
+                let origin = match self.machine_entry(name) {
+                    Some((ClaimResolution::Home(_), overrides)) => WorkflowOrigin::Home {
+                        overrides: overrides.into_iter().cloned().collect(),
+                    },
+                    Some((ClaimResolution::Pack(claim), _)) => {
+                        WorkflowOrigin::Pack(claim.pack.clone())
+                    }
+                    _ => WorkflowOrigin::Home {
+                        overrides: Vec::new(),
+                    },
+                };
+                Ok(Some(ResolvedWorkflow {
+                    name: name.to_owned(),
+                    dir: dir.to_owned(),
+                    origin,
+                }))
+            }
+            None => {
+                if let Some(reason) = &self.repo.refused_dir {
+                    return Err(WorkflowPrecedenceErr::Refused {
+                        name: crate::packs::one_line(name),
+                        reason: reason.clone(),
+                    });
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    pub fn entries(&self) -> Vec<WorkflowCatalogItem> {
+        let machine: BTreeMap<&str, (&ClaimResolution, Vec<&PackName>)> = self
+            .installed
+            .entries()
+            .map(|(name, resolution, overrides)| (name, (resolution, overrides)))
+            .collect();
+        let names: BTreeSet<&str> = machine
+            .keys()
+            .copied()
+            .chain(self.repo.entries.keys().map(String::as_str))
+            .collect();
+        let mut rows = Vec::with_capacity(names.len());
+        for name in names {
+            let machine_entry = machine.get(name);
+            let item = match (self.repo.entries.get(name), machine_entry) {
+                (Some(RepoWorkflowEntry::Granted(dir)), machine_entry) => {
+                    let (overrides_home, overrides) = repo_overrides(machine_entry);
+                    WorkflowCatalogItem::Resolved(ResolvedWorkflow {
+                        name: name.to_owned(),
+                        dir: dir.clone(),
+                        origin: WorkflowOrigin::Repo {
+                            overrides_home,
+                            overrides,
+                        },
+                    })
+                }
+                (Some(RepoWorkflowEntry::Held(refusal)), machine_entry) => {
+                    let (overrides_home, overrides) = repo_overrides(machine_entry);
+                    WorkflowCatalogItem::Held {
+                        name: name.to_owned(),
+                        overrides_home,
+                        overrides,
+                        refusal: refusal.clone(),
+                    }
+                }
+                (Some(RepoWorkflowEntry::Refused(reason)), machine_entry) => {
+                    let (overrides_home, overrides) = repo_overrides(machine_entry);
+                    WorkflowCatalogItem::Refused {
+                        name: name.to_owned(),
+                        overrides_home,
+                        overrides,
+                        reason: reason.clone(),
+                    }
+                }
+                (None, Some((ClaimResolution::Home(dir), overrides))) => {
+                    WorkflowCatalogItem::Resolved(ResolvedWorkflow {
+                        name: name.to_owned(),
+                        dir: dir.clone(),
+                        origin: WorkflowOrigin::Home {
+                            overrides: overrides.iter().map(|pack| (*pack).clone()).collect(),
+                        },
+                    })
+                }
+                (None, Some((ClaimResolution::Pack(claim), _))) => {
+                    WorkflowCatalogItem::Resolved(ResolvedWorkflow {
+                        name: name.to_owned(),
+                        dir: claim.path.clone(),
+                        origin: WorkflowOrigin::Pack(claim.pack.clone()),
+                    })
+                }
+                (None, Some((ClaimResolution::Conflict { claims, message }, _))) => {
+                    WorkflowCatalogItem::Conflict {
+                        name: name.to_owned(),
+                        packs: claims.iter().map(|claim| claim.pack.clone()).collect(),
+                        message: message.clone(),
+                    }
+                }
+                (None, None) => unreachable!("names is the union of repo and machine keys"),
+            };
+            rows.push(item);
+        }
+        rows
+    }
+}
+
+fn repo_overrides(
+    machine_entry: Option<&(&ClaimResolution, Vec<&PackName>)>,
+) -> (bool, Vec<PackName>) {
+    match machine_entry {
+        None => (false, Vec::new()),
+        Some((ClaimResolution::Home(_), pack_overrides)) => (
+            true,
+            pack_overrides.iter().map(|pack| (*pack).clone()).collect(),
+        ),
+        Some((ClaimResolution::Pack(claim), _)) => (false, vec![claim.pack.clone()]),
+        Some((ClaimResolution::Conflict { claims, .. }, _)) => {
+            let mut packs: Vec<_> = claims.iter().map(|claim| claim.pack.clone()).collect();
+            packs.sort();
+            packs.dedup();
+            (false, packs)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trust::{ItemId, ItemKind, ItemState};
+
+    fn write_workflow(dir: &Path, name: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("workflow.js"),
+            format!(
+                "export const meta = {{ name: {name:?}, description: \"desc\" }};\n\
+                 export default async function () {{ return {name:?}; }}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn held_repo_workflow_refuses_without_stepping_aside_while_granted_sibling_resolves() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        write_workflow(&home.path().join("workflows/ship"), "home-ship");
+        write_workflow(&home.path().join("workflows/home-only"), "home-only");
+        write_workflow(&project.path().join(".rimz/workflows/ship"), "repo-ship");
+        write_workflow(
+            &project.path().join(".rimz/workflows/deploy"),
+            "repo-deploy",
+        );
+
+        crate::trust::grant_item_with_roots(
+            project.path(),
+            home.path(),
+            &ItemId::new(ItemKind::Workflow, "deploy"),
+        )
+        .unwrap();
+
+        let catalog =
+            InstalledWorkflowCatalog::load_with_roots(project.path(), home.path(), home.path())
+                .unwrap();
+
+        let err = catalog
+            .resolve("ship")
+            .expect_err("held repo workflow must refuse rather than step aside to home");
+        assert!(matches!(
+            err,
+            WorkflowPrecedenceErr::Held(ref refusal)
+                if refusal.held == ItemId::new(ItemKind::Workflow, "ship")
+                    && refusal.state == ItemState::New
+                    && refusal.grant_command() == "rimz trust grant workflow:ship"
+        ));
+
+        let deploy = catalog.resolve("deploy").unwrap().expect("deploy granted");
+        assert!(deploy.origin.is_repo());
+        assert_eq!(deploy.dir, project.path().join(".rimz/workflows/deploy"));
+        assert!(catalog.is_granted_repo("deploy"));
+        assert!(!catalog.is_granted_repo("ship"));
+
+        let home_only = catalog
+            .resolve("home-only")
+            .unwrap()
+            .expect("home workflow resolves");
+        assert_eq!(
+            home_only.origin,
+            WorkflowOrigin::Home {
+                overrides: Vec::new()
+            }
+        );
+
+        let rows = catalog.entries();
+        let ship_row = rows
+            .iter()
+            .find(|item| matches!(item, WorkflowCatalogItem::Held { name, .. } if name == "ship"))
+            .expect("held repo ship row");
+        assert!(matches!(
+            ship_row,
+            WorkflowCatalogItem::Held {
+                overrides_home: true,
+                refusal,
+                ..
+            } if refusal.state == ItemState::New
+        ));
+    }
+
+    #[test]
+    fn unreadable_repo_workflows_dir_still_resolves_home_while_holding_previously_granted_repo() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        write_workflow(&home.path().join("workflows/home-only"), "home-only");
+        write_workflow(&project.path().join(".rimz/workflows/ship"), "repo-ship");
+        crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+
+        std::fs::remove_dir_all(project.path().join(".rimz/workflows")).unwrap();
+        std::fs::write(project.path().join(".rimz/workflows"), "not a directory").unwrap();
+
+        let catalog =
+            InstalledWorkflowCatalog::load_with_roots(project.path(), home.path(), home.path())
+                .unwrap();
+
+        let home_only = catalog
+            .resolve("home-only")
+            .unwrap()
+            .expect("home workflow still resolves when .rimz/workflows is unreadable");
+        assert!(!home_only.origin.is_repo());
+
+        let err = catalog
+            .resolve("ship")
+            .expect_err("previously granted repo workflow refuses when .rimz/workflows unreadable");
+        assert!(matches!(
+            err,
+            WorkflowPrecedenceErr::Held(ref refusal)
+                if refusal.held == ItemId::new(ItemKind::Workflow, "ship")
+                    && refusal.state == ItemState::Unreadable
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn escaping_repo_workflow_symlink_refuses_immediately_without_stepping_aside() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        write_workflow(&home.path().join("workflows/ship"), "home-ship");
+        write_workflow(&outside.path().join("escape"), "outside");
+        std::fs::create_dir_all(project.path().join(".rimz/workflows")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("escape"),
+            project.path().join(".rimz/workflows/ship"),
+        )
+        .unwrap();
+
+        let catalog =
+            InstalledWorkflowCatalog::load_with_roots(project.path(), home.path(), home.path())
+                .unwrap();
+        let err = catalog
+            .resolve("ship")
+            .expect_err("escaping symlink refuses immediately");
+        assert!(matches!(
+            err,
+            WorkflowPrecedenceErr::Refused { ref name, ref reason }
+                if name == "ship" && reason.contains("links outside")
+        ));
+    }
+}

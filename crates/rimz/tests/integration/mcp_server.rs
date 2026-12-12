@@ -8958,15 +8958,14 @@ fn mcp_workflow_tool_runs_trusted_repo_workflow_warns_on_held_fallback_and_refus
     let mut server = serve_as_agent(&env);
     server.initialize();
 
-    // Untrusted: repo-only refuses with the held refusal; booking repo-only also refuses.
     let (held_err, is_error) = server.answer(1, "workflow", json!({"name": "repo-only"}));
     assert!(is_error, "{held_err}");
     let err = held_err["error"].as_str().unwrap();
     assert!(
-        err.contains("repo-only")
+        err.contains("workflow:repo-only")
             && err.contains("held")
-            && err.contains("untrusted")
-            && err.contains(rimz::trust::blocked_fix(rimz::trust::TrustState::Untrusted)),
+            && err.contains("(new)")
+            && err.contains("rimz trust grant workflow:repo-only"),
         "expected held refusal from MCP workflow tool: {err}"
     );
     let (book_err, is_error) = server.answer(
@@ -8982,42 +8981,22 @@ fn mcp_workflow_tool_runs_trusted_repo_workflow_warns_on_held_fallback_and_refus
     );
     assert!(is_error, "{book_err}");
     assert!(
-        book_err["error"].as_str().unwrap().contains("held"),
+        book_err["error"]
+            .as_str()
+            .unwrap()
+            .contains("rimz trust grant workflow:repo-only"),
         "expected held refusal from MCP schedule tool: {book_err}"
     );
 
-    // Untrusted with home fallback: starts home copy and carries a warning in `warnings`.
-    let (fallback, is_error) = server.answer(3, "workflow", json!({"name": "shared"}));
-    assert!(!is_error, "{fallback}");
-    let warnings = fallback["warnings"]
-        .as_array()
-        .expect("fallback must include warnings");
+    let (held_shared, is_error) = server.answer(3, "workflow", json!({"name": "shared"}));
+    assert!(is_error, "{held_shared}");
+    let shared_err = held_shared["error"].as_str().unwrap();
     assert!(
-        warnings.iter().any(|w| {
-            let text = w.as_str().unwrap_or("");
-            text.contains("repository workflow `shared` is held")
-                && text.contains("untrusted")
-                && text.contains("home copy")
-        }),
-        "expected held fallback warning in MCP answer: {fallback:#}"
-    );
-    let run = fallback["id"]
-        .as_str()
-        .and_then(|id| id.strip_prefix("workflow:"))
-        .unwrap()
-        .to_owned();
-    let adv = env
-        .rimz()
-        .args(["workflow", "advance", &run])
-        .output()
-        .unwrap();
-    assert!(adv.status.success(), "{adv:?}");
-    let (record, ended) = run_record(&env, &run);
-    assert!(ended, "{record:#}");
-    assert_eq!(
-        record["ended"]["ending"],
-        json!({"state": "done", "result": "home-shared"}),
-        "{record:#}"
+        shared_err.contains("workflow:shared")
+            && shared_err.contains("held")
+            && shared_err.contains("(new)")
+            && shared_err.contains("rimz trust grant workflow:shared"),
+        "expected held repo workflow to refuse rather than step aside to home: {shared_err}"
     );
 
     // Grant trust: agent start by name of trusted repo workflow is admitted (no warnings), and

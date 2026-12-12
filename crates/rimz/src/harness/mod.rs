@@ -63,6 +63,7 @@ pub mod throttle;
 pub mod tmp_floor;
 pub mod tune;
 pub mod when;
+pub mod workflow_precedence;
 pub(crate) mod workflow_run;
 pub mod workflow_script;
 pub mod worktree_entry;
