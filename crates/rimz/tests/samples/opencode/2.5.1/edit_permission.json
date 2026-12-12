@@ -1,0 +1,162 @@
+{
+  "adapter": "opencode",
+  "version": "2.5.1",
+  "scenario": "edit_permission",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; explicit edit ask rule without --auto holding at permission_ask for notes.txt).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "session_created",
+        "payload": {
+          "hook_event_name": "session_created",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 487,
+      "channel": {
+        "type": "hook",
+        "event": "chat_message",
+        "payload": {
+          "hook_event_name": "chat_message",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000,
+          "prompt": "Use the edit tool to replace 'old line' with 'new line' in notes.txt."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2740,
+      "channel": {
+        "type": "hook",
+        "event": "tool_after",
+        "payload": {
+          "hook_event_name": "tool_after",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000,
+          "tool_name": "read",
+          "is_error": false,
+          "reads_reply": true
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "tool_calls": {
+        "read": 1
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2912,
+      "channel": {
+        "type": "hook",
+        "event": "session_updated",
+        "payload": {
+          "hook_event_name": "session_updated",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "session_name": "Replace line in notes.txt",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000,
+          "input_tokens": 3755,
+          "output_tokens": 39,
+          "cache_read_input_tokens": 1152,
+          "cache_write_input_tokens": 0,
+          "total_tokens": 4946
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4929,
+      "channel": {
+        "type": "hook",
+        "event": "permission_ask",
+        "payload": {
+          "hook_event_name": "permission_ask",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "session_name": "Replace line in notes.txt",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000,
+          "input_tokens": 3755,
+          "output_tokens": 39,
+          "cache_read_input_tokens": 1152,
+          "cache_write_input_tokens": 0,
+          "total_tokens": 4946,
+          "request_id": "per_sample_1",
+          "tool_name": "edit",
+          "patterns": [
+            "notes.txt"
+          ],
+          "title": "edit"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "waiting",
+      "open_ask": {
+        "state": "present",
+        "kind": "permission",
+        "ordinal": 1
+      },
+      "listed_asks": [
+        {
+          "ordinal": 1,
+          "kind": "permission",
+          "delivery": "blocking",
+          "detail": "edit"
+        }
+      ]
+    }
+  ]
+}
