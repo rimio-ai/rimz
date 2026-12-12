@@ -82,7 +82,7 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `agents/plugins` | holds; landed pass-21c | `dde310cbf` | 30 | with `agents/adapters/plugin`. |
 | `agents/conformance` | holds | `6f49ccef0` | 30 | `#[cfg(test)]`, no production surface. |
 | `agents/testkit` | holds | `6f49ccef0` | 30 | `#[cfg(test)]`, no production surface. |
-| `agent_activity` | holds | `2a9ec66e5` | 30 | readers named by the integration hooks suite. |
+| `agent_activity` | holds; landed pass-r1-003 | `892183b2dd` | 30 | keyed and direct readers only, no directory-wide reader. |
 | `child_process` | holds; landed pass-24a | `2a9ec66e5` | 30 | `agent_helper_argv` stays `pub` for the integration suite. |
 | `config` | holds; landed pass-24a | `2a9ec66e5` | 30 | the façade alone decides reach; child declarations keep `pub` as "offered to the façade". |
 | `config/(root)` | holds; landed pass-24a | `2a9ec66e5` | 30 | with `config`; owns façade, loaders, notices and file registry. |
@@ -178,7 +178,7 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `mux/room_settings` | holds; landed pass-34-mux | `c0b7dd3245` | 30 | room-settings drift tracker with public query types and mux-internal `record_birth` and `record_live` writers. |
 | `mux/winsize` | holds | `c0b7dd3245` | 30 | public zero-winsize tty repair loop over `MuxBackend::pane_content_size`. |
 | `mux/popup` | holds | `c0b7dd3245` | 30 | mux-internal popup sizing rules shared by both backends. |
-| `pane` | holds; landed pass-24a | `2a9ec66e5` | 30 | owns `ClientPaneView`; `proc` cycle by intent. |
+| `pane` | holds; landed pass-24a; pass-r1-003 | `892183b2dd` | 30 | owns `ClientPaneView`; `proc` cycle by intent; typing-attention clock lives in `mux/typing`. |
 | `proc` | holds; landed pass-25 | `4a82d6b28` | 30 | platform seams, bounded execution and pane-probe abstention hold. |
 | `reload` | holds; landed pass-23c | `1830bd0c6` | 30 | one durable staged-build path. |
 | `remote` | holds; landed pass-21a; pass-29d | `85448a2f5` | 30 | pure transitions here, drivers in `cli/remote`; recovery frame owns the panel's row model. |
@@ -245,12 +245,12 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `store/run` | holds; landed pass-31d | `2f84d791a` | 30 | `WakeupFrame` is the pinned run-wake wire; `RunStatus` owns the one human label. |
 | `store/active_time` | holds | `250f10820` | 30 | floored by `read_for_keys`. |
 | `theme` | holds; landed pass-22b | `339310452` | 30 | every re-export has an outside reader; OKLab blends private. |
-| `transcript` | holds; landed pass-24a; pass-29g | `0df251b8a` | 30 | `SectionOrigin` and its entry encoding sit beside `origin()`. |
+| `transcript` | holds; landed pass-24a; pass-29g; pass-r1-003 | `892183b2dd` | 30 | `SectionOrigin` and its entry encoding sit beside `origin()`; owns the recent-answer scan (`has_recent_answer`). |
 | `trust` | holds; landed pass-22b | `339310452` | 30 | `_with_roots` seams private except `grant_with_roots`. |
-| `wakeup` | holds; landed pass-24a | `2a9ec66e5` | 30 | the sidebar wire at L2 below `store`. |
+| `wakeup` | holds; landed pass-24a; pass-r1-003 | `892183b2dd` | 30 | the sidebar wire at L2 below `store`; owns the one fresh-heartbeat reader (`read_fresh_heartbeats`). |
 | `web` | holds; landed pass-28b | `83b184ffb` | 30 | `pixel_ttyd_pids` is the renderer's one read of current-page ttyd daemons. |
 | `pixel_wire` | holds; landed pass-28b | `5c8538cb9` | 30 | leaf kitty placeholder encoding shared by native and browser renderers. |
-| `workspace` | holds; landed pass-22b | `339310452` | 30 | owns the room identity pin keys and `workspace.json`. |
+| `workspace` | holds; landed pass-22b; pass-r1-003 | `892183b2dd` | 30 | owns the room identity pin keys, the verified env-pin reader (`verified_env_pin`) and `workspace.json`. |
 | `worktree` | holds; landed pass-8; pass-23b | `25faa1bf6` | 30 | landed proof at crate reach; request types named by `cli/worktree.rs`. |
 | `forge` | holds; landed pass-8; pass-24c | `e083557ba` | 30 | URL forwarders deleted; `PrLink` floored by `RefreshedLanes::pr_states`. |
 | `osc` | holds; landed pass-8; pass-24c | `e083557ba` | 30 | one escape writer. |
@@ -330,7 +330,7 @@ Refactor candidates a pass judged real but could not land, each with its concret
 - `sidebar_pane/app/fetch` ↔ `sidebar/engine`: the produced-only live-roster derivation and write is a post-publication effect gated on the fold's source and a mux listing; it needs an effect-plan shape, and playback publishes as `Produced` and must not write it. Waits for the round-34 room engine.
 - `sidebar_pane/app/fetch` ↔ `sidebar/engine`: `publish_produced_fold`'s tab names and duplicate-sidebar healing, the cycle stall stamp, and the decision that a fold is final are room policy outside the entry; the last two need the fold phase type inside `sidebar/`. Waits for the round-34 fold types.
 - `agents/state`: eleven `pub` items reached only inside the crate (`ATTENTION_AGE_CEILING_SECS`, `RaisedAsk::detail`, `ContextSeverity::classify`, `usable_description`, and the `AgentState` methods `observe_prompt`, `last_request_recorded`, `lane_checkout`, `parent_is`, `compaction_unprompted`, `compacted_since_prompt`, `lifecycle`) can be `pub(crate)`. Narrowing does not lower `esc`, and their `crates/rimz/src/agents/mod.rs` re-exports belong to the `agents-root` pass. Waits for that pass to land.
-- `mux/zellij`: delete `crates/rimz/src/mux/zellij/session.rs::recorded_rimz_bin` and the `KnownWorkspace` synthesis in `crates/rimz/src/mux/zellij/session.rs::resolve_topology_workspace`; blocked because the incidental `workspace::record::read` sets the process-wide host pid-namespace authority latch (since `1085030cd1`), needing proof that every process reading cached Zellij topology gains that authority elsewhere and a shape preserving two error-only divergences.
+- `mux/zellij`: delete `crates/rimz/src/mux/zellij/session.rs::recorded_rimz_bin`, the `KnownWorkspace` synthesis in `crates/rimz/src/mux/zellij/session.rs::resolve_topology_workspace`, and `crates/rimz/src/workspace.rs::KnownWorkspace`'s `rimz_bin` field (which has no other reader and goes with it); blocked because the incidental `workspace::record::read` sets the process-wide host pid-namespace authority latch (since `1085030cd1`), needing proof that every process reading cached Zellij topology gains that authority elsewhere and a shape preserving two error-only divergences.
 - `mux/zellij`: replace `crates/rimz/src/mux/zellij/parse.rs::strip_ansi` with `anstream`; blocked because `anstream` is not byte-identical on OSC payloads, C0 controls and DEL, SOS/PM/APC bodies, or ESC before a multibyte character, needing a recorded Zellij sample or a ruling that those inputs cannot reach its five callers.
 - `mux/zellij`: share the override and exe-sibling steps of `crates/rimz/src/mux/zellij/presence.rs::presence_plugin_path` and `crates/rimz/src/mux/zellij/presence.rs::ensure_presence_plugin_artifact`; blocked because no unit test pins that an invalid override refuses fallback.
 - `mux/typing`: deepen `crates/rimz/src/mux/typing.rs` behind three entry points with private record types; blocked because `mux` does not import `sidebar`, the two absorbed bodies differ on the `frame.client_views` fallback, three tests pin lock-release order and per-call clock reads, and tests in `sidebar` name `crates/rimz/src/mux/typing.rs::TypingRecord`.
@@ -360,4 +360,8 @@ Refactor candidates a pass judged real but could not land, each with its concret
 - `mux/tab_name` ↔ `mux/(root)`: narrow `crates/rimz/src/mux/tab_name.rs::ViewNaming` once `crates/rimz/src/mux/mod.rs::PaneListing` narrows; blocked on narrowing `PaneListing` across outside callers.
 - `mux/width` ↔ `cli` ↔ `launcher`: extract a combined `crates/rimz/src/mux/width.rs::detect_terminal_size` plus `crates/rimz/src/mux/width.rs::split_along_longer_edge` helper for `crates/rimz/src/cli/agents_cmd/resume.rs`, `crates/rimz/src/cli/pane.rs`, `crates/rimz/src/launcher/placement.rs` and `crates/rimz/src/launcher/swap.rs`; blocked because it edits callers in `cli` and `launcher`.
 - `mux/tmux` ↔ `mux/zellij` ↔ `config/keys`: rehome shared keymap argv and direction-word mapping to `crates/rimz/src/config/keys.rs`; blocked because it edits `crates/rimz/src/config/keys.rs` in another area.
+- `pane` ↔ `cli/pane`: the bandwidth sampling workflow is orchestrated in `crates/rimz/src/cli/pane/bandwidth.rs::run`; rehoming it is an edge-layer move for the pass owning `cli/pane`.
+- `workspace` ↔ callers: `ResolvedWorkspace` is built from a record by hand at six sites (`crates/rimz/src/cli/ctx.rs`, `crates/rimz/src/cli/agents_cmd/refresh_context.rs`, `crates/rimz/src/launcher/workflow_host.rs`, `crates/rimz/src/mcp_tools/room.rs`, `crates/rimz/src/room/mod.rs`, `crates/rimz/src/reload.rs`); four stamp the caller's lookup id instead of the record's and three compute `worktree_root` differently, so one constructor changes behaviour on a mismatched record. Waits for a pass that may settle which id wins.
+- `workspace` ↔ `store/snapshot`: `default_root_class` has a twin in `crates/rimz/src/store/snapshot/view.rs`; one `Default` on `RootClass` needs an edit in the store area.
+- `proc` ↔ `sidebar`, `mux/zellij`: process-tree walker twins in `crates/rimz/src/sidebar/produce/metrics.rs` and `crates/rimz/src/mux/zellij/pane_pid.rs`, seen from `pane/bandwidth.rs`; both sit in other areas.
 - Reported, not fixed: substring daemon classification, per-attempt refresh budget.
