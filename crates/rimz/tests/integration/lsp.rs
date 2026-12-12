@@ -72,6 +72,22 @@ pub(super) fn editor_rpc(directory: &Path, value: Value) -> Value {
     serde_json::from_str(&line).unwrap()
 }
 
+fn patient_query(directory: &Path, name: &str) -> Value {
+    let mut stream = UnixStream::connect(directory.join("sock")).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(40)))
+        .unwrap();
+    writeln!(
+        stream,
+        "{}",
+        json!({"op":"query","method":"workspace/symbol","params":{"query":name},"wait_ms":35000})
+    )
+    .unwrap();
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
 fn editor_query(directory: &Path, name: &str) -> Value {
     editor_rpc(
         directory,
@@ -290,14 +306,7 @@ fn assert_recycles_after_request(with_editor: bool) {
             }
         }
     } else {
-        let mut stream = UnixStream::connect(directory.join("sock")).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(40)))
-            .unwrap();
-        writeln!(stream, "{}", json!({"op":"query","method":"workspace/symbol","params":{"query":"grow-and-hold"},"wait_ms":35000})).unwrap();
-        let mut line = String::new();
-        BufReader::new(stream).read_line(&mut line).unwrap();
-        let reply: Value = serde_json::from_str(&line).unwrap();
+        let reply = patient_query(&directory, "grow-and-hold");
         assert!(
             reply.get("error").is_none(),
             "in-flight query was cancelled: {reply}"
@@ -372,7 +381,12 @@ fn assert_recycles_after_request(with_editor: bool) {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    assert_eq!(editor_query(&directory, "x")[0]["name"], "x");
+    let reply = patient_query(&directory, "x");
+    assert!(
+        reply.get("error").is_none(),
+        "query after recycle failed: {reply}"
+    );
+    assert_eq!(reply["result"][0]["name"], "x");
     // `serve_inner` writes the stop record before it starts the next lifetime, so once a
     // restarted server has answered, the history holds the recycle.
     let history = std::fs::read_to_string(env.rimz_home().join("lsp-history.jsonl")).unwrap();
