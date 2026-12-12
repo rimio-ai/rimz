@@ -1093,9 +1093,6 @@ fn context_join_withholds_the_window_a_compaction_retired() {
     agent.attach_context(None);
     assert_eq!(agent.context, None);
 
-    // The split-sum fallback applies only on kinds declaring `context_lags_compaction`:
-    // non-lagging kinds (and kinds with no installed spec) keep a fresh
-    // `current_context_tokens` scalar even when a stale `current_usage` still sums to the stamp.
     let split_with_fresh_scalar = |kind: &str| {
         let mut ctx = sidecar(5_000);
         ctx.source = kind.to_owned();
@@ -1104,7 +1101,7 @@ fn context_join_withholds_the_window_a_compaction_retired() {
         tokens.used_percentage = Some(7);
         ctx
     };
-    for kind in ["claude", "omp", "uninstalled-plugin"] {
+    for kind in ["claude", "omp", "antigravity", "uninstalled-plugin"] {
         let mut row = test_agent(AgentStatus::Idle, 1_000);
         row.kind = AgentKind::new_unchecked(kind);
         row.retired_context_tokens = Some(85_000);
@@ -1114,13 +1111,29 @@ fn context_join_withholds_the_window_a_compaction_retired() {
         assert_eq!(row.context_used_tokens(), Some(18_000), "{kind}");
         assert_eq!(row.occupied_context_tokens(), Some(18_000), "{kind}");
     }
-    let mut lagging = test_agent(AgentStatus::Idle, 1_000);
-    lagging.kind = AgentKind::new_unchecked("antigravity");
-    lagging.retired_context_tokens = Some(85_000);
-    lagging.attach_context(Some(split_with_fresh_scalar("antigravity")));
-    assert_eq!(lagging.context_used_tokens(), None);
-    assert_eq!(lagging.occupied_context_tokens(), None);
-    assert_eq!(lagging.resolved_context_window(), Some(258_400));
+    let mut two_fact = test_agent(AgentStatus::Idle, 1_000);
+    two_fact.kind = AgentKind::new_unchecked("antigravity");
+    two_fact.retired_reading = Some(crate::agents::context::reading::RetiredReading {
+        occupancy_tokens: Some(85_000),
+        occupancy_pct: None,
+        call: Some(crate::agents::AgentCurrentUsage {
+            input_tokens: Some(5_000),
+            output_tokens: Some(900),
+            cache_read_input_tokens: Some(80_000),
+            ..Default::default()
+        }),
+    });
+    two_fact.attach_context(Some(split_with_fresh_scalar("antigravity")));
+    assert_eq!(two_fact.context_used_tokens(), Some(18_000));
+    assert_eq!(
+        two_fact
+            .context
+            .as_ref()
+            .and_then(|c| c.tokens.as_ref())
+            .and_then(|t| t.current_usage),
+        None
+    );
+    assert_eq!(two_fact.resolved_context_window(), Some(258_400));
 }
 
 #[test]

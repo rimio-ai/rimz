@@ -2364,7 +2364,6 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
         assert_eq!(row.occupied_context_tokens(), Some(10_539));
     }
 
-    // 6. Non-declaring kinds never stamp the field and omit it from serialized bytes.
     for kind in ["claude", "kimi", "copilot"] {
         let (_dir, store) = test_store();
         write_sidecar(&store, kind, "sess-1", Some(26_700));
@@ -2374,13 +2373,6 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
             "sess-1",
             "UserPromptSubmit",
             LifecycleSignal::TurnStarted { turn_id: None },
-        );
-        append(
-            &store,
-            kind,
-            "sess-1",
-            "PreCompact",
-            LifecycleSignal::Compacting,
         );
         append(
             &store,
@@ -2403,11 +2395,16 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
             .to_owned();
         assert!(
             !raw.contains("retired_context_tokens"),
-            "{kind} must omit retired_context_tokens from event bytes: {raw}"
+            "{kind} unbracketed close must omit retired_context_tokens from event bytes: {raw}"
+        );
+        assert!(
+            !raw.contains("compaction_evidence"),
+            "{kind} unbracketed close must omit compaction_evidence from event bytes: {raw}"
         );
         let snap = store.snapshot_cached().unwrap();
         let row = find_agent(&snap.agents, kind, &sess).expect("row");
         assert_eq!(row.retired_context_tokens, None, "{kind}");
+        assert_eq!(row.retired_reading, None, "{kind}");
         assert_eq!(row.context_used_tokens(), Some(26_700), "{kind}");
     }
 
@@ -3723,4 +3720,104 @@ fn antigravity_child_post_tool_use_at_same_step_does_not_close_parent_ask() {
             .and_then(|ask| ask.native_key.as_deref()),
         Some("11111111-1111-4111-8111-111111111111:step:2")
     );
+}
+
+#[test]
+fn opener_captures_two_fact_evidence_for_all_kinds_and_close_activates_without_resampling() {
+    use crate::agents::context::reading::{CallSplit, ContextReading, Occupancy};
+    use crate::agents::context::{AgentContext, AgentTokenUsage};
+    use crate::store::agent_context;
+
+    let sess = AgentSessionId::from("sess-1");
+    let pre_call = CallSplit::new(Some(2_052), Some(0), Some(8_075), Some(14)).unwrap();
+    let post_call = CallSplit::new(Some(1_000), Some(0), Some(2_000), Some(50)).unwrap();
+
+    for kind in ["antigravity", "claude", "kimi", "copilot"] {
+        let (_dir, store) = test_store();
+        let write_reading = |reading: ContextReading| {
+            let mut tokens = AgentTokenUsage {
+                context_window_size: Some(1_000_000),
+                ..AgentTokenUsage::default()
+            };
+            tokens.write_reading(reading);
+            let ctx = AgentContext {
+                tokens: Some(tokens),
+                ..AgentContext::new(kind, reading.observed_at())
+            };
+            agent_context::write(store.runtime_paths(), kind, "sess-1", &ctx, None, false).unwrap();
+        };
+        let append = |event_name: &str, signal: LifecycleSignal| {
+            let mut obs = AgentLifecycleObservation::new(Some(sess.clone()), signal);
+            obs.worktree_path = Some("/repo".to_owned());
+            store
+                .append_agent_lifecycle(AgentLifecycleIntent {
+                    session_name: "room",
+                    agent_kind: AgentKind::new_unchecked(kind),
+                    event_name,
+                    observation: &obs,
+                    spawned_subagents: &[],
+                })
+                .unwrap();
+        };
+
+        let t1 = jiff::Timestamp::from_second(1_000).unwrap();
+        write_reading(ContextReading::provider_and_call(
+            Occupancy::tokens(14_383),
+            pre_call,
+            t1,
+        ));
+        append(
+            "TurnStarted",
+            LifecycleSignal::TurnStarted { turn_id: None },
+        );
+        append("PreCompact", LifecycleSignal::Compacting);
+
+        let opener_params = store.read_events().unwrap().last().unwrap().params_value();
+        assert_eq!(
+            opener_params["compaction_evidence"]["occupancy_tokens"],
+            serde_json::json!(14_383),
+            "{kind}"
+        );
+        assert_eq!(
+            opener_params["compaction_evidence"]["call"]["cache_read_input_tokens"],
+            serde_json::json!(8_075),
+            "{kind}"
+        );
+        assert_eq!(opener_params.get("retired_context_tokens"), None, "{kind}");
+
+        let t2 = jiff::Timestamp::from_second(1_010).unwrap();
+        write_reading(ContextReading::provider_and_call(
+            Occupancy::tokens(4_500),
+            post_call,
+            t2,
+        ));
+        append(
+            "PostCompact",
+            LifecycleSignal::CompactionEnded {
+                auto: Some(false),
+                failed: false,
+                echo: false,
+            },
+        );
+        let close_params = store.read_events().unwrap().last().unwrap().params_value();
+        assert_eq!(
+            close_params.get("retired_context_tokens"),
+            Some(&serde_json::json!(14_383)),
+            "{kind}: close must write legacy retired_context_tokens from opener evidence"
+        );
+
+        let snap = store.snapshot_cached().unwrap();
+        let row = find_agent(&snap.agents, kind, &sess).expect("row");
+        assert_eq!(row.retired_context_tokens, Some(14_383), "{kind}");
+        assert_eq!(
+            row.retired_reading.and_then(|r| r.call_split()),
+            Some(pre_call),
+            "{kind}"
+        );
+        assert_eq!(
+            row.context_used_tokens(),
+            Some(4_500),
+            "{kind}: close must not resample the fresh post-compaction sidecar"
+        );
+    }
 }

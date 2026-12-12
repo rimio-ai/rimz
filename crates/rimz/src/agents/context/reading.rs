@@ -416,6 +416,108 @@ pub struct DecodedReading {
     pub unpaired_call: Option<CallSplit>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RetiredReading {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occupancy_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occupancy_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<AgentCurrentUsage>,
+}
+
+impl RetiredReading {
+    pub(crate) fn from_reading(reading: ContextReading) -> Option<Self> {
+        if reading.is_estimate() || !reading.is_nonzero() {
+            return None;
+        }
+        let retired = Self {
+            occupancy_tokens: reading.occupancy_tokens().filter(|tokens| *tokens > 0),
+            occupancy_pct: reading.occupancy_percent().filter(|pct| *pct > 0.0),
+            call: reading
+                .call()
+                .filter(|call| !call.is_zero_input())
+                .map(CallSplit::to_current_usage),
+        };
+        (!retired.is_empty()).then_some(retired)
+    }
+
+    pub(crate) fn from_decoded(decoded: DecodedReading) -> Option<Self> {
+        let mut retired = Self::from_reading(decoded.reading?)?;
+        if retired.call.is_none() {
+            retired.call = decoded
+                .unpaired_call
+                .filter(|call| !call.is_zero_input())
+                .map(CallSplit::to_current_usage);
+        }
+        Some(retired)
+    }
+
+    pub(crate) fn from_occupancy_tokens(tokens: u64) -> Option<Self> {
+        (tokens > 0).then_some(Self {
+            occupancy_tokens: Some(tokens),
+            occupancy_pct: None,
+            call: None,
+        })
+    }
+
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.occupancy_tokens.is_none() && self.occupancy_pct.is_none() && self.call.is_none()
+    }
+
+    pub(crate) fn call_split(&self) -> Option<CallSplit> {
+        self.call.as_ref().and_then(CallSplit::from_current_usage)
+    }
+
+    pub(crate) fn retires_occupancy(&self, occupancy: Occupancy) -> bool {
+        occupancy
+            .as_tokens()
+            .zip(self.occupancy_tokens)
+            .is_some_and(|(actual, retired)| actual == retired)
+            || occupancy
+                .as_percent()
+                .zip(self.occupancy_pct)
+                .is_some_and(|(actual, retired)| actual == retired)
+    }
+
+    pub(crate) fn retires_call(&self, call: CallSplit) -> bool {
+        self.call_split()
+            .is_some_and(|retired| retired.same_call(call))
+    }
+
+    pub(crate) fn filter_reading(&self, reading: ContextReading) -> Option<ContextReading> {
+        match reading.body() {
+            ReadingBody::OccupancyOnly { occupancy, .. } => {
+                (!self.retires_occupancy(occupancy)).then_some(reading)
+            }
+            ReadingBody::Call(call) => (!(self.retires_call(call)
+                || self.retires_occupancy(Occupancy::tokens(call.input_tokens()))))
+            .then_some(reading),
+            ReadingBody::ProviderAndCall { occupancy, call } => {
+                if self.retires_occupancy(occupancy) {
+                    return None;
+                }
+                if self.retires_call(call) {
+                    return Some(ContextReading::occupancy_only_with_basis(
+                        occupancy,
+                        OccupancyMeasure::ProviderFigure,
+                        reading.observed_at(),
+                        reading.basis(),
+                    ));
+                }
+                Some(reading)
+            }
+        }
+    }
+
+    pub(crate) fn enrich_call_from(mut self, other: Self) -> Self {
+        if self.call.is_none() {
+            self.call = other.call;
+        }
+        self
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadingChannel {
     Push,

@@ -952,3 +952,97 @@ fn stall_interrupt_mark_survives_carryover_and_older_struct_decode() {
         .unwrap();
     assert_eq!(carried.stall_interrupt, Some(mark));
 }
+
+#[test]
+fn reading_order_and_compaction_evidence_keys_cross_rotation_and_decode_both_directions() {
+    use crate::agents::context::reading::{CallSplit, ContextReading, Occupancy, RetiredReading};
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+
+    let call = CallSplit::new(Some(2_052), Some(0), Some(8_075), Some(14)).unwrap();
+    let reading_at = Timestamp::from_second(150).unwrap();
+    let pending = RetiredReading::from_reading(ContextReading::provider_and_call(
+        Occupancy::tokens(14_383),
+        call,
+        reading_at,
+    ))
+    .unwrap();
+    let retired = RetiredReading::from_occupancy_tokens(26_700).unwrap();
+
+    let mut row = agent("antigravity", "sess-carried", AgentStatus::Running, 150);
+    row.usage_reading_at = Some(reading_at);
+    row.pending_compaction_evidence = Some(pending);
+    row.retired_reading = Some(retired);
+    row.retired_context_tokens = Some(26_700);
+    row.compacting_since = Some(reading_at);
+
+    let encoded = serde_json::to_value(&row).unwrap();
+    assert_eq!(encoded["usage_reading_at"], serde_json::json!(reading_at));
+    assert_eq!(
+        encoded["pending_compaction_evidence"]["occupancy_tokens"],
+        serde_json::json!(14_383)
+    );
+    assert_eq!(
+        encoded["retired_reading"]["occupancy_tokens"],
+        serde_json::json!(26_700)
+    );
+
+    #[derive(serde::Deserialize)]
+    struct OldAgentState {
+        agent_id: crate::ids::AgentSessionId,
+        status: AgentStatus,
+        retired_context_tokens: Option<u64>,
+    }
+    let decoded_old: OldAgentState = serde_json::from_value(encoded.clone()).unwrap();
+    assert_eq!(decoded_old.agent_id, row.agent_id);
+    assert_eq!(decoded_old.status, row.status);
+    assert_eq!(decoded_old.retired_context_tokens, Some(26_700));
+
+    let mut stripped = encoded;
+    let obj = stripped.as_object_mut().unwrap();
+    obj.remove("usage_reading_at");
+    obj.remove("pending_compaction_evidence");
+    obj.remove("retired_reading");
+    let decoded_from_old: AgentState = serde_json::from_value(stripped).unwrap();
+    assert_eq!(decoded_from_old.usage_reading_at, None);
+    assert_eq!(decoded_from_old.pending_compaction_evidence, None);
+    assert_eq!(decoded_from_old.retired_reading, None);
+    assert_eq!(decoded_from_old.retired_context_tokens, Some(26_700));
+
+    write_carryover(
+        &paths.agents_carryover,
+        &EventCarryover {
+            agents: vec![row],
+            agent_identity: Default::default(),
+            resume_outcomes: Vec::new(),
+        },
+    )
+    .unwrap();
+
+    let close = EventEnvelope::agent_lifecycle(
+        workspace.clone(),
+        "session",
+        "antigravity",
+        "Stop",
+        &crate::agents::AgentLifecycleObservation::new(
+            Some(AgentSessionId::from("sess-carried")),
+            lifecycle::LifecycleSignal::CompactionEnded {
+                auto: Some(false),
+                failed: false,
+                echo: false,
+            },
+        ),
+    );
+    event_log::append(&paths.events_log, &close).unwrap();
+    let (_, agents, _) = catch_up_rollup(&paths).unwrap();
+    let carried = agents
+        .iter()
+        .find(|agent| agent.agent_id.as_str() == "sess-carried")
+        .unwrap();
+    assert_eq!(carried.pending_compaction_evidence, None);
+    assert_eq!(carried.retired_reading, Some(pending));
+    assert_eq!(carried.retired_context_tokens, Some(14_383));
+}

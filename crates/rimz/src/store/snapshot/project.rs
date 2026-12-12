@@ -11,7 +11,7 @@ use tracing::debug;
 use crate::agents::lifecycle::{self, Transition};
 use crate::agents::petname::valid_agent_name;
 use crate::agents::state::{OwedContinue, SoftCompactMark, StallInterruptMark, TransitionMode};
-use crate::agents::{AgentLifecycleObservation, AgentUsageSummary, LaunchParams, SessionOrigin};
+use crate::agents::{AgentLifecycleObservation, LaunchParams, SessionOrigin};
 use crate::agents::{AgentState, AgentStatus, KeptVerdict};
 use crate::ids::{AgentKind, AgentSessionId};
 use crate::pane::{PaneRef, RuntimeOwner, RuntimeOwnerKind};
@@ -1178,6 +1178,7 @@ fn carried_base(
         state.budget = prior.budget.clone();
         state.tune.clone_from(&prior.tune);
         state.usage = prior.usage.clone();
+        state.usage_reading_at = prior.usage_reading_at;
         state.compaction_count = prior.compaction_count;
         state.compacted_at = prior.compacted_at;
         state.soft_compact = prior.soft_compact.clone();
@@ -1186,6 +1187,8 @@ fn carried_base(
         state.background_shells = prior.background_shells.clone();
         state.background_scripts = prior.background_scripts.clone();
         state.last_compact_command_tokens = prior.last_compact_command_tokens;
+        state.pending_compaction_evidence = prior.pending_compaction_evidence;
+        state.retired_reading = prior.retired_reading;
         state.retired_context_tokens = prior.retired_context_tokens;
         state.compacted_unmeasured = prior.compacted_unmeasured;
         state.compacted_awaiting_prompt = prior.compacted_awaiting_prompt;
@@ -1300,13 +1303,6 @@ fn fold_launch_params(state: &mut AgentState, launch: &LaunchParams, registratio
     if let Some(budget) = &launch.budget {
         state.budget = Some(budget.clone());
     }
-}
-
-/// Drop a reading's current-window figures, keeping the window/capacity pair and the
-/// whole-run total. A completed compaction retires the carried reading this
-/// way, and a later re-report of the retired occupancy contributes nothing.
-fn clear_current_window(usage: &mut AgentUsageSummary) {
-    usage.clear_reading();
 }
 
 /// Whether `event_name` attaches a row whose prior parent is `prior_parent` (`None`
@@ -1432,6 +1428,7 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
             input.signal,
             lifecycle::LifecycleSignal::CompactionEnded { failed: false, .. }
         );
+    let is_compacting_signal = matches!(input.signal, lifecycle::LifecycleSignal::Compacting);
     let retires_usage = fold_lifecycle(
         &mut state,
         input.prior,
@@ -1464,37 +1461,90 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
     let default_window = crate::agents::spec_by_kind(input.kind.as_str())
         .and_then(|definition| definition.default_context_window);
     let mut carried_usage = input.prior.map(|prior| prior.usage.clone());
-    if retires_usage {
-        let mut retired_from_prior = false;
-        if let Some(carried) = &mut carried_usage {
-            // An estimate carries no per-call split. Retiring it again before a
-            // model call keeps the earlier count: the sidecar still holds that
-            // pre-compaction reading, and the attach must keep withholding it.
-            let measured = carried
-                .input_context_tokens()
-                .is_some_and(|input| input > 0);
-            if let Some(occupancy) = carried.context_used_tokens() {
-                retired_from_prior = true;
-                if measured || state.retired_context_tokens.is_none() {
-                    state.retired_context_tokens = Some(occupancy);
-                }
-            }
-            clear_current_window(carried);
-        }
-        if !retired_from_prior
-            && let Some(occupancy) = input
+    let mut carried_reading_at = input.prior.and_then(|prior| prior.usage_reading_at);
+    let prior_compacted_unmeasured = input.prior.is_some_and(|prior| prior.compacted_unmeasured);
+    if !snapshot {
+        if is_compacting_signal && state.compacting_since.is_some() {
+            state.pending_compaction_evidence = input
                 .observation
-                .retired_context_tokens
-                .filter(|used| *used > 0)
-        {
-            state.retired_context_tokens = Some(occupancy);
+                .compaction_evidence
+                .filter(|evidence| !evidence.is_empty());
+        } else if !retires_usage && state.compacting_since.is_none() {
+            state.pending_compaction_evidence = None;
         }
     }
+    if retires_usage {
+        let opener_evidence = state
+            .pending_compaction_evidence
+            .take()
+            .filter(|evidence| !evidence.is_empty());
+        let mut d_evidence = None;
+        let mut prior_unmeasured_estimate = None;
+        if let Some(carried) = &mut carried_usage {
+            if let Some(reading) = carried.reading() {
+                if reading.is_measured()
+                    && (reading.call().is_some() || !prior_compacted_unmeasured)
+                {
+                    d_evidence =
+                        crate::agents::context::reading::RetiredReading::from_reading(reading);
+                } else {
+                    prior_unmeasured_estimate = reading.occupancy_tokens().and_then(
+                        crate::agents::context::reading::RetiredReading::from_occupancy_tokens,
+                    );
+                }
+            }
+            carried.clear_reading();
+            carried_reading_at = None;
+        }
+        let close_evidence = input
+            .observation
+            .compaction_evidence
+            .filter(|evidence| !evidence.is_empty())
+            .or_else(|| {
+                input.observation.retired_context_tokens.and_then(
+                    crate::agents::context::reading::RetiredReading::from_occupancy_tokens,
+                )
+            });
+        let activated = opener_evidence
+            .map(|opener| d_evidence.map_or(opener, |d| opener.enrich_call_from(d)))
+            .or(d_evidence)
+            .or(close_evidence)
+            .or_else(|| {
+                state
+                    .effective_retired_reading()
+                    .or(prior_unmeasured_estimate)
+            });
+        state.retired_reading = activated;
+        state.retired_context_tokens = activated.and_then(|retired| retired.occupancy_tokens);
+    }
     let mut observed_usage = input.observation.usage.clone();
-    if state.retired_context_tokens.is_some()
-        && observed_usage.context_used_tokens() == state.retired_context_tokens
+    if observed_usage.reading().is_some()
+        && carried_reading_at.is_some_and(|at| input.event.timestamp < at)
     {
-        clear_current_window(&mut observed_usage);
+        observed_usage.clear_reading();
+    }
+    if let Some(retired) = state.effective_retired_reading()
+        && let Some(reading) = observed_usage.reading()
+    {
+        match retired.filter_reading(reading) {
+            None => observed_usage.clear_reading(),
+            Some(filtered) if filtered != reading => {
+                observed_usage.write_reading_with_legacy(
+                    filtered,
+                    None,
+                    observed_usage.context_pct,
+                );
+            }
+            Some(_) => {}
+        }
+    }
+    state.compacted_unmeasured |= retires_usage || linked_continuation;
+    if state.compacted_unmeasured
+        && observed_usage
+            .reading()
+            .is_some_and(|reading| !reading.is_nonzero())
+    {
+        observed_usage.clear_reading();
     }
     if let Some(mark) = &mut state.soft_compact
         && mark.compactions.is_some()
@@ -1507,14 +1557,18 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
             mark.low_water_pct = Some(mark.low_water_pct.map_or(pct, |low| low.min(pct)));
         }
     }
-    state.compacted_unmeasured |= retires_usage || linked_continuation;
-    if observed_usage
-        .input_context_tokens()
-        .is_some_and(|input| input > 0)
-    {
+    if observed_usage.reading().is_some_and(|reading| {
+        reading.is_measured() && reading.call().is_some_and(|call| !call.is_zero_input())
+    }) {
         state.compacted_unmeasured = false;
     }
+    let incoming_has_reading = observed_usage.reading().is_some();
     let usage = observed_usage.merge(carried_usage.as_ref(), default_window);
+    state.usage_reading_at = if incoming_has_reading {
+        Some(input.event.timestamp)
+    } else {
+        carried_reading_at
+    };
     // Established lineage stays authoritative. The explicit adoption event is
     // the one path that converts a provisional root after provider evidence
     // became readable later than the child's own hooks.

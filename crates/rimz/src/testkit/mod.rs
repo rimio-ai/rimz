@@ -1086,6 +1086,7 @@ pub mod fleet {
             origin: None,
             compacted_from: None,
             retired_context_tokens: None,
+            compaction_evidence: None,
             usage: crate::agents::AgentUsageSummary::default(),
             pane_id: None,
             pane_stamp: None,

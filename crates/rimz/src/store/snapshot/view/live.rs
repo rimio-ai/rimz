@@ -918,6 +918,7 @@ fn merge_bound_local_session(
                 state.prompt = None;
                 state.prompt_wake_only = false;
                 state.usage.clear_reading();
+                state.usage_reading_at = None;
                 state.turn_started_at = None;
                 state.user_turn_started_at = None;
                 state.keepalive_since = None;
@@ -960,19 +961,26 @@ fn apply_local_lifecycle(
         state.observe_prompt(prompt, crate::store::message::prompt_is_wake_only(prompt));
     }
     if let Some(context_pct) = projection.context_pct {
-        let mut local_usage = crate::agents::AgentUsageSummary {
-            context_pct: Some(context_pct),
-            ..Default::default()
-        };
-        crate::agents::context::reading::normalize_usage_with_shim(
-            observation.kind.as_str(),
-            crate::agents::context::reading::ReadingChannel::Local,
-            &mut local_usage,
-            effective_activity,
-        );
-        state.usage = local_usage.merge(Some(&state.usage), None);
+        if !state
+            .usage_reading_at
+            .is_some_and(|at| effective_activity < at)
+        {
+            let mut local_usage = crate::agents::AgentUsageSummary {
+                context_pct: Some(context_pct),
+                ..Default::default()
+            };
+            crate::agents::context::reading::normalize_usage_with_shim(
+                observation.kind.as_str(),
+                crate::agents::context::reading::ReadingChannel::Local,
+                &mut local_usage,
+                effective_activity,
+            );
+            state.usage = local_usage.merge(Some(&state.usage), None);
+            state.usage_reading_at = Some(effective_activity);
+        }
     } else {
         state.usage.clear_reading();
+        state.usage_reading_at = None;
     }
     state.waiting_since = projection
         .waiting_since

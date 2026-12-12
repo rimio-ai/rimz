@@ -49,6 +49,7 @@ fn registered_observation(agent_id: &str) -> AgentLifecycleObservation {
         origin: None,
         compacted_from: None,
         retired_context_tokens: None,
+        compaction_evidence: None,
         usage: rimz::agents::AgentUsageSummary::default(),
         pane_id: None,
         pane_stamp: None,

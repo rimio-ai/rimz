@@ -2046,7 +2046,7 @@ fn apply_observation_marks_provider_and_call_and_preserves_newer_hook_reading() 
             context_window_size: Some(1_000_000),
             used_percentage: Some(5),
             current_context_tokens: Some(occ),
-            current_usage: Some(split.clone()),
+            current_usage: Some(split),
             ..AgentTokenUsage::default()
         });
         write(&runtime, kind, "sess-pair", &pushed, None, false).unwrap();

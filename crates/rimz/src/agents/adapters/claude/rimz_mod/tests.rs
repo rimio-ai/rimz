@@ -682,7 +682,7 @@ fn extreme_token_counts_saturate_in_step_and_tail_readings() {
             step_tokens.current_context_tokens,
             step_tokens.current_usage
         ),
-        (Some(u64::MAX), expected.clone())
+        (Some(u64::MAX), expected)
     );
 
     let tail_line =
