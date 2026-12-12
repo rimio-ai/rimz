@@ -1,10 +1,3 @@
-//! Child process lifecycle helpers. Long-lived RimZ processes hand
-//! fire-and-forget children to the global reaper and supervise foreground
-//! children with event-driven exit and signal waits. A child that outlives an
-//! agent's call gets the user's temp environment back, not the agent's unit.
-//! A change that moves a child onto another spawn path keeps every `Command`
-//! setting the old path made: session, process group, stdin, and environment.
-
 use std::ffi::OsStr;
 use std::io;
 use std::process::{Child, Command, Stdio};
@@ -44,7 +37,6 @@ pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
     cmd
 }
 
-/// Clear inherited environment while preserving this process's LLVM profile path.
 pub fn clear_env_preserving_coverage(command: &mut Command) {
     command.env_clear();
     if let Some(profile) = crate::utils::env::process::var_os("LLVM_PROFILE_FILE") {
@@ -52,7 +44,6 @@ pub fn clear_env_preserving_coverage(command: &mut Command) {
     }
 }
 
-/// A line-boundary stderr tail with an 8 KiB text budget.
 #[derive(Default)]
 pub struct StderrTail {
     bytes: Vec<u8>,
@@ -82,7 +73,6 @@ impl StderrTail {
         if text.len() <= TAIL_BYTES {
             return text.into_owned();
         }
-        // Lossy replacement can expand invalid bytes beyond the byte budget.
         let excess = text.len() - TAIL_BYTES;
         let start = text.as_bytes()[excess..]
             .iter()
@@ -98,12 +88,6 @@ static REAPER_INIT: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 static REAPER_STARTS: AtomicUsize = AtomicUsize::new(0);
 
-/// Keep cleanup signals pending across an image handoff and out of worker threads.
-///
-/// A thread started, or a child spawned, while this mask is held inherits it:
-/// std's `Command` keeps the parent's signal mask. Unblock before spawning
-/// anything that must receive `SIGINT`, `SIGHUP`, or `SIGTERM`, or unblock at
-/// the child's entry.
 pub struct CleanupSignalMask {
     previous: nix::sys::signal::SigSet,
 }
@@ -145,12 +129,6 @@ impl Drop for CleanupSignalMask {
     }
 }
 
-/// Adopt an inherited raw file descriptor as a close-on-exec [`std::os::fd::OwnedFd`]
-/// without `unsafe`, transferring it over a local `SCM_RIGHTS` socket pair.
-///
-/// Closes `inherited` only on success; on error `inherited` remains open so a
-/// caller holding a lease across an exec handoff can keep it alive until
-/// replacement completes, or close it itself.
 pub fn adopt_inherited_fd(inherited: std::os::fd::RawFd) -> io::Result<std::os::fd::OwnedFd> {
     adopt_inherited_fd_with(inherited, std::os::unix::net::UnixStream::pair)
 }
@@ -236,7 +214,6 @@ fn adopt_inherited_fd_matching(
     Ok(Some(fd))
 }
 
-/// A child whose exit can wake an event-driven supervisor.
 pub struct SupervisedChild {
     pid: u32,
     status: Arc<Mutex<Option<io::Result<std::process::ExitStatus>>>>,
@@ -244,7 +221,6 @@ pub struct SupervisedChild {
 }
 
 impl SupervisedChild {
-    /// Adopt the child retained across a same-process exec.
     pub fn adopt_pid(pid: u32, wake: Sender<()>) -> Self {
         Self::adopt_target(pid, WaitTarget::Pid(pid), wake)
     }
@@ -278,12 +254,10 @@ impl SupervisedChild {
         }
     }
 
-    /// Move `child` into a waiter thread and notify `wake` when it exits.
     pub fn adopt(child: Child, wake: Sender<()>) -> Self {
         Self::adopt_target(child.id(), WaitTarget::Child(child), wake)
     }
 
-    /// Check whether the child has exited without blocking.
     pub fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
         let status = match self.status.lock() {
             Ok(status) => status,
@@ -296,14 +270,12 @@ impl SupervisedChild {
         }
     }
 
-    /// Ask the child to terminate.
     pub fn signal_term(&mut self) {
         signal_term_with_scope(self.pid, crate::proc::cgroup::scope_of(self.pid), |pid| {
             signal_child(pid, ChildSignal::Term)
         });
     }
 
-    /// Force the child to exit.
     pub fn signal_kill(&mut self) {
         signal_child(self.pid, ChildSignal::Kill);
     }
@@ -373,7 +345,6 @@ fn wait_pid(pid: u32) -> io::Result<std::process::ExitStatus> {
     }
 }
 
-/// Deliver each process signal to an event-driven supervisor's callback.
 pub fn register_signal_wake(
     signals: Vec<i32>,
     mut on_signal: impl FnMut(i32) + Send + 'static,
@@ -390,13 +361,6 @@ pub fn register_signal_wake(
     Ok(())
 }
 
-/// Reap, on a thread of its own, every child this process has when it calls
-/// this: the children an earlier image of the same process spawned before it
-/// replaced itself in place, whose `Child` handles that image's reaper lost in
-/// the exec. Call it before this image spawns a child, so it takes no
-/// `Child`'s status from under its handle. Off Linux nothing reaps them: each
-/// one that ends stays a zombie under this process until it exits, and only
-/// then does `init` reap it.
 pub(crate) fn reap_inherited_children() {
     #[cfg(target_os = "linux")]
     reap_inherited_linux_children();
@@ -443,7 +407,6 @@ fn reap_inherited_linux_children() {
     }
 }
 
-/// Block until an event arrives or the optional deadline expires.
 pub fn wait_wake(rx: &Receiver<()>, deadline: Option<Instant>) {
     let timeout = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
 
@@ -473,7 +436,6 @@ fn signal_child(pid: u32, signal: ChildSignal) {
     let _ = kill(Pid::from_raw(pid as i32), signal);
 }
 
-/// SIGTERM a process only while its durable start token still identifies it.
 pub fn signal_process_term(pid: u32, expected_start: Option<&str>) -> bool {
     if crate::proc::process_liveness(pid, expected_start) != crate::proc::ProcessLiveness::Live {
         return false;
@@ -482,31 +444,16 @@ pub fn signal_process_term(pid: u32, expected_start: Option<&str>) -> bool {
     true
 }
 
-/// The `TMPDIR` a launch replaced with the agent's temp unit, kept so a child
-/// that outlives the agent's call gets the user's value instead. Present and
-/// empty means the user had none; absent means the process is not in an
-/// agent's tree.
 pub(crate) const USER_TMPDIR_ENV: &str = "RIMZ_USER_TMPDIR";
-
-/// The provider temp-root keys a launch pointed at the agent's temp unit,
-/// space-separated, so the restore can drop them beside `TMPDIR` without
-/// naming any provider.
 pub(crate) const TEMP_ROOT_KEYS_ENV: &str = "RIMZ_TEMP_ROOT_KEYS";
 pub(crate) const LAUNCH_ANSWERS_ENV: &str = "RIMZ_LAUNCH_ANSWERS";
 
-/// The user's temp environment for a child spawned from an agent's tree.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct UserTempEnv<'a> {
-    /// The `TMPDIR` to set; `None` removes it.
     pub(crate) tmpdir: Option<&'a str>,
-    /// The listed temp-root keys and both save variables, none of which may
-    /// reach the child.
     pub(crate) removed: Vec<&'a str>,
 }
 
-/// Decide the user's temp environment from the caller's saved `TMPDIR`
-/// ([`USER_TMPDIR_ENV`]) and temp-root key list ([`TEMP_ROOT_KEYS_ENV`]).
-/// `None` means the caller is not in an agent's tree: leave the child alone.
 pub(crate) fn user_temp_env<'a>(
     saved: Option<&'a str>,
     temp_root_keys: Option<&'a str>,
@@ -522,9 +469,6 @@ pub(crate) fn user_temp_env<'a>(
     })
 }
 
-/// Give `cmd` the user's temp environment, as `user_temp_env` decides from
-/// this process's save variables, so a child that outlives the agent's call
-/// never carries the agent's temp unit, which GC removes after its owner ends.
 pub fn restore_user_temp_env(cmd: &mut Command) {
     apply_user_temp_env(
         cmd,
@@ -553,13 +497,8 @@ pub(crate) fn anchor_detached_command<'a>(
     cmd.current_dir(&runtime.shared_root)
 }
 
-/// Render one typed hidden-agent-helper request as a single JSON argv value.
-/// Tests invoke a hidden helper through this function, often with the verb on
-/// its own line, so a grep for `"agents", "<verb>"` misses them; find a helper's
-/// test callers with `rg -l -U 'agent_helper_argv\(\s*"<verb>"' crates/rimz/tests`.
 pub fn agent_helper_argv<T: Serialize>(verb: &str, request: &T) -> Vec<String> {
-    // These internal request types contain only scalar values and cannot fail
-    // JSON serialization.
+    // Request types hold JSON-safe fields, and their paths come from UTF-8 strings.
     let request = serde_json::to_string(request)
         .expect("scalar hidden-agent-helper request serializes as JSON");
     vec![
@@ -570,8 +509,6 @@ pub fn agent_helper_argv<T: Serialize>(verb: &str, request: &T) -> Vec<String> {
     ]
 }
 
-/// Spawn one detached RimZ helper. Unit tests compile the exact command but
-/// suppress the subprocess centrally so policy tests cannot leak helpers.
 pub(crate) fn spawn_detached_rimz<I, S>(
     runtime: &RuntimePaths,
     args: I,
@@ -609,12 +546,9 @@ where
 
 #[cfg(test)]
 thread_local! {
-    /// Set by a test whose suppressed `spawn_detached_rimz` calls must fail on this thread.
     pub(crate) static FAIL_DETACHED_RIMZ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Spawn a detached program in its own process group. Unit tests suppress the
-/// subprocess and return no pid.
 pub(crate) fn spawn_detached_program(
     program: &OsStr,
     args: &[std::ffi::OsString],
@@ -642,16 +576,6 @@ pub(crate) fn spawn_detached_program(
     }
 }
 
-/// Spawn a configured command and hand its `Child` to the global reaper so the
-/// exited helper is `wait()`ed and never lingers as a zombie under a long-lived
-/// parent. Stdio starts null; `configure` sets arguments, environment and logs.
-/// It may run twice when a scope spawn fails, preserving configuration on retry.
-/// `label` is a static tag for tracing. Returns the spawned pid. The child
-/// gets the user's temp environment ([`restore_user_temp_env`]), since it
-/// outlives the call that starts it. The child stays in the caller's process
-/// group. A helper that must outlive the pane its caller runs in sets
-/// `process_group(0)` in `configure`, as `workflow::engine::spawn`, the
-/// signal wake of workflows and the exec wrapper's worktree cleanup do.
 pub fn spawn_detached_reaped(
     program: impl AsRef<OsStr>,
     configure: impl FnMut(&mut Command) -> io::Result<()>,
@@ -664,13 +588,8 @@ pub fn spawn_detached_reaped(
     spawn_detached_with(program.as_ref(), configure, label, prefix.as_deref())
 }
 
-/// Ten times systemd's default weight: the drainer outranks busy siblings in
-/// `app.slice` without starving interactive agents. Helpers its apply worker
-/// spawns, a signal-fired loop run among them, inherit the scope and its weight.
 const DRAINER_SCOPE_PROPERTIES: [&str; 2] = ["-p", "CPUWeight=1000"];
 
-/// [`spawn_detached_reaped`] for the hook drainer, which on Linux requests its
-/// own weighted helper scope from every spawner, with the same plain fallback.
 pub(crate) fn spawn_hook_drainer(
     program: impl AsRef<OsStr>,
     configure: impl FnMut(&mut Command) -> io::Result<()>,
@@ -801,8 +720,6 @@ fn scope_argv(properties: &[&str]) -> Vec<String> {
     argv
 }
 
-/// Place `command` in a new session before exec so the child leads its own
-/// session and process group with no controlling terminal.
 pub(crate) fn new_session(command: &mut Command) {
     use std::os::unix::process::CommandExt as _;
 
@@ -816,8 +733,6 @@ pub(crate) fn new_session(command: &mut Command) {
     }
 }
 
-/// [`spawn_detached_reaped`] without the temp restore, for a child that runs
-/// the agent's own command and so keeps the agent's temp unit.
 pub(crate) fn spawn_detached_reaped_as_agent(
     cmd: &mut Command,
     label: &'static str,
