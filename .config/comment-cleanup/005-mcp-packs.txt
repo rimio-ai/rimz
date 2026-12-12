@@ -1,2 +1,0 @@
-crates/rimz/src/mcp
-crates/rimz/src/packs
