@@ -39,6 +39,7 @@ pub(super) struct ScannedProject {
     pub items: BTreeMap<ItemId, ScannedItem>,
     pub unreadable_scopes: BTreeMap<ItemKind, String>,
     pub config_doc: Option<toml::Value>,
+    pub config_diagnosis: Option<ConfigFileDiagnosis>,
     pub definitions: Vec<String>,
     pub workflow_folders: BTreeMap<String, PathBuf>,
     pub refused_workflows: BTreeMap<String, String>,
@@ -171,6 +172,7 @@ fn scan_config_items(project_root: &Path, config_root: &Path, scanned: &mut Scan
             let diagnosis = ConfigFileDiagnosis::from_toml_de(&config_path, &text, &source);
             let detail = crate::packs::one_line(&diagnosis.summary());
             let reason = format!("cannot parse {}: {detail}", display_path(&config_path),);
+            scanned.config_diagnosis = Some(diagnosis);
             mark_config_scope_unreadable(scanned, &config_path, &detail, reason);
             return;
         }

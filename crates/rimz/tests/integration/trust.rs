@@ -57,7 +57,7 @@ fn empty_dir_grant_is_machine_wide_and_preserves_project_trust() {
         .success();
     let output = command().args(["trust", "--json"]).output().unwrap();
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["state"], "untrusted");
+    assert_eq!(report["items"][0]["state"], "new", "{report}");
     for row in report["empty_dir"].as_array().unwrap() {
         assert_eq!(row["state"], "decided");
     }
@@ -422,7 +422,7 @@ fn trust_status_json_emits_canonical_fields() {
     );
     let stdout = String::from_utf8(output.stdout).expect("utf8");
     let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("parse json");
-    assert_eq!(parsed["state"], "untrusted");
+    assert!(parsed.get("state").is_none(), "{parsed}");
     assert!(parsed["record_dir"].is_string());
     assert!(parsed["warnings"].is_array());
     assert!(parsed["granted_at"].is_null());
@@ -512,7 +512,7 @@ fn folder_trust_status_grant_and_revoke_scope() {
     let output = command().args(["trust", "--json"]).output().unwrap();
     assert!(output.status.success());
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["state"], "untrusted");
+    assert_eq!(report["items"][0]["state"], "new", "{report}");
     assert_eq!(report["agents"][0]["kind"], "codex");
     assert_eq!(report["agents"][0]["state"], "undecided");
     for retired in [
@@ -536,7 +536,7 @@ fn folder_trust_status_grant_and_revoke_scope() {
     let output = command().args(["trust", "--json"]).output().unwrap();
     assert!(output.status.success());
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["state"], "untrusted");
+    assert_eq!(report["items"][0]["state"], "new", "{report}");
     assert_eq!(report["agents"][0]["state"], "undecided");
     command()
         .args(["trust", "grant"])
@@ -1284,7 +1284,6 @@ fn workflow_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclusio
         .unwrap();
     assert!(output.status.success());
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["state"], "untrusted", "{report}");
     assert_eq!(report["workflows"], serde_json::json!(["ship"]), "{report}");
     assert_eq!(report["items"][0]["id"], "workflow:ship", "{report}");
     assert_eq!(report["items"][0]["state"], "new", "{report}");
@@ -1338,7 +1337,7 @@ fn workflow_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclusio
         .unwrap();
     assert!(home_override.status.success());
     let home_report: serde_json::Value = serde_json::from_slice(&home_override.stdout).unwrap();
-    assert_eq!(home_report["state"], "no_config", "{home_report}");
+    assert_eq!(home_report["items"], serde_json::json!([]), "{home_report}");
     assert_eq!(
         home_report["workflows"],
         serde_json::json!([]),
@@ -1820,7 +1819,6 @@ fn definitions_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclu
         .unwrap();
     assert!(output.status.success());
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["state"], "untrusted", "{report}");
     assert_eq!(
         report["definitions"],
         serde_json::json!(["agents/coder.md"]),
@@ -1873,7 +1871,7 @@ fn definitions_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclu
         .unwrap();
     assert!(home_override.status.success());
     let home_report: serde_json::Value = serde_json::from_slice(&home_override.stdout).unwrap();
-    assert_eq!(home_report["state"], "no_config", "{home_report}");
+    assert_eq!(home_report["items"], serde_json::json!([]), "{home_report}");
     assert_eq!(
         home_report["definitions"],
         serde_json::json!([]),
@@ -2265,17 +2263,25 @@ fn trust_status_and_grant_warn_on_ignored_keys_refused_tasks_and_unreadable_file
     );
     assert!(grant_out.contains("warnings:"), "{grant_out}");
     assert_all_warnings(&grant_out, "human grant");
-    let expected_state_after_grant = if cfg!(unix) {
-        rimz::trust::TrustState::Stale
-    } else {
-        rimz::trust::TrustState::Trusted
-    };
+    let after_grant = rimz::trust::status_with_roots(&env.project_root, &env.rimz_home()).unwrap();
     assert_eq!(
-        rimz::trust::status_with_roots(&env.project_root, &env.rimz_home())
-            .unwrap()
-            .state,
-        expected_state_after_grant,
+        after_grant
+            .items
+            .iter()
+            .find(|item| item.id == rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "healthy"))
+            .map(|item| item.state),
+        Some(rimz::trust::ItemState::Granted),
     );
+    if cfg!(unix) {
+        assert!(
+            after_grant
+                .items
+                .iter()
+                .any(|item| item.state == rimz::trust::ItemState::Unreadable),
+            "{:?}",
+            after_grant.items
+        );
+    }
 
     env.rimz().args(["trust", "revoke"]).assert().success();
     let grant_json_out = env
@@ -2290,8 +2296,13 @@ fn trust_status_and_grant_warn_on_ignored_keys_refused_tasks_and_unreadable_file
     );
     let grant_json: Value = serde_json::from_slice(&grant_json_out.stdout).unwrap();
     assert_eq!(
-        grant_json["state"],
-        expected_state_after_grant.as_str(),
+        grant_json["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "task:healthy")
+            .unwrap()["state"],
+        "granted",
         "{grant_json}"
     );
     let grant_keys: std::collections::BTreeSet<_> =
@@ -2355,7 +2366,6 @@ fn trust_grant_and_revoke_accept_single_item_selector_and_reject_invalid_selecto
         String::from_utf8_lossy(&granted.stderr)
     );
     let report: serde_json::Value = serde_json::from_slice(&granted.stdout).unwrap();
-    assert_eq!(report["state"], "stale", "{report}");
     let items = report["items"].as_array().unwrap();
     assert_eq!(
         items
@@ -2387,7 +2397,6 @@ fn trust_grant_and_revoke_accept_single_item_selector_and_reject_invalid_selecto
         .unwrap();
     assert!(revoked.status.success());
     let report: serde_json::Value = serde_json::from_slice(&revoked.stdout).unwrap();
-    assert_eq!(report["state"], "stale", "{report}");
     let items = report["items"].as_array().unwrap();
     assert_eq!(
         items
@@ -2424,7 +2433,6 @@ fn legacy_trust_toml_grants_nothing_warns_once_and_is_removed() {
         .unwrap();
     assert!(first.status.success());
     let first_json: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
-    assert_eq!(first_json["state"], "untrusted", "{first_json}");
     assert_eq!(first_json["items"][0]["state"], "new", "{first_json}");
     assert!(
         first_json["warnings"]
@@ -2522,7 +2530,6 @@ fn removed_items_show_as_removed_and_grant_all_cleans_them() {
         .unwrap();
     assert!(status.status.success());
     let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
-    assert_eq!(report["state"], "stale", "{report}");
     assert_eq!(
         report["items"]
             .as_array()
@@ -2547,7 +2554,14 @@ fn removed_items_show_as_removed_and_grant_all_cleans_them() {
         .unwrap();
     assert!(cleaned.status.success());
     let report: serde_json::Value = serde_json::from_slice(&cleaned.stdout).unwrap();
-    assert_eq!(report["state"], "trusted", "{report}");
+    assert!(
+        report["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["state"] == "granted"),
+        "{report}"
+    );
     assert!(
         !report["items"]
             .as_array()

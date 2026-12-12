@@ -1072,53 +1072,62 @@ struct ProjectTrustCopy {
     decline_line: &'static str,
 }
 
-fn project_trust_copy(offer: &rimz::trust::BirthPromptOffer) -> ProjectTrustCopy {
-    match (
-        offer.has_config,
-        !offer.summary.definitions.is_empty(),
-        !offer.summary.workflows.is_empty(),
-    ) {
+fn project_trust_copy(offer: &rimz::trust::TrustOffer) -> ProjectTrustCopy {
+    use rimz::trust::ItemKind;
+
+    let has_config = offer.items.iter().any(|item| item.id.kind.is_config_item());
+    let has_definitions = offer.items.iter().any(|item| {
+        matches!(
+            item.id.kind,
+            ItemKind::Agent | ItemKind::Subagent | ItemKind::Team | ItemKind::Trait
+        )
+    });
+    let has_workflows = offer
+        .items
+        .iter()
+        .any(|item| item.id.kind == ItemKind::Workflow);
+    match (has_config, has_definitions, has_workflows) {
         (false, true, false) => ProjectTrustCopy {
             header: "This project ships definitions in .rimz/ that stay inert",
-            question: "Trust this project's definitions on this machine?",
-            granted_notice: "rimz: trusted — repository definitions are now active.",
-            decline_line: "RimZ won't ask again until its .rimz/ definitions change.",
+            question: "Trust these project definitions on this machine?",
+            granted_notice: "rimz: granted — shown repository definitions are now active.",
+            decline_line: "RimZ won't ask again until pending items change.",
         },
         (false, true, true) => ProjectTrustCopy {
             header: "This project ships definitions and workflows in .rimz/ that stay inert",
-            question: "Trust this project's definitions and workflows on this machine?",
-            granted_notice: "rimz: trusted — repository definitions and workflows are now active.",
-            decline_line: "RimZ won't ask again until its .rimz/ definitions or workflows change.",
+            question: "Trust these project definitions and workflows on this machine?",
+            granted_notice: "rimz: granted — shown repository definitions and workflows are now active.",
+            decline_line: "RimZ won't ask again until pending items change.",
         },
         (false, false, _) => ProjectTrustCopy {
             header: "This project ships workflows in .rimz/workflows/ that stay inert",
-            question: "Trust this project's workflows on this machine?",
-            granted_notice: "rimz: trusted — repository workflows are now active.",
-            decline_line: "RimZ won't ask again until .rimz/workflows/ changes.",
+            question: "Trust these project workflows on this machine?",
+            granted_notice: "rimz: granted — shown repository workflows are now active.",
+            decline_line: "RimZ won't ask again until pending items change.",
         },
         (true, true, true) => ProjectTrustCopy {
             header: "This project ships .rimz/config.toml, definitions, and workflows in .rimz/ that stay inert",
-            question: "Trust this project's config, definitions, and workflows on this machine?",
-            granted_notice: "rimz: trusted — scheduled loops, project config, repository definitions, and workflows are now active.",
-            decline_line: "RimZ won't ask again until .rimz/config.toml, its .rimz/ definitions, or .rimz/workflows/ change.",
+            question: "Trust these project config items, definitions, and workflows on this machine?",
+            granted_notice: "rimz: granted — shown project items are now active.",
+            decline_line: "RimZ won't ask again until pending items change.",
         },
         (true, true, false) => ProjectTrustCopy {
             header: "This project ships .rimz/config.toml and definitions in .rimz/ that stay inert",
-            question: "Trust this project's config and definitions on this machine?",
-            granted_notice: "rimz: trusted — scheduled loops, project config, and repository definitions are now active.",
-            decline_line: "RimZ won't ask again until .rimz/config.toml or its .rimz/ definitions change.",
+            question: "Trust these project config items and definitions on this machine?",
+            granted_notice: "rimz: granted — shown project items are now active.",
+            decline_line: "RimZ won't ask again until pending items change.",
         },
         (true, false, true) => ProjectTrustCopy {
             header: "This project ships .rimz/config.toml and .rimz/workflows/ that stay inert",
-            question: "Trust this project's config and workflows on this machine?",
-            granted_notice: "rimz: trusted — scheduled loops, project config, and repository workflows are now active.",
-            decline_line: "RimZ won't ask again until .rimz/config.toml or .rimz/workflows/ changes.",
+            question: "Trust these project config items and workflows on this machine?",
+            granted_notice: "rimz: granted — shown project items are now active.",
+            decline_line: "RimZ won't ask again until pending items change.",
         },
         (true, false, false) => ProjectTrustCopy {
             header: "This project ships .rimz/config.toml with config that stays inert",
-            question: "Trust this project's config on this machine?",
-            granted_notice: "rimz: trusted — scheduled loops and project config are now active.",
-            decline_line: "RimZ won't ask again until .rimz/config.toml changes.",
+            question: "Trust these project config items on this machine?",
+            granted_notice: "rimz: granted — shown project items are now active.",
+            decline_line: "RimZ won't ask again until pending items change.",
         },
     }
 }
@@ -1141,7 +1150,8 @@ fn prompt_project_trust(project_root: &Path) {
             return;
         }
     };
-    if matches!(rimz::trust::consume_legacy_notice(project_root), Ok(true))
+    if offer.legacy_notice_due
+        && matches!(rimz::trust::consume_legacy_notice(project_root), Ok(true))
         && let Err(err) = write_project_trust_notice(&[rimz::trust::LEGACY_TRUST_NOTICE])
     {
         tracing::warn!(error = %err, "legacy trust notice failed");
@@ -1152,7 +1162,7 @@ fn prompt_project_trust(project_root: &Path) {
     }
     let copy = project_trust_copy(&offer);
     match confirm_with_default(copy.question, false) {
-        Ok(true) => match rimz::trust::grant(project_root) {
+        Ok(true) => match rimz::trust::grant_offer(&offer) {
             Ok(_) => {
                 if let Err(err) = write_project_trust_notice(&[copy.granted_notice]) {
                     tracing::warn!(error = %err, "trust grant notice failed");
@@ -1176,7 +1186,7 @@ fn prompt_project_trust(project_root: &Path) {
                 tracing::warn!(error = %err, "recording trust decline failed");
             }
             if let Err(err) = write_project_trust_notice(&[
-                "rimz: left untrusted; run `rimz trust grant` when ready.",
+                "rimz: left held; run `rimz trust grant` when ready.",
                 copy.decline_line,
             ]) {
                 tracing::warn!(error = %err, "trust decline notice failed");
@@ -1186,40 +1196,18 @@ fn prompt_project_trust(project_root: &Path) {
     }
 }
 
-fn write_project_trust_offer(offer: &rimz::trust::BirthPromptOffer) -> std::io::Result<()> {
+fn write_project_trust_offer(offer: &rimz::trust::TrustOffer) -> std::io::Result<()> {
     let mut out = render::err();
     write_project_trust_offer_to(&mut out, offer)
 }
 
 fn write_project_trust_offer_to(
     out: &mut impl Write,
-    offer: &rimz::trust::BirthPromptOffer,
+    offer: &rimz::trust::TrustOffer,
 ) -> std::io::Result<()> {
-    let summary = &offer.summary;
     writeln!(out, "{}", project_trust_copy(offer).header)?;
-    writeln!(out, "until you trust it on this machine:")?;
-    write_project_trust_list(&mut *out, "loop tasks", &summary.task_names)?;
-    write_project_trust_list(&mut *out, "env for", &summary.env_agents)?;
-    write_project_trust_list(&mut *out, "accounts", &summary.accounts)?;
-    write_project_trust_list(&mut *out, "language servers", &summary.lsp_servers)?;
-    write_project_trust_list(&mut *out, "definitions", &summary.definitions)?;
-    write_project_trust_list(&mut *out, "workflows", &summary.workflows)?;
-    Ok(())
-}
-
-fn write_project_trust_list(
-    out: &mut impl Write,
-    label: &str,
-    values: &[String],
-) -> std::io::Result<()> {
-    if values.is_empty() {
-        return Ok(());
-    }
-    writeln!(
-        out,
-        "  {label}: {}",
-        rimz::packs::one_line(&values.join(", "))
-    )
+    writeln!(out, "until you trust them on this machine:")?;
+    crate::cli::trust::render_items(out, &offer.items, render::terminal_columns(100))
 }
 
 fn write_project_trust_notice(lines: &[&str]) -> std::io::Result<()> {

@@ -1182,62 +1182,70 @@ pub(super) fn collect_plugins() -> Vec<PluginRow> {
         .collect()
 }
 
-/// Project-trust state. `Stale` is the case worth seeing: the executable surface
-/// drifted since the last grant, so command-running fields are inert until
-/// `rimz trust grant` runs again.
 pub(super) fn collect_trust(ws: &rimz::ResolvedWorkspace) -> Probe<Trust> {
     match trust::status(&ws.project_root) {
         Ok(report) => {
-            let (mut definition_errors, mut workflow_definition_errors) =
-                if report.state == trust::TrustState::Trusted {
-                    let machine = rimz::config::MachineConfig::load_lenient();
-                    match rimz::config::effective::load(&machine, &ws.project_root) {
-                        Ok(effective) => (
-                            effective
-                                .project_definition_errors()
-                                .iter()
-                                .map(|error| {
-                                    let display = error
-                                        .path
-                                        .strip_prefix(&ws.project_root)
-                                        .unwrap_or(&error.path)
-                                        .display()
-                                        .to_string();
-                                    let path = rimz::packs::one_line(&display);
-                                    super::model::ProjectDefinitionError {
-                                        path: (path != ".rimz/config.toml").then_some(path),
-                                        detail: rimz::packs::one_line(&error.to_string()),
-                                    }
-                                })
-                                .collect(),
-                            effective
-                                .repo_workflow_definition_errors()
-                                .iter()
-                                .map(|error| {
-                                    let display = error
-                                        .path
-                                        .strip_prefix(&ws.project_root)
-                                        .unwrap_or(&error.path)
-                                        .display()
-                                        .to_string();
-                                    super::model::WorkflowDefinitionError {
-                                        path: rimz::packs::one_line(&display),
-                                        message: rimz::packs::one_line(&error.message),
-                                    }
-                                })
-                                .collect(),
-                        ),
-                        Err(error) => (
-                            vec![super::model::ProjectDefinitionError {
-                                path: None,
-                                detail: error.to_string(),
-                            }],
-                            Vec::new(),
-                        ),
-                    }
-                } else {
-                    (Vec::new(), Vec::new())
+            if report.items.is_empty()
+                && let Some(diagnosis) = report.config_diagnosis
+            {
+                return Probe::Unavailable {
+                    error: format!("{}; fix: {}", diagnosis.summary(), diagnosis.fix()),
+                    diagnosis: Some(diagnosis),
                 };
+            }
+            let (mut definition_errors, mut workflow_definition_errors) = if report
+                .items
+                .iter()
+                .any(|item| item.state == trust::ItemState::Granted)
+            {
+                let machine = rimz::config::MachineConfig::load_lenient();
+                match rimz::config::effective::load(&machine, &ws.project_root) {
+                    Ok(effective) => (
+                        effective
+                            .project_definition_errors()
+                            .iter()
+                            .map(|error| {
+                                let display = error
+                                    .path
+                                    .strip_prefix(&ws.project_root)
+                                    .unwrap_or(&error.path)
+                                    .display()
+                                    .to_string();
+                                let path = rimz::packs::one_line(&display);
+                                super::model::ProjectDefinitionError {
+                                    path: (path != ".rimz/config.toml").then_some(path),
+                                    detail: rimz::packs::one_line(&error.to_string()),
+                                }
+                            })
+                            .collect(),
+                        effective
+                            .repo_workflow_definition_errors()
+                            .iter()
+                            .map(|error| {
+                                let display = error
+                                    .path
+                                    .strip_prefix(&ws.project_root)
+                                    .unwrap_or(&error.path)
+                                    .display()
+                                    .to_string();
+                                super::model::WorkflowDefinitionError {
+                                    path: rimz::packs::one_line(&display),
+                                    message: rimz::packs::one_line(&error.message),
+                                }
+                            })
+                            .collect(),
+                    ),
+                    Err(error) => (
+                        vec![super::model::ProjectDefinitionError {
+                            path: None,
+                            detail: error.to_string(),
+                        }],
+                        Vec::new(),
+                    ),
+                }
+            } else {
+                (Vec::new(), Vec::new())
+            };
             for file in &report.unreadable_files {
                 let display = file
                     .path
@@ -1266,8 +1274,20 @@ pub(super) fn collect_trust(ws: &rimz::ResolvedWorkspace) -> Probe<Trust> {
                     });
                 }
             }
+            let items = report
+                .items
+                .into_iter()
+                .map(|item| super::model::TrustItem {
+                    id: item.id.selector(),
+                    kind: item.id.kind,
+                    name: item.id.name,
+                    state: item.state,
+                    granted_at: item.granted_at.map(|at| at.to_string()),
+                    reason: item.reason,
+                })
+                .collect();
             Probe::Ready(Trust {
-                state: report.state,
+                items,
                 granted_at: report.granted_at.map(|at| at.to_string()),
                 definitions: report.definitions,
                 definition_errors,

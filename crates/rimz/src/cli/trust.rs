@@ -355,7 +355,6 @@ struct ItemReportJson<'a> {
 struct ReportJson<'a> {
     agents: Vec<folder_trust::Row>,
     empty_dir: Vec<folder_trust::Row>,
-    state: &'a str,
     workspace_id: &'a str,
     project_root: String,
     config_path: String,
@@ -414,7 +413,6 @@ fn print_json_report(
             .iter()
             .map(folder_trust::Row::for_empty_dir)
             .collect(),
-        state: report.state.as_str(),
         workspace_id: report.workspace_id.as_str(),
         project_root: report.project_root.display().to_string(),
         config_path: report.config_path.display().to_string(),
@@ -440,14 +438,12 @@ fn print_project_report(
     warnings: &[String],
 ) -> Result<()> {
     let mut out = render::out();
+    let (banner, style) = trust_banner(report);
     writeln!(
         out,
         "{} {}",
         render::paint(render::palette::muted(), "trust:"),
-        render::paint(
-            render::status::trust(report.state),
-            trust_banner(report.state)
-        ),
+        render::paint(style, banner),
     )?;
     let mut kv = render::KeyVals::new().indent(2);
     kv.push(
@@ -519,7 +515,11 @@ fn print_project_report(
     Ok(())
 }
 
-fn render_items(out: &mut impl Write, items: &[ItemReport], width: usize) -> io::Result<()> {
+pub(crate) fn render_items(
+    out: &mut impl Write,
+    items: &[ItemReport],
+    width: usize,
+) -> io::Result<()> {
     if items.is_empty() {
         return Ok(());
     }
@@ -672,13 +672,30 @@ fn collect_project_warnings(report: &TrustReport, legacy_notice: bool) -> Vec<St
     warnings
 }
 
-fn trust_banner(state: TrustState) -> &'static str {
-    match state {
-        TrustState::NoConfig => "no project config",
-        TrustState::Untrusted => "untrusted",
-        TrustState::Trusted => "trusted",
-        TrustState::Stale => "stale — project items changed since last grant",
+fn trust_banner(report: &TrustReport) -> (&'static str, anstyle::Style) {
+    let has_unreadable = !report.unreadable_files.is_empty();
+    if report.items.is_empty() && !has_unreadable {
+        return ("no project config", render::palette::muted());
     }
+    if !has_unreadable
+        && report
+            .items
+            .iter()
+            .all(|item| item.state == ItemState::Granted)
+    {
+        return ("trusted", render::palette::good());
+    }
+    if report
+        .items
+        .iter()
+        .all(|item| item.granted_digest.is_none())
+    {
+        return ("untrusted", render::palette::warn());
+    }
+    (
+        "stale — project items changed since last grant",
+        render::palette::alarm(),
+    )
 }
 
 fn print_agent_report(rows: &[rimz::agents::FolderTrustRow]) -> Result<()> {
@@ -740,14 +757,12 @@ pub(crate) fn offer_inline_grant(project_root: &Path, question: &str) -> Result<
     if legacy_notice {
         writeln!(out, "{}", trust::LEGACY_TRUST_NOTICE)?;
     }
+    let (banner, style) = trust_banner(&report);
     writeln!(
         out,
         "{} {}",
         render::paint(render::palette::muted(), "trust:"),
-        render::paint(
-            render::status::trust(report.state),
-            trust_banner(report.state)
-        ),
+        render::paint(style, banner),
     )?;
     if report.config_path.exists() {
         writeln!(

@@ -288,7 +288,7 @@ fn start_and_attach_record_missing_expected_packs_before_project_trust() {
         .bounded_output()
         .unwrap();
     let trust: serde_json::Value = serde_json::from_slice(&trust.stdout).unwrap();
-    assert_eq!(trust["state"], "untrusted", "{trust}");
+    assert_eq!(trust["items"][0]["state"], "new", "{trust}");
 }
 
 #[test]
@@ -322,7 +322,7 @@ fn start_records_malformed_pack_expectations_without_revoking_trust() {
         .bounded_output()
         .unwrap();
     let trust: serde_json::Value = serde_json::from_slice(&trust.stdout).unwrap();
-    assert_eq!(trust["state"], "trusted", "{trust}");
+    assert_eq!(trust["items"][0]["state"], "granted", "{trust}");
 }
 
 #[test]

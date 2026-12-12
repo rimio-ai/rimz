@@ -4,12 +4,9 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use tempfile::tempdir;
 
-use super::bridge::{
-    SurfaceSummary, birth_prompt_with_roots, dismiss_birth_prompt_offer_with_roots,
-};
 use super::diff::{executable_surface_diff, parse_unbounded_json};
 use super::item::{item_record_filename, toml_to_canonical_json};
-use super::scan::{read_repo_config_value, scan_project};
+use super::scan::read_repo_config_value;
 use super::store::{
     GrantedContent, ItemGrantRecord, MAX_STORED_TEXT_BYTES, birth_prompt_path,
     granted_roots_with_config, item_record_path, legacy_trust_path, project_record_path,
@@ -134,18 +131,21 @@ fn blocked_fix_distinguishes_stale_from_untrusted() {
 }
 
 #[test]
-fn trust_offer_names_language_servers_and_commands() {
+fn trust_offer_lists_pending_lsp_and_account_items() {
     let dir = project_with(
         "[lsp.servers.rust]\ncommand = ['rust-analyzer', '--log-file', 'two words']\n[accounts]\nclaude = 'work'\n",
     );
     let home = tempdir().expect("home");
-    let scanned = scan_project(dir.path(), home.path());
-    let summary = SurfaceSummary::from_scanned(&scanned);
+    let offer = birth_prompt_with_roots(dir.path(), home.path())
+        .expect("birth offer")
+        .expect("pending items");
     assert_eq!(
-        summary.lsp_servers,
-        ["rust: rust-analyzer --log-file 'two words'"]
+        offer.item_ids(),
+        vec![
+            ItemId::new(ItemKind::Lsp, "rust"),
+            ItemId::new(ItemKind::Account, "claude"),
+        ]
     );
-    assert_eq!(summary.accounts, ["claude@work"]);
 }
 
 #[test]
@@ -458,9 +458,10 @@ fn legacy_trust_toml_grants_nothing_and_notice_fires_once_then_disappears() {
     write_bytes_atomically(&legacy, b"legacy").expect("rewrite legacy");
     grant_with_roots(dir.path(), home.path()).expect("grant clears legacy");
     assert!(!legacy.exists());
-    assert_eq!(
-        granted_roots_with_config(home.path()).expect("roots after grant"),
-        vec![dir.path().to_path_buf()]
+    assert!(
+        granted_roots_with_config(home.path())
+            .expect("roots after non-task grant")
+            .is_empty()
     );
 
     write_bytes_atomically(&legacy, b"legacy").expect("rewrite legacy");
@@ -567,12 +568,14 @@ fn birth_prompt_offers_summary_dismisses_and_grant_cleans_dismissal() {
     let offer = birth_prompt_with_roots(dir.path(), home.path())
         .expect("birth prompt")
         .expect("offer");
-    assert!(offer.current_hash.starts_with("sha256:"));
-    assert!(offer.has_config);
-    assert_eq!(offer.summary.task_names, vec!["sync".to_owned()]);
+    assert!(offer.offer_hash.starts_with("sha256:"));
     assert_eq!(
-        offer.summary.definitions,
-        vec!["agents/planner.md".to_owned(), "teams/review.md".to_owned()]
+        offer.item_ids(),
+        vec![
+            ItemId::new(ItemKind::Agent, "planner"),
+            ItemId::new(ItemKind::Team, "review"),
+            ItemId::new(ItemKind::Task, "sync"),
+        ]
     );
 
     dismiss_birth_prompt_offer_with_roots(dir.path(), home.path(), &offer).expect("dismiss");
@@ -605,7 +608,7 @@ fn editing_command_field_produces_config_item_diff_and_demotes_bridge() {
 
     let report = status_with_roots(dir.path(), home.path()).expect("status");
     assert_eq!(report.state, TrustState::Stale);
-    assert!(!birth_prompt_due(dir.path(), home.path()));
+    assert!(birth_prompt_due(dir.path(), home.path()));
     let lsp_item = find_item(&report, &ItemId::new(ItemKind::Lsp, "rust"));
     assert_eq!(lsp_item.state, ItemState::Changed);
     let Some(ItemDiff::Config { entries }) = &lsp_item.diff else {
@@ -956,8 +959,7 @@ fn workflow_only_project_lifecycle_text_diff_and_d3_binary_or_large_cap() {
     let offer = birth_prompt_with_roots(project.path(), home.path())
         .expect("birth")
         .expect("offer");
-    assert!(!offer.has_config);
-    assert_eq!(offer.summary.workflows, vec!["ship".to_owned()]);
+    assert_eq!(offer.item_ids(), vec![wf_id.clone()]);
     dismiss_birth_prompt_offer_with_roots(project.path(), home.path(), &offer).expect("dismiss");
     assert!(!birth_prompt_due(project.path(), home.path()));
 
@@ -1799,4 +1801,119 @@ fn every_item_kind_and_field_variation_produces_distinct_digests() {
             "collision for {kind}:{name} on `{text}`"
         );
     }
+}
+
+#[test]
+fn granted_roots_returns_only_roots_with_task_grants() {
+    let home = tempdir().expect("home");
+    let non_task = project_with("[accounts]\nclaude = 'work'\n");
+    write_definition_file(
+        non_task.path(),
+        "agents/coder.md",
+        "---\ndescription: Coder\nharness: claude\n---\n",
+    );
+    let with_task =
+        project_with("[tasks.nightly]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['true']\n");
+
+    grant_with_roots(non_task.path(), home.path()).expect("grant non-task");
+    assert!(
+        granted_roots_with_config(home.path())
+            .expect("roots")
+            .is_empty(),
+        "non-task grants must not enter granted task roots"
+    );
+
+    grant_with_roots(with_task.path(), home.path()).expect("grant task");
+    assert_eq!(
+        granted_roots_with_config(home.path()).expect("roots"),
+        vec![with_task.path().to_path_buf()]
+    );
+
+    revoke_item_with_roots(
+        with_task.path(),
+        home.path(),
+        &ItemId::new(ItemKind::Task, "nightly"),
+    )
+    .expect("revoke task");
+    assert!(
+        granted_roots_with_config(home.path())
+            .expect("roots after revoke")
+            .is_empty()
+    );
+}
+
+#[test]
+fn trust_offer_scopes_to_pending_items_and_birth_prompt_reoffers_on_new_or_changed_items() {
+    let home = tempdir().expect("home");
+    let project = project_with(
+        "[tasks.first]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['true']\n\
+         [accounts]\nclaude = 'work'\n",
+    );
+    let first_task = ItemId::new(ItemKind::Task, "first");
+    let account = ItemId::new(ItemKind::Account, "claude");
+
+    let scoped = item_offer_with_roots(
+        project.path(),
+        home.path(),
+        std::slice::from_ref(&first_task),
+    )
+    .expect("scoped offer")
+    .expect("pending task offer");
+    assert_eq!(scoped.item_ids(), vec![first_task.clone()]);
+
+    grant_offer_with_roots(home.path(), &scoped).expect("grant scoped offer");
+    assert!(
+        is_item_granted_with_roots(project.path(), home.path(), &first_task).expect("task granted")
+    );
+    assert!(
+        !is_item_granted_with_roots(project.path(), home.path(), &account)
+            .expect("account stays held"),
+        "granting one offered item must not grant unrelated items"
+    );
+
+    let birth = birth_prompt_with_roots(project.path(), home.path())
+        .expect("birth offer")
+        .expect("still offers ungranted account despite existing task grant record");
+    assert_eq!(birth.item_ids(), vec![account.clone()]);
+
+    dismiss_birth_prompt_offer_with_roots(project.path(), home.path(), &birth).expect("dismiss");
+    assert!(
+        birth_prompt_with_roots(project.path(), home.path())
+            .expect("dismissed birth offer")
+            .is_none()
+    );
+
+    std::fs::write(
+        project.path().join(".rimz/config.toml"),
+        "[tasks.first]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'changed']\n\
+         [accounts]\nclaude = 'work'\n",
+    )
+    .expect("edit config");
+    let changed_offer = birth_prompt_with_roots(project.path(), home.path())
+        .expect("changed birth offer")
+        .expect("changed granted item changes offer hash and re-offers");
+    assert_eq!(
+        changed_offer.item_ids(),
+        vec![first_task.clone(), account.clone()]
+    );
+    assert_eq!(
+        changed_offer
+            .items
+            .iter()
+            .find(|item| item.id == first_task)
+            .map(|item| item.state),
+        Some(ItemState::Changed)
+    );
+}
+
+#[test]
+fn status_preserves_config_diagnosis_for_malformed_project_toml() {
+    let home = tempdir().expect("home");
+    let project = project_with("[tasks.broken\n");
+    let report = status_with_roots(project.path(), home.path()).expect("status");
+    let diagnosis = report
+        .config_diagnosis
+        .as_ref()
+        .expect("malformed project config should preserve diagnosis");
+    assert!(diagnosis.path().ends_with(".rimz/config.toml"));
 }
