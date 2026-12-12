@@ -3554,36 +3554,45 @@ impl PaletteState {
         let Some(setup) = self.launch.ready() else {
             return;
         };
-        if !setup.prompt_history_enabled || setup.prompt_history.is_empty() {
+        if !setup.prompt_history_enabled {
             return;
         }
         let history_len = setup.prompt_history.len();
         let current_idx = self.prompt_editor().and_then(|e| e.history_index);
         let next = if older {
             match current_idx {
-                None => Some((Some(0), setup.prompt_history[0].text.clone(), true)),
-                Some(idx) if idx + 1 < history_len => Some((
-                    Some(idx + 1),
-                    setup.prompt_history[idx + 1].text.clone(),
-                    false,
-                )),
-                Some(_) => None,
+                None => setup
+                    .prompt_history
+                    .first()
+                    .map(|entry| (Some(0), entry.text.clone(), true)),
+                Some(idx) => idx.checked_add(1).and_then(|next_idx| {
+                    setup
+                        .prompt_history
+                        .get(next_idx)
+                        .map(|entry| (Some(next_idx), entry.text.clone(), false))
+                }),
             }
         } else {
             match current_idx {
                 None => None,
-                Some(0) => {
-                    let draft = self
-                        .prompt_editor()
-                        .map(|e| e.unsent_draft.clone())
-                        .unwrap_or_default();
-                    Some((None, draft, false))
+                Some(idx) => {
+                    let clamped = idx.min(history_len);
+                    match clamped.checked_sub(1).and_then(|prev_idx| {
+                        setup
+                            .prompt_history
+                            .get(prev_idx)
+                            .map(|entry| (Some(prev_idx), entry.text.clone(), false))
+                    }) {
+                        Some(step) => Some(step),
+                        None => {
+                            let draft = self
+                                .prompt_editor()
+                                .map(|e| e.unsent_draft.clone())
+                                .unwrap_or_default();
+                            Some((None, draft, false))
+                        }
+                    }
                 }
-                Some(idx) => Some((
-                    Some(idx - 1),
-                    setup.prompt_history[idx - 1].text.clone(),
-                    false,
-                )),
             }
         };
         let Some((next_idx, next_text, save_draft)) = next else {
@@ -3733,9 +3742,25 @@ impl PaletteState {
             });
             return;
         }
+        let removed_before = match (
+            self.prompt_history().and_then(|h| h.editor.history_index),
+            self.launch.ready(),
+        ) {
+            (Some(idx), Some(setup)) => setup
+                .prompt_history
+                .iter()
+                .take(idx)
+                .filter(|entry| entry.text == text)
+                .count(),
+            _ => 0,
+        };
         if let Some(setup) = self.launch.ready_mut() {
             setup.prompt_history.retain(|entry| entry.text != text);
         }
+        let new_len = self
+            .launch
+            .ready()
+            .map_or(0, |setup| setup.prompt_history.len());
         let remaining = match (self.prompt_history(), self.launch.ready()) {
             (Some(history), Some(setup)) => {
                 matching_history_indices(&setup.prompt_history, &history.filter).len()
@@ -3744,6 +3769,10 @@ impl PaletteState {
         };
         if let Some(history) = self.prompt_history_mut() {
             history.selected = history.selected.min(remaining.saturating_sub(1));
+            if let Some(idx) = history.editor.history_index {
+                history.editor.history_index =
+                    Some(idx.saturating_sub(removed_before).min(new_len));
+            }
         }
         self.clear_transient_notice(true);
     }
