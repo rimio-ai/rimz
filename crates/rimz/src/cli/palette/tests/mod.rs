@@ -3325,10 +3325,16 @@ fn new_query_filters_only_first_bare_word_ranks_exact_profile_and_selects_first_
 
     state.set_query("+".to_owned());
     state.selected = 4;
-    type_text(&mut state, "brain --model opus");
+    type_text(&mut state, "brain");
     assert_eq!(
         state.selected, 0,
         "typing must select the first matching row"
+    );
+
+    type_text(&mut state, " --model opus");
+    assert_eq!(
+        state.selected, 1,
+        "typing --model opus replacing recent neon must move selection to PROFILES row"
     );
     assert_eq!(
         state.footer(),
@@ -7268,10 +7274,35 @@ fn blocked_and_pending_footers_on_recent_row_do_not_prepend_recorded_flags() {
     assert!(
         matches!(
             entries[err_state.selected].new_row,
-            Some(NewRowRef::Recent(0))
+            Some(NewRowRef::Profile(_))
         ),
-        "recent row must be selected: {:?}",
+        "typing --model opus must move unpinned recent selection to profile row: {:?}",
         entries[err_state.selected].label
+    );
+
+    let mut pinned_history = FoldedHistory::default();
+    pinned_history.pins.push(RecentRow {
+        key: history.recents[0].key.clone(),
+        member_keys: history.recents[0].member_keys.clone(),
+        pinned: true,
+        stats: None,
+    });
+    let mut pinned_err = picker_test_state(None, pinned_history);
+    press_text(&mut pinned_err, "brain --model opus --bogus");
+    let pinned_entries = pinned_err.entries();
+    assert!(
+        matches!(
+            pinned_entries[pinned_err.selected].new_row,
+            Some(NewRowRef::Pin(0))
+        ),
+        "pinned row must stay selected: {:?}",
+        pinned_entries[pinned_err.selected].label
+    );
+    let (pinned_cmd, pinned_enabled) = pinned_err.footer_command();
+    assert!(!pinned_enabled);
+    assert_eq!(
+        pinned_cmd,
+        "$ rimz agents launch brainstormer --model opus --bogus"
     );
     let (err_cmd, err_enabled) = err_state.footer_command();
     assert!(!err_enabled);
@@ -8897,7 +8928,10 @@ fn model_reset_under_harness_omits_row_without_tier_and_writes_tier_with_one() {
         config_path: "~/.rimz/config.toml".to_owned(),
         load_notice: None,
     });
-    press_text(&mut inherited_tier, "tier-claude --model opus");
+    press_text(&mut inherited_tier, "tier-claude");
+    inherited_tier.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut inherited_tier, "opus");
+    inherited_tier.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     inherited_tier.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     press_text(&mut inherited_tier, "profile tier");
     inherited_tier.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
@@ -9085,7 +9119,10 @@ fn tier_profile_with_routed_model_lists_and_applies_model_reset() {
     })
     .unwrap();
     let mut from_other_model = with_profiles(make_history(recent_other_model.clone()));
-    press_text(&mut from_other_model, "tiered --model neon");
+    press_text(&mut from_other_model, "tiered");
+    from_other_model.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut from_other_model, "neon");
+    from_other_model.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     from_other_model.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     assert!(reset_row(&from_other_model).is_some());
     press_text(&mut from_other_model, "profile tier");
@@ -9142,7 +9179,10 @@ fn tier_profile_with_routed_model_lists_and_applies_model_reset() {
     })
     .unwrap();
     let mut from_other_tier = with_profiles(make_history(recent_other_tier));
-    press_text(&mut from_other_tier, "tiered --model sol");
+    press_text(&mut from_other_tier, "tiered");
+    from_other_tier.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut from_other_tier, "sol");
+    from_other_tier.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     from_other_tier.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     assert!(reset_row(&from_other_tier).is_some());
     press_text(&mut from_other_tier, "profile tier");
@@ -9250,7 +9290,10 @@ fn tier_profile_plain_recent_model_reset_clears_typed_model_without_adding_tier(
     setup.profiles.sort_by(|a, b| a.name.cmp(&b.name));
     state.set_launch_state(LaunchDataState::Ready(Box::new(setup)));
 
-    press_text(&mut state, "tiered --model sol");
+    press_text(&mut state, "tiered");
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut state, "sol");
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     press_text(&mut state, "profile tier");
     state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
@@ -29434,4 +29477,177 @@ fn preview_error_and_not_ready_show_selected_row_effort_faint_without_source() {
         resolved_at: Instant::now(),
     });
     check_faint_effort(&recent_err, "low", "preview error on recent row");
+}
+
+#[test]
+fn typed_model_or_tier_override_moves_unpinned_recent_selection_to_profile() {
+    use rimz::agents::PermissionMode;
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let make_history = || {
+        let mut history = FoldedHistory::default();
+        let brain_neon = CombinationKey::new(CombinationFields {
+            profile: "brainstormer".to_owned(),
+            model: Some("neon".to_owned()),
+            mode: Some(PermissionMode::AutoApprove),
+            ..CombinationFields::default()
+        })
+        .unwrap();
+        history.recents.push(RecentRow {
+            key: brain_neon.clone(),
+            member_keys: vec![brain_neon],
+            pinned: false,
+            stats: None,
+        });
+        history
+    };
+
+    let mut by_model = picker_test_state(None, make_history());
+    press_text(&mut by_model, "brain");
+    let before = by_model.entries();
+    assert!(matches!(
+        before[by_model.selected].new_row,
+        Some(NewRowRef::Recent(0))
+    ));
+    press_text(&mut by_model, " --model astra");
+    let after = by_model.entries();
+    assert!(
+        after
+            .iter()
+            .any(|e| matches!(e.new_row, Some(NewRowRef::Recent(0)))),
+        "recent row must stay listed after selection moves"
+    );
+    assert_eq!(
+        after[by_model.selected].id, "profile:brainstormer",
+        "typing --model astra must move selection from recent row to PROFILES brainstormer"
+    );
+    let action = by_model.selected_action().expect("launch action");
+    assert!(
+        !action.args.iter().any(|arg| arg == "--auto-approve"),
+        "recent row recorded mode must stop applying once selection moves to profile: {:?}",
+        action.args
+    );
+
+    let mut by_tier = picker_test_state(None, make_history());
+    press_text(&mut by_tier, "brain --tier junior");
+    let tier_entries = by_tier.entries();
+    assert_eq!(
+        tier_entries[by_tier.selected].id, "profile:brainstormer",
+        "typing --tier junior must move selection from recent row to PROFILES brainstormer"
+    );
+
+    let mut by_paste = picker_test_state(None, make_history());
+    press_text(&mut by_paste, "brain");
+    by_paste.handle_paste(" --model astra");
+    let paste_entries = by_paste.entries();
+    assert_eq!(
+        paste_entries[by_paste.selected].id, "profile:brainstormer",
+        "pasting --model astra must move selection from recent row to PROFILES brainstormer"
+    );
+
+    let mut same_model = picker_test_state(None, make_history());
+    press_text(&mut same_model, "brain --model neon --effort xhigh");
+    let same_entries = same_model.entries();
+    assert!(
+        matches!(
+            same_entries[same_model.selected].new_row,
+            Some(NewRowRef::Recent(0))
+        ),
+        "typing the recent row's own model must keep it selected"
+    );
+
+    let mut non_model_flag = picker_test_state(None, make_history());
+    press_text(&mut non_model_flag, "brain --effort xhigh");
+    let effort_entries = non_model_flag.entries();
+    assert!(
+        matches!(
+            effort_entries[non_model_flag.selected].new_row,
+            Some(NewRowRef::Recent(0))
+        ),
+        "typing --effort alone must keep recent row selected"
+    );
+}
+
+#[test]
+fn pinned_recent_and_picker_written_model_keep_selected_row() {
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let pin_key = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("neon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let mut pin_history = FoldedHistory::default();
+    pin_history.pins.push(RecentRow {
+        key: pin_key.clone(),
+        member_keys: vec![pin_key.clone()],
+        pinned: true,
+        stats: None,
+    });
+    let mut pinned = picker_test_state(None, pin_history);
+    press_text(&mut pinned, "brain --model astra");
+    let pin_entries = pinned.entries();
+    assert!(
+        matches!(
+            pin_entries[pinned.selected].new_row,
+            Some(NewRowRef::Pin(0))
+        ),
+        "pinned row must stay selected when --model is typed"
+    );
+
+    let mut pinned_tier = picker_test_state(None, {
+        let mut h = FoldedHistory::default();
+        h.pins.push(RecentRow {
+            key: pin_key.clone(),
+            member_keys: vec![pin_key.clone()],
+            pinned: true,
+            stats: None,
+        });
+        h
+    });
+    press_text(&mut pinned_tier, "brain --tier junior");
+    let pin_tier_entries = pinned_tier.entries();
+    assert!(
+        matches!(
+            pin_tier_entries[pinned_tier.selected].new_row,
+            Some(NewRowRef::Pin(0))
+        ),
+        "pinned row must stay selected when --tier is typed"
+    );
+
+    let mut recent_history = FoldedHistory::default();
+    recent_history.recents.push(RecentRow {
+        key: pin_key.clone(),
+        member_keys: vec![pin_key],
+        pinned: false,
+        stats: None,
+    });
+    let mut picker_state = picker_test_state(None, recent_history);
+    press_text(&mut picker_state, "brain");
+    picker_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut picker_state, "astra");
+    picker_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(
+        picker_state.query.contains("--model astra"),
+        "picker must write --model astra into query: {}",
+        picker_state.query
+    );
+    let after_pick = picker_state.entries();
+    assert!(
+        matches!(
+            after_pick[picker_state.selected].new_row,
+            Some(NewRowRef::Recent(0))
+        ),
+        "picker-written --model must keep recent row selected"
+    );
+    press_text(&mut picker_state, " --effort xhigh");
+    let after_effort = picker_state.entries();
+    assert!(
+        matches!(
+            after_effort[picker_state.selected].new_row,
+            Some(NewRowRef::Recent(0))
+        ),
+        "typing non-model flag after picker-written --model must keep recent row selected"
+    );
 }

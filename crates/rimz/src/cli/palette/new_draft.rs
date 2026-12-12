@@ -3200,6 +3200,58 @@ pub(super) fn strip_long_flag_value(raw: &str, flag: &str) -> (String, bool) {
     (rebuilt, true)
 }
 
+pub(super) fn edit_touches_model_or_tier_flag(raw: &str, edit: std::ops::Range<usize>) -> bool {
+    let (_, rest) = split_new_query(raw);
+    if rest.trim().is_empty() {
+        return false;
+    }
+    let rest_offset = rest.as_ptr() as usize - raw.as_ptr() as usize;
+    let lexed = lex_spanned(rest);
+    let words = &lexed.words;
+    let touches = |span_start: usize, span_end: usize| {
+        if edit.start < edit.end {
+            edit.start < span_end && span_start < edit.end
+        } else {
+            span_start <= edit.start && edit.start <= span_end
+        }
+    };
+    let mut idx = 0;
+    while idx < words.len() {
+        let tok = &words[idx];
+        if is_unquoted_end_of_options(rest, tok) {
+            break;
+        }
+        if is_exact_flag(rest, tok, "--model") || is_exact_flag(rest, tok, "--tier") {
+            let span_start = rest_offset + tok.start;
+            let (span_end, next) = if let Some(val) = words.get(idx + 1) {
+                (rest_offset + val.end, idx + 2)
+            } else {
+                (rest_offset + tok.end, idx + 1)
+            };
+            if touches(span_start, span_end) {
+                return true;
+            }
+            idx = next;
+            continue;
+        }
+        if inline_flag_value(rest, tok, "--model").is_some()
+            || inline_flag_value(rest, tok, "--tier").is_some()
+        {
+            if touches(rest_offset + tok.start, rest_offset + tok.end) {
+                return true;
+            }
+            idx += 1;
+            continue;
+        }
+        if is_unquoted_flag(rest, tok) && takes_separate_value(&tok.word) {
+            idx += if idx + 1 < words.len() { 2 } else { 1 };
+            continue;
+        }
+        idx += 1;
+    }
+    false
+}
+
 fn place_conflicts_with_extras(place: &Place, extras: &[String]) -> bool {
     match place {
         Place::Root => false,
