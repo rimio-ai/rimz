@@ -199,7 +199,7 @@ surface-budget = 6
 
 [[module]]
 path = "crates/rimz/src/child_process.rs"
-surface-budget = 36
+surface-budget = 34
 
 [[module]]
 path = "crates/rimz/src/cli"
@@ -331,7 +331,7 @@ upward-dependencies = [
     "agents",
     "agents::registry",
 ]
-surface-budget = 170
+surface-budget = 159
 
 [[module]]
 path = "crates/rimz/src/reload.rs"
