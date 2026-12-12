@@ -45,10 +45,14 @@ pub(super) fn classify_session_not_found(err: MuxErr, session: &str) -> MuxErr {
 
 pub(super) fn session_state_from_line(line: &str, name: &str) -> Option<SessionLiveness> {
     let clean = strip_ansi(line);
-    if clean.split_whitespace().next()? != name {
+    let trimmed = clean.trim_start();
+    let (session, rest) = trimmed
+        .split_once(char::is_whitespace)
+        .unwrap_or((trimmed, ""));
+    if session.is_empty() || session != name {
         return None;
     }
-    Some(if clean.contains("EXITED") {
+    Some(if rest.contains("EXITED") {
         SessionLiveness::Exited
     } else {
         SessionLiveness::Live
@@ -379,6 +383,73 @@ mod tests {
             live_session_name_from_line(
                 "rimz-query-engine [Created 6m ago] (EXITED - attach to resurrect)",
             ),
+            None,
+        );
+    }
+
+    #[test]
+    fn session_state_ignores_exited_substring_inside_session_name() {
+        let states = [
+            (
+                "EXITED live",
+                session_state_from_line("EXITED [Created 6m ago]", "EXITED"),
+                Some(SessionLiveness::Live),
+            ),
+            (
+                "EXITED exited",
+                session_state_from_line(
+                    "EXITED [Created 6m ago] (EXITED - attach to resurrect)",
+                    "EXITED",
+                ),
+                Some(SessionLiveness::Exited),
+            ),
+            (
+                "EXITED bare",
+                session_state_from_line("EXITED", "EXITED"),
+                Some(SessionLiveness::Live),
+            ),
+            (
+                "substring live",
+                session_state_from_line("rimz-EXITED-room [Created 6m ago]", "rimz-EXITED-room"),
+                Some(SessionLiveness::Live),
+            ),
+            (
+                "substring ansi live",
+                session_state_from_line(
+                    "\x1b[32;1mrimz-EXITED-room\x1b[m [Created 6m ago]",
+                    "rimz-EXITED-room",
+                ),
+                Some(SessionLiveness::Live),
+            ),
+            (
+                "substring ansi exited",
+                session_state_from_line(
+                    "\x1b[32;1mrimz-EXITED-room\x1b[m [Created 6m ago] (\x1b[31;1mEXITED\x1b[m - resurrect)",
+                    "rimz-EXITED-room",
+                ),
+                Some(SessionLiveness::Exited),
+            ),
+        ];
+        let actual: Vec<_> = states
+            .iter()
+            .map(|(label, got, _)| (*label, *got))
+            .collect();
+        let expected: Vec<_> = states
+            .iter()
+            .map(|(label, _, want)| (*label, *want))
+            .collect();
+        assert_eq!(actual, expected);
+
+        assert_eq!(
+            live_session_name_from_line("EXITED [Created 6m ago]"),
+            Some("EXITED".to_owned()),
+        );
+        assert_eq!(
+            live_session_name_from_line("rimz-EXITED-room [Created 6m ago]"),
+            Some("rimz-EXITED-room".to_owned()),
+        );
+        assert_eq!(
+            live_session_name_from_line("EXITED [Created 6m ago] (EXITED - attach to resurrect)"),
             None,
         );
     }
