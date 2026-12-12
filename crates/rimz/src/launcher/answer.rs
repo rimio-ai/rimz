@@ -8,7 +8,7 @@ use crate::ids::{AgentKind, AgentSessionId, AskId, MuxName, PaneId};
 use crate::launcher::agent_pane::{AgentPane, FindErr};
 use crate::mux::{ClientFocusOptions, ClientView, MuxBackend, MuxErr};
 use crate::transcript::{AskAnswer, TranscriptEntry, TranscriptKind};
-use crate::{ResolvedWorkspace, RuntimePaths, StatePaths, Store};
+use crate::{ResolvedWorkspace, RuntimePaths, Store};
 
 pub const DEFAULT_ANSWER_WAIT: Duration = Duration::from_secs(30);
 const CONFIRM_POLL: Duration = Duration::from_millis(100);
@@ -213,7 +213,7 @@ fn wait_for_confirmation(
                 && &agent.agent_id == agent_id
                 && agent.actionable_asks().any(|(ask, _)| &ask.id == ask_id)
         });
-        if !still_open || transcript_has_answer(store.paths(), ask_id)? {
+        if !still_open || crate::transcript::has_recent_answer(store.paths(), ask_id)? {
             return Ok(true);
         }
         if Instant::now() >= deadline {
@@ -230,7 +230,7 @@ fn record_answer_if_missing(
     answers: Vec<AskAnswer>,
     from: &'static str,
 ) -> Result<()> {
-    if transcript_has_answer(store.paths(), ask_id)? {
+    if crate::transcript::has_recent_answer(store.paths(), ask_id)? {
         return Ok(());
     }
     let mut entry = TranscriptEntry::new(
@@ -253,19 +253,6 @@ fn record_answer_if_missing(
     entry.answers = answers;
     crate::transcript::append_answer_if_missing(store.paths(), &entry)?;
     Ok(())
-}
-
-/// Whether recent transcript buckets already hold a `TranscriptKind::Answer`
-/// stamped with `ask_id`.
-pub fn transcript_has_answer(paths: &StatePaths, ask_id: &AskId) -> Result<bool> {
-    Ok(
-        crate::transcript::read_since(paths, crate::transcript::recent_floor())?
-            .entries
-            .into_iter()
-            .any(|entry| {
-                entry.entry == TranscriptKind::Answer && entry.id.as_ref() == Some(ask_id)
-            }),
-    )
 }
 
 /// Why automated pane input must hold off rather than press keys.

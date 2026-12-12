@@ -165,7 +165,6 @@ fn entry_origin_and_rendered_author_cover_kind_and_sender_vocabulary() {
         for (from, expected) in senders.into_iter().zip(origins) {
             let entry = log_entry("claude", "receiver", kind, from, "text");
             assert_eq!(entry.origin(), expected, "{kind:?} {from:?}");
-            assert_eq!(entry.is_harness(), expected == Harness);
             log.push(entry);
         }
     }
@@ -228,7 +227,11 @@ fn writer_produced_shapes_preserve_harness_classification() {
         (Error, None, false),
     ] {
         let entry = log_entry("claude", "receiver", kind, from, "text");
-        assert_eq!(entry.is_harness(), harness, "{kind:?} {from:?}");
+        assert_eq!(
+            entry.origin() == EntryOrigin::Harness,
+            harness,
+            "{kind:?} {from:?}"
+        );
     }
 }
 

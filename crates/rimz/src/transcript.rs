@@ -160,14 +160,6 @@ impl TranscriptEntry {
         }
     }
 
-    /// RimZ-authored automation: fleet digests, waits and signals, and
-    /// headerless system prompts. Channel and room human views skip these and
-    /// the `Assistant`/`Error` output of the turns they open; one-agent views
-    /// render them with the `rimz` chip, and conversation counts skip them.
-    pub fn is_harness(&self) -> bool {
-        matches!(self.origin(), EntryOrigin::Harness)
-    }
-
     pub fn new(
         at: Timestamp,
         kind: AgentKind,
@@ -360,17 +352,22 @@ pub(crate) fn append_answer_if_missing_at(
         return Ok(true);
     };
     let _guard = lock::WorkspaceLock::acquire(&paths.workspace_lock)?;
-    if read_since(paths, recent_floor_at(now))?
-        .entries
-        .into_iter()
-        .any(|existing| {
-            existing.entry == TranscriptKind::Answer && existing.id.as_ref() == Some(id)
-        })
-    {
+    if has_answer_since(paths, id, recent_floor_at(now))? {
         return Ok(false);
     }
     append_locked(paths, entry)?;
     Ok(true)
+}
+
+pub fn has_recent_answer(paths: &StatePaths, ask_id: &AskId) -> Result<bool> {
+    has_answer_since(paths, ask_id, recent_floor())
+}
+
+fn has_answer_since(paths: &StatePaths, ask_id: &AskId, since: Timestamp) -> Result<bool> {
+    Ok(read_since(paths, since)?
+        .entries
+        .into_iter()
+        .any(|entry| entry.entry == TranscriptKind::Answer && entry.id.as_ref() == Some(ask_id)))
 }
 
 fn append_locked(paths: &StatePaths, entry: &TranscriptEntry) -> Result<()> {
