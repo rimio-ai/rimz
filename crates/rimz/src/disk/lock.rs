@@ -224,10 +224,24 @@ fn lock_current_mode(
 }
 
 fn open_lock_inode(path: &Path, mode: Option<u32>) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).truncate(false);
-    if let Some(mode) = mode {
-        match options.create_new(true).mode(mode).open(path) {
+    let Some(mode) = mode else {
+        return OpenOptions::new()
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .create(true)
+            .open(path);
+    };
+    const MAX_RETRIES: usize = 64;
+    for _ in 0..MAX_RETRIES {
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .create_new(true)
+            .mode(mode)
+            .open(path)
+        {
             Ok(file) => {
                 file.set_permissions(std::fs::Permissions::from_mode(mode))?;
                 return Ok(file);
@@ -235,9 +249,24 @@ fn open_lock_inode(path: &Path, mode: Option<u32>) -> io::Result<File> {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
-        return options.create_new(false).open(path);
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(path)
+        {
+            Ok(file) => return Ok(file),
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    && !std::fs::symlink_metadata(path)
+                        .is_ok_and(|meta| meta.file_type().is_symlink()) => {}
+            Err(error) => return Err(error),
+        }
     }
-    options.create(true).open(path)
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "lock file vanished repeatedly during open",
+    ))
 }
 
 pub(crate) fn ensure_lock_file(path: &Path) -> Result<()> {
@@ -497,5 +526,50 @@ mod tests {
 
         WorkspaceLock::acquire_with_timeout(&path, Duration::from_secs(1)).unwrap();
         releaser.join().unwrap();
+    }
+
+    #[test]
+    fn try_acquire_mode_retries_when_lock_file_is_unlinked_during_open() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mode.lock");
+        let done = Arc::new(AtomicBool::new(false));
+        let unlinker_done = done.clone();
+        let unlinker_path = path.clone();
+        let unlinker = std::thread::spawn(move || {
+            while !unlinker_done.load(Ordering::Relaxed) {
+                let _ = OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(false)
+                    .open(&unlinker_path);
+                let _ = std::fs::remove_file(&unlinker_path);
+            }
+        });
+
+        for _ in 0..2000 {
+            let result = WorkspaceLock::try_acquire_mode(&path, 0o600);
+            assert!(
+                result.is_ok(),
+                "spurious open error under unlink race: {result:?}"
+            );
+        }
+        done.store(true, Ordering::Relaxed);
+        unlinker.join().unwrap();
+
+        let dangling = dir.path().join("dangling.lock");
+        std::os::unix::fs::symlink(dir.path().join("missing-target"), &dangling).unwrap();
+        let err = WorkspaceLock::try_acquire_mode(&dangling, 0o600).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                LockErr::Open { ref source, .. } if source.kind() == io::ErrorKind::NotFound
+            ),
+            "expected NotFound for dangling symlink, got {err:?}"
+        );
     }
 }
