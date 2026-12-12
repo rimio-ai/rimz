@@ -76,6 +76,7 @@ fn warm_fleet_refresh_forks_zero_subprocesses() {
             !cold_git.contains("rev-parse\t--abbrev-ref"),
             "PR branch lane must read HEAD in process:\n{cold_git}"
         );
+        refresh_state.wait_for_pr_refresh();
         std::fs::write(&log, "").unwrap();
         let before = spawn_count();
         let counts = rimz::testkit::host_pass::thread_counters();
@@ -89,6 +90,7 @@ fn warm_fleet_refresh_forks_zero_subprocesses() {
             &mut refresh_state,
         )
         .unwrap();
+        refresh_state.wait_for_pr_refresh();
         assert_eq!(
             counts.get(rimz::testkit::host_pass::Counter::HostFold) - folds_before,
             0,

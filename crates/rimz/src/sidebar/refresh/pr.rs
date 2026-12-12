@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use crate::RuntimePaths;
@@ -243,7 +244,7 @@ fn refresh_pr_state_for_snapshot(
         now_ms,
     );
     let (cache, write_err) = execute_pr_pass(
-        snapshot,
+        snapshot.project_root.as_deref(),
         runtime,
         &groups,
         &due,
@@ -310,7 +311,7 @@ fn collect_pr_demand(
 
 #[allow(clippy::too_many_arguments)]
 fn execute_pr_pass(
-    snapshot: &SidebarSnapshot,
+    project_root: Option<&Path>,
     runtime: &RuntimePaths,
     groups: &BTreeMap<String, RepoGroup>,
     due: &BTreeSet<String>,
@@ -340,7 +341,7 @@ fn execute_pr_pass(
     let path = runtime.pr_state_path();
     match write_pr_state_cache(&path, &cache) {
         Ok(()) => {
-            if let Some(project_root) = snapshot.project_root.as_deref() {
+            if let Some(project_root) = project_root {
                 emit_transitions(
                     runtime,
                     project_root,
@@ -353,21 +354,363 @@ fn execute_pr_pass(
     }
 }
 
+struct PrPassWork {
+    runtime: RuntimePaths,
+    project_root: Option<PathBuf>,
+    groups: BTreeMap<String, RepoGroup>,
+    target_paths: BTreeSet<String>,
+    retryable: BTreeSet<String>,
+    detached: BTreeSet<String>,
+    condition_scopes: BTreeMap<String, BTreeSet<String>>,
+    needed: Vec<String>,
+    diff_cache: DiffStatsCache,
+    hot: BTreeSet<String>,
+    focused: BTreeSet<String>,
+}
+
+impl PrPassWork {
+    fn due_and_reconcile(
+        &self,
+        cache: &PrStateCache,
+        now_ms: u64,
+    ) -> (BTreeSet<String>, DiscoveryRetry, bool) {
+        let due = due_repo_keys(&self.groups, cache, &self.hot, &self.focused, None, now_ms);
+        let retry = DiscoveryRetry::new(
+            cache,
+            &self.retryable,
+            &self.condition_scopes,
+            &self.hot,
+            &self.focused,
+            now_ms,
+        );
+        let needs_reconcile =
+            needs_target_reconcile(
+                cache,
+                &self.needed,
+                &self.diff_cache,
+                &self.target_paths,
+                &retry,
+            ) || unsupported_probe_due(cache, &self.needed, &self.hot, &self.focused, now_ms)
+                || cache.detached != self.detached
+                || cache.branches.iter().any(|(repo, rows)| {
+                    rows.keys()
+                        .any(|branch| !branch_is_demanded(&self.groups, &retry, repo, branch))
+                });
+        (due, retry, needs_reconcile)
+    }
+
+    fn run_locked(
+        self,
+        allow_local: bool,
+        probe_group: &(impl Fn(&str, &RepoGroup, &BTreeMap<String, PrLink>) -> RepoGroupProbe + Sync),
+    ) -> Option<PrStateCache> {
+        let path = self.runtime.pr_state_path();
+        let lock_path = self.runtime.lock_path("pr-state.lock");
+        let fresh = || {
+            let cache = read_pr_state_cache(&path);
+            let now_ms = unix_now_ms();
+            let (due, _, needs_reconcile) = self.due_and_reconcile(&cache, now_ms);
+            (due.is_empty() && !needs_reconcile).then_some(cache)
+        };
+        let guard: Option<ProducerGuard> = match crate::disk::single_flight::coalesce(
+            &lock_path,
+            PR_STATE_WAIT_STEP,
+            PR_STATE_WAIT_STEPS,
+            fresh,
+        ) {
+            Coalesced::Shared(cache) => return Some(cache),
+            Coalesced::Produce(guard) => Some(guard),
+            Coalesced::ProduceLocal if allow_local => None,
+            Coalesced::ProduceLocal => return None,
+        };
+        let prior = read_pr_state_cache(&path);
+        let now_ms = unix_now_ms();
+        let (due, retry, needs_reconcile) = self.due_and_reconcile(&prior, now_ms);
+        if due.is_empty() && !needs_reconcile {
+            return Some(prior);
+        }
+        let (cache, _) = execute_pr_pass(
+            self.project_root.as_deref(),
+            &self.runtime,
+            &self.groups,
+            &due,
+            &retry,
+            &prior,
+            &self.needed,
+            &self.diff_cache,
+            &self.detached,
+            now_ms,
+            guard.is_some(),
+            probe_group,
+        );
+        Some(cache)
+    }
+}
+
+struct PrWorkerJob {
+    workspace: crate::WorkspaceId,
+    run: Box<dyn FnOnce() + Send + 'static>,
+}
+
+#[derive(Default)]
+struct PrWorkerShared {
+    busy: bool,
+    pending: Option<PrWorkerJob>,
+    closed: bool,
+}
+
+#[derive(Default)]
+pub(super) struct PrWorker {
+    shared: Option<Arc<(Mutex<PrWorkerShared>, Condvar)>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for PrWorker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrWorker")
+            .field("started", &self.thread.is_some())
+            .finish()
+    }
+}
+
+impl Drop for PrWorker {
+    fn drop(&mut self) {
+        if let Some(shared) = self.shared.take() {
+            let (lock, cv) = &*shared;
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.closed = true;
+            cv.notify_all();
+        }
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl PrWorker {
+    fn is_busy(&self) -> bool {
+        let Some(shared) = self.shared.as_ref() else {
+            return false;
+        };
+        let (lock, _) = &**shared;
+        let guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.busy || guard.pending.is_some()
+    }
+
+    fn ensure_started(
+        &mut self,
+        workspace: &crate::WorkspaceId,
+    ) -> Option<&Arc<(Mutex<PrWorkerShared>, Condvar)>> {
+        if self
+            .thread
+            .as_ref()
+            .is_some_and(std::thread::JoinHandle::is_finished)
+        {
+            if let Some(handle) = self.thread.take() {
+                let _ = handle.join();
+            }
+            self.shared = None;
+        }
+        if self.thread.is_none() {
+            let shared = Arc::new((Mutex::new(PrWorkerShared::default()), Condvar::new()));
+            let worker_shared = Arc::clone(&shared);
+            match std::thread::Builder::new()
+                .name("rimz-pr-state".to_owned())
+                .spawn(move || run_pr_worker_loop(worker_shared))
+            {
+                Ok(handle) => {
+                    self.shared = Some(shared);
+                    self.thread = Some(handle);
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        workspace = %workspace,
+                        tags.operation = "pr_state.worker_spawn",
+                        error = &err as &dyn std::error::Error,
+                        "sidebar: failed to spawn PR-state worker",
+                    );
+                    return None;
+                }
+            }
+        }
+        self.shared.as_ref()
+    }
+
+    fn try_submit(&mut self, job: PrWorkerJob) -> bool {
+        let workspace = job.workspace.clone();
+        let Some(shared) = self.ensure_started(&workspace) else {
+            return false;
+        };
+        let (lock, cv) = &**shared;
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.busy || guard.pending.is_some() || guard.closed {
+            return false;
+        }
+        guard.pending = Some(job);
+        guard.busy = true;
+        cv.notify_one();
+        true
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(super) fn wait_until_idle(&self) {
+        let Some(shared) = self.shared.as_ref() else {
+            return;
+        };
+        let (lock, cv) = &**shared;
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while (guard.busy || guard.pending.is_some()) && !guard.closed {
+            guard = cv
+                .wait(guard)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    #[cfg(test)]
+    fn is_idle(&self) -> bool {
+        !self.is_busy()
+    }
+
+    #[cfg(test)]
+    fn is_started(&self) -> bool {
+        self.thread.is_some()
+    }
+
+    #[cfg(test)]
+    fn wait_until_idle_timeout(&self, timeout: Duration) -> bool {
+        let Some(shared) = self.shared.as_ref() else {
+            return true;
+        };
+        let (lock, cv) = &**shared;
+        let deadline = std::time::Instant::now() + timeout;
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while (guard.busy || guard.pending.is_some()) && !guard.closed {
+            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return false;
+            };
+            let (next, result) = cv
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard = next;
+            if result.timed_out() && (guard.busy || guard.pending.is_some()) && !guard.closed {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn run_pr_worker_loop(shared: Arc<(Mutex<PrWorkerShared>, Condvar)>) {
+    let (lock, cv) = &*shared;
+    loop {
+        let job = {
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            while guard.pending.is_none() && !guard.closed {
+                guard = cv
+                    .wait(guard)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            if guard.closed {
+                guard.pending = None;
+                guard.busy = false;
+                cv.notify_all();
+                return;
+            }
+            guard.pending.take()
+        };
+        let Some(job) = job else {
+            continue;
+        };
+        let workspace = job.workspace;
+        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job.run)) {
+            let reason = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("unknown panic payload");
+            tracing::warn!(
+                workspace = %workspace,
+                tags.operation = "pr_state.worker_panic",
+                reason,
+                "sidebar: PR-state worker panicked",
+            );
+        }
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.busy = false;
+        cv.notify_all();
+    }
+}
+
+fn submit_pr_worker(
+    worker: &mut PrWorker,
+    work: PrPassWork,
+    probe_group: impl Fn(&str, &RepoGroup, &BTreeMap<String, PrLink>) -> RepoGroupProbe
+    + Send
+    + Sync
+    + 'static,
+) {
+    let workspace = work.runtime.workspace_id.clone();
+    let frame = crate::utils::env::current_frame();
+    #[cfg(test)]
+    let pinned_clock = crate::utils::time::pinned_clock();
+    let job = PrWorkerJob {
+        workspace,
+        run: Box::new(move || {
+            #[cfg(test)]
+            let _clock = pinned_clock.map(crate::utils::time::pin_clock);
+            crate::utils::env::with_scope(frame, || {
+                let _ = work.run_locked(false, &probe_group);
+            });
+        }),
+    };
+    let _ = worker.try_submit(job);
+}
+
+struct LaneGuard(crate::lane::WorkLane);
+
+impl Drop for LaneGuard {
+    fn drop(&mut self) {
+        crate::lane::set(self.0);
+    }
+}
+
 pub(super) fn produce_pr_states(
     snapshot: &SidebarSnapshot,
     runtime: &RuntimePaths,
+    pass: super::RefreshPass,
     state: &mut super::ProducerRefreshState,
 ) -> PrStateCache {
-    produce_pr_states_with(snapshot, runtime, state, &probe_repo_group)
+    produce_pr_states_with(snapshot, runtime, pass, state, probe_repo_group)
 }
 
 fn produce_pr_states_with(
     snapshot: &SidebarSnapshot,
     runtime: &RuntimePaths,
+    pass: super::RefreshPass,
     state: &mut super::ProducerRefreshState,
-    probe_group: &(impl Fn(&str, &RepoGroup, &BTreeMap<String, PrLink>) -> RepoGroupProbe + Sync),
+    probe_group: impl Fn(&str, &RepoGroup, &BTreeMap<String, PrLink>) -> RepoGroupProbe
+    + Send
+    + Sync
+    + 'static,
 ) -> PrStateCache {
     let path = runtime.pr_state_path();
+    if pass == super::RefreshPass::Host && state.pr_worker.is_busy() {
+        return read_pr_state_cache(&path);
+    }
     let cache = read_pr_state_cache(&path);
     let now_ms = unix_now_ms();
     let (condition_scopes, needed) = collect_pr_demand(snapshot, runtime, None, None, None);
@@ -391,69 +734,31 @@ fn produce_pr_states_with(
     let discovered = build_targets(&condition_scopes, &needed, &diff_cache, state);
     let groups = group_targets(discovered.targets);
     let target_paths = current_target_paths(&groups);
-    let due_and_reconcile = |cache: &PrStateCache, now_ms| {
-        let due = due_repo_keys(&groups, cache, &hot, &focused, None, now_ms);
-        let retry = DiscoveryRetry::new(
-            cache,
-            &discovered.retryable,
-            &condition_scopes,
-            &hot,
-            &focused,
-            now_ms,
-        );
-        let needs_reconcile =
-            needs_target_reconcile(cache, &needed, &diff_cache, &target_paths, &retry)
-                || unsupported_probe_due(cache, &needed, &hot, &focused, now_ms)
-                || cache.detached != discovered.detached
-                || cache.branches.iter().any(|(repo, rows)| {
-                    rows.keys()
-                        .any(|branch| !branch_is_demanded(&groups, &retry, repo, branch))
-                });
-        (due, retry, needs_reconcile)
+    let work = PrPassWork {
+        runtime: runtime.clone(),
+        project_root: snapshot.project_root.clone(),
+        groups,
+        target_paths,
+        retryable: discovered.retryable,
+        detached: discovered.detached,
+        condition_scopes,
+        needed,
+        diff_cache,
+        hot,
+        focused,
     };
-    let (due, _, needs_reconcile) = due_and_reconcile(&cache, now_ms);
+    let (due, _, needs_reconcile) = work.due_and_reconcile(&cache, now_ms);
     if due.is_empty() && !needs_reconcile {
         return cache;
     }
 
-    let lock_path = runtime.lock_path("pr-state.lock");
-    let fresh = || {
-        let cache = read_pr_state_cache(&path);
-        let now_ms = unix_now_ms();
-        let (due, _, needs_reconcile) = due_and_reconcile(&cache, now_ms);
-        (due.is_empty() && !needs_reconcile).then_some(cache)
-    };
-    let guard: Option<ProducerGuard> = match crate::disk::single_flight::coalesce(
-        &lock_path,
-        PR_STATE_WAIT_STEP,
-        PR_STATE_WAIT_STEPS,
-        fresh,
-    ) {
-        Coalesced::Shared(cache) => return cache,
-        Coalesced::Produce(guard) => Some(guard),
-        Coalesced::ProduceLocal => None,
-    };
-    let prior = read_pr_state_cache(&path);
-    let now_ms = unix_now_ms();
-    let (due, retry, needs_reconcile) = due_and_reconcile(&prior, now_ms);
-    if due.is_empty() && !needs_reconcile {
-        return prior;
+    match pass {
+        super::RefreshPass::OneShot => work.run_locked(true, &probe_group).unwrap_or(cache),
+        super::RefreshPass::Host => {
+            submit_pr_worker(&mut state.pr_worker, work, probe_group);
+            cache
+        }
     }
-    let (cache, _) = execute_pr_pass(
-        snapshot,
-        runtime,
-        &groups,
-        &due,
-        &retry,
-        &prior,
-        &needed,
-        &diff_cache,
-        &discovered.detached,
-        now_ms,
-        guard.is_some(),
-        probe_group,
-    );
-    cache
 }
 
 /// Joins each fired, unfinished booking's own branch to the branch demand at the room's
@@ -1421,31 +1726,38 @@ fn probe_due_repos_with(
         .iter()
         .filter(|(repo_key, _)| due.contains(*repo_key))
         .collect::<Vec<_>>();
-    // PR probes stay on `Other`: their gh/gt/git forks have never counted against
-    // the tick spawn budget in `meter.rs`, which is calibrated without them.
-    let results = crate::utils::parallel::bounded_map(
-        crate::lane::WorkLane::Other,
-        MAX_PARALLEL_PR_PROBES,
-        &due_groups,
-        |(repo_key, group)| {
-            let mut states = BTreeMap::new();
-            for target in &group.targets {
-                let link = if target.branch_only {
-                    prior
-                        .branches
-                        .get(*repo_key)
-                        .and_then(|rows| rows.get(&target.branch))
-                        .and_then(|row| row.pr.as_ref())
-                } else {
-                    prior.states.get(&target.path)
-                };
-                if let Some(link) = link {
-                    states.insert(target.path.clone(), link.clone());
-                }
+    let probe_one = |repo_key: &str, group: &RepoGroup| {
+        let mut states = BTreeMap::new();
+        for target in &group.targets {
+            let link = if target.branch_only {
+                prior
+                    .branches
+                    .get(repo_key)
+                    .and_then(|rows| rows.get(&target.branch))
+                    .and_then(|row| row.pr.as_ref())
+            } else {
+                prior.states.get(&target.path)
+            };
+            if let Some(link) = link {
+                states.insert(target.path.clone(), link.clone());
             }
-            probe_group(repo_key, group, &states)
-        },
-    );
+        }
+        probe_group(repo_key, group, &states)
+    };
+    let results = match due_groups.as_slice() {
+        [] => Vec::new(),
+        [(repo_key, group)] => {
+            let _lane = LaneGuard(crate::lane::current());
+            crate::lane::set(crate::lane::WorkLane::Other);
+            vec![probe_one(repo_key, group)]
+        }
+        _ => crate::utils::parallel::bounded_map(
+            crate::lane::WorkLane::Other,
+            MAX_PARALLEL_PR_PROBES,
+            &due_groups,
+            |(repo_key, group)| probe_one(repo_key, group),
+        ),
+    };
     let mut failed = BTreeSet::new();
     for mut result in results {
         attach_stacks(&mut result);

@@ -304,7 +304,7 @@ fn diff_stats_pass_stamp_keeps_a_tool_call_during_git_due() {
         &hot_paths([path.clone()]),
         &BTreeSet::new(),
         started,
-        GitPass::Host,
+        RefreshPass::Host,
         &mut GitRefreshState::default(),
     );
     let mut snapshot = SidebarSnapshot::build(
@@ -1986,7 +1986,7 @@ fn focused_diff_stats_refreshes_local_facts_before_commit_facts() {
         &BTreeMap::new(),
         &BTreeSet::new(),
         1_000 + DIFF_STATS_FOCUSED_LOCAL_TTL.as_millis() as u64 + 1,
-        GitPass::OneShot,
+        RefreshPass::OneShot,
         &mut GitRefreshState::default(),
     );
     let entry = refreshed.entries.get(&path).unwrap();
@@ -2053,7 +2053,7 @@ fn non_focused_diff_stats_refreshes_local_and_commit_facts_together() {
         &hot_paths([path.clone()]),
         &BTreeSet::new(),
         now_ms,
-        GitPass::OneShot,
+        RefreshPass::OneShot,
         &mut GitRefreshState::default(),
     );
     let entry = refreshed.entries.get(&path).unwrap();
@@ -2973,7 +2973,7 @@ fn run_pass(
     needed: &[String],
     focused: &BTreeSet<String>,
     hot: &BTreeMap<String, HotWorktree>,
-    pass: GitPass,
+    pass: RefreshPass,
 ) -> DiffStatsCache {
     refresh_diff_stats(
         &runtime.diff_stats_path(),
@@ -3010,7 +3010,7 @@ fn diff_stats_publication_leaves_group_roots_byte_identical() {
         &needed,
         &BTreeSet::new(),
         &BTreeMap::new(),
-        GitPass::Host,
+        RefreshPass::Host,
     );
 
     assert_eq!(std::fs::read(runtime.group_roots_path()).unwrap(), before);
@@ -3047,7 +3047,7 @@ fn pre_split_diff_stats_keeps_fresh_entries_without_forks() {
         &needed,
         &BTreeSet::new(),
         &BTreeMap::new(),
-        GitPass::OneShot,
+        RefreshPass::OneShot,
     );
 
     assert_eq!(crate::proc::testkit::spawn_count() - forks, 0);
@@ -3116,7 +3116,13 @@ fn host_pass_refreshes_a_capped_oldest_first_share_and_one_shot_all() {
     atomic::write_temp_then_rename_cache(&runtime.diff_stats_path(), &cache).unwrap();
     let none = BTreeSet::new();
 
-    let host = run_pass(&runtime, &needed, &none, &BTreeMap::new(), GitPass::Host);
+    let host = run_pass(
+        &runtime,
+        &needed,
+        &none,
+        &BTreeMap::new(),
+        RefreshPass::Host,
+    );
     assert_eq!(
         refreshed_paths(&host),
         needed[..MAX_HOST_PASS_ENTRIES]
@@ -3127,7 +3133,13 @@ fn host_pass_refreshes_a_capped_oldest_first_share_and_one_shot_all() {
     );
 
     // The next passes drain the backlog without repeating an entry.
-    let second = run_pass(&runtime, &needed, &none, &BTreeMap::new(), GitPass::Host);
+    let second = run_pass(
+        &runtime,
+        &needed,
+        &none,
+        &BTreeMap::new(),
+        RefreshPass::Host,
+    );
     assert_eq!(refreshed_paths(&second).len(), total);
     assert!(
         needed
@@ -3141,7 +3153,13 @@ fn host_pass_refreshes_a_capped_oldest_first_share_and_one_shot_all() {
     );
 
     atomic::write_temp_then_rename_cache(&runtime.diff_stats_path(), &cache).unwrap();
-    let one_shot = run_pass(&runtime, &needed, &none, &BTreeMap::new(), GitPass::OneShot);
+    let one_shot = run_pass(
+        &runtime,
+        &needed,
+        &none,
+        &BTreeMap::new(),
+        RefreshPass::OneShot,
+    );
     assert_eq!(
         refreshed_paths(&one_shot).len(),
         total,
@@ -3174,7 +3192,7 @@ fn thawed_paths_are_due_and_priority_beyond_the_host_cap() {
         &BTreeMap::new(),
         &none,
         BACKLOG_NOW_MS,
-        GitPass::Host,
+        RefreshPass::Host,
         &mut state,
     );
     assert_eq!(
@@ -3203,7 +3221,7 @@ fn host_pass_always_takes_every_due_focused_and_thawed_entry() {
         &hot,
         &BTreeSet::new(),
         BACKLOG_NOW_MS,
-        GitPass::Host,
+        RefreshPass::Host,
         &mut GitRefreshState {
             hibernated: thawed,
             ..Default::default()
@@ -3257,7 +3275,13 @@ fn loser_returns_a_peers_publication_of_its_selection_without_forking() {
 
     let none = BTreeSet::new();
     let before = crate::proc::testkit::spawn_count();
-    let loser = run_pass(&runtime, &needed, &none, &BTreeMap::new(), GitPass::Host);
+    let loser = run_pass(
+        &runtime,
+        &needed,
+        &none,
+        &BTreeMap::new(),
+        RefreshPass::Host,
+    );
     writer.join().unwrap();
     drop(guard);
 
@@ -3294,7 +3318,13 @@ fn timed_out_loser_refreshes_at_most_its_own_selection_and_writes_nothing() {
         std::thread::sleep(Duration::from_millis(200));
         atomic::write_temp_then_rename_cache(&writer_path, &published).unwrap();
     });
-    let loser = run_pass(&runtime, &needed, &none, &BTreeMap::new(), GitPass::Host);
+    let loser = run_pass(
+        &runtime,
+        &needed,
+        &none,
+        &BTreeMap::new(),
+        RefreshPass::Host,
+    );
     writer.join().unwrap();
     drop(guard);
 
@@ -3312,7 +3342,7 @@ const RETIRED_NOW_MS: u64 = 10 * 3_600_000;
 fn retirement_pass(
     runtime: &crate::RuntimePaths,
     needed: &[String],
-    pass: GitPass,
+    pass: RefreshPass,
 ) -> DiffStatsCache {
     refresh_diff_stats(
         &runtime.diff_stats_path(),
@@ -3359,7 +3389,7 @@ fn the_elected_writer_drops_only_long_retired_entries() {
     let (_dir, runtime) = runtime_for(root.path());
     atomic::write_temp_then_rename_cache(&runtime.diff_stats_path(), &cache).unwrap();
 
-    let result = retirement_pass(&runtime, &needed, GitPass::Host);
+    let result = retirement_pass(&runtime, &needed, RefreshPass::Host);
 
     let published: DiffStatsCache = atomic::read_json_cache(&runtime.diff_stats_path());
     let mut kept: Vec<&str> = needed.iter().map(String::as_str).collect();
@@ -3384,7 +3414,7 @@ fn a_pass_with_nothing_due_keeps_retired_entries() {
     atomic::write_temp_then_rename_cache(&runtime.diff_stats_path(), &cache).unwrap();
     let before = std::fs::read(runtime.diff_stats_path()).unwrap();
 
-    let result = retirement_pass(&runtime, &needed, GitPass::Host);
+    let result = retirement_pass(&runtime, &needed, RefreshPass::Host);
 
     assert!(result.entries.contains_key("/retired-old"));
     assert_eq!(std::fs::read(runtime.diff_stats_path()).unwrap(), before);
@@ -3442,7 +3472,7 @@ fn sidebar_diff_stats_reuses_landed_memo_across_fresh_state_and_cli() {
             &BTreeMap::new(),
             &BTreeSet::new(),
             BACKLOG_NOW_MS,
-            GitPass::OneShot,
+            RefreshPass::OneShot,
             &mut GitRefreshState::default(),
         )
     });
@@ -3466,7 +3496,7 @@ fn sidebar_diff_stats_reuses_landed_memo_across_fresh_state_and_cli() {
             &BTreeMap::new(),
             &BTreeSet::new(),
             BACKLOG_NOW_MS,
-            GitPass::OneShot,
+            RefreshPass::OneShot,
             &mut GitRefreshState::default(),
         )
     });
@@ -3498,7 +3528,7 @@ fn sidebar_diff_stats_reuses_landed_memo_across_fresh_state_and_cli() {
             &BTreeMap::new(),
             &BTreeSet::new(),
             BACKLOG_NOW_MS,
-            GitPass::OneShot,
+            RefreshPass::OneShot,
             &mut GitRefreshState::default(),
         )
     });
@@ -3534,7 +3564,7 @@ fn sidebar_diff_stats_reuses_landed_memo_across_fresh_state_and_cli() {
             &BTreeMap::new(),
             &BTreeSet::new(),
             BACKLOG_NOW_MS,
-            GitPass::OneShot,
+            RefreshPass::OneShot,
             &mut GitRefreshState::default(),
         )
     });
@@ -3566,7 +3596,7 @@ fn timed_out_landed_probe_publishes_no_verdict_and_reprobes_next_due_pass() {
             &BTreeMap::new(),
             &BTreeSet::new(),
             BACKLOG_NOW_MS,
-            GitPass::OneShot,
+            RefreshPass::OneShot,
             &mut state,
         )
     };
@@ -3593,7 +3623,7 @@ fn timed_out_landed_probe_publishes_no_verdict_and_reprobes_next_due_pass() {
         &BTreeMap::new(),
         &BTreeSet::new(),
         next_ms,
-        GitPass::OneShot,
+        RefreshPass::OneShot,
         &mut state,
     );
     assert_eq!(
@@ -3625,7 +3655,7 @@ fn timed_out_first_parent_probe_publishes_no_did_work_and_reprobes_next_due_pass
             &BTreeMap::new(),
             &BTreeSet::new(),
             BACKLOG_NOW_MS,
-            GitPass::OneShot,
+            RefreshPass::OneShot,
             &mut state,
         )
     };
@@ -3647,7 +3677,7 @@ fn timed_out_first_parent_probe_publishes_no_did_work_and_reprobes_next_due_pass
         &BTreeMap::new(),
         &BTreeSet::new(),
         next_ms,
-        GitPass::OneShot,
+        RefreshPass::OneShot,
         &mut state,
     );
     assert_eq!(
@@ -3724,7 +3754,7 @@ fn local_only_pass_after_head_or_trunk_move_does_not_launder_stale_commit_facts(
         &BTreeMap::new(),
         &BTreeSet::new(),
         t1,
-        GitPass::Host,
+        RefreshPass::Host,
         &mut state,
     );
     assert_eq!(pass1.entries[&path].commits, Some(1));
@@ -3745,7 +3775,7 @@ fn local_only_pass_after_head_or_trunk_move_does_not_launder_stale_commit_facts(
         &BTreeMap::new(),
         &BTreeSet::new(),
         t2,
-        GitPass::Host,
+        RefreshPass::Host,
         &mut state,
     );
     assert_ne!(pass2.entries[&path].head_sha, pass1.entries[&path].head_sha);
@@ -3760,7 +3790,7 @@ fn local_only_pass_after_head_or_trunk_move_does_not_launder_stale_commit_facts(
         &BTreeMap::new(),
         &BTreeSet::new(),
         t3,
-        GitPass::Host,
+        RefreshPass::Host,
         &mut state,
     );
     assert_eq!(
@@ -3779,7 +3809,7 @@ fn local_only_pass_after_head_or_trunk_move_does_not_launder_stale_commit_facts(
         &BTreeMap::new(),
         &BTreeSet::new(),
         t4,
-        GitPass::Host,
+        RefreshPass::Host,
         &mut state,
     );
     assert_ne!(
@@ -3798,7 +3828,7 @@ fn local_only_pass_after_head_or_trunk_move_does_not_launder_stale_commit_facts(
         &BTreeMap::new(),
         &BTreeSet::new(),
         t5,
-        GitPass::Host,
+        RefreshPass::Host,
         &mut state,
     );
     assert_eq!(
@@ -3921,7 +3951,7 @@ fn first_parent_scan_is_reused_across_paths_and_passes_for_one_trunk_oid() {
             &BTreeMap::new(),
             &BTreeSet::new(),
             BACKLOG_NOW_MS,
-            GitPass::OneShot,
+            RefreshPass::OneShot,
             &mut state,
         )
     });
@@ -3968,7 +3998,7 @@ fn first_parent_scan_is_reused_across_paths_and_passes_for_one_trunk_oid() {
             &BTreeMap::new(),
             &BTreeSet::new(),
             t2,
-            GitPass::OneShot,
+            RefreshPass::OneShot,
             &mut state,
         )
     });
@@ -3994,7 +4024,7 @@ fn first_parent_scan_is_reused_across_paths_and_passes_for_one_trunk_oid() {
             &BTreeMap::new(),
             &BTreeSet::new(),
             t3,
-            GitPass::OneShot,
+            RefreshPass::OneShot,
             &mut state,
         )
     });

@@ -16,7 +16,7 @@ use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{git_line, git_output};
+use super::{RefreshPass, git_line, git_output};
 use crate::PaneId;
 use crate::agents::AgentStatus;
 use crate::disk::atomic;
@@ -389,21 +389,10 @@ pub(in crate::sidebar) fn is_trunk_branch(branch: &str, trunk: Option<&str>) -> 
     trunk.map(|trunk| trunk.strip_prefix("origin/").unwrap_or(trunk)) == Some(branch)
 }
 
-/// Which pass is refreshing: the long-lived host takes a bounded share of its
-/// due worktrees each pass and works off a backlog over the next ones, while a
-/// one-shot CLI has no next pass and refreshes everything due.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::sidebar) enum GitPass {
-    Host,
-    OneShot,
-}
-
-impl GitPass {
-    fn entry_limit(self) -> Option<usize> {
-        match self {
-            Self::Host => Some(MAX_HOST_PASS_ENTRIES),
-            Self::OneShot => None,
-        }
+fn entry_limit(pass: RefreshPass) -> Option<usize> {
+    match pass {
+        RefreshPass::Host => Some(MAX_HOST_PASS_ENTRIES),
+        RefreshPass::OneShot => None,
     }
 }
 
@@ -413,7 +402,7 @@ impl GitPass {
 pub(super) fn refresh_diff_stats_for(
     snapshot: &SidebarSnapshot,
     runtime: &crate::RuntimePaths,
-    pass: GitPass,
+    pass: RefreshPass,
     state: &mut GitRefreshState,
 ) {
     let cache_path = runtime.diff_stats_path();
@@ -534,7 +523,7 @@ pub(super) fn focused_worktree_paths(snapshot: &SidebarSnapshot) -> BTreeSet<Str
 /// to project. Single-flighted across the fleet, mirroring the snapshot cache:
 /// the common case — every needed entry already fresh — touches no lock and
 /// forks no git. Otherwise one elected producer forks git for the stale entries
-/// ([`select_for_pass`]: on a [`GitPass::Host`] pass only a capped share) and
+/// ([`select_for_pass`]: on a [`RefreshPass::Host`] pass only a capped share) and
 /// writes the shared cache once; the rest read its write back once their own
 /// selection is fresh, or refresh that selection locally after a bounded wait
 /// without writing — never overwriting the elected producer's map.
@@ -550,7 +539,7 @@ fn refresh_diff_stats(
     hot: &BTreeMap<String, HotWorktree>,
     hibernated: &BTreeSet<String>,
     now_ms: u64,
-    pass: GitPass,
+    pass: RefreshPass,
     state: &mut GitRefreshState,
 ) -> DiffStatsCache {
     state.retain_needed(needed);
@@ -587,7 +576,7 @@ fn refresh_diff_stats(
     // The capped winner leaves some entries due on purpose, so the loser waits
     // for, and falls back to, only the selection it fixed from its first read.
     let select = |cache: &DiffStatsCache| {
-        select_for_pass(stale(cache), cache, focused, &thawed, pass.entry_limit())
+        select_for_pass(stale(cache), cache, focused, &thawed, entry_limit(pass))
     };
     let selection = select(&cache);
     let selected: HashSet<&str> = selection.iter().map(|(path, _)| path.as_str()).collect();
@@ -619,7 +608,7 @@ fn refresh_diff_stats(
             state.record_first_parents(refreshed.first_parents);
             for item in refreshed.entries {
                 cache.entries.insert(item.path.clone(), item.entry);
-                if pass == GitPass::Host {
+                if pass == RefreshPass::Host {
                     state
                         .index_refresh
                         .insert(item.path.clone(), item.index_refresh);
@@ -640,7 +629,7 @@ fn refresh_diff_stats(
             state.record_first_parents(refreshed.first_parents);
             for item in refreshed.entries {
                 cache.entries.insert(item.path.clone(), item.entry);
-                if pass == GitPass::Host {
+                if pass == RefreshPass::Host {
                     state
                         .index_refresh
                         .insert(item.path.clone(), item.index_refresh);
@@ -897,7 +886,7 @@ fn refresh_entries(
     paths: &[(String, DueFacts)],
     cache: &DiffStatsCache,
     now_ms: u64,
-    pass: GitPass,
+    pass: RefreshPass,
     state: &GitRefreshState,
 ) -> RefreshedEntries {
     let memos = PassLandedMemos::default();
@@ -928,7 +917,7 @@ fn refresh_entries(
                 *due,
                 now_ms,
                 &prior_memo,
-                (pass == GitPass::Host).then_some(&mut index_refresh),
+                (pass == RefreshPass::Host).then_some(&mut index_refresh),
                 &commit_pass,
             );
             RefreshedEntry {

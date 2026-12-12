@@ -92,6 +92,12 @@ fn git_line(worktree: &Path, args: &[&str]) -> Option<String> {
         .map(str::to_owned)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::sidebar) enum RefreshPass {
+    Host,
+    OneShot,
+}
+
 #[derive(Clone, Debug)]
 pub struct RefreshedLanes {
     pub spending: SpendingCaches,
@@ -108,6 +114,7 @@ pub struct ProducerRefreshState {
     /// Bounded by the repositories the last PR target assembly reached: each
     /// `build_targets` call drops the common dirs it did not visit.
     pr_origins: BTreeMap<PathBuf, (Option<crate::disk::parse_cache::FileStamp>, Option<String>)>,
+    pr_worker: pr::PrWorker,
     /// This thread's audit cursor, shared by cohort spend and the orphan sweep.
     rollup: crate::store::snapshot::RollupCursor,
     cohort_effort: crate::agents::spending::EffortParseMemo,
@@ -126,6 +133,11 @@ impl ProducerRefreshState {
     /// Per-step spawn counts and wall times of the last `refresh_heavy_lanes` pass.
     pub(crate) fn pass_steps(&self) -> &PassSteps {
         &self.pass_steps
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn wait_for_pr_refresh(&mut self) {
+        self.pr_worker.wait_until_idle();
     }
 }
 
@@ -241,7 +253,7 @@ fn codex_origin_overrides(snapshot: &SidebarSnapshot) -> HashMap<PathBuf, PathBu
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "each caller states its spending startup and git pass explicitly; neither has a default"
+    reason = "each caller states its spending startup and refresh pass explicitly; neither has a default"
 )]
 pub(super) fn refresh_heavy_lanes(
     base: &SidebarSnapshot,
@@ -250,7 +262,7 @@ pub(super) fn refresh_heavy_lanes(
     runtime: &RuntimePaths,
     config: &MachineConfig,
     spending_startup: crate::agents::spending::service::SpendingServiceStartup,
-    git_pass: git_stats::GitPass,
+    pass: RefreshPass,
     diag: &crate::diag::DiagSink,
     state: &mut ProducerRefreshState,
 ) -> RefreshedLanes {
@@ -515,7 +527,7 @@ pub(super) fn refresh_heavy_lanes(
         );
     });
     steps.step("diff_stats", || {
-        refresh_diff_stats_for(base, runtime, git_pass, &mut state.git)
+        refresh_diff_stats_for(base, runtime, pass, &mut state.git)
     });
     steps.step("cohort_spend", || {
         refresh_cohort_spend_for(
@@ -550,7 +562,9 @@ pub(super) fn refresh_heavy_lanes(
             seated.then_some(teams),
         )
     });
-    let pr_cache = steps.step("pr_states", || produce_pr_states(base, runtime, state));
+    let pr_cache = steps.step("pr_states", || {
+        produce_pr_states(base, runtime, pass, state)
+    });
     steps.step("trunk", || trunk::produce_trunk_state(base, runtime));
     state.pass_steps = steps;
 
@@ -729,7 +743,7 @@ mod tests {
             &runtime,
             &config,
             crate::agents::spending::service::SpendingServiceStartup::OneShot,
-            git_stats::GitPass::OneShot,
+            RefreshPass::OneShot,
             &crate::diag::DiagSink::disabled(),
             &mut refresh_state,
         );
@@ -768,7 +782,7 @@ mod tests {
                 &runtime,
                 &config,
                 crate::agents::spending::service::SpendingServiceStartup::OneShot,
-                git_stats::GitPass::OneShot,
+                RefreshPass::OneShot,
                 &crate::diag::DiagSink::disabled(),
                 state,
             );

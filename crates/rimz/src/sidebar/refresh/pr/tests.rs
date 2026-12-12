@@ -1,4 +1,5 @@
 use std::process::Command;
+use std::sync::Arc;
 
 use super::*;
 use crate::sidebar::refresh::git_stats::{DiffStatsCache, DiffStatsCacheEntry};
@@ -5190,17 +5191,23 @@ fn live_head_overrides_stale_diff_stats_in_forced_and_host_passes() {
         Some(BTreeSet::new()),
         "stale diff-stats must not head-nudge when live HEAD matches head_seen"
     );
-    let host_probes = AtomicUsize::new(0);
+    let host_probes = Arc::new(AtomicUsize::new(0));
     let spawns_before = crate::proc::testkit::spawn_count();
     let mut host_state = super::super::ProducerRefreshState::default();
+    let probe_count = Arc::clone(&host_probes);
     let after_host = produce_pr_states_with(
         &host_snapshot,
         &runtime,
+        super::super::RefreshPass::Host,
         &mut host_state,
-        &|repo, group, _| {
-            host_probes.fetch_add(1, Ordering::SeqCst);
+        move |repo, group, _| {
+            probe_count.fetch_add(1, Ordering::SeqCst);
             ok_group_probe(repo, group, WorktreeCi::Failing, None)
         },
+    );
+    assert!(
+        host_state.pr_worker.is_idle() && !host_state.pr_worker.is_started(),
+        "non-due host tick must leave the PR worker idle without starting it"
     );
     assert_eq!(
         host_probes.load(Ordering::SeqCst),
@@ -5241,20 +5248,24 @@ fn live_head_overrides_stale_diff_stats_in_forced_and_host_passes() {
         .unwrap()
         .refreshed_at_ms = 0;
     write_pr_state_cache(&runtime.pr_state_path(), &expired).unwrap();
-    let due_heads = std::sync::Mutex::new(Vec::<Option<String>>::new());
-    let refreshed_host = produce_pr_states_with(
+    let due_heads = Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
+    let recorded_heads = Arc::clone(&due_heads);
+    let _ = produce_pr_states_with(
         &host_snapshot,
         &runtime,
+        super::super::RefreshPass::Host,
         &mut host_state,
-        &|repo, group, _| {
+        move |repo, group, _| {
             for t in &group.targets {
-                due_heads.lock().unwrap().push(t.head_sha.clone());
+                recorded_heads.lock().unwrap().push(t.head_sha.clone());
             }
             ok_group_probe(repo, group, WorktreeCi::Passing, None)
         },
     );
+    host_state.wait_for_pr_refresh();
+    let refreshed_host = read_pr_state_cache(&runtime.pr_state_path());
     assert_eq!(
-        due_heads.into_inner().unwrap(),
+        *due_heads.lock().unwrap(),
         vec![Some(head_b.clone())],
         "due host pass over stale diff-stats must probe live HEAD B, never A"
     );
@@ -5681,4 +5692,531 @@ fn forced_refresh_with_branch_probes_branch_row_and_rejects_uncovering_peer() {
             .unwrap_or_else(|| panic!("{label}: branch row must exist"));
         assert!(!row.unread, "{label}");
     }
+}
+
+#[track_caller]
+fn wait_until_pr_worker_idle(state: &super::super::ProducerRefreshState) {
+    assert!(
+        state
+            .pr_worker
+            .wait_until_idle_timeout(Duration::from_secs(5)),
+        "PR worker did not become idle before deadline"
+    );
+}
+
+#[test]
+fn host_pr_pass_returns_prior_cache_while_slow_probe_runs_and_dedupes_in_flight() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct RestoreLane;
+    impl Drop for RestoreLane {
+        fn drop(&mut self) {
+            crate::lane::set(crate::lane::WorkLane::Other);
+        }
+    }
+
+    let fixture = HostPrFixture::new();
+    let mut state = super::super::ProducerRefreshState::default();
+
+    let seeded = produce_pr_states_with(
+        &fixture.snapshot,
+        &fixture.runtime,
+        super::super::RefreshPass::OneShot,
+        &mut state,
+        |repo, group, _| ok_group_probe(repo, group, WorktreeCi::Pending, Some(10)),
+    );
+    assert_eq!(seeded.states[&fixture.checkout_key].number, Some(10));
+
+    fixture.expire_repo(&seeded);
+
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = std::sync::Mutex::new(release_rx);
+    let first_probes = Arc::new(AtomicUsize::new(0));
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let probed_lane = Arc::new(std::sync::Mutex::new(None::<crate::lane::WorkLane>));
+
+    let _restore_lane = RestoreLane;
+    crate::lane::set(crate::lane::WorkLane::CacheRefresh);
+
+    let first_probes_bg = Arc::clone(&first_probes);
+    let timed_out_bg = Arc::clone(&timed_out);
+    let probed_lane_bg = Arc::clone(&probed_lane);
+    let first_returned = produce_pr_states_with(
+        &fixture.snapshot,
+        &fixture.runtime,
+        super::super::RefreshPass::Host,
+        &mut state,
+        move |repo, group, _| {
+            first_probes_bg.fetch_add(1, Ordering::SeqCst);
+            *probed_lane_bg.lock().unwrap() = Some(crate::lane::current());
+            let _ = started_tx.send(());
+            if release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(2))
+                .is_err()
+            {
+                timed_out_bg.store(true, Ordering::SeqCst);
+            }
+            ok_group_probe(repo, group, WorktreeCi::Passing, Some(42))
+        },
+    );
+
+    assert!(
+        !timed_out.load(Ordering::SeqCst),
+        "host pass must return without waiting for a blocked probe"
+    );
+    assert_eq!(
+        first_returned
+            .states
+            .get(&fixture.checkout_key)
+            .and_then(|pr| pr.number),
+        Some(10),
+        "host pass must return the prior published cache while probe is running"
+    );
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("background worker must enter the probe");
+    assert_eq!(first_probes.load(Ordering::SeqCst), 1);
+
+    let second_probes = Arc::new(AtomicUsize::new(0));
+    let second_probes_bg = Arc::clone(&second_probes);
+    let second_returned = produce_pr_states_with(
+        &fixture.snapshot,
+        &fixture.runtime,
+        super::super::RefreshPass::Host,
+        &mut state,
+        move |repo, group, _| {
+            second_probes_bg.fetch_add(1, Ordering::SeqCst);
+            ok_group_probe(repo, group, WorktreeCi::Failing, Some(99))
+        },
+    );
+    assert_eq!(
+        second_returned
+            .states
+            .get(&fixture.checkout_key)
+            .and_then(|pr| pr.number),
+        Some(10),
+        "second host pass while probe is in flight must return the prior published cache"
+    );
+    assert_eq!(
+        second_probes.load(Ordering::SeqCst),
+        0,
+        "second host pass while probe is in flight must not start a second probe"
+    );
+
+    release_tx.send(()).unwrap();
+    wait_until_pr_worker_idle(&state);
+
+    let third_probes = Arc::new(AtomicUsize::new(0));
+    let third_probes_bg = Arc::clone(&third_probes);
+    let third_returned = produce_pr_states_with(
+        &fixture.snapshot,
+        &fixture.runtime,
+        super::super::RefreshPass::Host,
+        &mut state,
+        move |repo, group, _| {
+            third_probes_bg.fetch_add(1, Ordering::SeqCst);
+            ok_group_probe(repo, group, WorktreeCi::Failing, Some(100))
+        },
+    );
+    wait_until_pr_worker_idle(&state);
+    assert_eq!(
+        third_returned
+            .states
+            .get(&fixture.checkout_key)
+            .and_then(|pr| pr.number),
+        Some(42),
+        "later host pass must return the published reading after the worker settles"
+    );
+    assert_eq!(third_probes.load(Ordering::SeqCst), 0);
+    assert!(state.pr_worker.is_idle());
+    assert_eq!(
+        *probed_lane.lock().unwrap(),
+        Some(crate::lane::WorkLane::Other)
+    );
+    assert_eq!(crate::lane::current(), crate::lane::WorkLane::CacheRefresh);
+}
+
+#[test]
+fn host_pr_pass_reaps_panicked_worker_and_retries_on_later_tick() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let fixture = HostPrFixture::new();
+    let mut state = super::super::ProducerRefreshState::default();
+
+    let seeded = produce_pr_states_with(
+        &fixture.snapshot,
+        &fixture.runtime,
+        super::super::RefreshPass::OneShot,
+        &mut state,
+        |repo, group, _| ok_group_probe(repo, group, WorktreeCi::Pending, Some(10)),
+    );
+    assert_eq!(seeded.states[&fixture.checkout_key].number, Some(10));
+
+    fixture.expire_repo(&seeded);
+    let _ = produce_pr_states_with(
+        &fixture.snapshot,
+        &fixture.runtime,
+        super::super::RefreshPass::Host,
+        &mut state,
+        |_, _, _| panic!("simulated PR worker panic"),
+    );
+    wait_until_pr_worker_idle(&state);
+    assert!(state.pr_worker.is_idle());
+
+    write_pr_state_cache(&fixture.runtime.pr_state_path(), &seeded).unwrap();
+    let fresh_probes = Arc::new(AtomicUsize::new(0));
+    let fresh_probes_bg = Arc::clone(&fresh_probes);
+    let after_fresh_reap = produce_pr_states_with(
+        &fixture.snapshot,
+        &fixture.runtime,
+        super::super::RefreshPass::Host,
+        &mut state,
+        move |repo, group, _| {
+            fresh_probes_bg.fetch_add(1, Ordering::SeqCst);
+            ok_group_probe(repo, group, WorktreeCi::Failing, Some(99))
+        },
+    );
+    assert!(
+        state.pr_worker.is_idle(),
+        "a non-due host tick after a panic must leave the worker idle"
+    );
+    assert_eq!(fresh_probes.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        after_fresh_reap.states[&fixture.checkout_key].number,
+        Some(10)
+    );
+
+    fixture.expire_repo(&seeded);
+    let _ = produce_pr_states_with(
+        &fixture.snapshot,
+        &fixture.runtime,
+        super::super::RefreshPass::Host,
+        &mut state,
+        |_, _, _| panic!("simulated PR worker panic"),
+    );
+    wait_until_pr_worker_idle(&state);
+
+    let retry_probes = Arc::new(AtomicUsize::new(0));
+    let retry_probes_bg = Arc::clone(&retry_probes);
+    let during_retry = produce_pr_states_with(
+        &fixture.snapshot,
+        &fixture.runtime,
+        super::super::RefreshPass::Host,
+        &mut state,
+        move |repo, group, _| {
+            retry_probes_bg.fetch_add(1, Ordering::SeqCst);
+            ok_group_probe(repo, group, WorktreeCi::Passing, Some(42))
+        },
+    );
+    assert_eq!(during_retry.states[&fixture.checkout_key].number, Some(10));
+
+    wait_until_pr_worker_idle(&state);
+    let published = produce_pr_states_with(
+        &fixture.snapshot,
+        &fixture.runtime,
+        super::super::RefreshPass::Host,
+        &mut state,
+        |repo, group, _| ok_group_probe(repo, group, WorktreeCi::Failing, Some(99)),
+    );
+    assert!(state.pr_worker.is_idle());
+    assert_eq!(retry_probes.load(Ordering::SeqCst), 1);
+    assert_eq!(published.states[&fixture.checkout_key].number, Some(42));
+}
+
+#[test]
+fn host_pr_pass_skips_probe_when_lock_is_held_or_unopenable() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    {
+        let fixture = HostPrFixture::new();
+        let lock_path = fixture.runtime.lock_path("pr-state.lock");
+        let held = match crate::disk::single_flight::coordinate::<()>(
+            &lock_path,
+            Duration::from_millis(5),
+            0,
+            || None,
+        ) {
+            Coordination::Produce(guard) => guard,
+            _ => panic!("test must hold pr-state.lock"),
+        };
+
+        let mut state = super::super::ProducerRefreshState::default();
+        let probes = Arc::new(AtomicUsize::new(0));
+        let probes_bg = Arc::clone(&probes);
+        let returned = produce_pr_states_with(
+            &fixture.snapshot,
+            &fixture.runtime,
+            super::super::RefreshPass::Host,
+            &mut state,
+            move |repo, group, _| {
+                probes_bg.fetch_add(1, Ordering::SeqCst);
+                ok_group_probe(repo, group, WorktreeCi::Passing, Some(42))
+            },
+        );
+        assert!(returned.states.is_empty());
+        wait_until_pr_worker_idle(&state);
+        assert_eq!(
+            probes.load(Ordering::SeqCst),
+            0,
+            "host background pass must not probe when pr-state.lock is held past wait"
+        );
+        assert!(!fixture.runtime.pr_state_path().exists());
+
+        drop(held);
+
+        let probes_after = Arc::clone(&probes);
+        let _ = produce_pr_states_with(
+            &fixture.snapshot,
+            &fixture.runtime,
+            super::super::RefreshPass::Host,
+            &mut state,
+            move |repo, group, _| {
+                probes_after.fetch_add(1, Ordering::SeqCst);
+                ok_group_probe(repo, group, WorktreeCi::Passing, Some(42))
+            },
+        );
+        wait_until_pr_worker_idle(&state);
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+        let published = read_pr_state_cache(&fixture.runtime.pr_state_path());
+        assert_eq!(published.states[&fixture.checkout_key].number, Some(42));
+    }
+
+    {
+        let fixture = HostPrFixture::new();
+        std::fs::create_dir_all(fixture.runtime.lock_path("pr-state.lock")).unwrap();
+
+        let mut state = super::super::ProducerRefreshState::default();
+        let probes = Arc::new(AtomicUsize::new(0));
+        let probes_bg = Arc::clone(&probes);
+        let _ = produce_pr_states_with(
+            &fixture.snapshot,
+            &fixture.runtime,
+            super::super::RefreshPass::Host,
+            &mut state,
+            move |repo, group, _| {
+                probes_bg.fetch_add(1, Ordering::SeqCst);
+                ok_group_probe(repo, group, WorktreeCi::Passing, Some(42))
+            },
+        );
+        wait_until_pr_worker_idle(&state);
+        assert_eq!(
+            probes.load(Ordering::SeqCst),
+            0,
+            "host background pass must not probe when pr-state.lock cannot be opened"
+        );
+        assert!(!fixture.runtime.pr_state_path().exists());
+    }
+}
+
+#[test]
+fn one_shot_pr_pass_returns_fresh_reading_inline_including_under_lock_contention() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    {
+        let fixture = HostPrFixture::new();
+        let mut state = super::super::ProducerRefreshState::default();
+        let probes = Arc::new(AtomicUsize::new(0));
+        let probes_cb = Arc::clone(&probes);
+        let returned = produce_pr_states_with(
+            &fixture.snapshot,
+            &fixture.runtime,
+            super::super::RefreshPass::OneShot,
+            &mut state,
+            move |repo, group, _| {
+                probes_cb.fetch_add(1, Ordering::SeqCst);
+                ok_group_probe(repo, group, WorktreeCi::Passing, Some(42))
+            },
+        );
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+        assert!(!state.pr_worker.is_started());
+        assert_eq!(returned.states[&fixture.checkout_key].number, Some(42));
+        let published = read_pr_state_cache(&fixture.runtime.pr_state_path());
+        assert_eq!(published.states[&fixture.checkout_key].number, Some(42));
+    }
+
+    {
+        let fixture = HostPrFixture::new();
+        let lock_path = fixture.runtime.lock_path("pr-state.lock");
+        let _held = match crate::disk::single_flight::coordinate::<()>(
+            &lock_path,
+            Duration::from_millis(5),
+            0,
+            || None,
+        ) {
+            Coordination::Produce(guard) => guard,
+            _ => panic!("test must hold pr-state.lock"),
+        };
+
+        let mut state = super::super::ProducerRefreshState::default();
+        let probes = Arc::new(AtomicUsize::new(0));
+        let probes_cb = Arc::clone(&probes);
+        let returned = produce_pr_states_with(
+            &fixture.snapshot,
+            &fixture.runtime,
+            super::super::RefreshPass::OneShot,
+            &mut state,
+            move |repo, group, _| {
+                probes_cb.fetch_add(1, Ordering::SeqCst);
+                ok_group_probe(repo, group, WorktreeCi::Passing, Some(77))
+            },
+        );
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+        assert!(!state.pr_worker.is_started());
+        assert_eq!(
+            returned.states[&fixture.checkout_key].number,
+            Some(77),
+            "one-shot pass under held lock must keep inline ProduceLocal result"
+        );
+        assert!(
+            !fixture.runtime.pr_state_path().exists(),
+            "one-shot ProduceLocal pass must not write cache without the lock"
+        );
+    }
+}
+
+struct HostPrFixture {
+    _dir: tempfile::TempDir,
+    _checkout: tempfile::TempDir,
+    runtime: RuntimePaths,
+    checkout_key: String,
+    snapshot: SidebarSnapshot,
+}
+
+impl HostPrFixture {
+    fn new() -> Self {
+        let (dir, runtime, base_snapshot) = empty_test_runtime();
+        let checkout = git_checkout("https://github.com/org/repo.git");
+        let checkout_canon = checkout.path().canonicalize().unwrap();
+        let checkout_key = checkout_canon.to_string_lossy().into_owned();
+        let snapshot = base_snapshot.with_worktree_roots(vec![checkout_canon], BTreeMap::new());
+        Self {
+            _dir: dir,
+            _checkout: checkout,
+            runtime,
+            checkout_key,
+            snapshot,
+        }
+    }
+
+    fn expire_repo(&self, cache: &PrStateCache) {
+        let mut expired = cache.clone();
+        expired
+            .repos
+            .get_mut("gh:github.com:org/repo")
+            .unwrap()
+            .refreshed_at_ms = 0;
+        write_pr_state_cache(&self.runtime.pr_state_path(), &expired).unwrap();
+    }
+}
+
+#[test]
+fn host_pr_pass_reuses_one_worker_thread_across_passes_and_panics() {
+    let fixture = HostPrFixture::new();
+    let mut state = super::super::ProducerRefreshState::default();
+    let thread_ids = Arc::new(std::sync::Mutex::new(Vec::<(
+        std::thread::ThreadId,
+        Option<String>,
+    )>::new()));
+
+    let ids_first = Arc::clone(&thread_ids);
+    let _ = produce_pr_states_with(
+        &fixture.snapshot,
+        &fixture.runtime,
+        super::super::RefreshPass::Host,
+        &mut state,
+        move |repo, group, _| {
+            let current = std::thread::current();
+            ids_first
+                .lock()
+                .unwrap()
+                .push((current.id(), current.name().map(str::to_owned)));
+            ok_group_probe(repo, group, WorktreeCi::Pending, Some(10))
+        },
+    );
+    state.wait_for_pr_refresh();
+    let first_published = read_pr_state_cache(&fixture.runtime.pr_state_path());
+    assert_eq!(
+        first_published.states[&fixture.checkout_key].number,
+        Some(10)
+    );
+
+    fixture.expire_repo(&first_published);
+    let ids_second = Arc::clone(&thread_ids);
+    let _ = produce_pr_states_with(
+        &fixture.snapshot,
+        &fixture.runtime,
+        super::super::RefreshPass::Host,
+        &mut state,
+        move |repo, group, _| {
+            let current = std::thread::current();
+            ids_second
+                .lock()
+                .unwrap()
+                .push((current.id(), current.name().map(str::to_owned)));
+            ok_group_probe(repo, group, WorktreeCi::Passing, Some(20))
+        },
+    );
+    state.wait_for_pr_refresh();
+    let second_published = read_pr_state_cache(&fixture.runtime.pr_state_path());
+    assert_eq!(
+        second_published.states[&fixture.checkout_key].number,
+        Some(20)
+    );
+
+    fixture.expire_repo(&second_published);
+    let _ = produce_pr_states_with(
+        &fixture.snapshot,
+        &fixture.runtime,
+        super::super::RefreshPass::Host,
+        &mut state,
+        |_, _, _| panic!("simulated host PR probe panic"),
+    );
+    state.wait_for_pr_refresh();
+    let after_panic = read_pr_state_cache(&fixture.runtime.pr_state_path());
+    assert_eq!(
+        after_panic.states[&fixture.checkout_key].number,
+        Some(20),
+        "panicking pass must not overwrite the published cache"
+    );
+    assert_eq!(
+        after_panic.repos["gh:github.com:org/repo"].refreshed_at_ms, 0,
+        "panicking pass must not advance refreshed_at_ms"
+    );
+
+    let ids_third = Arc::clone(&thread_ids);
+    let _ = produce_pr_states_with(
+        &fixture.snapshot,
+        &fixture.runtime,
+        super::super::RefreshPass::Host,
+        &mut state,
+        move |repo, group, _| {
+            let current = std::thread::current();
+            ids_third
+                .lock()
+                .unwrap()
+                .push((current.id(), current.name().map(str::to_owned)));
+            ok_group_probe(repo, group, WorktreeCi::Passing, Some(30))
+        },
+    );
+    state.wait_for_pr_refresh();
+    let third_published = read_pr_state_cache(&fixture.runtime.pr_state_path());
+    assert_eq!(
+        third_published.states[&fixture.checkout_key].number,
+        Some(30)
+    );
+
+    let recorded = thread_ids.lock().unwrap();
+    assert_eq!(recorded.len(), 3);
+    assert_eq!(recorded[0].1.as_deref(), Some("rimz-pr-state"));
+    assert_eq!(
+        recorded[0].0, recorded[1].0,
+        "consecutive host passes must reuse the same rimz-pr-state worker thread"
+    );
+    assert_eq!(
+        recorded[0].0, recorded[2].0,
+        "a host pass after a probe panic must continue on the same worker thread"
+    );
 }
