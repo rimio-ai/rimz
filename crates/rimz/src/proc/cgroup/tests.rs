@@ -209,3 +209,18 @@ fn freeze_preserves_original_error_when_cleanup_thaw_fails() {
         "expected original EISDIR from cgroup.events read, got {io_result:?}"
     );
 }
+
+#[test]
+fn procs_skips_blank_and_unparseable_lines() {
+    let root = tempfile::tempdir().unwrap();
+    let scope = ScopePath(root.path().to_owned());
+    std::fs::write(
+        root.path().join("cgroup.procs"),
+        "123\n\n 456 \ngarbage\n789\n",
+    )
+    .unwrap();
+    assert_eq!(procs(&scope), [123, 456, 789]);
+
+    std::fs::write(root.path().join("cgroup.procs"), "\n   \n").unwrap();
+    assert_eq!(procs(&scope), Vec::<u32>::new());
+}
