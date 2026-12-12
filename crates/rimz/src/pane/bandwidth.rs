@@ -295,7 +295,7 @@ pub fn subtree_pids(children_by_parent: &HashMap<u32, Vec<u32>>, root: u32) -> V
 }
 
 pub fn rates(t0: &[PaneSample], t1: &[PaneSample], secs: f64) -> Vec<PaneRate> {
-    if secs <= 0.0 {
+    if !secs.is_finite() || secs <= 0.0 {
         return Vec::new();
     }
     let end_by_pane: HashMap<&PaneId, &PaneSample> =
@@ -314,7 +314,7 @@ pub fn rates(t0: &[PaneSample], t1: &[PaneSample], secs: f64) -> Vec<PaneRate> {
 }
 
 pub fn wire_rates(t0: Option<(u64, u64)>, t1: Option<(u64, u64)>, secs: f64) -> Option<(u64, u64)> {
-    if secs <= 0.0 {
+    if !secs.is_finite() || secs <= 0.0 {
         return None;
     }
     let (tx0, rx0) = t0?;
@@ -625,5 +625,22 @@ ESTAB 0 0 10.0.0.5:22 203.0.113.11:54322
             wire_rates(Some((100, 200)), Some((50, 150)), 5.0),
             Some((0, 0))
         );
+    }
+
+    #[test]
+    fn rates_and_wire_rates_reject_non_finite_and_non_positive_windows() {
+        let t0 = [pane_sample("zellij:terminal_1", "app", 100)];
+        let t1 = [pane_sample("zellij:terminal_1", "app", 200)];
+        for secs in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(
+                rates(&t0, &t1, secs).is_empty(),
+                "rates must reject secs={secs}"
+            );
+            assert_eq!(
+                wire_rates(Some((100, 200)), Some((600, 250)), secs),
+                None,
+                "wire_rates must reject secs={secs}"
+            );
+        }
     }
 }
