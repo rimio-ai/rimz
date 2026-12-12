@@ -2224,6 +2224,16 @@ fn spending_fixture_scaled(
     warm: bool,
     scoped: bool,
 ) -> SpendingFixture {
+    spending_fixture_with_cursor(files_count, entries_per_file, warm, scoped, false)
+}
+
+fn spending_fixture_with_cursor(
+    files_count: usize,
+    entries_per_file: usize,
+    warm: bool,
+    scoped: bool,
+    claude_cursor: bool,
+) -> SpendingFixture {
     let tempdir = TempDir::new().expect("tempdir");
     let cache_path = tempdir.path().join("spending.json");
     let history_root = tempdir.path().join("history");
@@ -2267,7 +2277,21 @@ fn spending_fixture_scaled(
             rimz::agents::spending::FileCacheEntry {
                 stat: rimz::agents::TranscriptStat::from_path(&transcript)
                     .expect("transcript stat"),
-                cursor: rimz::agents::spending::SpendCursor::default(),
+                cursor: if claude_cursor {
+                    rimz::agents::spending::SpendCursor::with_state(
+                        0,
+                        &serde_json::json!({
+                            "current_message": {
+                                "message_id": format!("msg-{}", file_index * entries_per_file),
+                                "start_ms": SPENDING_NOW_SECS * 1_000,
+                            },
+                            "latest_user_ms": SPENDING_NOW_SECS * 1_000,
+                            "pricing_fingerprint": serde_json::Value::Null,
+                        }),
+                    )
+                } else {
+                    rimz::agents::spending::SpendCursor::default()
+                },
                 origin_path: scoped.then(|| tempdir.path().to_path_buf()),
                 entries,
                 unknown_models: BTreeMap::new(),
@@ -2589,6 +2613,32 @@ fn spending_live_scale_cold_hydrate(bencher: Bencher) {
 fn spending_live_scale_warm_global_refresh(bencher: Bencher) {
     bencher
         .with_inputs(|| spending_fixture_scaled(6_000, 17, true, true))
+        .bench_local_refs(|fixture| {
+            let origin_overrides = HashMap::new();
+            let user_inputs = Vec::new();
+            let spec = rimz::agents::spending::HeadlineSpec::default();
+            let req = rimz::agents::spending::WalkRequest {
+                history: &rimz::disk::paths::SpendingHistoryPaths::under(fixture._tempdir.path()),
+                files: &fixture.files,
+                prices: &fixture.prices,
+                now_secs: SPENDING_NOW_SECS,
+                origin_overrides: &origin_overrides,
+                user_inputs: &user_inputs,
+                scope: None,
+                spec: &spec,
+            };
+            divan::black_box(fixture.walker.walk(
+                &fixture.cache_path,
+                &req,
+                &mut rimz::agents::spending::SilentWalk,
+            ));
+        });
+}
+
+#[divan::bench(sample_count = 3, sample_size = 1, skip_ext_time)]
+fn spending_live_scale_warm_global_refresh_10600(bencher: Bencher) {
+    bencher
+        .with_inputs(|| spending_fixture_with_cursor(10_600, 10, true, true, true))
         .bench_local_refs(|fixture| {
             let origin_overrides = HashMap::new();
             let user_inputs = Vec::new();
