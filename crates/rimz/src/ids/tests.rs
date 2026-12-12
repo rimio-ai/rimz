@@ -326,7 +326,14 @@ fn a_fire_id_names_its_task_and_parses_only_its_own_shape() {
         "fire_0123456789abcdef0123456789abcdeg_0123456789abcdef0123456789abcdef",
         "run_0123456789abcdef0123456789abcdef_0123456789abcdef0123456789abcdef",
     ] {
-        assert!(FireId::parse(bad).is_err(), "{bad}");
+        let err = FireId::parse(bad).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "invalid FireId `{bad}`; expected `fire_` followed by 32 hex characters, `_`, and 32 hex characters"
+            ),
+            "{bad}"
+        );
     }
 }
 
@@ -626,7 +633,7 @@ fn id_parse_errors_preserve_exact_display_text() {
         ),
         (
             FireId::parse("bad").unwrap_err().to_string(),
-            "invalid FireId `bad`; expected `fire_` followed by 32 hex characters",
+            "invalid FireId `bad`; expected `fire_` followed by 32 hex characters, `_`, and 32 hex characters",
         ),
         (
             MessageId::parse("bad").unwrap_err().to_string(),
