@@ -191,7 +191,7 @@ mod publish {
     use rimz::testkit::fleet::{ScaleRoom, seed_scale_room};
 
     struct Fixture {
-        _tempdir: TempDir,
+        tempdir: TempDir,
         paths: rimz::StatePaths,
         runtime: rimz::RuntimePaths,
         base: rimz::store::snapshot::SidebarSnapshot,
@@ -211,21 +211,24 @@ mod publish {
                 100 => (200, 5_000),
                 _ => unreachable!("benchmark dimensions are fixed"),
             };
-            let frame = seed_scale_room(
-                &paths,
-                &runtime,
-                ScaleRoom {
-                    agents,
-                    panes,
-                    ended_sessions,
-                    orphan_contexts,
-                },
-            )
-            .expect("scale room");
-            let store = rimz::Store::open(paths.clone(), runtime.clone()).expect("store");
-            let base = store.snapshot().expect("snapshot");
+            let (frame, base) = in_pinned_env(tempdir.path(), || {
+                let frame = seed_scale_room(
+                    &paths,
+                    &runtime,
+                    ScaleRoom {
+                        agents,
+                        panes,
+                        ended_sessions,
+                        orphan_contexts,
+                    },
+                )
+                .expect("scale room");
+                let store = rimz::Store::open(paths.clone(), runtime.clone()).expect("store");
+                let base = store.snapshot().expect("snapshot");
+                (frame, base)
+            });
             Self {
-                _tempdir: tempdir,
+                tempdir,
                 paths,
                 runtime,
                 base,
@@ -236,6 +239,10 @@ mod publish {
                     })
                     .collect(),
             }
+        }
+
+        fn in_pinned_env<T>(&self, run: impl FnOnce() -> T) -> T {
+            in_pinned_env(self.tempdir.path(), run)
         }
 
         fn fold(&self) -> WorkspaceSnapshot {
@@ -280,13 +287,15 @@ mod publish {
         bencher
             .with_inputs(|| {
                 let fixture = Fixture::with_orphans(100, orphans);
-                fixture.fold();
+                fixture.in_pinned_env(|| fixture.fold());
                 fixture
             })
             .bench_local_refs(|fixture| {
-                counts = counted(|| {
-                    let workspace = fixture.fold();
-                    fixture.project(&workspace, false);
+                counts = fixture.in_pinned_env(|| {
+                    counted(|| {
+                        let workspace = fixture.fold();
+                        fixture.project(&workspace, false);
+                    })
                 });
                 assert!(
                     counts.1 <= MAX_PUBLISH_BYTES,
@@ -306,20 +315,32 @@ mod publish {
     #[divan::bench(args = [24, 100], sample_count = 10, sample_size = 1, skip_ext_time)]
     fn fold_and_project(bencher: Bencher, panes: usize) {
         bencher
-            .with_inputs(|| Fixture::new(panes))
+            .with_inputs(|| {
+                let fixture = Fixture::new(panes);
+                fixture.in_pinned_env(|| fixture.fold());
+                fixture
+            })
             .bench_local_refs(|fixture| {
-                let workspace = fixture.fold();
-                fixture.project(&workspace, false);
+                fixture.in_pinned_env(|| {
+                    let workspace = fixture.fold();
+                    fixture.project(&workspace, false);
+                });
             });
     }
 
     #[divan::bench(args = [24, 100], sample_count = 10, sample_size = 1, skip_ext_time)]
     fn exclude_agent(bencher: Bencher, panes: usize) {
         bencher
-            .with_inputs(|| Fixture::new(panes))
+            .with_inputs(|| {
+                let fixture = Fixture::new(panes);
+                fixture.in_pinned_env(|| fixture.fold());
+                fixture
+            })
             .bench_local_refs(|fixture| {
-                let workspace = fixture.fold();
-                fixture.project(&workspace, true);
+                fixture.in_pinned_env(|| {
+                    let workspace = fixture.fold();
+                    fixture.project(&workspace, true);
+                });
             });
     }
 
@@ -328,10 +349,12 @@ mod publish {
         bencher
             .with_inputs(|| {
                 let fixture = Fixture::new(panes);
-                let workspace = fixture.fold();
+                let workspace = fixture.in_pinned_env(|| fixture.fold());
                 (fixture, workspace)
             })
-            .bench_local_refs(|(fixture, workspace)| fixture.project(workspace, false));
+            .bench_local_refs(|(fixture, workspace)| {
+                fixture.in_pinned_env(|| fixture.project(workspace, false));
+            });
     }
 
     #[divan::bench(args = [24, 100], sample_count = 10, sample_size = 1, skip_ext_time)]
@@ -340,10 +363,12 @@ mod publish {
             .with_inputs(|| {
                 let mut fixture = Fixture::new(100);
                 fixture.own_panes.truncate(subscribers);
-                let workspace = fixture.fold();
+                let workspace = fixture.in_pinned_env(|| fixture.fold());
                 (fixture, workspace)
             })
-            .bench_local_refs(|(fixture, workspace)| fixture.project(workspace, false));
+            .bench_local_refs(|(fixture, workspace)| {
+                fixture.in_pinned_env(|| fixture.project(workspace, false));
+            });
     }
 }
 
@@ -570,32 +595,38 @@ fn bench_idle_cycle(bencher: Bencher, orphans: usize, apply: bool) {
     bencher
         .with_inputs(|| {
             let (tempdir, paths, runtime) = workspace();
-            let frame = rimz::testkit::fleet::seed_scale_room(
-                &paths,
-                &runtime,
-                rimz::testkit::fleet::ScaleRoom {
-                    agents: 200,
-                    panes: 100,
-                    ended_sessions: 5_000,
-                    orphan_contexts: orphans,
-                },
-            )
-            .expect("scale room");
-            let frame = idle_client_frame(frame);
-            let mut cycle =
-                rimz::sidebar_pane::app::IdleCycleFixture::new(paths, runtime, frame, 100);
-            if apply {
-                cycle.enable_renderer_apply();
-            }
-            cycle.run_cycle();
+            let cycle = in_pinned_env(tempdir.path(), || {
+                let frame = rimz::testkit::fleet::seed_scale_room(
+                    &paths,
+                    &runtime,
+                    rimz::testkit::fleet::ScaleRoom {
+                        agents: 200,
+                        panes: 100,
+                        ended_sessions: 5_000,
+                        orphan_contexts: orphans,
+                    },
+                )
+                .expect("scale room");
+                let frame = idle_client_frame(frame);
+                let mut cycle =
+                    rimz::sidebar_pane::app::IdleCycleFixture::new(paths, runtime, frame, 100);
+                if apply {
+                    cycle.enable_renderer_apply();
+                }
+                cycle.run_cycle();
+                cycle
+            });
             (tempdir, cycle)
         })
-        .bench_local_refs(|(_, cycle)| {
-            let started = std::time::Instant::now();
-            counts = counted(|| {
-                cycle.run_cycle();
+        .bench_local_refs(|(tempdir, cycle)| {
+            let elapsed = in_pinned_env(tempdir.path(), || {
+                let started = std::time::Instant::now();
+                counts = counted(|| {
+                    cycle.run_cycle();
+                });
+                started.elapsed()
             });
-            durations.push(started.elapsed());
+            durations.push(elapsed);
         });
     if apply && orphans == 3_000 {
         const MAX_IDLE_CYCLE: std::time::Duration = std::time::Duration::from_millis(33);
