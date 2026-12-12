@@ -17,14 +17,14 @@ pub enum LockErr {
         #[source]
         source: io::Error,
     },
-    #[error("could not acquire workspace lock {path}: {source}")]
+    #[error("could not acquire lock file {path}: {source}")]
     Acquire {
         path: PathBuf,
         #[source]
         source: io::Error,
     },
     #[error(
-        "timed out after {waited:?} acquiring workspace lock {path}; a stuck rimz process may hold it (run `fuser {path}` to find it)"
+        "timed out after {waited:?} acquiring lock file {path}; a stuck rimz process may hold it (run `fuser {path}` to find it)"
     )]
     Timeout { path: PathBuf, waited: Duration },
 }
@@ -655,5 +655,25 @@ mod tests {
         )
         .unwrap();
         assert_ne!(waiter2.metadata().unwrap().ino(), old_ino2);
+    }
+
+    #[test]
+    fn lock_err_display_names_lock_file_not_workspace_lock() {
+        let path = PathBuf::from("/tmp/example.lock");
+        let acquire = LockErr::Acquire {
+            path: path.clone(),
+            source: io::Error::other("denied"),
+        }
+        .to_string();
+        assert!(acquire.contains("lock file"), "{acquire}");
+        assert!(!acquire.contains("workspace lock"), "{acquire}");
+
+        let timeout = LockErr::Timeout {
+            path,
+            waited: Duration::from_secs(1),
+        }
+        .to_string();
+        assert!(timeout.contains("lock file"), "{timeout}");
+        assert!(!timeout.contains("workspace lock"), "{timeout}");
     }
 }
