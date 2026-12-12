@@ -1458,7 +1458,7 @@ fn tasks_schema() -> Value {
             "strike_threshold": { "type": "integer" },
             "recent_runs": array_of(recent_run),
         }),
-        &["id", "kind", "status", "on_your_stop"],
+        &["id", "kind", "status", "on_your_stop", "detail"],
     );
     object(serde_json::json!({ "tasks": array_of(row) }), &["tasks"])
 }
@@ -1468,7 +1468,7 @@ fn join_schema() -> Value {
         serde_json::json!({
             "id": string(),
             "status": { "type": "string", "enum": ["done", "running", "ended", "disabled"] },
-            "result": { "type": ["string", "null"] },
+            "result": string(),
             "detail": string(),
             "report": string(),
             "hint": string(),

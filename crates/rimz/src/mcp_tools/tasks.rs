@@ -679,4 +679,141 @@ mod tests {
         agent.ended_at = Some(now);
         assert_eq!(ask_phrase(&agent, now), None);
     }
+
+    #[test]
+    fn tasks_output_schema_matches_serialized_payloads() {
+        use std::collections::BTreeSet;
+
+        let schema = crate::mcp::catalog::TOOLS
+            .iter()
+            .find(|tool| tool.name == "tasks")
+            .expect("tasks tool in catalog")
+            .output_schema()
+            .expect("tasks output schema");
+
+        #[track_caller]
+        fn assert_object_schema(
+            obj_schema: &serde_json::Value,
+            minimal: &serde_json::Value,
+            populated: &serde_json::Value,
+        ) {
+            let min_map = minimal.as_object().expect("minimal payload is an object");
+            assert!(
+                !min_map.values().any(serde_json::Value::is_null),
+                "minimal payload emitted null: {minimal}"
+            );
+            let min_keys: BTreeSet<&str> = min_map.keys().map(String::as_str).collect();
+            let required: BTreeSet<&str> = obj_schema["required"]
+                .as_array()
+                .expect("schema required array")
+                .iter()
+                .map(|v| v.as_str().expect("required name is string"))
+                .collect();
+            assert_eq!(min_keys, required);
+
+            let pop_map = populated
+                .as_object()
+                .expect("populated payload is an object");
+            assert!(
+                !pop_map.values().any(serde_json::Value::is_null),
+                "populated payload emitted null: {populated}"
+            );
+            let props = obj_schema["properties"]
+                .as_object()
+                .expect("schema properties object");
+            let pop_keys: BTreeSet<&str> = pop_map.keys().map(String::as_str).collect();
+            let prop_keys: BTreeSet<&str> = props.keys().map(String::as_str).collect();
+            assert_eq!(pop_keys, prop_keys);
+            for (key, value) in pop_map {
+                let expected_type = props[key]["type"].as_str().expect("property type string");
+                let matches = match expected_type {
+                    "string" => value.is_string(),
+                    "integer" => value.is_u64() || value.is_i64(),
+                    "boolean" => value.is_boolean(),
+                    "array" => value.is_array(),
+                    other => panic!("unexpected schema type {other:?} for {key}"),
+                };
+                assert!(
+                    matches,
+                    "field {key} serialized as {value}, does not match schema type {expected_type}"
+                );
+            }
+        }
+
+        let minimal_task = Task {
+            id: "shell:otter".to_owned(),
+            kind: "shell",
+            status: "running",
+            on_your_stop: "closes",
+            age: None,
+            about: None,
+            detail: "running".to_owned(),
+            full: FullFields::default(),
+        };
+        let minimal_open_step = OpenStepRow {
+            step: 1,
+            block: "build".to_owned(),
+            summary: None,
+            waits_on: "agent".to_owned(),
+            waiting_on_user: None,
+        };
+        let populated_open_step = OpenStepRow {
+            step: 2,
+            block: "review".to_owned(),
+            summary: Some("checking diff".to_owned()),
+            waits_on: "user".to_owned(),
+            waiting_on_user: Some(true),
+        };
+        let minimal_recent_run = RecentRunRow {
+            at: "1m ago".to_owned(),
+            result: "ok".to_owned(),
+            detail: None,
+        };
+        let populated_recent_run = RecentRunRow {
+            at: "2m ago".to_owned(),
+            result: "failed".to_owned(),
+            detail: Some("exit 1".to_owned()),
+        };
+        let populated_task = Task {
+            id: "schedule:nightly".to_owned(),
+            kind: "schedule",
+            status: "running",
+            on_your_stop: "outlives",
+            age: Some("5m".to_owned()),
+            about: Some("nightly check".to_owned()),
+            detail: "next in 1h".to_owned(),
+            full: FullFields {
+                open_steps: Some(vec![minimal_open_step, populated_open_step]),
+                next_fire: Some("in 1h".to_owned()),
+                strikes: Some(1),
+                strike_threshold: Some(3),
+                recent_runs: Some(vec![minimal_recent_run, populated_recent_run]),
+            },
+        };
+
+        let minimal_wrapper = serde_json::to_value(Tasks {
+            tasks: vec![minimal_task],
+        })
+        .unwrap();
+        let populated_wrapper = serde_json::to_value(Tasks {
+            tasks: vec![populated_task],
+        })
+        .unwrap();
+
+        assert_object_schema(&schema, &minimal_wrapper, &populated_wrapper);
+        let row_schema = &schema["properties"]["tasks"]["items"];
+        let min_row = &minimal_wrapper["tasks"][0];
+        let pop_row = &populated_wrapper["tasks"][0];
+        assert_object_schema(row_schema, min_row, pop_row);
+        assert_object_schema(
+            &row_schema["properties"]["open_steps"]["items"],
+            &pop_row["open_steps"][0],
+            &pop_row["open_steps"][1],
+        );
+        assert_object_schema(
+            &row_schema["properties"]["recent_runs"]["items"],
+            &pop_row["recent_runs"][0],
+            &pop_row["recent_runs"][1],
+        );
+    }
 }

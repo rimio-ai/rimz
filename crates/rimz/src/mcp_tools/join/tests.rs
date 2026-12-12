@@ -629,3 +629,61 @@ fn join_agent_keeps_waiting_when_a_same_kind_peer_joins_the_lane() {
         "join must not follow another claude after the pinned instance exits"
     );
 }
+
+#[test]
+fn join_output_schema_matches_serialized_payloads() {
+    use std::collections::BTreeSet;
+
+    let schema = crate::mcp::catalog::TOOLS
+        .iter()
+        .find(|tool| tool.name == "join")
+        .expect("join tool in catalog")
+        .output_schema()
+        .expect("join output schema");
+
+    let minimal = serde_json::to_value(Joined::new("shell:otter", "running")).unwrap();
+    let min_map = minimal.as_object().expect("minimal Joined is an object");
+    assert!(
+        !min_map.values().any(serde_json::Value::is_null),
+        "minimal Joined emitted null: {minimal}"
+    );
+    let min_keys: BTreeSet<&str> = min_map.keys().map(String::as_str).collect();
+    let required: BTreeSet<&str> = schema["required"]
+        .as_array()
+        .expect("schema required array")
+        .iter()
+        .map(|v| v.as_str().expect("required name is string"))
+        .collect();
+    assert_eq!(min_keys, required);
+
+    let populated = serde_json::to_value(Joined {
+        id: "team:fix".to_owned(),
+        status: "done",
+        result: Some("shipped".to_owned()),
+        detail: Some("exit 0".to_owned()),
+        report: Some("board"),
+        hint: Some("done".to_owned()),
+    })
+    .unwrap();
+    let pop_map = populated
+        .as_object()
+        .expect("populated Joined is an object");
+    let props = schema["properties"]
+        .as_object()
+        .expect("schema properties object");
+    let pop_keys: BTreeSet<&str> = pop_map.keys().map(String::as_str).collect();
+    let prop_keys: BTreeSet<&str> = props.keys().map(String::as_str).collect();
+    assert_eq!(pop_keys, prop_keys);
+    for (key, value) in pop_map {
+        assert!(
+            value.is_string(),
+            "field {key} serialized as {value}, expected string"
+        );
+        assert_eq!(
+            props[key]["type"].as_str(),
+            Some("string"),
+            "schema property {key} did not declare type string: {}",
+            props[key]
+        );
+    }
+}
