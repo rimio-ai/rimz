@@ -309,3 +309,11 @@ pub fn write_workspace_spending_cache(path: &Path, cache: &WorkspaceSpendingCach
 pub fn read_workspace_spending_cache(path: &Path) -> WorkspaceSpendingCache {
     crate::disk::atomic::read_json_cache(path)
 }
+
+pub(super) fn cached_workspace_spending(path: &Path) -> Arc<WorkspaceSpendingCache> {
+    thread_local! {
+        static CACHE: crate::disk::parse_cache::KeyedParseCache<WorkspaceSpendingCache> =
+            crate::disk::parse_cache::KeyedParseCache::default();
+    }
+    CACHE.with(|cache| cache.read_json(path).ok().flatten().unwrap_or_default())
+}

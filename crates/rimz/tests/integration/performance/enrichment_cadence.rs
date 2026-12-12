@@ -420,6 +420,105 @@ fn idle_room_produce_runs_no_enrichment_io() {
     );
 }
 
+#[test]
+fn fresh_spending_cache_refresher_does_not_start_spending_service() {
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    fixture.env.record(&fixture.env.project_root);
+    fixture.register_pane_agents();
+    let _store = fixture.env.store();
+    fixture.publish_pane_frame();
+    let state = fixture.env.state_path_for(&fixture.env.project_root);
+    let runtime = fixture.env.runtime_paths();
+    let frame: rimz::sidebar::frame::PaneFrame =
+        serde_json::from_slice(&std::fs::read(runtime.pane_frame_path()).unwrap()).unwrap();
+    let mut cursor = RollupCursor::new();
+    let workspace = super::workspace_for_refresh(&mut cursor, &state, &runtime, &frame);
+    let base = rimz::sidebar::enrich::project_local(workspace.clone(), Some(&frame), None);
+    let scope = rimz::agents::spending::SpendScope::for_workspace(
+        base.project_root.as_deref(),
+        &base.worktree_roots,
+        base.worktree_home.as_deref(),
+    );
+    assert!(
+        !scope.is_empty(),
+        "fixture room must carry a spending scope"
+    );
+    let scope_hash = scope.hash();
+
+    let now_ms = unix_now_ms();
+    let now_secs = now_ms / 1_000;
+    let zone = ["Etc/GMT+8", "UTC", "Etc/GMT-8"]
+        .into_iter()
+        .find(|zone| {
+            rimz::agents::spending::local_day_start_secs(now_secs, Some(zone))
+                .is_some_and(|start| ((4 * 3_600)..=(20 * 3_600)).contains(&(now_secs - start)))
+        })
+        .expect("one 8h-spaced fixed zone is at least 4h from local midnight");
+    let day_cutoff_secs =
+        rimz::agents::spending::local_day_start_secs(now_secs, Some(zone)).unwrap();
+    let today = rimz::agents::spending::local_day_index(now_secs, Some(zone)).unwrap();
+    rimz::agents::spending::write_provider_spending_cache(
+        &runtime.shared_provider_spending_path(),
+        &rimz::agents::spending::ProviderSpendingCache {
+            refreshed_at_ms: now_ms,
+            day_cutoff_secs,
+            month_cutoff_secs: rimz::agents::spending::utc_month_start_secs(now_secs).unwrap(),
+            timezone: zone.into(),
+            chart: rimz::agents::spending::ChartSpend {
+                today,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let mut ws_cache = rimz::agents::spending::WorkspaceSpendingCache {
+        refreshed_at_ms: now_ms,
+        scope_hash: scope_hash.clone(),
+        ..Default::default()
+    };
+    ws_cache.tally.year.usd = 9.5;
+    rimz::agents::spending::write_workspace_spending_cache(
+        &runtime.workspace_spending_path(&scope_hash),
+        &ws_cache,
+    );
+
+    let provider_before = std::fs::read(runtime.shared_provider_spending_path()).unwrap();
+    let workspace_before = std::fs::read(runtime.workspace_spending_path(&scope_hash)).unwrap();
+    let mut refresh_state = rimz::sidebar::refresh::ProducerRefreshState::default();
+    rimz::sidebar::produce::refresh_producer_caches(
+        workspace,
+        Some(&frame),
+        &state,
+        &runtime,
+        &rimz::diag::DiagSink::disabled(),
+        &mut refresh_state,
+    )
+    .expect("refresh producer caches");
+
+    assert_eq!(
+        std::fs::read(runtime.shared_provider_spending_path()).unwrap(),
+        provider_before,
+        "fresh provider publication stays byte-equal"
+    );
+    assert_eq!(
+        std::fs::read(runtime.workspace_spending_path(&scope_hash)).unwrap(),
+        workspace_before,
+        "fresh workspace publication stays byte-equal"
+    );
+    let shared_entries: Vec<_> = std::fs::read_dir(&runtime.shared_root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !shared_entries
+            .iter()
+            .any(|name| name.starts_with("spending.v")),
+        "refresher with fresh publications must not elect or touch the spending service: {shared_entries:?}"
+    );
+}
+
 fn cadence_debug(fixture: &Fixture, stdout: &[u8]) -> String {
     let worktree = fixture.env.project_root.join("worktree");
     let worktree_git = worktree.join(".git");
