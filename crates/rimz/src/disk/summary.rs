@@ -73,6 +73,7 @@ fn approx_tokens(tokens: u64) -> String {
     if tokens < 1_000 {
         return "<1k".to_owned();
     }
+    let tokens = u128::from(tokens);
     let thousand_tenths = (tokens + 50) / 100;
     if thousand_tenths < 100 {
         return format!("~{}k", tenths_label(thousand_tenths));
@@ -88,7 +89,7 @@ fn approx_tokens(tokens: u64) -> String {
     format!("~{}M", (tokens + 500_000) / 1_000_000)
 }
 
-fn tenths_label(tenths: u64) -> String {
+fn tenths_label(tenths: u128) -> String {
     match tenths % 10 {
         0 => (tenths / 10).to_string(),
         decimal => format!("{}.{decimal}", tenths / 10),
@@ -98,9 +99,9 @@ fn tenths_label(tenths: u64) -> String {
 impl Sum for FileSummary {
     fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
         iter.fold(Self::default(), |mut total, summary| {
-            total.bytes += summary.bytes;
-            total.lines += summary.lines;
-            total.tokens += summary.tokens;
+            total.bytes = total.bytes.saturating_add(summary.bytes);
+            total.lines = total.lines.saturating_add(summary.lines);
+            total.tokens = total.tokens.saturating_add(summary.tokens);
             total
         })
     }
@@ -128,5 +129,37 @@ mod tests {
         ] {
             assert_eq!(approx_tokens(tokens), label, "{tokens}");
         }
+    }
+
+    #[test]
+    fn approx_tokens_handles_near_u64_max_without_overflow() {
+        assert_eq!(approx_tokens(u64::MAX), "~18446744073710M");
+        assert_eq!(approx_tokens(u64::MAX - 500_000), "~18446744073709M");
+    }
+
+    #[test]
+    fn file_summary_sum_saturates_on_overflow() {
+        let total: FileSummary = [
+            FileSummary {
+                bytes: u64::MAX,
+                lines: u64::MAX,
+                tokens: u64::MAX,
+            },
+            FileSummary {
+                bytes: 1,
+                lines: 1,
+                tokens: 1,
+            },
+        ]
+        .into_iter()
+        .sum();
+        assert_eq!(
+            total,
+            FileSummary {
+                bytes: u64::MAX,
+                lines: u64::MAX,
+                tokens: u64::MAX,
+            }
+        );
     }
 }
