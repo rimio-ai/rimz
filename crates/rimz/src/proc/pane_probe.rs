@@ -13,14 +13,6 @@ use crate::proc::command::basename;
 /// tick into an unbounded tree walk.
 const PANE_AGENT_DESCENT_DEPTH: usize = 8;
 
-/// A live in-pane agent CLI found below a pane root for a requested kind.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InPaneAgentProcess {
-    pub pid: u32,
-    pub started_at: jiff::Timestamp,
-    pub cwd: Option<PathBuf>,
-}
-
 /// A live known agent CLI proven along a pane root's single-child process chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostedAgentProcess {
@@ -175,7 +167,7 @@ pub(crate) fn in_pane_agent_start_for_root(kind: &str, root_pid: u32) -> Option<
 /// process tree abstains. A CLI proven not driven from the terminal (see
 /// `StdioTerminal`) is an ordinary process here, as in
 /// [`hosted_agent_process_for_root`].
-pub fn in_pane_agent_process_for_root(kind: &str, root_pid: u32) -> Option<InPaneAgentProcess> {
+pub fn in_pane_agent_process_for_root(kind: &str, root_pid: u32) -> Option<HostedAgentProcess> {
     in_pane_agent_process_for_root_with(
         kind,
         root_pid,
@@ -226,7 +218,7 @@ fn in_pane_agent_process_for_root_with(
     process_start: &dyn Fn(u32) -> Option<jiff::Timestamp>,
     cwd: &dyn Fn(u32) -> Option<PathBuf>,
     stdio: &dyn Fn(u32) -> StdioTerminal,
-) -> Option<InPaneAgentProcess> {
+) -> Option<HostedAgentProcess> {
     if !in_pane_agent_probe_supported(kind) {
         return None;
     }
@@ -242,11 +234,6 @@ fn in_pane_agent_process_for_root_with(
         cwd,
         stdio,
     )
-    .map(|process| InPaneAgentProcess {
-        pid: process.pid,
-        started_at: process.started_at,
-        cwd: process.cwd,
-    })
 }
 
 fn hosted_agent_process_for_root_with(
