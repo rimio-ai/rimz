@@ -129,9 +129,11 @@ pub(in crate::cli) use rimz::launcher::stop::newest_run_for_child;
 use run_timeout::run_timeout;
 pub(in crate::cli) use show::focus_resolved;
 use show::{focus_agent, show_agent};
+#[cfg(test)]
+pub(in crate::cli) use stop::resume_command;
 pub(in crate::cli) use stop::{
-    StopTerms, TabClose, offers_resume, report_stop, resume_command, resume_worktree_name,
-    stop_resolved, stop_resolved_with, stop_room, stop_run_agent,
+    StopTerms, TabClose, offers_resume, report_stop, resume_worktree_name, stop_resolved,
+    stop_resolved_with, stop_room, stop_run_agent,
 };
 use stop::{WhenIdle, parse_when_idle, stop_agent};
 use supervised::OutputFormat;

@@ -439,7 +439,7 @@ pub(crate) fn pane_from_env_value(mux: MuxName, raw_env: &str) -> PaneId {
     }
 }
 
-pub(crate) const PANE_ENV_KEYS: [&str; 2] = ["ZELLIJ_PANE_ID", "TMUX_PANE"];
+pub const PANE_ENV_KEYS: [&str; 2] = ["ZELLIJ_PANE_ID", "TMUX_PANE"];
 
 fn pane_env_key(mux: MuxName) -> &'static str {
     match mux {

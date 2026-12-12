@@ -69,7 +69,7 @@ pub(super) fn list_agents(
     };
     let audit_snapshot = query
         .reads_closed()
-        .then(|| crate::cli::select::closed_snapshot(&workspace, &runtime, audit.clone(), now));
+        .then(|| rimz::address::closed::closed_snapshot(&runtime, audit.clone(), now));
     let lane = lane_scope.map(|lane| rimz::address::LaneSelector::parse(Some(&lane)));
     let rows = selector::rows_in_scope(
         &snapshot,
