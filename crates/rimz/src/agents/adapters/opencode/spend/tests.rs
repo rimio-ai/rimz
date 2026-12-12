@@ -485,3 +485,116 @@ fn total_token_gap_folds_into_output_when_parts_are_nonzero() {
     let expected = 100.0 * 0.000001 + 70.0 * 0.000002 + 30.0 * 0.0000001;
     assert!((entry.cost_usd - expected).abs() < 1e-12);
 }
+
+#[test]
+fn counts_opencode_2_5_1_session_part_tool_names_alongside_inline_content() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("opencode.db");
+    let db = crate::testkit::opencode::OpenCodeDb::new(&path, false, false);
+    db.session("ses-legacy", dir.path());
+    db.session("ses-251", dir.path());
+    db.message(
+        "msg-legacy",
+        "ses-legacy",
+        "assistant",
+        1_000,
+        r#"{"cost":0.1,"model":{"id":"gpt-priced","providerID":"openai"},"time":{"created":1000},"tokens":{"input":10,"output":5},"content":[{"type":"tool","name":"bash"}]}"#,
+    );
+    db.message(
+        "msg-251",
+        "ses-251",
+        "assistant",
+        2_000,
+        r#"{"cost":0,"model":{"id":"deepseek-v4.1-flash-free","providerID":"opencode","variant":"low"},"content":[],"finish":"tool-calls","time":{"created":2000,"completed":2100},"tokens":{"input":3587,"output":78,"reasoning":156,"cache":{"read":1408,"write":0}}}"#,
+    );
+    db.part(
+        "msg-251",
+        "ses-251",
+        0,
+        "reasoning",
+        2_010,
+        r#"{"type":"reasoning","text":"plan edit"}"#,
+    );
+    db.part(
+        "msg-251",
+        "ses-251",
+        1,
+        "tool",
+        2_020,
+        r#"{"type":"tool","id":"call_1","name":"read","state":{"status":"completed"}}"#,
+    );
+    db.part(
+        "msg-251",
+        "ses-251",
+        2,
+        "tool",
+        2_030,
+        r#"{"type":"tool","id":"call_2","name":"edit","state":{"status":"completed"}}"#,
+    );
+    db.part(
+        "msg-251",
+        "ses-251",
+        3,
+        "tool",
+        2_040,
+        r#"{"type":"tool","id":"call_3","name":"  read  ","state":{"status":"completed"}}"#,
+    );
+    db.connection()
+        .execute(
+            "INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data) VALUES ('msg-251', 'ses-251', 4, 'tool', NULL, 2045, 2045, 'not json')",
+            [],
+        )
+        .unwrap();
+    db.part(
+        "msg-251",
+        "ses-251",
+        5,
+        "tool",
+        2_046,
+        r#"{"type":"tool","id":"call_5","name":123}"#,
+    );
+    db.part(
+        "msg-251",
+        "ses-251",
+        6,
+        "tool",
+        2_047,
+        r#"{"type":"tool","id":"call_6","name":"   "}"#,
+    );
+    db.message(
+        "msg-mixed",
+        "ses-251",
+        "assistant",
+        3_000,
+        r#"{"cost":0.1,"model":{"id":"gpt-priced","providerID":"openai"},"time":{"created":3000},"tokens":{"input":10,"output":5},"content":[{"type":"tool","name":"grep"}]}"#,
+    );
+    db.part(
+        "msg-mixed",
+        "ses-251",
+        0,
+        "tool",
+        3_010,
+        r#"{"type":"tool","id":"call_4","name":"shell","state":{"status":"completed"}}"#,
+    );
+
+    let parsed = parse(&path, None, &prices());
+    assert_eq!(parsed.entries.len(), 3);
+    assert_eq!(
+        parsed.entries[0].tool_calls,
+        ToolCounts::from(BTreeMap::from([("bash".to_owned(), 1)]))
+    );
+    assert_eq!(
+        parsed.entries[1].tool_calls,
+        ToolCounts::from(BTreeMap::from([
+            ("edit".to_owned(), 1),
+            ("read".to_owned(), 2),
+        ]))
+    );
+    assert_eq!(
+        parsed.entries[2].tool_calls,
+        ToolCounts::from(BTreeMap::from([
+            ("grep".to_owned(), 1),
+            ("shell".to_owned(), 1),
+        ]))
+    );
+}

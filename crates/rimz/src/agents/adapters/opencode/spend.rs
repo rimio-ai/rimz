@@ -13,11 +13,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use rusqlite::Connection;
 use serde::Deserialize;
 #[cfg(test)]
 use std::path::PathBuf;
 
-use super::database::{MessageTime, open_readonly};
+use super::database::{MessageTime, open_readonly, read_snapshot};
 use crate::agents::pricing::{PriceBook, TokenSplit, scoped_model_key};
 use crate::agents::spending::{
     CachedEntry, SpendCursor, SpendParse, SpendUpdate, ToolCounts, origin_path,
@@ -103,91 +104,130 @@ struct MessageCache {
 /// append-only O(delta) read for correctness against an in-place store. The
 /// `resume` cursor is ignored.
 pub(super) fn parse(path: &Path, _resume: Option<&SpendCursor>, prices: &PriceBook) -> SpendParse {
-    let Some(conn) = open_readonly(path) else {
+    let Some(mut conn) = open_readonly(path) else {
         return empty_parse(0);
     };
-    let mut stmt = match conn
-        .prepare("SELECT m.session_id, m.data, s.directory, m.type, m.time_created,
+    read_snapshot(&mut conn, |tx| {
+        let (mut part_tools, mut read_error) = match load_part_tools(tx) {
+            Ok(tools) => (tools, None),
+            Err(_) => (BTreeMap::new(), Some(std::io::ErrorKind::Other)),
+        };
+        let mut stmt = match tx.prepare(
+            "SELECT m.session_id, m.data, s.directory, m.type, m.time_created,
             CASE WHEN m.type = 'compaction' THEN (SELECT json_extract(a.data, '$.model') FROM session_message a
              WHERE a.session_id = m.session_id AND a.type = 'assistant' AND json_valid(a.data)
                AND json_type(a.data, '$.model') = 'object'
-             ORDER BY a.time_created DESC, a.rowid DESC LIMIT 1) END
+             ORDER BY a.time_created DESC, a.rowid DESC LIMIT 1) END,
+            m.id
             FROM session_message m LEFT JOIN session_v2 s ON s.id = m.session_id
-            WHERE m.type IN ('assistant', 'compaction') ORDER BY m.rowid")
-    {
-        Ok(stmt) => stmt,
-        Err(_) => return empty_parse(0),
-    };
-    let Ok(mut rows) = stmt.query([]) else {
-        return empty_parse(0);
-    };
+            WHERE m.type IN ('assistant', 'compaction') ORDER BY m.rowid",
+        ) {
+            Ok(stmt) => stmt,
+            Err(_) => return empty_parse(0),
+        };
+        let Ok(mut rows) = stmt.query([]) else {
+            return empty_parse(0);
+        };
 
-    let mut entries = Vec::new();
-    let mut origin = None;
-    let mut unknown_models = BTreeMap::new();
-    let mut read_error = None;
-    loop {
-        let row = match rows.next() {
-            Ok(Some(row)) => row,
-            Ok(None) => break,
-            Err(_) => {
-                read_error = Some(std::io::ErrorKind::Other);
-                break;
-            }
-        };
-        let thread_id = row
-            .get::<_, Option<String>>(0)
-            .ok()
-            .flatten()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty());
-        let Ok(data) = row.get::<_, String>(1) else {
-            continue;
-        };
-        let Ok(mut message) = serde_json::from_str::<MessageData>(&data) else {
-            continue;
-        };
-        let compaction = row.get::<_, String>(3).ok().as_deref() == Some("compaction");
-        if compaction {
-            if message.tokens.is_none() && message.cost.unwrap_or(0.0) <= 0.0 {
+        let mut entries = Vec::new();
+        let mut origin = None;
+        let mut unknown_models = BTreeMap::new();
+        loop {
+            let row = match rows.next() {
+                Ok(Some(row)) => row,
+                Ok(None) => break,
+                Err(_) => {
+                    read_error = Some(std::io::ErrorKind::Other);
+                    break;
+                }
+            };
+            let thread_id = row
+                .get::<_, Option<String>>(0)
+                .ok()
+                .flatten()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty());
+            let Ok(data) = row.get::<_, String>(1) else {
                 continue;
+            };
+            let Ok(mut message) = serde_json::from_str::<MessageData>(&data) else {
+                continue;
+            };
+            let compaction = row.get::<_, String>(3).ok().as_deref() == Some("compaction");
+            if compaction {
+                if message.tokens.is_none() && message.cost.unwrap_or(0.0) <= 0.0 {
+                    continue;
+                }
+                if message.model.is_none() {
+                    message.model = row
+                        .get::<_, String>(5)
+                        .ok()
+                        .and_then(|model| serde_json::from_str(&model).ok());
+                }
+                message.tokens.get_or_insert_with(MessageTokens::default);
+                message.time = Some(MessageTime {
+                    created: row
+                        .get::<_, i64>(4)
+                        .ok()
+                        .and_then(|value| u64::try_from(value).ok()),
+                });
             }
-            if message.model.is_none() {
-                message.model = row
-                    .get::<_, String>(5)
-                    .ok()
-                    .and_then(|model| serde_json::from_str(&model).ok());
+            if let Some(mut entry) =
+                parse_message_entry(message, thread_id, compaction, prices, &mut unknown_models)
+            {
+                if let Ok(message_id) = row.get::<_, String>(6)
+                    && let Some(names) = part_tools.remove(&message_id)
+                {
+                    for name in names {
+                        entry.tool_calls.increment(&name);
+                    }
+                }
+                if origin.is_none() {
+                    origin = row
+                        .get::<_, Option<String>>(2)
+                        .ok()
+                        .flatten()
+                        .and_then(|directory| origin_path(Some(&directory)));
+                }
+                entries.push(entry);
             }
-            message.tokens.get_or_insert_with(MessageTokens::default);
-            message.time = Some(MessageTime {
-                created: row
-                    .get::<_, i64>(4)
-                    .ok()
-                    .and_then(|value| u64::try_from(value).ok()),
-            });
         }
-        if let Some(entry) =
-            parse_message_entry(message, thread_id, compaction, prices, &mut unknown_models)
-        {
-            if origin.is_none() {
-                origin = row
-                    .get::<_, Option<String>>(2)
-                    .ok()
-                    .flatten()
-                    .and_then(|directory| origin_path(Some(&directory)));
-            }
-            entries.push(entry);
-        }
-    }
 
-    SpendParse {
-        entries,
-        origin,
-        cursor: SpendCursor::default(),
-        unknown_models,
-        update: SpendUpdate::Replace,
-        read_error,
+        SpendParse {
+            entries,
+            origin,
+            cursor: SpendCursor::default(),
+            unknown_models,
+            update: SpendUpdate::Replace,
+            read_error,
+        }
+    })
+    .unwrap_or_else(|_| empty_parse(0))
+}
+
+fn load_part_tools(conn: &Connection) -> Result<BTreeMap<String, Vec<String>>, rusqlite::Error> {
+    let mut by_message: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if !conn.table_exists(None, "session_part")? {
+        return Ok(by_message);
     }
+    let mut stmt = conn.prepare(
+        "SELECT message_id, json_extract(data, '$.name') FROM session_part \
+         WHERE type = 'tool' AND json_valid(data) AND json_type(data, '$.name') = 'text' \
+         ORDER BY message_id, ordinal",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let (Ok(message_id), Ok(name)) = (row.get::<_, String>(0), row.get::<_, String>(1)) else {
+            continue;
+        };
+        if let Some(name) = non_empty(Some(&name)) {
+            by_message
+                .entry(message_id)
+                .or_default()
+                .push(name.to_owned());
+        }
+    }
+    Ok(by_message)
 }
 
 fn empty_parse(offset: u64) -> SpendParse {

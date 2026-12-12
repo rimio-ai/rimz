@@ -135,6 +135,15 @@ pub(super) fn open_readonly(path: &Path) -> Option<Connection> {
     .ok()
 }
 
+pub(super) fn read_snapshot<T>(
+    conn: &mut Connection,
+    read: impl FnOnce(&Connection) -> T,
+) -> Result<T, rusqlite::Error> {
+    let tx = conn.transaction()?;
+    tx.query_row("SELECT COUNT(*) FROM sqlite_master", [], |_| Ok(()))?;
+    Ok(read(&tx))
+}
+
 #[derive(Deserialize)]
 pub(super) struct MessageTime {
     #[serde(default, deserialize_with = "deserialize_optional_u64_lossy")]
@@ -494,5 +503,85 @@ mod tests {
 
         std::fs::remove_file(&wal_path).unwrap();
         assert_eq!(logical_stat(&path).unwrap(), primary);
+    }
+
+    #[test]
+    fn read_snapshot_holds_one_wal_snapshot_across_queries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opencode.db");
+        let writer = crate::testkit::opencode::OpenCodeDb::new(&path, true, false);
+        writer.message(
+            "msg-1",
+            "ses-1",
+            "assistant",
+            1_000,
+            r#"{"time":{"created":1000},"content":[]}"#,
+        );
+
+        let mut reader = open_readonly(&path).unwrap();
+        let (saw_table, completed_in_first) = read_snapshot(&mut reader, |tx| {
+            let had_table = tx.table_exists(None, "session_part").unwrap();
+            writer.part(
+                "msg-1",
+                "ses-1",
+                0,
+                "text",
+                1_050,
+                r#"{"type":"text","text":"final reply"}"#,
+            );
+            writer.update_message(
+                "msg-1",
+                1_100,
+                r#"{"time":{"created":1000,"completed":1100},"finish":"stop","content":[]}"#,
+            );
+            let completed: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM session_message WHERE id = 'msg-1' AND json_extract(data, '$.time.completed') IS NOT NULL",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            (had_table, completed)
+        })
+        .unwrap();
+        assert!(!saw_table);
+        assert_eq!(completed_in_first, 0);
+
+        let (parts_in_second, completed_in_second) = read_snapshot(&mut reader, |tx| {
+            assert!(tx.table_exists(None, "session_part").unwrap());
+            let parts: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM session_part WHERE message_id = 'msg-1'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            writer.message(
+                "msg-2",
+                "ses-1",
+                "assistant",
+                2_000,
+                r#"{"time":{"created":2000,"completed":2100},"finish":"stop","content":[]}"#,
+            );
+            writer.part(
+                "msg-2",
+                "ses-1",
+                0,
+                "text",
+                2_050,
+                r#"{"type":"text","text":"second reply"}"#,
+            );
+            let completed: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM session_message WHERE json_extract(data, '$.time.completed') IS NOT NULL",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            (parts, completed)
+        })
+        .unwrap();
+        assert_eq!(parts_in_second, 1);
+        assert_eq!(completed_in_second, 1);
     }
 }
