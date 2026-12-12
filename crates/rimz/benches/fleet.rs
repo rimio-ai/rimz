@@ -282,7 +282,7 @@ mod publish {
 
     #[divan::bench(args = [0, 3_000], sample_count = 10, sample_size = 1, skip_ext_time)]
     fn scale_with_orphans(bencher: Bencher, orphans: usize) {
-        const MAX_PUBLISH_BYTES: usize = 11_500_000;
+        const MAX_PUBLISH_BYTES: usize = 8_700_000;
         let mut counts = (0, 0);
         bencher
             .with_inputs(|| {
