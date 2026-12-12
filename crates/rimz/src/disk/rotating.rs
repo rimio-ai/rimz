@@ -1,14 +1,10 @@
-use std::fs::OpenOptions;
 use std::io::{BufRead, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::disk::atomic;
-
-const ROTATE_LOCK_STALE: Duration = Duration::from_secs(60);
 
 pub(crate) struct IncrementalFold<S> {
     paths: [PathBuf; 2],
@@ -158,7 +154,7 @@ fn rotate_if_needed(path: &Path, max_bytes: u64) -> std::io::Result<()> {
     {
         return Ok(());
     }
-    let Some(_lock) = RotationLock::try_acquire(path)? else {
+    let Some(_lock) = try_acquire_rotation_lock(path)? else {
         return Ok(());
     };
     if !path
@@ -185,65 +181,10 @@ fn log_stem(path: &Path) -> &str {
         .unwrap_or("log")
 }
 
-struct RotationLock {
-    path: PathBuf,
-}
-
-impl RotationLock {
-    fn try_acquire(path: &Path) -> std::io::Result<Option<Self>> {
-        let lock_path = lock_path(path);
-        match Self::create(&lock_path) {
-            Ok(lock) => return Ok(Some(lock)),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(err),
-        }
-        remove_stale_lock(&lock_path)?;
-        match Self::create(&lock_path) {
-            Ok(lock) => Ok(Some(lock)),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
-            Err(err) => Err(err),
-        }
-    }
-
-    fn create(lock_path: &Path) -> std::io::Result<Self> {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(lock_path)?;
-        Ok(Self {
-            path: lock_path.to_owned(),
-        })
-    }
-}
-
-fn remove_stale_lock(lock_path: &Path) -> std::io::Result<()> {
-    let metadata = match lock_path.metadata() {
-        Ok(metadata) => metadata,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err),
-    };
-    let Ok(modified) = metadata.modified() else {
-        return Ok(());
-    };
-    if !lock_is_stale(SystemTime::now(), modified) {
-        return Ok(());
-    }
-    match std::fs::remove_file(lock_path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err),
-    }
-}
-
-fn lock_is_stale(now: SystemTime, modified: SystemTime) -> bool {
-    now.duration_since(modified)
-        .is_ok_and(|age| age >= ROTATE_LOCK_STALE)
-}
-
-impl Drop for RotationLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
+fn try_acquire_rotation_lock(
+    path: &Path,
+) -> std::io::Result<Option<crate::disk::lock::WorkspaceLock>> {
+    crate::disk::lock::WorkspaceLock::try_acquire(&lock_path(path)).map_err(std::io::Error::other)
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -266,7 +207,9 @@ pub(crate) mod testkit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::OpenOptions;
     use std::io::Write as _;
+    use std::time::{Duration, SystemTime};
 
     fn refresh(reader: &mut IncrementalFold<Vec<u64>>) -> Vec<u64> {
         reader.refresh(|seen, n: u64| seen.push(n)).clone()
@@ -412,20 +355,6 @@ mod tests {
     }
 
     #[test]
-    fn rotation_lock_stales_by_age() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(120);
-
-        assert!(lock_is_stale(
-            now,
-            now - ROTATE_LOCK_STALE - Duration::from_secs(1)
-        ));
-        assert!(!lock_is_stale(
-            now,
-            now - ROTATE_LOCK_STALE + Duration::from_secs(1)
-        ));
-    }
-
-    #[test]
     fn visitor_skips_non_utf8_lines_without_aborting() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("binding.log.jsonl");
@@ -450,5 +379,33 @@ mod tests {
         let err = rotate_if_needed(&path, 0).expect_err("renaming dir over file must fail");
         assert!(err.raw_os_error().is_some());
         assert_eq!(std::fs::read(&rotated).unwrap(), b"{\"n\":1}\n");
+    }
+
+    #[test]
+    fn rotation_lock_keeps_live_holder_exclusive_and_recovers_unlocked_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("binding.log.jsonl");
+        let lock = lock_path(&path);
+
+        let first = try_acquire_rotation_lock(&path).unwrap();
+        assert!(first.is_some());
+        OpenOptions::new()
+            .write(true)
+            .open(&lock)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(120))
+            .unwrap();
+        assert!(
+            try_acquire_rotation_lock(&path).unwrap().is_none(),
+            "an aged lock held by a live process must remain exclusive"
+        );
+        drop(first);
+
+        std::fs::write(&lock, b"").unwrap();
+        let recovered = try_acquire_rotation_lock(&path).unwrap();
+        assert!(
+            recovered.is_some(),
+            "an unlocked lock file left by a crashed process must be acquirable immediately"
+        );
     }
 }
