@@ -786,6 +786,52 @@ fn a_walk_that_is_not_whole_records_no_chain() {
     );
 }
 
+#[test]
+fn ancestor_pids_stops_on_cycles_and_self_pid() {
+    let normal = std::collections::HashMap::from([(50, 20), (20, 1)]);
+    assert_eq!(
+        ancestor_pids_from(100, 50, |pid| normal.get(&pid).copied()),
+        [50, 20]
+    );
+
+    let broken = std::collections::HashMap::from([(50, 20)]);
+    assert_eq!(
+        ancestor_pids_from(100, 50, |pid| broken.get(&pid).copied()),
+        [50, 20]
+    );
+    assert_eq!(ancestor_pids_from(100, 1, |_| Some(50)), Vec::<u32>::new());
+    assert_eq!(ancestor_pids_from(100, 0, |_| Some(50)), Vec::<u32>::new());
+
+    let self_loop = std::collections::HashMap::from([(50, 50)]);
+    assert_eq!(
+        ancestor_pids_from(100, 50, |pid| self_loop.get(&pid).copied()),
+        [50],
+        "self-loop in parent map must not repeat pid"
+    );
+
+    let two_cycle = std::collections::HashMap::from([(50, 20), (20, 50)]);
+    assert_eq!(
+        ancestor_pids_from(100, 50, |pid| two_cycle.get(&pid).copied()),
+        [50, 20],
+        "two-node cycle must stop before repeating visited pid"
+    );
+
+    let back_to_self = std::collections::HashMap::from([(50, 100), (100, 50)]);
+    assert_eq!(
+        ancestor_pids_from(100, 50, |pid| back_to_self.get(&pid).copied()),
+        [50],
+        "cycle back to self_pid must not include self_pid"
+    );
+    assert_eq!(
+        ancestor_pids_from(100, 100, |_| Some(50)),
+        Vec::<u32>::new(),
+        "initial_parent equal to self_pid must return empty"
+    );
+
+    let deep = ancestor_pids_from(10_000, 9_999, |pid| Some(pid - 1));
+    assert_eq!(deep.len(), 32);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_spawned_child_reads_a_chain_through_the_test_process() {
