@@ -866,3 +866,35 @@ fn json_serialize_error_stays_atomic_json() {
     );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn write_bytes_new_mode_publishes_single_link_without_leftovers() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("record.jsonl");
+    let before = testkit::fsync_count();
+    write_bytes_new_mode(&path, b"first\n", 0o640).unwrap();
+    assert_eq!(testkit::fsync_count() - before, 2);
+    assert_eq!(std::fs::read(&path).unwrap(), b"first\n");
+    let meta = std::fs::metadata(&path).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o640);
+    assert_eq!(meta.nlink(), 1);
+    let entries: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(entries, vec![std::ffi::OsString::from("record.jsonl")]);
+
+    let err = write_bytes_new_mode(&path, b"second\n", 0o640).unwrap_err();
+    assert!(
+        matches!(err, AtomicErr::Exists { path: ref existing } if existing == &path),
+        "expected AtomicErr::Exists on second publish, got {err:?}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"first\n");
+    let entries: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(entries, vec![std::ffi::OsString::from("record.jsonl")]);
+}
