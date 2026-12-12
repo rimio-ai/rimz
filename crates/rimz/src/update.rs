@@ -392,14 +392,40 @@ fn download_to(url: &Url, path: &Path, max_bytes: u64) -> Result<()> {
             status: response.status().as_u16(),
         });
     }
-    let save_err = |source| UpdateError::SaveDownload {
+    let mut file = File::create(path).map_err(|source| UpdateError::SaveDownload {
         path: path.to_path_buf(),
         source,
-    };
-    let mut file = File::create(path).map_err(save_err)?;
+    })?;
     let mut reader = response.body_mut().with_config().limit(max_bytes).reader();
-    io::copy(&mut reader, &mut file).map_err(save_err)?;
-    Ok(())
+    copy_download(url, path, &mut reader, &mut file)
+}
+
+fn copy_download(
+    url: &Url,
+    path: &Path,
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+) -> Result<()> {
+    let mut buf = [0_u8; 64 * 1024];
+    loop {
+        let read = match reader.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(read) => read,
+            Err(source) if source.kind() == io::ErrorKind::Interrupted => continue,
+            Err(source) => {
+                return Err(UpdateError::Download {
+                    url: url.to_string(),
+                    source: ureq::Error::from(source),
+                });
+            }
+        };
+        writer
+            .write_all(&buf[..read])
+            .map_err(|source| UpdateError::SaveDownload {
+                path: path.to_path_buf(),
+                source,
+            })?;
+    }
 }
 
 fn verify_download(archive_path: &Path, checksums_path: &Path, archive: &str) -> Result<()> {
@@ -560,8 +586,10 @@ mod tests {
     use super::*;
     use flate2::Compression;
     use flate2::write::GzEncoder;
+    use std::net::TcpListener;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    use std::thread;
     use tempfile::tempdir;
 
     #[test]
@@ -741,6 +769,224 @@ mod tests {
             release_asset_url("v0.3", "SHA256SUMS").unwrap().as_str(),
             "https://github.com/rimio-ai/rimz/releases/download/v0.3/SHA256SUMS"
         );
+    }
+
+    #[test]
+    fn download_to_writes_body_up_to_limit() {
+        let (_url, result) = run_download_to(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n0123",
+            4,
+        );
+
+        assert_eq!(result.unwrap(), b"0123");
+    }
+
+    #[test]
+    fn download_to_reports_body_exceeding_limit_as_download_error() {
+        let (url, result) = run_download_to(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789",
+            4,
+        );
+
+        let err = result.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                UpdateError::Download {
+                    url: err_url,
+                    source: ureq::Error::BodyExceedsLimit(4),
+                } if err_url == url.as_str()
+            ),
+            "expected Download(BodyExceedsLimit(4)), got {err:?}"
+        );
+        assert_download_error_text(
+            &url,
+            &err,
+            "the response body is larger than request limit: 4",
+        );
+    }
+
+    #[test]
+    fn download_to_reports_truncated_body_as_download_error() {
+        let (url, result) = run_download_to(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n01234",
+            64,
+        );
+
+        let err = result.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                UpdateError::Download {
+                    url: err_url,
+                    source: ureq::Error::Io(source),
+                } if err_url == url.as_str() && source.kind() == io::ErrorKind::UnexpectedEof
+            ),
+            "expected Download(Io(UnexpectedEof)), got {err:?}"
+        );
+        assert_download_error_text(&url, &err, "io: Peer disconnected");
+    }
+
+    #[test]
+    fn download_to_reports_malformed_chunked_body_as_download_error() {
+        let (url, result) = run_download_to(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nZZZ\r\n",
+            64,
+        );
+
+        let err = result.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                UpdateError::Download {
+                    url: err_url,
+                    source: ureq::Error::Protocol(_),
+                } if err_url == url.as_str()
+            ),
+            "expected Download(Protocol), got {err:?}"
+        );
+        assert_download_error_text(
+            &url,
+            &err,
+            "protocol: chunk length cannot be read as a number",
+        );
+    }
+
+    #[test]
+    fn download_to_reports_uncreatable_destination_as_save_download_error() {
+        let dir = tempdir().unwrap();
+        let (url, server) =
+            serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n0123");
+
+        let err = download_to(&url, dir.path(), 64).unwrap_err();
+        server.join().unwrap();
+
+        assert!(
+            matches!(
+                &err,
+                UpdateError::SaveDownload { path, source }
+                    if path == dir.path() && source.kind() == io::ErrorKind::IsADirectory
+            ),
+            "expected SaveDownload(IsADirectory), got {err:?}"
+        );
+        let rendered = err.to_string();
+        assert!(
+            rendered.starts_with(&format!(
+                "cannot save download to {}; set TMPDIR to a writable directory and retry: ",
+                dir.path().display()
+            )),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("cannot download"), "{rendered}");
+    }
+
+    #[test]
+    fn copy_download_reports_writer_failure_as_save_download_error() {
+        struct FailingWriter;
+
+        impl Write for FailingWriter {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("disk full"))
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let url = Url::parse("https://example.com/rimz.tar.gz").unwrap();
+        let dest = Path::new("/tmp/staging/rimz.tar.gz");
+        let mut reader = io::Cursor::new(b"payload");
+        let mut writer = FailingWriter;
+
+        let err = copy_download(&url, dest, &mut reader, &mut writer).unwrap_err();
+
+        assert!(
+            matches!(
+                &err,
+                UpdateError::SaveDownload { path, .. } if path == dest
+            ),
+            "expected SaveDownload, got {err:?}"
+        );
+        let rendered = err.to_string();
+        assert_eq!(
+            rendered,
+            "cannot save download to /tmp/staging/rimz.tar.gz; set TMPDIR to a writable directory and retry: disk full"
+        );
+        assert!(!rendered.contains("cannot download"), "{rendered}");
+    }
+
+    #[test]
+    fn copy_download_retries_interrupted_reads() {
+        struct InterruptedOnceReader {
+            interrupted: bool,
+            inner: io::Cursor<&'static [u8]>,
+        }
+
+        impl Read for InterruptedOnceReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if !self.interrupted {
+                    self.interrupted = true;
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "signal"));
+                }
+                self.inner.read(buf)
+            }
+        }
+
+        let url = Url::parse("https://example.com/rimz.tar.gz").unwrap();
+        let dest = Path::new("/tmp/staging/rimz.tar.gz");
+        let mut reader = InterruptedOnceReader {
+            interrupted: false,
+            inner: io::Cursor::new(b"payload"),
+        };
+        let mut written = Vec::new();
+
+        copy_download(&url, dest, &mut reader, &mut written).unwrap();
+
+        assert_eq!(written, b"payload");
+    }
+
+    fn run_download_to(response: &'static [u8], max_bytes: u64) -> (Url, Result<Vec<u8>>) {
+        let dir = tempdir().unwrap();
+        let dest = dir.path().join("asset");
+        let (url, server) = serve_once(response);
+        let result = download_to(&url, &dest, max_bytes).map(|()| fs::read(&dest).unwrap());
+        server.join().unwrap();
+        (url, result)
+    }
+
+    #[track_caller]
+    fn assert_download_error_text(url: &Url, err: &UpdateError, expected_reason: &str) {
+        let rendered = err.to_string();
+        assert_eq!(
+            rendered,
+            format!(
+                "cannot download {url}; check the network connection and retry: {expected_reason}"
+            )
+        );
+        assert!(!rendered.contains("TMPDIR"), "{rendered}");
+        assert!(!rendered.contains("cannot save download"), "{rendered}");
+    }
+
+    fn serve_once(response: &'static [u8]) -> (Url, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => request.extend_from_slice(&chunk[..read]),
+                }
+            }
+            let _ = stream.write_all(response);
+            let _ = stream.flush();
+        });
+        let url = Url::parse(&format!("http://{addr}/asset")).unwrap();
+        (url, handle)
     }
 
     fn write_archive(path: &Path, entry_path: &str, bytes: &[u8]) {
