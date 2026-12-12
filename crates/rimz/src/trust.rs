@@ -15,7 +15,7 @@ use crate::disk::atomic;
 use crate::disk::paths::rimz_home;
 use crate::ids::{AgentKind, LoginName, WorkspaceId};
 
-pub use bridge::{BirthPromptOffer, SurfaceSummary, room_trust_state_bridge};
+pub use bridge::room_trust_state_bridge;
 pub use diff::{
     BINARY_OR_LARGE_CHANGED, ItemDiff, SurfaceDiffEntry, SurfaceDiffKind, WorkflowFileDiff,
 };
@@ -183,6 +183,113 @@ pub struct TrustReport {
     pub unreadable_files: Vec<UnreadableRepoFile>,
     pub warnings: Vec<String>,
     pub legacy_notice_due: bool,
+    pub config_diagnosis: Option<ConfigFileDiagnosis>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrustOffer {
+    pub project_root: PathBuf,
+    pub config_path: PathBuf,
+    pub items: Vec<ItemReport>,
+    pub offer_hash: String,
+    pub legacy_notice_due: bool,
+}
+
+impl TrustOffer {
+    fn item_ids(&self) -> Vec<ItemId> {
+        self.items.iter().map(|item| item.id.clone()).collect()
+    }
+}
+
+#[cfg(test)]
+fn item_offer_with_roots(
+    project_root: &Path,
+    config_root: &Path,
+    ids: &[ItemId],
+) -> Result<Option<TrustOffer>> {
+    let report = status_with_roots(project_root, config_root)?;
+    let selected = report
+        .items
+        .into_iter()
+        .filter(|item| ids.contains(&item.id));
+    Ok(build_offer(
+        project_root,
+        report.config_path,
+        selected,
+        report.legacy_notice_due,
+    ))
+}
+
+pub fn grant_offer(offer: &TrustOffer) -> Result<TrustReport> {
+    grant_offer_with_roots(&rimz_home(), offer)
+}
+
+fn grant_offer_with_roots(config_root: &Path, offer: &TrustOffer) -> Result<TrustReport> {
+    grant_items_with_roots(&offer.project_root, config_root, &offer.item_ids())
+}
+
+fn birth_prompt_with_roots(project_root: &Path, config_root: &Path) -> Result<Option<TrustOffer>> {
+    let report = status_with_roots(project_root, config_root)?;
+    let Some(offer) = build_offer(
+        project_root,
+        report.config_path,
+        report.items.into_iter(),
+        report.legacy_notice_due,
+    ) else {
+        return Ok(None);
+    };
+    let dismissed = store::read_birth_prompt_dismissal(&store::birth_prompt_path(
+        config_root,
+        &report.workspace_id,
+    ))?;
+    if dismissed.is_some_and(|record| record.dismissed_hash == offer.offer_hash) {
+        return Ok(None);
+    }
+    Ok(Some(offer))
+}
+
+fn dismiss_birth_prompt_offer_with_roots(
+    project_root: &Path,
+    config_root: &Path,
+    offer: &TrustOffer,
+) -> Result<()> {
+    let workspace_id = WorkspaceId::from_project_root(project_root);
+    store::write_birth_prompt_dismissal(config_root, &workspace_id, &offer.offer_hash)
+}
+
+fn build_offer(
+    project_root: &Path,
+    config_path: PathBuf,
+    items: impl Iterator<Item = ItemReport>,
+    legacy_notice_due: bool,
+) -> Option<TrustOffer> {
+    let pending: Vec<ItemReport> = items
+        .filter(|item| {
+            matches!(item.state, ItemState::New | ItemState::Changed)
+                && item.current_digest.is_some()
+        })
+        .collect();
+    if pending.is_empty() {
+        return None;
+    }
+    let digests: BTreeMap<String, &str> = pending
+        .iter()
+        .filter_map(|item| {
+            item.current_digest
+                .as_deref()
+                .map(|digest| (item.id.selector(), digest))
+        })
+        .collect();
+    // BTreeMap<String, &str> always serializes to canonical JSON.
+    let json = serde_json::to_string(&digests).expect("trust offer digest map serializes");
+    let offer_hash = item::sha256_prefixed(json.as_bytes());
+    Some(TrustOffer {
+        project_root: project_root.to_path_buf(),
+        config_path,
+        items: pending,
+        offer_hash,
+        legacy_notice_due,
+    })
 }
 
 pub fn status(project_root: &Path) -> Result<TrustReport> {
@@ -288,47 +395,58 @@ pub fn grant_item_with_roots(
     config_root: &Path,
     id: &ItemId,
 ) -> Result<TrustReport> {
+    grant_items_with_roots(project_root, config_root, std::slice::from_ref(id))
+}
+
+fn grant_items_with_roots(
+    project_root: &Path,
+    config_root: &Path,
+    ids: &[ItemId],
+) -> Result<TrustReport> {
     let workspace_id = WorkspaceId::from_project_root(project_root);
     let scanned = scan::scan_project(project_root, config_root);
     let mut records = store::read_all_item_records(config_root, &workspace_id)?;
+    let now = Timestamp::now();
 
-    match scanned.items.get(id) {
-        Some(scan::ScannedItem::Ready {
-            digest, content, ..
-        }) => {
-            let record = store::ItemGrantRecord {
-                project_root: project_root.to_path_buf(),
-                item: id.clone(),
-                digest: digest.clone(),
-                granted_at: Timestamp::now(),
-                content: content.clone(),
-            };
-            let path = store::write_item_record(config_root, &workspace_id, &record)?;
-            records.insert(id.clone(), (path, record));
-            let _ = store::remove_legacy_trust_file(config_root, &workspace_id)?;
-            store::remove_birth_prompt_dismissal(&store::birth_prompt_path(
-                config_root,
-                &workspace_id,
-            ));
-            assemble_report(project_root, config_root, workspace_id, scanned, &records)
-        }
-        Some(scan::ScannedItem::Unreadable { reason, .. }) => Err(TrustErr::UnreadableItem {
-            item: id.clone(),
-            reason: reason.clone(),
-        }),
-        None => {
-            if let Some(reason) = scanned.unreadable_scopes.get(&id.kind) {
-                Err(TrustErr::UnreadableItem {
+    for id in ids {
+        match scanned.items.get(id) {
+            Some(scan::ScannedItem::Ready {
+                digest, content, ..
+            }) => {
+                let record = store::ItemGrantRecord {
+                    project_root: project_root.to_path_buf(),
+                    item: id.clone(),
+                    digest: digest.clone(),
+                    granted_at: now,
+                    content: content.clone(),
+                };
+                let path = store::write_item_record(config_root, &workspace_id, &record)?;
+                records.insert(id.clone(), (path, record));
+            }
+            Some(scan::ScannedItem::Unreadable { reason, .. }) => {
+                return Err(TrustErr::UnreadableItem {
                     item: id.clone(),
                     reason: reason.clone(),
-                })
-            } else if records.contains_key(id) {
-                Err(TrustErr::RemovedItem { item: id.clone() })
-            } else {
-                Err(TrustErr::UnknownItem { item: id.clone() })
+                });
+            }
+            None => {
+                if let Some(reason) = scanned.unreadable_scopes.get(&id.kind) {
+                    return Err(TrustErr::UnreadableItem {
+                        item: id.clone(),
+                        reason: reason.clone(),
+                    });
+                } else if records.contains_key(id) {
+                    return Err(TrustErr::RemovedItem { item: id.clone() });
+                } else {
+                    return Err(TrustErr::UnknownItem { item: id.clone() });
+                }
             }
         }
     }
+
+    let _ = store::remove_legacy_trust_file(config_root, &workspace_id)?;
+    store::remove_birth_prompt_dismissal(&store::birth_prompt_path(config_root, &workspace_id));
+    assemble_report(project_root, config_root, workspace_id, scanned, &records)
 }
 
 pub fn revoke_with_roots(project_root: &Path, config_root: &Path) -> Result<TrustReport> {
@@ -395,6 +513,7 @@ fn assemble_report(
         unreadable_files: scanned.unreadable_files,
         warnings: scanned.warnings,
         legacy_notice_due,
+        config_diagnosis: scanned.config_diagnosis,
     })
 }
 
@@ -672,12 +791,12 @@ pub(crate) fn repo_workflow_scan_with_roots(
     })
 }
 
-pub fn birth_prompt(project_root: &Path) -> Result<Option<BirthPromptOffer>> {
-    bridge::birth_prompt_with_roots(project_root, &rimz_home())
+pub fn birth_prompt(project_root: &Path) -> Result<Option<TrustOffer>> {
+    birth_prompt_with_roots(project_root, &rimz_home())
 }
 
-pub fn dismiss_birth_prompt_offer(project_root: &Path, offer: &BirthPromptOffer) -> Result<()> {
-    bridge::dismiss_birth_prompt_offer_with_roots(project_root, &rimz_home(), offer)
+pub fn dismiss_birth_prompt_offer(project_root: &Path, offer: &TrustOffer) -> Result<()> {
+    dismiss_birth_prompt_offer_with_roots(project_root, &rimz_home(), offer)
 }
 
 pub fn dismissed_folder_trust_kinds(project_root: &Path) -> Vec<String> {

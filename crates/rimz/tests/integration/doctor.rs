@@ -4653,7 +4653,8 @@ fn doctor_reports_broken_repo_workflow_embedded_definition_against_its_own_file(
             .expect("spawn doctor --json"),
     );
     let trust = &report["trust"]["ready"];
-    assert_eq!(trust["state"], "trusted", "{report:#}");
+    assert_eq!(trust["items"][0]["id"], "workflow:ship", "{report:#}");
+    assert_eq!(trust["items"][0]["state"], "granted", "{report:#}");
     assert!(
         trust.get("definition_errors").is_none(),
         "workflow-only repo must not populate config definition_errors: {trust:#}"

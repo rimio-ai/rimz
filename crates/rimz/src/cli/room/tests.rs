@@ -5,7 +5,7 @@ use super::{
 use rimz::harness::rebirth::RebirthDisposition;
 
 use rimz::ids::MuxName;
-use rimz::trust::{BirthPromptOffer, SurfaceSummary};
+use rimz::trust::{ItemId, ItemKind, ItemReport, ItemState, TrustOffer};
 
 #[test]
 fn nested_start_distinguishes_the_current_room_live_elsewhere_and_not_running() {
@@ -350,34 +350,55 @@ fn recovery_disposition_follows_who_was_asked_and_what_they_answered() {
     }
 }
 
+fn sample_item(kind: ItemKind, name: &str, state: ItemState) -> ItemReport {
+    ItemReport {
+        id: ItemId::new(kind, name),
+        state,
+        current_digest: Some("sha256:test".to_owned()),
+        granted_digest: (state == ItemState::Changed).then(|| "sha256:old".to_owned()),
+        granted_at: None,
+        diff: None,
+        reason: None,
+        source_path: None,
+    }
+}
+
+fn sample_offer(items: Vec<ItemReport>) -> TrustOffer {
+    TrustOffer {
+        project_root: std::path::PathBuf::from("/repo"),
+        config_path: std::path::PathBuf::from("/repo/.rimz/config.toml"),
+        items,
+        offer_hash: "sha256:test".to_owned(),
+        legacy_notice_due: false,
+    }
+}
+
+fn render_offer_stripped(offer: &TrustOffer) -> String {
+    let mut out = anstream::StripStream::new(Vec::new());
+    write_project_trust_offer_to(&mut out, offer).expect("render prompt");
+    String::from_utf8(out.into_inner()).expect("utf8")
+}
+
 #[test]
-fn trust_birth_prompt_offer_renders_only_present_summary_lines() {
-    let offer = BirthPromptOffer {
-        current_hash: "sha256:test".to_owned(),
-        has_config: true,
-        summary: SurfaceSummary {
-            lsp_servers: vec!["ru\u{1b}]0;x\u{7}st: rust-analyzer".to_owned()],
-            task_names: vec!["sync".to_owned()],
-            env_agents: vec!["claude".to_owned()],
-            accounts: vec!["claude=work".to_owned()],
-            definitions: Vec::new(),
-            workflows: Vec::new(),
-        },
-    };
-    let mut out = Vec::new();
+fn trust_birth_prompt_offer_renders_escaped_pending_items() {
+    let offer = sample_offer(vec![
+        sample_item(ItemKind::Task, "sync", ItemState::New),
+        sample_item(ItemKind::Env, "claude", ItemState::Changed),
+        sample_item(ItemKind::Account, "claude", ItemState::New),
+        sample_item(ItemKind::Lsp, "ru\u{1b}]0;x\u{7}st", ItemState::New),
+    ]);
 
-    write_project_trust_offer_to(&mut out, &offer).expect("render prompt");
-
-    let rendered = String::from_utf8(out).expect("utf8");
+    let rendered = render_offer_stripped(&offer);
     assert_eq!(
         rendered,
         concat!(
             "This project ships .rimz/config.toml with config that stays inert\n",
-            "until you trust it on this machine:\n",
-            "  loop tasks: sync\n",
-            "  env for: claude\n",
-            "  accounts: claude=work\n",
-            r"  language servers: ru\u{1b}]0;x\u{7}st: rust-analyzer",
+            "until you trust them on this machine:\n",
+            "  items:\n",
+            "    task:sync  new\n",
+            "    env:claude  changed\n",
+            "    account:claude  new\n",
+            r"    lsp:ru\u{1b}]0;x\u{7}st  new",
             "\n",
         )
     );
@@ -385,72 +406,55 @@ fn trust_birth_prompt_offer_renders_only_present_summary_lines() {
 
 #[test]
 fn trust_birth_prompt_offer_renders_workflow_only_and_combined_surfaces() {
-    let workflow_only = BirthPromptOffer {
-        current_hash: "sha256:test".to_owned(),
-        has_config: false,
-        summary: SurfaceSummary {
-            workflows: vec!["ship".to_owned(), "tri\u{1b}[31mage".to_owned()],
-            ..SurfaceSummary::default()
-        },
-    };
-    let mut out = Vec::new();
-    write_project_trust_offer_to(&mut out, &workflow_only).expect("render workflow-only");
-    let rendered = String::from_utf8(out).expect("utf8");
+    let workflow_only = sample_offer(vec![
+        sample_item(ItemKind::Workflow, "ship", ItemState::New),
+        sample_item(ItemKind::Workflow, "tri\u{1b}[31mage", ItemState::New),
+    ]);
+    let rendered = render_offer_stripped(&workflow_only);
     assert_eq!(
         rendered,
         concat!(
             "This project ships workflows in .rimz/workflows/ that stay inert\n",
-            "until you trust it on this machine:\n",
-            r"  workflows: ship, tri\u{1b}[31mage",
+            "until you trust them on this machine:\n",
+            "  items:\n",
+            "    workflow:ship  new\n",
+            r"    workflow:tri\u{1b}[31mage  new",
             "\n",
         )
     );
 
-    let combined = BirthPromptOffer {
-        current_hash: "sha256:test".to_owned(),
-        has_config: true,
-        summary: SurfaceSummary {
-            task_names: vec!["sync".to_owned()],
-            workflows: vec!["ship".to_owned()],
-            ..SurfaceSummary::default()
-        },
-    };
-    let mut out = Vec::new();
-    write_project_trust_offer_to(&mut out, &combined).expect("render combined");
-    let rendered = String::from_utf8(out).expect("utf8");
+    let combined = sample_offer(vec![
+        sample_item(ItemKind::Workflow, "ship", ItemState::New),
+        sample_item(ItemKind::Task, "sync", ItemState::New),
+    ]);
+    let rendered = render_offer_stripped(&combined);
     assert_eq!(
         rendered,
         concat!(
             "This project ships .rimz/config.toml and .rimz/workflows/ that stay inert\n",
-            "until you trust it on this machine:\n",
-            "  loop tasks: sync\n",
-            "  workflows: ship\n",
+            "until you trust them on this machine:\n",
+            "  items:\n",
+            "    workflow:ship  new\n",
+            "    task:sync  new\n",
         )
     );
 }
 
 #[test]
 fn trust_birth_prompt_offer_renders_definitions_only_and_combined_surfaces() {
-    let definitions_only = BirthPromptOffer {
-        current_hash: "sha256:test".to_owned(),
-        has_config: false,
-        summary: SurfaceSummary {
-            definitions: vec![
-                "agents/coder.md".to_owned(),
-                "teams/tri\u{1b}[31mage.md".to_owned(),
-            ],
-            ..SurfaceSummary::default()
-        },
-    };
-    let mut out = Vec::new();
-    write_project_trust_offer_to(&mut out, &definitions_only).expect("render definitions-only");
-    let rendered = String::from_utf8(out).expect("utf8");
+    let definitions_only = sample_offer(vec![
+        sample_item(ItemKind::Agent, "coder", ItemState::New),
+        sample_item(ItemKind::Team, "tri\u{1b}[31mage", ItemState::New),
+    ]);
+    let rendered = render_offer_stripped(&definitions_only);
     assert_eq!(
         rendered,
         concat!(
             "This project ships definitions in .rimz/ that stay inert\n",
-            "until you trust it on this machine:\n",
-            r"  definitions: agents/coder.md, teams/tri\u{1b}[31mage.md",
+            "until you trust them on this machine:\n",
+            "  items:\n",
+            "    agent:coder  new\n",
+            r"    team:tri\u{1b}[31mage  new",
             "\n",
         )
     );
@@ -461,33 +465,22 @@ fn trust_birth_prompt_offer_renders_definitions_only_and_combined_surfaces() {
         "{}",
         copy.granted_notice
     );
-    assert!(
-        copy.decline_line.contains("definitions"),
-        "{}",
-        copy.decline_line
-    );
 
-    let combined = BirthPromptOffer {
-        current_hash: "sha256:test".to_owned(),
-        has_config: true,
-        summary: SurfaceSummary {
-            task_names: vec!["sync".to_owned()],
-            definitions: vec!["agents/coder.md".to_owned()],
-            workflows: vec!["ship".to_owned()],
-            ..SurfaceSummary::default()
-        },
-    };
-    let mut out = Vec::new();
-    write_project_trust_offer_to(&mut out, &combined).expect("render combined");
-    let rendered = String::from_utf8(out).expect("utf8");
+    let combined = sample_offer(vec![
+        sample_item(ItemKind::Agent, "coder", ItemState::New),
+        sample_item(ItemKind::Workflow, "ship", ItemState::New),
+        sample_item(ItemKind::Task, "sync", ItemState::New),
+    ]);
+    let rendered = render_offer_stripped(&combined);
     assert_eq!(
         rendered,
         concat!(
             "This project ships .rimz/config.toml, definitions, and workflows in .rimz/ that stay inert\n",
-            "until you trust it on this machine:\n",
-            "  loop tasks: sync\n",
-            "  definitions: agents/coder.md\n",
-            "  workflows: ship\n",
+            "until you trust them on this machine:\n",
+            "  items:\n",
+            "    agent:coder  new\n",
+            "    workflow:ship  new\n",
+            "    task:sync  new\n",
         )
     );
 }

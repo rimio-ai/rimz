@@ -12,7 +12,7 @@ use serde::Serialize;
 use rimz::agents::AgentStatus;
 use rimz::diag::record::DiagSeverity;
 use rimz::ids::MuxName;
-use rimz::trust::TrustState;
+use rimz::trust::{ItemKind, ItemState};
 use rimz::workspace::RootClass;
 
 /// A section that reads live state: the gathered value, or why it was
@@ -931,9 +931,22 @@ impl Serialize for ProjectDefinitionError {
     }
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(super) struct TrustItem {
+    pub(super) id: String,
+    pub(super) kind: ItemKind,
+    pub(super) name: String,
+    pub(super) state: ItemState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) granted_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) reason: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub(super) struct Trust {
-    pub(super) state: TrustState,
+    #[serde(default)]
+    pub(super) items: Vec<TrustItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) granted_at: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

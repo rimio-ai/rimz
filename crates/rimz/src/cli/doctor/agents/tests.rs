@@ -834,7 +834,12 @@ fn collect_trust_carries_unread_project_keys_whatever_the_trust_state() {
             .flatten()
             .map(|notice| notice["key"].as_str().unwrap_or_default().to_owned())
             .collect::<Vec<_>>();
-        (trust.state, keys)
+        let states = trust
+            .items
+            .iter()
+            .map(|item| (item.id.clone(), item.state))
+            .collect::<Vec<_>>();
+        (states, keys)
     };
     let untrusted = keys(&ws);
     rimz::trust::grant(dir.path()).unwrap();
@@ -843,11 +848,11 @@ fn collect_trust_carries_unread_project_keys_whatever_the_trust_state() {
         [untrusted, trusted],
         [
             (
-                trust::TrustState::Untrusted,
+                vec![("task:noop".to_owned(), trust::ItemState::New)],
                 vec![r#""a.b""#.to_owned(), "profilez".to_owned()]
             ),
             (
-                trust::TrustState::Trusted,
+                vec![("task:noop".to_owned(), trust::ItemState::Granted)],
                 vec![r#""a.b""#.to_owned(), "profilez".to_owned()]
             ),
         ]
@@ -897,7 +902,14 @@ fn collect_trust_carries_repo_definition_files() {
     let Probe::Ready(trust) = collect_trust(&ws) else {
         panic!("expected Ready trust probe");
     };
-    assert_eq!(trust.state, trust::TrustState::Untrusted);
+    assert_eq!(
+        trust
+            .items
+            .iter()
+            .map(|item| (item.id.as_str(), item.state))
+            .collect::<Vec<_>>(),
+        vec![("agent:coder", trust::ItemState::New)]
+    );
     assert_eq!(trust.definitions, vec!["agents/coder.md".to_owned()]);
 }
 
@@ -916,11 +928,17 @@ fn collect_trust_reports_unreadable_repo_definition_and_workflow_files_across_tr
 
     let ws = rimz::WorkspaceResolver::resolve(dir.path(), None).unwrap();
 
-    let assert_reported = |expected: trust::TrustState| {
+    let assert_reported = |has_prior_grant: bool| {
         let Probe::Ready(trust) = collect_trust(&ws) else {
-            panic!("expected Ready trust probe in {expected:?}");
+            panic!("expected Ready trust probe (has_prior_grant={has_prior_grant})");
         };
-        assert_eq!(trust.state, expected);
+        let ship = trust
+            .items
+            .iter()
+            .find(|item| item.id == "workflow:ship")
+            .expect("workflow:ship item");
+        assert_eq!(ship.state, trust::ItemState::Unreadable);
+        assert_eq!(ship.granted_at.is_some(), has_prior_grant);
         assert_eq!(
             trust
                 .workflow_definition_errors
@@ -930,14 +948,14 @@ fn collect_trust_reports_unreadable_repo_definition_and_workflow_files_across_tr
                 })
                 .count(),
             1,
-            "{expected:?}: {:?}",
+            "has_prior_grant={has_prior_grant}: {:?}",
             trust.workflow_definition_errors
         );
     };
 
-    assert_reported(trust::TrustState::Stale);
+    assert_reported(true);
     rimz::trust::grant(dir.path()).unwrap();
-    assert_reported(trust::TrustState::Trusted);
+    assert_reported(true);
     rimz::trust::revoke(dir.path()).unwrap();
-    assert_reported(trust::TrustState::Untrusted);
+    assert_reported(false);
 }

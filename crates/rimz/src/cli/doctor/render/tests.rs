@@ -4496,12 +4496,23 @@ fn temp_units_omit_earliest_reclaim_when_every_unit_is_past_the_grace() {
     );
 }
 
+fn sample_trust_item(state: ItemState) -> crate::cli::doctor::model::TrustItem {
+    crate::cli::doctor::model::TrustItem {
+        id: "task:noop".to_owned(),
+        kind: rimz::trust::ItemKind::Task,
+        name: "noop".to_owned(),
+        state,
+        granted_at: (state == ItemState::Granted).then(|| "2026-01-01T00:00:00Z".to_owned()),
+        reason: None,
+    }
+}
+
 #[test]
 fn trust_section_renders_failed_project_definition_rows_as_warnings() {
     use super::super::model::ProjectDefinitionError;
 
     let trust = Probe::Ready(Trust {
-        state: TrustState::Trusted,
+        items: vec![sample_trust_item(ItemState::Granted)],
         granted_at: Some("2026-01-01T00:00:00Z".to_owned()),
         definitions: Vec::new(),
         definition_errors: vec![ProjectDefinitionError {
@@ -4525,7 +4536,7 @@ fn trust_section_renders_failed_project_definition_rows_as_warnings() {
 #[test]
 fn trust_section_renders_repo_definition_files() {
     let trust = Probe::Ready(Trust {
-        state: TrustState::Untrusted,
+        items: vec![sample_trust_item(ItemState::New)],
         granted_at: None,
         definitions: vec![
             "agents/coder.md".to_owned(),
@@ -4550,7 +4561,7 @@ fn trust_section_renders_workflow_definition_errors_against_their_own_files() {
 
     // 1. One workflow error (no `.rimz/config.toml` blame).
     let single = Probe::Ready(Trust {
-        state: TrustState::Trusted,
+        items: vec![sample_trust_item(ItemState::Granted)],
         granted_at: Some("2026-01-01T00:00:00Z".to_owned()),
         definitions: Vec::new(),
         definition_errors: Vec::new(),
@@ -4588,7 +4599,7 @@ fn trust_section_renders_workflow_definition_errors_against_their_own_files() {
     // 2. Two errors in one file fold under that file; a second file and a config error each keep
     //    their own subject and fix.
     let multi = Probe::Ready(Trust {
-        state: TrustState::Trusted,
+        items: vec![sample_trust_item(ItemState::Granted)],
         granted_at: Some("2026-01-01T00:00:00Z".to_owned()),
         definitions: Vec::new(),
         definition_errors: vec![ProjectDefinitionError {
@@ -4641,7 +4652,7 @@ fn trust_section_renders_workflow_definition_errors_against_their_own_files() {
     );
 
     let repo_md = Probe::Ready(Trust {
-        state: TrustState::Trusted,
+        items: vec![sample_trust_item(ItemState::Granted)],
         granted_at: Some("2026-12-10T00:00:00Z".to_owned()),
         definitions: vec!["agents/bad.md".to_owned()],
         definition_errors: vec![
@@ -4700,7 +4711,7 @@ fn trust_section_renders_each_unread_project_key_with_its_own_fix() {
     )
     .unwrap();
     let trust = Probe::Ready(Trust {
-        state: TrustState::Untrusted,
+        items: vec![sample_trust_item(ItemState::New)],
         granted_at: None,
         definitions: Vec::new(),
         definition_errors: Vec::new(),

@@ -8,7 +8,7 @@ use crate::config::ConfigFileDiagnosis;
 use crate::disk::atomic::write_bytes_atomically;
 use crate::ids::WorkspaceId;
 
-use super::item::{ItemId, item_record_filename};
+use super::item::{ItemId, ItemKind, item_record_filename};
 use super::{Result, TrustErr};
 
 pub const LEGACY_TRUST_NOTICE: &str =
@@ -254,11 +254,19 @@ pub(super) fn granted_roots_with_config(config_root: &Path) -> Result<Vec<PathBu
             if !path.extension().is_some_and(|ext| ext == "toml") {
                 continue;
             }
+            if !path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("task-"))
+            {
+                continue;
+            }
             match read_item_record(&path) {
-                Ok(Some(record)) => {
+                Ok(Some(record)) if record.item.kind == ItemKind::Task => {
                     roots.insert(record.project_root);
+                    break;
                 }
-                Ok(None) => {}
+                Ok(Some(_) | None) => {}
                 Err(err) => {
                     tracing::debug!(
                         path = %path.display(),

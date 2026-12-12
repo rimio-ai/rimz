@@ -14,7 +14,7 @@ use crate::cli::render::{
     home_relative_path, lsp_state_label, paint, palette, status,
 };
 use rimz::agents::AgentStatus;
-use rimz::trust::TrustState;
+use rimz::trust::ItemState;
 
 use super::model::{
     Accounts, AgentCounts, AgentRollup, Capabilities, Diagnostics, DoctorImpact, DoctorReport,
@@ -3056,29 +3056,39 @@ fn render_trust(w: &mut impl Write, trust: &Probe<Trust>, tally: &mut Tally) -> 
             unavailable(tally, Severity::Problem, error, fix)
         }
         Probe::Ready(Trust {
-            state, granted_at, ..
-        }) => match state {
-            TrustState::Trusted => verdict(
-                Health::Ok,
-                format!(
-                    "trusted (granted {})",
-                    granted_at.as_deref().unwrap_or("<unknown>")
-                ),
-            ),
-            TrustState::Stale => counted_verdict(
-                tally,
-                Severity::Problem,
-                "stale (executable surface drifted)",
-                "review the changed command paths, then run `rimz trust grant`",
-            ),
-            TrustState::Untrusted => counted_verdict(
-                tally,
-                Severity::Warning,
-                "untrusted (command paths disabled)",
-                "review the project's command paths, then run `rimz trust grant`",
-            ),
-            TrustState::NoConfig => verdict(Health::Neutral, "no project config"),
-        },
+            items, granted_at, ..
+        }) => {
+            if items.is_empty() {
+                verdict(Health::Neutral, "no project config")
+            } else if items.iter().all(|item| item.state == ItemState::Granted) {
+                verdict(
+                    Health::Ok,
+                    format!(
+                        "trusted (granted {})",
+                        granted_at.as_deref().unwrap_or("<unknown>")
+                    ),
+                )
+            } else if items.iter().any(|item| {
+                matches!(
+                    item.state,
+                    ItemState::Changed | ItemState::Unreadable | ItemState::Removed
+                )
+            }) {
+                counted_verdict(
+                    tally,
+                    Severity::Problem,
+                    "held items changed or unreadable",
+                    "review project items with `rimz trust`, then run `rimz trust grant`",
+                )
+            } else {
+                counted_verdict(
+                    tally,
+                    Severity::Warning,
+                    "ungranted project items held",
+                    "review project items with `rimz trust`, then run `rimz trust grant`",
+                )
+            }
+        }
     };
     kv.push("trust", value);
     if let Probe::Ready(Trust { definitions, .. }) = trust
