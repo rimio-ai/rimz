@@ -83,6 +83,43 @@ pub(super) fn read_repo_config_value(
     Ok(Some(value))
 }
 
+pub(super) fn scan_config_only(project_root: &Path, config_root: &Path) -> ScannedProject {
+    let mut scanned = ScannedProject::default();
+    scan_config_items(project_root, config_root, &mut scanned);
+    scanned
+}
+
+pub(super) fn unreadable_reason(reason: &str, source_path: Option<&Path>) -> String {
+    let reason = crate::packs::one_line(reason);
+    match source_path {
+        Some(path) => format!("{}: {reason}", display_path(path)),
+        None => reason,
+    }
+}
+
+pub(super) fn extract_kind_env(doc: &toml::Value, kind: &str) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    let Some(entries) = doc.get("agents").and_then(toml::Value::as_array) else {
+        return env;
+    };
+    for entry in entries {
+        let Some(table) = entry.as_table() else {
+            continue;
+        };
+        if table.get("name").and_then(toml::Value::as_str) != Some(kind) {
+            continue;
+        }
+        if let Some(env_table) = table.get("env").and_then(toml::Value::as_table) {
+            for (key, value) in env_table {
+                if let Some(val) = value.as_str() {
+                    env.insert(key.clone(), val.to_owned());
+                }
+            }
+        }
+    }
+    env
+}
+
 pub(super) fn scan_project(project_root: &Path, config_root: &Path) -> ScannedProject {
     let mut scanned = ScannedProject::default();
     scan_config_items(project_root, config_root, &mut scanned);

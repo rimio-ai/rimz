@@ -2227,11 +2227,15 @@ fn start_warns_and_records_untrusted_project_accounts_without_pinning_them() {
     let stderr = String::from_utf8_lossy(&untrusted.stderr);
     assert!(untrusted.status.success(), "{stderr}");
     assert!(
-        stderr.contains("project account selections in .rimz/config.toml are untrusted"),
+        stderr.contains("account:codex") && stderr.contains("rimz trust grant account:codex"),
         "{stderr}"
     );
-    assert!(stderr.contains("rimz trust grant"), "{stderr}");
-    assert_skipped(&env, &stderr, "accounts.codex", "untrusted");
+    assert_skipped(
+        &env,
+        &stderr,
+        "accounts.codex",
+        "rimz trust grant account:codex",
+    );
     assert_eq!(room_logins(&env), None);
 
     // `attach` births a room that is not live under the same rule.
@@ -2251,11 +2255,16 @@ fn start_warns_and_records_untrusted_project_accounts_without_pinning_them() {
     let stderr = String::from_utf8_lossy(&attach.stderr);
     assert!(attach.status.success(), "{stderr}");
     assert!(
-        stderr.contains("project account selections in .rimz/config.toml are untrusted"),
+        stderr.contains("account:codex") && stderr.contains("rimz trust grant account:codex"),
         "{stderr}"
     );
     assert_eq!(room_logins(&env), None);
-    assert_skipped(&env, &stderr, "accounts.codex", "untrusted");
+    assert_skipped(
+        &env,
+        &stderr,
+        "accounts.codex",
+        "rimz trust grant account:codex",
+    );
 
     env.rimz()
         .args(["trust", "grant"])

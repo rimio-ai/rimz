@@ -255,6 +255,27 @@ fn write_report_with_args(
     {
         writeln!(w, "  try: {command}")?;
     }
+    write_legacy_trust_notice(w, error)?;
+    Ok(())
+}
+
+pub(crate) fn write_legacy_trust_notice(
+    w: &mut impl Write,
+    error: &anyhow::Error,
+) -> std::io::Result<()> {
+    if let Some(root) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<rimz::trust::HeldItemRefusal>())
+        .and_then(|refusal| refusal.project_root.as_deref())
+        && matches!(rimz::trust::consume_legacy_notice(root), Ok(true))
+    {
+        writeln!(
+            w,
+            "{} {}",
+            paint(palette::warn().bold(), "note:"),
+            rimz::trust::LEGACY_TRUST_NOTICE
+        )?;
+    }
     Ok(())
 }
 

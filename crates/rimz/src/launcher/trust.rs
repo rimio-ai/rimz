@@ -716,10 +716,14 @@ mod tests {
             Some(&other_name)
         );
 
-        let unavailable =
-            crate::agents::RoomAccounts::unavailable(crate::agents::RoomLoginErr::Blocked {
-                state: crate::trust::TrustState::Untrusted,
-            });
+        let unavailable = crate::agents::RoomAccounts::unavailable(
+            crate::agents::RoomLoginErr::Blocked(crate::trust::HeldItemRefusal::direct(
+                crate::trust::ItemId::new(crate::trust::ItemKind::Account, "codex"),
+                crate::trust::ItemState::New,
+                None,
+                None,
+            )),
+        );
         assert_eq!(
             super::non_room_account_in(Some(&unavailable), &default_login),
             Some(default_login.name())

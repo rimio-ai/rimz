@@ -315,16 +315,8 @@ pub enum AgentProcessCompileErr {
     Trust(#[from] crate::trust::TrustErr),
     #[error(transparent)]
     Shell(#[from] AgentShellErr),
-    #[error(
-        "agent `{kind}` env is configured in {}/.rimz/config.toml but the project is {state}; {fix}",
-        root.display()
-    )]
-    BlockedEnv {
-        kind: String,
-        root: PathBuf,
-        state: &'static str,
-        fix: &'static str,
-    },
+    #[error("{0}")]
+    BlockedEnv(#[from] crate::trust::HeldItemRefusal),
     #[error(
         "agent `{kind}` launch env key `{key}` is invalid; environment variable names must be non-empty, cannot contain `=`, and cannot start with `-`"
     )]
@@ -2511,12 +2503,7 @@ fn trusted_agent_env(
     match crate::trust::agent_env(project_root, kind)? {
         AgentEnv::Apply(env) => Ok(env),
         AgentEnv::Unconfigured => Ok(BTreeMap::new()),
-        AgentEnv::Blocked(state) => Err(AgentProcessCompileErr::BlockedEnv {
-            kind: kind.to_owned(),
-            root: project_root.to_path_buf(),
-            state: state.as_str(),
-            fix: crate::trust::blocked_fix(state),
-        }),
+        AgentEnv::Held(refusal) => Err(AgentProcessCompileErr::BlockedEnv(refusal)),
     }
 }
 

@@ -961,7 +961,7 @@ fn classify_room_login_error(err: rimz::agents::RoomLoginErr) -> PreviewError {
         rimz::agents::RoomLoginErr::Record(_)
         | rimz::agents::RoomLoginErr::Core(_)
         | rimz::agents::RoomLoginErr::Trust(_)
-        | rimz::agents::RoomLoginErr::Blocked { .. }
+        | rimz::agents::RoomLoginErr::Blocked(_)
         | rimz::agents::RoomLoginErr::Resolution(_) => failed_preview_error(err),
     }
 }
