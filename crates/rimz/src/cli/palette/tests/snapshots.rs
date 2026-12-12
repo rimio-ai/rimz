@@ -45,11 +45,42 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 116);
+    assert_eq!(FIXTURES.len(), 117);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 116);
-    let total_renders: usize = FIXTURES.iter().map(|f| f.sizes.len()).sum();
-    assert_eq!(total_renders, 170);
+    assert_eq!(unique.len(), 117);
+
+    let mut expected_pairs: HashSet<(&str, &str)> = HashSet::new();
+    let mut expected_snaps: HashSet<String> = HashSet::new();
+    for item in FIXTURES {
+        for &size in item.sizes {
+            assert!(
+                expected_pairs.insert((item.name, size.label())),
+                "duplicate fixture size pair: {}@{}",
+                item.name,
+                size.label()
+            );
+            expected_snaps.insert(format!(
+                "rimz__cli__palette__tests__snapshots__{}@{}.snap",
+                item.name,
+                size.label()
+            ));
+        }
+    }
+    assert_eq!(expected_pairs.len(), 170);
+
+    let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
+    let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
+        .expect("read palette snapshots directory")
+        .filter_map(|entry| {
+            let name = entry.expect("snapshot dir entry").file_name();
+            let name = name.to_string_lossy().into_owned();
+            name.ends_with(".snap").then_some(name)
+        })
+        .collect();
+    assert_eq!(
+        on_disk, expected_snaps,
+        "on-disk palette .snap files must match FIXTURES table"
+    );
 }
 
 #[test]
@@ -371,7 +402,7 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             no_color,
         );
         let refused_s = render_fixture_buffer(
-            fixture("refused_work_in_progress"),
+            fixture("refused_work_in_progress_resume"),
             FixtureSize::S,
             no_color,
         );
@@ -459,7 +490,7 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(refused_s[(ref_notice_s, 14)].fg, alarm);
             let resume_row_y = (2..refused_s.area.height)
                 .find(|&row| row_text(&refused_s, row).contains("resume forge#stage-file"))
-                .expect("refused_work_in_progress@60x16 must render team resume row");
+                .expect("refused_work_in_progress_resume@60x16 must render team resume row");
             let resume_tag_x = find_substring_x(&refused_s, resume_row_y, "teams resume");
             assert_eq!(refused_s[(resume_tag_x, resume_row_y)].fg, muted);
 
