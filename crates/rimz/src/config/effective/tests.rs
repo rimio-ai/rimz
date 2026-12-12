@@ -9550,3 +9550,34 @@ fn refused_project_task_preserves_stripped_state_fields_in_raw() {
     let signal_refused = signal.refused.as_ref().expect("removed_signal must refuse");
     assert_eq!(signal_refused.raw["loop-task"], serde_json::json!("other"));
 }
+
+#[test]
+fn repo_config_read_ignores_machine_only_account_tables() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join(".rimz/config.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        concat!(
+            "[accounts]\n",
+            "codex = \"work\"\n\n",
+            "[accounts.capacity.codex]\n",
+            "pro = 100\n\n",
+            "[lsp.servers.ra]\n",
+            "command = [\"rust-analyzer\"]\n",
+            "extensions = [\"rs\"]\n",
+            "root-markers = [\"Cargo.toml\"]\n",
+        ),
+    )
+    .unwrap();
+    let value = read_repo_value(&path)
+        .expect("read_repo_value")
+        .expect("present");
+    let repo = repo_config_from_value(&value)
+        .expect("repo_config_from_value must ignore [accounts.capacity.codex]");
+    assert!(
+        repo.lsp_servers.contains_key("ra"),
+        "{:?}",
+        repo.lsp_servers
+    );
+}

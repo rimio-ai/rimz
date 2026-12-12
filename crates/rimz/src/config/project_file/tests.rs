@@ -458,3 +458,38 @@ fn machine_only_removed_and_task_state_keys_emit_notices() {
         );
     }
 }
+
+#[test]
+fn machine_only_account_tables_warn_and_are_ignored_alongside_account_selections() {
+    let text = concat!(
+        "[accounts]\n",
+        "codex = \"work\"\n\n",
+        "[accounts.capacity.codex]\n",
+        "pro = 100\n\n",
+        "[accounts.budget]\n",
+        "codex = \"50/day\"\n\n",
+        "[accounts.use]\n",
+        "claude = \"personal\"\n\n",
+        "[accounts.claude.work]\n",
+        "home = \"/tmp/claude-work\"\n\n",
+        "[accounts.nonsense]\n",
+        "x = 1\n",
+    );
+    let doc: toml::Value = toml::from_str(text).unwrap();
+    let parsed: Result<ProjectFile, _> = doc.try_into();
+    assert!(
+        parsed.is_ok(),
+        "ProjectFile must tolerate machine-only [accounts.*] tables: {:?}",
+        parsed.err()
+    );
+    assert_eq!(
+        notices(text),
+        vec![
+            machine_only("accounts.budget"),
+            machine_only("accounts.capacity"),
+            machine_only("accounts.claude"),
+            unknown("accounts.nonsense"),
+            machine_only("accounts.use"),
+        ]
+    );
+}

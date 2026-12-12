@@ -5,8 +5,7 @@ use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{CoreConfig, LspServerConfig};
-use crate::ids::RoomLogins;
-use crate::trust::AgentConfig;
+use crate::ids::LoginName;
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -18,9 +17,71 @@ pub(super) struct ProjectFile {
     #[serde(deserialize_with = "table_or_absent")]
     pub(super) lsp: Option<ProjectLsp>,
     tasks: Option<toml::Value>,
-    accounts: RoomLogins,
+    #[serde(deserialize_with = "table_or_absent")]
+    accounts: Option<ProjectAccounts>,
     #[serde(deserialize_with = "table_or_absent")]
     packs: Option<ProjectPacks>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ProjectAgentEntry {
+    name: String,
+    env: BTreeMap<String, String>,
+}
+
+#[derive(Default)]
+struct ProjectAccounts;
+
+impl<'de> Deserialize<'de> for ProjectAccounts {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct AccountsTable;
+
+        impl<'de> Visitor<'de> for AccountsTable {
+            type Value = ProjectAccounts;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("an [accounts] table")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while let Some(_key) = map.next_key::<String>()? {
+                    let _: AccountValue = map.next_value()?;
+                }
+                Ok(ProjectAccounts)
+            }
+        }
+
+        deserializer.deserialize_map(AccountsTable)
+    }
+}
+
+struct AccountValue;
+
+impl<'de> Deserialize<'de> for AccountValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Entry;
+
+        impl<'de> Visitor<'de> for Entry {
+            type Value = AccountValue;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("an account login name or ignored table")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                value.parse::<LoginName>().map_err(E::custom)?;
+                Ok(AccountValue)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<String, toml::Value>()?.is_some() {}
+                Ok(AccountValue)
+            }
+        }
+
+        deserializer.deserialize_any(Entry)
+    }
 }
 
 #[derive(Default)]
@@ -38,9 +99,9 @@ impl<'de> Deserialize<'de> for ProjectAgents {
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, entries: A) -> Result<Self::Value, A::Error> {
-                Vec::<AgentConfig>::deserialize(serde::de::value::SeqAccessDeserializer::new(
-                    entries,
-                ))?;
+                Vec::<ProjectAgentEntry>::deserialize(
+                    serde::de::value::SeqAccessDeserializer::new(entries),
+                )?;
                 Ok(ProjectAgents)
             }
 
@@ -219,6 +280,16 @@ fn project_key_notices_with(
     };
     let mut paths = Vec::new();
     unread(&mut Vec::new(), &doc, &mut paths);
+    if let Some(accounts) = doc.get("accounts").and_then(toml::Value::as_table) {
+        for (key, value) in accounts {
+            if value.is_table() {
+                paths.push(vec![
+                    Segment::Key("accounts".to_owned()),
+                    Segment::Key(key.clone()),
+                ]);
+            }
+        }
+    }
     let mut entries: Vec<(Vec<Segment>, ProjectKeyNotice)> = paths
         .into_iter()
         .map(|path| {
