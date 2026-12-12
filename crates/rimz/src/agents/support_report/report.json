@@ -2557,7 +2557,7 @@
           "applicable": 14
         },
         "asks": {
-          "supplied": 20,
+          "supplied": 21,
           "applicable": 25
         },
         "subagents": {
@@ -2763,6 +2763,11 @@
               "unmet": []
             },
             {
+              "scenario": "child_question",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "clean_exit",
               "provenance": "captured",
               "unmet": []
@@ -2779,6 +2784,11 @@
             },
             {
               "scenario": "denial_vs_interrupt",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "detail_free_question",
               "provenance": "captured",
               "unmet": []
             },
@@ -3409,7 +3419,9 @@
               "provenance": "captured"
             },
             "asks.child_question_ask_id": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "child_question",
+              "provenance": "captured"
             },
             "asks.untrusted_folder_guidance": {
               "state": "observed",
