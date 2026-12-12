@@ -431,3 +431,13 @@ fn workflow_wording_points_at_rimz_commands_without_pack_references() {
     }
     assert_eq!(wording.breaches(), Vec::<String>::new());
 }
+
+#[test]
+fn first_line_with_no_groups_is_a_complete_sentence() {
+    assert_eq!(first_line(&[]), "RimZ tools.");
+    let wording = Wording::built_in();
+    assert_eq!(
+        wording.instructions(&[]),
+        format!("RimZ tools.\n{}", wording.file(SHARED).text())
+    );
+}

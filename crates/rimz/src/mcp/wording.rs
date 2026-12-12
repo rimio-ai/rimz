@@ -195,23 +195,23 @@ impl Wording {
     }
 
     pub fn instructions(&self, groups: &[Capability]) -> String {
-        let mut sentences: Vec<&str> = Capability::ALL
-            .into_iter()
-            .filter(|group| groups.contains(group))
-            .map(|group| self.file(&group_sentence(group)).text())
-            .collect();
+        let first = first_line(groups);
+        let mut lines: Vec<&str> = Vec::with_capacity(groups.len() + 4);
+        lines.push(&first);
+        lines.extend(
+            Capability::ALL
+                .into_iter()
+                .filter(|group| groups.contains(group))
+                .map(|group| self.file(&group_sentence(group)).text()),
+        );
         if groups.iter().any(|group| group.starts_things()) {
-            sentences.push(STARTED_SENTENCE);
+            lines.push(STARTED_SENTENCE);
         }
         if groups.iter().any(|group| has_guides(*group)) {
-            sentences.push(GUIDE_SENTENCE);
+            lines.push(GUIDE_SENTENCE);
         }
-        format!(
-            "{}\n{}\n{}",
-            first_line(groups),
-            sentences.join("\n"),
-            self.file(SHARED).text()
-        )
+        lines.push(self.file(SHARED).text());
+        lines.join("\n")
     }
 
     pub(super) fn instruction_paths<'a>(
@@ -448,7 +448,7 @@ fn first_line(groups: &[Capability]) -> String {
     purposes.dedup();
     let phrases: Vec<&str> = purposes.into_iter().map(Purpose::phrase).collect();
     let phrases = match phrases.as_slice() {
-        [] => String::new(),
+        [] => return "RimZ tools.".to_owned(),
         [one] => (*one).to_owned(),
         [first, second] => format!("{first} and {second}"),
         [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
