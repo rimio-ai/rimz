@@ -19,7 +19,7 @@ use rimz::store::snapshot::{
 use super::actions::*;
 use super::launch::*;
 use super::model::*;
-use super::new_draft::PreviewOutcome;
+use super::new_draft::{PreviewOutcome, PreviewResult};
 use super::picker::FormField;
 use super::score::{
     CardField, MatchClass, ProfileField, RecentField, description_excerpt, fuzzy_match, score_card,
@@ -13213,14 +13213,53 @@ fn plan_view_enter_counts_loaded_plan_as_fresh_and_revalidates_after_30s() {
         KeyOutcome::Continue,
         "Enter while loading is inert"
     );
+    assert!(
+        state.selected_action().is_none(),
+        "loading plan must expose no launch action"
+    );
+    assert!(
+        matches!(state.request_launch(t0), RevalidationDecision::Blocked),
+        "loading plan must block request_launch"
+    );
 
     state.set_plan_error_for_test("boom".to_owned(), None);
     assert_eq!(
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
-        KeyOutcome::Continue,
-        "Enter on error is inert"
+        KeyOutcome::Activate,
+        "Enter on plan error must activate launch"
+    );
+    let err_action = state
+        .selected_action()
+        .expect("plan error must expose saved launch action");
+    assert_eq!(err_action.effect, Effect::Launch);
+    assert_eq!(err_action.args, vec!["agents", "launch", "brainstormer"]);
+    let RevalidationDecision::Check(check_reqs) = state.request_launch(t0) else {
+        panic!("plan error without fresh preview must trigger revalidation check");
+    };
+    let check_req = check_reqs.into_iter().next().expect("check request");
+    assert!(
+        matches!(
+            state.apply_preview_result_checked(PreviewResult {
+                key: check_req.key,
+                seat: check_req.seat,
+                outcome: PreviewOutcome::Failed {
+                    reason: "still failing".to_owned(),
+                    detail: None,
+                },
+                resolved_at: t0,
+            }),
+            PreviewApplyOutcome::Launch(_)
+        ),
+        "failed revalidation from plan error must still proceed to launch"
+    );
+    assert!(
+        state.plan_view().is_none(),
+        "launching from plan error must close the plan takeover"
     );
 
+    let _ = state
+        .open_plan_view(t0)
+        .expect("reopen plan for loaded test");
     state.set_plan_loaded_for_test(sample_plan.clone(), t0);
     assert_eq!(
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
@@ -13260,15 +13299,40 @@ fn plan_view_renders_loading_error_and_loaded_sections() {
     let t0 = Instant::now();
     let _ = state.open_plan_view(t0).expect("open plan");
 
+    let loading_buf =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let loading_footer = loading_buf.lines().last().unwrap_or("");
+    assert!(
+        loading_buf.contains("resolving the plan…"),
+        "loading text missing:\n{loading_buf}"
+    );
+    assert!(
+        loading_footer.contains("$ rimz agents launch brainstormer"),
+        "loading footer must show launch command:\n{loading_footer}"
+    );
+    assert!(
+        loading_footer.contains("esc back")
+            && !loading_footer.contains('⏎')
+            && !loading_footer.contains("^o")
+            && !loading_footer.contains('⇥'),
+        "loading footer must show esc back only:\n{loading_footer}"
+    );
+
     state.set_plan_error_for_test("unknown profile `nope`".to_owned(), None);
     let err_buf = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let err_footer = err_buf.lines().last().unwrap_or("");
     assert!(
         err_buf.contains("✗ explain failed: unknown profile `nope`"),
         "error text missing:\n{err_buf}"
     );
     assert!(
-        err_buf.contains("esc back") && !err_buf.contains("⏎ launch"),
-        "error footer must show esc back only:\n{err_buf}"
+        err_footer.contains("$ rimz agents launch brainstormer")
+            && !err_footer.contains("agents explain"),
+        "error footer must show launch command:\n{err_footer}"
+    );
+    assert!(
+        err_footer.contains("⏎ launch  esc back") && !err_footer.contains("↑↓ scroll"),
+        "error footer must show ⏎ launch and esc back:\n{err_footer}"
     );
 
     let plan = ExplainPlan {
@@ -13339,8 +13403,9 @@ fn plan_view_renders_loading_error_and_loaded_sections() {
     };
     state.set_plan_loaded_for_test(plan, t0);
     let loaded_l = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let loaded_l_footer = loaded_l.lines().last().unwrap_or("");
     for needle in [
-        "PLAN  brainstormer on neon, as rimz agents explain resolves it now",
+        "PLAN  brainstormer on neon · as `rimz agents explain brainstormer` resolves it now",
         "antigravity@psycho",
         "brainstormer ← antigravity",
         "WARNINGS  1",
@@ -13351,19 +13416,30 @@ fn plan_view_renders_loading_error_and_loaded_sections() {
         "PROMPT  system prompt 6.2 KB · reminder 2.9 KB · no task prompt",
         "SANDBOX  scoped · 2 binds · 1 skill link",
         "where, name, open and prompt do not change a plan",
-        "$ rimz agents explain brainstormer",
-        "esc back  ↑↓ scroll  ⏎ launch",
+        "$ rimz agents launch brainstormer",
+        "⏎ launch  esc back  ↑↓ scroll",
     ] {
         assert!(
             loaded_l.contains(needle),
             "100x30 plan view missing {needle:?}:\n{loaded_l}"
         );
     }
+    assert!(
+        !loaded_l_footer.contains("agents explain"),
+        "loaded plan footer must not show explain command:\n{loaded_l_footer}"
+    );
 
     let loaded_s = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    let loaded_s_footer = loaded_s.lines().last().unwrap_or("");
     assert!(
-        loaded_s.contains("PLAN  brainstormer on neon"),
-        "60x16 plan view header missing:\n{loaded_s}"
+        loaded_s.contains("PLAN  brainstormer on neon")
+            && !loaded_s.contains("rimz agents explain"),
+        "60x16 plan view header must keep short form with no explain command:\n{loaded_s}"
+    );
+    assert!(
+        loaded_s_footer.contains("$ rimz agents launch brainstormer")
+            && loaded_s_footer.contains("⏎ launch"),
+        "60x16 plan view footer must show launch command and protect ⏎ launch:\n{loaded_s_footer}"
     );
     assert!(
         loaded_s.contains('↓'),
@@ -13375,6 +13451,80 @@ fn plan_view_renders_loading_error_and_loaded_sections() {
     assert!(
         scrolled_s.contains('↑'),
         "scrolled 60x16 plan view must draw ↑ scroll indicator:\n{scrolled_s}"
+    );
+}
+
+#[test]
+fn plan_view_footer_fits_prompt_and_protects_enter_at_60x16() {
+    use std::time::Instant;
+
+    use super::plan::{ExplainPlan, ExplainPrompt};
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain --model astra");
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut state, "first line of the prompt");
+    state.handle_key(KeyCode::Char('j'), KeyModifiers::CONTROL, 10);
+    press_text(&mut state, "second line hidden from footer");
+
+    let t0 = Instant::now();
+    let _ = state.open_plan_view(t0).expect("open plan with prompt");
+    let loading_l =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let loading_footer = loading_l.lines().last().unwrap_or("");
+    assert!(
+        loading_footer.contains("$ rimz agents launch brainstormer --model astra --prompt")
+            && loading_footer.contains("first line")
+            && !loading_footer.contains("second line")
+            && !loading_footer.contains("$'")
+            && loading_footer.contains("esc back")
+            && !loading_footer.contains('⏎'),
+        "loading plan footer must fit multiline prompt like the form and show esc back only:\n{loading_footer}"
+    );
+
+    let plan = ExplainPlan {
+        isolation: "host".to_owned(),
+        isolation_source: "machine policy".to_owned(),
+        target: "brainstormer".to_owned(),
+        kind: "codex".to_owned(),
+        account: "codex@default".to_owned(),
+        cwd: "/workspace/main".to_owned(),
+        profile: None,
+        overrides: vec!["--model astra".to_owned()],
+        mode: Some("auto".to_owned()),
+        model: Some("astra".to_owned()),
+        effort: Some("high".to_owned()),
+        effort_source: Some("profile brainstormer".to_owned()),
+        fast: None,
+        fast_source: None,
+        code_mode: None,
+        code_mode_source: None,
+        auto_compact: None,
+        auto_compact_source: None,
+        budget: None,
+        program: "codex".to_owned(),
+        provider_argv: vec!["codex".to_owned()],
+        argv: vec!["codex".to_owned()],
+        prompt: ExplainPrompt::default(),
+        sandbox: None,
+        skill_links: None,
+        warnings: Vec::new(),
+    };
+    state.set_plan_loaded_for_test(plan, t0);
+    let loaded_l = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        loaded_l.contains(
+            "PLAN  brainstormer on astra · as `rimz agents explain brainstormer --model astra` resolves it now"
+        ),
+        "wide plan header must embed exact explain command:\n{loaded_l}"
+    );
+    let loaded_s = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    let loaded_s_footer = loaded_s.lines().last().unwrap_or("");
+    assert!(
+        loaded_s_footer.contains("⏎ launch")
+            && loaded_s_footer.contains("$ rimz agents launch")
+            && !loaded_s_footer.contains("explain"),
+        "60x16 plan footer must protect ⏎ launch and fit the launch command:\n{loaded_s_footer}"
     );
 }
 
@@ -19223,7 +19373,7 @@ fn team_tab_cycles_only_where_open_prompt_and_pickers_round_trip_through_set_tea
         "missing checked room checkout row:\n{where_frame}"
     );
     assert!(
-        where_frame.contains("FORGE RUNS HERE") && where_frame.contains("live · continues it"),
+        where_frame.contains("FORGE RUNS HERE") && where_frame.contains("1 of 3 live · focuses it"),
         "missing live lane section:\n{where_frame}"
     );
     assert!(
@@ -19275,8 +19425,8 @@ fn team_tab_cycles_only_where_open_prompt_and_pickers_round_trip_through_set_tea
     let live_details =
         fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
     assert!(
-        live_details.contains("where   palette-seams  live ·")
-            && live_details.contains("continues it"),
+        live_details.contains("where   palette-seams  1 of 3 live")
+            && !live_details.contains("continues it"),
         "live lane where detail missing:\n{live_details}"
     );
 
@@ -20204,8 +20354,8 @@ fn team_plan_view_explains_every_seat_renders_blocks_and_launches() {
         .open_plan_view(t0)
         .expect("team plan target must open");
     assert_eq!(
-        target.explain_command_line(),
-        "$ rimz agents explain forge.<role> --isolation scoped --budget 5"
+        target.explain_command(),
+        "rimz agents explain forge.<role> --isolation scoped --budget 5"
     );
     assert_eq!(
         target.explain_json_argvs(),
@@ -20309,9 +20459,19 @@ fn team_plan_view_explains_every_seat_renders_blocks_and_launches() {
 
     state.set_plan_loaded_team_for_test(loaded_plans, t0);
     let top_buf = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let top_footer = top_buf.lines().last().unwrap_or("");
+    let wide_buf = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 125, 30, true));
     assert!(
-        top_buf.contains("PLAN  forge (3 seats), as rimz agents explain resolves them now"),
-        "missing team plan intro:\n{top_buf}"
+        wide_buf.contains(
+            "PLAN  forge (3 seats) · as `rimz agents explain forge.<role> --isolation scoped --budget 5` resolves each seat now"
+        ),
+        "missing team plan intro:\n{wide_buf}"
+    );
+    assert!(
+        top_buf.contains(
+            "PLAN  forge (3 seats) · as `rimz agents explain forge.<role> --isolation scoped --budget 5`"
+        ),
+        "missing team plan intro at 100 cols:\n{top_buf}"
     );
     assert!(
         top_buf.contains("@coder ★") && top_buf.contains("forge.coder"),
@@ -20322,12 +20482,19 @@ fn team_plan_view_explains_every_seat_renders_blocks_and_launches() {
         "leader seat must carry task prompt bytes:\n{top_buf}"
     );
     assert!(
-        top_buf.contains("$ rimz agents explain forge.<role> --isolation scoped --budget 5"),
-        "missing team explain command footer:\n{top_buf}"
+        top_footer.contains("$ rimz teams launch forge --isolation scoped --budget 5 'ship it'")
+            && !top_footer.contains("agents explain"),
+        "team plan footer must show launch command:\n{top_footer}"
     );
     assert!(
-        top_buf.contains("esc back  ↑↓ scroll  ⏎ launch"),
-        "missing plan footer hints:\n{top_buf}"
+        top_footer.contains("⏎ launch  esc back  ↑↓ scroll"),
+        "missing plan footer hints:\n{top_footer}"
+    );
+    let narrow_buf =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        narrow_buf.contains("PLAN  forge · 3 seats") && !narrow_buf.contains("rimz agents explain"),
+        "narrow team plan header must omit explain command:\n{narrow_buf}"
     );
 
     let full_buf = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 90, true));
@@ -22019,6 +22186,310 @@ fn team_where_picker_empty_filter_canonicalizes_live_lane_name() {
         has_checked_lane,
         "live lane feat-auth must be checked under FORGE RUNS HERE: {:?}",
         picker.rows
+    );
+}
+
+#[test]
+fn team_where_picker_and_form_label_live_lanes_by_enter_behaviour() {
+    let mut s = setup();
+    s.root = PathBuf::from("/workspace/main");
+    s.teams = vec![
+        forge_team_spec(),
+        super::launch::Team {
+            name: "peer".to_owned(),
+            layout: "agent,agent".to_owned(),
+            leader: None,
+            seats: vec![
+                super::launch::TeamSeatSpec {
+                    role: "agent".to_owned(),
+                    is_leader: false,
+                    kind: String::new(),
+                    model: String::new(),
+                    tier: None,
+                    effort: String::new(),
+                    previewable: false,
+                },
+                super::launch::TeamSeatSpec {
+                    role: "agent".to_owned(),
+                    is_leader: false,
+                    kind: String::new(),
+                    model: String::new(),
+                    tier: None,
+                    effort: String::new(),
+                    previewable: false,
+                },
+            ],
+            source: None,
+        },
+    ];
+    s.trees = Some(vec![
+        Tree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+            branch: "palette-seams".to_owned(),
+        },
+        Tree {
+            name: "palette-launch".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-launch"),
+            branch: "feat/custom-branch".to_owned(),
+        },
+        Tree {
+            name: "leader-gone".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/leader-gone"),
+            branch: "leader-gone".to_owned(),
+        },
+        Tree {
+            name: "peer-lane".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/peer-lane"),
+            branch: "peer-lane".to_owned(),
+        },
+    ]);
+    let mut state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(s);
+    let mut peer_card = team_cohort_card(9, "peer", "peer-lane", "agent");
+    peer_card.cohort = Some(actions::CardCohort {
+        team: "peer".to_owned(),
+        lane: Some("peer-lane".to_owned()),
+        live_roles: Vec::new(),
+        live_ordinals: vec![0],
+        live_count: 1,
+    });
+    state.refresh(
+        vec![
+            team_cohort_card(1, "forge", "palette-seams", "coder"),
+            team_cohort_card(2, "forge", "palette-seams", "scout"),
+            team_cohort_card(3, "forge", "palette-seams", "reviewer"),
+            team_cohort_card(4, "forge", "palette-launch", "coder"),
+            team_cohort_card(5, "forge", "palette-launch", "scout"),
+            team_cohort_card(6, "forge", "palette-launch", "coder"),
+            team_cohort_card(7, "forge", "palette-launch", "helper"),
+            team_cohort_card(8, "forge", "leader-gone", "scout"),
+            team_cohort_card(10, "forge", "leader-gone", "reviewer"),
+            peer_card,
+        ],
+        true,
+    );
+
+    let where_note = |state: &PaletteState, lane: &str| -> (String, Vec<usize>) {
+        let entries = state.entries();
+        let (_, picker) = state.resolve_new_draft_and_picker(&entries);
+        let picker = picker.expect("where picker");
+        picker
+            .rows
+            .iter()
+            .find_map(|row| match row {
+                super::picker::PickerDisplayRow::Where {
+                    label,
+                    note,
+                    note_indices,
+                    ..
+                } if label == lane => Some((note.clone(), note_indices.clone())),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("lane {lane:?} missing from picker rows: {:?}", picker.rows))
+    };
+
+    state.set_query("+forge".to_owned());
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(where_note(&state, "palette-seams").0, "live · focuses it");
+    assert_eq!(
+        where_note(&state, "palette-launch").0,
+        "2 of 3 live · focuses it"
+    );
+    assert_eq!(
+        where_note(&state, "leader-gone").0,
+        "2 of 3 live · focuses it"
+    );
+
+    press_text(&mut state, "palette-launch");
+    assert_eq!(
+        where_note(&state, "palette-launch").0,
+        "2 of 3 live · focuses it"
+    );
+    state.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 10);
+    press_text(&mut state, "custom-branch");
+    let (branch_note, branch_indices) = where_note(&state, "palette-launch");
+    assert_eq!(branch_note, "2 of 3 live · branch feat/custom-branch");
+    let matched_chars: String = branch_indices
+        .iter()
+        .filter_map(|&idx| branch_note.chars().nth(idx))
+        .collect();
+    assert_eq!(matched_chars, "custom-branch");
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    state.set_query("+forge 'fix auth'".to_owned());
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        where_note(&state, "palette-seams").0,
+        "live · prompt goes to coder"
+    );
+    assert_eq!(
+        where_note(&state, "palette-launch").0,
+        "2 of 3 live · prompt goes to coder"
+    );
+    assert_eq!(
+        where_note(&state, "leader-gone").0,
+        "2 of 3 live · coder is closed"
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    state.set_query("+forge --bg 'fix auth'".to_owned());
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        where_note(&state, "palette-seams").0,
+        "live · prompt goes to coder"
+    );
+    assert_eq!(
+        where_note(&state, "leader-gone").0,
+        "2 of 3 live · coder is closed"
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    state.set_query("+forge '   '".to_owned());
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(where_note(&state, "palette-seams").0, "live · focuses it");
+    assert_eq!(
+        where_note(&state, "palette-launch").0,
+        "2 of 3 live · focuses it"
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    state.set_query("+forge --bg".to_owned());
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(where_note(&state, "palette-seams").0, "live");
+    assert_eq!(where_note(&state, "palette-launch").0, "2 of 3 live");
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    state.set_query("+forge -w palette-launch".to_owned());
+    let partial_l =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        partial_l.contains("where   palette-launch  2 of 3 live")
+            && !partial_l.contains("continues it"),
+        "partial live lane form where row mismatch:\n{partial_l}"
+    );
+    let partial_s = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        partial_s.contains("⇥ 3 seats · palette-launch, 2 of 3 live · new tab"),
+        "partial live lane 60-col strip mismatch:\n{partial_s}"
+    );
+
+    state.set_query("+forge -w palette-seams".to_owned());
+    let full_l = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        full_l.contains("where   palette-seams  live") && !full_l.contains("continues it"),
+        "full live lane form where row mismatch:\n{full_l}"
+    );
+    let full_s = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        full_s.contains("⇥ 3 seats · palette-seams, live · new tab"),
+        "full live lane 60-col strip mismatch:\n{full_s}"
+    );
+
+    state.set_query("+peer 'check it'".to_owned());
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(where_note(&state, "peer-lane").0, "1 of 2 live");
+}
+
+#[test]
+fn room_checkout_team_seat_does_not_make_worktree_flag_read_as_live_lane() {
+    let mut s = setup();
+    let root = PathBuf::from("/workspace/main");
+    s.root = root.clone();
+    s.teams = vec![forge_team_spec()];
+    s.trees = Some(Vec::new());
+
+    let room_seat = |pane_num: u32, channel: &str, role: &str| {
+        let mut card = team_cohort_card(pane_num, "forge", channel, role);
+        card.checkout = Some(root.clone());
+        card.place = CardPlace::RoomCheckout {
+            name: "main".to_owned(),
+            path: root.clone(),
+        };
+        card
+    };
+
+    let mut state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(s);
+    state.refresh(
+        vec![
+            room_seat(1, "room-chan", "coder"),
+            room_seat(2, "root", "scout"),
+        ],
+        true,
+    );
+
+    state.set_query("+forge".to_owned());
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let entries = state.entries();
+    let (_, picker) = state.resolve_new_draft_and_picker(&entries);
+    let picker = picker.expect("where picker");
+    let picker_lanes: Vec<&str> = picker
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            super::picker::PickerDisplayRow::Where { label, .. } => Some(label.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !picker_lanes.contains(&"room-chan") && !picker_lanes.contains(&"root"),
+        "room-checkout team seats must not appear as live worktree lanes: {picker_lanes:?}"
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    state.set_query("+forge -w room-chan".to_owned());
+    let entries = state.entries();
+    let (fresh_view, _) = state.resolve_new_draft_and_picker(&entries);
+    let fresh_view = fresh_view.expect("fresh draft view");
+    assert!(
+        fresh_view.block.is_none(),
+        "valid fresh worktree name matching a room-checkout channel must not block: {:?}",
+        fresh_view.block
+    );
+    let fresh_l = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let fresh_where = fresh_l
+        .lines()
+        .find(|line| line.contains("where   room-chan"))
+        .unwrap_or("");
+    assert!(
+        fresh_where.contains("where   room-chan  new, from trunk") && !fresh_where.contains("live"),
+        "room-checkout channel must not label -w room-chan as a live lane:\n{fresh_l}"
+    );
+    let fresh_s = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        fresh_s.contains("⇥ 3 seats · room-chan, new · new tab"),
+        "60-col strip for -w room-chan must use the fresh-worktree label:\n{fresh_s}"
+    );
+
+    state.set_query("+forge -w root".to_owned());
+    let entries = state.entries();
+    let (trunk_view, _) = state.resolve_new_draft_and_picker(&entries);
+    let trunk_view = trunk_view.expect("trunk draft view");
+    let expected_err = rimz::worktree::admit_fresh_name("root")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        matches!(
+            trunk_view.block,
+            Some(super::new_draft::DraftBlock::Error { ref notice, .. })
+                if notice == &expected_err
+        ),
+        "-w root with a live room-checkout seat on channel root must still run admit_fresh_name: {:?}",
+        trunk_view.block
+    );
+    let trunk_l = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let trunk_where = trunk_l
+        .lines()
+        .find(|line| line.contains("where   root"))
+        .unwrap_or("");
+    assert!(
+        trunk_where.contains("where   root  new, from trunk") && !trunk_where.contains("live"),
+        "room-checkout channel root must not label -w root as a live lane:\n{trunk_l}"
     );
 }
 

@@ -781,6 +781,15 @@ impl Team {
                 .map(|seat| seat.role.as_str())
         })
     }
+
+    pub(super) fn team_seats(&self) -> super::actions::TeamSeats {
+        let names: Vec<String> = self.seats.iter().map(|seat| seat.role.clone()).collect();
+        if self.seats.iter().any(|seat| seat.previewable) {
+            super::actions::TeamSeats::Roles(names)
+        } else {
+            super::actions::TeamSeats::Cells(names)
+        }
+    }
 }
 
 pub(super) fn load_teams(

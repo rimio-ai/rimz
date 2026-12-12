@@ -1037,16 +1037,17 @@ fn footer_hints(
         };
     }
     if let Some(plan) = state.plan_view() {
-        if plan.is_error() {
+        if plan.is_loading() {
             return vec![hint("esc", "back")];
         }
-        if !plan.is_loading() {
-            return vec![
-                hint("esc", "back"),
-                hint("↑↓", "scroll"),
-                hint("⏎", "launch"),
-            ];
+        if plan.is_error() {
+            return vec![hint("⏎", "launch"), hint("esc", "back")];
         }
+        return vec![
+            hint("⏎", "launch"),
+            hint("esc", "back"),
+            hint("↑↓", "scroll"),
+        ];
     }
     if state.prompt_editor().is_some() {
         if let Some(block) = new_draft.and_then(|draft| draft.block.as_ref()) {

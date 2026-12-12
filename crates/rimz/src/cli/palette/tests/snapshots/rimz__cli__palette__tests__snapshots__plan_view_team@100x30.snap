@@ -5,7 +5,7 @@ expression: buffer_text(&buffer)
   Agents  [+ New]  > Commands                                                             rimz-7552
  + forge › plan
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- PLAN  forge (3 seats), as rimz agents explain resolves them now
+ PLAN  forge (3 seats) · as `rimz agents explain forge.<role>` resolves each seat now
 
  @coder ★  forge.coder
    target        forge.coder                     harness       claude
@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
    target        forge.scout                     harness       claude
    account       claude@hooloovoo                isolation     host (machine policy)               ↓
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- $ rimz agents explain forge.<role>                                   esc back  ↑↓ scroll  ⏎ launch
+ $ rimz teams launch forge                                            ⏎ launch  esc back  ↑↓ scroll

@@ -809,7 +809,7 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
                 .expect("plan_view must render warning line");
             let plan_warn_x = find_substring_x(&plan_l, plan_warn_y, "⚠");
             assert_eq!(plan_l[(plan_warn_x, plan_warn_y)].fg, warn);
-            let plan_footer_x = find_substring_x(&plan_l, 29, "$ rimz agents explain");
+            let plan_footer_x = find_substring_x(&plan_l, 29, "$ rimz agents launch");
             assert_eq!(plan_l[(plan_footer_x, 29)].fg, accent);
             let plan_scroll_y = (2..plan_s.area.height)
                 .find(|&row| row_text(&plan_s, row).contains('↓'))
@@ -818,11 +818,13 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(plan_s[(plan_scroll_x, plan_scroll_y)].fg, muted);
 
             assert_eq!(plan_loading[(1, 3)].fg, accent);
+            let plan_loading_footer_x = find_substring_x(&plan_loading, 29, "$ rimz agents launch");
+            assert_eq!(plan_loading[(plan_loading_footer_x, 29)].fg, muted);
 
             let plan_err_x = find_substring_x(&plan_error, 3, "✗ explain failed:");
             assert_eq!(plan_error[(plan_err_x, 3)].fg, alarm);
-            let plan_err_footer_x = find_substring_x(&plan_error, 29, "$ rimz agents explain");
-            assert_eq!(plan_error[(plan_err_footer_x, 29)].fg, muted);
+            let plan_err_footer_x = find_substring_x(&plan_error, 29, "$ rimz agents launch");
+            assert_eq!(plan_error[(plan_err_footer_x, 29)].fg, accent);
         }
     }
 
@@ -1049,8 +1051,11 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             );
             assert_eq!(team_where[(runs_hdr_x, runs_hdr_y)].fg, muted);
             let cont_y = runs_hdr_y + 1;
-            let cont_x = find_substring_x(&team_where, cont_y, "live · continues it");
+            let cont_x = find_substring_x(&team_where, cont_y, "live · focuses it");
             assert_eq!(team_where[(cont_x, cont_y)].fg, muted);
+            let partial_y = runs_hdr_y + 2;
+            let partial_x = find_substring_x(&team_where, partial_y, "2 of 3 live · focuses it");
+            assert_eq!(team_where[(partial_x, partial_y)].fg, muted);
 
             let flag_notice_x = find_substring_x(&team_flag, 14, "✗");
             assert_eq!(team_flag[(flag_notice_x, 14)].fg, alarm);
@@ -1069,8 +1074,7 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
                 .expect("plan_view_team must render @coder ★");
             let tplan_star_x = find_substring_x(&team_plan, tplan_star_y, "★");
             assert_eq!(team_plan[(tplan_star_x, tplan_star_y)].fg, accent);
-            let tplan_footer_x =
-                find_substring_x(&team_plan, 29, "$ rimz agents explain forge.<role>");
+            let tplan_footer_x = find_substring_x(&team_plan, 29, "$ rimz teams launch forge");
             assert_eq!(team_plan[(tplan_footer_x, 29)].fg, accent);
         }
     }

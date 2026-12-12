@@ -5,7 +5,7 @@ expression: buffer_text(&buffer)
   Agents  [+ New]  > Commands                                                             rimz-7552
  + brain --model astra › plan
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- PLAN  brainstormer on astra, as rimz agents explain resolves it now
+ PLAN  brainstormer on astra · as `rimz agents explain brainstormer --model astra` resolves it now
 
    target        brainstormer                    harness       codex
    account       codex@default                   isolation     host (machine policy)
@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
 
                                                  where, name, open and prompt do not change a plan
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- $ rimz agents explain brainstormer --model astra                     esc back  ↑↓ scroll  ⏎ launch
+ $ rimz agents launch brainstormer --model astra                      ⏎ launch  esc back  ↑↓ scroll

@@ -3910,12 +3910,12 @@ fn build_forge_live_lanes_snapshot() -> SidebarSnapshot {
     let mut worktree_roots = vec![root.clone()];
     let mut worktree_names = BTreeMap::new();
 
-    for (idx, lane_name) in [
-        "palette-seams",
-        "palette-launch",
-        "engine-dedup",
-        "ask-checks",
-        "figure-checks",
+    for (idx, (lane_name, roles)) in [
+        ("palette-seams", &["coder", "scout", "reviewer"][..]),
+        ("palette-launch", &["coder", "scout"][..]),
+        ("engine-dedup", &["coder", "scout", "reviewer"][..]),
+        ("ask-checks", &["coder", "scout", "reviewer"][..]),
+        ("figure-checks", &["coder", "scout", "reviewer"][..]),
     ]
     .into_iter()
     .enumerate()
@@ -3926,16 +3926,20 @@ fn build_forge_live_lanes_snapshot() -> SidebarSnapshot {
             "path": wt.display().to_string(),
         }))
         .expect("fixture forge worktree lane");
-        let (agent, row) = fixture_snapshot_agent(
-            &format!("forge-coder-{idx}"),
-            "coder",
-            &wt,
-            &lane,
-            Some("forge"),
-            Some("coder"),
-            10 + idx as u32,
-        );
-        agents.push(agent);
+        let mut group_rows = Vec::new();
+        for (role_idx, role) in roles.iter().enumerate() {
+            let (agent, row) = fixture_snapshot_agent(
+                &format!("forge-{role}-{idx}"),
+                role,
+                &wt,
+                &lane,
+                Some("forge"),
+                Some(role),
+                10 + (idx * 3 + role_idx) as u32,
+            );
+            agents.push(agent);
+            group_rows.push(row);
+        }
         worktree_roots.push(wt.clone());
         worktree_names.insert(wt.clone(), lane_name.to_owned());
         groups.push(fixture_actions_group(
@@ -3945,7 +3949,7 @@ fn build_forge_live_lanes_snapshot() -> SidebarSnapshot {
             &wt,
             Some("forge"),
             false,
-            vec![row],
+            group_rows,
         ));
     }
 

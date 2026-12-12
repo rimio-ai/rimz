@@ -29,13 +29,16 @@ use crate::cli::agents_cmd::draft::{
 };
 use crate::cli::render::render_harness_refusal;
 
+use super::actions::{CardCohort, CardPlace};
 use super::launch::{
     LaunchSetup, Place, PlaceOption, Profile, Team, canonicalize_pin_key, fast_flag,
     fold_model_name, launch_args_for_combination, mode_display, model_label_and_differs,
     open_tab_label, place_args, place_flag_text, provider_brand_key, resolve_cwd_path,
     resolve_provider_and_fast, root_checkout_name, same_path, split_new_query, team_open_label,
 };
-use super::model::{Action, Effect, FooterCommand, PaletteState, SelectedNewRow, command_line};
+use super::model::{
+    Action, Candidate, Effect, FooterCommand, PaletteState, SelectedNewRow, command_line,
+};
 use super::picker::FormField;
 use super::prompt_editor::{char_count_label, line_count_label};
 
@@ -1415,6 +1418,150 @@ impl ResolvedFields {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LiveTeamLane {
+    pub(super) name: String,
+    pub(super) branch: String,
+    pub(super) live_seats: usize,
+    pub(super) total_seats: usize,
+    pub(super) leader_live: bool,
+}
+
+impl LiveTeamLane {
+    pub(super) fn count_label(&self) -> String {
+        if self.total_seats > 0 && self.live_seats < self.total_seats {
+            format!("{} of {} live", self.live_seats, self.total_seats)
+        } else {
+            "live".to_owned()
+        }
+    }
+
+    pub(super) fn picker_note(
+        &self,
+        leader_role: Option<&str>,
+        prompt: Option<&str>,
+        bg: bool,
+    ) -> String {
+        let count = self.count_label();
+        let has_prompt = prompt.is_some_and(|text| !text.trim().is_empty());
+        if has_prompt {
+            match leader_role {
+                Some(leader) if self.leader_live => format!("{count} · prompt goes to {leader}"),
+                Some(leader) => format!("{count} · {leader} is closed"),
+                None => count,
+            }
+        } else if bg {
+            count
+        } else {
+            format!("{count} · focuses it")
+        }
+    }
+
+    pub(super) fn branch_note(&self, branch: &str) -> (String, usize) {
+        let prefix = format!("{} · branch ", self.count_label());
+        let shift = prefix.chars().count();
+        (format!("{prefix}{branch}"), shift)
+    }
+
+    pub(super) fn form_note(&self) -> String {
+        self.count_label()
+    }
+
+    pub(super) fn strip_label(&self, display_name: &str) -> String {
+        format!("{display_name}, {}", self.count_label())
+    }
+}
+
+pub(super) fn collect_live_team_lanes(cards: &[Candidate], team: &Team) -> Vec<LiveTeamLane> {
+    struct LaneAcc {
+        name: String,
+        branch: String,
+        cohort: CardCohort,
+        card_count: usize,
+        max_live_count: usize,
+    }
+
+    let mut accs: Vec<LaneAcc> = Vec::new();
+    for card in cards {
+        if card.pane.is_none() || matches!(card.place, CardPlace::RoomCheckout { .. }) {
+            continue;
+        }
+        let Some(cohort) = &card.cohort else {
+            continue;
+        };
+        if cohort.team != team.name || cohort.live_count == 0 {
+            continue;
+        }
+        let Some(lane) = cohort.lane.as_deref() else {
+            continue;
+        };
+        let idx = if let Some(pos) = accs.iter().position(|acc| acc.name == lane) {
+            pos
+        } else {
+            accs.push(LaneAcc {
+                name: lane.to_owned(),
+                branch: card.branch.clone(),
+                cohort: CardCohort {
+                    team: team.name.clone(),
+                    lane: Some(lane.to_owned()),
+                    live_roles: Vec::new(),
+                    live_ordinals: Vec::new(),
+                    live_count: 0,
+                },
+                card_count: 0,
+                max_live_count: 0,
+            });
+            accs.len() - 1
+        };
+        let acc = &mut accs[idx];
+        acc.card_count += 1;
+        acc.max_live_count = acc.max_live_count.max(cohort.live_count);
+        for role in &cohort.live_roles {
+            if !acc
+                .cohort
+                .live_roles
+                .iter()
+                .any(|existing| existing == role)
+            {
+                acc.cohort.live_roles.push(role.clone());
+            }
+        }
+        for &ord in &cohort.live_ordinals {
+            if !acc.cohort.live_ordinals.contains(&ord) {
+                acc.cohort.live_ordinals.push(ord);
+            }
+        }
+    }
+
+    let seats = team.team_seats();
+    let leader_role = team.leader_role();
+
+    accs.into_iter()
+        .map(|mut acc| {
+            acc.cohort.live_count = acc.max_live_count.max(acc.card_count);
+            let statuses = acc.cohort.seat_statuses(&seats);
+            let total_seats = statuses.len();
+            let live_seats = statuses.iter().filter(|seat| seat.live).count();
+            let leader_live = leader_role.is_some_and(|leader| {
+                statuses
+                    .iter()
+                    .find(|seat| seat.name == leader)
+                    .map_or_else(
+                        || acc.cohort.live_roles.iter().any(|role| role == leader),
+                        |seat| seat.live,
+                    )
+            });
+            LiveTeamLane {
+                name: acc.name,
+                branch: acc.branch,
+                live_seats,
+                total_seats,
+                leader_live,
+            }
+        })
+        .collect()
+}
+
 pub(super) struct ResolveInput<'a> {
     pub(super) setup: &'a LaunchSetup,
     pub(super) selected: &'a SelectedNewRow<'a>,
@@ -1422,7 +1569,7 @@ pub(super) struct ResolveInput<'a> {
     pub(super) omit_opener_place: bool,
     pub(super) filter: &'a str,
     pub(super) rest: &'a str,
-    pub(super) live_team_lanes: &'a [String],
+    pub(super) live_team_lanes: &'a [LiveTeamLane],
     pub(super) preview: &'a PreviewState,
     pub(super) worktree_classes: &'a HashMap<String, Option<WorktreeClass>>,
     pub(super) parser: Option<&'a DraftParser>,
@@ -2002,7 +2149,7 @@ fn validate_team_blocking(
                     || input
                         .live_team_lanes
                         .iter()
-                        .any(|lane| lane == name || lane == &req.name);
+                        .any(|lane| lane.name == name || lane.name == req.name);
                 if !is_existing && let Err(err) = rimz::worktree::admit_fresh_name(&req.name) {
                     return Some(DraftBlock::Error {
                         notice: err.to_string(),
@@ -2311,7 +2458,7 @@ fn project_team_where(
     setup: &LaunchSetup,
     team: &Team,
     fields: &TeamResolvedFields,
-    live_lanes: &[String],
+    live_lanes: &[LiveTeamLane],
     worktree_classes: &HashMap<String, Option<WorktreeClass>>,
     preview_place: Option<WorktreeClass>,
 ) -> (Vec<FormSegment>, Option<String>, String, String, String) {
@@ -2360,20 +2507,20 @@ fn project_team_where(
             let canonical = rimz::worktree::parse_requested_name(name)
                 .ok()
                 .map(|req| req.name);
-            let is_live = live_lanes
+            let live = live_lanes
                 .iter()
-                .any(|lane| lane == name || canonical.as_deref() == Some(lane.as_str()));
+                .find(|lane| lane.name == name || canonical.as_deref() == Some(lane.name.as_str()));
             let resolved_class = cached_worktree_class(worktree_classes, name).or(preview_place);
-            if is_live {
+            if let Some(live) = live {
                 let (place, short_place) = worktree_launch_place_labels(name, false);
                 (
                     vec![
                         FormSegment::body(name),
                         FormSegment::muted("  "),
-                        FormSegment::muted("live · continues it"),
+                        FormSegment::muted(live.form_note()),
                     ],
                     mark_from_root(),
-                    name.to_owned(),
+                    live.strip_label(name),
                     place,
                     short_place,
                 )
