@@ -81,7 +81,13 @@ impl ZellijBackend {
         for (key, value) in &opts.extra_env {
             spec = spec.env(key, value);
         }
-        if let Some(term) = birth_term(crate::utils::env::var("TERM").ok().as_deref()) {
+        let host_term = crate::utils::env::var("TERM").ok();
+        let effective_term = opts
+            .extra_env
+            .get("TERM")
+            .map(String::as_str)
+            .or(host_term.as_deref());
+        if let Some(term) = birth_term(effective_term) {
             spec = spec.env("TERM", term);
         }
         super::socket::normalize_socket_dir(&mut spec);
@@ -1264,5 +1270,89 @@ mod tests {
         ] {
             assert!(!stderr_reports_session_exists(message), "{message}");
         }
+    }
+
+    #[test]
+    fn background_session_command_preserves_extra_env_term_when_host_term_is_absent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let workspace_id = crate::ids::WorkspaceId::from_project_root(dir.path());
+        let runtime =
+            crate::disk::paths::RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap();
+        let width = crate::mux::SidebarWidth::default();
+        let view_cols = std::num::NonZeroU16::new(120).unwrap();
+        let requested_cols = std::num::NonZeroU16::new(30).unwrap();
+        let make_opts =
+            |extra_env: std::collections::BTreeMap<String, String>| super::SidebarPaneOptions {
+                runtime: runtime.clone(),
+                session_name: "rimz-test".to_owned(),
+                workspace_id: workspace_id.clone(),
+                project_root: dir.path().to_path_buf(),
+                extra_env,
+                cwd: dir.path().to_path_buf(),
+                target: crate::mux::SidebarTarget {
+                    share: crate::mux::WidthPermille::from_cols(requested_cols, view_cols),
+                    max_cols: width.max_cols,
+                    pinned: false,
+                },
+                max_percent: width.max_percent,
+                detected_view_size: None,
+                rimz_bin: "rimz".into(),
+                pristine_birth: false,
+                config: crate::config::MultiplexerConfig::default(),
+                resume_tabs: Vec::new(),
+                refresh_ms: None,
+            };
+        let layout = std::path::Path::new("/layout.kdl");
+
+        let caller_term = crate::utils::env::with_frame(
+            std::collections::BTreeMap::new(),
+            dir.path().to_path_buf(),
+            || {
+                super::ZellijBackend::default().background_session_command(
+                    &make_opts(std::collections::BTreeMap::from([(
+                        "TERM".to_owned(),
+                        "screen-256color".to_owned(),
+                    )])),
+                    layout,
+                )
+            },
+        );
+        assert_eq!(
+            caller_term.env.get("TERM").map(String::as_str),
+            Some("screen-256color")
+        );
+
+        let empty_caller_term = crate::utils::env::with_frame(
+            std::collections::BTreeMap::from([("TERM".to_owned(), "xterm-ghostty".to_owned())]),
+            dir.path().to_path_buf(),
+            || {
+                super::ZellijBackend::default().background_session_command(
+                    &make_opts(std::collections::BTreeMap::from([(
+                        "TERM".to_owned(),
+                        String::new(),
+                    )])),
+                    layout,
+                )
+            },
+        );
+        assert_eq!(
+            empty_caller_term.env.get("TERM").map(String::as_str),
+            Some("xterm-256color")
+        );
+
+        let missing_both = crate::utils::env::with_frame(
+            std::collections::BTreeMap::new(),
+            dir.path().to_path_buf(),
+            || {
+                super::ZellijBackend::default().background_session_command(
+                    &make_opts(std::collections::BTreeMap::new()),
+                    layout,
+                )
+            },
+        );
+        assert_eq!(
+            missing_both.env.get("TERM").map(String::as_str),
+            Some("xterm-256color")
+        );
     }
 }
