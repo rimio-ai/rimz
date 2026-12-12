@@ -190,3 +190,33 @@ fn malformed_requests_without_a_string_method_get_invalid_request_while_response
     );
     assert_eq!(replies[6], json!({"jsonrpc": "2.0", "id": 6, "result": {}}));
 }
+
+#[test]
+fn cancel_notification_without_request_id_leaves_null_id_call_live() {
+    let (server, _in_write, _out_read) = test_server(Arc::new(Flaky));
+    let null_seq = server.calls.begin(Value::Null).unwrap();
+    let num_seq = server.calls.begin(json!(7)).unwrap();
+    for notification in [
+        json!({"jsonrpc": "2.0", "method": "notifications/cancelled"}),
+        json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": []}),
+    ] {
+        handle(notification.clone(), &server);
+        assert!(
+            server.calls.answerable(null_seq),
+            "notification without requestId cancelled a null-id call: {notification}"
+        );
+        assert!(server.calls.answerable(num_seq));
+    }
+    handle(
+        json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 7}}),
+        &server,
+    );
+    assert!(server.calls.answerable(null_seq));
+    assert!(!server.calls.answerable(num_seq));
+    handle(
+        json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": null}}),
+        &server,
+    );
+    assert!(!server.calls.answerable(null_seq));
+}

@@ -254,8 +254,10 @@ fn handle(message: Value, server: &Arc<Server>) {
         }
     };
     let Some(id) = id else {
-        if method == "notifications/cancelled" {
-            server.calls.cancel(&params["requestId"]);
+        if method == "notifications/cancelled"
+            && let Some(request_id) = params.get("requestId")
+        {
+            server.calls.cancel(request_id);
         }
         return;
     };
