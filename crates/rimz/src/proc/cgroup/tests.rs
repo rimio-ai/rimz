@@ -171,3 +171,41 @@ fn memory_stat_reads_named_counters_and_rejects_missing_or_invalid_values() {
         assert!(memory_stat(&scope).is_err());
     }
 }
+
+#[test]
+fn freeze_preserves_original_error_when_cleanup_thaw_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let scope = ScopePath(root.path().to_owned());
+    std::fs::write(root.path().join("cgroup.freeze"), "0").unwrap();
+    std::fs::write(root.path().join("cgroup.events"), "populated 1\nfrozen 0\n").unwrap();
+
+    let mut thaw_called = false;
+    let timeout_result = freeze_with_thaw(&scope, Duration::ZERO, |_| {
+        thaw_called = true;
+        Err(io::Error::other("cleanup thaw failed").into())
+    });
+    assert!(thaw_called, "cleanup thaw should run after freeze timeout");
+    assert!(
+        matches!(timeout_result, Err(CgroupErr::FreezeTimeout)),
+        "expected FreezeTimeout, got {timeout_result:?}"
+    );
+
+    std::fs::remove_file(root.path().join("cgroup.events")).unwrap();
+    std::fs::create_dir(root.path().join("cgroup.events")).unwrap();
+    let mut thaw_called = false;
+    let io_result = freeze_with_thaw(&scope, Duration::from_secs(1), |_| {
+        thaw_called = true;
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "cleanup thaw failed").into())
+    });
+    assert!(
+        thaw_called,
+        "cleanup thaw should run after cgroup.events read error"
+    );
+    assert!(
+        matches!(
+            &io_result,
+            Err(CgroupErr::Io(error)) if error.raw_os_error() == Some(libc::EISDIR)
+        ),
+        "expected original EISDIR from cgroup.events read, got {io_result:?}"
+    );
+}
