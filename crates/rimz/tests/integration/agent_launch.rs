@@ -4815,7 +4815,7 @@ fn limit_parked_child_lists_paused_and_is_held_without_a_message() {
     // The agents the producer tick hands the detector: context and heartbeat folded.
     let producer_owes_notice = || {
         let runtime = env.runtime_paths();
-        let agents = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
+        let snapshot = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
             workspace.workspace_id.clone(),
             store
                 .runtime_projection(rimz::RuntimeScope::Audit)
@@ -4823,9 +4823,15 @@ fn limit_parked_child_lists_paused_and_is_held_without_a_message() {
                 .agents,
             jiff::Timestamp::now(),
         )
-        .with_agent_context(rimz::store::agent_context::read_all(&runtime))
-        .with_agent_activity(&rimz::agent_activity::read_all(&runtime))
-        .agents;
+        .with_agent_context(rimz::store::agent_context::read_all(&runtime));
+        let activity = rimz::agent_activity::read_for_keys(
+            &runtime,
+            snapshot
+                .agents
+                .iter()
+                .map(|agent| (agent.kind.as_str(), agent.agent_id.as_str())),
+        );
+        let agents = snapshot.with_agent_activity(&activity).agents;
         let run = rimz::harness::run::load(store.paths(), &run.run_id).expect("load run");
         rimz::harness::park_notice::unnoticed_park(&run, &agents, jiff::Timestamp::now()).is_some()
     };

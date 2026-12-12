@@ -2939,7 +2939,8 @@ fn codex_subagent_lifecycle_uses_child_agent_identity() {
     assert_eq!(child["name"], "Atlas");
     assert_eq!(child["task"], "research/explore_hooks");
     assert_eq!(child["parent_agent_id"], "sess-codex-parent");
-    let activity = rimz::agent_activity::read_all(&env.runtime_paths());
+    let activity =
+        rimz::agent_activity::read_for_keys(&env.runtime_paths(), [("codex", "child-thread-1")]);
     assert!(
         activity
             .iter()

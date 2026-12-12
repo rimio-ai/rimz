@@ -34,7 +34,6 @@ use std::path::PathBuf;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tracing::debug;
 
 use crate::disk::atomic;
 use crate::disk::parse_cache::FileStamp;
@@ -149,7 +148,7 @@ pub fn touch(
 /// hook), leaving `at` and the repeated-tool run as the last progress touch
 /// wrote them. Uses `observed_at` without regressing the clock. Without a prior
 /// touch there is nothing to carry, so it skips.
-pub fn touch_tool_clock(
+pub(crate) fn touch_tool_clock(
     runtime: &RuntimePaths,
     kind: &str,
     agent_id: &str,
@@ -268,30 +267,6 @@ pub(crate) fn read_for_keys_with_holds<'a>(
     })
 }
 
-/// Read every recorded activity touch. A missing dir, an unreadable file, or
-/// malformed JSON is skipped — a liveness hint never blocks a snapshot.
-pub fn read_all(runtime: &RuntimePaths) -> Vec<AgentActivity> {
-    let entries = match fs::read_dir(&runtime.agent_activity_dir) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-        Err(err) => {
-            debug!(path = %runtime.agent_activity_dir.display(), error = %err, "agent-activity dir unreadable");
-            return Vec::new();
-        }
-    };
-    entries
-        .flatten()
-        .filter(|entry| {
-            // Read only the canonical `<digest>.json`; skip the
-            // `<digest>.json.tmp.<pid>.<nonce>` sibling an interrupted atomic
-            // write can leave, which would otherwise deserialize as a second,
-            // possibly staler, touch for the same identity.
-            entry.path().extension().is_some_and(|ext| ext == "json")
-        })
-        .filter_map(|entry| read_one(entry.path()))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,11 +285,10 @@ mod tests {
         let (_dir, runtime) = runtime();
         let at = Timestamp::now();
         touch(&runtime, "claude", "sess-1", ToolRun::Reset, false, at).expect("touch");
-        let all = read_all(&runtime);
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[0].kind, "claude");
-        assert_eq!(all[0].agent_id, "sess-1");
-        assert_eq!(all[0].repeat, None);
+        let record = read_direct(&runtime, "claude", "sess-1").expect("touch");
+        assert_eq!(record.kind, "claude");
+        assert_eq!(record.agent_id, "sess-1");
+        assert_eq!(record.repeat, None);
     }
 
     #[test]
@@ -333,7 +307,7 @@ mod tests {
             observed_at,
         )
         .unwrap();
-        let record = read_all(&runtime).pop().unwrap();
+        let record = read_direct(&runtime, "codex", "child").unwrap();
         assert_eq!(record.at, observed_at);
         assert_eq!(record.tool_at, Some(observed_at));
         assert_eq!(record.repeat.unwrap().since, observed_at);
@@ -350,16 +324,16 @@ mod tests {
         };
         touch(&runtime, "codex", "child", call, true, newer).unwrap();
         touch_tool_clock(&runtime, "codex", "child", older).unwrap();
-        let record = read_all(&runtime).pop().unwrap();
+        let record = read_direct(&runtime, "codex", "child").unwrap();
         assert_eq!(record.tool_at, Some(newer));
         assert_eq!(record.at, newer);
         touch(&runtime, "codex", "child", call, true, older).unwrap();
-        let record = read_all(&runtime).pop().unwrap();
+        let record = read_direct(&runtime, "codex", "child").unwrap();
         assert_eq!(record.at, newer);
         assert_eq!(record.tool_at, Some(newer));
         assert_eq!(record.repeat.unwrap().count, 2);
         touch(&runtime, "codex", "child", ToolRun::Reset, false, older).unwrap();
-        let record = read_all(&runtime).pop().unwrap();
+        let record = read_direct(&runtime, "codex", "child").unwrap();
         assert_eq!(record.at, newer);
         assert_eq!(record.tool_at, Some(newer));
         assert_eq!(record.repeat, None);
@@ -380,11 +354,14 @@ mod tests {
         .unwrap();
         let tool_at = observed_at + std::time::Duration::from_secs(1);
         touch_tool_clock(&runtime, "codex", "child", tool_at).unwrap();
-        let record = read_all(&runtime).pop().unwrap();
+        let record = read_direct(&runtime, "codex", "child").unwrap();
         assert_eq!(record.tool_at, Some(tool_at));
         assert_eq!(record.at, observed_at);
         touch_tool_clock(&runtime, "codex", "child", observed_at).unwrap();
-        assert_eq!(read_all(&runtime).pop().unwrap().tool_at, Some(tool_at));
+        assert_eq!(
+            read_direct(&runtime, "codex", "child").unwrap().tool_at,
+            Some(tool_at)
+        );
     }
 
     #[test]
@@ -403,9 +380,12 @@ mod tests {
             touch(&runtime, "claude", "sess-1", call, true, at).unwrap(),
             2
         );
-        let tool_at = read_all(&runtime).pop().unwrap().tool_at;
+        let tool_at = read_direct(&runtime, "claude", "sess-1").unwrap().tool_at;
         assert!(tool_at.is_some());
-        let repeated = read_all(&runtime).pop().unwrap().repeat.unwrap();
+        let repeated = read_direct(&runtime, "claude", "sess-1")
+            .unwrap()
+            .repeat
+            .unwrap();
         assert_eq!(repeated.tool, "Bash");
         assert_eq!(repeated.digest, "same");
         assert_eq!(repeated.count, 2);
@@ -425,7 +405,10 @@ mod tests {
             .unwrap(),
             1
         );
-        let restarted = read_all(&runtime).pop().unwrap().repeat.unwrap();
+        let restarted = read_direct(&runtime, "claude", "sess-1")
+            .unwrap()
+            .repeat
+            .unwrap();
         assert_eq!(restarted.tool, "Read");
         assert_eq!(restarted.count, 1);
 
@@ -433,8 +416,11 @@ mod tests {
             touch(&runtime, "claude", "sess-1", ToolRun::Reset, false, at).unwrap(),
             0
         );
-        assert_eq!(read_all(&runtime).pop().unwrap().repeat, None);
-        assert!(read_all(&runtime).pop().unwrap().tool_at >= tool_at);
+        assert_eq!(
+            read_direct(&runtime, "claude", "sess-1").unwrap().repeat,
+            None
+        );
+        assert!(read_direct(&runtime, "claude", "sess-1").unwrap().tool_at >= tool_at);
     }
 
     #[test]
@@ -445,7 +431,11 @@ mod tests {
             digest: "same",
         };
         touch_tool_clock(&runtime, "claude", "sess-1", Timestamp::now()).unwrap();
-        assert!(read_all(&runtime).is_empty(), "no prior touch to carry");
+        assert_eq!(
+            read_direct(&runtime, "claude", "sess-1"),
+            None,
+            "no prior touch to carry"
+        );
         for expected in 1..=3 {
             touch_tool_clock(&runtime, "claude", "sess-1", Timestamp::now()).unwrap();
             assert_eq!(
@@ -453,9 +443,9 @@ mod tests {
                 expected
             );
         }
-        let post = read_all(&runtime).pop().unwrap();
+        let post = read_direct(&runtime, "claude", "sess-1").unwrap();
         touch_tool_clock(&runtime, "claude", "sess-1", Timestamp::now()).unwrap();
-        let pre = read_all(&runtime).pop().unwrap();
+        let pre = read_direct(&runtime, "claude", "sess-1").unwrap();
         assert_eq!((pre.at, pre.repeat), (post.at, post.repeat));
         assert!(pre.tool_at > post.tool_at);
     }
@@ -465,10 +455,13 @@ mod tests {
         let (_dir, runtime) = runtime();
         let at = Timestamp::now();
         touch(&runtime, "claude", "sess-1", ToolRun::Reset, true, at).unwrap();
-        let tool = read_all(&runtime).pop().unwrap();
+        let tool = read_direct(&runtime, "claude", "sess-1").unwrap();
         assert_eq!(tool.tool_at, Some(tool.at));
         touch(&runtime, "claude", "sess-1", ToolRun::Reset, false, at).unwrap();
-        assert_eq!(read_all(&runtime).pop().unwrap().tool_at, tool.tool_at);
+        assert_eq!(
+            read_direct(&runtime, "claude", "sess-1").unwrap().tool_at,
+            tool.tool_at
+        );
         let legacy: AgentActivity = serde_json::from_str(
             r#"{"kind":"claude","agent_id":"sess-1","at":"2026-05-30T00:00:00Z"}"#,
         )
@@ -483,15 +476,14 @@ mod tests {
         // ignored so old runtime files still deserialize as liveness hints.
         std::fs::create_dir_all(&runtime.agent_activity_dir).expect("create activity dir");
         std::fs::write(
-            runtime.agent_activity_dir.join("legacy.json"),
+            activity_path(&runtime, "claude", "sess-1"),
             br#"{"kind":"claude","agent_id":"sess-1","at":"2026-05-30T00:00:00Z","plan_mode":true,"posture":"plan"}"#,
         )
         .expect("write legacy record");
-        let all = read_all(&runtime);
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[0].kind, "claude");
-        assert_eq!(all[0].agent_id, "sess-1");
-        assert_eq!(all[0].repeat, None);
+        let record = read_direct(&runtime, "claude", "sess-1").expect("legacy record");
+        assert_eq!(record.kind, "claude");
+        assert_eq!(record.agent_id, "sess-1");
+        assert_eq!(record.repeat, None);
     }
 
     #[test]
@@ -501,10 +493,20 @@ mod tests {
         touch(&runtime, "claude", "sess-1", ToolRun::Reset, false, at).expect("touch");
         touch(&runtime, "claude", "sess-1", ToolRun::Reset, false, at).expect("touch again");
         // One file per (kind, agent_id): the second touch overwrites the first.
-        assert_eq!(read_all(&runtime).len(), 1);
+        assert_eq!(
+            std::fs::read_dir(&runtime.agent_activity_dir)
+                .expect("read activity dir")
+                .count(),
+            1
+        );
         // A different identity gets its own file.
         touch(&runtime, "codex", "sess-1", ToolRun::Reset, false, at).expect("touch codex");
-        assert_eq!(read_all(&runtime).len(), 2);
+        assert_eq!(
+            std::fs::read_dir(&runtime.agent_activity_dir)
+                .expect("read activity dir")
+                .count(),
+            2
+        );
     }
 
     #[test]
@@ -642,48 +644,9 @@ mod tests {
     }
 
     #[test]
-    fn read_all_skips_interrupted_write_temp_siblings() {
-        let (_dir, runtime) = runtime();
-        let at = Timestamp::now();
-        touch(&runtime, "claude", "sess-1", ToolRun::Reset, false, at).expect("touch");
-        let canonical = read_all(&runtime);
-        assert_eq!(canonical.len(), 1);
-        // An interrupted atomic write can leave a fully-valid-JSON
-        // `<digest>.json.tmp.<pid>.<nonce>` sibling. It must not read back as a
-        // second (possibly staler) touch for the same identity.
-        let orphan = runtime
-            .agent_activity_dir
-            .join("deadbeefdeadbeef.json.tmp.1234.5678");
-        std::fs::write(
-            &orphan,
-            serde_json::to_vec(&canonical[0]).expect("serialize"),
-        )
-        .expect("write orphan temp sibling");
-        assert_eq!(
-            read_all(&runtime).len(),
-            1,
-            "the .tmp sibling is filtered out by extension"
-        );
-    }
-
-    #[test]
-    fn read_all_skips_unreadable_files() {
-        let (_dir, runtime) = runtime();
-        let at = Timestamp::now();
-        touch(&runtime, "claude", "sess-1", ToolRun::Reset, false, at).expect("touch");
-        std::fs::write(
-            runtime.agent_activity_dir.join("garbage.json"),
-            b"{ not json",
-        )
-        .expect("write garbage");
-        // The valid touch still reads back; the garbage file is skipped.
-        assert_eq!(read_all(&runtime).len(), 1);
-    }
-
-    #[test]
     fn absent_dir_reads_empty() {
         let (_dir, runtime) = runtime();
-        assert!(read_all(&runtime).is_empty());
+        assert!(read_for_keys(&runtime, [("claude", "sess-1")]).is_empty());
     }
 
     #[test]

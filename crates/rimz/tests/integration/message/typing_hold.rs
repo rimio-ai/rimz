@@ -801,13 +801,15 @@ impl Fixture {
     }
 
     fn keepalive(&self, forced: bool) -> rimz::harness::cache_keepalive::CacheKeepaliveRequest {
-        let heartbeats = rimz::agent_activity::read_all(&self.env.runtime_paths());
-        let snapshot = self
-            .env
-            .store()
-            .snapshot()
-            .unwrap()
-            .with_agent_activity(&heartbeats);
+        let snapshot = self.env.store().snapshot().unwrap();
+        let heartbeats = rimz::agent_activity::read_for_keys(
+            &self.env.runtime_paths(),
+            snapshot
+                .agents
+                .iter()
+                .map(|agent| (agent.kind.as_str(), agent.agent_id.as_str())),
+        );
+        let snapshot = snapshot.with_agent_activity(&heartbeats);
         let agent = snapshot.agents[0].clone();
         rimz::harness::cache_keepalive::CacheKeepaliveRequest {
             workspace_id: self.env.workspace_id.clone(),

@@ -589,8 +589,10 @@ fn head_check_hand_off_withdraws_cold_compaction_on_budget_parked_running_row() 
     // Confirm the sidebar's fold parks this exact Running row and reads it at rest.
     let mut sidebar_snapshot = store.snapshot_cached().unwrap();
     sidebar_snapshot.now = now;
-    sidebar_snapshot = sidebar_snapshot
-        .with_agent_activity(&crate::agent_activity::read_all(store.runtime_paths()));
+    sidebar_snapshot = sidebar_snapshot.with_agent_activity(&crate::agent_activity::read_for_keys(
+        store.runtime_paths(),
+        [("claude", "sess")],
+    ));
     project_parks(
         |_| false,
         &mut sidebar_snapshot,
