@@ -245,6 +245,7 @@ pub(crate) fn run_bounded_output(
     }
     command.process_group(0);
     let child = command
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
@@ -568,5 +569,50 @@ mod tests {
             Some(2)
         );
         assert_eq!(super::poll_timeout(Duration::MAX), PollTimeout::MAX);
+    }
+
+    #[test]
+    fn run_bounded_output_detaches_parent_stdin() {
+        const REEXEC_ENV: &str = "RIMZ_TEST_BOUNDED_DETACH_STDIN";
+        const TEST_NAME: &str = "proc::bounded::tests::run_bounded_output_detaches_parent_stdin";
+
+        if std::env::var_os(REEXEC_ENV).is_none() {
+            use std::io::Write as _;
+            use std::process::Stdio;
+
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST_NAME, "--nocapture"])
+                .env(REEXEC_ENV, "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(b"leaked-stdin")
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "reexec failed ({:?}):\nstdout:\n{}\nstderr:\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let mut cmd = Command::new("cat");
+        let output = super::run_bounded_output(&mut cmd, Duration::from_secs(5)).unwrap();
+        assert!(!output.timed_out, "{output:?}");
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            output.stdout.is_empty(),
+            "run_bounded_output must detach stdin, got {:?}",
+            String::from_utf8_lossy(&output.stdout)
+        );
     }
 }
