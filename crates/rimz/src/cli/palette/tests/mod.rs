@@ -12066,7 +12066,7 @@ fn preview_worker_resolves_effort_baseline_under_explicit_effort() {
         repo_root: Some(dir.path().to_path_buf()),
         runtime_paths,
         state_paths,
-        now: fixtures::fixture_now(),
+        now: Some(fixtures::fixture_now()),
     }));
 
     let mut state = picker_test_state(None, FoldedHistory::default());
@@ -14487,7 +14487,7 @@ fn preview_worker_uses_injected_clock_for_account_ttl_and_rate_limit_reset() {
             repo_root: Some(dir.path().to_path_buf()),
             runtime_paths: runtime_paths.clone(),
             state_paths: state_paths.clone(),
-            now,
+            now: Some(now),
         }));
         let mut state = picker_test_state(None, FoldedHistory::default());
         press_text(&mut state, query);
@@ -18209,4 +18209,1185 @@ fn team_repeat_record_writes_kind_replays_options_and_keeps_legacy_records_worki
     let team_replay_via_record =
         prepare_repeat_record(&team_record, root, Some(other_wt)).expect("team record replay");
     assert_eq!(team_replay_via_record.args, team_args);
+}
+
+#[test]
+fn seeded_room_checkout_survives_prompt_and_non_where_field_edits() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%1"));
+    let mut s = setup();
+    s.root = PathBuf::from("/workspace/main");
+    s.trees = Some(vec![Tree {
+        name: "wt-a".to_owned(),
+        path: PathBuf::from("/workspace/worktrees/wt-a"),
+        branch: "wt-a".to_owned(),
+    }]);
+    let wt_card = actions_test_card(
+        "c-wt",
+        1,
+        "@wt",
+        "wt-a",
+        CardPlace::Worktree {
+            name: "wt-a".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/wt-a"),
+        },
+        None,
+    );
+    let root_card = actions_test_card(
+        "c-root",
+        2,
+        "@main",
+        "main",
+        CardPlace::RoomCheckout {
+            name: "main".to_owned(),
+            path: PathBuf::from("/workspace/main"),
+        },
+        None,
+    );
+    let mut state = PaletteState::new(Mode::Cards, opener, "room").with_launch(s);
+    state.refresh(vec![wt_card, root_card], true);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.mode(), Mode::New);
+
+    press_text(&mut state, "coder");
+    let before = state.selected_action().expect("seeded action");
+    assert!(
+        !before.args.iter().any(|arg| arg == "wt-a"),
+        "seeded room checkout must omit opener worktree: {:?}",
+        before.args
+    );
+
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut state, "hi");
+    let during_prompt = state.selected_action().expect("action during prompt edit");
+    assert!(
+        !during_prompt.args.iter().any(|arg| arg == "wt-a"),
+        "touching PromptEditor must keep seeded room checkout: {:?}",
+        during_prompt.args
+    );
+    let plan_target = state
+        .open_plan_view(Instant::now())
+        .expect("plan target while editing prompt");
+    assert!(
+        !plan_target.launch.args.iter().any(|arg| arg == "wt-a"),
+        "plan opened during prompt edit must keep seeded room checkout: {:?}",
+        plan_target.launch.args
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut state, "opus");
+    let during_model = state.selected_action().expect("action during model picker");
+    assert!(
+        !during_model.args.iter().any(|arg| arg == "wt-a"),
+        "filtering Model picker must keep seeded room checkout: {:?}",
+        during_model.args
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert!(state.field.is_none());
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    while state.field.as_ref().map(|f| f.kind) != Some(FormField::Where) {
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    assert_eq!(state.field.as_ref().map(|f| f.kind), Some(FormField::Where));
+    press_text(&mut state, "wt-a");
+    let during_where = state.selected_action().expect("action during where picker");
+    assert!(
+        during_where.args.iter().any(|arg| arg == "wt-a"),
+        "highlighting opener worktree in Where picker must preview wt-a: {:?}",
+        during_where.args
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    let after_esc = state.selected_action().expect("action after Esc");
+    assert!(
+        !after_esc.args.iter().any(|arg| arg == "wt-a"),
+        "Esc from Where picker must keep seeded room checkout: {:?}",
+        after_esc.args
+    );
+}
+
+#[test]
+fn refusal_retry_fresh_in_new_mode_launches_without_revalidation_stop() {
+    use rimz::agents::TierSkipReason;
+    use rimz::ids::LoginKey;
+    use rimz::launcher::answer_channel::LaunchRefusal;
+
+    use super::model::RevalidationDecision;
+    use crate::cli::agents_cmd::draft::PreviewWarning;
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    type_text(&mut state, "brain -w engine-dedup");
+    let t0 = Instant::now();
+    let req = state.preview_request_needed().expect("req");
+    state.sync_preview_key(Some(req.key.clone()), t0);
+    let mut initial = fixtures::minimal_resolution_preview("claude", Some("opus"), Some("high"));
+    initial.warnings.push(PreviewWarning::AccountUnavailable {
+        login: "claude@default".parse::<LoginKey>().unwrap(),
+        reason: TierSkipReason::LoggedOut,
+        checked_at: None,
+    });
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key.clone(),
+        seat: None,
+        outcome: PreviewOutcome::resolved(initial),
+        resolved_at: t0,
+    });
+
+    let summary = state.current_launch_summary().expect("summary");
+    state.begin_launch(summary);
+    state.finish_launch(LaunchChildOutcome::from_exit_with_refusal(
+        Some(1),
+        String::new(),
+        Some(LaunchRefusal::WorkInProgress {
+            name: "engine-dedup".to_owned(),
+            facts: vec!["1 uncommitted file(s)".to_owned()],
+            existing: vec![
+                "rimz".to_owned(),
+                "agents".to_owned(),
+                "brainstormer".to_owned(),
+                "-w".to_owned(),
+                "engine-dedup".to_owned(),
+                "--existing".to_owned(),
+            ],
+            resume: None,
+        }),
+    ));
+    assert!(state.launch_refused().is_some());
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    assert_eq!(state.query, "+brain -w engine-dedup --existing");
+
+    let decision = state.request_launch(t0 + Duration::from_secs(60));
+    match decision {
+        RevalidationDecision::Launch(pending) => {
+            assert!(
+                pending.args.iter().any(|arg| arg == "--existing"),
+                "direct retry launch must carry --existing: {:?}",
+                pending.args
+            );
+        }
+        other => panic!(
+            "RetryFresh in New mode must launch directly without revalidation stop, got {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn actions_continue_refusal_retry_fresh_derives_target_with_draft_parser() {
+    use rimz::launcher::answer_channel::LaunchRefusal;
+
+    let card = actions_test_card(
+        "c-dev",
+        2,
+        "@coder",
+        "feat",
+        CardPlace::Worktree {
+            name: "feat".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/feat"),
+        },
+        Some(CardCohort {
+            team: "dev".to_owned(),
+            lane: Some("feat".to_owned()),
+            live_roles: vec!["coder".to_owned()],
+            live_ordinals: vec![0],
+            live_count: 1,
+        }),
+    );
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh(vec![card], true);
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.apply_team_seat_load(
+        "dev",
+        TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec![
+            "coder".to_owned(),
+            "reviewer".to_owned(),
+        ])),
+    );
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let KeyOutcome::ResumeLaunch(pending) =
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("expected ResumeLaunch");
+    };
+    state.begin_launch(pending.summary);
+    state.finish_launch(LaunchChildOutcome::from_exit_with_refusal(
+        Some(1),
+        String::new(),
+        Some(LaunchRefusal::WorkInProgress {
+            name: "feat".to_owned(),
+            facts: vec!["1 uncommitted file(s)".to_owned()],
+            existing: vec![
+                "rimz".to_owned(),
+                "teams".to_owned(),
+                "dev#feat".to_owned(),
+                "--existing".to_owned(),
+            ],
+            resume: None,
+        }),
+    ));
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let KeyOutcome::ResumeLaunch(retry) = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("expected ResumeLaunch on retry");
+    };
+    assert_eq!(retry.summary.footer_text(false), "launching dev in feat…");
+
+    state.finish_launch(LaunchChildOutcome::from_exit_with_refusal(
+        Some(1),
+        String::new(),
+        Some(LaunchRefusal::WorkInProgress {
+            name: "feat".to_owned(),
+            facts: vec!["1 uncommitted file(s)".to_owned()],
+            existing: vec![
+                "rimz".to_owned(),
+                "agents".to_owned(),
+                "claude".to_owned(),
+                "-w".to_owned(),
+                "feat".to_owned(),
+                "--existing".to_owned(),
+            ],
+            resume: None,
+        }),
+    ));
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let KeyOutcome::ResumeLaunch(agent_retry) =
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("expected ResumeLaunch on agent retry");
+    };
+    assert_eq!(
+        agent_retry.summary.footer_text(false),
+        "launching claude in feat…"
+    );
+}
+
+#[test]
+fn unbracketed_multiline_paste_burst_outside_new_mode_keeps_first_line() {
+    let t0 = Instant::now();
+    let mut state = PaletteState::new(Mode::Cards, None, "room");
+    state.refresh(cards(), true);
+    let mut ts = t0;
+    for (idx, item) in "abc\ndef".chars().enumerate() {
+        if idx > 0 {
+            ts += Duration::from_millis(2);
+        }
+        let code = if item == '\n' {
+            KeyCode::Enter
+        } else {
+            KeyCode::Char(item)
+        };
+        assert_eq!(
+            state.handle_key_at(code, KeyModifiers::NONE, 10, Some(ts)),
+            KeyOutcome::Continue,
+            "burst paste in Cards mode must never activate a row"
+        );
+    }
+    assert_eq!(
+        state.query, "abc def",
+        "burst paste outside New mode must keep the first line"
+    );
+
+    let mut loading_new = PaletteState::new(Mode::New, None, "room");
+    loading_new.set_launch_state(LaunchDataState::Loading { slow: false });
+    let mut ts2 = t0;
+    for (idx, item) in "abc\ndef".chars().enumerate() {
+        if idx > 0 {
+            ts2 += Duration::from_millis(2);
+        }
+        let code = if item == '\n' {
+            KeyCode::Enter
+        } else {
+            KeyCode::Char(item)
+        };
+        assert_eq!(
+            loading_new.handle_key_at(code, KeyModifiers::NONE, 10, Some(ts2)),
+            KeyOutcome::Continue
+        );
+    }
+    assert_eq!(
+        loading_new.query, "+abc def",
+        "burst paste while New mode is loading must keep the first line"
+    );
+}
+
+#[test]
+fn actions_room_update_reloads_team_seats_when_card_gains_or_changes_cohort() {
+    let unbound = actions_test_card(
+        "pane:2",
+        2,
+        "@pane",
+        "feat",
+        CardPlace::Worktree {
+            name: "feat".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/feat"),
+        },
+        None,
+    );
+    let mut state = PaletteState::new(Mode::Cards, None, "room");
+    state.refresh(vec![unbound], true);
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(state.pending_team_seat_load(), None);
+
+    let bound = actions_test_card(
+        "agent:dev-coder",
+        2,
+        "@coder",
+        "feat",
+        CardPlace::Worktree {
+            name: "feat".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/feat"),
+        },
+        Some(CardCohort {
+            team: "dev".to_owned(),
+            lane: Some("feat".to_owned()),
+            live_roles: vec!["coder".to_owned()],
+            live_ordinals: vec![0],
+            live_count: 1,
+        }),
+    );
+    assert!(state.refresh(vec![bound], true));
+    assert_eq!(
+        state.pending_team_seat_load(),
+        Some("dev"),
+        "gaining a cohort on room refresh must trigger team seat loading"
+    );
+
+    assert!(state.apply_team_seat_load(
+        "dev",
+        TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec![
+            "coder".to_owned(),
+            "reviewer".to_owned(),
+        ]))
+    ));
+    assert_eq!(state.pending_team_seat_load(), None);
+
+    let switched = actions_test_card(
+        "agent:ops-coder",
+        2,
+        "@coder",
+        "feat",
+        CardPlace::Worktree {
+            name: "feat".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/feat"),
+        },
+        Some(CardCohort {
+            team: "ops".to_owned(),
+            lane: Some("feat".to_owned()),
+            live_roles: vec!["coder".to_owned()],
+            live_ordinals: vec![0],
+            live_count: 1,
+        }),
+    );
+    assert!(state.refresh(vec![switched], true));
+    assert_eq!(
+        state.pending_team_seat_load(),
+        Some("ops"),
+        "changing cohort team on room refresh must reload seats for the new team"
+    );
+
+    let dropped = actions_test_card(
+        "agent:solo",
+        2,
+        "@solo",
+        "feat",
+        CardPlace::Worktree {
+            name: "feat".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/feat"),
+        },
+        None,
+    );
+    assert!(state.refresh(vec![dropped], true));
+    assert_eq!(state.pending_team_seat_load(), None);
+}
+
+#[test]
+fn enter_revalidation_treats_daily_cap_spend_drift_as_already_shown() {
+    use rimz::agents::{BudgetWindow, TierSkipReason};
+    use rimz::ids::LoginKey;
+
+    use super::model::{PreviewApplyOutcome, RevalidationDecision};
+    use crate::cli::agents_cmd::draft::PreviewWarning;
+
+    let login = "claude@default".parse::<LoginKey>().unwrap();
+    let shown = PreviewWarning::AccountUnavailable {
+        login: login.clone(),
+        reason: TierSkipReason::DailyCap {
+            spend_usd: serde_json::Number::from_f64(10.0).unwrap(),
+            cap_usd: serde_json::Number::from_f64(10.0).unwrap(),
+            window: Some(BudgetWindow::Day),
+        },
+        checked_at: None,
+    };
+    let drifted = PreviewWarning::AccountUnavailable {
+        login: login.clone(),
+        reason: TierSkipReason::DailyCap {
+            spend_usd: serde_json::Number::from_f64(10.5).unwrap(),
+            cap_usd: serde_json::Number::from_f64(10.0).unwrap(),
+            window: Some(BudgetWindow::Day),
+        },
+        checked_at: None,
+    };
+    let monthly = PreviewWarning::AccountUnavailable {
+        login,
+        reason: TierSkipReason::DailyCap {
+            spend_usd: serde_json::Number::from_f64(10.5).unwrap(),
+            cap_usd: serde_json::Number::from_f64(10.0).unwrap(),
+            window: Some(BudgetWindow::Month),
+        },
+        checked_at: None,
+    };
+
+    assert!(
+        super::new_draft::first_unseen_warning(
+            std::slice::from_ref(&drifted),
+            std::slice::from_ref(&shown)
+        )
+        .is_none(),
+        "higher spend_usd under the same daily cap warning must not count as unseen"
+    );
+    assert!(
+        super::new_draft::first_unseen_warning(&[monthly], std::slice::from_ref(&shown)).is_some(),
+        "monthly cap warning must still count as unseen when only daily cap was shown"
+    );
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain");
+    let t0 = Instant::now();
+    let req = state.preview_request_needed().expect("req");
+    state.sync_preview_key(Some(req.key.clone()), t0);
+    let mut initial = fixtures::minimal_resolution_preview("claude", Some("opus"), Some("high"));
+    initial.warnings = vec![shown];
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key.clone(),
+        seat: None,
+        outcome: PreviewOutcome::resolved(initial),
+        resolved_at: t0,
+    });
+    let check_req = match state.request_launch(t0 + Duration::from_secs(35)) {
+        RevalidationDecision::Check(mut reqs) => reqs.pop().expect("check request"),
+        other => panic!("stale preview must check, got {other:?}"),
+    };
+    let mut rechecked = fixtures::minimal_resolution_preview("claude", Some("opus"), Some("high"));
+    rechecked.warnings = vec![drifted];
+    let outcome = state.apply_preview_result_checked(super::new_draft::PreviewResult {
+        key: check_req.key,
+        seat: check_req.seat,
+        outcome: PreviewOutcome::resolved(rechecked),
+        resolved_at: t0 + Duration::from_secs(36),
+    });
+    assert!(
+        matches!(outcome, PreviewApplyOutcome::Launch(_)),
+        "revalidation with unchanged daily cap text must launch: {outcome:?}"
+    );
+}
+
+#[test]
+fn committing_where_choice_strips_leftover_existing_for_agent_and_team() {
+    let mut agent_state = picker_test_state(None, FoldedHistory::default());
+    type_text(&mut agent_state, "brain -w engine-dedup --existing");
+    agent_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    agent_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    agent_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        agent_state.field.as_ref().map(|f| f.kind),
+        Some(FormField::Where)
+    );
+    press_text(&mut agent_state, "account-facts");
+    agent_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(
+        !agent_state.query.contains("--existing"),
+        "committing agent where choice must strip leftover --existing: {:?}",
+        agent_state.query
+    );
+    assert!(
+        agent_state.query.contains("account-facts"),
+        "agent where choice must apply new tree: {:?}",
+        agent_state.query
+    );
+
+    let mut passthrough_state = picker_test_state(None, FoldedHistory::default());
+    type_text(
+        &mut passthrough_state,
+        "brain -w engine-dedup --existing -- --existing",
+    );
+    passthrough_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    passthrough_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    passthrough_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut passthrough_state, "account-facts");
+    passthrough_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(
+        passthrough_state.query.ends_with("-- --existing")
+            && !passthrough_state
+                .query
+                .split_once(" -- ")
+                .expect("passthrough")
+                .0
+                .contains("--existing"),
+        "only rimz --existing before -- must be stripped: {:?}",
+        passthrough_state.query
+    );
+
+    let mut s = setup();
+    s.teams = vec![forge_team_spec()];
+    let mut team_state = launch_state(s, None);
+    type_text(&mut team_state, "forge -w feature --existing");
+    team_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        team_state.field.as_ref().map(|f| f.kind),
+        Some(FormField::Where)
+    );
+    press_text(&mut team_state, "docs");
+    team_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(
+        !team_state.query.contains("--existing"),
+        "committing team where choice must strip leftover --existing: {:?}",
+        team_state.query
+    );
+    assert!(
+        team_state.query.contains("docs"),
+        "team where choice must apply new tree: {:?}",
+        team_state.query
+    );
+}
+
+#[test]
+fn preview_worker_unpin_from_pin_queue_and_no_duplicate_execution() {
+    use std::sync::{Arc, Mutex, mpsc};
+
+    const CASE_ENV: &str = "RIMZ_TEST_PREVIEW_WORKER_UNPIN_DEDUPE";
+    let test_name =
+        std::any::type_name_of_val(&preview_worker_unpin_from_pin_queue_and_no_duplicate_execution)
+            .split_once("::")
+            .expect("crate prefix")
+            .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+
+    let (block_tx, block_rx) = mpsc::channel::<()>();
+    let (started_tx, started_rx) = mpsc::channel::<String>();
+    let block_rx = Mutex::new(block_rx);
+    let counts = Arc::new(Mutex::new(std::collections::HashMap::<
+        (String, Option<String>),
+        usize,
+    >::new()));
+    let counts_runner = Arc::clone(&counts);
+
+    let mut worker = PreviewWorker::with_runner(move |req| {
+        let query = req.query.clone();
+        let seat = req.seat.clone();
+        {
+            let mut map = counts_runner.lock().unwrap();
+            *map.entry((query.clone(), seat.clone())).or_insert(0) += 1;
+        }
+        let _ = started_tx.send(query.clone());
+        if query.contains("opus") || query.contains("conductor") {
+            let _ = block_rx.lock().unwrap().recv();
+        }
+        PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "claude",
+            Some("opus"),
+            Some("high"),
+        ))
+    });
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    let t0 = Instant::now();
+    press_text(&mut state, "conductor");
+    let req_blocker = state.preview_request_needed().expect("blocker req");
+    state.sync_preview_key(Some(req_blocker.key.clone()), t0);
+    worker.request_immediate(req_blocker.clone());
+    assert!(
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("blocker started")
+            .contains("conductor")
+    );
+
+    state.query = "+brainstormer".to_owned();
+    state.cursor = state.query.len();
+    state.selected = 0;
+    let req_target = state.preview_request_needed().expect("target req");
+    state.sync_preview_key(Some(req_target.key.clone()), t0);
+    worker.schedule_batch(
+        vec![req_target.clone()],
+        super::new_draft::PreviewTrigger::ListSelection,
+        t0,
+    );
+    state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
+    assert!(
+        state.pending_pin_requests().next().is_some(),
+        "pinning unresolved draft without effort must enqueue pending pin preview"
+    );
+    worker.poll_checked(&mut state, t0 + Duration::from_millis(10));
+    state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
+    assert!(state.pending_pin_requests().next().is_none());
+    worker.poll_checked(&mut state, t0 + Duration::from_millis(20));
+
+    block_tx.send(()).unwrap();
+    let drain_deadline = Instant::now() + Duration::from_secs(5);
+    while worker.is_busy() {
+        worker.poll_checked(&mut state, t0 + Duration::from_millis(30));
+        assert!(Instant::now() < drain_deadline, "blocker drain timed out");
+        std::thread::yield_now();
+    }
+
+    let t1 = t0 + Duration::from_millis(40);
+    worker.schedule_batch(
+        vec![req_target.clone()],
+        super::new_draft::PreviewTrigger::ListSelection,
+        t1,
+    );
+    worker.flush_due(t1 + Duration::from_millis(200));
+    let target_deadline = Instant::now() + Duration::from_secs(5);
+    while worker.is_busy() || state.current_preview().is_none() {
+        worker.poll_checked(&mut state, t1 + Duration::from_millis(210));
+        assert!(
+            Instant::now() < target_deadline,
+            "unpinned key must not stay wedged unresolved"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        state.current_preview().map(|r| &r.key),
+        Some(&req_target.key)
+    );
+
+    let (dup_block_tx, dup_block_rx) = mpsc::channel::<()>();
+    let (dup_started_tx, dup_started_rx) = mpsc::channel::<String>();
+    let dup_block_rx = Mutex::new(dup_block_rx);
+    let dup_counts = Arc::new(Mutex::new(std::collections::HashMap::<
+        (String, Option<String>),
+        usize,
+    >::new()));
+    let dup_counts_runner = Arc::clone(&dup_counts);
+    let mut dup_worker = PreviewWorker::with_runner(move |req| {
+        {
+            let mut map = dup_counts_runner.lock().unwrap();
+            *map.entry((req.query.clone(), req.seat.clone()))
+                .or_insert(0) += 1;
+        }
+        let _ = dup_started_tx.send(req.query.clone());
+        if req.query.contains("brainstormer") {
+            let _ = dup_block_rx.lock().unwrap().recv();
+        }
+        PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "claude",
+            Some("opus"),
+            Some("high"),
+        ))
+    });
+
+    let mut dup_state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut dup_state, "brain");
+    let req_a = dup_state.preview_request_needed().expect("req a");
+    dup_state.sync_preview_key(Some(req_a.key.clone()), t0);
+    dup_worker.schedule_batch(
+        vec![req_a.clone()],
+        super::new_draft::PreviewTrigger::ListSelection,
+        t0,
+    );
+    dup_worker.flush_due(t0 + Duration::from_millis(200));
+    assert!(
+        dup_started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a started")
+            .contains("brainstormer")
+    );
+
+    let req_b = PreviewRequest {
+        key: super::new_draft::PreviewKey {
+            row_id: "profile:conductor".to_owned(),
+            argv: vec!["agents".into(), "launch".into(), "conductor".into()],
+        },
+        query: "rimz agents launch conductor".to_owned(),
+        seat: None,
+    };
+    dup_worker.schedule_batch(
+        vec![req_b],
+        super::new_draft::PreviewTrigger::ListSelection,
+        t0 + Duration::from_millis(210),
+    );
+    dup_worker.schedule_batch(
+        vec![req_a.clone()],
+        super::new_draft::PreviewTrigger::ListSelection,
+        t0 + Duration::from_millis(220),
+    );
+    dup_block_tx.send(()).unwrap();
+    let deadline_a = Instant::now() + Duration::from_secs(5);
+    while dup_state.current_preview().is_none() {
+        dup_worker.poll_checked(&mut dup_state, t0 + Duration::from_millis(230));
+        assert!(Instant::now() < deadline_a, "req_a completion timed out");
+        std::thread::yield_now();
+    }
+    dup_worker.flush_due(t0 + Duration::from_millis(500));
+    let settle_deadline = Instant::now() + Duration::from_secs(5);
+    while dup_worker.is_busy() {
+        dup_worker.poll_checked(&mut dup_state, t0 + Duration::from_millis(510));
+        assert!(Instant::now() < settle_deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        dup_counts.lock().unwrap().get(&(req_a.query.clone(), None)),
+        Some(&1),
+        "completed key must be pruned from debounce slot so it does not run twice"
+    );
+
+    let team_counts = Arc::new(Mutex::new(
+        std::collections::HashMap::<Option<String>, usize>::new(),
+    ));
+    let team_counts_runner = Arc::clone(&team_counts);
+    let mut team_worker = PreviewWorker::with_runner(move |req| {
+        *team_counts_runner
+            .lock()
+            .unwrap()
+            .entry(req.seat.clone())
+            .or_insert(0) += 1;
+        PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "claude",
+            Some("opus"),
+            Some("high"),
+        ))
+    });
+    let mut team_setup = setup();
+    team_setup.teams = vec![forge_team_spec()];
+    let mut team_state = launch_state(team_setup, None);
+    type_text(&mut team_state, "forge");
+    let team_reqs = team_state.preview_requests_needed();
+    assert_eq!(team_reqs.len(), 3);
+    team_state.sync_preview_key(Some(team_reqs[0].key.clone()), t0);
+    team_worker.schedule_batch(
+        team_reqs.clone(),
+        super::new_draft::PreviewTrigger::ListSelection,
+        t0,
+    );
+    team_worker.schedule_batch(
+        vec![team_reqs[0].clone()],
+        super::new_draft::PreviewTrigger::ListSelection,
+        t0 + Duration::from_millis(20),
+    );
+    team_worker.flush_due(t0 + Duration::from_millis(200));
+    let team_deadline = Instant::now() + Duration::from_secs(5);
+    while team_worker.is_busy() {
+        team_worker.poll_checked(&mut team_state, t0 + Duration::from_millis(210));
+        assert!(Instant::now() < team_deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        team_counts.lock().unwrap().get(&team_reqs[1].seat),
+        None,
+        "schedule_batch with same key must replace stale seat requests in debounce slot"
+    );
+
+    let (imm_done_tx, imm_done_rx) = mpsc::channel::<()>();
+    let imm_counts = Arc::new(Mutex::new(0usize));
+    let imm_counts_runner = Arc::clone(&imm_counts);
+    let mut imm_worker = PreviewWorker::with_runner(move |_| {
+        *imm_counts_runner.lock().unwrap() += 1;
+        let _ = imm_done_tx.send(());
+        PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "claude",
+            Some("opus"),
+            Some("high"),
+        ))
+    });
+    let mut imm_state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut imm_state, "brain");
+    let req_imm = imm_state.preview_request_needed().expect("req imm");
+    imm_state.sync_preview_key(Some(req_imm.key.clone()), t0);
+    imm_worker.request_immediate(req_imm.clone());
+    imm_done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first run completed");
+    std::thread::sleep(Duration::from_millis(20));
+    imm_worker.request_immediate(req_imm);
+    let drain_imm = Instant::now() + Duration::from_secs(5);
+    while imm_worker.is_busy() || imm_state.current_preview().is_none() {
+        imm_worker.poll_checked(&mut imm_state, t0 + Duration::from_millis(50));
+        assert!(Instant::now() < drain_imm);
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        *imm_counts.lock().unwrap(),
+        1,
+        "request_immediate_batch must not duplicate a result already waiting in completed"
+    );
+}
+
+#[test]
+fn preview_env_reads_live_wall_clock_in_production_and_fixed_clock_in_tests() {
+    use jiff::SignedDuration;
+    use rimz::agents::account::{RateLimitCacheEntry, RateLimitsCache};
+    use rimz::agents::{AgentRateLimits, RateLimitWindow, RateLimitWindowScope};
+    use rimz::config::MachineConfig;
+    use rimz::ids::{AgentKind, LoginKey, WorkspaceId};
+    use rimz::{RuntimePaths, StatePaths};
+
+    const CASE_ENV: &str = "RIMZ_TEST_PREVIEW_ENV_LIVE_CLOCK";
+    let test_name = std::any::type_name_of_val(
+        &preview_env_reads_live_wall_clock_in_production_and_fixed_clock_in_tests,
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    let dir = tempfile::tempdir().unwrap();
+    let agents_dir = rimz::disk::paths::rimz_home().join("agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    std::fs::write(
+        agents_dir.join("brainstormer.md"),
+        "---\ndescription: Brainstormer.\nharness: claude\nmodel: opus\neffort: high\n---\nBrainstormer profile.\n",
+    )
+    .unwrap();
+    let (machine, sources) = MachineConfig::load_with_agent_spec_sources().expect("config");
+    let ws = WorkspaceId::from_project_root(dir.path());
+    let runtime_paths = RuntimePaths::under(ws.clone(), dir.path()).unwrap();
+    let state_paths = StatePaths::under(ws, dir.path()).unwrap();
+    runtime_paths.ensure_dirs().unwrap();
+
+    let (launch_state_data, preview_env) = build_launch_data(
+        Arc::new(machine),
+        &sources,
+        dir.path(),
+        &runtime_paths,
+        &state_paths,
+        rimz::MuxName::Tmux,
+    );
+    let setup_data = match launch_state_data {
+        LaunchDataState::Ready(setup) => setup,
+        other => panic!("expected Ready launch data, got {other:?}"),
+    };
+    let open_now = setup_data.now;
+    let preview_env = preview_env.expect("production preview env");
+
+    let expired_after_open = open_now
+        .checked_add(SignedDuration::from_millis(5))
+        .expect("open_now + 5ms");
+    let wait_until = open_now
+        .checked_add(SignedDuration::from_millis(20))
+        .expect("open_now + 20ms");
+    while jiff::Timestamp::now() < wait_until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let claude_default = LoginKey::default_for(AgentKind::new_unchecked("claude"));
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &RateLimitsCache::shared_path(&runtime_paths),
+        &RateLimitsCache {
+            entries: [(
+                claude_default.into(),
+                RateLimitCacheEntry {
+                    limits: AgentRateLimits {
+                        windows: vec![RateLimitWindow {
+                            scope: Some(RateLimitWindowScope {
+                                id: "model:opus".to_owned(),
+                                label: "opus".to_owned(),
+                            }),
+                            used_percentage: Some(100),
+                            duration_mins: Some(300),
+                            resets_at: Some(expired_after_open),
+                            ..Default::default()
+                        }],
+                    },
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let mut worker = PreviewWorker::new();
+    worker.set_env(Arc::clone(&preview_env));
+    let mut state = PaletteState::new(Mode::New, None, "room").with_launch(*setup_data);
+    press_text(&mut state, "brain");
+    let req = state.preview_request_needed().expect("req");
+    let t0 = Instant::now();
+    state.sync_preview_key(Some(req.key.clone()), t0);
+    worker.request_immediate(req);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while worker.is_busy() || state.current_preview().is_none() {
+        worker.poll(&mut state, t0 + Duration::from_millis(5));
+        assert!(Instant::now() < deadline, "preview worker timed out");
+        std::thread::yield_now();
+    }
+    let result = state.current_preview().expect("resolved preview");
+    match &result.outcome {
+        PreviewOutcome::Resolved(preview) => {
+            assert!(
+                preview.warnings.is_empty(),
+                "production preview must evaluate against live wall clock so exhaustion expired since open clears: {:?}",
+                preview.warnings
+            );
+        }
+        other => panic!("expected resolved preview, got {other:?}"),
+    }
+
+    let mut fixed_env = (*preview_env).clone();
+    fixed_env.now = Some(open_now);
+    let mut fixed_worker = PreviewWorker::new();
+    fixed_worker.set_env(Arc::new(fixed_env));
+    let mut fixed_state = state.clone();
+    fixed_state.sync_preview_key(None, t0);
+    let fixed_req = fixed_state.preview_request_needed().expect("fixed req");
+    fixed_state.sync_preview_key(Some(fixed_req.key.clone()), t0);
+    fixed_worker.request_immediate(fixed_req);
+    let fixed_deadline = Instant::now() + Duration::from_secs(5);
+    while fixed_worker.is_busy() || fixed_state.current_preview().is_none() {
+        fixed_worker.poll(&mut fixed_state, t0 + Duration::from_millis(5));
+        assert!(Instant::now() < fixed_deadline, "fixed preview timed out");
+        std::thread::yield_now();
+    }
+    let fixed_result = fixed_state.current_preview().expect("fixed preview");
+    match &fixed_result.outcome {
+        PreviewOutcome::Resolved(preview) => {
+            assert!(
+                !preview.warnings.is_empty(),
+                "fixed-clock PreviewEnv must still observe exhaustion active at its injected timestamp"
+            );
+        }
+        other => panic!("expected resolved fixed preview, got {other:?}"),
+    }
+}
+
+#[test]
+fn apply_preview_fresh_clears_stale_model_and_labels_no_effort_warnings() {
+    use rimz::agents::definition::SkippedPresetField;
+    use rimz::harness::plan::LaunchFinalizeWarning;
+
+    use crate::cli::agents_cmd::draft::PreviewWarning;
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    type_text(&mut state, "brain --tier junior");
+    let t0 = Instant::now();
+    let req = state.preview_request_needed().expect("req");
+    state.sync_preview_key(Some(req.key.clone()), t0);
+    let no_model_preview = fixtures::minimal_resolution_preview("codex", None, None);
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key,
+        seat: None,
+        outcome: PreviewOutcome::resolved(no_model_preview),
+        resolved_at: t0,
+    });
+    let entries = state.entries();
+    let draft = state.resolve_new_draft(&entries).expect("resolved draft");
+    assert_eq!(
+        draft.summary.effective_model_label, "",
+        "preview with model: None must clear stale model label"
+    );
+    assert!(
+        draft.summary.described_model.is_none(),
+        "preview with model: None must clear stale described_model"
+    );
+    assert_eq!(
+        draft.launch_summary.model, None,
+        "preview with model: None must clear stale launch_summary.model"
+    );
+    assert!(
+        draft.strip.contains("→ codex")
+            && !draft.strip.contains("opus")
+            && !draft.strip.contains("junior"),
+        "strip must show → codex without stale model: {:?}",
+        draft.strip
+    );
+
+    let mut profile_state = picker_test_state(None, FoldedHistory::default());
+    type_text(&mut profile_state, "brain");
+    let req_profile = profile_state.preview_request_needed().expect("req profile");
+    profile_state.sync_preview_key(Some(req_profile.key.clone()), t0);
+    profile_state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req_profile.key,
+        seat: None,
+        outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "codex", None, None,
+        )),
+        resolved_at: t0,
+    });
+    let profile_entries = profile_state.entries();
+    let profile_draft = profile_state
+        .resolve_new_draft(&profile_entries)
+        .expect("resolved profile draft");
+    assert_eq!(profile_draft.summary.effective_model_label, "");
+    assert!(profile_draft.summary.described_model.is_none());
+    assert_eq!(profile_draft.launch_summary.model, None);
+    assert!(
+        profile_draft.strip.contains("→ codex") && !profile_draft.strip.contains("opus"),
+        "strip must clear profile model when preview resolves model: None: {:?}",
+        profile_draft.strip
+    );
+
+    let mut effort_state = picker_test_state(None, FoldedHistory::default());
+    type_text(
+        &mut effort_state,
+        "brain --model gemini-pro-orchestrator --effort high",
+    );
+    let req2 = effort_state.preview_request_needed().expect("req2");
+    effort_state.sync_preview_key(Some(req2.key.clone()), t0);
+    let mut no_effort_preview =
+        fixtures::minimal_resolution_preview("antigravity", Some("gemini-pro-orchestrator"), None);
+    no_effort_preview.effort_asked = Some("high".to_owned());
+    no_effort_preview.warnings.push(PreviewWarning::Finalize(
+        LaunchFinalizeWarning::SkippedField {
+            profile: "brainstormer".to_owned(),
+            agent: "antigravity",
+            field: SkippedPresetField::Effort {
+                value: "high".to_owned(),
+                reason: Some("model takes no effort"),
+            },
+        },
+    ));
+    effort_state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req2.key,
+        seat: None,
+        outcome: PreviewOutcome::resolved(no_effort_preview),
+        resolved_at: t0,
+    });
+    let entries2 = effort_state.entries();
+    let draft2 = effort_state
+        .resolve_new_draft(&entries2)
+        .expect("resolved draft2");
+    let effort_row = draft2
+        .form
+        .rows
+        .iter()
+        .find(|row| row.field == Some(FormField::Effort))
+        .expect("effort row");
+    let effort_text: String = effort_row
+        .segments
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(
+        effort_text, "takes no effort ⚠",
+        "asked effort on a no-effort model must read takes no effort ⚠, not provider default"
+    );
+    assert_eq!(effort_row.mark.as_deref(), Some("← high"));
+}
+
+#[test]
+fn team_where_picker_empty_filter_canonicalizes_live_lane_name() {
+    let mut s = setup();
+    s.teams = vec![forge_team_spec()];
+    let mut state = PaletteState::new(Mode::New, None, "room").with_launch(s);
+    let live_card = actions_test_card(
+        "agent:forge-coder",
+        2,
+        "@coder",
+        "feat-auth",
+        CardPlace::Worktree {
+            name: "feat-auth".to_owned(),
+            path: PathBuf::from("/project-worktrees/feat-auth"),
+        },
+        Some(CardCohort {
+            team: "forge".to_owned(),
+            lane: Some("feat-auth".to_owned()),
+            live_roles: vec!["coder".to_owned()],
+            live_ordinals: vec![0],
+            live_count: 1,
+        }),
+    );
+    state.refresh(vec![live_card], true);
+    type_text(&mut state, "forge -w feat/auth");
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(state.field.as_ref().map(|f| f.kind), Some(FormField::Where));
+    let entries = state.entries();
+    let (_, picker) = state.resolve_new_draft_and_picker(&entries);
+    let picker = picker.expect("where picker");
+    let has_duplicate_new = picker.rows.iter().any(|row| {
+        matches!(
+            row,
+            super::picker::PickerDisplayRow::Where { label, .. }
+                if label == "+ new worktree feat/auth"
+        )
+    });
+    assert!(
+        !has_duplicate_new,
+        "empty-filter team where picker must not duplicate live lane as + new worktree: {:?}",
+        picker.rows
+    );
+    let has_checked_lane = picker.rows.iter().any(|row| {
+        matches!(
+            row,
+            super::picker::PickerDisplayRow::Where { label, checked: true, .. }
+                if label == "feat-auth"
+        )
+    });
+    assert!(
+        has_checked_lane,
+        "live lane feat-auth must be checked under FORGE RUNS HERE: {:?}",
+        picker.rows
+    );
+}
+
+#[test]
+fn apply_text_field_to_query_team_drops_agents_launch_prefix() {
+    let mut s = setup();
+    s.teams = vec![forge_team_spec()];
+    let mut state = launch_state(s, None);
+    type_text(&mut state, "rimz agents launch ");
+    let entries = state.entries();
+    let team_pos = entries
+        .iter()
+        .position(|entry| entry.id == "team:forge")
+        .expect("forge team row");
+    state.selected = team_pos;
+
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut state, "hello");
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.query, "+forge hello",
+        "team prompt edit under agents launch prefix must preserve team and prompt"
+    );
+
+    let team = forge_team_spec();
+    let selected = super::model::SelectedNewRow::Team(&team);
+    assert_eq!(
+        super::picker::apply_text_field_to_query(
+            "rimz agents launch -w feature",
+            FormField::Prompt,
+            "hello",
+            &selected,
+        ),
+        "forge -w feature hello"
+    );
+    assert_eq!(
+        super::picker::apply_text_field_to_query(
+            "rimz agents launch forge",
+            FormField::Prompt,
+            "hello",
+            &selected,
+        ),
+        "forge hello"
+    );
+    assert_eq!(
+        super::picker::apply_text_field_to_query(
+            "rimz teams launch ",
+            FormField::Prompt,
+            "hello",
+            &selected,
+        ),
+        "rimz teams launch forge hello"
+    );
 }

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use rimz::agents::definition::PermissionMode;
-use rimz::agents::{EffortAuthority, ModelCatalog, ModelEntry};
+use rimz::agents::{EffortAuthority, ModelCatalog, ModelEntry, TierSkipReason};
 use rimz::config::tiers::ModelTier;
 use rimz::config::{
     CombinationFields, CombinationKey, HarnessRefusal, HarnessTarget, HarnessTargetKind,
@@ -320,7 +320,7 @@ pub(super) struct PreviewEnv {
     pub(super) repo_root: Option<PathBuf>,
     pub(super) runtime_paths: RuntimePaths,
     pub(super) state_paths: StatePaths,
-    pub(super) now: Timestamp,
+    pub(super) now: Option<Timestamp>,
 }
 
 struct PreviewShared {
@@ -403,7 +403,7 @@ impl PreviewWorker {
                     lane: lane.as_ref(),
                     cwd: &env.project_root,
                     repo_root: env.repo_root.as_deref(),
-                    now: env.now,
+                    now: env.now.unwrap_or_else(Timestamp::now),
                 };
                 return match draft.preview_seat(role, &ctx) {
                     Ok(preview) => PreviewOutcome::Resolved(Box::new(preview)),
@@ -433,7 +433,7 @@ impl PreviewWorker {
                 lane: lane.as_ref(),
                 cwd: &env.project_root,
                 repo_root: env.repo_root.as_deref(),
-                now: env.now,
+                now: env.now.unwrap_or_else(Timestamp::now),
             };
             match draft.preview(&ctx) {
                 Ok(preview) => PreviewOutcome::Resolved(Box::new(preview)),
@@ -592,11 +592,13 @@ impl PreviewWorker {
             self.dispatch_batch_now(requests);
             return;
         }
-        let changed = self
+        if let Some(existing) = self
             .scheduled
-            .as_ref()
-            .is_none_or(|existing| existing.key != key);
-        if changed {
+            .as_mut()
+            .filter(|existing| existing.key == key)
+        {
+            existing.requests = requests;
+        } else {
             let (lock, _) = &*self.shared;
             let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
             guard.pending.retain(|p| p.key == key);
@@ -635,7 +637,11 @@ impl PreviewWorker {
                 .pending
                 .iter()
                 .any(|p| p.key == req.key && p.seat == req.seat);
-            if !in_flight && !already_pending {
+            let already_completed = guard
+                .completed
+                .iter()
+                .any(|(done_key, done_seat, _)| done_key == &req.key && done_seat == &req.seat);
+            if !in_flight && !already_pending && !already_completed {
                 guard.pending.push_back(req);
                 pushed = true;
             }
@@ -696,6 +702,16 @@ impl PreviewWorker {
         let mut changed = false;
         let mut launch = None;
         for (key, seat, outcome) in completed {
+            if let Some(scheduled) = self
+                .scheduled
+                .as_mut()
+                .filter(|scheduled| scheduled.key == key)
+            {
+                scheduled.requests.retain(|req| req.seat != seat);
+                if scheduled.requests.is_empty() {
+                    self.scheduled = None;
+                }
+            }
             match state.apply_preview_result_checked(PreviewResult {
                 key,
                 seat,
@@ -719,6 +735,11 @@ impl PreviewWorker {
         if pending.is_empty() {
             let (lock, _) = &*self.shared;
             let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+            if let Some(last) = self.last_dispatched.as_ref()
+                && guard.pin_queue.iter().any(|queued| &queued.key == last)
+            {
+                self.last_dispatched = None;
+            }
             guard.pin_queue.clear();
             return;
         }
@@ -727,11 +748,19 @@ impl PreviewWorker {
         }
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+        let mut dropped_last = false;
         guard.pin_queue.retain(|queued| {
-            pending
+            let keep = pending
                 .iter()
-                .any(|req| req.key == queued.key && req.seat == queued.seat)
+                .any(|req| req.key == queued.key && req.seat == queued.seat);
+            if !keep && self.last_dispatched.as_ref() == Some(&queued.key) {
+                dropped_last = true;
+            }
+            keep
         });
+        if dropped_last {
+            self.last_dispatched = None;
+        }
         let mut pushed = false;
         for req in pending {
             let tracked = (guard.in_flight_key.as_ref() == Some(&req.key)
@@ -3707,7 +3736,19 @@ fn warning_same_for_revalidation(a: &PreviewWarning, b: &PreviewWarning) -> bool
                 reason: rb,
                 ..
             },
-        ) => la == lb && ra == rb,
+        ) => {
+            la == lb
+                && match (ra, rb) {
+                    (
+                        TierSkipReason::DailyCap { window: wa, .. },
+                        TierSkipReason::DailyCap { window: wb, .. },
+                    ) => {
+                        TierSkipReason::cap_window_label(*wa)
+                            == TierSkipReason::cap_window_label(*wb)
+                    }
+                    _ => ra == rb,
+                }
+        }
         _ => a == b,
     }
 }
@@ -3965,6 +4006,10 @@ fn apply_preview_fresh(
         projected.summary.described_model = Some(catalog.describe(&resolved_model_label));
         projected.summary.effective_model_label = resolved_model_label.clone();
         projected.launch_summary.model = model_differs.then(|| resolved_model_label.clone());
+    } else {
+        projected.summary.described_model = None;
+        projected.summary.effective_model_label.clear();
+        projected.launch_summary.model = None;
     }
 
     let effort_status = projected
@@ -3989,6 +4034,9 @@ fn apply_preview_fresh(
         } else {
             let mut segs = match preview.effort.as_deref() {
                 Some(eff) => vec![FormSegment::body(eff)],
+                None if effort_status == EffortAuthority::None => {
+                    vec![FormSegment::muted("takes no effort")]
+                }
                 None => vec![FormSegment::muted("provider default")],
             };
             if has_effort_warn {

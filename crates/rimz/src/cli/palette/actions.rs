@@ -236,6 +236,26 @@ impl CardActionsState {
         }
     }
 
+    pub(super) fn update_card(&mut self, updated: Candidate) {
+        let old_team = self.card.cohort.as_ref().map(|cohort| cohort.team.as_str());
+        let new_team = updated.cohort.as_ref().map(|cohort| cohort.team.as_str());
+        match new_team {
+            Some(team)
+                if old_team != Some(team)
+                    || matches!(self.team_load, TeamSeatLoadState::NotNeeded) =>
+            {
+                self.team_load = TeamSeatLoadState::Loading {
+                    team: team.to_owned(),
+                };
+            }
+            Some(_) => {}
+            None => {
+                self.team_load = TeamSeatLoadState::NotNeeded;
+            }
+        }
+        self.card = updated;
+    }
+
     pub(super) fn apply_load(&mut self, team: &str, outcome: TeamSeatLoadOutcome) -> bool {
         let expected = self.card.cohort.as_ref().map(|cohort| cohort.team.as_str());
         if expected != Some(team) {

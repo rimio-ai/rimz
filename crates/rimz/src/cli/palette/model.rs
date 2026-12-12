@@ -34,10 +34,10 @@ use super::launch::{
     resolve_cwd_path, split_new_query,
 };
 use super::new_draft::{
-    DefaultPlace, DraftBlock, DraftParser, DraftSummary, LaunchingSummary, NewDraftView,
-    OwnedPlace, PreviewKey, PreviewOutcome, PreviewRequest, PreviewResult, PreviewState,
-    PreviewTrigger, PreviewViewState, REVALIDATION_TIMEOUT, ResolveInput, first_unseen_warning,
-    format_revalidation_warning, resolve_new_draft,
+    DefaultPlace, DraftBlock, DraftParser, DraftSummary, LaunchingSummary, LaunchingVerb,
+    NewDraftView, OwnedPlace, PreviewKey, PreviewOutcome, PreviewRequest, PreviewResult,
+    PreviewState, PreviewTrigger, PreviewViewState, REVALIDATION_TIMEOUT, ResolveInput,
+    first_unseen_warning, format_revalidation_warning, resolve_new_draft,
 };
 use super::picker::{
     ActiveField, FormField, PickerChoice, PickerContext, PickerView, apply_choice_to_query,
@@ -1160,7 +1160,7 @@ impl BodyTakeover {
     }
 }
 
-fn strip_existing_flag(raw: &str) -> String {
+pub(super) fn strip_existing_flag(raw: &str) -> String {
     let lexed = lex_spanned(raw);
     let words = &lexed.words;
     let mut drop_ranges: Vec<(usize, usize)> = Vec::new();
@@ -1315,6 +1315,7 @@ pub(super) struct PaletteState {
     launch: LaunchDataState,
     launch_exec: LaunchExecState,
     revalidation: Option<RevalidationState>,
+    skip_next_revalidation: bool,
     new_warning_ack: Option<NewWarningAck>,
     repeat_args: Option<Vec<String>>,
     seeded_room_checkout: bool,
@@ -1353,6 +1354,7 @@ impl PaletteState {
             launch: LaunchDataState::default(),
             launch_exec: LaunchExecState::Idle,
             revalidation: None,
+            skip_next_revalidation: false,
             new_warning_ack: None,
             repeat_args: None,
             seeded_room_checkout: false,
@@ -1701,6 +1703,7 @@ impl PaletteState {
     }
 
     pub(super) fn request_launch(&mut self, now: Instant) -> RevalidationDecision {
+        let skip_revalidation = std::mem::take(&mut self.skip_next_revalidation);
         if self.mode() != Mode::New || self.launch.is_loading() || self.is_launching() {
             return RevalidationDecision::Blocked;
         }
@@ -1769,7 +1772,7 @@ impl PaletteState {
             args: action.args,
             summary: draft.launch_summary,
         };
-        if draft.preview_requests.is_empty() {
+        if skip_revalidation || draft.preview_requests.is_empty() {
             self.new_warning_ack = None;
             return RevalidationDecision::Launch(pending);
         }
@@ -2534,7 +2537,7 @@ impl PaletteState {
             let preview_raw =
                 apply_text_field_to_query(raw, FormField::Prompt, editor.area.text(), &selected);
             let (preview_filter, preview_rest) = split_new_query(&preview_raw);
-            let preview_omit = false;
+            let preview_omit = self.seeded_room_checkout;
             let preview = if preview_filter == filter
                 && preview_rest.trim_end() == rest.trim_end()
                 && preview_omit == base_omit
@@ -2609,13 +2612,14 @@ impl PaletteState {
             raw.to_owned()
         };
         let (preview_filter, preview_rest) = split_new_query(&preview_raw);
-        let preview_omit = base_omit
-            && !active.touched
-            && !(active.kind == FormField::Where
-                && !matches!(
-                    picker.selected_choice(),
-                    Some(PickerChoice::WhereRoot) | None
-                ));
+        let where_leaves_root = active.kind == FormField::Where
+            && !matches!(
+                picker.selected_choice(),
+                Some(PickerChoice::WhereRoot) | None
+            );
+        let preview_omit = (self.seeded_room_checkout
+            || (self.repeat_args.is_some() && !active.touched))
+            && !where_leaves_root;
         let mut preview = if preview_filter == filter
             && preview_rest.trim_end() == rest.trim_end()
             && preview_omit == base_omit
@@ -2883,6 +2887,7 @@ impl PaletteState {
         page_size: usize,
         now: Option<Instant>,
     ) -> KeyOutcome {
+        self.skip_next_revalidation = false;
         let in_burst = match (now, self.last_key_at) {
             (Some(at), Some(prev)) => at.saturating_duration_since(prev) <= PASTE_BURST_WINDOW,
             _ => false,
@@ -3123,6 +3128,16 @@ impl PaletteState {
     }
 
     fn handle_list_burst_enter(&mut self) -> KeyOutcome {
+        if self.mode() != Mode::New {
+            self.burst_anchor = None;
+            self.input_mode = InputMode::Typing;
+            self.type_char(' ');
+            return KeyOutcome::Continue;
+        }
+        let saved_query = self.query.clone();
+        let saved_cursor = self.cursor;
+        let saved_selected = self.selected;
+        let saved_scroll = self.scroll;
         let mut prefix = String::new();
         let mut return_mode = self.input_mode;
         if let Some(anchor) = self.burst_anchor.take() {
@@ -3143,11 +3158,14 @@ impl PaletteState {
                 return_mode = anchor.input_mode;
             }
         }
-        if self.mode() != Mode::New {
-            return KeyOutcome::Continue;
-        }
         let entries = self.entries();
         let Some(base) = self.resolve_committed_new_draft(&entries) else {
+            self.query = saved_query;
+            self.cursor = saved_cursor;
+            self.selected = saved_selected;
+            self.scroll = saved_scroll;
+            self.input_mode = InputMode::Typing;
+            self.type_char(' ');
             return KeyOutcome::Continue;
         };
         let existing = base.summary.prompt.as_deref().unwrap_or("");
@@ -3975,13 +3993,10 @@ impl PaletteState {
                                 return KeyOutcome::Continue;
                             }
                             self.close_takeover();
-                            let target = fallback_args
-                                .get(2)
-                                .cloned()
-                                .unwrap_or_else(|| name.clone());
+                            let summary = self.retry_fresh_summary(&fallback_args, &name);
                             return KeyOutcome::ResumeLaunch(Box::new(PendingLaunch {
                                 args: fallback_args,
-                                summary: LaunchingSummary::for_continue(target, name),
+                                summary,
                             }));
                         }
                         if self.launch.is_loading() {
@@ -4001,6 +4016,7 @@ impl PaletteState {
                         self.close_takeover();
                         self.commit_raw_query(updated_raw, None);
                         if self.selected_action().is_some() {
+                            self.skip_next_revalidation = true;
                             KeyOutcome::Activate
                         } else {
                             KeyOutcome::Continue
@@ -4009,6 +4025,30 @@ impl PaletteState {
                 }
             }
             _ => KeyOutcome::Continue,
+        }
+    }
+
+    fn retry_fresh_summary(&self, args: &[String], worktree_name: &str) -> LaunchingSummary {
+        let root = self
+            .launch
+            .ready()
+            .map_or_else(|| Path::new(worktree_name), |setup| setup.root.as_path());
+        let cmd = command_line(args);
+        if args.first().map(String::as_str) == Some("teams") {
+            if let TeamDraftParse::Ready(draft) = TeamDraft::parse(&cmd) {
+                return LaunchingSummary::from_team_draft(&draft, root);
+            }
+        } else if args.first().map(String::as_str) == Some("agents")
+            && let DraftParse::Ready(draft) = LaunchDraft::parse(&cmd)
+        {
+            return LaunchingSummary::from_draft(&draft, root);
+        }
+        LaunchingSummary {
+            profile: worktree_name.to_owned(),
+            model: None,
+            place: worktree_name.to_owned(),
+            short_place: worktree_name.to_owned(),
+            verb: LaunchingVerb::Launch,
         }
     }
 
@@ -5393,7 +5433,7 @@ impl PaletteState {
             let refreshed_id = same_card(&previous, &self.cards, &actions.card.id)
                 .unwrap_or_else(|| actions.card.id.clone());
             if let Some(updated) = self.cards.iter().find(|card| card.id == refreshed_id) {
-                actions.card = updated.clone();
+                actions.update_card(updated.clone());
             }
         }
         if self.is_direct_esc_close() {
