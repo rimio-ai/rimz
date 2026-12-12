@@ -120,7 +120,7 @@ pub(super) fn team_seat_command(team: &str, role: &str, worktree: Option<&str>) 
     args
 }
 
-pub(in crate::cli) fn resume_command(
+fn resume_command(
     reference: &str,
     team_role: Option<(&str, &str)>,
     worktree: Option<&str>,
