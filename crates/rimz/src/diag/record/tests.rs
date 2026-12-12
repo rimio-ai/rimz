@@ -1873,3 +1873,70 @@ fn legacy_agent_override_discarded_round_trips_as_info_and_keys_per_agent() {
     };
     assert_ne!(decoded.identity_key(), other_agent.identity_key());
 }
+
+#[test]
+fn loop_project_tasks_failed_round_trips_as_warning_for_refused_rows_and_load_errors() {
+    let refused_wire = serde_json::json!({
+        "kind": "loop_project_tasks_failed",
+        "project_root": "/repo",
+        "refused_rows": {
+            "bad-row": "task `bad-row` must repeat"
+        },
+    });
+    let refused =
+        serde_json::from_value::<DiagEvent>(refused_wire.clone()).expect("decode refused rows");
+    assert_eq!(serde_json::to_value(&refused).unwrap(), refused_wire);
+    assert_eq!(refused.severity(), DiagSeverity::Warn);
+    assert_eq!(refused.kind_name(), "loop_project_tasks_failed");
+    assert_eq!(refused.family(), "loop_project_tasks_failed");
+    assert!(refused.summary().contains("/repo"), "{}", refused.summary());
+    assert!(
+        refused.summary().contains("bad-row") && refused.summary().contains("must repeat"),
+        "{}",
+        refused.summary()
+    );
+
+    let load_wire = serde_json::json!({
+        "kind": "loop_project_tasks_failed",
+        "project_root": "/repo",
+        "load_error": "invalid TOML",
+    });
+    let load = serde_json::from_value::<DiagEvent>(load_wire.clone()).expect("decode load error");
+    assert_eq!(serde_json::to_value(&load).unwrap(), load_wire);
+    assert_eq!(load.severity(), DiagSeverity::Warn);
+    assert_eq!(load.kind_name(), "loop_project_tasks_failed");
+    assert_eq!(load.family(), "loop_project_tasks_failed");
+    assert!(
+        load.summary().contains("/repo") && load.summary().contains("invalid TOML"),
+        "{}",
+        load.summary()
+    );
+    assert_ne!(refused.identity_key(), load.identity_key());
+
+    let other_root = DiagEvent::LoopProjectTasksFailed {
+        project_root: PathBuf::from("/other"),
+        load_error: Some("invalid TOML".into()),
+        refused_rows: BTreeMap::new(),
+    };
+    assert_ne!(load.identity_key(), other_root.identity_key());
+}
+
+#[test]
+fn loop_project_tasks_failed_summary_escapes_control_chars_and_newlines() {
+    let event = DiagEvent::LoopProjectTasksFailed {
+        project_root: PathBuf::from("/repo"),
+        load_error: Some("bad\u{1b}[31m\nFORGED".into()),
+        refused_rows: BTreeMap::from([("x\u{1b}[2J\nFAKE".into(), "reason\u{1b}[2J\nLINE".into())]),
+    };
+    let summary = event.summary();
+    assert!(!summary.contains('\u{1b}'), "raw ESC leaked: {summary:?}");
+    assert!(!summary.contains('\n'), "raw newline leaked: {summary:?}");
+    assert!(
+        summary.contains(r"refused `x\u{1b}[2J\nFAKE`: reason\u{1b}[2J\nLINE"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains(r"load failed: bad\u{1b}[31m\nFORGED"),
+        "{summary}"
+    );
+}

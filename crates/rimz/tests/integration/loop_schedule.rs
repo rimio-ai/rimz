@@ -2822,6 +2822,303 @@ fn external_tick_discovers_a_trusted_project_without_a_workspace_record() {
 }
 
 #[test]
+fn external_tick_records_and_deduplicates_repo_task_failures_while_firing_healthy_siblings() {
+    let env = Env::new();
+    let project = env.home_root.join("broken-repo-tasks");
+    std::fs::create_dir(&project).expect("project root");
+    let healthy_config =
+        "[tasks.idle]\ncron = \"0 0 1 1 *\"\nargs = [\"true\"]\ntimeout = \"1m\"\n";
+    let with_one_refused = format!(
+        "{healthy_config}\n[tasks.bad-one]\nwhen = [\"pr[x]=merged\"]\nargs = [\"true\"]\ntimeout = \"1m\"\n"
+    );
+    env.write_config(&project, &with_one_refused);
+    loop_ok(
+        &env,
+        &["--root", project.to_str().unwrap(), "trust", "grant"],
+    );
+
+    let config_path = project.join(".rimz/config.toml");
+    let state = env.state_path_for(&project);
+    let diag_path =
+        rimz::diag::DiagSink::under(state.root.clone(), state.workspace_id.clone(), "", None)
+            .log_path()
+            .expect("diag log path");
+    let failure_marker = state.cache_dir.join("loop-project-task-failures.toml");
+
+    let status_out = env
+        .rimz()
+        .args(["loop", "timer", "status"])
+        .output()
+        .expect("loop timer status");
+    assert!(
+        status_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status_out.stderr)
+    );
+    assert!(
+        !diag_path.exists() && !failure_marker.exists(),
+        "status reads must write neither diagnostic nor failure marker"
+    );
+
+    let read_failure_records = |path: &Path| -> Vec<serde_json::Value> {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        text.lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|record| record["event"]["kind"] == "loop_project_tasks_failed")
+            .collect()
+    };
+
+    loop_ok(&env, &["loop", "tick"]);
+
+    let first = read_failure_records(&diag_path);
+    assert_eq!(
+        first.len(),
+        1,
+        "expected one record after first tick: {first:?}"
+    );
+    assert_eq!(first[0]["severity"], "warn", "{first:?}");
+    assert_eq!(
+        first[0]["event"]["project_root"],
+        json!(canonical(&project)),
+        "{first:?}"
+    );
+    assert!(
+        first[0]["event"]["refused_rows"]["bad-one"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("must repeat")),
+        "{first:?}"
+    );
+    assert!(
+        failure_marker.exists(),
+        "expected timer marker at {}",
+        failure_marker.display()
+    );
+
+    loop_ok(&env, &["loop", "tick"]);
+    let second = read_failure_records(&diag_path);
+    assert_eq!(
+        second.len(),
+        1,
+        "unchanged failure must not append a second record: {second:?}"
+    );
+
+    let with_two_refused = format!(
+        "{with_one_refused}\n[tasks.bad-two]\ncron = \"not a cron\"\nargs = [\"true\"]\ntimeout = \"1m\"\n"
+    );
+    std::fs::write(&config_path, &with_two_refused).expect("write two refused");
+    loop_ok(&env, &["loop", "tick"]);
+    let changed = read_failure_records(&diag_path);
+    assert_eq!(
+        changed.len(),
+        2,
+        "changed failure must append one new record: {changed:?}"
+    );
+    assert!(
+        changed[1]["event"]["refused_rows"]["bad-one"].is_string()
+            && changed[1]["event"]["refused_rows"]["bad-two"].is_string(),
+        "{changed:?}"
+    );
+
+    std::fs::write(&config_path, healthy_config).expect("restore healthy config");
+    loop_ok(&env, &["loop", "tick"]);
+    assert!(
+        !failure_marker.exists(),
+        "clean load must clear failure marker"
+    );
+    assert_eq!(
+        read_failure_records(&diag_path).len(),
+        2,
+        "clean load must not append a record"
+    );
+
+    std::fs::write(&config_path, &with_one_refused).expect("re-break config");
+    loop_ok(&env, &["loop", "tick"]);
+    assert_eq!(
+        read_failure_records(&diag_path).len(),
+        3,
+        "recurrence after clean load must record again"
+    );
+
+    let broken_file_project = env.home_root.join("broken-toml-project");
+    std::fs::create_dir(&broken_file_project).expect("broken toml project root");
+    env.write_config(
+        &broken_file_project,
+        "[tasks.ok]\ncron = \"0 * * * *\"\nargs = [\"true\"]\ntimeout = \"1m\"\n",
+    );
+    loop_ok(
+        &env,
+        &[
+            "--root",
+            broken_file_project.to_str().unwrap(),
+            "trust",
+            "grant",
+        ],
+    );
+    std::fs::write(
+        broken_file_project.join(".rimz/config.toml"),
+        "[tasks\nbroken = true\n",
+    )
+    .expect("corrupt config");
+    let broken_state = env.state_path_for(&broken_file_project);
+    let broken_diag = rimz::diag::DiagSink::under(
+        broken_state.root.clone(),
+        broken_state.workspace_id.clone(),
+        "",
+        None,
+    )
+    .log_path()
+    .expect("broken diag log path");
+    let broken_marker = broken_state
+        .cache_dir
+        .join("loop-project-task-failures.toml");
+
+    loop_ok(&env, &["loop", "tick"]);
+    let whole_file = read_failure_records(&broken_diag);
+    assert_eq!(
+        whole_file.len(),
+        1,
+        "whole-file load failure must record once: {whole_file:?}"
+    );
+    assert_eq!(
+        whole_file[0]["event"]["project_root"],
+        json!(canonical(&broken_file_project)),
+        "{whole_file:?}"
+    );
+    assert!(
+        whole_file[0]["event"]["load_error"]
+            .as_str()
+            .is_some_and(|detail| !detail.is_empty()),
+        "{whole_file:?}"
+    );
+    assert!(broken_marker.exists());
+    assert!(!broken_state.workspace_record.exists());
+
+    loop_ok(&env, &["loop", "tick"]);
+    assert_eq!(
+        read_failure_records(&broken_diag).len(),
+        1,
+        "whole-file failure must deduplicate on next tick"
+    );
+
+    let doctor_out = env
+        .rimz()
+        .args([
+            "--root",
+            broken_file_project.to_str().unwrap(),
+            "doctor",
+            "--json",
+        ])
+        .output()
+        .expect("doctor on pre-room broken project");
+    assert!(
+        doctor_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&doctor_out.stderr)
+    );
+    let doctor_report: serde_json::Value =
+        serde_json::from_slice(&doctor_out.stdout).expect("doctor json");
+    let incidents = doctor_report["diagnostics"]["incidents"]
+        .as_array()
+        .unwrap_or_else(|| panic!("expected diagnostics incidents: {doctor_report}"));
+    assert!(
+        incidents
+            .iter()
+            .any(|incident| incident["kind"] == "loop_project_tasks_failed"),
+        "doctor should read pre-room timer diagnostic: {doctor_report}"
+    );
+
+    if which::which("tmux").is_ok() || which::which("zellij").is_ok() {
+        let sibling_project = env.home_root.join("sibling-fires-project");
+        std::fs::create_dir(&sibling_project).expect("sibling project root");
+        let ran_marker = sibling_project.join("healthy-sibling-ran");
+        let output = env
+            .rimz()
+            .current_dir(&sibling_project)
+            .args([
+                "loop",
+                "add",
+                "good-tick",
+                "--project",
+                "--cron",
+                "* * * * *",
+                "--",
+                "sh",
+                "-c",
+                &format!("touch {}", ran_marker.display()),
+            ])
+            .output()
+            .expect("add healthy project task");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let prior = Timestamp::now() - SignedDuration::from_mins(2);
+        let mut arming = read_loop_arming(&env);
+        arming
+            .get_mut(&project_task_key(&sibling_project, "good-tick"))
+            .expect("good-tick arming")
+            .at = Some(prior);
+        write_loop_arming(&env, &arming);
+        write_loop_fire_state_for_root(
+            &env,
+            &sibling_project,
+            BTreeMap::from([("good-tick".to_owned(), prior)]),
+        );
+        let sibling_config = sibling_project.join(".rimz/config.toml");
+        let base = std::fs::read_to_string(&sibling_config).expect("read sibling config");
+        std::fs::write(
+            &sibling_config,
+            format!(
+                "{base}\n[tasks.bad-sibling]\nwhen = [\"pr[x]=merged\"]\nargs = [\"true\"]\ntimeout = \"1m\"\n\n[tasks.sync]\ncron = \"0 * * * *\"\nargs = [\"true\"]\n"
+            ),
+        )
+        .expect("write sibling refused row");
+        loop_ok(
+            &env,
+            &[
+                "--root",
+                sibling_project.to_str().unwrap(),
+                "trust",
+                "grant",
+            ],
+        );
+
+        loop_ok(&env, &["loop", "tick"]);
+        wait_for_path(&ran_marker);
+        let sibling_state = env.state_path_for(&sibling_project);
+        let sibling_diag = rimz::diag::DiagSink::under(
+            sibling_state.root.clone(),
+            sibling_state.workspace_id.clone(),
+            "",
+            None,
+        )
+        .log_path()
+        .expect("sibling diag log path");
+        let sibling_records = read_failure_records(&sibling_diag);
+        assert_eq!(
+            sibling_records.len(),
+            1,
+            "sibling project should record refused row while firing healthy task: {sibling_records:?}"
+        );
+        assert!(
+            sibling_records[0]["event"]["refused_rows"]["bad-sibling"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("must repeat")),
+            "{sibling_records:?}"
+        );
+        assert!(
+            sibling_records[0]["event"]["refused_rows"]["sync"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("timeout")),
+            "{sibling_records:?}"
+        );
+    }
+}
+
+#[test]
 fn malformed_instances_fail_reads_and_survive_adds() {
     let env = Env::new();
     let path = loop_instances_path(&env);

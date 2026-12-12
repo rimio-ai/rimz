@@ -371,10 +371,8 @@ pub fn frames_dir_under(state_root: &Path) -> PathBuf {
     )
 }
 
-pub fn recent_records(workspace_id: WorkspaceId) -> Option<(PathBuf, Vec<DiagEnvelope>)> {
-    let path = crate::StatePaths::for_workspace(workspace_id)
-        .ok()?
-        .audit_path(DIAG_LOG_NAME);
+pub fn recent_records(state: &crate::StatePaths) -> (PathBuf, Vec<DiagEnvelope>) {
+    let path = state.audit_path(DIAG_LOG_NAME);
     let mut records = Vec::new();
     crate::disk::rotating::visit_records(&path, |record: DiagEnvelope| {
         if record.is_current_version() {
@@ -382,7 +380,7 @@ pub fn recent_records(workspace_id: WorkspaceId) -> Option<(PathBuf, Vec<DiagEnv
         }
     });
     records.sort_by_key(|record| record.at_ms);
-    Some((path, records))
+    (path, records)
 }
 
 fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
@@ -607,7 +605,7 @@ mod tests {
         )
         .unwrap();
 
-        let (returned_path, records) = recent_records(workspace_id).unwrap();
+        let (returned_path, records) = recent_records(&state);
         assert_eq!(returned_path, live_path);
         assert_eq!(
             records

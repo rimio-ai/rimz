@@ -1,10 +1,12 @@
 //! Opt-in operating-system timer for loop roots without an open room.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use jiff::ZonedDateTime;
+use jiff::{Timestamp, ZonedDateTime};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use rimz::disk::atomic::write_bytes_atomically;
 use rimz::disk::paths::RuntimePaths;
@@ -96,14 +98,30 @@ pub(super) enum TimerErr {
 
 type Result<T> = std::result::Result<T, TimerErr>;
 
+const PROJECT_TASK_FAILURE_MARKER: &str = "loop-project-task-failures.toml";
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ProjectTaskFailureMarker {
+    reported_hash: String,
+    reported_at: Timestamp,
+}
+
 pub(super) fn tick(now: &ZonedDateTime) -> Result<()> {
     let host = detect_host(
         std::env::var_os("INVOCATION_ID").is_some(),
         which::which("systemd-run").is_ok(),
         user_manager_reachable,
     )?;
-    for root in task_roots() {
-        let state = match rimz::StatePaths::for_project_root(&root) {
+    let active_roots = task_roots();
+    let granted_roots: BTreeSet<PathBuf> = match rimz::trust::granted_roots() {
+        Ok(roots) => roots.into_iter().collect(),
+        Err(err) => {
+            tracing::warn!(error = %err, "loop tick could not enumerate trusted project roots");
+            BTreeSet::new()
+        }
+    };
+    for root in active_roots.union(&granted_roots) {
+        let state = match rimz::StatePaths::for_project_root(root) {
             Ok(state) => state,
             Err(err) => {
                 tracing::warn!(root = %root.display(), error = %err, "loop tick could not resolve state paths");
@@ -130,6 +148,12 @@ pub(super) fn tick(now: &ZonedDateTime) -> Result<()> {
         if runtime_is_open(&runtime) {
             continue;
         }
+        if granted_roots.contains(root) {
+            report_project_task_failures(root, &state);
+        }
+        if !active_roots.contains(root) {
+            continue;
+        }
         let prepared = if existing_room {
             runtime.ensure_dirs()
         } else {
@@ -139,9 +163,118 @@ pub(super) fn tick(now: &ZonedDateTime) -> Result<()> {
             tracing::warn!(root = %root.display(), error = %err, "loop tick could not prepare runtime paths");
             continue;
         }
-        rimz::harness::schedule::fire::fire_due_tasks(&runtime, Some(&root), now, host, None);
+        rimz::harness::schedule::fire::fire_due_tasks(&runtime, Some(root), now, host, None);
     }
     Ok(())
+}
+
+fn report_project_task_failures(root: &Path, state: &rimz::StatePaths) {
+    let marker_path = state.cache_dir.join(PROJECT_TASK_FAILURE_MARKER);
+    let failures =
+        rimz::config::effective::project_task_failures(root, &rimz::disk::paths::rimz_home());
+    if failures.load_error.is_none() && failures.refused_rows.is_empty() {
+        clear_project_task_failure_marker(&marker_path);
+        return;
+    }
+    let hash = project_task_failure_hash(failures.load_error.as_deref(), &failures.refused_rows);
+    if read_project_task_failure_marker(&marker_path)
+        .is_some_and(|marker| marker.reported_hash == hash)
+    {
+        return;
+    }
+    let session_name = rimz::workspace::record::read(&state.workspace_record)
+        .ok()
+        .map(|record| record.session_name)
+        .or_else(|| {
+            rimz::WorkspaceResolver::resolve(root, Some(root.to_path_buf()))
+                .ok()
+                .map(|workspace| workspace.session_name)
+        })
+        .unwrap_or_default();
+    let sink = rimz::diag::DiagSink::under(
+        state.root.clone(),
+        state.workspace_id.clone(),
+        &session_name,
+        None,
+    );
+    sink.emit(rimz::diag::record::DiagEvent::LoopProjectTasksFailed {
+        project_root: root.to_path_buf(),
+        load_error: failures.load_error,
+        refused_rows: failures.refused_rows,
+    });
+    let marker = ProjectTaskFailureMarker {
+        reported_hash: hash,
+        reported_at: Timestamp::now(),
+    };
+    match toml::to_string_pretty(&marker) {
+        Ok(text) => {
+            if let Err(err) = write_bytes_atomically(&marker_path, text.as_bytes()) {
+                tracing::warn!(
+                    path = %marker_path.display(),
+                    error = %err,
+                    "loop tick could not write project task failure marker"
+                );
+            }
+        }
+        Err(err) => {
+            tracing::warn!(
+                path = %marker_path.display(),
+                error = %err,
+                "loop tick could not serialize project task failure marker"
+            );
+        }
+    }
+}
+
+fn project_task_failure_hash(
+    load_error: Option<&str>,
+    refused_rows: &BTreeMap<String, String>,
+) -> String {
+    let payload = serde_json::json!({
+        "load_error": load_error,
+        "refused_rows": refused_rows,
+    });
+    format!(
+        "sha256:{}",
+        hex::encode(Sha256::digest(payload.to_string().as_bytes()))
+    )
+}
+
+fn read_project_task_failure_marker(path: &Path) -> Option<ProjectTaskFailureMarker> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => match toml::from_str::<ProjectTaskFailureMarker>(&text) {
+            Ok(marker) => Some(marker),
+            Err(err) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %err,
+                    "loop tick could not parse project task failure marker"
+                );
+                None
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "loop tick could not read project task failure marker"
+            );
+            None
+        }
+    }
+}
+
+fn clear_project_task_failure_marker(path: &Path) {
+    if let Err(err) = std::fs::remove_file(path)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(
+            path = %path.display(),
+            error = %err,
+            "loop tick could not clear project task failure marker"
+        );
+    }
 }
 
 fn detect_host(
