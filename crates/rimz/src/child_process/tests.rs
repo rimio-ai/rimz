@@ -26,6 +26,18 @@ fn stderr_tail_keeps_complete_lines_within_eight_kib() {
 }
 
 #[test]
+fn stderr_tail_re_trims_to_budget_when_lossy_utf8_expands() {
+    let mut tail = StderrTail::default();
+    let mut raw = vec![0xff; 3000];
+    raw.extend_from_slice(b"\nkept\n");
+    assert!(raw.len() <= TAIL_BYTES);
+    tail.append(&raw);
+    let text = tail.text();
+    assert!(text.len() <= TAIL_BYTES);
+    assert_eq!(text, "kept\n");
+}
+
+#[test]
 fn user_temp_env_follows_the_saved_tmpdir() {
     assert_eq!(user_temp_env(None, Some("CLAUDE_CODE_TMPDIR")), None);
     assert_eq!(
@@ -567,6 +579,43 @@ fn cleanup_mask_is_inherited_by_workers_and_restored_on_the_caller() {
             "provider spawn keeps its original {signal:?} mask"
         );
     }
+}
+
+#[test]
+fn cleanup_mask_is_inherited_by_spawned_children() {
+    use nix::sys::signal::Signal;
+
+    let child_sigblk = || {
+        let output = Command::new("cat")
+            .arg("/proc/self/status")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let status = String::from_utf8(output.stdout).unwrap();
+        let hex = status
+            .lines()
+            .find_map(|line| line.strip_prefix("SigBlk:"))
+            .unwrap()
+            .trim();
+        u64::from_str_radix(hex, 16).unwrap()
+    };
+    let mask_bits = [Signal::SIGHUP, Signal::SIGTERM, Signal::SIGINT]
+        .into_iter()
+        .fold(0u64, |bits, signal| bits | (1u64 << ((signal as u32) - 1)));
+
+    let mask = CleanupSignalMask::block().unwrap();
+    assert_eq!(
+        child_sigblk() & mask_bits,
+        mask_bits,
+        "spawned child must inherit blocked cleanup signals"
+    );
+    CleanupSignalMask::unblock().unwrap();
+    assert_eq!(
+        child_sigblk() & mask_bits,
+        0,
+        "unblocking before spawn must clear cleanup signals in child"
+    );
+    drop(mask);
 }
 
 #[test]
