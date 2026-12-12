@@ -134,26 +134,7 @@ pub(crate) fn create_dir_all_mode(path: &Path, mode: u32) -> Result<()> {
 }
 
 pub(crate) fn append_record_bytes_mode(path: &Path, line: &[u8], mode: u32) -> Result<()> {
-    let (mut file, created) = match OpenOptions::new()
-        .create_new(true)
-        .append(true)
-        .mode(mode)
-        .open(path)
-    {
-        Ok(file) => {
-            file.set_permissions(std::fs::Permissions::from_mode(mode))
-                .map_err(AtomicErr::io(path))?;
-            (file, true)
-        }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (
-            OpenOptions::new()
-                .append(true)
-                .open(path)
-                .map_err(AtomicErr::io(path))?,
-            false,
-        ),
-        Err(source) => return Err(AtomicErr::io(path)(source)),
-    };
+    let (mut file, created) = open_append_file(path, Some(mode))?;
     file.write_all(line).map_err(AtomicErr::io(path))?;
     if created {
         sync_parent_dir(path)?;
@@ -420,17 +401,50 @@ pub fn append_record_bytes(path: &Path, line: &[u8]) -> Result<()> {
     {
         std::fs::create_dir_all(parent).map_err(AtomicErr::io(parent))?;
     }
-    let first_create = !path.exists();
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(AtomicErr::io(path))?;
+    let (mut file, created) = open_append_file(path, None)?;
     file.write_all(line).map_err(AtomicErr::io(path))?;
-    if first_create {
+    if created {
         sync_parent_dir(path)?;
     }
     Ok(())
+}
+
+fn open_append_file(path: &Path, mode: Option<u32>) -> Result<(File, bool)> {
+    const MAX_RETRIES: usize = 64;
+    for _ in 0..MAX_RETRIES {
+        let mut create = OpenOptions::new();
+        create.create_new(true).append(true);
+        if let Some(mode) = mode {
+            create.mode(mode);
+        }
+        match create.open(path) {
+            Ok(file) => {
+                if let Some(mode) = mode {
+                    file.set_permissions(std::fs::Permissions::from_mode(mode))
+                        .map_err(AtomicErr::io(path))?;
+                }
+                return Ok((file, true));
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                match OpenOptions::new().append(true).open(path) {
+                    Ok(file) => return Ok((file, false)),
+                    Err(error)
+                        if error.kind() == io::ErrorKind::NotFound
+                            && !std::fs::symlink_metadata(path)
+                                .is_ok_and(|meta| meta.file_type().is_symlink()) =>
+                    {
+                        continue;
+                    }
+                    Err(source) => return Err(AtomicErr::io(path)(source)),
+                }
+            }
+            Err(source) => return Err(AtomicErr::io(path)(source)),
+        }
+    }
+    Err(AtomicErr::io(path)(io::Error::new(
+        io::ErrorKind::NotFound,
+        "append target vanished repeatedly during open",
+    )))
 }
 
 #[must_use = "durability barrier; check the result"]
