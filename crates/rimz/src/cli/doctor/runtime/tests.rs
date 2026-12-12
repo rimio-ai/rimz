@@ -1762,3 +1762,55 @@ fn loop_project_tasks_failed_classifies_as_investigate_warn() {
         (model::DoctorState::Investigate, model::DoctorImpact::Warn)
     );
 }
+
+#[test]
+fn fresh_sidebar_heartbeats_for_doctor_filters_by_freshness_and_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace_id = rimz::WorkspaceId::parse("ws_0123456789abcdef01234567").unwrap();
+    let other_workspace_id = rimz::WorkspaceId::parse("ws_ffffffffffffffffffffffff").unwrap();
+    let runtime = RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+
+    let fresh_id = rimz::SidebarInstanceId::new();
+    let stale_id = rimz::SidebarInstanceId::new();
+    let other_id = rimz::SidebarInstanceId::new();
+
+    let write = |ws: rimz::WorkspaceId,
+                 id: &rimz::SidebarInstanceId,
+                 modified: Option<std::time::SystemTime>| {
+        let hb = rimz::wakeup::heartbeat::SidebarHeartbeat::new(
+            ws,
+            id.clone(),
+            rimz::MuxName::Tmux,
+            "rimz-room",
+            runtime.sock_dir.join("sidebar.sock"),
+            None,
+        );
+        let path = runtime.sidebar_heartbeat_path(id);
+        std::fs::write(&path, serde_json::to_vec(&hb).unwrap()).unwrap();
+        if let Some(modified) = modified {
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+        }
+    };
+
+    write(workspace_id.clone(), &fresh_id, None);
+    write(
+        workspace_id,
+        &stale_id,
+        Some(
+            std::time::SystemTime::now()
+                - rimz::wakeup::heartbeat::SIDEBAR_HEARTBEAT_TTL
+                - std::time::Duration::from_secs(5),
+        ),
+    );
+    write(other_workspace_id, &other_id, None);
+
+    let kept = fresh_sidebar_heartbeats_for_doctor(&runtime).unwrap();
+    let kept_ids: Vec<_> = kept.iter().map(|hb| &hb.instance_id).collect();
+    assert_eq!(kept_ids, vec![&fresh_id], "kept heartbeats: {kept:?}");
+}
