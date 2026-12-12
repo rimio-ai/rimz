@@ -16015,6 +16015,32 @@ fn actions_muted_rows_show_verbatim_notices_and_run_nothing() {
             "forge#forge's lane is not a worktree; Continue needs a worktree lane",
         ),
         (
+            "no-roles",
+            actions_test_card(
+                "c5",
+                5,
+                "@coder",
+                "palette-seams",
+                CardPlace::Worktree {
+                    name: "palette-seams".to_owned(),
+                    path: PathBuf::from("/workspace/worktrees/palette-seams"),
+                },
+                Some(CardCohort {
+                    team: "forge".to_owned(),
+                    lane: Some("palette-seams".to_owned()),
+                    live_roles: Vec::new(),
+                    live_ordinals: vec![0],
+                    live_count: 1,
+                }),
+            ),
+            Some(TeamSeatLoadOutcome::Loaded(TeamSeats::Cells(vec![
+                "claude".to_owned(),
+                "codex".to_owned(),
+            ]))),
+            1,
+            "forge#palette-seams has no named roles; Continue reopens seats by role",
+        ),
+        (
             "checkout-not-published",
             actions_test_card("c4", 4, "@x", "external", CardPlace::Unknown, None),
             None,
@@ -16106,7 +16132,7 @@ fn actions_continue_builds_exact_argv_and_leaves_repeat_record_untouched() {
     let footer = state.footer_display();
     assert_eq!(
         footer.text,
-        "$ rimz agents forge.reviewer --continue -w palette-seams"
+        "$ rimz agents forge.reviewer --continue -w palette-seams --bg"
     );
     assert_eq!(footer.muted_suffix, None);
     assert!(footer.enabled);
@@ -16120,14 +16146,13 @@ fn actions_continue_builds_exact_argv_and_leaves_repeat_record_untouched() {
         .expect("Continue must yield ContinueSeats plan");
     assert_eq!(steps.len(), 1);
     assert_eq!(steps[0].seat, "forge.reviewer");
-    assert_eq!(
-        steps[0].resume_args,
-        crate::cli::agents_cmd::resume_command(
-            "",
-            Some(("forge", "reviewer")),
-            Some("palette-seams")
-        )
+    let mut hint_resume = crate::cli::agents_cmd::resume_command(
+        "",
+        Some(("forge", "reviewer")),
+        Some("palette-seams"),
     );
+    hint_resume.push("--bg".to_owned());
+    assert_eq!(steps[0].resume_args, hint_resume);
     assert_eq!(
         steps[0].fresh_args,
         vec![
@@ -16135,7 +16160,8 @@ fn actions_continue_builds_exact_argv_and_leaves_repeat_record_untouched() {
             "forge.reviewer",
             "-w",
             "palette-seams",
-            "--existing"
+            "--existing",
+            "--bg"
         ]
     );
 
@@ -16207,7 +16233,7 @@ fn actions_continue_yields_per_seat_steps_in_definition_order_and_plus_more_foot
     let footer = state.footer_display();
     assert_eq!(
         footer.text,
-        "$ rimz agents forge.scout --continue -w palette-seams"
+        "$ rimz agents forge.scout --continue -w palette-seams --bg"
     );
     assert_eq!(footer.muted_suffix.as_deref(), Some("+1 more"));
     assert!(footer.enabled);
@@ -16248,7 +16274,7 @@ fn actions_continue_yields_per_seat_steps_in_definition_order_and_plus_more_foot
     assert!(
         frame_l.contains("saved")
             && frame_l.contains("fresh")
-            && frame_l.contains("own tab")
+            && frame_l.contains("background tab")
             && frame_l.contains("Live seats")
             && frame_l.contains("no prompt"),
         "Continue details must explain resume/fresh/tab/live/no-prompt:\n{frame_l}"
@@ -16263,14 +16289,13 @@ fn actions_continue_yields_per_seat_steps_in_definition_order_and_plus_more_foot
     assert_eq!(steps.len(), 2);
     for (step, role) in steps.iter().zip(["scout", "reviewer"]) {
         assert_eq!(step.seat, format!("forge.{role}"));
-        assert_eq!(
-            step.resume_args,
-            crate::cli::agents_cmd::resume_command(
-                "",
-                Some(("forge", role)),
-                Some("palette-seams")
-            )
+        let mut hint_resume = crate::cli::agents_cmd::resume_command(
+            "",
+            Some(("forge", role)),
+            Some("palette-seams"),
         );
+        hint_resume.push("--bg".to_owned());
+        assert_eq!(step.resume_args, hint_resume);
         assert_eq!(
             step.fresh_args,
             vec![
@@ -16279,6 +16304,7 @@ fn actions_continue_yields_per_seat_steps_in_definition_order_and_plus_more_foot
                 "-w".to_owned(),
                 "palette-seams".to_owned(),
                 "--existing".to_owned(),
+                "--bg".to_owned(),
             ]
         );
     }
@@ -16392,7 +16418,7 @@ fn continue_launch_runs_second_seat_only_after_first_exits_zero_and_closes_when_
             .unwrap()
             .lines()
             .collect::<Vec<_>>(),
-        vec!["agents forge.scout --continue -w palette-seams"],
+        vec!["agents forge.scout --continue -w palette-seams --bg"],
         "seat 2 must not start before seat 1 exits 0"
     );
 
@@ -16409,8 +16435,8 @@ fn continue_launch_runs_second_seat_only_after_first_exits_zero_and_closes_when_
             .lines()
             .collect::<Vec<_>>(),
         vec![
-            "agents forge.scout --continue -w palette-seams",
-            "agents forge.reviewer --continue -w palette-seams",
+            "agents forge.scout --continue -w palette-seams --bg",
+            "agents forge.reviewer --continue -w palette-seams --bg",
         ]
     );
     assert_eq!(
@@ -16513,8 +16539,8 @@ fn continue_launch_falls_back_to_fresh_after_failed_continue_and_stays_open_with
             .lines()
             .collect::<Vec<_>>(),
         vec![
-            "agents forge.reviewer --continue -w palette-seams",
-            "agents forge.reviewer -w palette-seams --existing",
+            "agents forge.reviewer --continue -w palette-seams --bg",
+            "agents forge.reviewer -w palette-seams --existing --bg",
         ]
     );
     assert_eq!(read_last_launch(&last_launch).unwrap(), prior);
@@ -16596,10 +16622,10 @@ fn continue_launch_falls_back_to_fresh_after_failed_continue_and_stays_open_with
             .lines()
             .collect::<Vec<_>>(),
         vec![
-            "agents forge.scout --continue -w palette-seams",
-            "agents forge.scout -w palette-seams --existing",
-            "agents forge.reviewer --continue -w palette-seams",
-            "agents forge.reviewer -w palette-seams --existing",
+            "agents forge.scout --continue -w palette-seams --bg",
+            "agents forge.scout -w palette-seams --existing --bg",
+            "agents forge.reviewer --continue -w palette-seams --bg",
+            "agents forge.reviewer -w palette-seams --existing --bg",
         ]
     );
 }
@@ -16682,8 +16708,8 @@ fn continue_launch_stops_on_failed_fresh_naming_seat_unattempted_count_and_prior
             .lines()
             .collect::<Vec<_>>(),
         vec![
-            "agents forge.scout --continue -w palette-seams",
-            "agents forge.scout -w palette-seams --existing",
+            "agents forge.scout --continue -w palette-seams --bg",
+            "agents forge.scout -w palette-seams --existing --bg",
         ],
         "remaining seats must not be attempted after fresh failure"
     );
@@ -16770,10 +16796,10 @@ fn continue_launch_stops_on_failed_fresh_naming_seat_unattempted_count_and_prior
             .lines()
             .collect::<Vec<_>>(),
         vec![
-            "agents forge.coder --continue -w palette-seams",
-            "agents forge.coder -w palette-seams --existing",
-            "agents forge.scout --continue -w palette-seams",
-            "agents forge.scout -w palette-seams --existing",
+            "agents forge.coder --continue -w palette-seams --bg",
+            "agents forge.coder -w palette-seams --existing --bg",
+            "agents forge.scout --continue -w palette-seams --bg",
+            "agents forge.scout -w palette-seams --existing --bg",
         ],
         "reviewer must not be attempted after scout failed"
     );
@@ -16909,7 +16935,7 @@ fn continue_launch_does_not_run_fresh_or_remaining_seats_after_declined_question
             .unwrap()
             .lines()
             .collect::<Vec<_>>(),
-        vec!["agents forge.scout --continue -w palette-seams"],
+        vec!["agents forge.scout --continue -w palette-seams --bg"],
         "declining a question must not run fresh fallback or remaining seats"
     );
 
@@ -16994,9 +17020,9 @@ fn continue_launch_does_not_run_fresh_or_remaining_seats_after_declined_question
             .lines()
             .collect::<Vec<_>>(),
         vec![
-            "agents forge.scout --continue -w palette-seams",
-            "agents forge.scout -w palette-seams --existing",
-            "agents forge.reviewer --continue -w palette-seams",
+            "agents forge.scout --continue -w palette-seams --bg",
+            "agents forge.scout -w palette-seams --existing --bg",
+            "agents forge.reviewer --continue -w palette-seams --bg",
         ],
         "declining seat 2 must not run seat 2 fresh fallback"
     );

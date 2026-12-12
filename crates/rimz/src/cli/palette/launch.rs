@@ -1196,6 +1196,7 @@ impl ContinueSeatStep {
                 "--continue".to_owned(),
                 "-w".to_owned(),
                 lane.to_owned(),
+                "--bg".to_owned(),
             ],
             fresh_args: vec![
                 "agents".to_owned(),
@@ -1203,6 +1204,7 @@ impl ContinueSeatStep {
                 "-w".to_owned(),
                 lane.to_owned(),
                 "--existing".to_owned(),
+                "--bg".to_owned(),
             ],
             seat,
         }
