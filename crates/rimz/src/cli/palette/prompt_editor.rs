@@ -9,12 +9,18 @@ use unicode_width::UnicodeWidthStr;
 use super::model::{InputMode, PaletteState};
 use super::ui::{PaletteTheme, put_char, put_str, put_truncated, render_scroll_gutter};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PromptHistoryCursor {
+    At(usize),
+    Between(usize),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PromptEditorState {
     pub(super) area: TextArea,
     pub(super) touched: bool,
     pub(super) return_input_mode: InputMode,
-    pub(super) history_index: Option<usize>,
+    pub(super) history_cursor: Option<PromptHistoryCursor>,
     pub(super) unsent_draft: String,
     pub(super) pending_ctrl_x: bool,
     pub(super) last_wrap_width: u16,
@@ -46,7 +52,7 @@ impl PromptEditorState {
             area: TextArea::with_text(initial),
             touched: false,
             return_input_mode,
-            history_index: None,
+            history_cursor: None,
             unsent_draft: String::new(),
             pending_ctrl_x: false,
             last_wrap_width: 56,

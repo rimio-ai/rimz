@@ -46,7 +46,8 @@ use super::picker::{
 };
 use super::plan::{ExplainChildOutcome, PlanSeatTarget, PlanSpec, PlanTarget, PlanViewState};
 use super::prompt_editor::{
-    PromptEditorState, PromptHistoryState, line_count_label, matching_history_indices,
+    PromptEditorState, PromptHistoryCursor, PromptHistoryState, line_count_label,
+    matching_history_indices,
 };
 #[cfg(test)]
 pub(super) use super::score::fuzzy_score;
@@ -3033,7 +3034,7 @@ impl PaletteState {
         if let Some(editor) = self.prompt_editor_mut() {
             editor.area.insert_paste(raw);
             editor.touched = true;
-            editor.history_index = None;
+            editor.history_cursor = None;
             editor.unsent_draft.clear();
             editor.pending_ctrl_x = false;
             self.preview_trigger = PreviewTrigger::QueryIdle;
@@ -3699,7 +3700,7 @@ impl PaletteState {
                     if let Some(editor) = self.prompt_editor_mut() {
                         editor.area.insert_newline();
                         editor.touched = true;
-                        editor.history_index = None;
+                        editor.history_cursor = None;
                         editor.unsent_draft.clear();
                     }
                     self.preview_trigger = PreviewTrigger::QueryIdle;
@@ -3747,7 +3748,7 @@ impl PaletteState {
             TextAreaOutcome::Edited => {
                 if let Some(editor) = self.prompt_editor_mut() {
                     editor.touched = true;
-                    editor.history_index = None;
+                    editor.history_cursor = None;
                     editor.unsent_draft.clear();
                 }
                 self.preview_trigger = PreviewTrigger::QueryIdle;
@@ -3785,7 +3786,7 @@ impl PaletteState {
                 };
                 ed.area.set_text(text);
                 ed.touched = true;
-                ed.history_index = None;
+                ed.history_cursor = None;
                 ed.unsent_draft.clear();
                 ed.pending_ctrl_x = false;
                 let lines = ed.area.line_count();
@@ -3822,30 +3823,45 @@ impl PaletteState {
             return;
         }
         let history_len = setup.prompt_history.len();
-        let current_idx = self.prompt_editor().and_then(|e| e.history_index);
+        let current = self.prompt_editor().and_then(|e| e.history_cursor);
         let next = if older {
-            match current_idx {
+            match current {
                 None => setup
                     .prompt_history
                     .first()
-                    .map(|entry| (Some(0), entry.text.clone(), true)),
-                Some(idx) => idx.checked_add(1).and_then(|next_idx| {
-                    setup
-                        .prompt_history
-                        .get(next_idx)
-                        .map(|entry| (Some(next_idx), entry.text.clone(), false))
+                    .map(|entry| (Some(PromptHistoryCursor::At(0)), entry.text.clone(), true)),
+                Some(PromptHistoryCursor::At(idx)) => idx.checked_add(1).and_then(|next_idx| {
+                    setup.prompt_history.get(next_idx).map(|entry| {
+                        (
+                            Some(PromptHistoryCursor::At(next_idx)),
+                            entry.text.clone(),
+                            false,
+                        )
+                    })
                 }),
+                Some(PromptHistoryCursor::Between(idx)) => {
+                    setup.prompt_history.get(idx).map(|entry| {
+                        (
+                            Some(PromptHistoryCursor::At(idx)),
+                            entry.text.clone(),
+                            false,
+                        )
+                    })
+                }
             }
         } else {
-            match current_idx {
+            match current {
                 None => None,
-                Some(idx) => {
+                Some(PromptHistoryCursor::At(idx) | PromptHistoryCursor::Between(idx)) => {
                     let clamped = idx.min(history_len);
                     match clamped.checked_sub(1).and_then(|prev_idx| {
-                        setup
-                            .prompt_history
-                            .get(prev_idx)
-                            .map(|entry| (Some(prev_idx), entry.text.clone(), false))
+                        setup.prompt_history.get(prev_idx).map(|entry| {
+                            (
+                                Some(PromptHistoryCursor::At(prev_idx)),
+                                entry.text.clone(),
+                                false,
+                            )
+                        })
                     }) {
                         Some(step) => Some(step),
                         None => {
@@ -3859,15 +3875,15 @@ impl PaletteState {
                 }
             }
         };
-        let Some((next_idx, next_text, save_draft)) = next else {
+        let Some((next_cursor, next_text, save_draft)) = next else {
             return;
         };
         if let Some(editor) = self.prompt_editor_mut() {
             if save_draft {
                 editor.unsent_draft = editor.area.text().to_owned();
             }
-            editor.history_index = next_idx;
-            if next_idx.is_none() {
+            editor.history_cursor = next_cursor;
+            if next_cursor.is_none() {
                 editor.unsent_draft.clear();
             }
             editor.area.set_text(next_text);
@@ -3926,7 +3942,7 @@ impl PaletteState {
                 if let Some(BodyTakeover::PromptHistory(mut hist)) = self.takeover.take() {
                     hist.editor.area.set_text(text);
                     hist.editor.touched = true;
-                    hist.editor.history_index = None;
+                    hist.editor.history_cursor = None;
                     hist.editor.unsent_draft.clear();
                     self.takeover = Some(BodyTakeover::PromptEditor(Box::new(hist.editor)));
                     self.preview_trigger = PreviewTrigger::QueryIdle;
@@ -4006,17 +4022,32 @@ impl PaletteState {
             });
             return;
         }
-        let removed_before = match (
-            self.prompt_history().and_then(|h| h.editor.history_index),
+        let adjusted_cursor = match (
+            self.prompt_history().and_then(|h| h.editor.history_cursor),
             self.launch.ready(),
         ) {
-            (Some(idx), Some(setup)) => setup
-                .prompt_history
-                .iter()
-                .take(idx)
-                .filter(|entry| entry.text == text)
-                .count(),
-            _ => 0,
+            (Some(cursor), Some(setup)) => {
+                let (idx, was_between) = match cursor {
+                    PromptHistoryCursor::At(idx) => (idx, false),
+                    PromptHistoryCursor::Between(idx) => (idx, true),
+                };
+                let removed_before = setup
+                    .prompt_history
+                    .iter()
+                    .take(idx)
+                    .filter(|entry| entry.text == text)
+                    .count();
+                let removed_at = !was_between
+                    && setup
+                        .prompt_history
+                        .get(idx)
+                        .is_some_and(|entry| entry.text == text);
+                Some((
+                    idx.saturating_sub(removed_before),
+                    was_between || removed_at,
+                ))
+            }
+            _ => None,
         };
         if let Some(setup) = self.launch.ready_mut() {
             setup.prompt_history.retain(|entry| entry.text != text);
@@ -4033,9 +4064,13 @@ impl PaletteState {
         };
         if let Some(history) = self.prompt_history_mut() {
             history.selected = history.selected.min(remaining.saturating_sub(1));
-            if let Some(idx) = history.editor.history_index {
-                history.editor.history_index =
-                    Some(idx.saturating_sub(removed_before).min(new_len));
+            if let Some((shifted, between)) = adjusted_cursor {
+                let clamped = shifted.min(new_len);
+                history.editor.history_cursor = Some(if between {
+                    PromptHistoryCursor::Between(clamped)
+                } else {
+                    PromptHistoryCursor::At(clamped)
+                });
             }
         }
         self.clear_transient_notice(true);

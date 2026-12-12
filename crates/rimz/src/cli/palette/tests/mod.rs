@@ -15808,6 +15808,99 @@ fn prompt_history_walk_does_not_panic_after_forgetting_entries() {
 }
 
 #[test]
+fn prompt_history_forget_current_entry_does_not_skip_next_older_on_up() {
+    const CASE_ENV: &str = "RIMZ_TEST_PROMPT_HISTORY_FORGET_CURRENT_UP";
+    let test_name = concat!(
+        module_path!(),
+        "::prompt_history_forget_current_entry_does_not_skip_next_older_on_up"
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    let now = fixtures::fixture_now();
+    for (idx, text) in ["entry 1", "entry 2", "entry 3", "entry 4"]
+        .into_iter()
+        .enumerate()
+    {
+        rimz::prompt_history::record(
+            text,
+            "coder",
+            now.checked_sub(jiff::SignedDuration::from_hours(4 - idx as i64))
+                .unwrap(),
+        )
+        .unwrap();
+    }
+
+    let mut s = setup();
+    s.now = now;
+    s.prompt_history_enabled = true;
+    s.prompt_history = rimz::prompt_history::load().unwrap();
+    let mut state = launch_state(s, None);
+    type_text(&mut state, "cod");
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut state, "unsent draft");
+
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.text(),
+        "entry 3"
+    );
+
+    state.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Char('x'), KeyModifiers::CONTROL, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.text(),
+        "entry 2",
+        "Up after forgetting the currently walked entry must land on the next older entry"
+    );
+
+    state.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Char('x'), KeyModifiers::CONTROL, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.text(),
+        "entry 4",
+        "Down after forgetting the currently walked entry must step to the next newer entry"
+    );
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.text(),
+        "unsent draft"
+    );
+
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.text(),
+        "entry 4"
+    );
+    state.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+    state.handle_key(KeyCode::Char('x'), KeyModifiers::CONTROL, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.text(),
+        "entry 1",
+        "Up after forgetting the newest walked entry must land on the remaining older entry"
+    );
+}
+
+#[test]
 fn prompt_history_records_only_on_exit_zero_and_respects_off_switch() {
     const CASE_ENV: &str = "RIMZ_TEST_PROMPT_HISTORY_RECORD";
     let test_name = concat!(
