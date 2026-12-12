@@ -1752,7 +1752,8 @@ mod tests {
         .expect_err("ended straggler same-role seat must refuse")
         .to_string();
         assert!(
-            straggler_err.contains("rimz agents stop @fresh-coder"),
+            straggler_err.contains("its process is still running")
+                && straggler_err.contains("rimz agents stop @fresh-coder"),
             "{straggler_err}"
         );
 
