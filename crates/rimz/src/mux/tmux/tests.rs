@@ -601,6 +601,84 @@ fn detached_geometry_status_rows_and_inherited_option_are_preserved() {
 }
 
 #[cfg(unix)]
+#[test]
+fn tab_birth_width_subtracts_status_rows_from_client_height() {
+    use std::path::{Path, PathBuf};
+
+    use crate::ids::WorkspaceId;
+    use crate::mux::SidebarPaneOptions;
+
+    let runtime_root = tempfile::tempdir().expect("runtime root");
+    let sidebar = SidebarPaneOptions {
+        runtime: crate::disk::paths::RuntimePaths::under(
+            WorkspaceId::from_project_root(Path::new("/tmp/rimz-tab-birth")),
+            runtime_root.path(),
+        )
+        .expect("runtime paths"),
+        session_name: "room".to_owned(),
+        workspace_id: WorkspaceId::from_project_root(Path::new("/tmp/rimz-tab-birth")),
+        project_root: PathBuf::from("/tmp/rimz-tab-birth"),
+        extra_env: Default::default(),
+        cwd: PathBuf::from("/tmp/rimz-tab-birth"),
+        target: crate::mux::SidebarTarget {
+            share: crate::mux::WidthPermille::from_percent(25),
+            max_cols: std::num::NonZeroU16::new(30).expect("nonzero test width"),
+            pinned: false,
+        },
+        max_percent: 50,
+        detected_view_size: None,
+        rimz_bin: PathBuf::from("/bin/true"),
+        pristine_birth: false,
+        config: crate::config::MultiplexerConfig::default(),
+        resume_tabs: Vec::new(),
+        refresh_ms: None,
+    };
+
+    for (client_h, window_w, status, expected_rows) in [
+        (50_u64, 80_u64, "off", Some(50_u64)),
+        (50, 80, "on", Some(49)),
+        (50, 80, "2", Some(48)),
+        (50, 80, "5", Some(45)),
+        (3, 80, "5", Some(1)),
+        (50, 212, "on", None),
+    ] {
+        let (temp, shim) = crate::mux::zellij::tests::support::zellij_shim(&format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "$(dirname "$0")/argv"
+case "$4" in
+    list-clients) printf '212 {client_h} attached\n' ;;
+    display-message)
+        case "$*" in
+            *status*) printf '{window_w}|{status}\n' ;;
+            *) printf '{window_w}\n' ;;
+        esac
+        ;;
+    list-panes) printf '1 %%0\n' ;;
+esac
+"#
+        ));
+        let mut backend = TmuxBackend::with_socket("/test/socket");
+        backend.program = Some(shim);
+
+        let normalized = backend.normalize_tab_birth_width("@4", "%1", &sidebar);
+        let argv = std::fs::read_to_string(temp.path().join("argv")).unwrap();
+        match expected_rows {
+            Some(rows) => {
+                assert!(normalized, "status={status} argv={argv}");
+                assert!(
+                    argv.contains(&format!("resize-window -t @4 -x 212 -y {rows}")),
+                    "status={status} expected -y {rows}: {argv}"
+                );
+            }
+            None => {
+                assert!(!normalized, "wide window should skip resize: {argv}");
+                assert!(!argv.contains("resize-window"), "{argv}");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
 use crate::ids::MuxName;
 
 #[cfg(unix)]
