@@ -2618,17 +2618,6 @@ fn render_loop(w: &mut impl Write, loop_tasks: &LoopTasks, tally: &mut Tally) ->
     use super::model::LoopTimer;
     section(w, tally, "LOOP TASKS")?;
     let mut checks = KeyVals::new().indent(2);
-    for error in &loop_tasks.throttle_errors {
-        checks.push(
-            "capacity check",
-            unavailable(
-                tally,
-                Severity::Warning,
-                error,
-                "repair `[throttle] check` in ~/.rimz/config.toml, then retry the start",
-            ),
-        );
-    }
     for hold in &loop_tasks.throttle_holds {
         let (label, fix) = match (hold.hold, hold.disk_path.as_ref()) {
             (rimz::ids::HoldKind::Disk, Some(path)) => (

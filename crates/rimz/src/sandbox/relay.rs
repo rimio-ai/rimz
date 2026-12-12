@@ -1454,4 +1454,14 @@ mod tests {
         assert!(backstop.contains("RimZ bug"));
         assert!(backstop.contains("room terminal"));
     }
+
+    #[test]
+    fn verify_reply_wire_v1_keeps_every_field_an_older_host_relay_requires() {
+        const V1_OUTCOME: &str = r#"{"outcome":{"passed":true,"timed_out":false,"interrupted":false,"terminated":false,"output":"ok\nerr\n","code":0,"signal":null,"stderr_line":"err","stdout":null}}"#;
+
+        assert_eq!(CLIENT_PROTOCOL_VERSION, 1);
+        let sample: serde_json::Value = serde_json::from_str(V1_OUTCOME).unwrap();
+        let decoded: VerifyOutcomeWire = serde_json::from_str(V1_OUTCOME).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), sample);
+    }
 }

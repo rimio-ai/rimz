@@ -25,13 +25,6 @@ struct FakeHost {
     rooms: Mutex<BTreeMap<String, Result<Vec<AgentState>, String>>>,
     agent_reads: AtomicUsize,
     on_sleep: Mutex<Option<SleepHook>>,
-    on_check: Mutex<Option<SleepHook>>,
-    check_answer: Mutex<Result<(Option<i32>, bool), String>>,
-    check_stdout: Mutex<Option<String>>,
-    check_stderr_line: Mutex<String>,
-    checks: Mutex<Vec<StartGroup>>,
-    check_commands: Mutex<Vec<Option<String>>>,
-    check_timeouts: Mutex<Vec<Duration>>,
 }
 
 impl FakeHost {
@@ -56,13 +49,6 @@ impl FakeHost {
             rooms: Mutex::new(BTreeMap::new()),
             agent_reads: AtomicUsize::new(0),
             on_sleep: Mutex::new(None),
-            on_check: Mutex::new(None),
-            check_answer: Mutex::new(Ok((Some(0), false))),
-            check_stdout: Mutex::new(None),
-            check_stderr_line: Mutex::new(String::new()),
-            checks: Mutex::new(Vec::new()),
-            check_commands: Mutex::new(Vec::new()),
-            check_timeouts: Mutex::new(Vec::new()),
         })
     }
 
@@ -87,10 +73,6 @@ impl FakeHost {
 
     fn tickets(&self) -> usize {
         ticket_paths(&self.queue_dir()).unwrap().len()
-    }
-
-    fn checked_groups(&self) -> Vec<StartGroup> {
-        self.checks.lock().unwrap().clone()
     }
 
     /// Every path free disk was read at, in order.
@@ -135,45 +117,8 @@ impl FakeHost {
 }
 
 impl Host for FakeHost {
-    fn check_cache(&self) -> PathBuf {
-        self.dir.path().join("checks.json")
-    }
-
     fn start_stamps(&self) -> PathBuf {
         self.dir.path().join("start-stamps.json")
-    }
-
-    fn check(
-        &self,
-        config: &ThrottleConfig,
-        _run: &Run,
-        group: &StartGroup,
-        timeout: Duration,
-    ) -> Result<crate::harness::check_run::CheckOutcome, String> {
-        self.checks.lock().unwrap().push(group.clone());
-        self.check_commands
-            .lock()
-            .unwrap()
-            .push(config.check.clone());
-        self.check_timeouts.lock().unwrap().push(timeout);
-        if let Some(mut hook) = self.on_check.lock().unwrap().take() {
-            hook(self);
-        }
-        let stdout = self.check_stdout.lock().unwrap().clone();
-        let stderr_line = self.check_stderr_line.lock().unwrap().clone();
-        self.check_answer
-            .lock()
-            .unwrap()
-            .clone()
-            .map(|(code, timed_out)| {
-                crate::harness::check_run::CheckOutcome::new(
-                    code == Some(0),
-                    timed_out,
-                    String::new(),
-                    code,
-                )
-                .with_streams(stdout, stderr_line)
-            })
     }
 
     fn now_ms(&self) -> u64 {
@@ -283,20 +228,17 @@ fn workspace() -> WorkspaceId {
 fn run(task: &str) -> Run {
     Run {
         task: task.to_owned(),
-        fire: None,
         root: PathBuf::from("/repo"),
         checkout: PathBuf::from("/repo"),
         disk: PathBuf::from("/repo"),
         workspace: workspace(),
         groups: vec![StartGroup {
             kind: AgentKind::new_unchecked("claude"),
-            account: None,
             agents: 1,
         }],
         gives_up_ms: None,
         skip: false,
         automation_stamped: true,
-        fail_on_check_error: false,
     }
 }
 
@@ -345,14 +287,6 @@ fn admit_quiet(fake: &Arc<FakeHost>, config: &ThrottleConfig, run: &Run) -> Atte
         ..run.clone()
     };
     try_admit_in(&fake.host(), config, &run).expect("admit")
-}
-
-/// One pass for a ticket that is not this thread's, as its owner would run it.
-fn step(fake: &FakeHost, config: &ThrottleConfig, run: &Run, ticket: &Path) -> Option<String> {
-    pass(fake, config, run, Some(ticket), fake.now_ms(), &mut None)
-        .expect("pass")
-        .hold()
-        .map(|hold| hold.text)
 }
 
 fn enqueue_as(fake: &FakeHost, pid: u32, run: &Run) -> PathBuf {
@@ -471,25 +405,20 @@ fn machine_stagger_is_stamped_by_a_report_and_releases_at_the_exact_gap() {
 }
 
 #[test]
-fn capacity_nonblocking_holds_leave_no_ticket_and_do_not_check_behind_limits() {
-    let results: Vec<_> = ["queue", "limit", "full", "error"]
+fn nonblocking_holds_leave_no_ticket() {
+    let results: Vec<_> = ["queue", "limit"]
         .into_iter()
         .map(|case| {
             let fake = FakeHost::new();
-            let mut configured = config("check = 'capacity'\n");
+            let mut configured = config("");
             let _holder = if case == "queue" {
                 Some(admitted(admit_quiet(&fake, &config(""), &run("first"))).0)
             } else {
                 None
             };
-            match case {
-                "limit" => {
-                    configured.min_memory = Some("1GB".into());
-                    *fake.memory.lock().unwrap() = Ok(0);
-                }
-                "full" => *fake.check_answer.lock().unwrap() = Ok((Some(75), false)),
-                "error" => *fake.check_answer.lock().unwrap() = Ok((Some(2), false)),
-                _ => {}
+            if case == "limit" {
+                configured.min_memory = Some("1GB".into());
+                *fake.memory.lock().unwrap() = Ok(0);
             }
             let before = fake.tickets();
             let attempt = try_admit_in(&fake.host(), &configured, &run("next")).unwrap();
@@ -497,391 +426,96 @@ fn capacity_nonblocking_holds_leave_no_ticket_and_do_not_check_behind_limits() {
                 Attempt::Held(hold) => Some(hold.kind),
                 _ => None,
             };
-            (
-                kind,
-                fake.tickets() == before,
-                fake.checks.lock().unwrap().len(),
-            )
+            (kind, fake.tickets() == before)
         })
         .collect();
     assert_eq!(
         results,
         [
-            (Some(HoldKind::Queue), true, 0),
-            (Some(HoldKind::Memory), true, 0),
-            (Some(HoldKind::Capacity), true, 1),
-            (Some(HoldKind::CheckFailed), true, 1),
+            (Some(HoldKind::Queue), true),
+            (Some(HoldKind::Memory), true),
         ]
     );
 }
 
 #[test]
-fn capacity_system_check_receives_the_room_pin_checkout_and_group_environment() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut run = run("nightly");
-    run.root = dir.path().to_owned();
-    run.checkout = run.root.clone();
-    run.groups[0].account = Some("work".parse().unwrap());
-    run.groups[0].agents = 2;
-    let configured = ThrottleConfig {
-        check: Some(
-            concat!(
-                "test \"$PWD\" = \"$RIMZ_PROJECT_ROOT\" && ",
-                "test -n \"$RIMZ_WORKSPACE_ID\" && ",
-                "start_vars=$(env | grep '^RIMZ_START_' | sort) && ",
-                "expected=$(printf 'RIMZ_START_ACCOUNT=work\\nRIMZ_START_AGENTS=2\\nRIMZ_START_KIND=claude\\nRIMZ_START_TASK=nightly') && ",
-                "test \"$start_vars\" = \"$expected\" && ",
-                "printf 'ignored stdout\\n' && ",
-                "printf 'stderr note\\n' >&2"
-            )
-            .to_owned(),
-        ),
-        ..Default::default()
-    };
-    let checked = SystemHost
-        .check(
-            &configured,
-            &run,
-            &run.groups[0],
-            configured.check_timeout(),
-        )
-        .expect("check must run");
-    assert!(
-        checked.passed(),
-        "check must receive the exact launch environment; output={}",
-        checked.output()
-    );
-    assert_eq!(checked.stdout(), None);
-    assert_eq!(checked.stderr_line(), "stderr note");
-}
-
-#[test]
-fn capacity_check_holds_an_admitted_turn_without_holding_the_queue_lock() {
+fn admitted_turn_holds_queue_without_holding_the_queue_lock() {
     let fake = FakeHost::new();
-    let weak = Arc::downgrade(&fake);
-    *fake.on_check.lock().unwrap() = Some(Box::new(move |fake| {
-        let lock = WorkspaceLock::try_acquire(&fake.queue_lock()).unwrap();
-        assert!(
-            lock.is_some(),
-            "the script must not run under the queue lock"
-        );
-        drop(lock);
-        let paths = ticket_paths(&fake.queue_dir()).unwrap();
-        assert_eq!(paths.len(), 1);
-        assert_eq!(
-            read_ticket(&paths[0]).unwrap().unwrap().state,
-            TicketState::Admitted
-        );
-        let second =
-            try_admit_in(&weak.upgrade().unwrap().host(), &config(""), &run("second")).unwrap();
-        assert!(
-            matches!(&second, Attempt::Held(hold) if hold.text == "queued: 1 start ahead"),
-            "{second:?}"
-        );
-        assert_eq!(fake.tickets(), 1);
-    }));
-    let attempt = try_admit_in(&fake.host(), &config("check = 'capacity'"), &run("first")).unwrap();
+    let attempt = try_admit_in(&fake.host(), &config(""), &run("first")).unwrap();
     assert!(matches!(attempt, Attempt::Turn(_)), "{attempt:?}");
-    assert_eq!(fake.checks.lock().unwrap().len(), 1);
+    let lock = WorkspaceLock::try_acquire(&fake.queue_lock()).unwrap();
+    assert!(
+        lock.is_some(),
+        "an admitted turn must not keep the queue lock"
+    );
+    drop(lock);
+    let paths = ticket_paths(&fake.queue_dir()).unwrap();
+    assert_eq!(paths.len(), 1);
+    assert_eq!(
+        read_ticket(&paths[0]).unwrap().unwrap().state,
+        TicketState::Admitted
+    );
+    let second = try_admit_in(&fake.host(), &config(""), &run("second")).unwrap();
+    assert!(
+        matches!(&second, Attempt::Held(hold) if hold.text == "queued: 1 start ahead"),
+        "{second:?}"
+    );
+    assert_eq!(fake.tickets(), 1);
     drop(attempt);
     assert_eq!(fake.tickets(), 0);
 }
 
 #[test]
-fn a_skipped_start_admitted_behind_a_checking_turn_holds_that_turns_recheck() {
+fn a_skipped_start_passes_a_live_turn_ahead_of_it() {
     let fake = FakeHost::new();
-    let weak = Arc::downgrade(&fake);
-    let skipped = Arc::new(Mutex::new(None));
-    let kept = Arc::clone(&skipped);
-    *fake.on_check.lock().unwrap() = Some(Box::new(move |_| {
-        let mut second = run("second");
-        second.skip = true;
-        // The fake holds its check hook while it runs, so this start writes its ticket unchecked.
-        let host = weak.upgrade().unwrap().host();
-        let attempt = try_admit_in(&host, &config(""), &second).unwrap();
-        assert!(
-            matches!(&attempt, Attempt::Turn(_)),
-            "the skipped start passed the checking turn ahead of it: {attempt:?}"
-        );
-        *kept.lock().unwrap() = Some(attempt);
-    }));
-    let attempt = try_admit_in(&fake.host(), &config("check = 'capacity'"), &run("first")).unwrap();
+    let first = try_admit_in(&fake.host(), &config(""), &run("first")).unwrap();
+    assert!(matches!(first, Attempt::Turn(_)), "{first:?}");
+    let mut second = run("second");
+    second.skip = true;
+    let skipped = try_admit_in(&fake.host(), &config(""), &second).unwrap();
     assert!(
-        matches!(&attempt, Attempt::Held(hold)
-            if hold.kind == HoldKind::Queue && hold.text == "queued: 1 start ahead"),
-        "{attempt:?}"
+        matches!(&skipped, Attempt::Turn(_)),
+        "the skipped start passed the live turn ahead of it: {skipped:?}"
     );
-    assert_eq!(fake.tickets(), 1, "only the skipped start keeps a ticket");
+    assert_eq!(fake.tickets(), 2);
     drop(skipped);
-}
-
-#[test]
-fn capacity_checks_refresh_open_counts_after_running_off_lock() {
-    let configured = config("check='capacity'\nmax-parallel-agents=1");
-    {
-        let fake = FakeHost::new();
-        *fake.on_check.lock().unwrap() = Some(Box::new(|fake| {
-            fake.set_agents(&workspace(), vec![agent("new", AgentStatus::Idle)]);
-        }));
-        let mut candidate = run("nightly");
-        candidate.gives_up_ms = Some(fake.now_ms() + 1_000);
-        let expected = "1 of 1 agents open (@claude (@new))";
-        let attempt = try_admit_in(&fake.host(), &configured, &candidate).unwrap();
-        assert!(
-            matches!(&attempt, Attempt::Held(hold) if hold.text == expected),
-            "{attempt:?}"
-        );
-        assert_eq!(fake.tickets(), 0);
-    }
-}
-
-#[test]
-fn capacity_answers_and_cache_distinguish_full_errors_and_success() {
-    let answers = [
-        Ok((Some(0), false)),
-        Ok((Some(75), false)),
-        Ok((Some(2), false)),
-        Ok((None, true)),
-        Ok((None, false)),
-        Err("cannot spawn".to_owned()),
-    ];
-    let reasons = [
-        None,
-        Some("claude: no capacity (your check)"),
-        Some("capacity check failing: claude exit 2"),
-        Some("capacity check failing: claude timed out after 30s"),
-        Some("capacity check failing: claude terminated by signal"),
-        Some("capacity check failing: claude cannot spawn"),
-    ];
-    let results: Vec<_> = answers
-        .into_iter()
-        .zip(reasons)
-        .map(|(answer, reason)| {
-            let fake = FakeHost::new();
-            *fake.check_answer.lock().unwrap() = answer;
-            let configured = config("check = 'capacity'");
-            let mut kinds = Vec::new();
-            for _ in 0..2 {
-                let attempt = try_admit_in(&fake.host(), &configured, &run("first")).unwrap();
-                kinds.push(match attempt {
-                    Attempt::Turn(_) => None,
-                    Attempt::Held(hold) => {
-                        assert_eq!(Some(hold.text.as_str()), reason);
-                        Some(hold.kind)
-                    }
-                });
-            }
-            let checks = fake.checks.lock().unwrap().len();
-            fake.clock.fetch_add(60_000, Ordering::SeqCst);
-            drop(try_admit_in(&fake.host(), &configured, &run("first")).unwrap());
-            let after_expiry = fake.checks.lock().unwrap().len();
-            (kinds, checks, after_expiry)
-        })
-        .collect();
-    assert_eq!(
-        results,
-        [
-            (vec![None, None], 2, 3),
-            (vec![Some(HoldKind::Capacity); 2], 1, 2),
-            (vec![Some(HoldKind::CheckFailed); 2], 1, 2),
-            (vec![Some(HoldKind::CheckFailed); 2], 1, 2),
-            (vec![Some(HoldKind::CheckFailed); 2], 1, 2),
-            (vec![Some(HoldKind::CheckFailed); 2], 1, 2),
-        ]
-    );
-}
-
-#[test]
-fn capacity_holds_are_cached_per_kind_and_account_and_diagnose_the_latest_error() {
-    let fake = FakeHost::new();
-    let configured = config("check = 'capacity'");
-    *fake.check_answer.lock().unwrap() = Ok((Some(2), false));
-    drop(try_admit_in(&fake.host(), &configured, &run("first")).unwrap());
-    let errors = check_errors_in(fake.as_ref(), &configured);
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(
-        errors[0].contains("claude") && errors[0].contains("exit 2"),
-        "{errors:?}"
-    );
-    let mut other = run("other");
-    other.groups[0].account = Some("work".parse().unwrap());
-    *fake.check_answer.lock().unwrap() = Ok((Some(0), false));
-    assert!(matches!(
-        try_admit_in(&fake.host(), &configured, &other).unwrap(),
-        Attempt::Turn(_)
-    ));
-    assert_eq!(
-        check_errors_in(fake.as_ref(), &configured).len(),
-        1,
-        "another account cannot clear an error"
-    );
-    fake.clock.fetch_add(60_000, Ordering::SeqCst);
-    drop(try_admit_in(&fake.host(), &configured, &run("first")).unwrap());
-    assert!(check_errors_in(fake.as_ref(), &configured).is_empty());
-}
-
-#[test]
-fn failing_checks_lead_mixed_capacity_reasons_and_the_doctor_cache() {
-    let fake = FakeHost::new();
-    let configured = config("check='capacity'");
-    let mut candidate = run("first");
-    *fake.check_answer.lock().unwrap() = Ok((Some(75), false));
-    check_groups(fake.as_ref(), &configured, &candidate).unwrap();
-    candidate.groups.push(StartGroup {
-        kind: AgentKind::new_unchecked("codex"),
-        account: Some("work".parse().unwrap()),
-        agents: 1,
-    });
-    *fake.check_answer.lock().unwrap() = Ok((Some(2), false));
-    let CheckGroups::Held(held) = check_groups(fake.as_ref(), &configured, &candidate).unwrap()
-    else {
-        panic!("expected held groups");
-    };
-    assert_eq!(held.kind, HoldKind::CheckFailed);
-    assert_eq!(
-        held.text,
-        "capacity check failing: codex/work exit 2; claude: no capacity (your check)"
-    );
-    assert_eq!(
-        check_errors_in(fake.as_ref(), &configured),
-        ["capacity check failing: codex/work exit 2"]
-    );
-}
-
-#[test]
-fn capacity_check_stops_at_the_give_up_instant_without_caching_an_error() {
-    let fake = FakeHost::new();
-    let cut_at_the_bound = |fake: &FakeHost| {
-        *fake.on_check.lock().unwrap() = Some(Box::new(|fake| {
-            let timeout = *fake.check_timeouts.lock().unwrap().last().unwrap();
-            fake.clock.fetch_add(duration_ms(timeout), Ordering::SeqCst);
-            *fake.check_answer.lock().unwrap() = Ok((None, true));
-        }));
-    };
-    cut_at_the_bound(&fake);
-    let run = Run {
-        gives_up_ms: Some(fake.now_ms() + 3_000),
-        ..run("first")
-    };
-    let attempt = try_admit_in(&fake.host(), &config("check = 'capacity'"), &run).unwrap();
-    assert!(matches!(attempt, Attempt::Held(_)), "{attempt:?}");
-    assert!(read_verdicts(fake.as_ref()).is_empty());
+    drop(first);
     assert_eq!(fake.tickets(), 0);
 }
 
 #[test]
-fn capacity_removed_check_stops_reporting_cached_errors() {
+fn try_admit_holds_when_wait_deadline_already_passed_and_skip_bypasses_it() {
     let fake = FakeHost::new();
-    *fake.check_answer.lock().unwrap() = Ok((Some(2), false));
-    drop(try_admit_in(&fake.host(), &config("check = 'capacity'"), &run("first")).unwrap());
-    assert!(check_errors_in(fake.as_ref(), &config("")).is_empty());
-}
+    let configured = config("");
 
-#[test]
-fn capacity_check_timeout_keeps_its_first_stderr_line() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut run = run("first");
-    run.root = dir.path().to_owned();
-    run.checkout = run.root.clone();
-    let configured = config("check = 'echo boom >&2; sleep 5'\ncheck-timeout = '1s'");
-    let timeout = configured.check_timeout();
-    let checked = SystemHost.check(&configured, &run, &run.groups[0], timeout);
-    let verdict = check_answer(checked, timeout);
-    assert_eq!(
-        (verdict.answer, verdict.detail),
-        (CheckAnswer::Error, "timed out after 1s: boom".to_owned())
-    );
-}
-
-#[test]
-fn capacity_check_bounds_pipe_holders_after_the_leader_exits() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut run = run("first");
-    run.root = dir.path().to_owned();
-    run.checkout = run.root.clone();
-    let configured = config("check = 'sleep 3 & exit 75'\ncheck-timeout = '1s'");
-    let started = std::time::Instant::now();
-    let checked = SystemHost
-        .check(
-            &configured,
-            &run,
-            &run.groups[0],
-            configured.check_timeout(),
-        )
-        .unwrap();
-    assert_eq!(checked.code(), Some(75));
-    assert!(!checked.timed_out());
+    let mut expired = run("expired");
+    expired.gives_up_ms = Some(fake.now_ms());
+    let attempt = try_admit_in(&fake.host(), &configured, &expired).unwrap();
     assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "pipe holders exceeded the timeout"
+        matches!(
+            &attempt,
+            Attempt::Held(hold)
+                if hold.kind == HoldKind::Capacity
+                    && hold.text == "wait deadline reached"
+                    && hold.kinds == [AgentKind::new_unchecked("claude")]
+        ),
+        "{attempt:?}"
     );
-}
+    assert_eq!(fake.tickets(), 0);
 
-#[test]
-fn capacity_check_extends_the_ceiling_but_provider_reports_still_release_it() {
-    let results: Vec<_> = [false, true]
-        .into_iter()
-        .map(|report| {
-            let fake = FakeHost::new();
-            let configured = config("check = 'capacity'");
-            let (first, _) = admitted(admit_quiet(&fake, &configured, &run("first")));
-            fake.set_agents(&workspace(), vec![launched("launch_a")]);
-            first.report_launch(&workspace(), &AgentSessionId::from("launch_a"));
-            fake.clock.fetch_add(1_000, Ordering::SeqCst);
-            let held = try_admit_in(&fake.host(), &configured, &run("next")).unwrap();
-            if report {
-                let mut adopted = launched("provider-session");
-                adopted.launch_id = Some(AgentSessionId::from("launch_a"));
-                fake.set_agents(&workspace(), vec![adopted]);
-            } else {
-                fake.clock.fetch_add(119_000, Ordering::SeqCst);
-            }
-            let released = try_admit_in(&fake.host(), &configured, &run("next")).unwrap();
-            (
-                matches!(held, Attempt::Held(_)),
-                matches!(released, Attempt::Turn(_)),
-            )
-        })
-        .collect();
-    assert_eq!(results, [(true, true); 2]);
-}
+    let mut skipped = expired.clone();
+    skipped.skip = true;
+    let granted = try_admit_in(&fake.host(), &configured, &skipped).unwrap();
+    assert!(matches!(granted, Attempt::Turn(_)), "{granted:?}");
+    drop(granted);
+    assert_eq!(fake.tickets(), 0);
 
-#[test]
-fn capacity_only_denied_kinds_hold_and_slow_checks_do_not_extend_cache_freshness() {
-    let fake = FakeHost::new();
-    let mut run = run("first");
-    run.groups.push(StartGroup {
-        kind: AgentKind::new_unchecked("codex"),
-        account: None,
-        agents: 1,
-    });
-    *fake.on_check.lock().unwrap() = Some(Box::new(|fake| {
-        fake.clock.fetch_add(60_000, Ordering::SeqCst);
-        *fake.check_answer.lock().unwrap() = Ok((Some(75), false));
-    }));
-    let configured = config("check = 'capacity'");
-    let attempt = try_admit_in(&fake.host(), &configured, &run).unwrap();
-    let Attempt::Held(hold) = attempt else {
-        panic!("all denied groups must hold: {attempt:?}");
-    };
-    assert_eq!(
-        hold.kinds,
-        [
-            AgentKind::new_unchecked("claude"),
-            AgentKind::new_unchecked("codex")
-        ]
-    );
-    *fake.check_answer.lock().unwrap() = Ok((Some(0), false));
-    let attempt = try_admit_in(&fake.host(), &configured, &run).unwrap();
-    let Attempt::Held(hold) = attempt else {
-        panic!("the second group's cached hold must remain: {attempt:?}");
-    };
-    assert_eq!(hold.kinds, [AgentKind::new_unchecked("codex")]);
-    assert_eq!(
-        fake.checked_groups().len(),
-        3,
-        "the first group's request was already 60s old"
-    );
+    let mut live = run("live");
+    live.gives_up_ms = Some(fake.now_ms() + 1);
+    let granted = try_admit_in(&fake.host(), &configured, &live).unwrap();
+    assert!(matches!(granted, Attempt::Turn(_)), "{granted:?}");
+    drop(granted);
+    assert_eq!(fake.tickets(), 0);
 }
 
 #[test]
@@ -973,23 +607,15 @@ fn a_dropped_turn_and_a_dead_owner_both_release_the_next_run() {
     // The owner dies holding the turn: nothing runs its drop.
     std::mem::forget(orphan);
     fake.become_owner(3);
-    let waiting = enqueue_as(&fake, 3, &run("third"));
-    let admitted = std::fs::read_to_string(&waiting).unwrap();
-    assert_eq!(
-        step(&fake, &configured, &run("third"), &waiting).as_deref(),
-        Some("queued: 1 start ahead")
+    let held = try_admit_in(&fake.host(), &configured, &run("third")).unwrap();
+    assert!(
+        matches!(&held, Attempt::Held(hold) if hold.text == "queued: 1 start ahead"),
+        "{held:?}"
     );
-    assert_eq!(
-        std::fs::read_to_string(&waiting).unwrap(),
-        admitted,
-        "a blocked revalidation writes nothing"
-    );
-    assert_eq!(
-        read_ticket(&waiting).unwrap().unwrap().state,
-        TicketState::Admitted
-    );
+    assert_eq!(fake.tickets(), 1);
     fake.kill(2);
-    assert_eq!(step(&fake, &configured, &run("third"), &waiting), None);
+    let granted = try_admit_in(&fake.host(), &configured, &run("third")).unwrap();
+    assert!(matches!(granted, Attempt::Turn(_)), "{granted:?}");
     assert_eq!(fake.tickets(), 1);
 }
 
@@ -1102,44 +728,22 @@ fn an_unreadable_workspace_holds_the_run_and_names_it() {
 
 #[test]
 fn queue_holds_count_the_in_scope_starts_ahead_across_owners() {
-    // Admitted tickets share the queue when skipped starts take theirs behind a checking turn.
     let fake = FakeHost::new();
     let configured = config("");
     let tickets = [1, 2, 3].map(|pid| enqueue_as(&fake, pid, &run(&format!("task-{pid}"))));
-    let step_for = |index: usize| {
-        step(
-            &fake,
-            &configured,
-            &run(&format!("task-{}", index + 1)),
-            &tickets[index],
-        )
-    };
-    let arriving = || {
-        pass(
-            fake.as_ref(),
-            &configured,
-            &run("task-4"),
-            None,
-            fake.now_ms(),
-            &mut None,
-        )
-        .expect("pass")
-        .hold()
-        .map(|hold| hold.text)
+    fake.become_owner(4);
+    let arriving = || match try_admit_in(&fake.host(), &configured, &run("task-4")).unwrap() {
+        Attempt::Held(hold) => Some(hold.text),
+        Attempt::Turn(_) => None,
     };
     assert_eq!(arriving().as_deref(), Some("queued: 3 starts ahead"));
-    assert_eq!(step_for(2).as_deref(), Some("queued: 2 starts ahead"));
-    assert_eq!(step_for(1).as_deref(), Some("queued: 1 start ahead"));
-    assert_eq!(
-        step_for(0).as_deref(),
-        Some("queued: 1 start ahead"),
-        "the starts behind it hold it too"
-    );
     remove_ticket(&tickets[0]);
-    assert_eq!(step_for(2).as_deref(), Some("queued: 1 start ahead"));
+    assert_eq!(arriving().as_deref(), Some("queued: 2 starts ahead"));
     remove_ticket(&tickets[2]);
-    assert_eq!(step_for(1), None);
     assert_eq!(arriving().as_deref(), Some("queued: 1 start ahead"));
+    remove_ticket(&tickets[1]);
+    assert_eq!(arriving(), None);
+    assert_eq!(fake.tickets(), 0);
 }
 
 #[test]
@@ -1169,7 +773,7 @@ fn diagnostic_holds_read_distinct_write_paths_only_with_a_disk_floor() {
     let fake = FakeHost::new();
     *fake.disk.lock().unwrap() = 12_000_000_000;
     let mut machine = MachineConfig {
-        throttle: config("min-disk = '20GB'\ncheck = 'exit 2'\n"),
+        throttle: config("min-disk = '20GB'\n"),
         ..Default::default()
     };
     let entry: TaskEntry = toml::from_str("root = '/repo'\n").unwrap();
@@ -1191,8 +795,6 @@ fn diagnostic_holds_read_distinct_write_paths_only_with_a_disk_floor() {
     assert!(fake.disk_reads().is_empty());
     assert_eq!(fake.tickets(), 0);
     assert!(!fake.queue_lock().exists());
-    assert!(fake.checked_groups().is_empty());
-    assert!(!fake.check_cache().exists());
 }
 
 #[test]
@@ -1221,7 +823,6 @@ fn diagnostic_agent_count_failures_require_a_configured_cap() {
     assert!(diagnostic_holds_in(fake.as_ref(), &machine, &[("nightly", &entry)]).is_empty());
     assert_eq!(fake.tickets(), 0);
     assert!(!fake.queue_lock().exists());
-    assert!(fake.checked_groups().is_empty());
 }
 
 #[test]
@@ -1390,13 +991,9 @@ fn system_host_ticket_gate_refuses_foreign_pid_ns_and_allows_unstamped_pre_upgra
     );
 }
 
-fn login(name: &str) -> LoginName {
-    name.parse().expect("login name")
-}
-
 #[test]
 fn blocking_gate_retries_until_holds_clear_and_reports_hold_changes() {
-    let configured = config("stagger = '2s'\ncheck = 'capacity'\nwait-timeout = '10s'\n");
+    let configured = config("stagger = '2s'\nwait-timeout = '10s'\n");
     let fake = FakeHost::new();
 
     let (holder, _) = admitted(admit_quiet(&fake, &config(""), &run("first")));
@@ -1415,13 +1012,12 @@ fn blocking_gate_retries_until_holds_clear_and_reports_hold_changes() {
     });
 
     fake.become_owner(2);
-    let groups = [(AgentKind::new_unchecked("claude"), Some(login("work")), 1)];
+    let groups = [(AgentKind::new_unchecked("claude"), 1)];
     let request = StartRequest {
         root: Path::new("/repo"),
         checkout: Path::new("/repo"),
         groups: &groups,
         task: "nightly",
-        fire: None,
         automation_stamped: true,
     };
     let mut reported = Vec::new();
@@ -1443,7 +1039,6 @@ fn blocking_gate_retries_until_holds_clear_and_reports_hold_changes() {
         ],
         "must report each hold change without spamming unchanged holds or stagger ticks"
     );
-    assert_eq!(fake.checked_groups().len(), 1);
     drop(turn);
     assert_eq!(fake.tickets(), 0);
 }
@@ -1455,13 +1050,12 @@ fn blocking_gate_fails_at_wait_timeout_naming_the_last_hold() {
     let _holder = admitted(admit_quiet(&fake, &config(""), &run("first"))).0;
 
     fake.become_owner(2);
-    let groups = [(AgentKind::new_unchecked("claude"), None, 1)];
+    let groups = [(AgentKind::new_unchecked("claude"), 1)];
     let request = StartRequest {
         root: Path::new("/repo"),
         checkout: Path::new("/repo"),
         groups: &groups,
         task: "",
-        fire: None,
         automation_stamped: false,
     };
     let mut reported = Vec::new();
@@ -1499,69 +1093,15 @@ fn blocking_gate_fails_at_wait_timeout_naming_the_last_hold() {
 }
 
 #[test]
-fn blocking_gate_caps_check_timeout_at_remaining_budget() {
-    let configured = config("check = 'capacity'\ncheck-timeout = '30s'\nwait-timeout = '3s'\n");
-    let fake = FakeHost::new();
-    let holder = Mutex::new(Some(
-        admitted(admit_quiet(&fake, &config(""), &run("first"))).0,
-    ));
-    fake.on_sleep(move |fake| {
-        if fake.elapsed_ms() == 2_000 {
-            drop(holder.lock().unwrap().take());
-        }
-    });
-    *fake.on_check.lock().unwrap() = Some(Box::new(|fake| {
-        let timeout = *fake.check_timeouts.lock().unwrap().last().unwrap();
-        fake.clock.fetch_add(duration_ms(timeout), Ordering::SeqCst);
-        *fake.check_answer.lock().unwrap() = Ok((None, true));
-    }));
-
-    fake.become_owner(2);
-    let groups = [(AgentKind::new_unchecked("claude"), None, 1)];
-    let request = StartRequest {
-        root: Path::new("/repo"),
-        checkout: Path::new("/repo"),
-        groups: &groups,
-        task: "",
-        fire: None,
-        automation_stamped: true,
-    };
-    let mut reported = Vec::new();
-    let err = admit_blocking_in(&fake.host(), &configured, &request, |k, s| {
-        reported.push((k, s.to_owned()));
-    })
-    .expect_err("check cut at the bound must fail");
-
-    assert_eq!(
-        *fake.check_timeouts.lock().unwrap(),
-        [Duration::from_secs(1)],
-        "check timeout must be capped at the remaining wait budget"
-    );
-    assert_eq!(fake.elapsed_ms(), 3_000);
-    assert_eq!(err.to_string(), "start held for 3s: wait deadline reached");
-    assert_eq!(
-        reported,
-        vec![(HoldKind::Queue, "queued: 1 start ahead".to_owned())],
-        "must not emit a separate hold line for the final deadline cut"
-    );
-    assert!(
-        read_verdicts(fake.as_ref()).is_empty(),
-        "a check cut at the bound must not cache an error"
-    );
-    assert_eq!(fake.tickets(), 0);
-}
-
-#[test]
 fn blocking_gate_refuses_oversized_starts_at_once() {
     let configured = config("max-parallel-agents = 2\nwait-timeout = '4m'\n");
     let fake = FakeHost::new();
-    let groups = [(AgentKind::new_unchecked("claude"), None, 3)];
+    let groups = [(AgentKind::new_unchecked("claude"), 3)];
     let request = StartRequest {
         root: Path::new("/repo"),
         checkout: Path::new("/repo"),
         groups: &groups,
         task: "",
-        fire: None,
         automation_stamped: false,
     };
     let mut reported = Vec::new();
@@ -1652,312 +1192,34 @@ fn automation_cap_applies_only_to_automation_stamped_starts() {
 }
 
 #[test]
-fn blocking_gate_fails_at_once_on_check_error_and_holds_on_timeout() {
-    let configured = config("check = 'capacity'\ncheck-timeout = '1s'\nwait-timeout = '5s'\n");
-    let groups = [(AgentKind::new_unchecked("claude"), Some(login("work")), 1)];
-    let request = StartRequest {
-        root: Path::new("/repo"),
-        checkout: Path::new("/repo"),
-        groups: &groups,
-        task: "nightly",
-        fire: None,
-        automation_stamped: true,
-    };
-
+fn admit_once_holds_refuses_oversized_and_honours_skip() {
+    let configured = config("wait-timeout = '5s'\nmax-parallel-agents = 1\n");
     let fake = FakeHost::new();
-    *fake.check_answer.lock().unwrap() = Ok((Some(2), false));
-    *fake.check_stderr_line.lock().unwrap() = "boom".to_owned();
-    let mut reported = Vec::new();
-    let err = admit_blocking_in(&fake.host(), &configured, &request, |k, s| {
-        reported.push((k, s.to_owned()));
-    })
-    .expect_err("exit 2 must fail at once");
-    let msg = err.to_string();
-    assert!(
-        matches!(err, ThrottleError::CheckFailed { .. })
-            && msg.contains("exit 2: boom")
-            && msg.contains("[throttle] check"),
-        "{err:?} ({msg})"
-    );
-    assert_eq!(fake.elapsed_ms(), 0, "must fail without sleeping");
-    assert!(reported.is_empty(), "must not report hold");
-    assert_eq!(fake.tickets(), 0, "must release ticket");
-
-    let fake = FakeHost::new();
-    *fake.check_answer.lock().unwrap() = Ok((None, true));
-    let mut reported = Vec::new();
-    let err = admit_blocking_in(&fake.host(), &configured, &request, |k, s| {
-        reported.push((k, s.to_owned()));
-    })
-    .expect_err("timeout must hold until wait-timeout");
-    assert!(
-        matches!(
-            &err,
-            ThrottleError::TimedOut {
-                kind: HoldKind::CheckFailed,
-                ..
-            }
-        ),
-        "timeout must remain a hold, got {err:?}"
-    );
-    assert_eq!(fake.elapsed_ms(), 5_000);
-    assert_eq!(reported.len(), 1);
-    assert_eq!(reported[0].0, HoldKind::CheckFailed);
-    assert_eq!(fake.tickets(), 0);
-}
-
-#[test]
-fn newer_verdict_for_same_kind_and_account_clears_doctor_error_across_tasks() {
-    let configured = config("check = 'capacity'");
-    let fake = FakeHost::new();
-
-    let make_run = |task: &str| {
-        let mut candidate = run(task);
-        candidate.groups[0].account = Some(LoginName::default_login());
-        candidate
-    };
-
-    *fake.check_answer.lock().unwrap() = Ok((Some(2), false));
-    let nightly = make_run("nightly");
-    assert!(matches!(
-        check_groups(fake.as_ref(), &configured, &nightly).unwrap(),
-        CheckGroups::Held(ref hold) if hold.kind == HoldKind::CheckFailed
-    ));
-    let errors = check_errors_in(fake.as_ref(), &configured);
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].contains("exit 2"), "{errors:?}");
-
-    *fake.check_answer.lock().unwrap() = Ok((Some(0), false));
-    let other = make_run("other");
-    assert!(matches!(
-        check_groups(fake.as_ref(), &configured, &other).unwrap(),
-        CheckGroups::Allowed
-    ));
-    assert_eq!(fake.checked_groups().len(), 2);
-    assert!(
-        check_errors_in(fake.as_ref(), &configured).is_empty(),
-        "a newer Room verdict for the same kind and account must clear the prior task's doctor error"
-    );
-    assert_eq!(
-        read_verdicts(fake.as_ref()).len(),
-        1,
-        "verdict cache must keep one slot per (kind, account)"
-    );
-}
-
-#[test]
-fn verdict_cache_keys_on_task_and_fire_and_reads_legacy_origin() {
-    let configured = config("check = 'capacity'");
-    let fake = FakeHost::new();
-    let fire_a = crate::ids::FireId::new(&crate::ids::TaskId::new());
-    let fire_b = crate::ids::FireId::new(&crate::ids::TaskId::new());
-
-    let make_run = |task: &str, fire: Option<crate::ids::FireId>| {
-        let mut candidate = run(task);
-        candidate.fire = fire;
-        candidate.groups[0].account = Some(login("work"));
-        candidate
-    };
-
-    *fake.check_answer.lock().unwrap() = Ok((Some(75), false));
-    let first = make_run("nightly", None);
-    assert!(matches!(
-        check_groups(fake.as_ref(), &configured, &first).unwrap(),
-        CheckGroups::Held(_)
-    ));
-    assert_eq!(fake.checked_groups().len(), 1);
-    fake.clock.fetch_add(30_000, Ordering::SeqCst);
-    assert!(matches!(
-        check_groups(fake.as_ref(), &configured, &first).unwrap(),
-        CheckGroups::Held(_)
-    ));
-    assert_eq!(
-        fake.checked_groups().len(),
-        1,
-        "identical inputs within reuse window must reuse cached denial"
-    );
-
-    *fake.check_answer.lock().unwrap() = Ok((Some(0), false));
-    let other_task = make_run("other", None);
-    assert!(matches!(
-        check_groups(fake.as_ref(), &configured, &other_task).unwrap(),
-        CheckGroups::Allowed
-    ));
-    assert_eq!(
-        fake.checked_groups().len(),
-        2,
-        "different task must not reuse nightly denial"
-    );
-    assert_eq!(read_verdicts(fake.as_ref()).len(), 1);
-
-    *fake.check_answer.lock().unwrap() = Ok((Some(75), false));
-    assert!(matches!(
-        check_groups(fake.as_ref(), &configured, &first).unwrap(),
-        CheckGroups::Held(_)
-    ));
-    assert_eq!(fake.checked_groups().len(), 3);
-    let with_fire_a = make_run("nightly", Some(fire_a));
-    assert!(matches!(
-        check_groups(fake.as_ref(), &configured, &with_fire_a).unwrap(),
-        CheckGroups::Held(_)
-    ));
-    assert_eq!(
-        fake.checked_groups().len(),
-        4,
-        "different fire must not reuse fireless denial"
-    );
-    assert_eq!(read_verdicts(fake.as_ref()).len(), 1);
-    assert!(matches!(
-        check_groups(fake.as_ref(), &configured, &with_fire_a).unwrap(),
-        CheckGroups::Held(_)
-    ));
-    assert_eq!(
-        fake.checked_groups().len(),
-        4,
-        "same fire within reuse window must reuse its cached denial"
-    );
-
-    *fake.check_answer.lock().unwrap() = Ok((Some(0), false));
-    let with_fire_b = make_run("nightly", Some(fire_b));
-    assert!(matches!(
-        check_groups(fake.as_ref(), &configured, &with_fire_b).unwrap(),
-        CheckGroups::Allowed
-    ));
-    assert_eq!(
-        fake.checked_groups().len(),
-        5,
-        "different fire id must not reuse fire_a denial"
-    );
-    assert_eq!(read_verdicts(fake.as_ref()).len(), 1);
-
-    let legacy_cache = serde_json::json!([{
-        "kind": "claude",
-        "account": "work",
-        "task": "nightly",
-        "origin": "automated",
-        "at_ms": fake.now_ms(),
-        "outcome": "no_room",
-        "detail": "claude/work: no capacity (your check)"
-    }]);
-    std::fs::write(
-        fake.check_cache(),
-        serde_json::to_vec(&legacy_cache).unwrap(),
-    )
-    .unwrap();
-    let decoded = read_verdicts(fake.as_ref());
-    assert_eq!(decoded.len(), 1);
-    assert!(matches!(
-        check_groups(fake.as_ref(), &configured, &first).unwrap(),
-        CheckGroups::Held(ref hold) if hold.kind == HoldKind::Capacity
-    ));
-    assert_eq!(
-        fake.checked_groups().len(),
-        5,
-        "legacy cache entry with origin key must decode and reuse cleanly"
-    );
-}
-
-#[test]
-fn blocking_gate_reruns_check_past_fresh_cached_error() {
-    let configured = config("check = 'capacity'\ncheck-timeout = '5s'\nwait-timeout = '5s'\n");
-    let fake = FakeHost::new();
-    let fire = crate::ids::FireId::new(&crate::ids::TaskId::new());
-    let groups = [(AgentKind::new_unchecked("claude"), Some(login("work")), 1)];
-    let request = StartRequest {
-        root: Path::new("/repo"),
-        checkout: Path::new("/repo"),
-        groups: &groups,
-        task: "nightly",
-        fire: Some(fire),
-        automation_stamped: true,
-    };
-
-    *fake.check_answer.lock().unwrap() = Ok((Some(1), false));
-    *fake.check_stderr_line.lock().unwrap() = "check broke".to_owned();
-    let err = admit_blocking_in(&fake.host(), &configured, &request, |_, _| {})
-        .expect_err("non-timeout check error must fail at once");
-    assert!(
-        matches!(err, ThrottleError::CheckFailed { ref detail } if detail.contains("exit 1: check broke")),
-        "unexpected error: {err:?}"
-    );
-    assert_eq!(fake.checked_groups().len(), 1);
-    assert_eq!(fake.elapsed_ms(), 0);
-    assert_eq!(fake.tickets(), 0);
-    let doctor_errors = check_errors_in(fake.as_ref(), &configured);
-    assert_eq!(doctor_errors.len(), 1, "{doctor_errors:?}");
-    assert!(
-        doctor_errors[0].contains("exit 1: check broke"),
-        "{doctor_errors:?}"
-    );
-
-    fake.clock.fetch_add(13_000, Ordering::SeqCst);
-    *fake.check_answer.lock().unwrap() = Ok((Some(0), false));
-    fake.check_stderr_line.lock().unwrap().clear();
-    let mut reported = Vec::new();
-    let turn = admit_blocking_in(&fake.host(), &configured, &request, |k, s| {
-        reported.push((k, s.to_owned()));
-    })
-    .expect("repaired check must run again and admit the blocking start");
-    assert_eq!(
-        fake.checked_groups().len(),
-        2,
-        "blocking start must not reuse a cached non-timeout error"
-    );
-    assert!(reported.is_empty());
-    assert!(
-        check_errors_in(fake.as_ref(), &configured).is_empty(),
-        "successful rerun must clear the cached doctor error"
-    );
-    drop(turn);
-    assert_eq!(fake.tickets(), 0);
-}
-
-#[test]
-fn admit_once_reuses_fresh_cached_check_error_refuses_oversized_and_honours_skip() {
-    let configured = config(
-        "check = 'capacity'\ncheck-timeout = '5s'\nwait-timeout = '5s'\nmax-parallel-agents = 1\n",
-    );
-    let fake = FakeHost::new();
-    let groups = [(AgentKind::new_unchecked("claude"), Some(login("work")), 1)];
+    fake.set_agents(&workspace(), vec![agent("busy", AgentStatus::Running)]);
+    let groups = [(AgentKind::new_unchecked("claude"), 1)];
     let request = StartRequest {
         root: Path::new("/repo"),
         checkout: Path::new("/repo"),
         groups: &groups,
         task: "",
-        fire: None,
         automation_stamped: true,
     };
 
-    *fake.check_answer.lock().unwrap() = Ok((Some(1), false));
-    *fake.check_stderr_line.lock().unwrap() = "check broke".to_owned();
-    let err = admit_blocking_in(&fake.host(), &configured, &request, |_, _| {})
-        .expect_err("initial blocking error must fail and populate cache");
-    assert!(matches!(err, ThrottleError::CheckFailed { .. }), "{err:?}");
-    assert_eq!(fake.checked_groups().len(), 1);
-
-    fake.clock.fetch_add(13_000, Ordering::SeqCst);
-    *fake.check_answer.lock().unwrap() = Ok((Some(0), false));
-    fake.check_stderr_line.lock().unwrap().clear();
     let held = admit_once_in(&fake.host(), &configured, &request, false)
-        .expect_err("admit_once must reuse the cached check error");
+        .expect_err("cap must hold one-shot admission");
     assert!(
         matches!(
             held,
             ThrottleError::Held {
-                kind: Some(HoldKind::CheckFailed),
+                kind: Some(HoldKind::MachineCap),
                 ref hold,
-            } if hold.contains("exit 1: check broke")
+            } if hold.contains("1 of 1 agents open")
         ),
-        "admit_once must return Held(CheckFailed): {held:?}"
+        "admit_once must return Held(MachineCap): {held:?}"
     );
-    assert_eq!(
-        fake.checked_groups().len(),
-        1,
-        "admit_once must not rerun the check inside CHECK_REUSE_MS"
-    );
-    assert_eq!(check_errors_in(fake.as_ref(), &configured).len(), 1);
+    assert_eq!(fake.tickets(), 0);
 
-    let big_groups = [(AgentKind::new_unchecked("claude"), Some(login("work")), 2)];
+    let big_groups = [(AgentKind::new_unchecked("claude"), 2)];
     let big_request = StartRequest {
         groups: &big_groups,
         ..request
@@ -1977,7 +1239,7 @@ fn admit_once_reuses_fresh_cached_check_error_refuses_oversized_and_honours_skip
     );
 
     let skipped = admit_once_in(&fake.host(), &configured, &big_request, true)
-        .expect("skip must pass cached holds and oversized caps");
+        .expect("skip must pass cap holds and oversized caps");
     assert!(
         skipped.is_some(),
         "skip must still take its turn when the queue lock succeeds"
@@ -1985,126 +1247,4 @@ fn admit_once_reuses_fresh_cached_check_error_refuses_oversized_and_honours_skip
     assert_eq!(fake.tickets(), 1);
     drop(skipped);
     assert_eq!(fake.tickets(), 0);
-}
-
-#[test]
-fn blocking_gate_still_reuses_cached_denial_and_timeout() {
-    let configured = config("check = 'capacity'\ncheck-timeout = '1s'\nwait-timeout = '2s'\n");
-    let groups = [(AgentKind::new_unchecked("claude"), Some(login("work")), 1)];
-
-    for (label, answer, expected_kind) in [
-        ("exit 75 denial", Ok((Some(75), false)), HoldKind::Capacity),
-        ("check timeout", Ok((None, true)), HoldKind::CheckFailed),
-    ] {
-        let fake = FakeHost::new();
-        let fire = crate::ids::FireId::new(&crate::ids::TaskId::new());
-        let request = StartRequest {
-            root: Path::new("/repo"),
-            checkout: Path::new("/repo"),
-            groups: &groups,
-            task: "nightly",
-            fire: Some(fire),
-            automation_stamped: true,
-        };
-
-        *fake.check_answer.lock().unwrap() = answer;
-        let first =
-            admit_blocking_in(&fake.host(), &configured, &request, |_, _| {}).expect_err(label);
-        assert!(
-            matches!(first, ThrottleError::TimedOut { kind, .. } if kind == expected_kind),
-            "{label}: unexpected first error {first:?}"
-        );
-        assert_eq!(
-            fake.checked_groups().len(),
-            1,
-            "{label}: polling inside wait-timeout must reuse the cached verdict"
-        );
-        assert_eq!(fake.tickets(), 0, "{label}");
-
-        fake.clock.fetch_add(13_000, Ordering::SeqCst);
-        *fake.check_answer.lock().unwrap() = Ok((Some(0), false));
-        let second =
-            admit_blocking_in(&fake.host(), &configured, &request, |_, _| {}).expect_err(label);
-        assert!(
-            matches!(second, ThrottleError::TimedOut { kind, .. } if kind == expected_kind),
-            "{label}: unexpected second error {second:?}"
-        );
-        assert_eq!(
-            fake.checked_groups().len(),
-            1,
-            "{label}: fresh cached verdict must be reused by the next blocking start"
-        );
-        assert_eq!(fake.tickets(), 0, "{label}");
-    }
-}
-
-#[test]
-fn exit_zero_ignores_stdout_and_non_zero_keeps_its_verdict() {
-    let configured = config("check = 'capacity'");
-    let cases = [
-        ("empty", ""),
-        ("account line", "account=backup\n"),
-        ("malformed line", "not a directive\n"),
-        ("repeated account", "account=backup\naccount=default\n"),
-        ("mixed", "account=ghost\nextra noise\n"),
-    ];
-    let results: Vec<_> = cases
-        .into_iter()
-        .map(|(label, stdout)| {
-            let fake = FakeHost::new();
-            *fake.check_stdout.lock().unwrap() = Some(stdout.to_owned());
-            let attempt = try_admit_in(&fake.host(), &configured, &run("first")).unwrap();
-            let admitted = matches!(attempt, Attempt::Turn(_));
-            (label, admitted)
-        })
-        .collect();
-    assert_eq!(
-        results,
-        [
-            ("empty", true),
-            ("account line", true),
-            ("malformed line", true),
-            ("repeated account", true),
-            ("mixed", true),
-        ]
-    );
-
-    for stdout in ["account=backup\n", "not a directive\n"] {
-        let fake = FakeHost::new();
-        *fake.check_answer.lock().unwrap() = Ok((Some(75), false));
-        *fake.check_stdout.lock().unwrap() = Some(stdout.to_owned());
-        let attempt = try_admit_in(&fake.host(), &configured, &run("first")).unwrap();
-        assert!(
-            matches!(attempt, Attempt::Held(ref hold)
-                if hold.kind == HoldKind::Capacity
-                && hold.text == "claude: no capacity (your check)"),
-            "exit 75 with stdout {stdout:?}: {attempt:?}"
-        );
-
-        let fake = FakeHost::new();
-        *fake.check_answer.lock().unwrap() = Ok((Some(2), false));
-        *fake.check_stdout.lock().unwrap() = Some(stdout.to_owned());
-        *fake.check_stderr_line.lock().unwrap() = "boom".to_owned();
-        let attempt = try_admit_in(&fake.host(), &configured, &run("first")).unwrap();
-        assert!(
-            matches!(attempt, Attempt::Held(ref hold)
-                if hold.kind == HoldKind::CheckFailed
-                && hold.text == "capacity check failing: claude exit 2: boom"),
-            "exit 2 with stdout {stdout:?}: {attempt:?}"
-        );
-    }
-
-    let dir = tempfile::tempdir().unwrap();
-    let mut candidate = run("first");
-    candidate.root = dir.path().to_owned();
-    candidate.checkout = candidate.root.clone();
-    let real = config("check = \"printf 'account=ghost\\nnot a directive\\n'\"");
-    let timeout = real.check_timeout();
-    let checked = SystemHost.check(&real, &candidate, &candidate.groups[0], timeout);
-    let verdict = check_answer(checked, timeout);
-    assert_eq!(
-        verdict.answer,
-        CheckAnswer::Room,
-        "exit 0 with stdout must allow: {verdict:?}"
-    );
 }

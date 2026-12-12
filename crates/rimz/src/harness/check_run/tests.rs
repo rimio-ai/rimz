@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -39,7 +38,6 @@ fn run_check_captures_output_status_and_timeout() {
     assert_eq!(passed.code, Some(0));
     assert!(passed.output.contains("out"), "stdout is captured");
     assert!(passed.output.contains("err"), "stderr is captured too");
-    assert_eq!(passed.stderr_line(), "err");
 
     let failed = check("printf nope; exit 1", Duration::from_secs(1));
     assert!(!failed.passed);
@@ -445,26 +443,6 @@ fn check_capture_bounds_chatty_chunks_before_decoding() {
         assert!(capture.tail.len() <= WAIT_TAIL_CAP);
     }
     assert_eq!(capture.tail, vec![b'c'; WAIT_TAIL_CAP]);
-}
-
-#[test]
-fn capacity_first_stderr_line_truncates_at_a_character_boundary() {
-    let line = format!("{}é rest\n", "x".repeat(1023));
-    let capture = Arc::new(Mutex::new(CheckCapture {
-        file: None,
-        tail: Vec::new(),
-        cap: CHECK_OUTPUT_CAP,
-    }));
-    let first = drain_pipe(
-        Some(std::io::Cursor::new(line.into_bytes())),
-        capture,
-        None,
-        None,
-    )
-    .join()
-    .unwrap()
-    .unwrap();
-    assert_eq!(first, "x".repeat(1023));
 }
 
 #[test]

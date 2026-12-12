@@ -9,7 +9,7 @@ use crate::config::{
 };
 use crate::harness::spec::LayoutSpec;
 use crate::harness::throttle::{StartRequest, Turn, admit_blocking, admit_once};
-use crate::ids::{AgentKind, FireId, LaneName, LoginName};
+use crate::ids::{AgentKind, LaneName, LoginName};
 use crate::store::writer::LaunchLogin;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,22 +190,16 @@ pub(super) fn existing_checkout(
     Ok(workspace.project_root.clone())
 }
 
-pub(super) fn gate_task_and_fire(
+pub(super) fn gate_task(
     explicit_task: Option<&str>,
-    explicit_fire: Option<&FireId>,
     caller: Option<&AgentState>,
     fire_env: Option<&crate::harness::loop_task::FireEnv>,
-) -> (String, Option<FireId>) {
-    let task = explicit_task
+) -> String {
+    explicit_task
         .or_else(|| caller.and_then(|caller| caller.loop_task.as_deref()))
         .or_else(|| fire_env.map(|fire| fire.task.as_str()))
         .unwrap_or("")
-        .to_owned();
-    let fire = explicit_fire
-        .cloned()
-        .or_else(|| caller.and_then(|caller| caller.loop_fire.clone()))
-        .or_else(|| fire_env.map(|fire| fire.fire.clone()));
-    (task, fire)
+        .to_owned()
 }
 
 pub(super) struct GateContext<'a> {
@@ -213,7 +207,6 @@ pub(super) struct GateContext<'a> {
     pub(super) root: &'a Path,
     pub(super) checkout: &'a Path,
     pub(super) task: &'a str,
-    pub(super) fire: Option<FireId>,
     pub(super) automation_stamped: bool,
     pub(super) skip_capacity: bool,
 }
@@ -227,12 +220,15 @@ pub(super) fn run_gate(
     if groups.is_empty() {
         return Ok(None);
     }
+    let groups = groups
+        .iter()
+        .map(|(kind, _, agents)| (kind.clone(), *agents))
+        .collect::<Vec<_>>();
     let request = StartRequest {
         root: ctx.root,
         checkout: ctx.checkout,
-        groups,
+        groups: &groups,
         task: ctx.task,
-        fire: ctx.fire.clone(),
         automation_stamped: ctx.automation_stamped,
     };
     match class {

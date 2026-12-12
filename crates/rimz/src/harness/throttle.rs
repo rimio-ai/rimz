@@ -4,7 +4,7 @@
 //! Machine turns release on a provider report or ceiling. Skipped starts claim without waiting
 //! and stamp stagger at launch.
 //! A later scanner releases each scope, so the launching process never lingers.
-//! Admission samples limits under the queue lock; capacity scripts run off-lock.
+//! Admission samples limits under the queue lock.
 //! Inspection reads the same limits without taking a turn.
 
 use std::fmt;
@@ -21,7 +21,7 @@ use crate::config::{MachineConfig, TaskEntry, ThrottleConfig};
 use crate::disk::atomic::AtomicErr;
 use crate::disk::lock::{LockErr, WorkspaceLock};
 use crate::disk::paths::{self, RuntimePaths, StatePaths};
-use crate::ids::{AgentKind, AgentSessionId, HoldKind, LoginName, WorkspaceId};
+use crate::ids::{AgentKind, AgentSessionId, HoldKind, WorkspaceId};
 use crate::proc::pressure::{Pressure, Resource};
 use crate::utils::size::decimal_bytes;
 use crate::utils::time::format_duration_compact;
@@ -35,10 +35,8 @@ pub fn probe_queue_lock() -> Result<(), LockErr> {
 }
 
 const SAMPLE_EVERY_MS: u64 = 5_000;
-const CHECK_REUSE_MS: u64 = 60_000;
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const TURN_CEILING: Duration = Duration::from_secs(10);
-const CHECK_CEILING: Duration = Duration::from_secs(120);
 const NAMED_AGENTS: usize = 2;
 
 /// Why the throttle could not decide or record a turn.
@@ -77,8 +75,6 @@ pub enum ThrottleError {
     WriteTicket(#[source] AtomicErr),
     #[error("writing launch stagger: {0}")]
     WriteStamps(#[source] AtomicErr),
-    #[error("loop throttle ticket {0} vanished from the queue")]
-    Vanished(PathBuf),
     #[error("{hold}")]
     Held {
         kind: Option<HoldKind>,
@@ -90,8 +86,6 @@ pub enum ThrottleError {
         kind: HoldKind,
         hold: String,
     },
-    #[error("{detail}; repair `[throttle] check` in ~/.rimz/config.toml")]
-    CheckFailed { detail: String },
 }
 
 type Result<T, E = ThrottleError> = std::result::Result<T, E>;
@@ -136,15 +130,7 @@ trait Host: Send + Sync {
     fn sleep(&self, duration: Duration);
     fn queue_dir(&self) -> PathBuf;
     fn queue_lock(&self) -> PathBuf;
-    fn check_cache(&self) -> PathBuf;
     fn start_stamps(&self) -> PathBuf;
-    fn check(
-        &self,
-        config: &ThrottleConfig,
-        run: &Run,
-        group: &StartGroup,
-        timeout: Duration,
-    ) -> std::result::Result<crate::harness::check_run::CheckOutcome, String>;
     fn owner(&self) -> Owner;
     fn owner_liveness(&self, owner: &Owner) -> crate::proc::ProcessLiveness;
     fn is_foreign_pid_ns(&self, workspace: &WorkspaceId) -> bool;
@@ -161,61 +147,8 @@ trait Host: Send + Sync {
 struct SystemHost;
 
 impl Host for SystemHost {
-    fn check_cache(&self) -> PathBuf {
-        paths::loop_throttle_check_cache()
-    }
-
     fn start_stamps(&self) -> PathBuf {
         paths::loop_throttle_start_stamps()
-    }
-
-    fn check(
-        &self,
-        config: &ThrottleConfig,
-        run: &Run,
-        group: &StartGroup,
-        timeout: Duration,
-    ) -> std::result::Result<crate::harness::check_run::CheckOutcome, String> {
-        let mut env = crate::workspace::pin_env(&run.workspace, &run.root);
-        env.extend([
-            (
-                crate::harness::loop_task::LOOP_TASK_ENV.to_owned(),
-                run.task.clone(),
-            ),
-            (
-                crate::workspace::ENV_WORKTREE_PATH.to_owned(),
-                run.checkout.display().to_string(),
-            ),
-            ("RIMZ_START_KIND".to_owned(), group.kind.to_string()),
-            (
-                crate::harness::loop_task::LOOP_FIRE_ENV.to_owned(),
-                run.fire
-                    .as_ref()
-                    .map(ToString::to_string)
-                    .unwrap_or_default(),
-            ),
-            (
-                "RIMZ_START_ACCOUNT".to_owned(),
-                group
-                    .account
-                    .as_ref()
-                    .map(ToString::to_string)
-                    .unwrap_or_default(),
-            ),
-            ("RIMZ_START_AGENTS".to_owned(), group.agents.to_string()),
-            ("RIMZ_START_TASK".to_owned(), run.task.clone()),
-        ]);
-        // check_groups only calls the host when the check is configured.
-        let command = config.check.as_deref().expect("configured capacity check");
-        crate::harness::check_run::run_command(
-            &run.checkout,
-            command,
-            crate::harness::check_run::WatchDeadline::CapacityCheck(timeout),
-            crate::harness::check_run::CheckEcho::Capture,
-            &env,
-            &mut None,
-        )
-        .map_err(|error| format!("failed to start: {error:#}"))
     }
 
     fn now_ms(&self) -> u64 {
@@ -304,9 +237,8 @@ fn open_room(workspace: &WorkspaceId) -> Result<Option<crate::store::Store>, Str
 pub(crate) struct StartRequest<'a> {
     pub(crate) root: &'a Path,
     pub(crate) checkout: &'a Path,
-    pub(crate) groups: &'a [(AgentKind, Option<LoginName>, usize)],
+    pub(crate) groups: &'a [(AgentKind, usize)],
     pub(crate) task: &'a str,
-    pub(crate) fire: Option<crate::ids::FireId>,
     pub(crate) automation_stamped: bool,
 }
 
@@ -314,14 +246,12 @@ pub(crate) struct StartRequest<'a> {
 #[derive(Clone, Debug)]
 struct Run {
     task: String,
-    /// The fire that started the run, when a loop fire did.
-    fire: Option<crate::ids::FireId>,
     root: PathBuf,
     checkout: PathBuf,
     /// Where the launch writes, read for the free-disk floor.
     disk: PathBuf,
     workspace: WorkspaceId,
-    /// Distinct provider-kind/account groups of the agents this start opens.
+    /// The provider kind and agent count of each group this start opens.
     groups: Vec<StartGroup>,
     /// Absolute UNIX milliseconds, or no bound for blocking admission.
     gives_up_ms: Option<u64>,
@@ -329,7 +259,6 @@ struct Run {
     /// carries each one to its attempt.
     skip: bool,
     automation_stamped: bool,
-    fail_on_check_error: bool,
 }
 
 impl Run {
@@ -344,7 +273,6 @@ impl Run {
 #[derive(Clone, Debug)]
 struct StartGroup {
     kind: AgentKind,
-    account: Option<LoginName>,
     agents: usize,
 }
 
@@ -375,7 +303,6 @@ fn admit_once_in(
 ) -> Result<Option<Turn>> {
     let run = Run {
         task: request.task.to_owned(),
-        fire: request.fire.clone(),
         root: request.root.to_owned(),
         checkout: request.checkout.to_owned(),
         disk: request.checkout.to_owned(),
@@ -384,7 +311,6 @@ fn admit_once_in(
         gives_up_ms: None,
         skip,
         automation_stamped: request.automation_stamped,
-        fail_on_check_error: false,
     };
     let attempt = if skip {
         try_admit_in(host, config, &run)
@@ -406,12 +332,11 @@ fn admit_once_in(
     }
 }
 
-fn start_groups(groups: &[(AgentKind, Option<LoginName>, usize)]) -> Vec<StartGroup> {
+fn start_groups(groups: &[(AgentKind, usize)]) -> Vec<StartGroup> {
     groups
         .iter()
-        .map(|(kind, account, agents)| StartGroup {
+        .map(|(kind, agents)| StartGroup {
             kind: kind.clone(),
-            account: account.clone(),
             agents: *agents,
         })
         .collect()
@@ -440,7 +365,6 @@ fn admit_blocking_in(
     let deadline_ms = host.now_ms().saturating_add(duration_ms(wait));
     let run = Run {
         task: request.task.to_owned(),
-        fire: request.fire.clone(),
         root: request.root.to_owned(),
         checkout: request.checkout.to_owned(),
         disk: request.checkout.to_owned(),
@@ -449,7 +373,6 @@ fn admit_blocking_in(
         gives_up_ms: Some(deadline_ms),
         skip: false,
         automation_stamped: request.automation_stamped,
-        fail_on_check_error: true,
     };
     check_group_size(config, &run)?;
     let mut last_reported: Option<(HoldKind, String)> = None;
@@ -508,46 +431,21 @@ fn try_admit_in(host: &Arc<dyn Host>, config: &ThrottleConfig, run: &Run) -> Res
             ));
         }
         let now = host.now_ms();
-        if let Pass::Held(hold) = pass(host.as_ref(), config, run, None, now, &mut None)? {
+        if let Pass::Held(hold) = pass(host.as_ref(), config, run, now, &mut None)? {
             return Ok(Attempt::Held(hold));
         }
         let path = paths::loop_throttle_ticket_in(&host.queue_dir(), now);
         write_ticket(&path, &Ticket::new(host.as_ref(), run, now))?;
         Turn::new(host, path)
     };
-    if run.skip {
-        return Ok(Attempt::Turn(turn));
+    if !run.skip && run.gives_up_ms.is_some_and(|until| host.now_ms() >= until) {
+        return Ok(Attempt::Held(Hold {
+            kind: HoldKind::Capacity,
+            text: "wait deadline reached".to_owned(),
+            kinds: run.kinds(),
+        }));
     }
-    match check_groups(host.as_ref(), config, run)? {
-        CheckGroups::Held(hold) => Ok(Attempt::Held(hold)),
-        // A check cut at the give-up instant answered nothing, so it grants no turn.
-        CheckGroups::Allowed if run.gives_up_ms.is_some_and(|until| host.now_ms() >= until) => {
-            Ok(Attempt::Held(Hold {
-                kind: HoldKind::Capacity,
-                text: "wait deadline reached".to_owned(),
-                kinds: run.kinds(),
-            }))
-        }
-        CheckGroups::Allowed => {
-            if config.check.is_some() {
-                let _lock =
-                    WorkspaceLock::acquire_with_timeout(&host.queue_lock(), admission_lock_wait())?;
-                if let Some(hold) = pass(
-                    host.as_ref(),
-                    config,
-                    run,
-                    Some(&turn.0.ticket),
-                    host.now_ms(),
-                    &mut None,
-                )?
-                .hold()
-                {
-                    return Ok(Attempt::Held(hold));
-                }
-            }
-            Ok(Attempt::Turn(turn))
-        }
-    }
+    Ok(Attempt::Turn(turn))
 }
 
 /// How long admission waits for the queue lock; a `testkit` build can shorten it.
@@ -562,252 +460,11 @@ fn admission_lock_wait() -> Duration {
     crate::disk::lock::LOCK_TIMEOUT
 }
 
-/// The latest capacity-check errors, read without running a check or taking a turn.
-pub fn check_errors() -> Vec<String> {
-    let config = MachineConfig::load_lenient();
-    check_errors_in(&SystemHost, &config.throttle)
-}
-
-fn check_errors_in(host: &dyn Host, config: &ThrottleConfig) -> Vec<String> {
-    if config.check.is_none() {
-        return Vec::new();
-    }
-    read_verdicts(host)
-        .into_iter()
-        .filter(|verdict| verdict.outcome == CheckAnswer::Error)
-        .map(|verdict| verdict.detail)
-        .collect()
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum CheckAnswer {
-    Room,
-    NoRoom,
-    Error,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-struct Verdict {
-    kind: AgentKind,
-    account: Option<LoginName>,
-    #[serde(default)]
-    task: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    fire: Option<crate::ids::FireId>,
-    at_ms: u64,
-    outcome: CheckAnswer,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    timed_out: bool,
-    detail: String,
-}
-
-impl Verdict {
-    fn matches(&self, run: &Run, group: &StartGroup) -> bool {
-        self.kind == group.kind
-            && self.account == group.account
-            && self.task == run.task
-            && self.fire == run.fire
-    }
-
-    fn is_non_timeout_error(&self) -> bool {
-        self.outcome == CheckAnswer::Error && !self.timed_out
-    }
-}
-
-fn read_verdicts(host: &dyn Host) -> Vec<Verdict> {
-    std::fs::read(host.check_cache())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
-}
-
-#[derive(Debug)]
-enum CheckGroups {
-    Allowed,
-    Held(Hold),
-}
-
-fn group_label(group: &StartGroup) -> String {
-    match &group.account {
-        Some(account) => format!("{}/{account}", group.kind),
-        None => group.kind.to_string(),
-    }
-}
-
-fn check_groups(host: &dyn Host, config: &ThrottleConfig, run: &Run) -> Result<CheckGroups> {
-    if config.check.is_none() {
-        return Ok(CheckGroups::Allowed);
-    }
-    let mut held = Hold {
-        kind: HoldKind::Capacity,
-        text: String::new(),
-        kinds: Vec::new(),
-    };
-    let mut check_errors = Vec::new();
-    let mut details = Vec::new();
-    for group in &run.groups {
-        let cached = {
-            let _lock =
-                WorkspaceLock::acquire_with_timeout(&host.queue_lock(), admission_lock_wait())?;
-            let now = host.now_ms();
-            read_verdicts(host).into_iter().find(|verdict| {
-                verdict.matches(run, group)
-                    && verdict.outcome != CheckAnswer::Room
-                    && !(run.fail_on_check_error && verdict.is_non_timeout_error())
-                    && now
-                        .checked_sub(verdict.at_ms)
-                        .is_some_and(|age| age < CHECK_REUSE_MS)
-            })
-        };
-        let verdict = match cached {
-            Some(verdict) => verdict,
-            None => {
-                let at_ms = host.now_ms();
-                let timeout = run.gives_up_ms.map_or(config.check_timeout(), |until| {
-                    config
-                        .check_timeout()
-                        .min(Duration::from_millis(until.saturating_sub(at_ms)))
-                });
-                if timeout.is_zero() {
-                    return Ok(CheckGroups::Allowed);
-                }
-                let checked = host.check(config, run, group, timeout);
-                if run.gives_up_ms.is_some_and(|until| host.now_ms() >= until) {
-                    return Ok(CheckGroups::Allowed);
-                }
-                let answered = check_answer(checked, timeout);
-                let label = group_label(group);
-                let verdict = Verdict {
-                    kind: group.kind.clone(),
-                    account: group.account.clone(),
-                    task: run.task.clone(),
-                    fire: run.fire.clone(),
-                    at_ms,
-                    outcome: answered.answer,
-                    timed_out: answered.timed_out,
-                    detail: match answered.answer {
-                        CheckAnswer::Error => {
-                            format!("capacity check failing: {label} {}", answered.detail)
-                        }
-                        _ => format!("{label}: {}", answered.detail),
-                    },
-                };
-                let _lock =
-                    WorkspaceLock::acquire_with_timeout(&host.queue_lock(), admission_lock_wait())?;
-                let mut verdicts = read_verdicts(host);
-                let current = verdicts
-                    .iter_mut()
-                    .find(|current| current.kind == group.kind && current.account == group.account);
-                match current {
-                    Some(current) if current.at_ms <= at_ms => *current = verdict.clone(),
-                    None => verdicts.push(verdict.clone()),
-                    _ => {}
-                }
-                if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(
-                    &host.check_cache(),
-                    &verdicts,
-                ) {
-                    tracing::warn!(%error, "failed to cache the capacity check");
-                }
-                verdict
-            }
-        };
-        if verdict.outcome == CheckAnswer::Room {
-            continue;
-        }
-        if verdict.outcome == CheckAnswer::Error {
-            held.kind = HoldKind::CheckFailed;
-            if run.fail_on_check_error && verdict.is_non_timeout_error() {
-                check_errors.push(verdict.detail.clone());
-            }
-        }
-        details.push((verdict.outcome != CheckAnswer::Error, verdict.detail));
-        if !held.kinds.contains(&group.kind) {
-            held.kinds.push(group.kind.clone());
-        }
-    }
-    if !check_errors.is_empty() {
-        return Err(ThrottleError::CheckFailed {
-            detail: check_errors.join("; "),
-        });
-    }
-    if !held.kinds.is_empty() {
-        details.sort_by_key(|(capacity, _)| *capacity);
-        held.text = details
-            .into_iter()
-            .map(|(_, text)| text)
-            .collect::<Vec<_>>()
-            .join("; ");
-        return Ok(CheckGroups::Held(held));
-    }
-    Ok(CheckGroups::Allowed)
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct CheckVerdict {
-    answer: CheckAnswer,
-    timed_out: bool,
-    detail: String,
-}
-
-fn check_answer(
-    checked: std::result::Result<crate::harness::check_run::CheckOutcome, String>,
-    timeout: Duration,
-) -> CheckVerdict {
-    let checked = match checked {
-        Ok(checked) => checked,
-        Err(error) => {
-            return CheckVerdict {
-                answer: CheckAnswer::Error,
-                timed_out: false,
-                detail: error,
-            };
-        }
-    };
-    let timed_out = checked.timed_out();
-    let detail = if timed_out {
-        format!("timed out after {}", format_duration_compact(timeout))
-    } else if checked.interrupted() {
-        "interrupted".to_owned()
-    } else {
-        match checked.code() {
-            Some(0) => {
-                return CheckVerdict {
-                    answer: CheckAnswer::Room,
-                    timed_out: false,
-                    detail: "capacity".to_owned(),
-                };
-            }
-            Some(75) => {
-                return CheckVerdict {
-                    answer: CheckAnswer::NoRoom,
-                    timed_out: false,
-                    detail: "no capacity (your check)".to_owned(),
-                };
-            }
-            Some(code) => format!("exit {code}"),
-            None => "terminated by signal".to_owned(),
-        }
-    };
-    let detail = if checked.stderr_line().is_empty() {
-        detail
-    } else {
-        format!("{detail}: {}", checked.stderr_line())
-    };
-    CheckVerdict {
-        answer: CheckAnswer::Error,
-        timed_out,
-        detail,
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct Hold {
     kind: HoldKind,
     text: String,
-    /// The providers the hold waits on, which the run record saves as `capacity_wait.kinds`:
-    /// the ones a capacity check denied, else the run's own.
+    /// The providers the hold waits on, which the run record saves as `capacity_wait.kinds`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     kinds: Vec<AgentKind>,
 }
@@ -1007,34 +664,18 @@ enum Pass {
     Held(Hold),
 }
 
-impl Pass {
-    fn hold(self) -> Option<Hold> {
-        match self {
-            Self::Admitted => None,
-            Self::Held(hold) => Some(hold),
-        }
-    }
-}
-
 /// One pass over the queue, under its lock. A skipped start is admitted past every hold.
-/// Without `mine`, inspect the tail without changing it.
 fn pass(
     host: &dyn Host,
     config: &ThrottleConfig,
     run: &Run,
-    mine: Option<&Path>,
     now: u64,
     blocked: &mut Option<(u64, Hold)>,
 ) -> Result<Pass> {
     if !run.skip {
         check_group_size(config, run)?;
     }
-    let ceiling = if config.check.is_some() {
-        CHECK_CEILING
-    } else {
-        TURN_CEILING
-    };
-    let queue = match sweep(host, Some(ceiling), now) {
+    let queue = match sweep(host, Some(TURN_CEILING), now) {
         Ok(queue) => queue,
         Err(_) if run.skip => return Ok(Pass::Admitted),
         Err(error) => return Err(error),
@@ -1042,27 +683,15 @@ fn pass(
     if run.skip {
         return Ok(Pass::Admitted);
     }
-    let position = match mine {
-        Some(mine) => queue
-            .iter()
-            .position(|(path, _)| path == mine)
-            .ok_or_else(|| ThrottleError::Vanished(mine.to_path_buf()))?,
-        None => queue.len(),
-    };
-    let ticket = match mine {
-        Some(_) => queue[position].1.clone(),
-        None => Ticket::new(host, run, now),
-    };
+    let ticket = Ticket::new(host, run, now);
     let in_flight = || {
         queue
             .iter()
-            .filter(|(path, ticket)| {
-                mine != Some(path.as_path()) && matches!(ticket.state, TicketState::Admitted)
-            })
+            .filter(|(_, ticket)| matches!(ticket.state, TicketState::Admitted))
             .map(|(_, ticket)| ticket.agents)
             .sum()
     };
-    let mut hold = queue_hold(&queue, position, &ticket);
+    let mut hold = queue_hold(&queue, &ticket);
     if hold.is_none() {
         hold = match blocked {
             Some((at, hold))
@@ -1087,18 +716,16 @@ fn pass(
     })
 }
 
-/// What in the queue keeps the ticket at `position` from its turn: any other admitted or
-/// launched start in its scope, ahead of it or behind it, since a skipped start takes its ticket
-/// behind a turn still checking. The text counts the starts ahead, at least one.
-fn queue_hold(queue: &[(PathBuf, Ticket)], position: usize, mine: &Ticket) -> Option<Hold> {
-    let in_scope = |index: usize| index != position && queue[index].1.shares_scope(mine);
-    if !(0..queue.len()).any(in_scope) {
+/// What in the queue keeps a new start from its turn: any admitted or launched
+/// start in its scope.
+fn queue_hold(queue: &[(PathBuf, Ticket)], mine: &Ticket) -> Option<Hold> {
+    let starts = queue
+        .iter()
+        .filter(|(_, ticket)| ticket.shares_scope(mine))
+        .count();
+    if starts == 0 {
         return None;
     }
-    let starts = (0..position)
-        .filter(|&index| in_scope(index))
-        .count()
-        .max(1);
     Some(Hold {
         kind: HoldKind::Queue,
         kinds: Vec::new(),
@@ -1395,7 +1022,6 @@ pub fn readings(
     let checkout = entry.run_dir();
     let run = Run {
         task: name.to_owned(),
-        fire: None,
         root,
         disk: checkout.clone(),
         checkout,
@@ -1404,12 +1030,11 @@ pub fn readings(
         gives_up_ms: None,
         skip: false,
         automation_stamped: true,
-        fail_on_check_error: false,
     };
     readings_in(&SystemHost, &config.throttle, &run)
 }
 
-/// A current needs-a-fix reading, independent of tickets and cached verdicts.
+/// A current needs-a-fix reading, independent of tickets.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DiagnosticHold {
     pub hold: HoldKind,
@@ -1418,8 +1043,8 @@ pub struct DiagnosticHold {
     pub disk_path: Option<PathBuf>,
 }
 
-/// Read configured disk floors and agent counts without locks, writes, tickets,
-/// or capacity checks. Unavailable disk samples are omitted, as in [`readings`].
+/// Read configured disk floors and agent counts without locks, writes, or tickets.
+/// Unavailable disk samples are omitted, as in [`readings`].
 pub fn diagnostic_holds(
     config: &MachineConfig,
     tasks: &[(&str, &TaskEntry)],

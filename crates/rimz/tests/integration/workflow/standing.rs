@@ -1477,7 +1477,7 @@ fn a_step_command_with_an_unreadable_workflow_run_fails_fast() {
 
 #[cfg(unix)]
 #[test]
-fn a_command_host_and_loop_launch_strip_workflow_run_from_non_step_children() {
+fn a_loop_launch_strips_workflow_run_from_non_step_children() {
     let env = Env::new();
     crate::common::git::init_repo(&env.project_root);
     env.record(&env.project_root);
@@ -1488,48 +1488,17 @@ fn a_command_host_and_loop_launch_strip_workflow_run_from_non_step_children() {
         "standing-host-children",
     );
 
-    let throttle_probe = env.home_root.join("throttle-probe.txt");
     let launch_probe = env.home_root.join("loop-launch-probe.txt");
     fs::write(
         env.rimz_home().join("config.toml"),
         format!(
             "[agents]\nisolation = 'host'\n\
-             [throttle]\ncheck = 'printf \"run=%s\" \"${{RIMZ_WORKFLOW_RUN-unset}}\" > {throttle:?}; exit 1'\n\
              [agents.worktree.hooks]\ncreated = 'printf \"run=%s\" \"${{RIMZ_WORKFLOW_RUN-unset}}\" > {launch:?}'\n",
-            throttle = throttle_probe.display().to_string(),
             launch = launch_probe.display().to_string(),
         ),
     )
     .unwrap();
 
-    // 1. After a shell step finishes, the command host advances into an agent step and runs
-    //    `[throttle] check` via `SystemHost::check`; that check must carry no `RIMZ_WORKFLOW_RUN`.
-    install(
-        &env,
-        "throttle-host",
-        "await shell({ command: 'true', timeout: '1m' })\n\
-         await agent({ profile: 'claude', prompt: 'hi' })\n\
-         return 'done'",
-    );
-    let throttle_run = start(&env, "throttle-host");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !throttle_probe.exists() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(
-        throttle_probe.exists(),
-        "[throttle] check did not run from command host:\n{:#}",
-        show(&env, &throttle_run)
-    );
-    let throttle_out = fs::read_to_string(&throttle_probe).unwrap();
-    let cancel_out = command(&env, &["workflow", "cancel", &throttle_run]);
-    assert!(cancel_out.status.success(), "{}", text(&cancel_out));
-    #[cfg(target_os = "linux")]
-    crate::common::wait::wait_for_workflow_run_to_exit(&env, &throttle_run);
-
-    // 2. When a step command (carrying `RIMZ_WORKFLOW_RUN`) runs a workflow loop task via `rimz
-    //    loop run`, the loop launch child (`schedule::launch::spawn`) must carry no
-    //    `RIMZ_WORKFLOW_RUN` into the launched `rimz workflow run` or its worktree created hook.
     install(&env, "launch-child", "return 'child-done'");
     let rimz_bin = env.rimz_bin().display().to_string();
     install(
@@ -1555,16 +1524,6 @@ fn a_command_host_and_loop_launch_strip_workflow_run_from_non_step_children() {
         ],
     );
     assert!(add.status.success(), "{}", text(&add));
-    // Clear `[throttle] check` so the loop-launched workflow is not held by it.
-    fs::write(
-        env.rimz_home().join("config.toml"),
-        format!(
-            "[agents]\nisolation = 'host'\n\
-             [agents.worktree.hooks]\ncreated = 'printf \"run=%s\" \"${{RIMZ_WORKFLOW_RUN-unset}}\" > {launch:?}'\n",
-            launch = launch_probe.display().to_string(),
-        ),
-    )
-    .unwrap();
     let done_run = start(&env, "run-loop-launch");
     let (code, waited) = wait(&env, &done_run, "60s");
     assert_eq!(code, Some(0), "run-loop-launch: {waited}");
@@ -1575,9 +1534,9 @@ fn a_command_host_and_loop_launch_strip_workflow_run_from_non_step_children() {
     );
     let launch_out = fs::read_to_string(&launch_probe).unwrap();
     assert_eq!(
-        (throttle_out.as_str(), launch_out.as_str()),
-        ("run=unset", "run=unset"),
-        "[throttle] check and loop launch child must carry no RIMZ_WORKFLOW_RUN"
+        launch_out.as_str(),
+        "run=unset",
+        "loop launch child must carry no RIMZ_WORKFLOW_RUN"
     );
 }
 

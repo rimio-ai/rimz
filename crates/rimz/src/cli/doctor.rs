@@ -644,7 +644,6 @@ fn collect_loop(ws: Option<&rimz::ResolvedWorkspace>) -> model::LoopTasks {
         .map(|(name, task)| (name.as_str(), task.entry()))
         .collect::<Vec<_>>();
     model::LoopTasks {
-        throttle_errors: rimz::harness::throttle::check_errors(),
         throttle_holds: rimz::harness::throttle::diagnostic_holds(&config, &tasks),
         tasks: rows,
         timer,
