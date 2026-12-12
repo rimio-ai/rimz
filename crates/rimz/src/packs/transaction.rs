@@ -40,15 +40,7 @@ impl Transaction {
 
     /// Stage a following Git source's installed selection, refusing a stale source snapshot.
     pub fn stage_update(home: &Path, installed: &InstalledSource) -> Result<Self> {
-        let source = GitSource {
-            source: installed.source.clone(),
-            url: installed
-                .url
-                .clone()
-                .unwrap_or_else(|| installed.source.clone()),
-            pack: None,
-            reference: None,
-        };
+        let source = installed.git_source();
         Self::stage_selected(home, &source, &git::Client::default(), Some(installed))
     }
 
@@ -217,12 +209,7 @@ impl Transaction {
                 .map(|pack| pack.name.to_string())
                 .collect::<Vec<_>>()
                 .join(", ");
-            let spelling = GitSource {
-                source: source.source.clone(),
-                url: source.url.clone().unwrap_or_else(|| source.source.clone()),
-                pack: None,
-                reference: None,
-            };
+            let spelling = source.git_source();
             let fix = if source.packs.iter().any(|pack| pack.name == *name) {
                 format!("; remove it with `rimz packs remove {name}` before retrying")
             } else if staged.held {
@@ -349,17 +336,9 @@ impl Transaction {
                 return Ok(index);
             }
             self.staged.remove(&source.source);
-            source.url = self.after.sources[index]
-                .url
-                .clone()
-                .unwrap_or_else(|| source.source.clone());
+            source.url = self.after.sources[index].git_source().url;
         }
-        let origin = GitSource {
-            source: parent.source.clone(),
-            url: parent.url.clone().unwrap_or_else(|| parent.source.clone()),
-            pack: None,
-            reference: None,
-        };
+        let origin = parent.git_source();
         if existing.is_none()
             && parent.pinned
             && origin.official().is_some()
@@ -457,13 +436,7 @@ impl Transaction {
                 if let (Some(range), Some(requirement)) = (&pack.rimz, &pack.rimz_requirement)
                     && !requirement.matches(&version)
                 {
-                    let spelling = GitSource {
-                        source: source.source.clone(),
-                        url: source.url.clone().unwrap_or_else(|| source.source.clone()),
-                        pack: None,
-                        reference: None,
-                    }
-                    .spelling();
+                    let spelling = source.git_source().spelling();
                     let commit = source.commit.as_deref().unwrap_or_default();
                     found.push(format!(
                         "{} from {spelling} at {} requires RimZ {range}, but this is RimZ \
