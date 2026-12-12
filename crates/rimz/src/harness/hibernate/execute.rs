@@ -584,9 +584,8 @@ fn hibernate_unload_agent(
         Some(entry) => {
             if let Ok(scope) =
                 super::wake::recorded_scope(Path::new("/sys/fs/cgroup"), &entry.scope)
-                && scope.as_path().try_exists().unwrap_or(false)
             {
-                cgroup::thaw(&scope)?;
+                thaw_scope_if_present(&scope)?;
             }
             (Some(entry.frozen_at), entry.reclaimed_bytes)
         }
@@ -1928,6 +1927,25 @@ fn deepen_and_record_with(
         .saturating_add(report.before.saturating_sub(report.after));
     crate::store::hibernate::record(paths, entry)?;
     Ok(Some(report))
+}
+
+fn thaw_scope_if_present(scope: &cgroup::ScopePath) -> Result<(), cgroup::CgroupErr> {
+    thaw_scope_if_present_with(scope, cgroup::thaw)
+}
+
+fn thaw_scope_if_present_with(
+    scope: &cgroup::ScopePath,
+    thaw_scope: impl FnOnce(&cgroup::ScopePath) -> Result<(), cgroup::CgroupErr>,
+) -> Result<(), cgroup::CgroupErr> {
+    match thaw_scope(scope) {
+        Err(cgroup::CgroupErr::Io(err))
+            if err.kind() == std::io::ErrorKind::NotFound
+                && matches!(scope.as_path().try_exists(), Ok(false)) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
