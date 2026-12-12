@@ -514,14 +514,26 @@ pub fn comm_and_ppid(_pid: u32) -> Option<(String, u32)> {
 }
 
 pub(crate) fn ancestor_pids() -> Vec<u32> {
+    ancestor_pids_from(
+        std::process::id(),
+        std::os::unix::process::parent_id(),
+        |pid| comm_and_ppid(pid).map(|(_, parent)| parent),
+    )
+}
+
+fn ancestor_pids_from(
+    self_pid: u32,
+    initial_parent: u32,
+    parent_of: impl Fn(u32) -> Option<u32>,
+) -> Vec<u32> {
     let mut ancestors = Vec::new();
-    let mut pid = std::os::unix::process::parent_id();
+    let mut pid = initial_parent;
     for _ in 0..32 {
-        if pid <= 1 {
+        if pid <= 1 || pid == self_pid || ancestors.contains(&pid) {
             break;
         }
         ancestors.push(pid);
-        let Some((_, parent)) = comm_and_ppid(pid) else {
+        let Some(parent) = parent_of(pid) else {
             break;
         };
         pid = parent;
