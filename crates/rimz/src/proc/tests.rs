@@ -175,7 +175,6 @@ fn host_proc_counters_measure_open_attempts_including_composite_readers() {
     assert_eq!(kinds.map(|kind| counts.get(kind)), [0; 9]);
 }
 
-#[cfg(unix)]
 #[test]
 fn path_copies_collapse_same_files_exclude_the_hit_and_keep_path_order() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -1261,7 +1260,6 @@ fn parse_nspid_innermost_and_process_liveness_in_skip_foreign_scan_in_steady_sta
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn git_command_resolves_per_frame_path() {
     use std::collections::BTreeMap;

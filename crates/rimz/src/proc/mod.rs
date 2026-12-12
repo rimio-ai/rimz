@@ -341,17 +341,11 @@ fn env_shell(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-#[cfg(unix)]
 fn passwd_shell() -> Option<PathBuf> {
     let user = nix::unistd::User::from_uid(nix::unistd::Uid::current())
         .ok()
         .flatten()?;
     Some(user.shell)
-}
-
-#[cfg(not(unix))]
-fn passwd_shell() -> Option<PathBuf> {
-    None
 }
 
 pub(crate) fn launchable_shell(shell: &Path) -> bool {
@@ -400,17 +394,11 @@ fn path_copies_with(
         .collect()
 }
 
-#[cfg(unix)]
 fn file_identity(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
 
     let metadata = std::fs::metadata(path).ok()?;
     Some((metadata.dev(), metadata.ino()))
-}
-
-#[cfg(not(unix))]
-fn file_identity(path: &Path) -> Option<PathBuf> {
-    path.canonicalize().ok()
 }
 
 /// Resolve an executable path reported by the OS to a real file on disk.
@@ -428,21 +416,12 @@ fn resolve_existing_or_replacement_with(
     strip_deleted_suffix(path).filter(|candidate| exists(candidate))
 }
 
-#[cfg(unix)]
 fn strip_deleted_suffix(path: &Path) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
 
     const DELETED_SUFFIX: &[u8] = b" (deleted)";
     let stripped = path.as_os_str().as_bytes().strip_suffix(DELETED_SUFFIX)?;
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(stripped)))
-}
-
-#[cfg(not(unix))]
-fn strip_deleted_suffix(path: &Path) -> Option<PathBuf> {
-    path.as_os_str()
-        .to_str()
-        .and_then(|raw| raw.strip_suffix(" (deleted)"))
-        .map(PathBuf::from)
 }
 
 /// One process as the reset sweep needs to see it: its pid, its parent, the real
@@ -613,7 +592,6 @@ pub fn comm_and_ppid(_pid: u32) -> Option<(String, u32)> {
 
 /// Parent process ids from nearest to farthest, capped to avoid cycles in a
 /// malformed process table. Unsupported platforms return an empty list.
-#[cfg(unix)]
 pub fn ancestor_pids() -> Vec<u32> {
     let mut ancestors = Vec::new();
     let mut pid = std::os::unix::process::parent_id();
@@ -628,11 +606,6 @@ pub fn ancestor_pids() -> Vec<u32> {
         pid = parent;
     }
     ancestors
-}
-
-#[cfg(not(unix))]
-pub fn ancestor_pids() -> Vec<u32> {
-    Vec::new()
 }
 
 /// The parents of `pid`, nearest first, without `pid` itself and without
@@ -1154,7 +1127,7 @@ fn child_ns_process_is_live(target_ns: &str, inner_pid: u32, expected_ticks: u64
     }
 }
 
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn process_liveness(pid: u32, _expected_start: Option<&str>) -> ProcessLiveness {
     if unix_kill_probe(pid) {
         ProcessLiveness::Live
@@ -1163,12 +1136,7 @@ pub fn process_liveness(pid: u32, _expected_start: Option<&str>) -> ProcessLiven
     }
 }
 
-#[cfg(not(unix))]
-pub fn process_liveness(_pid: u32, _expected_start: Option<&str>) -> ProcessLiveness {
-    ProcessLiveness::Live
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(not(target_os = "linux"))]
 fn unix_kill_probe(pid: u32) -> bool {
     use nix::errno::Errno;
     use nix::sys::signal::kill;
@@ -1318,29 +1286,17 @@ pub(crate) fn exe_path(pid: u32) -> Option<(std::path::PathBuf, bool)> {
 /// The real uid this process runs as. The sidebar's pane-pid backfill matches a
 /// session's Zellij server by uid so a same-named session of another user is
 /// never walked. `None` on hosts without a unix uid.
-#[cfg(unix)]
 pub fn own_uid() -> Option<u32> {
     Some(nix::unistd::getuid().as_raw())
 }
 
-#[cfg(not(unix))]
-pub fn own_uid() -> Option<u32> {
-    None
-}
-
 /// Best-effort account name for a real uid. UI-only; a missing name falls back
 /// to a numeric uid at the row projection layer.
-#[cfg(unix)]
 pub fn user_name(uid: u32) -> Option<String> {
     nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid))
         .ok()
         .flatten()
         .map(|user| user.name)
-}
-
-#[cfg(not(unix))]
-pub fn user_name(_uid: u32) -> Option<String> {
-    None
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
