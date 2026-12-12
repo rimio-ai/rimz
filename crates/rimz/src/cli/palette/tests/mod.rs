@@ -12326,6 +12326,226 @@ fn unmanaged_worktree_classified_off_key_path_for_peer_from_trunk_and_where_pick
 }
 
 #[test]
+fn worktree_classification_debounces_typed_prefixes() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Instant;
+
+    use rimz::worktree::WorktreeClass;
+
+    use super::new_draft::WORKTREE_CLASS_DEBOUNCE;
+
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (done_tx, done_rx) = mpsc::channel();
+    let seen_worker = Arc::clone(&seen);
+    let mut worker = PreviewWorker::with_worktree_classifier(move |name| {
+        seen_worker.lock().unwrap().push(name.to_owned());
+        let _ = done_tx.send(name.to_owned());
+        Some(if name == "old-spike" {
+            WorktreeClass::Unmanaged
+        } else {
+            WorktreeClass::New
+        })
+    });
+
+    let t0 = Instant::now();
+    worker.schedule_worktrees(vec!["old".to_owned()], t0);
+    assert!(
+        !worker.flush_due(t0 + WORKTREE_CLASS_DEBOUNCE - Duration::from_millis(1)),
+        "typed prefix must stay debounced before deadline"
+    );
+    assert!(
+        worker
+            .next_deadline(t0)
+            .is_some_and(|wait| wait >= WORKTREE_CLASS_DEBOUNCE),
+        "worker must expose debounce deadline for scheduled worktree"
+    );
+
+    let t1 = t0 + Duration::from_millis(100);
+    worker.schedule_worktrees(vec!["old-".to_owned()], t1);
+    let t2 = t1 + Duration::from_millis(100);
+    worker.schedule_worktrees(vec!["old-spike".to_owned()], t2);
+
+    assert!(
+        !worker.flush_due(t2 + WORKTREE_CLASS_DEBOUNCE - Duration::from_millis(1)),
+        "replaced prefix must not flush early"
+    );
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "no prefix should be classified before debounce completes"
+    );
+
+    assert!(
+        worker.flush_due(t2 + WORKTREE_CLASS_DEBOUNCE),
+        "final prefix must flush once debounce elapses"
+    );
+    let finished = done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker must classify final prefix");
+    assert_eq!(finished, "old-spike");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec!["old-spike".to_owned()],
+        "intermediate typed prefixes must never be classified"
+    );
+}
+
+#[test]
+fn worktree_classification_runs_behind_previews_in_worker_queue() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Instant;
+
+    use rimz::worktree::WorktreeClass;
+
+    use super::new_draft::{
+        PreviewKey, PreviewOutcome, PreviewRequest, PreviewTrigger, WORKTREE_CLASS_DEBOUNCE,
+    };
+
+    let order = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (gate_entered_tx, gate_entered_rx) = mpsc::channel();
+    let (gate_release_tx, gate_release_rx) = mpsc::channel();
+    let gate_release_rx = Mutex::new(gate_release_rx);
+    let (done_tx, done_rx) = mpsc::channel();
+
+    let order_preview = Arc::clone(&order);
+    let done_preview = done_tx.clone();
+    let order_wt = Arc::clone(&order);
+
+    let mut worker = PreviewWorker::with_runner_and_worktree_classifier(
+        move |req| {
+            order_preview
+                .lock()
+                .unwrap()
+                .push(format!("preview:{}", req.key.row_id));
+            if req.key.row_id == "gate" {
+                let _ = gate_entered_tx.send(());
+                let _ = gate_release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+            } else {
+                let _ = done_preview.send(format!("preview:{}", req.key.row_id));
+            }
+            PreviewOutcome::Refused("stub".to_owned())
+        },
+        move |name| {
+            order_wt.lock().unwrap().push(format!("worktree:{name}"));
+            let _ = done_tx.send(format!("worktree:{name}"));
+            Some(WorktreeClass::Unmanaged)
+        },
+    );
+
+    let t0 = Instant::now();
+    let mk_req = |id: &str| PreviewRequest {
+        key: PreviewKey {
+            row_id: id.to_owned(),
+            argv: vec!["agents".to_owned(), "launch".to_owned(), id.to_owned()],
+        },
+        query: id.to_owned(),
+        seat: None,
+    };
+
+    worker.schedule(mk_req("gate"), PreviewTrigger::Immediate, t0);
+    gate_entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("gate preview must enter worker");
+
+    worker.schedule_worktrees(vec!["old-spike".to_owned()], t0);
+    assert!(worker.flush_due(t0 + WORKTREE_CLASS_DEBOUNCE));
+    worker.schedule(mk_req("second"), PreviewTrigger::Immediate, t0);
+
+    gate_release_tx.send(()).unwrap();
+    let first_after = done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first queued job must finish");
+    let second_after = done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("second queued job must finish");
+    assert_eq!(first_after, "preview:second");
+    assert_eq!(second_after, "worktree:old-spike");
+    assert_eq!(
+        *order.lock().unwrap(),
+        vec![
+            "preview:gate".to_owned(),
+            "preview:second".to_owned(),
+            "worktree:old-spike".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn worktree_classification_expires_and_reclassifies_after_ttl() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Instant;
+
+    use rimz::worktree::WorktreeClass;
+
+    use super::new_draft::{WORKTREE_CLASS_DEBOUNCE, WORKTREE_CLASS_MAX_AGE};
+
+    let current_class = Arc::new(Mutex::new(WorktreeClass::Unmanaged));
+    let calls = Arc::new(Mutex::new(0usize));
+    let (done_tx, done_rx) = mpsc::channel();
+    let class_worker = Arc::clone(&current_class);
+    let calls_worker = Arc::clone(&calls);
+
+    let mut worker = PreviewWorker::with_worktree_classifier(move |name| {
+        *calls_worker.lock().unwrap() += 1;
+        let class = *class_worker.lock().unwrap();
+        let _ = done_tx.send(name.to_owned());
+        Some(class)
+    });
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain -w old-spike");
+
+    let t0 = Instant::now();
+    let names = state.worktree_names_to_classify_at(t0);
+    assert_eq!(names, vec!["old-spike".to_owned()]);
+    worker.schedule_worktrees(names, t0);
+    assert!(worker.flush_due(t0 + WORKTREE_CLASS_DEBOUNCE));
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("initial classification");
+    let t_applied = t0 + WORKTREE_CLASS_DEBOUNCE;
+    while !worker.poll_checked_at(&mut state, t_applied).0 {
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        form_field_text(&state, FormField::Where),
+        "old-spike  not managed"
+    );
+    assert!(
+        state
+            .worktree_names_to_classify_at(
+                t_applied + WORKTREE_CLASS_MAX_AGE - Duration::from_secs(1)
+            )
+            .is_empty(),
+        "classification must stay cached before expiry"
+    );
+
+    *current_class.lock().unwrap() = WorktreeClass::New;
+    let t_expired = t_applied + WORKTREE_CLASS_MAX_AGE;
+    let re_names = state.worktree_names_to_classify_at(t_expired);
+    assert_eq!(
+        re_names,
+        vec!["old-spike".to_owned()],
+        "expired worktree classification must be queued again"
+    );
+    worker.schedule_worktrees(re_names, t_expired);
+    assert!(worker.flush_due(t_expired + WORKTREE_CLASS_DEBOUNCE));
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("reclassification after expiry");
+    while !worker
+        .poll_checked_at(&mut state, t_expired + WORKTREE_CLASS_DEBOUNCE)
+        .0
+    {
+        std::thread::yield_now();
+    }
+    assert_eq!(*calls.lock().unwrap(), 2);
+    assert_eq!(form_field_text(&state, FormField::Where), "old-spike  new");
+}
+
+#[test]
 fn preview_refused_blocks_enter_while_preview_error_allows_launch() {
     use std::time::Instant;
 

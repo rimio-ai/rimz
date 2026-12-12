@@ -1158,7 +1158,7 @@ fn run_terminal(
             }
         }
         preview_worker.flush_due(now);
-        let (preview_changed, checked_launch) = preview_worker.poll_checked(&mut state);
+        let (preview_changed, checked_launch) = preview_worker.poll_checked_at(&mut state, now);
         driver.mark_dirty(preview_changed);
         if let Some(launch) = checked_launch {
             preview_worker.cancel_pending();
@@ -1211,8 +1211,10 @@ fn run_terminal(
             let drawn = state.last_drawn_preview().cloned();
             state.sync_preview(drawn.clone(), sync_now);
             if !state.is_checking() {
-                if state.is_launching() || drawn.is_none() {
+                if state.is_launching() {
                     preview_worker.cancel_pending();
+                } else if drawn.is_none() {
+                    preview_worker.cancel_pending_previews();
                 } else if !preview_needed.is_empty() {
                     preview_worker.schedule_batch(
                         preview_needed,
@@ -1222,10 +1224,8 @@ fn run_terminal(
                 }
             }
             if !state.is_launching() {
-                let worktrees_needed = state.worktree_names_to_classify();
-                if !worktrees_needed.is_empty() {
-                    preview_worker.request_worktrees(worktrees_needed);
-                }
+                let worktrees_needed = state.worktree_names_to_classify_at(sync_now);
+                preview_worker.schedule_worktrees(worktrees_needed, sync_now);
             }
         }
         let poll_now = Instant::now();
