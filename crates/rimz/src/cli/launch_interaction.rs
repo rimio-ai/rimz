@@ -572,6 +572,14 @@ pub(super) fn account_receipt_suffix(account: Option<&rimz::ids::LoginName>) -> 
     account.map_or_else(String::new, |account| format!("; on account `{account}`"))
 }
 
+const STARTED_FRESH_RECEIPT_PREFIX: &str = "started fresh ";
+
+pub(super) fn resume_receipt_started_fresh(stdout: &str) -> bool {
+    stdout
+        .lines()
+        .any(|line| line.starts_with(STARTED_FRESH_RECEIPT_PREFIX))
+}
+
 fn report_cohort_resume(
     w: &mut impl Write,
     plan: &rimz::harness::plan::CohortResumePlan,
@@ -593,7 +601,7 @@ fn report_cohort_resume(
             }
             rimz::harness::plan::CohortSeed::Fresh => {
                 let label = fresh.next().map_or("agent", String::as_str);
-                writeln!(w, "started fresh {label}{suffix}")?;
+                writeln!(w, "{STARTED_FRESH_RECEIPT_PREFIX}{label}{suffix}")?;
             }
         }
     }

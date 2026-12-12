@@ -807,6 +807,76 @@ fn cohort_resume_receipt_confirms_explicit_account_and_omits_it_without_flag() {
     );
 }
 
+#[test]
+fn resume_receipt_started_fresh_matches_report_cohort_resume_output() {
+    let mut agent = test_agent("sess-scout");
+    agent.kind = AgentKind::new_unchecked("claude");
+    agent.name = Some("swift-otter".to_owned());
+    agent.role = Some("scout".to_owned());
+    let feat: rimz::ids::Lane = serde_json::from_value(serde_json::json!({
+        "home": "worktree",
+        "path": "/repo/.rimz/worktrees/feat-x"
+    }))
+    .unwrap();
+    let work: rimz::ids::LoginName = "work".parse().unwrap();
+
+    let fresh_plan = rimz::harness::plan::CohortResumePlan {
+        spec: "forge.scout".to_owned(),
+        lane_label: "#feat-x".to_owned(),
+        matching_lanes: 1,
+        seeds: vec![rimz::harness::plan::CohortSeed::Fresh],
+        cwd: Some(PathBuf::from("/repo")),
+        channel: Some("feat-x".to_owned()),
+        fresh: vec!["scout (feat-x)".to_owned()],
+        refilled: Default::default(),
+        launch_group: None,
+    };
+    let resumed_plan = rimz::harness::plan::CohortResumePlan {
+        seeds: vec![rimz::harness::plan::CohortSeed::Resume(Box::new(agent))],
+        fresh: Vec::new(),
+        ..fresh_plan.clone()
+    };
+    let fresh_identity = [launch_identity("claude", "quiet-fern")];
+
+    for account in [None, Some(&work)] {
+        let mut fresh_out = Vec::new();
+        write_resume_announcement(&mut fresh_out, &fresh_plan).unwrap();
+        write_resume_receipt(
+            &mut fresh_out,
+            &fresh_plan,
+            Some("forge"),
+            &feat,
+            &fresh_identity,
+            None,
+            account,
+        )
+        .unwrap();
+        let fresh_text = String::from_utf8(fresh_out).unwrap();
+        assert!(
+            resume_receipt_started_fresh(&fresh_text),
+            "fresh receipt must be detected:\n{fresh_text}"
+        );
+
+        let mut resumed_out = Vec::new();
+        write_resume_announcement(&mut resumed_out, &resumed_plan).unwrap();
+        write_resume_receipt(
+            &mut resumed_out,
+            &resumed_plan,
+            Some("forge"),
+            &feat,
+            &[],
+            None,
+            account,
+        )
+        .unwrap();
+        let resumed_text = String::from_utf8(resumed_out).unwrap();
+        assert!(
+            !resume_receipt_started_fresh(&resumed_text),
+            "resumed-only receipt must not match:\n{resumed_text}"
+        );
+    }
+}
+
 /// `team`'s layout as the launcher resolves it, with its leader seat marked.
 fn resolve_forge(team: &rimz::config::Team) -> rimz::harness::spec::LayoutSpec {
     let teams = rimz::config::TeamsConfig(std::collections::BTreeMap::from([(
