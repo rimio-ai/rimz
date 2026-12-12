@@ -6,7 +6,7 @@ expression: buffer_text(&buffer)
  engine█                                                                                          1
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
 ▶⢿ @tidy-valley    claude  #engine-dedup                  │ @tidy-valley · claude
-                                                          │ running
+                                                          │ ⢿ working
                                                           │ ───────────────────────────────────────
                                                           │ cli engine debt
                                                           │ ───────────────────────────────────────

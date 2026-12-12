@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
  ⢿ @ux-palette-r4  claude  palette UX round 4
  ✓ @early-flare    claude  palette pop-up brief         1h
  ○ @open-river     claude  stage the file split         2h ↓
- #main · branch main · waiting
+ ? 4m permission · Bash: cargo xtask check --all
  $ rimz pane focus @level-kernel    ⏎ go to pane  ⇥ actions

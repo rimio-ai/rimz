@@ -6,16 +6,16 @@ expression: buffer_text(&buffer)
  # █                                                                                             16
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  ⑂ main ✓                                                 │ @level-kernel · claude
-▶? @level-kernel   claude  Bash: cargo xtask check…   4m  │ waiting
- ! @witty-lens     claude  API Error: 529 overload…   9m  │ ───────────────────────────────────────
- ⢿ @ux-palette-r4  claude  palette UX round 4             │ palette overhaul
- ✓ @sure-vista     codex   m2 anchors                18m  │ ───────────────────────────────────────
- ✓ @even-glyph     codex   m1 anchors                25m  │   where   #main · branch main
- ✓ @early-flare    claude  palette pop-up brief       1h  │   pet     level-kernel
- ○ @open-river     claude  stage the file split       2h  │
- ☾ @stable-module  claude  wakes when pr[target-pr…  49m  │
- ○ sh                                                     │
- ⑂ engine-dedup                                           │
+▶? @level-kernel   claude  Bash: cargo xtask check…   4m  │ ? waiting 4m · permission · unread
+ ! @witty-lens     claude  API Error: 529 overload…   9m  │   Bash: cargo xtask check --all
+ ⢿ @ux-palette-r4  claude  palette UX round 4             │ ───────────────────────────────────────
+ ✓ @sure-vista     codex   m2 anchors                18m  │ palette overhaul
+ ✓ @even-glyph     codex   m1 anchors                25m  │ ───────────────────────────────────────
+ ✓ @early-flare    claude  palette pop-up brief       1h  │   where   #main · branch main
+ ○ @open-river     claude  stage the file split       2h  │   ci      ✓ passing on main
+ ☾ @stable-module  claude  wakes when pr[target-pr…  49m  │   model   Opus 5.5 · high
+ ○ sh                                                     │   active  4m ago
+ ⑂ engine-dedup                                           │   started 37m ago
  ? @tidy-valley    claude  @explore-3: waiting for… ~11m  │
  ⑂ stage-file ✓ #2146                             ⑃ open  │
  ⏸︎ @kind-cloud     claude  usage limit; resets 14:…   6m  │

@@ -156,6 +156,18 @@ fn cards() -> Vec<Candidate> {
             age_clock: RowAgeClock::None,
             unread: false,
             inbox_key: rest_inbox_key(id as usize),
+            ask_kind: None,
+            ask_detail: None,
+            extra_asks: 0,
+            error_or_pause_reason: None,
+            unloaded: false,
+            model_display: None,
+            effort: None,
+            fast: false,
+            last_activity: None,
+            registered_at: None,
+            context_percent: None,
+            resumable: true,
         })
         .collect()
 }
@@ -1534,7 +1546,7 @@ fn renders_complete_cards_selection_and_command_at_normal_and_minimum_size() {
             }
             if width == 80 {
                 assert!(screen.contains("@coder"), "{screen}");
-                assert!(screen.contains("running"), "{screen}");
+                assert!(screen.contains("⢿ working"), "{screen}");
                 assert!(screen.contains("#42"), "{screen}");
                 assert!(screen.contains("#feature"), "{screen}");
                 assert!(screen.contains("ship the popup"), "{screen}");
@@ -5459,6 +5471,18 @@ fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteS
             age_clock: RowAgeClock::None,
             unread: false,
             inbox_key: rest_inbox_key(pane_num as usize),
+            ask_kind: None,
+            ask_detail: None,
+            extra_asks: 0,
+            error_or_pause_reason: None,
+            unloaded: false,
+            model_display: None,
+            effort: None,
+            fast: false,
+            last_activity: None,
+            registered_at: None,
+            context_percent: None,
+            resumable: agent,
         }
     };
     state.refresh(
@@ -6189,6 +6213,18 @@ fn repeat_launch_selects_matching_row_when_data_lands() {
             age_clock: RowAgeClock::None,
             unread: false,
             inbox_key: rest_inbox_key(0),
+            ask_kind: None,
+            ask_detail: None,
+            extra_asks: 0,
+            error_or_pause_reason: None,
+            unloaded: false,
+            model_display: None,
+            effort: None,
+            fast: false,
+            last_activity: None,
+            registered_at: None,
+            context_percent: None,
+            resumable: true,
         }],
         true,
     );
@@ -6300,6 +6336,18 @@ fn repeat_retry_keeps_channel_record_verbatim_from_unmanaged_opener() {
             age_clock: RowAgeClock::None,
             unread: false,
             inbox_key: rest_inbox_key(0),
+            ask_kind: None,
+            ask_detail: None,
+            extra_asks: 0,
+            error_or_pause_reason: None,
+            unloaded: false,
+            model_display: None,
+            effort: None,
+            fast: false,
+            last_activity: None,
+            registered_at: None,
+            context_percent: None,
+            resumable: true,
         }],
         true,
     );
@@ -6426,6 +6474,18 @@ fn repeat_retry_keeps_root_record_when_opener_card_lands_after_prepare_repeat() 
         age_clock: RowAgeClock::None,
         unread: false,
         inbox_key: rest_inbox_key(0),
+        ask_kind: None,
+        ask_detail: None,
+        extra_asks: 0,
+        error_or_pause_reason: None,
+        unloaded: false,
+        model_display: None,
+        effort: None,
+        fast: false,
+        last_activity: None,
+        registered_at: None,
+        context_percent: None,
+        resumable: true,
     };
 
     let recorded_plain: Vec<String> = ["agents", "launch", "brainstormer"]
@@ -6588,6 +6648,18 @@ fn repeat_pin_drops_on_query_edit_and_row_move_returning_to_normal_resolution() 
                 age_clock: RowAgeClock::None,
                 unread: false,
                 inbox_key: rest_inbox_key(0),
+                ask_kind: None,
+                ask_detail: None,
+                extra_asks: 0,
+                error_or_pause_reason: None,
+                unloaded: false,
+                model_display: None,
+                effort: None,
+                fast: false,
+                last_activity: None,
+                registered_at: None,
+                context_percent: None,
+                resumable: true,
             }],
             true,
         );
@@ -7435,6 +7507,18 @@ fn root_lane_cards_and_reserved_root_name_follow_trunk_rename() {
             age_clock: RowAgeClock::None,
             unread: false,
             inbox_key: rest_inbox_key(pane_num),
+            ask_kind: None,
+            ask_detail: None,
+            extra_asks: 0,
+            error_or_pause_reason: None,
+            unloaded: false,
+            model_display: None,
+            effort: None,
+            fast: false,
+            last_activity: None,
+            registered_at: None,
+            context_percent: None,
+            resumable: true,
         };
 
     let mut with_named_trees = setup();
@@ -9573,6 +9657,18 @@ fn idle_poll_ticks_skip_redraw_while_state_changes_and_events_redraw() {
         age_clock: RowAgeClock::None,
         unread: false,
         inbox_key: rest_inbox_key(0),
+        ask_kind: None,
+        ask_detail: None,
+        extra_asks: 0,
+        error_or_pause_reason: None,
+        unloaded: false,
+        model_display: None,
+        effort: None,
+        fast: false,
+        last_activity: None,
+        registered_at: None,
+        context_percent: None,
+        resumable: true,
     }];
     let changed = state.refresh(same_cards.clone(), true);
     assert!(changed);
@@ -11096,6 +11192,18 @@ fn picker_choices_across_row_kinds_and_draft_states_parse_ready_and_preview_ok()
                 age_clock: RowAgeClock::None,
                 unread: false,
                 inbox_key: rest_inbox_key(0),
+                ask_kind: None,
+                ask_detail: None,
+                extra_asks: 0,
+                error_or_pause_reason: None,
+                unloaded: false,
+                model_display: None,
+                effort: None,
+                fast: false,
+                last_activity: None,
+                registered_at: None,
+                context_percent: None,
+                resumable: true,
             }],
             true,
         );
@@ -16892,6 +17000,18 @@ fn actions_test_card(
         age_clock: RowAgeClock::None,
         unread: false,
         inbox_key: rest_inbox_key(pane_num as usize),
+        ask_kind: None,
+        ask_detail: None,
+        extra_asks: 0,
+        error_or_pause_reason: None,
+        unloaded: false,
+        model_display: None,
+        effort: None,
+        fast: false,
+        last_activity: None,
+        registered_at: None,
+        context_percent: None,
+        resumable: true,
     }
 }
 
@@ -19933,6 +20053,18 @@ fn team_cohort_card(pane_num: u32, team: &str, lane: &str, role: &str) -> Candid
         age_clock: RowAgeClock::None,
         unread: false,
         inbox_key: rest_inbox_key(pane_num as usize),
+        ask_kind: None,
+        ask_detail: None,
+        extra_asks: 0,
+        error_or_pause_reason: None,
+        unloaded: false,
+        model_display: None,
+        effort: None,
+        fast: false,
+        last_activity: None,
+        registered_at: None,
+        context_percent: None,
+        resumable: true,
     }
 }
 
@@ -23871,6 +24003,7 @@ fn inbox_agent_row(
 ) -> (SidebarRow, AgentState) {
     card.handle = Some(handle.to_owned());
     card.status = status;
+    let registered_at = card.registered_at;
     let pane_ref: rimz::pane::PaneRef = serde_json::from_value(serde_json::json!({
         "pane_id": pane(pane_num),
         "session_name": "rimz-7552",
@@ -23898,6 +24031,7 @@ fn inbox_agent_row(
     agent.name_explicit = true;
     agent.last_activity = last_activity;
     agent.last_seen = last_activity;
+    agent.registered_at = registered_at;
     agent.waiting_since = (status == AgentStatus::Waiting).then_some(last_activity);
     (row, agent)
 }
@@ -24974,23 +25108,28 @@ fn inbox_small_sizes_drop_headers_columns_and_compact_worktree_header() {
     );
 
     let narrow = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 40, 16, true));
+    let narrow_list = narrow.lines().take(14).collect::<Vec<_>>().join("\n");
     assert!(
-        narrow.contains("NEEDS YOU")
-            && narrow.contains("? @tidy-valley")
-            && narrow.contains("claude")
-            && narrow.contains("~11m")
-            && !narrow.contains("@explore-3"),
+        narrow_list.contains("NEEDS YOU")
+            && narrow_list.contains("? @tidy-valley")
+            && narrow_list.contains("claude")
+            && narrow_list.contains("~11m")
+            && !narrow_list.contains("@explore-3"),
         "at 40x16 (<44 cols, >=6 rows) headers, kind, and age stay while description drops:\n{narrow}"
     );
 
     let mut scoped = state.clone();
     scoped.set_query("#pal".to_owned());
     let compact = fixtures::buffer_text(&fixtures::render_state_buffer(&mut scoped, 60, 16, true));
+    let header_line = compact
+        .lines()
+        .find(|line| line.contains("⑂ palette-seams"))
+        .unwrap_or("");
     assert!(
-        compact.contains("⑂ palette-seams ◌ #2231")
-            && compact.contains("⑃")
-            && !compact.contains("· forge")
-            && !compact.contains("⑃ open"),
+        header_line.contains("⑂ palette-seams ◌ #2231")
+            && header_line.contains("⑃")
+            && !header_line.contains("· forge")
+            && !header_line.contains("⑃ open"),
         "at 60 cols worktree header drops `· team` and PR state word while keeping marker glyph:\n{compact}"
     );
 }
@@ -25025,5 +25164,885 @@ fn inbox_tick_ages_marks_dirty_only_when_formatted_age_changes() {
     assert!(
         frame.contains("~12m") && frame.contains("5m"),
         "advanced clock must update printed ages:\n{frame}"
+    );
+}
+
+#[test]
+fn details_pane_waiting_observed_and_fallback_ages_asks_and_clock_note() {
+    use rimz::agents::{
+        AgentContext, AskKind, DelegatedWait, DelegatedWaitStart, OpenAsk, QueuedAsk,
+    };
+    use rimz::ids::{AgentKind, AskId};
+    use rimz::store::snapshot::{SidebarWorktreeKind, WorktreeCi};
+
+    let now = fixtures::fixture_now();
+    let root = PathBuf::from("/workspace/main");
+    let wt_engine = PathBuf::from("/workspace/worktrees/engine-dedup");
+
+    let (mut level_row, mut level_agent) = inbox_agent_row(
+        "level-kernel",
+        2,
+        "claude",
+        AgentStatus::Waiting,
+        true,
+        inbox_sub_mins(now, 4),
+        AgentCard {
+            ask_detail: Some("Bash: cargo xtask check --all".to_owned()),
+            extra_questions: 1,
+            queued_asks: vec![QueuedAsk {
+                id: AskId::new(),
+                detail: "second queued".to_owned(),
+                since: inbox_sub_mins(now, 2),
+                native_key: String::new(),
+            }],
+            description: Some("palette overhaul".to_owned()),
+            context: Some(AgentContext {
+                source: "claude".to_owned(),
+                model_display_name: Some("Opus 5.5".to_owned()),
+                effort: Some("high".to_owned()),
+                fast: Some(true),
+                ..Default::default()
+            }),
+            registered_at: Some(inbox_sub_mins(now, 37)),
+            ..Default::default()
+        },
+    );
+    level_row.worktree_branch = Some("main".to_owned());
+    level_agent.open_ask = Some(OpenAsk {
+        id: AskId::new(),
+        kind: AskKind::Permission,
+        detail: Some("Bash: cargo xtask check --all".to_owned()),
+        extra_questions: 1,
+        native_key: None,
+        granted_mode: None,
+        since: inbox_sub_mins(now, 4),
+    });
+
+    let (mut tidy_row, tidy_agent) = inbox_agent_row(
+        "tidy-valley",
+        3,
+        "claude",
+        AgentStatus::Waiting,
+        false,
+        inbox_sub_mins(now, 11),
+        AgentCard {
+            description: Some("cli engine debt".to_owned()),
+            delegated_wait: Some(DelegatedWait {
+                child_id: "explore-3".to_owned(),
+                kind: AgentKind::new_unchecked("claude"),
+                handle: "explore-3".to_owned(),
+                pane: None,
+                start: DelegatedWaitStart::Unknown,
+                detail: None,
+                own_turn_running: false,
+            }),
+            model: Some("Opus 5.5".to_owned()),
+            effort: Some("high".to_owned()),
+            registered_at: Some(inbox_sub_mins(now, 24)),
+            ..Default::default()
+        },
+    );
+    tidy_row.worktree_path = Some(wt_engine.display().to_string());
+    tidy_row.worktree_branch = Some("engine-dedup".to_owned());
+
+    let mut g_main = inbox_group(
+        "root",
+        "main",
+        Some("main"),
+        SidebarWorktreeKind::Worktree,
+        true,
+        vec![level_row],
+    );
+    g_main.ci = Some(WorktreeCi::Passing);
+    let g_engine = inbox_group(
+        "channel:engine-dedup",
+        "engine-dedup",
+        Some("engine-dedup"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![tidy_row],
+    );
+
+    let mut worktree_channels = std::collections::BTreeMap::new();
+    worktree_channels.insert(wt_engine, "engine-dedup".to_owned());
+    let snap = inbox_snapshot(
+        root,
+        worktree_channels,
+        vec![level_agent, tidy_agent],
+        vec![g_main, g_engine],
+        now,
+    );
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+
+    assert_eq!(state.entries()[state.selected].id, "tidy-valley");
+    let fallback_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        fallback_frame.contains("@tidy-valley · claude")
+            && fallback_frame.contains("? waiting ~11m · via @explore-3")
+            && fallback_frame.contains("  @explore-3: waiting for input")
+            && fallback_frame.contains("~ counts from its last activity; the")
+            && fallback_frame.contains("ask time is not recorded")
+            && fallback_frame.contains("cli engine debt")
+            && fallback_frame.contains("where   #engine-dedup · branch")
+            && fallback_frame.contains("model   Opus 5.5 · high")
+            && fallback_frame.contains("active  11m ago")
+            && fallback_frame.contains("started 24m ago")
+            && !fallback_frame.contains("more ask")
+            && !fallback_frame.contains("pet "),
+        "fallback waiting details missing expected fields:\n{fallback_frame}"
+    );
+
+    state.move_selection(1);
+    assert_eq!(state.entries()[state.selected].id, "level-kernel");
+    let observed_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        observed_frame.contains("@level-kernel · claude")
+            && observed_frame.contains("? waiting 4m · permission · unread")
+            && observed_frame.contains("  Bash: cargo xtask check --all")
+            && observed_frame.contains("  +2 more asks")
+            && !observed_frame.contains("counts from its last activity")
+            && observed_frame.contains("palette overhaul")
+            && observed_frame.contains("where   #main · branch main")
+            && observed_frame.contains("ci      ✓ passing on main")
+            && observed_frame.contains("model   Opus 5.5 · high · fast")
+            && observed_frame.contains("active  4m ago")
+            && observed_frame.contains("started 37m ago")
+            && !observed_frame.contains("pet "),
+        "observed waiting details missing expected fields:\n{observed_frame}"
+    );
+}
+
+#[test]
+fn details_pane_error_paused_done_working_compacting_sleeping_idle_unloaded_and_pr_variants() {
+    use rimz::store::snapshot::{
+        PrStack, SidebarWorktreeKind, StackPr, WorktreeCi, WorktreePrQueue, WorktreePrState,
+    };
+
+    let now = fixtures::fixture_now();
+    let root = PathBuf::from("/workspace/main");
+    let wt_seams = PathBuf::from("/workspace/worktrees/palette-seams");
+    let wt_stack = PathBuf::from("/workspace/worktrees/stack-top");
+    let wt_merged = PathBuf::from("/workspace/worktrees/account-facts");
+
+    let (mut failed_row, failed_agent) = inbox_agent_row(
+        "witty-lens",
+        1,
+        "claude",
+        AgentStatus::Failed,
+        false,
+        inbox_sub_mins(now, 9),
+        AgentCard {
+            turn_error_label: Some("API Error: 529 overloaded".to_owned()),
+            description: Some("triage hooks".to_owned()),
+            ..Default::default()
+        },
+    );
+    failed_row.worktree_branch = Some("main".to_owned());
+
+    let (mut paused_row, paused_agent) = inbox_agent_row(
+        "kind-cloud",
+        2,
+        "claude",
+        AgentStatus::Paused,
+        true,
+        inbox_sub_mins(now, 6),
+        AgentCard {
+            turn_error_label: Some("usage limit; resets 14:00".to_owned()),
+            description: Some("pause test".to_owned()),
+            ..Default::default()
+        },
+    );
+    paused_row.worktree_branch = Some("main".to_owned());
+
+    let (mut done_row, done_agent) = inbox_agent_row(
+        "sure-vista",
+        3,
+        "codex",
+        AgentStatus::Success,
+        true,
+        inbox_sub_mins(now, 18),
+        AgentCard {
+            description: Some("m2 anchors".to_owned()),
+            ..Default::default()
+        },
+    );
+    done_row.worktree_branch = Some("main".to_owned());
+
+    let (mut compact_row, compact_agent) = inbox_agent_row(
+        "compact-bot",
+        4,
+        "claude",
+        AgentStatus::Running,
+        false,
+        now,
+        AgentCard {
+            compacting: true,
+            description: Some("condensing context".to_owned()),
+            ..Default::default()
+        },
+    );
+    compact_row.worktree_branch = Some("main".to_owned());
+
+    let (mut sleep_row, sleep_agent) = inbox_agent_row(
+        "stable-module",
+        5,
+        "claude",
+        AgentStatus::Sleeping,
+        false,
+        inbox_sub_mins(now, 49),
+        AgentCard {
+            description: Some("wakes when pr[target-pruned]".to_owned()),
+            ..Default::default()
+        },
+    );
+    sleep_row.worktree_branch = Some("main".to_owned());
+
+    let (mut unloaded_row, unloaded_agent) = inbox_agent_row(
+        "open-river",
+        6,
+        "claude",
+        AgentStatus::Idle,
+        false,
+        inbox_sub_hours(now, 2),
+        AgentCard {
+            unloaded: true,
+            description: Some("stage the file split".to_owned()),
+            ..Default::default()
+        },
+    );
+    unloaded_row.worktree_branch = Some("main".to_owned());
+
+    let (mut coder_row, mut coder_agent) = inbox_agent_row(
+        "coder",
+        7,
+        "claude",
+        AgentStatus::Running,
+        false,
+        now,
+        AgentCard {
+            team: Some("forge".to_owned()),
+            description: Some("m2 palette seams".to_owned()),
+            model: Some("Opus 5.5".to_owned()),
+            effort: Some("high".to_owned()),
+            registered_at: Some(inbox_sub_hours(now, 1)),
+            ..Default::default()
+        },
+    );
+    coder_row.worktree_path = Some(wt_seams.display().to_string());
+    coder_row.worktree_branch = Some("palette-seams".to_owned());
+    coder_agent.team = Some("forge".to_owned());
+    coder_agent.role = Some("coder".to_owned());
+
+    let (mut stacked_row, stacked_agent) = inbox_agent_row(
+        "stack-bot",
+        8,
+        "codex",
+        AgentStatus::Idle,
+        false,
+        inbox_sub_mins(now, 15),
+        AgentCard {
+            description: Some("stacked pr".to_owned()),
+            ..Default::default()
+        },
+    );
+    stacked_row.worktree_path = Some(wt_stack.display().to_string());
+    stacked_row.worktree_branch = Some("stack-top".to_owned());
+
+    let (mut merged_row, merged_agent) = inbox_agent_row(
+        "hardy-badge",
+        9,
+        "codex",
+        AgentStatus::Idle,
+        false,
+        inbox_sub_hours(now, 48),
+        AgentCard {
+            description: Some("ralph usable".to_owned()),
+            ..Default::default()
+        },
+    );
+    merged_row.worktree_path = Some(wt_merged.display().to_string());
+    merged_row.worktree_branch = Some("account-facts".to_owned());
+
+    let g_main = inbox_group(
+        "root",
+        "main",
+        Some("main"),
+        SidebarWorktreeKind::Worktree,
+        true,
+        vec![
+            failed_row,
+            paused_row,
+            done_row,
+            compact_row,
+            sleep_row,
+            unloaded_row,
+        ],
+    );
+    let mut g_seams = inbox_group(
+        "channel:palette-seams",
+        "palette-seams",
+        Some("palette-seams"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![coder_row],
+    );
+    g_seams.team = Some("forge".to_owned());
+    g_seams.ci = Some(WorktreeCi::Pending);
+    g_seams.pr_number = Some(2231);
+    g_seams.pr_state = Some(WorktreePrState::Open);
+
+    let mut g_stack = inbox_group(
+        "channel:stack-top",
+        "stack-top",
+        Some("stack-top"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![stacked_row],
+    );
+    g_stack.pr_number = Some(530);
+    g_stack.pr_state = Some(WorktreePrState::Open);
+    g_stack.pr_queue = Some(WorktreePrQueue::Queued);
+    g_stack.pr_stack = PrStack {
+        below: vec![StackPr {
+            number: 522,
+            url: None,
+        }],
+        above: Vec::new(),
+    };
+
+    let mut g_merged = inbox_group(
+        "channel:account-facts",
+        "account-facts",
+        Some("account-facts"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![merged_row],
+    );
+    g_merged.pr_number = Some(2140);
+    g_merged.pr_state = Some(WorktreePrState::Merged);
+
+    let mut worktree_channels = std::collections::BTreeMap::new();
+    worktree_channels.insert(wt_seams, "palette-seams".to_owned());
+    worktree_channels.insert(wt_stack, "stack-top".to_owned());
+    worktree_channels.insert(wt_merged, "account-facts".to_owned());
+    let snap = inbox_snapshot(
+        root,
+        worktree_channels,
+        vec![
+            failed_agent,
+            paused_agent,
+            done_agent,
+            compact_agent,
+            sleep_agent,
+            unloaded_agent,
+            coder_agent,
+            stacked_agent,
+            merged_agent,
+        ],
+        vec![g_main, g_seams, g_stack, g_merged],
+        now,
+    );
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+
+    let render_id = |state: &mut PaletteState, id: &str| {
+        state.selected = state
+            .entries()
+            .iter()
+            .position(|entry| entry.id == id)
+            .unwrap_or_else(|| panic!("missing entry {id}"));
+        fixtures::buffer_text(&fixtures::render_state_buffer(state, 100, 30, true))
+    };
+
+    let failed = render_id(&mut state, "witty-lens");
+    assert!(
+        failed.contains("! failed 9m ago") && failed.contains("  API Error: 529 overloaded"),
+        "failed details:\n{failed}"
+    );
+
+    let paused = render_id(&mut state, "kind-cloud");
+    assert!(
+        paused.contains("⏸\u{FE0E} paused 6m ago · unread")
+            && paused.contains("  usage limit; resets 14:00"),
+        "paused details:\n{paused}"
+    );
+
+    let done = render_id(&mut state, "sure-vista");
+    assert!(
+        done.contains("✓ done 18m ago · unread"),
+        "done details:\n{done}"
+    );
+
+    let compacting = render_id(&mut state, "compact-bot");
+    assert!(
+        compacting.contains("▇ compacting") && !compacting.contains("▇ compacting "),
+        "compacting details:\n{compacting}"
+    );
+
+    let sleeping = render_id(&mut state, "stable-module");
+    assert!(
+        sleeping.contains("☾ sleeping")
+            && !sleeping.contains("☾ sleeping ")
+            && sleeping.contains("active  49m ago"),
+        "sleeping details:\n{sleeping}"
+    );
+
+    let unloaded = render_id(&mut state, "open-river");
+    assert!(
+        unloaded.contains("○ idle 2h · unloaded ❄\u{FE0E}")
+            && unloaded.contains("⏎ wakes it in about a second"),
+        "unloaded details:\n{unloaded}"
+    );
+
+    let coder = render_id(&mut state, "coder");
+    assert!(
+        coder.contains("⢿ working")
+            && !coder.contains("⢿ working ")
+            && coder.contains("pr      #2231 ⑃ open · CI ◌ running")
+            && coder.contains("team    forge · coder")
+            && coder.contains("model   Opus 5.5 · high")
+            && coder.contains("active  just now")
+            && coder.contains("started 1h ago"),
+        "working team-seat details:\n{coder}"
+    );
+
+    let stacked = render_id(&mut state, "stack-bot");
+    assert!(
+        stacked.contains("pr      #522→#530 ⑃ open · ⇉ queued"),
+        "stacked queued PR details:\n{stacked}"
+    );
+
+    let merged = render_id(&mut state, "hardy-badge");
+    assert!(
+        merged.contains("pr      #2140 ✓ merged") && !merged.contains("· CI"),
+        "merged PR details:\n{merged}"
+    );
+}
+
+#[test]
+fn details_pane_omits_absent_fields_and_renders_process_and_rowless_group() {
+    use rimz::store::snapshot::{
+        ProcessCard, ProcessState, SidebarPlace, SidebarWorktreeKind, WorktreeCi, WorktreePrState,
+    };
+
+    let now = fixtures::fixture_now();
+    let root = PathBuf::from("/workspace/main");
+    let wt_compact = PathBuf::from("/workspace/worktrees/compact-strand");
+    let wt_plain = PathBuf::from("/workspace/worktrees/plain-lane");
+
+    let (bare_row, bare_agent) = inbox_agent_row(
+        "bare-agent",
+        1,
+        "claude",
+        AgentStatus::Idle,
+        false,
+        inbox_sub_mins(now, 10),
+        AgentCard::default(),
+    );
+    let sh_pane: rimz::pane::PaneRef = serde_json::from_value(serde_json::json!({
+        "pane_id": pane(2),
+        "session_name": "rimz-7552",
+    }))
+    .unwrap();
+    let proc_row = SidebarRow {
+        id: "proc-sh".to_owned(),
+        name: "sh".to_owned(),
+        pane: Some(sh_pane),
+        worktree_path: Some(root.display().to_string()),
+        checkout: Some(root.display().to_string()),
+        worktree_branch: Some("main".to_owned()),
+        channel: None,
+        lane: None,
+        unread: false,
+        inactive: false,
+        archived: false,
+        attention_score: 0,
+        attention_at_ms: None,
+        last_activity: inbox_sub_mins(now, 15),
+        card: RowCard::Process(ProcessCard {
+            state: ProcessState::Idle,
+            command_detail: None,
+            ..Default::default()
+        }),
+    };
+
+    let g_main = inbox_group(
+        "root",
+        "main",
+        Some("main"),
+        SidebarWorktreeKind::Worktree,
+        true,
+        vec![bare_row, proc_row],
+    );
+    let mut g_compact = inbox_group(
+        "channel:compact-strand",
+        "compact-strand",
+        Some("compact-strand"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        Vec::new(),
+    );
+    g_compact.place = Some(SidebarPlace {
+        path: wt_compact.clone(),
+        foreign: false,
+    });
+    g_compact.pr_number = Some(2149);
+    g_compact.pr_state = Some(WorktreePrState::Open);
+    g_compact.pr_conflicting = true;
+    g_compact.ci = Some(WorktreeCi::Failing);
+
+    let mut g_plain = inbox_group(
+        "channel:plain-lane",
+        "plain-lane",
+        None,
+        SidebarWorktreeKind::Worktree,
+        false,
+        Vec::new(),
+    );
+    g_plain.place = Some(SidebarPlace {
+        path: wt_plain.clone(),
+        foreign: false,
+    });
+    g_plain
+        .workflows
+        .push(rimz::store::snapshot::SidebarWorkflow {
+            run: rimz::ids::WorkflowRunId::new(),
+            workflow: "ship".to_owned(),
+            scope_path: wt_plain.display().to_string(),
+            step: None,
+            open: 1,
+            created_at: now,
+            agent: None,
+        });
+
+    let mut worktree_channels = std::collections::BTreeMap::new();
+    worktree_channels.insert(wt_compact, "compact-strand".to_owned());
+    worktree_channels.insert(wt_plain, "plain-lane".to_owned());
+    let snap = inbox_snapshot(
+        root,
+        worktree_channels,
+        vec![bare_agent],
+        vec![g_main, g_compact, g_plain],
+        now,
+    );
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+
+    let render_id = |state: &mut PaletteState, id: &str| {
+        state.selected = state
+            .entries()
+            .iter()
+            .position(|entry| entry.id == id)
+            .unwrap_or_else(|| panic!("missing entry {id}"));
+        fixtures::buffer_text(&fixtures::render_state_buffer(state, 100, 30, true))
+    };
+
+    let bare = render_id(&mut state, "bare-agent");
+    assert!(
+        bare.contains("where   #main")
+            && bare.contains("active  10m ago")
+            && !bare.contains("  pr ")
+            && !bare.contains("  ci ")
+            && !bare.contains("  team ")
+            && !bare.contains("  model ")
+            && !bare.contains("  started ")
+            && !bare.contains("  pet ")
+            && !bare.contains("none"),
+        "absent card fields must be omitted:\n{bare}"
+    );
+
+    let proc_frame = render_id(&mut state, "proc-sh");
+    assert!(
+        proc_frame.lines().any(|line| line.ends_with("│ sh"))
+            && !proc_frame.contains("sh ·")
+            && proc_frame.contains("○ idle")
+            && proc_frame.contains("where   #main · branch main")
+            && !proc_frame.contains("started "),
+        "process details must omit kind and started:\n{proc_frame}"
+    );
+
+    let rowless = render_id(&mut state, "rowless:channel:compact-strand");
+    assert!(
+        rowless.contains("#compact-strand · no agents")
+            && rowless.contains("branch compact-strand")
+            && rowless.contains("pr      #2149 ⑃ open · ↯ conflicts")
+            && rowless.contains("ci      ✕ failing")
+            && rowless.contains("⏎ opens New with where set to")
+            && rowless.contains("compact-strand. Nothing launches until")
+            && rowless.contains("you pick a profile and press ⏎."),
+        "rowless group details must show PR, CI, and New explanation:\n{rowless}"
+    );
+
+    let plain_rowless = render_id(&mut state, "rowless:channel:plain-lane");
+    assert!(
+        plain_rowless.contains("#plain-lane · no agents")
+            && !plain_rowless.contains("  pr ")
+            && !plain_rowless.contains("  ci ")
+            && plain_rowless.contains("⏎ opens New with where set to"),
+        "plain rowless group must omit absent pr/ci:\n{plain_rowless}"
+    );
+}
+
+#[test]
+fn strip_renders_every_card_and_rowless_kind_at_60_columns() {
+    let now = fixtures::fixture_now();
+    let mut snap = inbox_test_snapshot(now);
+    let groups = std::sync::Arc::make_mut(&mut snap.worktree_groups);
+    let main_rows = std::sync::Arc::make_mut(&mut groups[0].rows);
+    let (mut unloaded_row, unloaded_agent) = inbox_agent_row(
+        "open-river",
+        30,
+        "claude",
+        AgentStatus::Idle,
+        false,
+        inbox_sub_hours(now, 2),
+        AgentCard {
+            unloaded: true,
+            description: Some("stage the file split".to_owned()),
+            ..Default::default()
+        },
+    );
+    unloaded_row.worktree_branch = Some("main".to_owned());
+    main_rows.push(unloaded_row);
+    std::sync::Arc::make_mut(&mut snap.agents).push(unloaded_agent);
+
+    let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+
+    let strip_for = |state: &mut PaletteState, id: &str| {
+        state.selected = state
+            .entries()
+            .iter()
+            .position(|entry| entry.id == id)
+            .unwrap_or_else(|| panic!("missing entry {id}"));
+        let text = fixtures::buffer_text(&fixtures::render_state_buffer(state, 60, 16, true));
+        text.lines().nth(14).unwrap_or("").to_owned()
+    };
+
+    assert!(
+        strip_for(&mut state, "level-kernel")
+            .contains("? 4m permission · Bash: cargo xtask check --all"),
+        "observed wait strip: {}",
+        strip_for(&mut state, "level-kernel")
+    );
+    assert!(
+        strip_for(&mut state, "tidy-valley")
+            .contains("? ~11m via @explore-3 · age from its last activity"),
+        "fallback wait strip: {}",
+        strip_for(&mut state, "tidy-valley")
+    );
+    assert!(
+        strip_for(&mut state, "witty-lens").contains("! failed 9m · API Error: 529 overloaded"),
+        "failed strip: {}",
+        strip_for(&mut state, "witty-lens")
+    );
+    assert!(
+        strip_for(&mut state, "kind-cloud")
+            .contains("⏸\u{FE0E} paused 6m · usage limit; resets 14:00"),
+        "paused strip: {}",
+        strip_for(&mut state, "kind-cloud")
+    );
+    assert!(
+        strip_for(&mut state, "open-river")
+            .contains("○ idle 2h · unloaded ❄\u{FE0E} · ⏎ wakes it in about a second"),
+        "unloaded strip: {}",
+        strip_for(&mut state, "open-river")
+    );
+    assert!(
+        strip_for(&mut state, "coder").contains("⢿ working · #palette-seams · forge · coder"),
+        "team seat live strip: {}",
+        strip_for(&mut state, "coder")
+    );
+    assert!(
+        strip_for(&mut state, "ux-palette-r4").contains("⢿ working · #main · branch main"),
+        "solo live strip: {}",
+        strip_for(&mut state, "ux-palette-r4")
+    );
+    assert!(
+        strip_for(&mut state, "hardy-badge").contains("○ idle 2d · #account-facts · ↩ landed"),
+        "landed worktree strip: {}",
+        strip_for(&mut state, "hardy-badge")
+    );
+    assert!(
+        strip_for(&mut state, "proc-sh").contains("process · #main · stuck"),
+        "process strip: {}",
+        strip_for(&mut state, "proc-sh")
+    );
+    assert!(
+        strip_for(&mut state, "rowless:channel:compact-strand")
+            .contains("#compact-strand · PR #2149 conflicts · CI failing"),
+        "rowless strip: {}",
+        strip_for(&mut state, "rowless:channel:compact-strand")
+    );
+}
+
+#[test]
+fn continue_outcome_details_shares_card_details_builder() {
+    use rimz::store::snapshot::{SidebarWorktreeKind, WorktreeCi, WorktreePrState};
+
+    let now = fixtures::fixture_now();
+    let root = PathBuf::from("/workspace/main");
+    let wt_seams = PathBuf::from("/workspace/worktrees/palette-seams");
+    let (mut scout_row, mut scout_agent) = inbox_agent_row(
+        "scout",
+        12,
+        "claude",
+        AgentStatus::Running,
+        false,
+        now,
+        AgentCard {
+            team: Some("forge".to_owned()),
+            model: Some("Opus 5.5".to_owned()),
+            effort: Some("high".to_owned()),
+            registered_at: Some(inbox_sub_mins(now, 3)),
+            ..Default::default()
+        },
+    );
+    scout_row.worktree_path = Some(wt_seams.display().to_string());
+    scout_row.worktree_branch = Some("palette-seams".to_owned());
+    scout_row.channel = Some("palette-seams".to_owned());
+    scout_agent.team = Some("forge".to_owned());
+    scout_agent.role = Some("scout".to_owned());
+    scout_agent.worktree_path = Some(wt_seams.display().to_string());
+    scout_agent.channel = Some("palette-seams".to_owned());
+
+    let mut g_seams = inbox_group(
+        "channel:palette-seams",
+        "palette-seams",
+        Some("palette-seams"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![scout_row],
+    );
+    g_seams.team = Some("forge".to_owned());
+    g_seams.ci = Some(WorktreeCi::Pending);
+    g_seams.pr_number = Some(2231);
+    g_seams.pr_state = Some(WorktreePrState::Open);
+
+    let mut worktree_channels = std::collections::BTreeMap::new();
+    worktree_channels.insert(wt_seams, "palette-seams".to_owned());
+    let snap = inbox_snapshot(
+        root,
+        worktree_channels,
+        vec![scout_agent],
+        vec![g_seams],
+        now,
+    );
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+    state.finish_launch(LaunchChildOutcome::ContinueOutcome(Box::new(
+        ContinueReport {
+            team: "forge".to_owned(),
+            lane: "palette-seams".to_owned(),
+            opener_label: "@coder".to_owned(),
+            seats: vec![ContinueSeatOutcome {
+                team: "forge".to_owned(),
+                role: "scout".to_owned(),
+                lane: "palette-seams".to_owned(),
+                seat: "forge.scout".to_owned(),
+                kind: SeatOutcomeKind::StartedFresh {
+                    reason: ContinueReason::from_fresh_receipt(),
+                },
+            }],
+            stop: ContinueStopKind::Completed,
+        },
+    )));
+
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        frame.contains("@scout · claude")
+            && frame.contains("started fresh just now · background tab")
+            && frame.contains("where   #palette-seams · branch")
+            && frame.contains("pr      #2231 ⑃ open · CI ◌ running")
+            && frame.contains("team    forge · scout")
+            && frame.contains("model   Opus 5.5 · high")
+            && frame.contains("active  just now")
+            && frame.contains("started 3m ago"),
+        "Continue outcome details must reuse the shared card details builder:\n{frame}"
+    );
+}
+
+#[test]
+fn tick_ages_marks_dirty_when_details_active_or_started_changes() {
+    use rimz::store::snapshot::SidebarWorktreeKind;
+
+    let now = fixtures::fixture_now();
+    let root = PathBuf::from("/workspace/main");
+    let (row, agent) = inbox_agent_row(
+        "ux-palette-r4",
+        1,
+        "claude",
+        AgentStatus::Running,
+        false,
+        now,
+        AgentCard {
+            registered_at: Some(inbox_sub_mins(now, 5)),
+            ..Default::default()
+        },
+    );
+    let g_main = inbox_group(
+        "root",
+        "main",
+        Some("main"),
+        SidebarWorktreeKind::Worktree,
+        true,
+        vec![row],
+    );
+    let snap = inbox_snapshot(
+        root,
+        std::collections::BTreeMap::new(),
+        vec![agent],
+        vec![g_main],
+        now,
+    );
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+
+    let same_minute = now
+        .checked_add(jiff::SignedDuration::from_secs(30))
+        .expect("advance 30s");
+    assert!(
+        !state.tick_ages(same_minute),
+        "within the same minute bucket active and started stay unchanged"
+    );
+
+    let next_minute = now
+        .checked_add(jiff::SignedDuration::from_secs(60))
+        .expect("advance 60s");
+    assert!(
+        state.tick_ages(next_minute),
+        "crossing a minute bucket must mark dirty for details active/started even when row age_clock is None"
     );
 }

@@ -6,17 +6,17 @@ expression: buffer_text(&buffer)
  █                                                                                               16
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  NEEDS YOU                                             3  │ @tidy-valley · claude
-▶? @tidy-valley    claude  @explore-3: waiting for… ~11m  │ waiting
- ? @level-kernel   claude  Bash: cargo xtask check…   4m  │ ───────────────────────────────────────
- ! @witty-lens     claude  API Error: 529 overload…   9m  │ cli engine debt
- UNREAD                                                3  │ ───────────────────────────────────────
- ✓ @sure-vista     codex   m2 anchors                18m  │   where   #engine-dedup · branch engin…
- ✓ @even-glyph     codex   m1 anchors                25m  │   pet     tidy-valley
- ⏸︎ @kind-cloud     claude  usage limit; resets 14:…   6m  │
- ⑂ main ✓                                                 │
- ⢿ @ux-palette-r4  claude  palette UX round 4             │
- ✓ @early-flare    claude  palette pop-up brief       1h  │
- ○ @open-river     claude  stage the file split       2h  │
+▶? @tidy-valley    claude  @explore-3: waiting for… ~11m  │ ? waiting ~11m · via @explore-3
+ ? @level-kernel   claude  Bash: cargo xtask check…   4m  │   @explore-3: waiting for input
+ ! @witty-lens     claude  API Error: 529 overload…   9m  │   ~ counts from its last activity; the
+ UNREAD                                                3  │   ask time is not recorded
+ ✓ @sure-vista     codex   m2 anchors                18m  │ ───────────────────────────────────────
+ ✓ @even-glyph     codex   m1 anchors                25m  │ cli engine debt
+ ⏸︎ @kind-cloud     claude  usage limit; resets 14:…   6m  │ ───────────────────────────────────────
+ ⑂ main ✓                                                 │   where   #engine-dedup · branch engin…
+ ⢿ @ux-palette-r4  claude  palette UX round 4             │   model   Opus 5.5 · high
+ ✓ @early-flare    claude  palette pop-up brief       1h  │   active  11m ago
+ ○ @open-river     claude  stage the file split       2h  │   started 24m ago
  ☾ @stable-module  claude  wakes when pr[target-pr…  49m  │
  ○ sh                                                     │
  ⑂ engine-dedup                                  1 above  │

@@ -6,7 +6,7 @@ expression: buffer_text(&buffer)
  █                                                                                               31
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  ✓ @sure-vista     codex   m2 anchors                    ↑│ @fair-pine · claude
- ✓ @even-glyph     codex   m1 anchors                     │ running
+ ✓ @even-glyph     codex   m1 anchors                     │ ⢿ working
  ✓ @early-flare    claude  palette pop-up brief           │ ───────────────────────────────────────
  ✓ @simple-trace   codex   palette launch feasibil…       │ seeded card 28
  ✓ @prompt-mirror  claude  palette capture + laten…       │ ───────────────────────────────────────

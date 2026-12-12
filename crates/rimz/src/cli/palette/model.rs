@@ -17,10 +17,10 @@ use rimz::config::AnimationRole;
 use rimz::ids::PaneId;
 use rimz::launcher::answer_channel::{LaunchAsk, LaunchRefusal};
 use rimz::store::snapshot::{
-    AgentCard, CardDescription, InboxKey, InboxTier, NeedsYou, ProcessCard, ProcessState, RowCard,
-    SidebarRow, SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup, SidebarWorktreeKind,
-    WaitClock, WorktreeCi, WorktreeMarker, WorktreePrState, WorktreeTrunkSync, inbox_key,
-    needs_you,
+    AgentCard, CardDescription, InboxKey, InboxTier, NeedsYou, NeedsYouAsk, PrStack, ProcessCard,
+    ProcessState, RowCard, SidebarRow, SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup,
+    SidebarWorktreeKind, WaitClock, WorktreeCi, WorktreeMarker, WorktreePrQueue, WorktreePrState,
+    WorktreeTrunkSync, inbox_key, needs_you,
 };
 use rimz::tui::text_area::{TextAreaOutcome, sanitize_paste};
 use rimz::worktree::WorktreeClass;
@@ -86,6 +86,15 @@ pub(super) fn format_row_age(clock: RowAgeClock, now: Timestamp) -> Option<(Stri
         RowAgeClock::ObservedWait(since) => Some((format_age_bucket(since, now, false), true)),
         RowAgeClock::FallbackWait(since) => Some((format_age_bucket(since, now, true), false)),
         RowAgeClock::Activity(since) => Some((format_age_bucket(since, now, false), false)),
+    }
+}
+
+pub(super) fn format_details_ago(since: Timestamp, now: Timestamp) -> String {
+    let secs = now.as_second().saturating_sub(since.as_second()).max(0);
+    if secs < 60 {
+        "just now".to_owned()
+    } else {
+        format!("{} ago", format_age_bucket(since, now, false))
     }
 }
 
@@ -203,6 +212,18 @@ pub(super) struct Candidate {
     pub(super) age_clock: RowAgeClock,
     pub(super) unread: bool,
     pub(super) inbox_key: InboxKey,
+    pub(super) ask_kind: Option<NeedsYouAsk>,
+    pub(super) ask_detail: Option<String>,
+    pub(super) extra_asks: usize,
+    pub(super) error_or_pause_reason: Option<String>,
+    pub(super) unloaded: bool,
+    pub(super) model_display: Option<String>,
+    pub(super) effort: Option<String>,
+    pub(super) fast: bool,
+    pub(super) last_activity: Option<Timestamp>,
+    pub(super) registered_at: Option<Timestamp>,
+    pub(super) context_percent: Option<u8>,
+    pub(super) resumable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -218,6 +239,10 @@ pub(super) struct RoomGroup {
     pub(super) team: Option<String>,
     pub(super) ci: Option<WorktreeCi>,
     pub(super) pr_number: Option<u64>,
+    pub(super) pr_state: Option<WorktreePrState>,
+    pub(super) pr_queue: Option<WorktreePrQueue>,
+    pub(super) pr_conflicting: bool,
+    pub(super) pr_stack: PrStack,
     pub(super) trunk_marker: Option<WorktreeMarker>,
     pub(super) landed_glyph: bool,
     pub(super) stands_without_rows: bool,
@@ -261,6 +286,10 @@ impl RoomRoster {
                     team: None,
                     ci: None,
                     pr_number: card.pr,
+                    pr_state: None,
+                    pr_queue: None,
+                    pr_conflicting: false,
+                    pr_stack: PrStack::default(),
                     trunk_marker: None,
                     landed_glyph: false,
                     stands_without_rows: false,
@@ -999,6 +1028,10 @@ pub(super) fn room_roster_with_root_at(
             team: group.team.clone(),
             ci: group.ci,
             pr_number: group.pr_number,
+            pr_state: group.pr_state,
+            pr_queue: group.pr_queue,
+            pr_conflicting: group.pr_conflicting,
+            pr_stack: group.pr_stack.clone(),
             trunk_marker: group.trunk_marker(),
             landed_glyph,
             stands_without_rows,
@@ -1051,6 +1084,10 @@ pub(super) fn room_roster_with_root_at(
                 team: None,
                 ci: None,
                 pr_number: card.pr,
+                pr_state: None,
+                pr_queue: None,
+                pr_conflicting: false,
+                pr_stack: PrStack::default(),
                 trunk_marker: None,
                 landed_glyph: false,
                 stands_without_rows: false,
@@ -1059,6 +1096,17 @@ pub(super) fn room_roster_with_root_at(
         }
     }
     RoomRoster { cards, groups }
+}
+
+fn non_empty_trimmed(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+fn non_epoch(ts: Timestamp) -> Option<Timestamp> {
+    (ts != Timestamp::UNIX_EPOCH).then_some(ts)
 }
 
 #[expect(
@@ -1101,7 +1149,20 @@ fn row_card(
         })
         .and_then(single_line_description)
         .unwrap_or_default();
-    let (status_head, age_clock, row_description) = match card {
+    let (
+        status_head,
+        age_clock,
+        row_description,
+        ask_kind,
+        ask_detail,
+        extra_asks,
+        error_or_pause_reason,
+        unloaded,
+        model_display,
+        effort,
+        fast,
+        registered_at,
+    ) = match card {
         Some(card) => {
             let eff = row.attention_status().unwrap_or(card.status);
             let head = if card.compacting && !eff.is_actionable() {
@@ -1149,12 +1210,117 @@ fn row_card(
                     CardDescription::None => None,
                 })
                 .unwrap_or_else(|| description_text.clone());
-            (RowStatusHead::Agent(head), age_clock, row_desc)
+            let ask_kind = needs.as_ref().and_then(|n| n.ask.clone());
+            let ask_detail = if eff == AgentStatus::Waiting {
+                non_empty_trimmed(card.open_ask())
+                    .or_else(|| non_empty_trimmed(needs.as_ref().and_then(|n| n.reason.as_deref())))
+                    .or_else(|| card.delegated_wait.as_ref().map(|wait| wait.label()))
+            } else {
+                None
+            };
+            let extra_asks = if eff == AgentStatus::Waiting {
+                let card_extra = card.extra_questions + card.queued_asks.len();
+                let state_extra = agent_state.map_or(0, |a| {
+                    a.open_ask.as_ref().map_or(0, |ask| ask.extra_questions) + a.queued_asks.len()
+                });
+                card_extra.max(state_extra)
+            } else {
+                0
+            };
+            let error_or_pause_reason = if matches!(eff, AgentStatus::Failed | AgentStatus::Paused)
+            {
+                non_empty_trimmed(card.turn_error_label.as_deref())
+                    .or_else(|| match card.description(now) {
+                        CardDescription::Error(text) => non_empty_trimmed(Some(text.as_str())),
+                        _ => None,
+                    })
+                    .or_else(|| non_empty_trimmed(needs.as_ref().and_then(|n| n.reason.as_deref())))
+            } else {
+                None
+            };
+            let model_display = non_empty_trimmed(
+                card.context
+                    .as_ref()
+                    .and_then(|ctx| ctx.model_display_name.as_deref()),
+            )
+            .or_else(|| {
+                non_empty_trimmed(
+                    agent_state
+                        .and_then(|state| state.context.as_ref())
+                        .and_then(|ctx| ctx.model_display_name.as_deref()),
+                )
+            })
+            .or_else(|| non_empty_trimmed(card.model.as_deref()))
+            .or_else(|| non_empty_trimmed(agent_state.and_then(|state| state.model.as_deref())))
+            .or_else(|| {
+                non_empty_trimmed(
+                    card.context
+                        .as_ref()
+                        .and_then(|ctx| ctx.model_id.as_deref()),
+                )
+            })
+            .or_else(|| {
+                non_empty_trimmed(
+                    agent_state
+                        .and_then(|state| state.context.as_ref())
+                        .and_then(|ctx| ctx.model_id.as_deref()),
+                )
+            });
+            let effort =
+                non_empty_trimmed(card.context.as_ref().and_then(|ctx| ctx.effort.as_deref()))
+                    .or_else(|| {
+                        non_empty_trimmed(
+                            agent_state
+                                .and_then(|state| state.context.as_ref())
+                                .and_then(|ctx| ctx.effort.as_deref()),
+                        )
+                    })
+                    .or_else(|| non_empty_trimmed(card.effort.as_deref()))
+                    .or_else(|| {
+                        non_empty_trimmed(agent_state.and_then(|state| state.effort.as_deref()))
+                    });
+            let fast = card
+                .context
+                .as_ref()
+                .and_then(|ctx| ctx.fast)
+                .or_else(|| {
+                    agent_state
+                        .and_then(|state| state.context.as_ref())
+                        .and_then(|ctx| ctx.fast)
+                })
+                .unwrap_or(card.fast);
+            let registered_at = card
+                .registered_at
+                .or_else(|| agent_state.and_then(|state| state.registered_at))
+                .and_then(non_epoch);
+            (
+                RowStatusHead::Agent(head),
+                age_clock,
+                row_desc,
+                ask_kind,
+                ask_detail,
+                extra_asks,
+                error_or_pause_reason,
+                card.unloaded,
+                model_display,
+                effort,
+                fast,
+                registered_at,
+            )
         }
         None => (
             RowStatusHead::Process(row.process_state().unwrap_or_default()),
             RowAgeClock::None,
             description_text.clone(),
+            None,
+            None,
+            0,
+            None,
+            false,
+            None,
+            None,
+            false,
+            None,
         ),
     };
     let Identity {
@@ -1208,6 +1374,18 @@ fn row_card(
         age_clock,
         unread: row.unread,
         inbox_key: key,
+        ask_kind,
+        ask_detail,
+        extra_asks,
+        error_or_pause_reason,
+        unloaded,
+        model_display,
+        effort,
+        fast,
+        last_activity: non_epoch(row.last_activity),
+        registered_at,
+        context_percent: row.context_fill().and_then(|fill| fill.display_percent()),
+        resumable: agent_state.is_some_and(AgentState::resumable),
     }
 }
 
@@ -1334,6 +1512,48 @@ fn child_card(
                 .and_then(single_line_description)
         })
         .unwrap_or_else(|| description_text.clone());
+    let ask_kind = needs.as_ref().and_then(|n| n.ask.clone());
+    let ask_detail = (eff == AgentStatus::Waiting)
+        .then(|| non_empty_trimmed(needs.as_ref().and_then(|n| n.reason.as_deref())))
+        .flatten();
+    let extra_asks = if eff == AgentStatus::Waiting {
+        state.map_or(0, |a| {
+            a.open_ask.as_ref().map_or(0, |ask| ask.extra_questions) + a.queued_asks.len()
+        })
+    } else {
+        0
+    };
+    let error_or_pause_reason = if matches!(eff, AgentStatus::Failed | AgentStatus::Paused) {
+        non_empty_trimmed(child.turn_error_label.as_deref())
+            .or_else(|| non_empty_trimmed(needs.as_ref().and_then(|n| n.reason.as_deref())))
+    } else {
+        None
+    };
+    let model_display = non_empty_trimmed(
+        state
+            .and_then(|s| s.context.as_ref())
+            .and_then(|ctx| ctx.model_display_name.as_deref()),
+    )
+    .or_else(|| non_empty_trimmed(child.model.as_deref()))
+    .or_else(|| non_empty_trimmed(state.and_then(|s| s.model.as_deref())))
+    .or_else(|| {
+        non_empty_trimmed(
+            state
+                .and_then(|s| s.context.as_ref())
+                .and_then(|ctx| ctx.model_id.as_deref()),
+        )
+    });
+    let effort = non_empty_trimmed(
+        state
+            .and_then(|s| s.context.as_ref())
+            .and_then(|ctx| ctx.effort.as_deref()),
+    )
+    .or_else(|| non_empty_trimmed(child.effort.as_deref()))
+    .or_else(|| non_empty_trimmed(state.and_then(|s| s.effort.as_deref())));
+    let fast = state
+        .and_then(|s| s.context.as_ref())
+        .and_then(|ctx| ctx.fast)
+        .unwrap_or(child.fast);
     Candidate {
         id: child.id.clone(),
         pane: child.pane.clone(),
@@ -1359,6 +1579,18 @@ fn child_card(
         age_clock,
         unread: false,
         inbox_key: key,
+        ask_kind,
+        ask_detail,
+        extra_asks,
+        error_or_pause_reason,
+        unloaded: false,
+        model_display,
+        effort,
+        fast,
+        last_activity: non_epoch(child.last_activity),
+        registered_at: state.and_then(|s| s.registered_at).and_then(non_epoch),
+        context_percent: None,
+        resumable: child.reopenable || state.is_some_and(AgentState::resumable),
     }
 }
 
@@ -3492,6 +3724,12 @@ impl PaletteState {
         self.mode() == Mode::Cards
             && self.cards.iter().any(|card| {
                 format_row_age(card.age_clock, old_now) != format_row_age(card.age_clock, now)
+                    || card.last_activity.is_some_and(|ts| {
+                        format_details_ago(ts, old_now) != format_details_ago(ts, now)
+                    })
+                    || card.registered_at.is_some_and(|ts| {
+                        format_details_ago(ts, old_now) != format_details_ago(ts, now)
+                    })
             })
     }
 

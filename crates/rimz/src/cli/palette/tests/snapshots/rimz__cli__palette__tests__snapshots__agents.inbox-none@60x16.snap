@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
  ⑂ palette-seams ◌ #2231                                 ⑃
  ⢿ @coder          claude  m2 palette seams
  ○ @scout          claude  map draft.rs callers        12m
- #main · branch main · running
+ ⢿ working · #main · branch main
  $ rimz pane focus @ux-palette-r4   ⏎ go to pane  ⇥ actions

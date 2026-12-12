@@ -46,9 +46,9 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 133);
+    assert_eq!(FIXTURES.len(), 135);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 133);
+    assert_eq!(unique.len(), 135);
 
     let mut expected_pairs: HashSet<(&str, &str)> = HashSet::new();
     let mut expected_snaps: HashSet<String> = HashSet::new();
@@ -67,7 +67,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 191);
+    assert_eq!(expected_pairs.len(), 193);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -1189,6 +1189,11 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(inbox[(conflict_x, compact_y)].fg, pr_conflict_fg);
 
             assert_eq!(stuck[(1, stuck_y)].fg, alarm);
+            let clock_note_y = (3..inbox.area.height)
+                .find(|&y| row_text(&inbox, y).contains("~ counts from its last"))
+                .expect("fallback clock note row");
+            let clock_note_x = find_substring_x(&inbox, clock_note_y, "~ counts from its last");
+            assert_eq!(inbox[(clock_note_x, clock_note_y)].fg, muted);
             let rowless_footer_x = find_substring_x(&rowless, 29, "opens New in compact-strand");
             assert_eq!(rowless[(rowless_footer_x, 29)].fg, muted);
             let sigil_x = find_substring_x(&scope, 1, "#");
@@ -1214,7 +1219,7 @@ fn height_threshold_drops_top_rule_below_20_and_keeps_split_at_80() {
     let buf_79 = render_state_buffer(&mut state_79, 79, 20, true);
     assert!(!buffer_text(&buf_79).contains('│'), "79x20 folds details");
     assert!(
-        row_text(&buf_79, 18).contains("#root · branch main · running"),
+        row_text(&buf_79, 18).contains("⢿ working · #root · branch main"),
         "79x20 shows strip on row h-2"
     );
 }
