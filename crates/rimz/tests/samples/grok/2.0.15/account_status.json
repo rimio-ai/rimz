@@ -1,0 +1,55 @@
+{
+  "adapter": "grok",
+  "version": "2.0.15",
+  "scenario": "account_status",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/grok-reference.md (#credential-store-authjson-and-precedence, #grok-usage---json); Grok Build 2.0.15 read-only probe capture dated 2026-12-12 (isolated scratch GROK_HOME with GROK_AUTH_PATH pointing read-only at the host OIDC login; staged auth.json keeps the observed 2.0.15 cursor::session and https://auth.x.ai:: scope shapes with tokens, identifiers, emails, and timestamps sanitized, paired with the redacted grok usage --json Premium weekly response).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "file",
+        "path": "auth.json",
+        "content": "{\"cursor::session\":{\"auth_mode\":\"oidc\",\"coding_data_retention_opt_out\":true,\"create_time\":\"2026-12-01T04:32:02.116Z\",\"email\":null,\"expires_at\":\"2027-01-30T04:32:00Z\",\"key\":\"redacted-access-token-1\",\"oidc_issuer\":\"https://cursor.com\",\"refresh_token\":\"redacted-refresh-token-1\",\"user_id\":\"user-sample-1\"},\"https://auth.x.ai::sample-scope-1\":{\"auth_mode\":\"oidc\",\"coding_data_retention_opt_out\":true,\"coding_data_team\":\"personal\",\"create_time\":\"2026-12-01T04:30:27.815Z\",\"email\":\"sample-user-2\",\"expires_at\":\"2026-12-01T10:30:27.815Z\",\"key\":\"redacted-access-token-2\",\"oidc_client_id\":\"client-sample-2\",\"oidc_issuer\":\"https://auth.x.ai\",\"principal_id\":\"principal-sample-2\",\"principal_type\":\"User\",\"profile_image_asset_id\":\"asset-sample-2\",\"refresh_token\":\"redacted-refresh-token-2\",\"team_id\":\"team-sample-2\",\"team_zero_data_retention\":false,\"user_id\":\"user-sample-2\"}}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 500,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "subprocess",
+          "program": "grok",
+          "args": [
+            "usage",
+            "--json"
+          ],
+          "exit_code": 0,
+          "stdout": "{\"status\":\"ok\",\"plan\":\"Premium\",\"period\":\"weekly\",\"usedPercent\":2.0151679306608883,\"resetsAt\":\"2026-12-16T06:45:31Z\",\"payAsYouGo\":{\"mode\":\"unlimited\",\"usedCents\":0},\"partialFailure\":null}\n",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 1000,
+      "account_id": "user-sample-1",
+      "account_plan": {
+        "tier": "Premium",
+        "label": "Grok Premium"
+      },
+      "account_metered": true,
+      "account_login": {
+        "status": "logged_in",
+        "panel_present": true,
+        "panel_logged_in": true
+      },
+      "account_entitlement": "ok",
+      "account_key_ordinal": 1
+    }
+  ]
+}

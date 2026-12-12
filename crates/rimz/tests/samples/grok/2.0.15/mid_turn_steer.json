@@ -1,0 +1,645 @@
+{
+  "adapter": "grok",
+  "version": "2.0.15",
+  "scenario": "mid_turn_steer",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/grok-reference.md (#common-input-envelope, #event-catalog, #terminal-control-keys, #stdin-json-payload); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, bypassPermissions mode; running shell turn steered mid-turn via Enter/send_now delivering second UserPromptSubmit before Stop; statusline deduplicated to state transitions).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 811,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000010/grok-session-effort",
+        "content": "grok-4.6\nlow"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 811,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000010/grok-session-model",
+        "content": "grok-4.6"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 811,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000010/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000010\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600495,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 811,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "session_start",
+          "hook_event_name": "SessionStart",
+          "permissionMode": "bypassPermissions",
+          "permission_mode": "bypassPermissions",
+          "sessionId": "00000000-0000-4000-8000-000000000010",
+          "session_id": "00000000-0000-4000-8000-000000000010",
+          "source": "new",
+          "timestamp": "2026-12-12T00:00:00.771Z",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1552,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_window_size": 256000,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 38
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000010",
+          "trigger": "state",
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1637,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "user_prompt_submit",
+          "hook_event_name": "UserPromptSubmit",
+          "permissionMode": "bypassPermissions",
+          "permission_mode": "bypassPermissions",
+          "prompt": "<PROMPT_MID_TURN_STEER_1>",
+          "promptId": "00000000-0000-4000-9000-000000000001",
+          "sessionId": "00000000-0000-4000-8000-000000000010",
+          "session_id": "00000000-0000-4000-8000-000000000010",
+          "timestamp": "2026-12-12T00:00:01.604Z",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1759,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_window_size": 256000,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 881
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "prompt_id": "00000000-0000-4000-9000-000000000002",
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000010",
+          "trigger": "state",
+          "turn": {
+            "started_at_ms": 1797033601603
+          },
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "first_prompt": "<PROMPT_MID_TURN_STEER_1>",
+      "prompt": "<PROMPT_MID_TURN_STEER_1>",
+      "activity_description": "<PROMPT_MID_TURN_STEER_1>"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2892,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000010/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000010\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600495,\n  \"updatedAtMs\": 1797033602791,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"e7104b70ee15118ab73656bbdf783a96b62bd2490487634b484f2544d9e1ee2e\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4393,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000010/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000010\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600495,\n  \"updatedAtMs\": 1797033604283,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"ca24a764bfec841fd79cf4a9255cfd9ff82470572c644398280839b76ecf980a\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4970,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000010/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000010\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600495,\n  \"updatedAtMs\": 1797033604283,\n  \"title\": \"Run sleep echo bash command in tmp\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"ca24a764bfec841fd79cf4a9255cfd9ff82470572c644398280839b76ecf980a\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4970,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_window_size": 256000,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 881
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "prompt_id": "00000000-0000-4000-9000-000000000002",
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000010",
+          "session_name": "Run sleep echo bash command in tmp",
+          "trigger": "state",
+          "turn": {
+            "started_at_ms": 1797033601603
+          },
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5148,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000010/00000000-0000-4000-8000-000000000010.jsonl",
+        "rows": [
+          {
+            "role": "user",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "<timestamp>Saturday, Dec 12, 2026, 12:00 AM (UTC)</timestamp>\n<user_query>\n<PROMPT_MID_TURN_STEER_1>\n</user_query>"
+                }
+              ]
+            }
+          },
+          {
+            "role": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "I'll run that command in the workspace and report the output."
+                },
+                {
+                  "type": "tool_use",
+                  "id": "call-sample-1\nfc_sample_1",
+                  "name": "Shell",
+                  "input": {
+                    "command": "sleep 6 && echo step1",
+                    "working_directory": "/workspace/sample",
+                    "description": "Run sleep then echo step1",
+                    "block_until_ms": 15000
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5148,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "durationMs": 851,
+          "duration_ms": 851,
+          "hookEventName": "post_tool_use",
+          "hook_event_name": "PostToolUse",
+          "isBackgrounded": false,
+          "permissionMode": "bypassPermissions",
+          "permission_mode": "bypassPermissions",
+          "sessionId": "00000000-0000-4000-8000-000000000010",
+          "session_id": "00000000-0000-4000-8000-000000000010",
+          "timestamp": "2026-12-12T00:00:05.112Z",
+          "toolInput": {
+            "block_until_ms": 15000,
+            "command": "sleep 6 && echo step1",
+            "description": "Run sleep then echo step1"
+          },
+          "toolInputTruncated": false,
+          "toolName": "run_terminal_command",
+          "toolResult": {
+            "command": "sleep 6 && echo step1",
+            "output_file": "",
+            "pid": 64918,
+            "pre_formatted": "{\"shell_id\":668803,\"pid\":64918,\"output\":\"\"}",
+            "retrieval_hint": "",
+            "status": "running",
+            "summary": "User moved command \"sleep 6 && echo step1\" to background. Process is still running.",
+            "task_id": "668803",
+            "task_type": "bash",
+            "type": "BackgroundTaskStarted"
+          },
+          "toolResultTruncated": false,
+          "toolUseId": "call-sample-1\nfc_sample_1",
+          "tool_input": {
+            "block_until_ms": 15000,
+            "command": "sleep 6 && echo step1",
+            "description": "Run sleep then echo step1"
+          },
+          "tool_name": "run_terminal_command",
+          "tool_response": {
+            "command": "sleep 6 && echo step1",
+            "output_file": "",
+            "pid": 64918,
+            "pre_formatted": "{\"shell_id\":668803,\"pid\":64918,\"output\":\"\"}",
+            "retrieval_hint": "",
+            "status": "running",
+            "summary": "User moved command \"sleep 6 && echo step1\" to background. Process is still running.",
+            "task_id": "668803",
+            "task_type": "bash",
+            "type": "BackgroundTaskStarted"
+          },
+          "tool_use_id": "call-sample-1\nfc_sample_1",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000010/00000000-0000-4000-8000-000000000010.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000010/00000000-0000-4000-8000-000000000010.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5300,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000010/grok-session-tally",
+        "content": "{\"toolCalls\":0,\"compactions\":0}"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5300,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000010/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000010\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600495,\n  \"updatedAtMs\": 1797033605252,\n  \"title\": \"Run sleep echo bash command in tmp\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"a280e036c53e9127e43f06c1cd26d9f7761bc577867191dd0fc401e5ef5d0702\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5300,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000010/usage.json",
+        "content": "{\n  \"sessionId\": \"00000000-0000-4000-8000-000000000010\",\n  \"updatedAt\": \"2026-12-12T00:00:05.259Z\",\n  \"session\": {\n    \"inputTokens\": 15235,\n    \"outputTokens\": 116,\n    \"cachedReadTokens\": 1152,\n    \"cacheCreationTokens\": 0,\n    \"reasoningTokens\": 51,\n    \"totalTokens\": 15351,\n    \"modelCalls\": 1,\n    \"turnCount\": 1,\n    \"primaryModelId\": \"grok-4.6\",\n    \"modelUsage\": {\n      \"grok-4.6\": {\n        \"inputTokens\": 15235,\n        \"outputTokens\": 116,\n        \"cachedReadTokens\": 1152,\n        \"cacheCreationTokens\": 0,\n        \"reasoningTokens\": 51,\n        \"totalTokens\": 15351,\n        \"modelCalls\": 1\n      }\n    }\n  },\n  \"turns\": [\n    {\n      \"turnNumber\": 1,\n      \"endedAt\": \"2026-12-12T00:00:05.259Z\",\n      \"turnId\": \"00000000-0000-4000-9000-000000000001\",\n      \"inputTokens\": 15235,\n      \"outputTokens\": 116,\n      \"cachedReadTokens\": 1152,\n      \"cacheCreationTokens\": 0,\n      \"reasoningTokens\": 51,\n      \"totalTokens\": 15351,\n      \"modelCalls\": 1,\n      \"turnCount\": 1,\n      \"primaryModelId\": \"grok-4.6\",\n      \"modelUsage\": {\n        \"grok-4.6\": {\n          \"inputTokens\": 15235,\n          \"outputTokens\": 116,\n          \"cachedReadTokens\": 1152,\n          \"cacheCreationTokens\": 0,\n          \"reasoningTokens\": 51,\n          \"totalTokens\": 15351,\n          \"modelCalls\": 1\n        }\n      }\n    }\n  ]\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5300,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "user_prompt_submit",
+          "hook_event_name": "UserPromptSubmit",
+          "permissionMode": "bypassPermissions",
+          "permission_mode": "bypassPermissions",
+          "prompt": "<PROMPT_MID_TURN_STEER_2>",
+          "promptId": "00000000-0000-4000-9000-000000000003",
+          "sessionId": "00000000-0000-4000-8000-000000000010",
+          "session_id": "00000000-0000-4000-8000-000000000010",
+          "timestamp": "2026-12-12T00:00:05.265Z",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000010/00000000-0000-4000-8000-000000000010.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000010/00000000-0000-4000-8000-000000000010.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "first_prompt": "<PROMPT_MID_TURN_STEER_1>",
+      "prompt": "<PROMPT_MID_TURN_STEER_2>",
+      "activity_description": "Run sleep echo bash command in tmp"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5533,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_tokens": 15351,
+            "context_window_size": 256000,
+            "remaining_percentage": 94,
+            "session_input_tokens": 15235,
+            "session_output_tokens": 116,
+            "session_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 1152,
+              "input_tokens": 14083,
+              "output_tokens": 116
+            },
+            "used_percentage": 6
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 4558
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "prompt_id": "00000000-0000-4000-9000-000000000004",
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000010",
+          "session_name": "Run sleep echo bash command in tmp",
+          "trigger": "state",
+          "turn": {
+            "started_at_ms": 1797033605277
+          },
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5905,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000010/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000010\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600495,\n  \"updatedAtMs\": 1797033605814,\n  \"title\": \"Run sleep echo bash command in tmp\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"36547660a581d94b58a9ec72ce314fff5b6cf99cd662ec1674fe71def630ef3c\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7359,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000010/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000010\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600495,\n  \"updatedAtMs\": 1797033607309,\n  \"title\": \"Run sleep echo bash command in tmp\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"739ec2c454314d766c8ff7495fc8fc37e13b7d5a1981496cdfd450243e3210b6\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7359,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000010/usage.json",
+        "content": "{\n  \"sessionId\": \"00000000-0000-4000-8000-000000000010\",\n  \"updatedAt\": \"2026-12-12T00:00:07.307Z\",\n  \"session\": {\n    \"inputTokens\": 30764,\n    \"outputTokens\": 137,\n    \"cachedReadTokens\": 16384,\n    \"cacheCreationTokens\": 0,\n    \"reasoningTokens\": 70,\n    \"totalTokens\": 30901,\n    \"modelCalls\": 2,\n    \"turnCount\": 2,\n    \"primaryModelId\": \"grok-4.6\",\n    \"modelUsage\": {\n      \"grok-4.6\": {\n        \"inputTokens\": 30764,\n        \"outputTokens\": 137,\n        \"cachedReadTokens\": 16384,\n        \"cacheCreationTokens\": 0,\n        \"reasoningTokens\": 70,\n        \"totalTokens\": 30901,\n        \"modelCalls\": 2\n      }\n    }\n  },\n  \"turns\": [\n    {\n      \"turnNumber\": 1,\n      \"endedAt\": \"2026-12-12T00:00:05.259Z\",\n      \"turnId\": \"00000000-0000-4000-9000-000000000001\",\n      \"inputTokens\": 15235,\n      \"outputTokens\": 116,\n      \"cachedReadTokens\": 1152,\n      \"cacheCreationTokens\": 0,\n      \"reasoningTokens\": 51,\n      \"totalTokens\": 15351,\n      \"modelCalls\": 1,\n      \"turnCount\": 1,\n      \"primaryModelId\": \"grok-4.6\",\n      \"modelUsage\": {\n        \"grok-4.6\": {\n          \"inputTokens\": 15235,\n          \"outputTokens\": 116,\n          \"cachedReadTokens\": 1152,\n          \"cacheCreationTokens\": 0,\n          \"reasoningTokens\": 51,\n          \"totalTokens\": 15351,\n          \"modelCalls\": 1\n        }\n      }\n    },\n    {\n      \"turnNumber\": 2,\n      \"endedAt\": \"2026-12-12T00:00:07.307Z\",\n      \"turnId\": \"00000000-0000-4000-9000-000000000003\",\n      \"inputTokens\": 15529,\n      \"outputTokens\": 21,\n      \"cachedReadTokens\": 15232,\n      \"cacheCreationTokens\": 0,\n      \"reasoningTokens\": 19,\n      \"totalTokens\": 15550,\n      \"modelCalls\": 1,\n      \"turnCount\": 1,\n      \"primaryModelId\": \"grok-4.6\",\n      \"modelUsage\": {\n        \"grok-4.6\": {\n          \"inputTokens\": 15529,\n          \"outputTokens\": 21,\n          \"cachedReadTokens\": 15232,\n          \"cacheCreationTokens\": 0,\n          \"reasoningTokens\": 19,\n          \"totalTokens\": 15550,\n          \"modelCalls\": 1\n        }\n      }\n    }\n  ]\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7359,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_tokens": 15550,
+            "context_window_size": 256000,
+            "remaining_percentage": 94,
+            "session_input_tokens": 30764,
+            "session_output_tokens": 137,
+            "session_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 16384,
+              "input_tokens": 14380,
+              "output_tokens": 137
+            },
+            "used_percentage": 6
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 6584
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "prompt_id": "00000000-0000-4000-9000-000000000004",
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000010",
+          "session_name": "Run sleep echo bash command in tmp",
+          "trigger": "state",
+          "turn": {
+            "started_at_ms": 1797033605277
+          },
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7473,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000010/00000000-0000-4000-8000-000000000010.jsonl",
+        "rows": [
+          {
+            "role": "user",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "<timestamp>Saturday, Dec 12, 2026, 12:00 AM (UTC)</timestamp>\n<user_query>\n<PROMPT_MID_TURN_STEER_2>\n</user_query>"
+                }
+              ]
+            }
+          },
+          {
+            "role": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "steered"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7473,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "backgroundTasks": [
+            {
+              "description": "Run sleep then echo step1",
+              "id": "668803",
+              "status": "running",
+              "type": "shell"
+            }
+          ],
+          "cwd": "/workspace/sample",
+          "hookEventName": "stop",
+          "hook_event_name": "Stop",
+          "lastAssistantMessage": "steered",
+          "last_assistant_message": "steered",
+          "permissionMode": "bypassPermissions",
+          "permission_mode": "bypassPermissions",
+          "promptId": "00000000-0000-4000-9000-000000000003",
+          "reason": "end_turn",
+          "sessionCrons": [],
+          "sessionId": "00000000-0000-4000-8000-000000000010",
+          "session_id": "00000000-0000-4000-8000-000000000010",
+          "stopHookActive": false,
+          "stop_hook_active": false,
+          "timestamp": "2026-12-12T00:00:07.442Z",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000010/00000000-0000-4000-8000-000000000010.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000010/00000000-0000-4000-8000-000000000010.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7551,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000010/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000010\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600495,\n  \"updatedAtMs\": 1797033607489,\n  \"title\": \"Run sleep echo bash command in tmp\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"9d79c4e9a85c6e162e3b857ea9207cba2c5f3757d1bf630e4f9cd19230650269\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7728,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_tokens": 15550,
+            "context_window_size": 256000,
+            "remaining_percentage": 94,
+            "session_input_tokens": 30764,
+            "session_output_tokens": 137,
+            "session_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 16384,
+              "input_tokens": 14380,
+              "output_tokens": 137
+            },
+            "used_percentage": 6
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 6785
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000010",
+          "session_name": "Run sleep echo bash command in tmp",
+          "trigger": "state",
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "phase": "parked",
+      "first_prompt": "<PROMPT_MID_TURN_STEER_1>",
+      "prompt": "<PROMPT_MID_TURN_STEER_2>"
+    }
+  ]
+}

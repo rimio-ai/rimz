@@ -1,0 +1,397 @@
+{
+  "adapter": "grok",
+  "version": "2.0.15",
+  "scenario": "edit_permission",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/grok-reference.md (#common-input-envelope, #event-catalog, #turn-end-reports-and-notifications, #transcripts-agent-transcripts); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, default mode; held at file-edit Tool permission requested prompt).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 845,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000028/grok-session-effort",
+        "content": "grok-4.6\nlow"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 845,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000028/grok-session-model",
+        "content": "grok-4.6"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 845,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000028/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000028\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600522,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 845,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "session_start",
+          "hook_event_name": "SessionStart",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "sessionId": "00000000-0000-4000-8000-000000000028",
+          "session_id": "00000000-0000-4000-8000-000000000028",
+          "source": "new",
+          "timestamp": "2026-12-12T00:00:00.808Z",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1624,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_window_size": 256000,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 77
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000028",
+          "trigger": "state",
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1719,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "user_prompt_submit",
+          "hook_event_name": "UserPromptSubmit",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "prompt": "<PROMPT_EDIT_PERMISSION_1>",
+          "promptId": "00000000-0000-4000-9000-000000000001",
+          "sessionId": "00000000-0000-4000-8000-000000000028",
+          "session_id": "00000000-0000-4000-8000-000000000028",
+          "timestamp": "2026-12-12T00:00:01.681Z",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1835,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_window_size": 256000,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 975
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "prompt_id": "00000000-0000-4000-9000-000000000002",
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000028",
+          "trigger": "state",
+          "turn": {
+            "started_at_ms": 1797033601679
+          },
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3053,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000028/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000028\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600522,\n  \"updatedAtMs\": 1797033602960,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"3ea2dab71b361597c3dc435a77d1fdeae163fd6b3b1d3acc1d5346ceac9ae799\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4910,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000028/00000000-0000-4000-8000-000000000028.jsonl",
+        "rows": [
+          {
+            "role": "user",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "<timestamp>Saturday, Dec 12, 2026, 12:00 AM (UTC)</timestamp>\n<user_query>\n<PROMPT_EDIT_PERMISSION_1>\n</user_query>"
+                }
+              ]
+            }
+          },
+          {
+            "role": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "I'll open `note.txt` and replace \"beta\" with \"BETA\" using the file edit tool."
+                },
+                {
+                  "type": "tool_use",
+                  "id": "call-sample-1\nfc_sample_1",
+                  "name": "Read",
+                  "input": {
+                    "path": "/workspace/sample/note.txt"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4910,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000028/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000028\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600522,\n  \"updatedAtMs\": 1797033604827,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"0029626c2f34e9337dafe63d9b54282d6d74c8fae69e3d10e2d01a1c77750b00\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4910,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "durationMs": 72,
+          "duration_ms": 72,
+          "hookEventName": "post_tool_use",
+          "hook_event_name": "PostToolUse",
+          "isBackgrounded": false,
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "sessionId": "00000000-0000-4000-8000-000000000028",
+          "session_id": "00000000-0000-4000-8000-000000000028",
+          "timestamp": "2026-12-12T00:00:04.875Z",
+          "toolInput": {
+            "target_file": "/workspace/sample/note.txt"
+          },
+          "toolInputTruncated": false,
+          "toolName": "read_file",
+          "toolResult": {
+            "FileContent": {
+              "absolute_path": "/workspace/sample/note.txt",
+              "content": "1\u2192alpha\nbeta\ngamma\n",
+              "content_concise": "1\u2192alpha\nbeta\ngamma\n",
+              "offset": null,
+              "raw_output": "alpha\nbeta\ngamma\n",
+              "total_lines": 3
+            },
+            "type": "ReadFile"
+          },
+          "toolResultTruncated": false,
+          "toolUseId": "call-sample-1\nfc_sample_1",
+          "tool_input": {
+            "target_file": "/workspace/sample/note.txt"
+          },
+          "tool_name": "read_file",
+          "tool_response": {
+            "FileContent": {
+              "absolute_path": "/workspace/sample/note.txt",
+              "content": "1\u2192alpha\nbeta\ngamma\n",
+              "content_concise": "1\u2192alpha\nbeta\ngamma\n",
+              "offset": null,
+              "raw_output": "alpha\nbeta\ngamma\n",
+              "total_lines": 3
+            },
+            "type": "ReadFile"
+          },
+          "tool_use_id": "call-sample-1\nfc_sample_1",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000028/00000000-0000-4000-8000-000000000028.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000028/00000000-0000-4000-8000-000000000028.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4989,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000028/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000028\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600522,\n  \"updatedAtMs\": 1797033604964,\n  \"title\": \"<PROMPT_EDIT_PERMISSION_1>\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"6a094f9f452662d595591784304a3b5999ed829ffc1eecb8457f7537a3d73b30\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5186,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_window_size": 256000,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 975
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "prompt_id": "00000000-0000-4000-9000-000000000002",
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000028",
+          "session_name": "<PROMPT_EDIT_PERMISSION_1>",
+          "trigger": "state",
+          "turn": {
+            "started_at_ms": 1797033601679
+          },
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5922,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000028/00000000-0000-4000-8000-000000000028.jsonl",
+        "rows": [
+          {
+            "role": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "call-sample-2\nfc_sample_2",
+                  "name": "StrReplace",
+                  "input": {
+                    "path": "/workspace/sample/note.txt",
+                    "old_string": "beta",
+                    "new_string": "BETA"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5922,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000028/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000028\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600522,\n  \"updatedAtMs\": 1797033605874,\n  \"title\": \"<PROMPT_EDIT_PERMISSION_1>\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"9e5bb7895d22afffd059eeee8c3706feb330f908f5b9d2f7bb5320635b84e1fe\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5922,
+      "channel": {
+        "type": "hook",
+        "event": "Notification",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "notification",
+          "hook_event_name": "Notification",
+          "level": "info",
+          "message": "Tool permission requested",
+          "notificationType": "permission_prompt",
+          "notification_type": "permission_prompt",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "promptId": "00000000-0000-4000-9000-000000000001",
+          "sessionId": "00000000-0000-4000-8000-000000000028",
+          "session_id": "00000000-0000-4000-8000-000000000028",
+          "timestamp": "2026-12-12T00:00:05.886Z",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000028/00000000-0000-4000-8000-000000000028.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000028/00000000-0000-4000-8000-000000000028.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "waiting",
+      "open_ask": {
+        "state": "present",
+        "kind": "permission",
+        "ordinal": 1
+      },
+      "listed_asks": [
+        {
+          "ordinal": 1,
+          "kind": "permission",
+          "delivery": "blocking",
+          "detail": "Tool permission requested"
+        }
+      ]
+    }
+  ]
+}

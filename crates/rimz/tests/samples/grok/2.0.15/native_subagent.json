@@ -1,0 +1,1088 @@
+{
+  "adapter": "grok",
+  "version": "2.0.15",
+  "scenario": "native_subagent",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/grok-reference.md (#event-catalog, #unified-session-storage, #transcripts-agent-transcripts); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, auto mode; foreground general-purpose subagent runs grep distinct from parent and finishes via SubagentStop).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 958,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000033/grok-session-effort",
+        "content": "grok-4.6\nlow"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 958,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000033/grok-session-model",
+        "content": "grok-4.6"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 958,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000033/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000033\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600744,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 958,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "session_start",
+          "hook_event_name": "SessionStart",
+          "permissionMode": "auto",
+          "permission_mode": "auto",
+          "sessionId": "00000000-0000-4000-8000-000000000033",
+          "session_id": "00000000-0000-4000-8000-000000000033",
+          "source": "new",
+          "timestamp": "2026-12-12T00:00:00.925Z",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1838,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_window_size": 256000,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 41
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000033",
+          "trigger": "state",
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1924,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "user_prompt_submit",
+          "hook_event_name": "UserPromptSubmit",
+          "permissionMode": "auto",
+          "permission_mode": "auto",
+          "prompt": "<PROMPT_NATIVE_SUBAGENT_1>",
+          "promptId": "00000000-0000-4000-9000-000000000001",
+          "sessionId": "00000000-0000-4000-8000-000000000033",
+          "session_id": "00000000-0000-4000-8000-000000000033",
+          "timestamp": "2026-12-12T00:00:01.894Z",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2014,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_window_size": 256000,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 1015
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "prompt_id": "00000000-0000-4000-9000-000000000002",
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000033",
+          "trigger": "state",
+          "turn": {
+            "started_at_ms": 1797033601893
+          },
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3136,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000033/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000033\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600744,\n  \"updatedAtMs\": 1797033603011,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"2e9e252e5eb4b8529c6bcb0a12ecacde9a7cf223ee58699fccfc0aec0bb8e757\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4624,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/00000000-0000-4000-8000-000000000033.jsonl",
+        "rows": [
+          {
+            "role": "user",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "<timestamp>Saturday, Dec 12, 2026, 12:00 AM (UTC)</timestamp>\n<user_query>\n<PROMPT_NATIVE_SUBAGENT_1>\n</user_query>"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4624,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000033/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000033\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600744,\n  \"updatedAtMs\": 1797033604589,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"d077ded9eb97f473e1b550c8961d0fe726345586a45148018b3d17c17aaedf0a\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4624,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "durationMs": 11,
+          "duration_ms": 11,
+          "hookEventName": "post_tool_use",
+          "hook_event_name": "PostToolUse",
+          "isBackgrounded": false,
+          "permissionMode": "auto",
+          "permission_mode": "auto",
+          "sessionId": "00000000-0000-4000-8000-000000000033",
+          "session_id": "00000000-0000-4000-8000-000000000033",
+          "timestamp": "2026-12-12T00:00:04.593Z",
+          "toolInput": {
+            "namespace": "cursor",
+            "toolName": "Task"
+          },
+          "toolInputTruncated": false,
+          "toolName": "GetDynamicTools",
+          "toolResult": {
+            "success": {
+              "content": "{\"tool\":\"Task\",\"description\":\"Launch a new agent to handle complex, multi-step tasks autonomously.\\n\\nThe Task tool launches specialized subagents (subprocesses) that autonomously handle complex tasks. Each subagent_type has specific capabilities and tools available to it.\\n\\nWhen using the Task tool, you must specify a subagent_type parameter to select which agent type to use.\\n\\nWhen NOT to use the Task tool:\\n- Simple, single or few-step tasks that can be performed by a single agent (using parallel or sequential tool calls) -- just call the tools directly instead.\\n- For example:\\n  - If you want to read a specific file path, use the Read or Glob tool instead of the Task tool, to find the match more quickly\\n  - If you are searching for code within a specific file or set of 2-3 files, use the Read tool instead of the Task tool, to find the match more quickly\\n  - If you are searching for a specific class definition like \\\"class Foo\\\", use the Glob tool instead, to find the match more quickly\\n\\nUsage notes:\\n- Always include a short description (3-5 words) summarizing what the agent will do\\n- Launch multiple agents concurrently whenever possible, to maximize performance; to do that, use a single message with multiple tool uses.\\n- When the agent is done, it will return a single message back to you. Specify exactly what information the agent should return back in its final response to you.\\n- Agents can be resumed using the `resume` parameter by passing the agent ID from a previous invocation. This sends a follow-up message after the agent has completed, preserving existing context. If the agent is still running, the request fails unless `interrupt` is true. Set `interrupt` to true only when the user explicitly wants to interrupt the running agent. When NOT resuming, each invocation starts fresh and you should provide a detailed task description with all necessary context.\\n- When using the Task tool, the subagent invocation does not have access to the user's message or prior assistant steps. Therefore, you should provide a highly detailed task description with all necessary context for the agent to perform its task autonomously.\\n- The subagent's outputs should generally be trusted\\n- Clearly tell the subagent which tasks you want it to perform, since it is not aware of the user's intent or your prior assistant steps (tool calls, thinking, or messages).\\n- If the subagent description mentions that it should be used proactively, then you should try your best to use it without the user having to ask for it first. Use your judgement.\\n- If the user specifies that they want you to run subagents \\\"in parallel\\\", you MUST send a single message with multiple Task tool use content blocks. For example, if you need to launch both a code-reviewer subagent and a test-runner subagent in parallel, send a single message with both tool calls.\\n- Avoid delegating the full query to the Task tool and returning the result. In these cases, you should address the query using the other tools available to you.\\n\\nAvailable subagent_types and descriptions are listed in <available_subagent_types> in the initial user-info message at the start of this conversation.\\n\\nAvailable model slugs for subagents are listed in <available_subagent_models> in the initial user-info message at the start of this conversation.\\n\\nWhen an agent runs in the background, you will be automatically notified when it completes after you end your own turn - do NOT AwaitShell, poll, or proactively check on its progress. Continue with other work or end your turn instead. Don't mention this to the user.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"description\":{\"type\":\"string\",\"description\":\"A short, user-friendly title for the subagent. This appears in the UI as the subagent's name. Make it concrete and distinct, consider recent titles to avoid reuse. For resumed subagents which you are prompting to work on a separate task, give an updated description based on the latest work the subagent is performing. (Do not rename if the subagent is continuing work on the same high-level task.)\"},\"prompt\":{\"type\":\"string\",\"description\":\"The task for the agent to perform\"},\"model\":{\"type\":\"string\",\"description\":\"Optional model slug for this agent. If provided, it must resolve to one of the available model slugs. The available model slugs are listed in this tool's description. An invalid slug fails the call with the allowed list. Pick a listed slug or omit this parameter; never retry an invalid slug unchanged. If omitted, the subagent uses the same model as the parent agent. Do not pass if resume field is set (prior model will be used). Only choose an explicit model when the user directly requests it.\"},\"resume\":{\"type\":\"string\",\"description\":\"Optional agent ID to resume from. If provided, sends a follow-up message to the agent after it has completed. Requests to a currently running asynchronous agent fail unless `interrupt` is true; set `interrupt` to true only when you intend to interrupt the running agent.\"},\"subagent_type\":{\"type\":\"string\",\"enum\":[\"generalPurpose\",\"cursor-guide\",\"ci-investigator\",\"bugbot\",\"security-review\",\"best-of-n-runner\"],\"description\":\"Subagent type to use for this task. Must be one of: generalPurpose, cursor-guide, ci-investigator, bugbot, security-review, best-of-n-runner.\"},\"file_attachments\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Optional array of file paths to images or videos to attach to the subagent. Files are read and attached to the subagent's context. Use to forward relevant media to any subagent (e.g. pass a user-attached image's saved file path so the subagent sees the actual image rather than a prose description).\"},\"interrupt\":{\"type\":\"boolean\",\"description\":\"If true and `resume` targets a running async agent, interrupt the current run and send this prompt immediately. Only use when the user explicitly asks to interrupt or change what the running agent is doing.\"},\"run_in_background\":{\"type\":\"boolean\",\"description\":\"Run the agent in the background (returns output_file path to check later). If this is false, you will be blocked until the agent completes. When true, the background subagent will send a notification when it completes.\"}},\"required\":[\"description\",\"prompt\"]}}"
+            }
+          },
+          "toolResultTruncated": false,
+          "toolUseId": "call-sample-1\nfc_sample_1",
+          "tool_input": {
+            "namespace": "cursor",
+            "toolName": "Task"
+          },
+          "tool_name": "GetDynamicTools",
+          "tool_response": {
+            "success": {
+              "content": "{\"tool\":\"Task\",\"description\":\"Launch a new agent to handle complex, multi-step tasks autonomously.\\n\\nThe Task tool launches specialized subagents (subprocesses) that autonomously handle complex tasks. Each subagent_type has specific capabilities and tools available to it.\\n\\nWhen using the Task tool, you must specify a subagent_type parameter to select which agent type to use.\\n\\nWhen NOT to use the Task tool:\\n- Simple, single or few-step tasks that can be performed by a single agent (using parallel or sequential tool calls) -- just call the tools directly instead.\\n- For example:\\n  - If you want to read a specific file path, use the Read or Glob tool instead of the Task tool, to find the match more quickly\\n  - If you are searching for code within a specific file or set of 2-3 files, use the Read tool instead of the Task tool, to find the match more quickly\\n  - If you are searching for a specific class definition like \\\"class Foo\\\", use the Glob tool instead, to find the match more quickly\\n\\nUsage notes:\\n- Always include a short description (3-5 words) summarizing what the agent will do\\n- Launch multiple agents concurrently whenever possible, to maximize performance; to do that, use a single message with multiple tool uses.\\n- When the agent is done, it will return a single message back to you. Specify exactly what information the agent should return back in its final response to you.\\n- Agents can be resumed using the `resume` parameter by passing the agent ID from a previous invocation. This sends a follow-up message after the agent has completed, preserving existing context. If the agent is still running, the request fails unless `interrupt` is true. Set `interrupt` to true only when the user explicitly wants to interrupt the running agent. When NOT resuming, each invocation starts fresh and you should provide a detailed task description with all necessary context.\\n- When using the Task tool, the subagent invocation does not have access to the user's message or prior assistant steps. Therefore, you should provide a highly detailed task description with all necessary context for the agent to perform its task autonomously.\\n- The subagent's outputs should generally be trusted\\n- Clearly tell the subagent which tasks you want it to perform, since it is not aware of the user's intent or your prior assistant steps (tool calls, thinking, or messages).\\n- If the subagent description mentions that it should be used proactively, then you should try your best to use it without the user having to ask for it first. Use your judgement.\\n- If the user specifies that they want you to run subagents \\\"in parallel\\\", you MUST send a single message with multiple Task tool use content blocks. For example, if you need to launch both a code-reviewer subagent and a test-runner subagent in parallel, send a single message with both tool calls.\\n- Avoid delegating the full query to the Task tool and returning the result. In these cases, you should address the query using the other tools available to you.\\n\\nAvailable subagent_types and descriptions are listed in <available_subagent_types> in the initial user-info message at the start of this conversation.\\n\\nAvailable model slugs for subagents are listed in <available_subagent_models> in the initial user-info message at the start of this conversation.\\n\\nWhen an agent runs in the background, you will be automatically notified when it completes after you end your own turn - do NOT AwaitShell, poll, or proactively check on its progress. Continue with other work or end your turn instead. Don't mention this to the user.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"description\":{\"type\":\"string\",\"description\":\"A short, user-friendly title for the subagent. This appears in the UI as the subagent's name. Make it concrete and distinct, consider recent titles to avoid reuse. For resumed subagents which you are prompting to work on a separate task, give an updated description based on the latest work the subagent is performing. (Do not rename if the subagent is continuing work on the same high-level task.)\"},\"prompt\":{\"type\":\"string\",\"description\":\"The task for the agent to perform\"},\"model\":{\"type\":\"string\",\"description\":\"Optional model slug for this agent. If provided, it must resolve to one of the available model slugs. The available model slugs are listed in this tool's description. An invalid slug fails the call with the allowed list. Pick a listed slug or omit this parameter; never retry an invalid slug unchanged. If omitted, the subagent uses the same model as the parent agent. Do not pass if resume field is set (prior model will be used). Only choose an explicit model when the user directly requests it.\"},\"resume\":{\"type\":\"string\",\"description\":\"Optional agent ID to resume from. If provided, sends a follow-up message to the agent after it has completed. Requests to a currently running asynchronous agent fail unless `interrupt` is true; set `interrupt` to true only when you intend to interrupt the running agent.\"},\"subagent_type\":{\"type\":\"string\",\"enum\":[\"generalPurpose\",\"cursor-guide\",\"ci-investigator\",\"bugbot\",\"security-review\",\"best-of-n-runner\"],\"description\":\"Subagent type to use for this task. Must be one of: generalPurpose, cursor-guide, ci-investigator, bugbot, security-review, best-of-n-runner.\"},\"file_attachments\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Optional array of file paths to images or videos to attach to the subagent. Files are read and attached to the subagent's context. Use to forward relevant media to any subagent (e.g. pass a user-attached image's saved file path so the subagent sees the actual image rather than a prose description).\"},\"interrupt\":{\"type\":\"boolean\",\"description\":\"If true and `resume` targets a running async agent, interrupt the current run and send this prompt immediately. Only use when the user explicitly asks to interrupt or change what the running agent is doing.\"},\"run_in_background\":{\"type\":\"boolean\",\"description\":\"Run the agent in the background (returns output_file path to check later). If this is false, you will be blocked until the agent completes. When true, the background subagent will send a notification when it completes.\"}},\"required\":[\"description\",\"prompt\"]}}"
+            }
+          },
+          "tool_use_id": "call-sample-1\nfc_sample_1",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/00000000-0000-4000-8000-000000000033.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/00000000-0000-4000-8000-000000000033.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5022,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000033/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000033\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600744,\n  \"updatedAtMs\": 1797033604661,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"094883bf2718756c7615eb757a503bbef61e48c46953bde2a81f58121a663c13\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5942,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000033/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000033\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600744,\n  \"updatedAtMs\": 1797033604661,\n  \"title\": \"Spawn grep subagent for unique marker\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"094883bf2718756c7615eb757a503bbef61e48c46953bde2a81f58121a663c13\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5942,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_window_size": 256000,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 1015
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "prompt_id": "00000000-0000-4000-9000-000000000002",
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000033",
+          "session_name": "Spawn grep subagent for unique marker",
+          "trigger": "state",
+          "turn": {
+            "started_at_ms": 1797033601893
+          },
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6319,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000034/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000034\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033606302,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6396,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/00000000-0000-4000-8000-000000000033.jsonl",
+        "rows": [
+          {
+            "role": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "I'll spawn a single foreground subagent to search for that marker and report the matching file. I won't run grep in this parent session."
+                },
+                {
+                  "type": "tool_use",
+                  "id": "call-sample-1\nfc_sample_1",
+                  "name": "GetDynamicTools",
+                  "input": {
+                    "namespace": "cursor",
+                    "toolName": "Task"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6396,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000033/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000033\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600744,\n  \"updatedAtMs\": 1797033606363,\n  \"title\": \"Spawn grep subagent for unique marker\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"d3547bf580b44f8a87a4cc912dbf6fd8c22832b80e08c59840cbb606900bdd17\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6396,
+      "channel": {
+        "type": "hook",
+        "event": "SubagentStart",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "description": "find marker text",
+          "hookEventName": "subagent_start",
+          "hook_event_name": "SubagentStart",
+          "permissionMode": "auto",
+          "permission_mode": "auto",
+          "promptId": "00000000-0000-4000-9000-000000000001",
+          "sessionId": "00000000-0000-4000-8000-000000000033",
+          "session_id": "00000000-0000-4000-8000-000000000033",
+          "subagentId": "00000000-0000-4000-8000-000000000034",
+          "subagentType": "general-purpose",
+          "timestamp": "2026-12-12T00:00:06.366Z",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/00000000-0000-4000-8000-000000000033.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/00000000-0000-4000-8000-000000000033.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6397,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "user_prompt_submit",
+          "hook_event_name": "UserPromptSubmit",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "prompt": "Use grep to search for the string 'unique_marker_991' in /workspace/sample. Report the matching filename (and path) in your final response. Do not modify files.",
+          "promptId": "00000000-0000-4000-9000-000000000003",
+          "sessionId": "00000000-0000-4000-8000-000000000034",
+          "session_id": "00000000-0000-4000-8000-000000000034",
+          "subagentType": "general-purpose",
+          "timestamp": "2026-12-12T00:00:06.367Z",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7069,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/subagents/00000000-0000-4000-8000-000000000034.jsonl",
+        "rows": [
+          {
+            "role": "user",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "<timestamp>Saturday, Dec 12, 2026, 12:00 AM (UTC)</timestamp>\n<user_query>\nUse grep to search for the string 'unique_marker_991' in /workspace/sample. Report the matching filename (and path) in your final response. Do not modify files.\n</user_query>"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7069,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000034/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000034\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033606302,\n  \"updatedAtMs\": 1797033606895,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"c813029e7111d762d204c36309ed0ad8f8c9de375d2041ec2d27835ed6306995\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 8051,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/subagents/00000000-0000-4000-8000-000000000034/00000000-0000-4000-8000-000000000034.jsonl",
+        "rows": [
+          {
+            "role": "user",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "<timestamp>Saturday, Dec 12, 2026, 12:00 AM (UTC)</timestamp>\n<user_query>\nUse grep to search for the string 'unique_marker_991' in /workspace/sample. Report the matching filename (and path) in your final response. Do not modify files.\n</user_query>"
+                }
+              ]
+            }
+          },
+          {
+            "role": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "call-sample-2\nfc_sample_2",
+                  "name": "Grep",
+                  "input": {
+                    "path": "/workspace/sample",
+                    "pattern": "unique_marker_991"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 8051,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000034/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000034\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033606302,\n  \"updatedAtMs\": 1797033608051,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"e9c8e363f83d6b52881d46e4514e2a4df508e5d939873d2374ce3c38bcd29e00\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 8119,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "durationMs": 47,
+          "duration_ms": 47,
+          "hookEventName": "post_tool_use",
+          "hook_event_name": "PostToolUse",
+          "isBackgrounded": false,
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "sessionId": "00000000-0000-4000-8000-000000000034",
+          "session_id": "00000000-0000-4000-8000-000000000034",
+          "subagentType": "general-purpose",
+          "timestamp": "2026-12-12T00:00:08.087Z",
+          "toolInput": {
+            "path": "/workspace/sample",
+            "pattern": "unique_marker_991"
+          },
+          "toolInputTruncated": false,
+          "toolName": "grep",
+          "toolResult": {
+            "success": {
+              "outputMode": "content",
+              "path": "/workspace/sample",
+              "pattern": "unique_marker_991",
+              "workspaceResults": {
+                "/workspace/sample": {
+                  "content": {
+                    "matches": [
+                      {
+                        "file": "./notes.txt",
+                        "matches": [
+                          {
+                            "content": "unique_marker_991",
+                            "lineNumber": 2
+                          }
+                        ]
+                      }
+                    ],
+                    "totalLines": 1,
+                    "totalMatchedLines": 1
+                  }
+                }
+              }
+            }
+          },
+          "toolResultTruncated": false,
+          "toolUseId": "call-sample-2\nfc_sample_2",
+          "tool_input": {
+            "path": "/workspace/sample",
+            "pattern": "unique_marker_991"
+          },
+          "tool_name": "grep",
+          "tool_response": {
+            "success": {
+              "outputMode": "content",
+              "path": "/workspace/sample",
+              "pattern": "unique_marker_991",
+              "workspaceResults": {
+                "/workspace/sample": {
+                  "content": {
+                    "matches": [
+                      {
+                        "file": "./notes.txt",
+                        "matches": [
+                          {
+                            "content": "unique_marker_991",
+                            "lineNumber": 2
+                          }
+                        ]
+                      }
+                    ],
+                    "totalLines": 1,
+                    "totalMatchedLines": 1
+                  }
+                }
+              }
+            }
+          },
+          "tool_use_id": "call-sample-2\nfc_sample_2",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/subagents/00000000-0000-4000-8000-000000000034/00000000-0000-4000-8000-000000000034.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/subagents/00000000-0000-4000-8000-000000000034/00000000-0000-4000-8000-000000000034.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "tool_calls": {
+        "GetDynamicTools": 1
+      },
+      "child_tool_calls": {
+        "grep": 1
+      },
+      "sub_agents": [
+        {
+          "id": "00000000-0000-4000-8000-000000000034",
+          "provider_native": true,
+          "name": "find marker text",
+          "status": "running",
+          "phase": "reasoning",
+          "last_activity_offset_ms": 8119
+        }
+      ]
+    },
+    {
+      "kind": "input",
+      "offset_ms": 8193,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/subagents/00000000-0000-4000-8000-000000000034.jsonl",
+        "rows": [
+          {
+            "role": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "tool_use",
+                  "name": "Grep",
+                  "input": {
+                    "path": "/workspace/sample",
+                    "pattern": "unique_marker_991"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 8193,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000034/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000034\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033606302,\n  \"updatedAtMs\": 1797033608151,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"2c72fca1ac225ea81e63a674a61c8524236a7f0840be27542c835d0a4b1a6efe\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 9189,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/subagents/00000000-0000-4000-8000-000000000034.jsonl",
+        "rows": [
+          {
+            "role": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The string `unique_marker_991` appears in:\n\n**`/workspace/sample/notes.txt`**"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 9189,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000034/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000034\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033606302,\n  \"updatedAtMs\": 1797033609134,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"e1686a4ba0ba3944a0cd36af9a108fd2f4f9b10c065669c0b56beaa74ded7f44\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 9189,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000033/usage.json",
+        "content": "{\n  \"sessionId\": \"00000000-0000-4000-8000-000000000033\",\n  \"updatedAt\": \"2026-12-12T00:00:09.134Z\",\n  \"session\": {\n    \"inputTokens\": 24168,\n    \"outputTokens\": 99,\n    \"cachedReadTokens\": 12544,\n    \"cacheCreationTokens\": 0,\n    \"reasoningTokens\": 35,\n    \"totalTokens\": 24267,\n    \"modelCalls\": 2,\n    \"primaryModelId\": \"grok-4.6\",\n    \"modelUsage\": {\n      \"grok-4.6\": {\n        \"inputTokens\": 24168,\n        \"outputTokens\": 99,\n        \"cachedReadTokens\": 12544,\n        \"cacheCreationTokens\": 0,\n        \"reasoningTokens\": 35,\n        \"totalTokens\": 24267,\n        \"modelCalls\": 2\n      }\n    }\n  },\n  \"turns\": [\n    {\n      \"turnNumber\": 1,\n      \"endedAt\": \"2026-12-12T00:00:09.134Z\",\n      \"turnId\": \"usage:00000000-0000-4000-8000-000000000034:55:0:1797033609133\",\n      \"inputTokens\": 24168,\n      \"outputTokens\": 99,\n      \"cachedReadTokens\": 12544,\n      \"cacheCreationTokens\": 0,\n      \"reasoningTokens\": 35,\n      \"totalTokens\": 24267,\n      \"modelCalls\": 2,\n      \"turnCount\": 1,\n      \"primaryModelId\": \"grok-4.6\",\n      \"modelUsage\": {\n        \"grok-4.6\": {\n          \"inputTokens\": 24168,\n          \"outputTokens\": 99,\n          \"cachedReadTokens\": 12544,\n          \"cacheCreationTokens\": 0,\n          \"reasoningTokens\": 35,\n          \"totalTokens\": 24267,\n          \"modelCalls\": 2\n        }\n      }\n    }\n  ]\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 9189,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_tokens": 16841,
+            "context_window_size": 256000,
+            "remaining_percentage": 93,
+            "session_input_tokens": 24168,
+            "session_output_tokens": 99,
+            "session_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 12544,
+              "input_tokens": 11624,
+              "output_tokens": 99
+            },
+            "used_percentage": 7
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 8255
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "prompt_id": "00000000-0000-4000-9000-000000000002",
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000033",
+          "session_name": "Spawn grep subagent for unique marker",
+          "trigger": "state",
+          "turn": {
+            "started_at_ms": 1797033601893
+          },
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 9283,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/subagents/00000000-0000-4000-8000-000000000034/00000000-0000-4000-8000-000000000034.jsonl",
+        "rows": [
+          {
+            "role": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The string `unique_marker_991` appears in:\n\n**`/workspace/sample/notes.txt`**"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 9283,
+      "channel": {
+        "type": "hook",
+        "event": "SubagentStop",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "subagent_stop",
+          "hook_event_name": "SubagentStop",
+          "lastAssistantMessage": "The string `unique_marker_991` appears in:\n\n**`/workspace/sample/notes.txt`**",
+          "last_assistant_message": "The string `unique_marker_991` appears in:\n\n**`/workspace/sample/notes.txt`**",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "phase": "gate",
+          "promptId": "00000000-0000-4000-9000-000000000003",
+          "sessionId": "00000000-0000-4000-8000-000000000034",
+          "session_id": "00000000-0000-4000-8000-000000000034",
+          "stopHookActive": false,
+          "stop_hook_active": false,
+          "subagentId": "00000000-0000-4000-8000-000000000034",
+          "subagentType": "general-purpose",
+          "timestamp": "2026-12-12T00:00:09.252Z",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/subagents/00000000-0000-4000-8000-000000000034/00000000-0000-4000-8000-000000000034.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/subagents/00000000-0000-4000-8000-000000000034/00000000-0000-4000-8000-000000000034.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 9323,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/00000000-0000-4000-8000-000000000033.jsonl",
+        "rows": [
+          {
+            "role": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "call-sample-3\nfc_sample_3",
+                  "name": "CallDynamicTool",
+                  "input": {
+                    "namespace": "cursor",
+                    "toolName": "Task",
+                    "arguments": {
+                      "description": "find marker text",
+                      "run_in_background": false,
+                      "subagent_type": "generalPurpose",
+                      "prompt": "Use grep to search for the string 'unique_marker_991' in /workspace/sample. Report the matching filename (and path) in your final response. Do not modify files."
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 9323,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/subagents/00000000-0000-4000-8000-000000000034.jsonl",
+        "rows": [
+          {
+            "type": "turn_ended",
+            "status": "success"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 9323,
+      "channel": {
+        "type": "hook",
+        "event": "SessionEnd",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "session_end",
+          "hook_event_name": "SessionEnd",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "reason": "shutdown",
+          "sessionId": "00000000-0000-4000-8000-000000000034",
+          "session_id": "00000000-0000-4000-8000-000000000034",
+          "subagentType": "general-purpose",
+          "timestamp": "2026-12-12T00:00:09.292Z",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/subagents/00000000-0000-4000-8000-000000000034/00000000-0000-4000-8000-000000000034.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/subagents/00000000-0000-4000-8000-000000000034/00000000-0000-4000-8000-000000000034.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 9332,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "durationMs": 3015,
+          "duration_ms": 3015,
+          "hookEventName": "post_tool_use",
+          "hook_event_name": "PostToolUse",
+          "isBackgrounded": false,
+          "permissionMode": "auto",
+          "permission_mode": "auto",
+          "sessionId": "00000000-0000-4000-8000-000000000033",
+          "session_id": "00000000-0000-4000-8000-000000000033",
+          "timestamp": "2026-12-12T00:00:09.303Z",
+          "toolInput": {
+            "background": false,
+            "description": "find marker text",
+            "prompt": "Use grep to search for the string 'unique_marker_991' in /workspace/sample. Report the matching filename (and path) in your final response. Do not modify files."
+          },
+          "toolInputTruncated": false,
+          "toolName": "spawn_subagent",
+          "toolResult": {
+            "success": {
+              "agentId": "00000000-0000-4000-8000-000000000034",
+              "conversationSteps": [
+                {
+                  "assistantMessage": {
+                    "text": "The string `unique_marker_991` appears in:\n\n**`/workspace/sample/notes.txt`**"
+                  }
+                }
+              ],
+              "durationMs": "3003"
+            }
+          },
+          "toolResultTruncated": false,
+          "toolUseId": "call-sample-3\nfc_sample_3",
+          "tool_input": {
+            "background": false,
+            "description": "find marker text",
+            "prompt": "Use grep to search for the string 'unique_marker_991' in /workspace/sample. Report the matching filename (and path) in your final response. Do not modify files."
+          },
+          "tool_name": "spawn_subagent",
+          "tool_response": {
+            "success": {
+              "agentId": "00000000-0000-4000-8000-000000000034",
+              "conversationSteps": [
+                {
+                  "assistantMessage": {
+                    "text": "The string `unique_marker_991` appears in:\n\n**`/workspace/sample/notes.txt`**"
+                  }
+                }
+              ],
+              "durationMs": "3003"
+            }
+          },
+          "tool_use_id": "call-sample-3\nfc_sample_3",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/00000000-0000-4000-8000-000000000033.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/00000000-0000-4000-8000-000000000033.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 9565,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000033/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000033\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600744,\n  \"updatedAtMs\": 1797033609363,\n  \"title\": \"Spawn grep subagent for unique marker\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"6af5048ccb63d0026a52b848dd8f685eb73adab453b3e90e78b5ab3b305ed2ee\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10509,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000033/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000033\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600744,\n  \"updatedAtMs\": 1797033610456,\n  \"title\": \"Spawn grep subagent for unique marker\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"6ce064e7516ca2e7c211dadad1e4472d13fd03c20bea7a0e7e9ff0c8960f557d\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10509,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000033/usage.json",
+        "content": "{\n  \"sessionId\": \"00000000-0000-4000-8000-000000000033\",\n  \"updatedAt\": \"2026-12-12T00:00:10.456Z\",\n  \"session\": {\n    \"inputTokens\": 73081,\n    \"outputTokens\": 363,\n    \"cachedReadTokens\": 35456,\n    \"cacheCreationTokens\": 0,\n    \"reasoningTokens\": 103,\n    \"totalTokens\": 73444,\n    \"modelCalls\": 5,\n    \"turnCount\": 1,\n    \"primaryModelId\": \"grok-4.6\",\n    \"modelUsage\": {\n      \"grok-4.6\": {\n        \"inputTokens\": 73081,\n        \"outputTokens\": 363,\n        \"cachedReadTokens\": 35456,\n        \"cacheCreationTokens\": 0,\n        \"reasoningTokens\": 103,\n        \"totalTokens\": 73444,\n        \"modelCalls\": 5\n      }\n    }\n  },\n  \"turns\": [\n    {\n      \"turnNumber\": 1,\n      \"endedAt\": \"2026-12-12T00:00:09.134Z\",\n      \"turnId\": \"usage:00000000-0000-4000-8000-000000000034:55:0:1797033609133\",\n      \"inputTokens\": 24168,\n      \"outputTokens\": 99,\n      \"cachedReadTokens\": 12544,\n      \"cacheCreationTokens\": 0,\n      \"reasoningTokens\": 35,\n      \"totalTokens\": 24267,\n      \"modelCalls\": 2,\n      \"turnCount\": 1,\n      \"primaryModelId\": \"grok-4.6\",\n      \"modelUsage\": {\n        \"grok-4.6\": {\n          \"inputTokens\": 24168,\n          \"outputTokens\": 99,\n          \"cachedReadTokens\": 12544,\n          \"cacheCreationTokens\": 0,\n          \"reasoningTokens\": 35,\n          \"totalTokens\": 24267,\n          \"modelCalls\": 2\n        }\n      }\n    },\n    {\n      \"turnNumber\": 1,\n      \"endedAt\": \"2026-12-12T00:00:10.456Z\",\n      \"turnId\": \"00000000-0000-4000-9000-000000000001\",\n      \"inputTokens\": 48913,\n      \"outputTokens\": 264,\n      \"cachedReadTokens\": 22912,\n      \"cacheCreationTokens\": 0,\n      \"reasoningTokens\": 68,\n      \"totalTokens\": 49177,\n      \"modelCalls\": 3,\n      \"turnCount\": 1,\n      \"primaryModelId\": \"grok-4.6\",\n      \"modelUsage\": {\n        \"grok-4.6\": {\n          \"inputTokens\": 48913,\n          \"outputTokens\": 264,\n          \"cachedReadTokens\": 22912,\n          \"cacheCreationTokens\": 0,\n          \"reasoningTokens\": 68,\n          \"totalTokens\": 49177,\n          \"modelCalls\": 3\n        }\n      }\n    }\n  ]\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10509,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_tokens": 17014,
+            "context_window_size": 256000,
+            "remaining_percentage": 93,
+            "session_input_tokens": 73081,
+            "session_output_tokens": 363,
+            "session_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 35456,
+              "input_tokens": 37625,
+              "output_tokens": 363
+            },
+            "used_percentage": 7
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 9577
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "prompt_id": "00000000-0000-4000-9000-000000000002",
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000033",
+          "session_name": "Spawn grep subagent for unique marker",
+          "trigger": "state",
+          "turn": {
+            "started_at_ms": 1797033601893
+          },
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10597,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/00000000-0000-4000-8000-000000000033.jsonl",
+        "rows": [
+          {
+            "role": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The marker `unique_marker_991` is in **`/workspace/sample/notes.txt`**.\n\nA foreground subagent (`find marker text`) ran grep for that string; this parent session did not."
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10597,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "backgroundTasks": [],
+          "cwd": "/workspace/sample",
+          "hookEventName": "stop",
+          "hook_event_name": "Stop",
+          "lastAssistantMessage": "The marker `unique_marker_991` is in **`/workspace/sample/notes.txt`**.\n\nA foreground subagent (`find marker text`) ran grep for that string; this parent session did not.",
+          "last_assistant_message": "The marker `unique_marker_991` is in **`/workspace/sample/notes.txt`**.\n\nA foreground subagent (`find marker text`) ran grep for that string; this parent session did not.",
+          "permissionMode": "auto",
+          "permission_mode": "auto",
+          "promptId": "00000000-0000-4000-9000-000000000001",
+          "reason": "end_turn",
+          "sessionCrons": [],
+          "sessionId": "00000000-0000-4000-8000-000000000033",
+          "session_id": "00000000-0000-4000-8000-000000000033",
+          "stopHookActive": false,
+          "stop_hook_active": false,
+          "timestamp": "2026-12-12T00:00:10.567Z",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/00000000-0000-4000-8000-000000000033.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000033/00000000-0000-4000-8000-000000000033.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success",
+      "sub_agents": [
+        {
+          "id": "00000000-0000-4000-8000-000000000034",
+          "provider_native": true,
+          "name": "find marker text",
+          "status": "success"
+        }
+      ]
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10696,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000033/grok-session-tally",
+        "content": "{\"toolCalls\":2,\"compactions\":0}"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10696,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000033/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000033\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600744,\n  \"updatedAtMs\": 1797033610612,\n  \"title\": \"Spawn grep subagent for unique marker\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"b69058debf6f69fba179b77893b7ac23b5d4d21fea843173b7e3587f9f803b9f\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 10877,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_tokens": 17014,
+            "context_window_size": 256000,
+            "remaining_percentage": 93,
+            "session_input_tokens": 73081,
+            "session_output_tokens": 363,
+            "session_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 35456,
+              "input_tokens": 37625,
+              "output_tokens": 363
+            },
+            "used_percentage": 7
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 9748
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000033",
+          "session_name": "Spawn grep subagent for unique marker",
+          "trigger": "state",
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    }
+  ]
+}

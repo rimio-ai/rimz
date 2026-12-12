@@ -1,0 +1,70 @@
+{
+  "adapter": "grok",
+  "version": "2.0.15",
+  "scenario": "spend_project_origin",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/grok-reference.md (#unified-session-storage, #metajson, #usagejson-and-grok-usage-session-id); Grok Build 2.0.15 file-only capture dated 2026-12-12 (two standalone grok -p turns on grok-4.6 with effort low under one scratch GROK_HOME in two distinct workspaces, staging meta.json workspacePaths and usage.json so SpendingWalker separates workspace spend from fleet spend).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 7675,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000025/usage.json",
+        "content": "{\n  \"sessionId\": \"00000000-0000-4000-8000-000000000025\",\n  \"updatedAt\": \"2026-12-12T00:00:07.675Z\",\n  \"session\": {\n    \"inputTokens\": 45614,\n    \"outputTokens\": 247,\n    \"cachedReadTokens\": 36736,\n    \"cacheCreationTokens\": 0,\n    \"reasoningTokens\": 156,\n    \"totalTokens\": 45861,\n    \"modelCalls\": 3,\n    \"turnCount\": 1,\n    \"primaryModelId\": \"grok-4.6\",\n    \"modelUsage\": {\n      \"grok-4.6\": {\n        \"inputTokens\": 45614,\n        \"outputTokens\": 247,\n        \"cachedReadTokens\": 36736,\n        \"cacheCreationTokens\": 0,\n        \"reasoningTokens\": 156,\n        \"totalTokens\": 45861,\n        \"modelCalls\": 3\n      }\n    }\n  },\n  \"turns\": [\n    {\n      \"turnNumber\": 1,\n      \"endedAt\": \"2026-12-12T00:00:07.675Z\",\n      \"turnId\": \"00000000-0000-4000-9000-000000000001\",\n      \"inputTokens\": 45614,\n      \"outputTokens\": 247,\n      \"cachedReadTokens\": 36736,\n      \"cacheCreationTokens\": 0,\n      \"reasoningTokens\": 156,\n      \"totalTokens\": 45861,\n      \"modelCalls\": 3,\n      \"turnCount\": 1,\n      \"primaryModelId\": \"grok-4.6\",\n      \"modelUsage\": {\n        \"grok-4.6\": {\n          \"inputTokens\": 45614,\n          \"outputTokens\": 247,\n          \"cachedReadTokens\": 36736,\n          \"cacheCreationTokens\": 0,\n          \"reasoningTokens\": 156,\n          \"totalTokens\": 45861,\n          \"modelCalls\": 3\n        }\n      }\n    }\n  ]\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7802,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000025/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000025\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600000,\n  \"updatedAtMs\": 1797033607802,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"cb352a606a79886c9ee56f82d1660e233b6181006cfb207d7741c019fb579792\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 13248,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000026/usage.json",
+        "content": "{\n  \"sessionId\": \"00000000-0000-4000-8000-000000000026\",\n  \"updatedAt\": \"2026-12-12T00:00:13.248Z\",\n  \"session\": {\n    \"inputTokens\": 15151,\n    \"outputTokens\": 19,\n    \"cachedReadTokens\": 6528,\n    \"cacheCreationTokens\": 0,\n    \"reasoningTokens\": 18,\n    \"totalTokens\": 15170,\n    \"modelCalls\": 1,\n    \"turnCount\": 1,\n    \"primaryModelId\": \"grok-4.6\",\n    \"modelUsage\": {\n      \"grok-4.6\": {\n        \"inputTokens\": 15151,\n        \"outputTokens\": 19,\n        \"cachedReadTokens\": 6528,\n        \"cacheCreationTokens\": 0,\n        \"reasoningTokens\": 18,\n        \"totalTokens\": 15170,\n        \"modelCalls\": 1\n      }\n    }\n  },\n  \"turns\": [\n    {\n      \"turnNumber\": 1,\n      \"endedAt\": \"2026-12-12T00:00:13.248Z\",\n      \"turnId\": \"00000000-0000-4000-9000-000000000002\",\n      \"inputTokens\": 15151,\n      \"outputTokens\": 19,\n      \"cachedReadTokens\": 6528,\n      \"cacheCreationTokens\": 0,\n      \"reasoningTokens\": 18,\n      \"totalTokens\": 15170,\n      \"modelCalls\": 1,\n      \"turnCount\": 1,\n      \"primaryModelId\": \"grok-4.6\",\n      \"modelUsage\": {\n        \"grok-4.6\": {\n          \"inputTokens\": 15151,\n          \"outputTokens\": 19,\n          \"cachedReadTokens\": 6528,\n          \"cacheCreationTokens\": 0,\n          \"reasoningTokens\": 18,\n          \"totalTokens\": 15170,\n          \"modelCalls\": 1\n        }\n      }\n    }\n  ]\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 13382,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000026/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000026\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033610656,\n  \"updatedAtMs\": 1797033613382,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/other\"\n  ],\n  \"latestRootBlobIdHex\": \"49b2086eacb756f2ee55769e8a181af277858ede837bf7fc5a6e86416c908cb7\"\n}\n"
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "card_present": false,
+      "agent_row_count": 0,
+      "history_stats": {
+        "sessions": 2,
+        "input": 17501,
+        "output": 266,
+        "cache_write": 0,
+        "cache_read": 43264,
+        "cache_hit_pct": 71,
+        "usd_micros": 58230
+      },
+      "history_workspace_stats": {
+        "sessions": 1,
+        "input": 8878,
+        "output": 247,
+        "cache_write": 0,
+        "cache_read": 36736,
+        "cache_hit_pct": 81,
+        "usd_micros": 37606
+      }
+    }
+  ]
+}

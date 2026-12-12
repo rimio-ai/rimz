@@ -1,0 +1,897 @@
+{
+  "adapter": "grok",
+  "version": "2.0.15",
+  "scenario": "same_pane_fork",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/grok-reference.md (#unified-session-storage, #usagejson-and-grok-usage-session-id, #sidecar-files-and-sessionsqlite, #event-catalog); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, default mode, Turn 1 then /fork --no-worktree writing grok-fork and copying usage.json and transcript, followed by Turn 2 in the fork; grok/spend.rs strips the inherited turn via grok-fork inside parse_spend so history_stats proves 30,568 deduplicated tokens across 2 sessions while collector history_spend_dedup sees raw == counted == 2/30,568).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 160,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000020/grok-session-effort",
+        "content": "grok-4.6\nlow"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 160,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000020/grok-session-model",
+        "content": "grok-4.6"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 160,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000020/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000020\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033599939,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 160,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "session_start",
+          "hook_event_name": "SessionStart",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "sessionId": "00000000-0000-4000-8000-000000000020",
+          "session_id": "00000000-0000-4000-8000-000000000020",
+          "source": "new",
+          "timestamp": "2026-12-12T00:00:00.128Z",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 887,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_window_size": 256000,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 43
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000020",
+          "trigger": "state",
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 980,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "user_prompt_submit",
+          "hook_event_name": "UserPromptSubmit",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "prompt": "<PROMPT_SAME_PANE_FORK_1>",
+          "promptId": "00000000-0000-4000-9000-000000000001",
+          "sessionId": "00000000-0000-4000-8000-000000000020",
+          "session_id": "00000000-0000-4000-8000-000000000020",
+          "timestamp": "2026-12-12T00:00:00.945Z",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1078,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_window_size": 256000,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 872
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "prompt_id": "00000000-0000-4000-9000-000000000002",
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000020",
+          "trigger": "state",
+          "turn": {
+            "started_at_ms": 1797033600944
+          },
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2200,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000020/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000020\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033599939,\n  \"updatedAtMs\": 1797033602058,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"a9e6d4ef55b0715be97c442660b3452e2191b833df6426785603835fc368a44a\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5203,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000020/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000020\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033599939,\n  \"updatedAtMs\": 1797033605148,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"15c5e974660cc81f7eab6a9edf0fb5d10aabcc271bc294a9ab223c2438166063\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5203,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000020/usage.json",
+        "content": "{\n  \"sessionId\": \"00000000-0000-4000-8000-000000000020\",\n  \"updatedAt\": \"2026-12-12T00:00:05.148Z\",\n  \"session\": {\n    \"inputTokens\": 15180,\n    \"outputTokens\": 27,\n    \"cachedReadTokens\": 6528,\n    \"cacheCreationTokens\": 0,\n    \"reasoningTokens\": 26,\n    \"totalTokens\": 15207,\n    \"modelCalls\": 1,\n    \"turnCount\": 1,\n    \"primaryModelId\": \"grok-4.6\",\n    \"modelUsage\": {\n      \"grok-4.6\": {\n        \"inputTokens\": 15180,\n        \"outputTokens\": 27,\n        \"cachedReadTokens\": 6528,\n        \"cacheCreationTokens\": 0,\n        \"reasoningTokens\": 26,\n        \"totalTokens\": 15207,\n        \"modelCalls\": 1\n      }\n    }\n  },\n  \"turns\": [\n    {\n      \"turnNumber\": 1,\n      \"endedAt\": \"2026-12-12T00:00:05.148Z\",\n      \"turnId\": \"00000000-0000-4000-9000-000000000001\",\n      \"inputTokens\": 15180,\n      \"outputTokens\": 27,\n      \"cachedReadTokens\": 6528,\n      \"cacheCreationTokens\": 0,\n      \"reasoningTokens\": 26,\n      \"totalTokens\": 15207,\n      \"modelCalls\": 1,\n      \"turnCount\": 1,\n      \"primaryModelId\": \"grok-4.6\",\n      \"modelUsage\": {\n        \"grok-4.6\": {\n          \"inputTokens\": 15180,\n          \"outputTokens\": 27,\n          \"cachedReadTokens\": 6528,\n          \"cacheCreationTokens\": 0,\n          \"reasoningTokens\": 26,\n          \"totalTokens\": 15207,\n          \"modelCalls\": 1\n        }\n      }\n    }\n  ]\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5203,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_tokens": 15207,
+            "context_window_size": 256000,
+            "remaining_percentage": 94,
+            "session_input_tokens": 15180,
+            "session_output_tokens": 27,
+            "session_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 6528,
+              "input_tokens": 8652,
+              "output_tokens": 27
+            },
+            "used_percentage": 6
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 5073
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "prompt_id": "00000000-0000-4000-9000-000000000002",
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000020",
+          "trigger": "state",
+          "turn": {
+            "started_at_ms": 1797033600944
+          },
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5306,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000020/00000000-0000-4000-8000-000000000020.jsonl",
+        "rows": [
+          {
+            "role": "user",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "<timestamp>Saturday, Dec 12, 2026, 12:00 AM (UTC)</timestamp>\n<user_query>\n<PROMPT_SAME_PANE_FORK_1>\n</user_query>"
+                }
+              ]
+            }
+          },
+          {
+            "role": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "parent"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5306,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "backgroundTasks": [],
+          "cwd": "/workspace/sample",
+          "hookEventName": "stop",
+          "hook_event_name": "Stop",
+          "lastAssistantMessage": "parent",
+          "last_assistant_message": "parent",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "promptId": "00000000-0000-4000-9000-000000000001",
+          "reason": "end_turn",
+          "sessionCrons": [],
+          "sessionId": "00000000-0000-4000-8000-000000000020",
+          "session_id": "00000000-0000-4000-8000-000000000020",
+          "stopHookActive": false,
+          "stop_hook_active": false,
+          "timestamp": "2026-12-12T00:00:05.276Z",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000020/00000000-0000-4000-8000-000000000020.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000020/00000000-0000-4000-8000-000000000020.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5394,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000020/grok-session-tally",
+        "content": "{\"toolCalls\":0,\"compactions\":0}"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5394,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000020/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000020\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033599939,\n  \"updatedAtMs\": 1797033605322,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"60d924991b5efde96ff771a0851d515128ff8a13b418e9d6fb4378ae004fe828\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5586,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_tokens": 15207,
+            "context_window_size": 256000,
+            "remaining_percentage": 94,
+            "session_input_tokens": 15180,
+            "session_output_tokens": 27,
+            "session_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 6528,
+              "input_tokens": 8652,
+              "output_tokens": 27
+            },
+            "used_percentage": 6
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 5265
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000020",
+          "trigger": "state",
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6166,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000020/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000020\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033599939,\n  \"updatedAtMs\": 1797033605322,\n  \"title\": \"User requests single-word parent reply\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"60d924991b5efde96ff771a0851d515128ff8a13b418e9d6fb4378ae004fe828\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6166,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_tokens": 15207,
+            "context_window_size": 256000,
+            "remaining_percentage": 94,
+            "session_input_tokens": 15180,
+            "session_output_tokens": 27,
+            "session_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 6528,
+              "input_tokens": 8652,
+              "output_tokens": 27
+            },
+            "used_percentage": 6
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 5265
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000020",
+          "session_name": "User requests single-word parent reply",
+          "trigger": "state",
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "card_present": true,
+      "agent_row_count": 1,
+      "status": "success",
+      "row_id": "00000000-0000-4000-8000-000000000020",
+      "pane_id": "tmux:%1"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7198,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000021/00000000-0000-4000-8000-000000000021.jsonl",
+        "rows": [
+          {
+            "role": "user",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "<timestamp>Saturday, Dec 12, 2026, 12:00 AM (UTC)</timestamp>\n<user_query>\n<PROMPT_SAME_PANE_FORK_1>\n</user_query>"
+                }
+              ]
+            }
+          },
+          {
+            "role": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "parent"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7198,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000021/grok-fork",
+        "content": "00000000-0000-4000-8000-000000000020"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7198,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000021/grok-session-model",
+        "content": "grok-4.6"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7198,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000021/grok-session-tally",
+        "content": "{\"toolCalls\":0,\"compactions\":0}"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7198,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000021/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000021\",\n  \"origin\": \"migrated-from-renderer-cas\",\n  \"createdAtMs\": 1797033607107,\n  \"updatedAtMs\": 1797033607116,\n  \"title\": \"User requests single-word parent reply\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"60d924991b5efde96ff771a0851d515128ff8a13b418e9d6fb4378ae004fe828\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7198,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000021/usage.json",
+        "content": "{\n  \"sessionId\": \"00000000-0000-4000-8000-000000000021\",\n  \"updatedAt\": \"2026-12-12T00:00:05.148Z\",\n  \"session\": {\n    \"inputTokens\": 15180,\n    \"outputTokens\": 27,\n    \"cachedReadTokens\": 6528,\n    \"cacheCreationTokens\": 0,\n    \"reasoningTokens\": 26,\n    \"totalTokens\": 15207,\n    \"modelCalls\": 1,\n    \"turnCount\": 1,\n    \"primaryModelId\": \"grok-4.6\",\n    \"modelUsage\": {\n      \"grok-4.6\": {\n        \"inputTokens\": 15180,\n        \"outputTokens\": 27,\n        \"cachedReadTokens\": 6528,\n        \"cacheCreationTokens\": 0,\n        \"reasoningTokens\": 26,\n        \"totalTokens\": 15207,\n        \"modelCalls\": 1\n      }\n    }\n  },\n  \"turns\": [\n    {\n      \"turnNumber\": 1,\n      \"endedAt\": \"2026-12-12T00:00:05.148Z\",\n      \"turnId\": \"00000000-0000-4000-9000-000000000001\",\n      \"inputTokens\": 15180,\n      \"outputTokens\": 27,\n      \"cachedReadTokens\": 6528,\n      \"cacheCreationTokens\": 0,\n      \"reasoningTokens\": 26,\n      \"totalTokens\": 15207,\n      \"modelCalls\": 1,\n      \"turnCount\": 1,\n      \"primaryModelId\": \"grok-4.6\",\n      \"modelUsage\": {\n        \"grok-4.6\": {\n          \"inputTokens\": 15180,\n          \"outputTokens\": 27,\n          \"cachedReadTokens\": 6528,\n          \"cacheCreationTokens\": 0,\n          \"reasoningTokens\": 26,\n          \"totalTokens\": 15207,\n          \"modelCalls\": 1\n        }\n      }\n    }\n  ]\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7198,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "session_start",
+          "hook_event_name": "SessionStart",
+          "modelId": "grok-4.6",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "sessionId": "00000000-0000-4000-8000-000000000021",
+          "session_id": "00000000-0000-4000-8000-000000000021",
+          "source": "load",
+          "timestamp": "2026-12-12T00:00:07.166Z",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000021/00000000-0000-4000-8000-000000000021.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000021/00000000-0000-4000-8000-000000000021.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7280,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000021/grok-session-effort",
+        "content": "grok-4.6\nlow"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7280,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "stop",
+          "hook_event_name": "Stop",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "reason": "shutdown",
+          "sessionId": "00000000-0000-4000-8000-000000000020",
+          "session_id": "00000000-0000-4000-8000-000000000020",
+          "stopHookActive": false,
+          "stop_hook_active": false,
+          "timestamp": "2026-12-12T00:00:07.250Z",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000020/00000000-0000-4000-8000-000000000020.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000020/00000000-0000-4000-8000-000000000020.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7283,
+      "channel": {
+        "type": "hook",
+        "event": "SessionEnd",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "session_end",
+          "hook_event_name": "SessionEnd",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "reason": "shutdown",
+          "sessionId": "00000000-0000-4000-8000-000000000020",
+          "session_id": "00000000-0000-4000-8000-000000000020",
+          "timestamp": "2026-12-12T00:00:07.250Z",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000020/00000000-0000-4000-8000-000000000020.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000020/00000000-0000-4000-8000-000000000020.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7295,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_tokens": 15207,
+            "context_window_size": 256000,
+            "remaining_percentage": 94,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0,
+            "used_percentage": 6
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 1
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000021",
+          "session_name": "User requests single-word parent reply",
+          "trigger": "state",
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "card_present": true,
+      "agent_row_count": 1,
+      "status": "idle",
+      "row_id": "00000000-0000-4000-8000-000000000021",
+      "pane_id": "tmux:%1",
+      "context_fill_pct": 6
+    },
+    {
+      "kind": "input",
+      "offset_ms": 9055,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "user_prompt_submit",
+          "hook_event_name": "UserPromptSubmit",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "prompt": "<PROMPT_SAME_PANE_FORK_2>",
+          "promptId": "00000000-0000-4000-9000-000000000003",
+          "sessionId": "00000000-0000-4000-8000-000000000021",
+          "session_id": "00000000-0000-4000-8000-000000000021",
+          "timestamp": "2026-12-12T00:00:09.015Z",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000021/00000000-0000-4000-8000-000000000021.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000021/00000000-0000-4000-8000-000000000021.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 9076,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_tokens": 15207,
+            "context_window_size": 256000,
+            "remaining_percentage": 94,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0,
+            "used_percentage": 6
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 1807
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "prompt_id": "00000000-0000-4000-9000-000000000004",
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000021",
+          "session_name": "User requests single-word parent reply",
+          "trigger": "state",
+          "turn": {
+            "started_at_ms": 1797033609014
+          },
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 9834,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000021/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000021\",\n  \"origin\": \"migrated-from-renderer-cas\",\n  \"createdAtMs\": 1797033607107,\n  \"updatedAtMs\": 1797033609590,\n  \"title\": \"User requests single-word parent reply\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"6e8e3ce512c48d2ab4304dc79681f658a0c9a2dc1477e82f88a0214a203da7b1\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 19773,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000021/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000021\",\n  \"origin\": \"migrated-from-renderer-cas\",\n  \"createdAtMs\": 1797033607107,\n  \"updatedAtMs\": 1797033619688,\n  \"title\": \"User requests single-word parent reply\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"c7a0bd7c6c8811d74a5fd7623b535f480254eb2d560c9896a0abc6f594815408\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 19773,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000021/usage.json",
+        "content": "{\n  \"sessionId\": \"00000000-0000-4000-8000-000000000021\",\n  \"updatedAt\": \"2026-12-12T00:00:19.688Z\",\n  \"session\": {\n    \"inputTokens\": 30522,\n    \"outputTokens\": 46,\n    \"cachedReadTokens\": 7040,\n    \"cacheCreationTokens\": 0,\n    \"reasoningTokens\": 43,\n    \"totalTokens\": 30568,\n    \"modelCalls\": 2,\n    \"turnCount\": 2,\n    \"primaryModelId\": \"grok-4.6\",\n    \"modelUsage\": {\n      \"grok-4.6\": {\n        \"inputTokens\": 30522,\n        \"outputTokens\": 46,\n        \"cachedReadTokens\": 7040,\n        \"cacheCreationTokens\": 0,\n        \"reasoningTokens\": 43,\n        \"totalTokens\": 30568,\n        \"modelCalls\": 2\n      }\n    }\n  },\n  \"turns\": [\n    {\n      \"turnNumber\": 1,\n      \"endedAt\": \"2026-12-12T00:00:05.148Z\",\n      \"turnId\": \"00000000-0000-4000-9000-000000000001\",\n      \"inputTokens\": 15180,\n      \"outputTokens\": 27,\n      \"cachedReadTokens\": 6528,\n      \"cacheCreationTokens\": 0,\n      \"reasoningTokens\": 26,\n      \"totalTokens\": 15207,\n      \"modelCalls\": 1,\n      \"turnCount\": 1,\n      \"primaryModelId\": \"grok-4.6\",\n      \"modelUsage\": {\n        \"grok-4.6\": {\n          \"inputTokens\": 15180,\n          \"outputTokens\": 27,\n          \"cachedReadTokens\": 6528,\n          \"cacheCreationTokens\": 0,\n          \"reasoningTokens\": 26,\n          \"totalTokens\": 15207,\n          \"modelCalls\": 1\n        }\n      }\n    },\n    {\n      \"turnNumber\": 2,\n      \"endedAt\": \"2026-12-12T00:00:19.688Z\",\n      \"turnId\": \"00000000-0000-4000-9000-000000000003\",\n      \"inputTokens\": 15342,\n      \"outputTokens\": 19,\n      \"cachedReadTokens\": 512,\n      \"cacheCreationTokens\": 0,\n      \"reasoningTokens\": 17,\n      \"totalTokens\": 15361,\n      \"modelCalls\": 1,\n      \"turnCount\": 1,\n      \"primaryModelId\": \"grok-4.6\",\n      \"modelUsage\": {\n        \"grok-4.6\": {\n          \"inputTokens\": 15342,\n          \"outputTokens\": 19,\n          \"cachedReadTokens\": 512,\n          \"cacheCreationTokens\": 0,\n          \"reasoningTokens\": 17,\n          \"totalTokens\": 15361,\n          \"modelCalls\": 1\n        }\n      }\n    }\n  ]\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 19773,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_tokens": 15361,
+            "context_window_size": 256000,
+            "remaining_percentage": 94,
+            "session_input_tokens": 15342,
+            "session_output_tokens": 19,
+            "session_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 512,
+              "input_tokens": 14830,
+              "output_tokens": 19
+            },
+            "used_percentage": 6
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 12480
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "prompt_id": "00000000-0000-4000-9000-000000000004",
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000021",
+          "session_name": "User requests single-word parent reply",
+          "trigger": "state",
+          "turn": {
+            "started_at_ms": 1797033609014
+          },
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 19844,
+      "channel": {
+        "type": "transcript",
+        "path": "agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000021/00000000-0000-4000-8000-000000000021.jsonl",
+        "rows": [
+          {
+            "role": "user",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "<timestamp>Saturday, Dec 12, 2026, 12:00 AM (UTC)</timestamp>\n<user_query>\n<PROMPT_SAME_PANE_FORK_2>\n</user_query>"
+                }
+              ]
+            }
+          },
+          {
+            "role": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "forked"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 19844,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "backgroundTasks": [],
+          "cwd": "/workspace/sample",
+          "hookEventName": "stop",
+          "hook_event_name": "Stop",
+          "lastAssistantMessage": "forked",
+          "last_assistant_message": "forked",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "promptId": "00000000-0000-4000-9000-000000000003",
+          "reason": "end_turn",
+          "sessionCrons": [],
+          "sessionId": "00000000-0000-4000-8000-000000000021",
+          "session_id": "00000000-0000-4000-8000-000000000021",
+          "stopHookActive": false,
+          "stop_hook_active": false,
+          "timestamp": "2026-12-12T00:00:19.814Z",
+          "transcriptPath": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000021/00000000-0000-4000-8000-000000000021.jsonl",
+          "transcript_path": "{{provider_home}}/agent-host/projects/workspace-sample/agent-transcripts/00000000-0000-4000-8000-000000000021/00000000-0000-4000-8000-000000000021.jsonl",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 19940,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000021/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000021\",\n  \"origin\": \"migrated-from-renderer-cas\",\n  \"createdAtMs\": 1797033607107,\n  \"updatedAtMs\": 1797033619859,\n  \"title\": \"User requests single-word parent reply\",\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"cff8287826194db497b2762fc541248149573779274dfc1dd1e8044f69839af6\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 19940,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_tokens": 15361,
+            "context_window_size": 256000,
+            "remaining_percentage": 94,
+            "session_input_tokens": 15342,
+            "session_output_tokens": 19,
+            "session_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 512,
+              "input_tokens": 14830,
+              "output_tokens": 19
+            },
+            "used_percentage": 6
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 12669
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000021",
+          "session_name": "User requests single-word parent reply",
+          "trigger": "state",
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "card_present": true,
+      "agent_row_count": 1,
+      "status": "success",
+      "row_id": "00000000-0000-4000-8000-000000000021",
+      "pane_id": "tmux:%1",
+      "context_fill_pct": 6,
+      "history_stats": {
+        "sessions": 2,
+        "input": 23482,
+        "output": 46,
+        "cache_write": 0,
+        "cache_read": 7040,
+        "cache_hit_pct": 23,
+        "usd_micros": 50760
+      },
+      "history_spend_dedup": {
+        "raw_entries": 2,
+        "counted_entries": 2,
+        "raw_tokens": 30568,
+        "counted_tokens": 30568
+      }
+    }
+  ]
+}
