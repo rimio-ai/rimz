@@ -1487,3 +1487,118 @@ fn mcp_schemas_expose_harness_model_effort_and_no_agent_input_and_self_molt_refu
 
     assert_eq!(problems, Vec::<String>::new());
 }
+
+#[test]
+fn tool_table_columns_and_commands_match_the_catalog() {
+    let wording = Wording::built_in();
+    let actual: Vec<String> = TOOLS
+        .iter()
+        .map(|tool| {
+            let listing = tool.listing(&wording);
+            let ro = listing.pointer("/annotations/readOnlyHint").is_some();
+            let out = listing.get("outputSchema").is_some();
+            format!(
+                "{} {} {:?} ro={ro} out={out}",
+                tool.name,
+                tool.group_name(),
+                tool.purpose,
+            )
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            "lsp rimz-lsp Code ro=false out=false",
+            "shell rimz-shell Start ro=false out=true",
+            "watch rimz-watch Start ro=false out=true",
+            "subagent rimz-subagents Delegate ro=false out=true",
+            "agent rimz-agents Delegate ro=false out=true",
+            "team rimz-teams Delegate ro=false out=true",
+            "workflow rimz-workflow Workflows ro=false out=true",
+            "schedule rimz-loop Schedule ro=false out=true",
+            "message rimz-message Message ro=false out=true",
+            "ask rimz-ask Ask ro=false out=true",
+            "tasks - Started ro=true out=true",
+            "join - Started ro=false out=true",
+            "stop - Started ro=false out=true",
+            "self_stop rimz-control Yourself ro=false out=true",
+            "self_compact rimz-control Yourself ro=false out=true",
+            "self_molt rimz-control Yourself ro=false out=true",
+            "notes rimz-notes Notes ro=false out=true",
+            "blackboard_flip rimz-blackboard Board ro=false out=true",
+            "blackboard_record rimz-blackboard Board ro=false out=false",
+            "submit rimz-submit Submit ro=false out=true",
+            "guide - Guides ro=true out=false",
+        ]
+    );
+    let commands: Vec<(&str, Vec<String>)> = TOOLS
+        .iter()
+        .map(|tool| (tool.name, tool.commands()))
+        .collect();
+    let expected_commands: Vec<(&str, Vec<String>)> = [
+        (
+            "lsp",
+            [
+                "rimz lsp def",
+                "rimz lsp hover",
+                "rimz lsp refs",
+                "rimz lsp callers",
+                "rimz lsp callees",
+                "rimz lsp impl",
+                "rimz lsp symbols",
+                "rimz lsp find",
+                "rimz lsp show",
+                "rimz lsp check",
+            ]
+            .as_slice(),
+        ),
+        ("shell", &["rimz shell"]),
+        ("watch", &["rimz watch"]),
+        ("subagent", &["rimz subagents"]),
+        ("agent", &["rimz agents"]),
+        ("team", &["rimz teams launch"]),
+        ("workflow", &["rimz workflow run"]),
+        ("schedule", &[]),
+        ("message", &["rimz message"]),
+        ("ask", &["rimz asks raise"]),
+        ("tasks", &["rimz agents show"]),
+        (
+            "join",
+            &[
+                "rimz agents wait",
+                "rimz subagents wait",
+                "rimz teams wait",
+                "rimz workflow wait",
+            ],
+        ),
+        (
+            "stop",
+            &[
+                "rimz agents stop",
+                "rimz subagents stop",
+                "rimz teams stop",
+                "rimz shell cancel",
+                "rimz watch cancel",
+                "rimz workflow cancel",
+                "rimz asks withdraw",
+            ],
+        ),
+        ("self_stop", &["rimz agents stop"]),
+        ("self_compact", &["rimz agents compact"]),
+        ("self_molt", &["rimz agents molt"]),
+        ("notes", &["rimz notes add"]),
+        ("blackboard_flip", &["rimz teams flip"]),
+        ("blackboard_record", &["rimz teams record"]),
+        ("submit", &["rimz submit"]),
+        ("guide", &[]),
+    ]
+    .into_iter()
+    .map(|(name, list)| {
+        (
+            name,
+            list.iter().map(|&command| command.to_owned()).collect(),
+        )
+    })
+    .collect();
+    assert_eq!(commands, expected_commands);
+}
