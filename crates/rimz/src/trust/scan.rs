@@ -98,6 +98,16 @@ pub(super) fn scan_workflows_only(project_root: &Path, config_root: &Path) -> Sc
     scanned
 }
 
+pub(super) fn scan_seat_policy_items(project_root: &Path, config_root: &Path) -> ScannedProject {
+    let mut scanned = ScannedProject::default();
+    scan_definition_items(project_root, config_root, &mut scanned);
+    scan_workflow_items(project_root, config_root, &mut scanned);
+    scanned
+        .unreadable_files
+        .sort_by(|left, right| (&left.path, &left.workflow).cmp(&(&right.path, &right.workflow)));
+    scanned
+}
+
 pub(super) fn unreadable_reason(reason: &str, source_path: Option<&Path>) -> String {
     let reason = crate::packs::one_line(reason);
     match source_path {
@@ -363,6 +373,15 @@ fn definition_item_name(namespace: &str, relative: &str) -> String {
     stripped.strip_suffix(".md").unwrap_or(stripped).to_owned()
 }
 
+pub(crate) fn definition_item_id(kind: crate::packs::ItemType, relative: &str) -> Option<ItemId> {
+    let item_kind = ItemKind::from_definition_item_type(kind)?;
+    let namespace = item_kind.definition_namespace()?;
+    Some(ItemId::new(
+        item_kind,
+        definition_item_name(namespace, relative),
+    ))
+}
+
 fn scan_definition_items(project_root: &Path, config_root: &Path, scanned: &mut ScannedProject) {
     let entries = match repo_definition_files(project_root, config_root) {
         Ok(entries) => entries,
@@ -390,14 +409,9 @@ fn scan_definition_items(project_root: &Path, config_root: &Path, scanned: &mut 
                 relative,
                 symlink_target,
             } => {
-                let Some(item_kind) = ItemKind::from_definition_item_type(kind) else {
+                let Some(id) = definition_item_id(kind, &relative) else {
                     continue;
                 };
-                let Some(namespace) = item_kind.definition_namespace() else {
-                    continue;
-                };
-                let name = definition_item_name(namespace, &relative);
-                let id = ItemId::new(item_kind, name);
                 match std::fs::metadata(&resolved)
                     .and_then(|meta| read_and_hash_file(&resolved, &meta))
                 {
@@ -474,12 +488,11 @@ fn scan_definition_items(project_root: &Path, config_root: &Path, scanned: &mut 
                     reason: reason.clone(),
                 });
                 if is_file {
-                    let Some(namespace) = item_kind.definition_namespace() else {
+                    let Some(id) = definition_item_id(kind, &relative) else {
                         continue;
                     };
-                    let name = definition_item_name(namespace, &relative);
                     scanned.items.insert(
-                        ItemId::new(item_kind, name),
+                        id,
                         ScannedItem::Unreadable {
                             reason,
                             source_path: Some(path),

@@ -141,6 +141,13 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
         &effective,
         &machine.agents.commands,
     );
+    effective
+        .block_untrusted_reference(
+            crate::config::effective::ProfileScope::Agents,
+            Some(qualified.as_ref()),
+            &machine.agents.commands,
+        )
+        .map_err(anyhow::Error::from)?;
     if effective.teams.0.contains_key(qualified.as_ref()) {
         return Err(Failure::new(format!(
             "`{spec}` is a team; launch it with `team`"
@@ -290,13 +297,13 @@ fn require_team(
     team: &str,
 ) -> Result<(), Failure> {
     effective.block_set_failure().map_err(anyhow::Error::from)?;
+    effective
+        .block_unavailable_team(team, commands)
+        .map_err(anyhow::Error::from)?;
     let teams = &effective.teams;
     if teams.0.contains_key(team) {
         return Ok(());
     }
-    effective
-        .block_unavailable_team(team, commands)
-        .map_err(anyhow::Error::from)?;
     if teams.role_spec(team).is_some() {
         return Err(Failure::new(format!(
             "`{team}` names one role; launch it with `agent`"
@@ -966,6 +973,11 @@ mod tests {
         );
         write(home.path(), "teams/home-crew.md", &team_md("Home crew"));
         write(
+            home.path(),
+            "teams/home-only.md",
+            &team_md("Home-only team"),
+        );
+        write(
             project.path(),
             ".rimz/teams/home-crew.md",
             &team_md("Held repo override"),
@@ -994,23 +1006,42 @@ mod tests {
         let held_err = require_team(&effective, &machine.agents.commands, "repo-crew")
             .expect_err("held repo-only team");
         assert!(
-            held_err.error.contains("untrusted") && held_err.error.contains("rimz trust grant"),
+            held_err.error.contains("rimz trust grant team:repo-crew"),
             "held repo-only team must refuse with trust error, got: {}",
             held_err.error
         );
         let held_role = require_team(&effective, &machine.agents.commands, "repo-crew.lead")
             .expect_err("held repo-only team role");
         assert!(
-            held_role.error.contains("untrusted") && held_role.error.contains("rimz trust grant"),
+            held_role.error.contains("rimz trust grant team:repo-crew"),
             "held repo-only team role must refuse with trust error, got: {}",
             held_role.error
         );
-        assert!(require_team(&effective, &machine.agents.commands, "home-crew").is_ok());
-        let role_err = require_team(&effective, &machine.agents.commands, "home-crew.lead")
+        let held_override = require_team(&effective, &machine.agents.commands, "home-crew")
+            .expect_err("held repo team override must refuse without stepping aside");
+        assert!(
+            held_override
+                .error
+                .contains("rimz trust grant team:home-crew"),
+            "held repo team override must refuse with trust error, got: {}",
+            held_override.error
+        );
+        let held_override_role =
+            require_team(&effective, &machine.agents.commands, "home-crew.lead")
+                .expect_err("held repo team override role must refuse without stepping aside");
+        assert!(
+            held_override_role
+                .error
+                .contains("rimz trust grant team:home-crew"),
+            "held repo team override role must refuse with trust error, got: {}",
+            held_override_role.error
+        );
+        assert!(require_team(&effective, &machine.agents.commands, "home-only").is_ok());
+        let role_err = require_team(&effective, &machine.agents.commands, "home-only.lead")
             .expect_err("home team role");
         assert_eq!(
             role_err.error,
-            "`home-crew.lead` names one role; launch it with `agent`"
+            "`home-only.lead` names one role; launch it with `agent`"
         );
         let unknown =
             require_team(&effective, &machine.agents.commands, "nosuch").expect_err("unknown team");

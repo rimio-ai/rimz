@@ -29,6 +29,7 @@ fn query_server_names_include_config_and_checkout_rows_only() {
             entry("/elsewhere", "elsewhere", State::Ready),
         ],
         servers: std::collections::BTreeMap::from([("configured".into(), config)]),
+        held_servers: BTreeMap::new(),
         usage: None,
         surface: query::Surface::Cli,
     };
@@ -49,6 +50,23 @@ fn query_server_names_include_config_and_checkout_rows_only() {
             .unwrap_err()
             .to_string(),
         "no language server named nope; configured: none configured"
+    );
+    let refusal = crate::trust::HeldItemRefusal::direct(
+        crate::trust::ItemId::new(crate::trust::ItemKind::Lsp, "held"),
+        crate::trust::ItemState::New,
+        None,
+        None,
+    );
+    let machine_cfg: crate::config::LspServerConfig = serde_json::from_value(
+        serde_json::json!({"command":["stub"],"extensions":["rs"],"root-markers":[]}),
+    )
+    .unwrap();
+    context.servers.insert("held".into(), machine_cfg);
+    context.held_servers.insert("held".into(), refusal);
+    let held_err = context.validate_server(Some("held")).unwrap_err();
+    assert!(
+        matches!(held_err, ServerSelectErr::Held(ref r) if r.grant_command() == "rimz trust grant lsp:held"),
+        "expected held refusal over machine namesake, got {held_err:?}"
     );
 }
 
@@ -214,6 +232,7 @@ fn batch_classification_fails_only_when_every_target_hits_a_server_condition() {
         dir: root.to_owned(),
         entries: vec![],
         servers: BTreeMap::from([("rust".into(), rust_cfg)]),
+        held_servers: BTreeMap::new(),
         usage: None,
         surface: query::Surface::Mcp,
     };
@@ -472,6 +491,7 @@ fn show_lone_anchor_with_multiple_failing_blocks_stays_text() {
         dir: root,
         entries: vec![live],
         servers: BTreeMap::from([("rust".into(), rust_cfg)]),
+        held_servers: BTreeMap::new(),
         usage: None,
         surface: query::Surface::Mcp,
     };
@@ -539,6 +559,7 @@ fn check_test_context(root: &Path, with_rust_server: bool) -> QueryContext {
         dir: root.to_owned(),
         entries: vec![],
         servers,
+        held_servers: BTreeMap::new(),
         usage: None,
         surface: query::Surface::Mcp,
     }

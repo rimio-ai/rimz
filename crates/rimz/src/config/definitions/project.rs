@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::packs::{ClaimResolution, ItemType};
+use crate::trust::{HeldItemRefusal, ItemId, ItemKind, ItemState, RepoItemStatus};
 
 use super::{
     CommandsConfig, DefinitionCause, DefinitionErr, DefinitionOrigin, EmbeddedFolderTarget,
@@ -64,7 +65,7 @@ fn repo_claim(
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Default)]
 pub(in crate::config) struct RepoClaimedNames {
     pub agents: BTreeSet<String>,
     pub subagents: BTreeSet<String>,
@@ -147,15 +148,6 @@ fn old_toml_row_err(config_path: &Path, section: &str, dir: &str, name: &str) ->
     )
 }
 
-pub(in crate::config) fn old_toml_row_detail(
-    config_path: &Path,
-    section: &str,
-    dir: &str,
-    name: &str,
-) -> String {
-    old_toml_row_err(config_path, section, dir, name).to_string()
-}
-
 pub(in crate::config) struct RepoDefinitionsInput<'a> {
     pub project_root: &'a Path,
     pub config_root: &'a Path,
@@ -166,7 +158,7 @@ pub(in crate::config) struct RepoDefinitionsInput<'a> {
     pub old_toml_agents: &'a BTreeSet<String>,
     pub old_toml_subagents: &'a BTreeSet<String>,
     pub old_toml_teams: &'a BTreeSet<String>,
-    pub unreadable_definitions: &'a BTreeMap<PathBuf, String>,
+    pub repo_items: &'a BTreeMap<ItemId, RepoItemStatus>,
 }
 
 pub(in crate::config) struct RepoDefinitionsOutput {
@@ -177,10 +169,63 @@ pub(in crate::config) struct RepoDefinitionsOutput {
     pub failed_agents: BTreeMap<String, String>,
     pub failed_subagents: BTreeMap<String, String>,
     pub failed_teams: BTreeMap<String, String>,
+    pub held_agents: BTreeMap<String, HeldItemRefusal>,
+    pub held_subagents: BTreeMap<String, HeldItemRefusal>,
+    pub held_teams: BTreeMap<String, HeldItemRefusal>,
+    pub held_traits: BTreeMap<String, HeldItemRefusal>,
+    pub held_items: BTreeMap<ItemId, HeldItemRefusal>,
     pub agents_tree: Namespace,
     pub subagents_tree: Namespace,
     pub repo_first_traits: BTreeMap<String, ClaimResolution>,
     pub errors: Vec<DefinitionErr>,
+}
+
+fn find_held_root(
+    start_name: &str,
+    first: &DefinitionErr,
+    agent_errors: &BTreeMap<String, DefinitionErr>,
+    subagent_errors: &BTreeMap<String, DefinitionErr>,
+    team_errors: &BTreeMap<String, DefinitionErr>,
+    external_held_agents: &BTreeMap<String, HeldItemRefusal>,
+    external_held_subagents: &BTreeMap<String, HeldItemRefusal>,
+) -> Option<HeldItemRefusal> {
+    let mut seen = BTreeSet::from([start_name]);
+    let mut cur = first;
+    loop {
+        match &cur.cause {
+            DefinitionCause::HeldItem(refusal) => return Some(refusal.clone()),
+            DefinitionCause::DependsOnFailed {
+                name: dep,
+                subagent,
+            } => {
+                if !seen.insert(dep.as_str()) {
+                    return None;
+                }
+                if *subagent {
+                    if let Some(refusal) = external_held_subagents.get(dep.as_str()) {
+                        return Some(refusal.clone());
+                    }
+                    if let Some(next_err) = subagent_errors.get(dep.as_str()) {
+                        cur = next_err;
+                        continue;
+                    }
+                    return None;
+                }
+                if let Some(refusal) = external_held_agents
+                    .get(dep.as_str())
+                    .or_else(|| external_held_subagents.get(dep.as_str()))
+                {
+                    return Some(refusal.clone());
+                }
+                let next_err = agent_errors
+                    .get(dep.as_str())
+                    .or_else(|| team_errors.get(dep.as_str()))
+                    .or_else(|| subagent_errors.get(dep.as_str()))?;
+                cur = next_err;
+            }
+            _ => return None,
+        }
+    }
 }
 
 fn format_detail(
@@ -373,6 +418,12 @@ pub(in crate::config) fn resolve_repo_definitions(
     let mut agent_pre_errors: BTreeMap<String, DefinitionErr> = BTreeMap::new();
     let mut subagent_pre_errors: BTreeMap<String, DefinitionErr> = BTreeMap::new();
     let mut team_pre_errors: BTreeMap<String, DefinitionErr> = BTreeMap::new();
+    let mut held_traits: BTreeMap<String, HeldItemRefusal> = BTreeMap::new();
+    let mut held_items: BTreeMap<ItemId, HeldItemRefusal> = BTreeMap::new();
+    let mut agent_item_ids: BTreeMap<String, ItemId> = BTreeMap::new();
+    let mut subagent_item_ids: BTreeMap<String, ItemId> = BTreeMap::new();
+    let mut team_item_ids: BTreeMap<String, ItemId> = BTreeMap::new();
+    let mut unreadable_paths: BTreeSet<PathBuf> = BTreeSet::new();
 
     macro_rules! fail_repo_claim {
         ($kind:expr, $bare_name:expr, $err:expr) => {{
@@ -400,33 +451,8 @@ pub(in crate::config) fn resolve_repo_definitions(
     }
 
     for entry in entries {
-        let entry = match entry {
-            RepoDefinitionEntry::File {
-                kind,
-                path,
-                relative,
-                ..
-            } if input.unreadable_definitions.contains_key(&path) => {
-                let reason = input.unreadable_definitions[&path].clone();
-                RepoDefinitionEntry::Unreadable {
-                    kind,
-                    is_file: true,
-                    path,
-                    relative,
-                    reason,
-                }
-            }
-            other => other,
-        };
         match entry {
             RepoDefinitionEntry::Refused {
-                kind,
-                is_file,
-                path,
-                reason,
-                ..
-            }
-            | RepoDefinitionEntry::Unreadable {
                 kind,
                 is_file,
                 path,
@@ -492,8 +518,236 @@ pub(in crate::config) fn resolve_repo_definitions(
                     ItemType::Skills | ItemType::Workflows => errors.push(err),
                 }
             }
-            RepoDefinitionEntry::File { kind, path, .. } => {
+            RepoDefinitionEntry::Unreadable {
+                kind,
+                is_file,
+                path,
+                relative,
+                reason,
+            } => {
+                let plain_err = DefinitionErr::new(&path, &reason);
+                if !is_file {
+                    unreadable_paths.insert(path);
+                    errors.push(plain_err);
+                    continue;
+                }
+                unreadable_paths.insert(path.clone());
                 let stem = file_stem(&path);
+                let item_id = crate::trust::definition_item_id(kind, &relative);
+                let refusal = item_id.as_ref().map(|id| match input.repo_items.get(id) {
+                    Some(RepoItemStatus::Held(refusal)) => refusal.clone(),
+                    _ => HeldItemRefusal::direct(
+                        id.clone(),
+                        ItemState::Unreadable,
+                        Some(format!(
+                            "{}: {}",
+                            crate::packs::one_line(&path.display().to_string()),
+                            crate::packs::one_line(&reason),
+                        )),
+                        Some(input.project_root.to_path_buf()),
+                    ),
+                });
+                let held_err = match &refusal {
+                    Some(refusal) => {
+                        held_items.insert(refusal.held().clone(), refusal.clone());
+                        plain_err
+                            .clone()
+                            .with_cause(DefinitionCause::HeldItem(refusal.clone()))
+                    }
+                    None => plain_err.clone(),
+                };
+                match kind {
+                    ItemType::Agents | ItemType::Subagents | ItemType::Teams => {
+                        let claim_kind = match kind {
+                            ItemType::Agents => RepoClaimKind::Agent,
+                            ItemType::Subagents => RepoClaimKind::Subagent,
+                            _ => RepoClaimKind::Team,
+                        };
+                        let Some(name) = stem
+                            .and_then(|stem| repo_claim(kind, Some(stem), stem, input.commands))
+                        else {
+                            errors.push(plain_err);
+                            continue;
+                        };
+                        match claim_kind {
+                            RepoClaimKind::Agent => {
+                                claimed_agents.insert(name.clone());
+                                if let Some(id) = item_id {
+                                    agent_item_ids
+                                        .insert(super::super::repo_profile_key(&name), id);
+                                }
+                            }
+                            RepoClaimKind::Subagent => {
+                                claimed_subagents.insert(name.clone());
+                                if let Some(id) = item_id {
+                                    subagent_item_ids
+                                        .insert(super::super::repo_profile_key(&name), id);
+                                }
+                            }
+                            RepoClaimKind::Team => {
+                                claimed_teams.insert(name.clone());
+                                if let Some(id) = item_id {
+                                    team_item_ids.insert(name.clone(), id);
+                                }
+                            }
+                        }
+                        errors.push(plain_err);
+                        fail_repo_claim!(claim_kind, &name, held_err.clone());
+                        if let Some(first) = repo_names.get(&name) {
+                            if !first.refused {
+                                fail_repo_claim!(first.kind, &name, held_err);
+                            }
+                        } else {
+                            repo_names.insert(
+                                name,
+                                RepoClaimEntry {
+                                    kind: claim_kind,
+                                    path,
+                                    refused: true,
+                                },
+                            );
+                        }
+                    }
+                    ItemType::Traits => {
+                        errors.push(plain_err);
+                        if let Some(stem) = stem
+                            && let Some(refusal) = refusal
+                        {
+                            held_traits.insert(stem.to_owned(), refusal);
+                        }
+                    }
+                    ItemType::Skills | ItemType::Workflows => errors.push(plain_err),
+                }
+            }
+            RepoDefinitionEntry::File {
+                kind,
+                path,
+                relative,
+                ..
+            } => {
+                let stem = file_stem(&path);
+                let item_id = crate::trust::definition_item_id(kind, &relative);
+                let held_refusal = item_id
+                    .as_ref()
+                    .and_then(|id| match input.repo_items.get(id) {
+                        Some(RepoItemStatus::Granted) => None,
+                        Some(RepoItemStatus::Held(refusal)) => Some(refusal.clone()),
+                        None => Some(HeldItemRefusal::direct(
+                            id.clone(),
+                            ItemState::New,
+                            None,
+                            Some(input.project_root.to_path_buf()),
+                        )),
+                    });
+                if let Some(refusal) = held_refusal {
+                    let is_unreadable = refusal.state() == ItemState::Unreadable;
+                    if is_unreadable {
+                        unreadable_paths.insert(path.clone());
+                        errors.push(DefinitionErr::new(
+                            &path,
+                            refusal.reason().unwrap_or("unreadable"),
+                        ));
+                    }
+                    held_items.insert(refusal.held().clone(), refusal.clone());
+                    match kind {
+                        ItemType::Traits => {
+                            if let Some(stem) = stem {
+                                held_traits.insert(stem.to_owned(), refusal);
+                            } else if !is_unreadable {
+                                errors.push(DefinitionErr::new(
+                                    &path,
+                                    "has a non-UTF-8 file name; rename it",
+                                ));
+                            }
+                        }
+                        ItemType::Teams => {
+                            let stem_owned = stem.unwrap_or_default().to_owned();
+                            let name = if is_unreadable {
+                                stem_owned
+                            } else {
+                                frontmatter::probe_name(&path, read_repo_text, stem_owned)
+                            };
+                            if let Some(claimed_name) =
+                                repo_claim(ItemType::Teams, stem, &name, input.commands)
+                            {
+                                claimed_teams.insert(claimed_name.clone());
+                                if let Some(id) = item_id {
+                                    team_item_ids.insert(claimed_name.clone(), id);
+                                }
+                                let err = DefinitionErr::new(&path, refusal.to_string())
+                                    .with_cause(DefinitionCause::HeldItem(refusal));
+                                if let Some(first) = repo_names.get(&claimed_name) {
+                                    if !first.refused {
+                                        fail_repo_claim!(first.kind, &claimed_name, err.clone());
+                                    }
+                                } else {
+                                    repo_names.insert(
+                                        claimed_name.clone(),
+                                        RepoClaimEntry {
+                                            kind: RepoClaimKind::Team,
+                                            path,
+                                            refused: true,
+                                        },
+                                    );
+                                }
+                                fail_repo_claim!(RepoClaimKind::Team, &claimed_name, err);
+                            }
+                        }
+                        ItemType::Agents | ItemType::Subagents => {
+                            if kind == ItemType::Agents
+                                && stem.is_some_and(|stem| {
+                                    crate::agents::find_definition(stem).is_some()
+                                })
+                            {
+                                continue;
+                            }
+                            let claim_kind = if kind == ItemType::Agents {
+                                RepoClaimKind::Agent
+                            } else {
+                                RepoClaimKind::Subagent
+                            };
+                            let stem_owned = stem.unwrap_or_default().to_owned();
+                            let bare_name = if is_unreadable {
+                                stem_owned
+                            } else {
+                                frontmatter::probe_name(&path, read_repo_text, stem_owned)
+                            };
+                            if repo_claim(kind, stem, &bare_name, input.commands).is_some() {
+                                let stored_key = super::super::repo_profile_key(&bare_name);
+                                if kind == ItemType::Agents {
+                                    claimed_agents.insert(bare_name.clone());
+                                    if let Some(id) = item_id {
+                                        agent_item_ids.insert(stored_key, id);
+                                    }
+                                } else {
+                                    claimed_subagents.insert(bare_name.clone());
+                                    if let Some(id) = item_id {
+                                        subagent_item_ids.insert(stored_key, id);
+                                    }
+                                }
+                                let err = DefinitionErr::new(&path, refusal.to_string())
+                                    .with_cause(DefinitionCause::HeldItem(refusal));
+                                if let Some(first) = repo_names.get(&bare_name) {
+                                    if !first.refused {
+                                        fail_repo_claim!(first.kind, &bare_name, err.clone());
+                                    }
+                                } else {
+                                    repo_names.insert(
+                                        bare_name.clone(),
+                                        RepoClaimEntry {
+                                            kind: claim_kind,
+                                            path,
+                                            refused: true,
+                                        },
+                                    );
+                                }
+                                fail_repo_claim!(claim_kind, &bare_name, err);
+                            }
+                        }
+                        ItemType::Skills | ItemType::Workflows => {}
+                    }
+                    continue;
+                }
                 match kind {
                     ItemType::Traits => {
                         if let Some(stem) = stem {
@@ -513,6 +767,9 @@ pub(in crate::config) fn resolve_repo_definitions(
                         let claim = repo_claim(ItemType::Teams, stem, &name, input.commands);
                         if let Some(claimed_name) = claim {
                             claimed_teams.insert(claimed_name.clone());
+                            if let Some(id) = item_id {
+                                team_item_ids.insert(claimed_name.clone(), id);
+                            }
                             if let Some(first) = repo_names.get(&claimed_name) {
                                 if first.kind == RepoClaimKind::Team && !first.refused {
                                     team_files.push((Some(claimed_name), stem_owned, path));
@@ -575,8 +832,14 @@ pub(in crate::config) fn resolve_repo_definitions(
                         if can_claim {
                             if is_agent {
                                 claimed_agents.insert(bare_name.clone());
+                                if let Some(id) = item_id {
+                                    agent_item_ids.insert(stored_key.clone(), id);
+                                }
                             } else {
                                 claimed_subagents.insert(bare_name.clone());
+                                if let Some(id) = item_id {
+                                    subagent_item_ids.insert(stored_key.clone(), id);
+                                }
                             }
                         }
                         let mut duplicate_first: Option<(RepoClaimKind, bool)> = None;
@@ -637,6 +900,83 @@ pub(in crate::config) fn resolve_repo_definitions(
         }
     }
 
+    for (id, status) in input.repo_items {
+        let RepoItemStatus::Held(refusal) = status else {
+            continue;
+        };
+        if refusal.state() != ItemState::Unreadable {
+            continue;
+        }
+        match id.kind {
+            ItemKind::Trait => {
+                held_traits
+                    .entry(id.name.clone())
+                    .or_insert_with(|| refusal.clone());
+                held_items
+                    .entry(id.clone())
+                    .or_insert_with(|| refusal.clone());
+            }
+            ItemKind::Team => {
+                if !claimed_teams.contains(&id.name) {
+                    claimed_teams.insert(id.name.clone());
+                    team_item_ids.insert(id.name.clone(), id.clone());
+                    held_items
+                        .entry(id.clone())
+                        .or_insert_with(|| refusal.clone());
+                    let path = input
+                        .project_root
+                        .join(".rimz/teams")
+                        .join(format!("{}.md", id.name));
+                    let err = DefinitionErr::new(&path, refusal.to_string())
+                        .with_cause(DefinitionCause::HeldItem(refusal.clone()));
+                    fail_repo_claim!(RepoClaimKind::Team, &id.name, err);
+                }
+            }
+            ItemKind::Agent => {
+                let key = super::super::repo_profile_key(&id.name);
+                if let std::collections::btree_map::Entry::Vacant(entry) = agent_item_ids.entry(key)
+                {
+                    claimed_agents.insert(id.name.clone());
+                    entry.insert(id.clone());
+                    held_items
+                        .entry(id.clone())
+                        .or_insert_with(|| refusal.clone());
+                    let path = input
+                        .project_root
+                        .join(".rimz/agents")
+                        .join(format!("{}.md", id.name));
+                    let err = DefinitionErr::new(&path, refusal.to_string())
+                        .with_cause(DefinitionCause::HeldItem(refusal.clone()));
+                    fail_repo_claim!(RepoClaimKind::Agent, &id.name, err);
+                }
+            }
+            ItemKind::Subagent => {
+                let key = super::super::repo_profile_key(&id.name);
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    subagent_item_ids.entry(key)
+                {
+                    claimed_subagents.insert(id.name.clone());
+                    entry.insert(id.clone());
+                    held_items
+                        .entry(id.clone())
+                        .or_insert_with(|| refusal.clone());
+                    let path = input
+                        .project_root
+                        .join(".rimz/subagents")
+                        .join(format!("{}.md", id.name));
+                    let err = DefinitionErr::new(&path, refusal.to_string())
+                        .with_cause(DefinitionCause::HeldItem(refusal.clone()));
+                    fail_repo_claim!(RepoClaimKind::Subagent, &id.name, err);
+                }
+            }
+            ItemKind::Workflow
+            | ItemKind::Task
+            | ItemKind::Lsp
+            | ItemKind::Env
+            | ItemKind::Account => {}
+        }
+    }
+
     for (old_names, claimed, kind, section, dir, claim_kind) in [
         (
             input.old_toml_agents,
@@ -686,6 +1026,7 @@ pub(in crate::config) fn resolve_repo_definitions(
     let subagents_scope = LoadScope {
         context: &contexts.subagents,
         traits: &repo_first_traits,
+        held_traits: &held_traits,
     };
     let (resolved_subagents, subagent_resolve_errors, foreign_agent_errors) =
         agent::resolve_repo_namespace(
@@ -709,6 +1050,7 @@ pub(in crate::config) fn resolve_repo_definitions(
     let agents_scope = LoadScope {
         context: &agents_ctx,
         traits: &repo_first_traits,
+        held_traits: &held_traits,
     };
     let (mut resolved_agents, mut agent_resolve_errors, _) = agent::resolve_repo_namespace(
         agent::Resolver::new(agents_scope, "agents", [&agents_ns, &subagents_ns])
@@ -740,7 +1082,7 @@ pub(in crate::config) fn resolve_repo_definitions(
         &subagent_errors,
         &machine_failure,
     );
-    let failed_subagents = format_error_map(
+    let mut failed_subagents = format_error_map(
         &subagent_errors,
         &agent_errors,
         &subagent_errors,
@@ -797,12 +1139,95 @@ pub(in crate::config) fn resolve_repo_definitions(
         &subagent_errors,
         &machine_failure,
     ));
-    let failed_teams = format_error_map(
+    let mut failed_teams = format_error_map(
         &team_output.failed_teams,
         &all_agent_errors,
         &subagent_errors,
         &machine_failure,
     );
+
+    let empty_held = BTreeMap::new();
+    let mut held_agents: BTreeMap<String, HeldItemRefusal> = BTreeMap::new();
+    let mut held_subagents: BTreeMap<String, HeldItemRefusal> = BTreeMap::new();
+    let mut held_teams: BTreeMap<String, HeldItemRefusal> = BTreeMap::new();
+    let mut held_error_paths: BTreeSet<PathBuf> = BTreeSet::new();
+
+    for (name, err) in &subagent_errors {
+        if let Some(root) = find_held_root(
+            name,
+            err,
+            &all_agent_errors,
+            &subagent_errors,
+            &team_output.failed_teams,
+            &empty_held,
+            &empty_held,
+        ) {
+            let refusal = match subagent_item_ids.get(name) {
+                Some(id) => {
+                    let r = root.for_requester(id.clone());
+                    held_items.insert(id.clone(), r.clone());
+                    r
+                }
+                None => root,
+            };
+            held_error_paths.insert(err.path.clone());
+            held_subagents.insert(name.clone(), refusal);
+            failed_subagents.remove(name);
+        }
+    }
+    for (name, err) in &team_output.failed_teams {
+        if let Some(root) = find_held_root(
+            name,
+            err,
+            &all_agent_errors,
+            &subagent_errors,
+            &team_output.failed_teams,
+            &empty_held,
+            &empty_held,
+        ) {
+            let refusal = match team_item_ids.get(name) {
+                Some(id) => {
+                    let r = root.for_requester(id.clone());
+                    held_items.insert(id.clone(), r.clone());
+                    r
+                }
+                None => root,
+            };
+            held_error_paths.insert(err.path.clone());
+            held_teams.insert(name.clone(), refusal);
+            failed_teams.remove(name);
+        }
+    }
+    for (name, err) in &all_agent_errors {
+        if let Some(root) = find_held_root(
+            name,
+            err,
+            &all_agent_errors,
+            &subagent_errors,
+            &team_output.failed_teams,
+            &empty_held,
+            &empty_held,
+        ) {
+            let own_id = agent_item_ids.get(name).cloned().or_else(|| {
+                super::super::split_repo_profile(name)
+                    .and_then(|bare| bare.split_once('.'))
+                    .and_then(|(team, _)| team_item_ids.get(team).cloned())
+            });
+            let refusal = match own_id {
+                Some(id) => {
+                    let r = root.for_requester(id.clone());
+                    if agent_item_ids.contains_key(name) {
+                        held_items.insert(id, r.clone());
+                    }
+                    r
+                }
+                None => root,
+            };
+            held_error_paths.insert(err.path.clone());
+            held_agents.insert(name.clone(), refusal);
+            failed_agents.remove(name);
+        }
+    }
 
     for (seat_key, profile) in team_output.seat_profiles {
         let path = team_output
@@ -828,6 +1253,11 @@ pub(in crate::config) fn resolve_repo_definitions(
     }
 
     errors.extend(team_output.errors);
+    errors.retain(|err| {
+        unreadable_paths.contains(&err.path)
+            || (!matches!(err.cause, DefinitionCause::HeldItem(_))
+                && !held_error_paths.contains(&err.path))
+    });
 
     RepoDefinitionsOutput {
         agents: resolved_agents,
@@ -837,6 +1267,11 @@ pub(in crate::config) fn resolve_repo_definitions(
         failed_agents,
         failed_subagents,
         failed_teams,
+        held_agents,
+        held_subagents,
+        held_teams,
+        held_traits,
+        held_items,
         agents_tree: agents_ns,
         subagents_tree: subagents_ns,
         repo_first_traits,
@@ -851,6 +1286,9 @@ pub(in crate::config) struct RepoWorkflowsInput<'a> {
     pub project_subagents_tree: Namespace,
     pub project_subagents: &'a BTreeSet<String>,
     pub project_failed_subagents: &'a BTreeMap<String, String>,
+    pub project_held_agents: &'a BTreeMap<String, HeldItemRefusal>,
+    pub project_held_subagents: &'a BTreeMap<String, HeldItemRefusal>,
+    pub held_traits: &'a BTreeMap<String, HeldItemRefusal>,
     pub repo_first_traits: &'a BTreeMap<String, ClaimResolution>,
     pub workflows: &'a BTreeMap<String, PathBuf>,
 }
@@ -860,6 +1298,8 @@ pub(in crate::config) struct RepoWorkflowsOutput {
     pub subagents: BTreeMap<String, agent::EmbeddedResolved>,
     pub failed_agents: BTreeMap<String, String>,
     pub failed_subagents: BTreeMap<String, String>,
+    pub held_agents: BTreeMap<String, HeldItemRefusal>,
+    pub held_subagents: BTreeMap<String, HeldItemRefusal>,
     pub workflow_failures: BTreeMap<String, Vec<String>>,
     pub errors: Vec<DefinitionErr>,
 }
@@ -975,6 +1415,7 @@ pub(in crate::config) fn resolve_repo_workflows(
     let subagents_scope = LoadScope {
         context: &contexts.subagents,
         traits: input.repo_first_traits,
+        held_traits: input.held_traits,
     };
     let (resolved_subagents, subagent_resolve_errors, foreign_agent_errors) =
         agent::resolve_embedded_namespace(
@@ -1000,12 +1441,14 @@ pub(in crate::config) fn resolve_repo_workflows(
         input
             .project_failed_subagents
             .keys()
+            .chain(input.project_held_subagents.keys())
             .chain(subagent_errors.keys())
             .map(String::as_str),
     );
     let agents_scope = LoadScope {
         context: &agents_ctx,
         traits: input.repo_first_traits,
+        held_traits: input.held_traits,
     };
     let (mut resolved_agents, mut agent_resolve_errors, _) = agent::resolve_embedded_namespace(
         agent::Resolver::new(agents_scope, "agents", [&agents_ns, &subagents_ns])
@@ -1022,18 +1465,65 @@ pub(in crate::config) fn resolve_repo_workflows(
         .chain(agent_resolve_errors)
         .collect();
 
-    let failed_agents = format_error_map(
+    let mut failed_agents = format_error_map(
         &agent_errors,
         &agent_errors,
         &subagent_errors,
         &failure_lookup,
     );
-    let failed_subagents = format_error_map(
+    let mut failed_subagents = format_error_map(
         &subagent_errors,
         &agent_errors,
         &subagent_errors,
         &failure_lookup,
     );
+
+    let empty_teams = BTreeMap::new();
+    let mut held_agents: BTreeMap<String, HeldItemRefusal> = BTreeMap::new();
+    let mut held_subagents: BTreeMap<String, HeldItemRefusal> = BTreeMap::new();
+    let mut held_error_paths: BTreeSet<PathBuf> = BTreeSet::new();
+
+    for (key, err) in &subagent_errors {
+        if let Some(root) = find_held_root(
+            key,
+            err,
+            &agent_errors,
+            &subagent_errors,
+            &empty_teams,
+            input.project_held_agents,
+            input.project_held_subagents,
+        ) {
+            let refusal = match super::super::split_embedded_profile(key) {
+                Some((wf, _)) => root.for_requester(ItemId::new(ItemKind::Workflow, wf)),
+                None => root,
+            };
+            held_error_paths.insert(err.path.clone());
+            held_subagents.insert(key.clone(), refusal);
+            failed_subagents.remove(key);
+        }
+    }
+    for (key, err) in &agent_errors {
+        if let Some(root) = find_held_root(
+            key,
+            err,
+            &agent_errors,
+            &subagent_errors,
+            &empty_teams,
+            input.project_held_agents,
+            input.project_held_subagents,
+        ) {
+            let refusal = match super::super::split_embedded_profile(key) {
+                Some((wf, _)) => root.for_requester(ItemId::new(ItemKind::Workflow, wf)),
+                None => root,
+            };
+            held_error_paths.insert(err.path.clone());
+            held_agents.insert(key.clone(), refusal);
+            failed_agents.remove(key);
+        }
+    }
+    errors.retain(|err| {
+        !matches!(err.cause, DefinitionCause::HeldItem(_)) && !held_error_paths.contains(&err.path)
+    });
 
     let mut workflow_failures: BTreeMap<String, Vec<String>> = input
         .workflows
@@ -1087,6 +1577,8 @@ pub(in crate::config) fn resolve_repo_workflows(
         subagents: resolved_subagents,
         failed_agents,
         failed_subagents,
+        held_agents,
+        held_subagents,
         workflow_failures,
         errors,
     }

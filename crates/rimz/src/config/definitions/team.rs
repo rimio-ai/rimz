@@ -164,6 +164,7 @@ fn roster_failure_err(
     name: &str,
     path: &Path,
     error: crate::harness::spec::LayoutErr,
+    failed_teams: &BTreeMap<String, DefinitionErr>,
 ) -> DefinitionErr {
     match error {
         crate::harness::spec::LayoutErr::FailedProfile(failed) => {
@@ -176,6 +177,21 @@ fn roster_failure_err(
                 name: failed,
                 subagent: false,
             })
+        }
+        crate::harness::spec::LayoutErr::UnknownRoleInLayout { ref role, .. } => {
+            let bare = crate::config::public_profile_name(role);
+            let cell = bare.split_once(':').map_or(bare, |(head, _)| head);
+            let base = cell.strip_suffix("-fast").unwrap_or(cell);
+            let mut err = DefinitionErr::new(path, error.to_string());
+            if let Some((ref_team, _)) = base.split_once('.')
+                && failed_teams.contains_key(ref_team)
+            {
+                err = err.with_cause(DefinitionCause::DependsOnFailed {
+                    name: ref_team.to_owned(),
+                    subagent: false,
+                });
+            }
+            err
         }
         error => DefinitionErr::new(path, error.to_string()),
     }
@@ -408,7 +424,8 @@ pub(super) fn load(
             ) else {
                 return;
             };
-            let error = roster_failure_err(&name, &path, error);
+            let empty = BTreeMap::new();
+            let error = roster_failure_err(&name, &path, error, &empty);
             loaded.errors.push(
                 match sources
                     .items
@@ -529,7 +546,16 @@ pub(super) fn load_repo(input: RepoTeamsInput<'_>) -> RepoTeamsOutput {
                 role_names,
                 errors,
             } => {
-                let first = errors[0].clone();
+                let first = errors
+                    .iter()
+                    .find(|err| {
+                        matches!(
+                            err.cause,
+                            DefinitionCause::HeldItem(_) | DefinitionCause::DependsOnFailed { .. }
+                        )
+                    })
+                    .unwrap_or(&errors[0])
+                    .clone();
                 output.errors.extend(errors);
                 output
                     .failed_teams
@@ -585,7 +611,7 @@ pub(super) fn load_repo(input: RepoTeamsInput<'_>) -> RepoTeamsOutput {
             ) else {
                 return;
             };
-            let error = roster_failure_err(&name, &path, error);
+            let error = roster_failure_err(&name, &path, error, &output.failed_teams);
             output.errors.push(error.clone());
             output.failed_teams.insert(name, error.clone());
             for binding in &team.roles {
@@ -739,14 +765,17 @@ fn roster(
     }
     let consensus = fm.consensus.clone().unwrap_or_default();
     let pieces = traits::consensus(
-        &scope.context.shared.home,
-        scope.traits,
-        name,
-        &consensus,
-        &stages,
+        &traits::ConsensusInput {
+            home: &scope.context.shared.home,
+            claims: scope.traits,
+            held_repo: scope.held_traits,
+            source: path,
+            name,
+            names: &consensus,
+            stages: &stages,
+        },
         read_text,
-    )
-    .map_err(|message| DefinitionErr::new(path, message))?;
+    )?;
     let texts = pieces.sources.iter().filter_map(|source| match source {
         PromptSource::Text { text, .. } => Some(text.as_str()),
         PromptSource::File(_) => None,

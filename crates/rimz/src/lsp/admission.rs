@@ -695,7 +695,7 @@ pub fn admit_launch(request: &AdmissionRequest<'_>, queue: &mut WaitQueue) -> Re
     for server in request.untrusted_servers {
         if queue.startup_refused.insert(format!("untrusted:{server}")) {
             let message = format!(
-                "project config declares language server {server}: project entry ignored until trusted; run rimz trust"
+                "project config declares language server {server}: project entry ignored until trusted; run rimz trust grant lsp:{server}"
             );
             // The diagnostic record keeps the name raw; the line shown on a terminal escapes it.
             record_refusal(&root, server, &message);

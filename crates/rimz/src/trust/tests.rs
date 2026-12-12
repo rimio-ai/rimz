@@ -439,8 +439,11 @@ fn legacy_trust_toml_grants_nothing_and_notice_fires_once_then_disappears() {
             .expect("roots")
             .is_empty()
     );
-    let wf = repo_workflows_with_roots(dir.path(), home.path()).expect("workflows");
-    assert_eq!(wf.state, TrustState::Untrusted);
+    let snap = project_snapshot_with_roots(dir.path(), home.path()).expect("snapshot");
+    assert!(matches!(
+        snap.items.get(&account_id),
+        Some(RepoItemStatus::Held(refusal)) if refusal.state() == ItemState::New
+    ));
     assert!(
         legacy.exists(),
         "read-only surfaces must never delete legacy trust.toml"
@@ -809,10 +812,7 @@ fn agent_env_merges_and_gates_per_kind() {
         matches!(
             agent_env_with_roots(dir.path(), home.path(), "claude")
                 .expect("granted kind unreadable"),
-            AgentEnv::Held(HeldItemRefusal {
-                state: ItemState::Unreadable,
-                ..
-            })
+            AgentEnv::Held(refusal) if refusal.state() == ItemState::Unreadable
         ),
         "previously granted env kind must stay held when config.toml is unreadable"
     );
@@ -834,17 +834,11 @@ fn project_accounts_gate_per_provider_and_ignore_machine_only_tables() {
     let initial = project_logins_with_roots(dir.path(), home.path()).expect("initial");
     assert!(matches!(
         initial.entries.get(&AgentKind::new_unchecked("claude")),
-        Some(ProjectLoginEntry::Held(HeldItemRefusal {
-            state: ItemState::New,
-            ..
-        }))
+        Some(ProjectLoginEntry::Held(refusal)) if refusal.state() == ItemState::New
     ));
     assert!(matches!(
         initial.entries.get(&AgentKind::new_unchecked("codex")),
-        Some(ProjectLoginEntry::Held(HeldItemRefusal {
-            state: ItemState::New,
-            ..
-        }))
+        Some(ProjectLoginEntry::Held(refusal)) if refusal.state() == ItemState::New
     ));
 
     grant_item_with_roots(
@@ -860,10 +854,7 @@ fn project_accounts_gate_per_provider_and_ignore_machine_only_tables() {
     );
     assert!(matches!(
         partial.entries.get(&AgentKind::new_unchecked("codex")),
-        Some(ProjectLoginEntry::Held(HeldItemRefusal {
-            state: ItemState::New,
-            ..
-        }))
+        Some(ProjectLoginEntry::Held(refusal)) if refusal.state() == ItemState::New
     ));
 
     let invalid = project_with("[accounts]\nclaude = \"Work Laptop\"\n");
@@ -881,10 +872,7 @@ fn project_accounts_gate_per_provider_and_ignore_machine_only_tables() {
     assert!(unreadable.warning.is_some());
     assert!(matches!(
         unreadable.entries.get(&AgentKind::new_unchecked("claude")),
-        Some(ProjectLoginEntry::Held(HeldItemRefusal {
-            state: ItemState::Unreadable,
-            ..
-        }))
+        Some(ProjectLoginEntry::Held(refusal)) if refusal.state() == ItemState::Unreadable
     ));
     assert!(
         !unreadable
@@ -1053,12 +1041,16 @@ fn repo_workflow_claim_rule_skips_non_claiming_dot_and_non_utf8_folders() {
         std::fs::write(bad_dir.join("workflow.js"), "").expect("write");
     }
 
-    let listed = repo_workflows_with_roots(project.path(), home.path()).expect("repo workflows");
-    assert_eq!(listed.state, TrustState::Untrusted);
+    let listed =
+        repo_workflow_scan_with_roots(project.path(), home.path()).expect("repo workflows");
     assert_eq!(
-        listed.folders.keys().cloned().collect::<Vec<_>>(),
+        listed.entries.keys().cloned().collect::<Vec<_>>(),
         vec!["legacy", "script"]
     );
+    assert!(listed.entries.values().all(|entry| matches!(
+        entry,
+        RepoWorkflowEntry::Held(refusal) if refusal.state() == ItemState::New
+    )));
 }
 
 #[cfg(unix)]
@@ -1611,9 +1603,8 @@ fn rimz_home_workflows_are_excluded() {
     let status = status_with_roots(&home_project, &rimz_dir).expect("status");
     assert_eq!(status.state, TrustState::NoConfig);
     assert!(status.workflows.is_empty());
-    let listed = repo_workflows_with_roots(&home_project, &rimz_dir).expect("listed");
-    assert_eq!(listed.state, TrustState::NoConfig);
-    assert!(listed.folders.is_empty());
+    let listed = repo_workflow_scan_with_roots(&home_project, &rimz_dir).expect("listed");
+    assert!(listed.entries.is_empty());
 }
 
 #[test]

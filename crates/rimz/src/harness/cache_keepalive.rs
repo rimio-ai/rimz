@@ -222,24 +222,17 @@ impl SeatPolicy {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SeatRepoKey {
     MachineOnly,
-    Trusted {
-        surface_hash: String,
-        config_hash: Option<[u8; 32]>,
-    },
+    Repo(Box<crate::trust::SeatPolicyRepoKey>),
 }
 
 fn probe_repo_key(project_root: Option<&Path>, config_root: Option<&Path>) -> Option<SeatRepoKey> {
     let Some((root, cfg)) = project_root.zip(config_root) else {
         return Some(SeatRepoKey::MachineOnly);
     };
-    let workflows = crate::trust::repo_workflows_with_roots(root, cfg).ok()?;
-    if workflows.state != crate::trust::TrustState::Trusted {
-        return Some(SeatRepoKey::MachineOnly);
+    match crate::trust::SeatPolicyRepoKey::probe(root, cfg).ok()? {
+        Some(key) => Some(SeatRepoKey::Repo(Box::new(key))),
+        None => Some(SeatRepoKey::MachineOnly),
     }
-    Some(SeatRepoKey::Trusted {
-        surface_hash: workflows.surface_hash?,
-        config_hash: workflows.config_hash,
-    })
 }
 
 #[derive(Default)]
@@ -293,7 +286,7 @@ impl SeatPolicyMemo {
         after_pre_probe();
         let (policy, cacheable) =
             match (repo_key.as_ref(), project_root.zip(config_root.as_deref())) {
-                (Some(SeatRepoKey::Trusted { .. }), Some((root, cfg))) => {
+                (Some(SeatRepoKey::Repo(_)), Some((root, cfg))) => {
                     #[cfg(any(test, feature = "testkit"))]
                     crate::testkit::host_pass::count(
                         crate::testkit::host_pass::Counter::SeatPolicyLoad,
@@ -312,7 +305,7 @@ impl SeatPolicyMemo {
                     }
                 }
                 (Some(SeatRepoKey::MachineOnly), _) => (SeatPolicy::load(machine, None), true),
-                (None, _) | (Some(SeatRepoKey::Trusted { .. }), None) => {
+                (None, _) | (Some(SeatRepoKey::Repo(_)), None) => {
                     (SeatPolicy::load(machine, None), false)
                 }
             };

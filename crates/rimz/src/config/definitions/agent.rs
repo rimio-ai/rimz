@@ -98,6 +98,7 @@ enum CraftState<'a> {
     Pending {
         machine_traits: &'a BTreeMap<String, crate::packs::ClaimResolution>,
         repo_traits: &'a BTreeMap<String, crate::packs::ClaimResolution>,
+        held_repo_traits: &'a BTreeMap<String, crate::trust::HeldItemRefusal>,
         body: &'a str,
         traits: &'a [traits::ScopedTrait],
         cached: Option<Result<String, DefinitionErr>>,
@@ -1164,6 +1165,7 @@ impl Resolver<'_> {
         let mut craft_state = CraftState::Pending {
             machine_traits: self.machine_traits.unwrap_or(self.scope.traits),
             repo_traits: self.scope.traits,
+            held_repo_traits: self.scope.held_traits,
             body: &definition.body,
             traits: &definition.traits,
             cached: None,
@@ -1277,6 +1279,7 @@ pub(super) fn kind_base(
     let mut craft_state = CraftState::Pending {
         machine_traits: scope.traits,
         repo_traits: scope.traits,
+        held_repo_traits: scope.held_traits,
         body: &definition.body,
         traits: &definition.traits,
         cached: None,
@@ -1633,6 +1636,7 @@ fn finish_profile(
     if let CraftState::Pending {
         machine_traits,
         repo_traits,
+        held_repo_traits,
         body,
         traits,
         cached,
@@ -1646,6 +1650,7 @@ fn finish_profile(
                     &shared.home,
                     machine_traits,
                     repo_traits,
+                    held_repo_traits,
                     path,
                     body,
                     traits,

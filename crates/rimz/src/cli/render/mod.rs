@@ -266,7 +266,7 @@ pub(crate) fn write_legacy_trust_notice(
     if let Some(root) = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<rimz::trust::HeldItemRefusal>())
-        .and_then(|refusal| refusal.project_root.as_deref())
+        .and_then(rimz::trust::HeldItemRefusal::project_root)
         && matches!(rimz::trust::consume_legacy_notice(root), Ok(true))
     {
         writeln!(

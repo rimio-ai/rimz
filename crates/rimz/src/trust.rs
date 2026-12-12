@@ -15,12 +15,12 @@ use crate::disk::atomic;
 use crate::disk::paths::rimz_home;
 use crate::ids::{AgentKind, LoginName, WorkspaceId};
 
-pub(crate) use bridge::repo_workflows_with_roots;
-pub use bridge::{BirthPromptOffer, RepoWorkflows, SurfaceSummary, room_trust_state_bridge};
+pub use bridge::{BirthPromptOffer, SurfaceSummary, room_trust_state_bridge};
 pub use diff::{
     BINARY_OR_LARGE_CHANGED, ItemDiff, SurfaceDiffEntry, SurfaceDiffKind, WorkflowFileDiff,
 };
 pub use item::{HeldItemRefusal, ItemId, ItemKind, ItemReport, ItemSelectorErr, ItemState};
+pub(crate) use scan::definition_item_id;
 pub use store::LEGACY_TRUST_NOTICE;
 
 const CONFIG_REL: &str = ".rimz/config.toml";
@@ -203,6 +203,15 @@ pub fn revoke(project_root: &Path) -> Result<TrustReport> {
 
 pub fn revoke_item(project_root: &Path, id: &ItemId) -> Result<TrustReport> {
     revoke_item_with_roots(project_root, &rimz_home(), id)
+}
+
+#[cfg(test)]
+pub(crate) fn revoke_item_for_test(
+    project_root: &Path,
+    config_root: &Path,
+    id: &ItemId,
+) -> Result<TrustReport> {
+    revoke_item_with_roots(project_root, config_root, id)
 }
 
 pub fn is_item_granted(project_root: &Path, id: &ItemId) -> Result<bool> {
@@ -389,8 +398,185 @@ fn assemble_report(
     })
 }
 
-pub fn repo_workflows(project_root: &Path) -> Result<RepoWorkflows> {
-    repo_workflows_with_roots(project_root, &rimz_home())
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RepoItemStatus {
+    Granted,
+    Held(HeldItemRefusal),
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RepoTrustSnapshot {
+    pub items: BTreeMap<ItemId, RepoItemStatus>,
+    pub config_doc: Option<toml::Value>,
+    pub workflow_folders: BTreeMap<String, PathBuf>,
+    pub refused_workflows: BTreeMap<String, String>,
+    pub unreadable_files: Vec<UnreadableRepoFile>,
+    pub unreadable_scopes: BTreeMap<ItemKind, String>,
+}
+
+pub(crate) fn project_snapshot_with_roots(
+    project_root: &Path,
+    config_root: &Path,
+) -> Result<RepoTrustSnapshot> {
+    let scanned = scan::scan_project(project_root, config_root);
+    let workspace_id = WorkspaceId::from_project_root(project_root);
+    let records = store::read_all_item_records(config_root, &workspace_id)?;
+    let mut items = BTreeMap::new();
+    for (id, item) in &scanned.items {
+        let status = match (item, records.get(id)) {
+            (scan::ScannedItem::Ready { digest, .. }, Some((_, rec))) if rec.digest == *digest => {
+                RepoItemStatus::Granted
+            }
+            (scan::ScannedItem::Ready { .. }, Some(_)) => {
+                RepoItemStatus::Held(HeldItemRefusal::direct(
+                    id.clone(),
+                    ItemState::Changed,
+                    None,
+                    Some(project_root.to_path_buf()),
+                ))
+            }
+            (scan::ScannedItem::Ready { .. }, None) => {
+                RepoItemStatus::Held(HeldItemRefusal::direct(
+                    id.clone(),
+                    ItemState::New,
+                    None,
+                    Some(project_root.to_path_buf()),
+                ))
+            }
+            (
+                scan::ScannedItem::Unreadable {
+                    reason,
+                    source_path,
+                },
+                _,
+            ) => RepoItemStatus::Held(HeldItemRefusal::direct(
+                id.clone(),
+                ItemState::Unreadable,
+                Some(scan::unreadable_reason(reason, source_path.as_deref())),
+                Some(project_root.to_path_buf()),
+            )),
+        };
+        items.insert(id.clone(), status);
+    }
+    for (kind, reason) in &scanned.unreadable_scopes {
+        for id in records.keys() {
+            if id.kind == *kind && !items.contains_key(id) {
+                items.insert(
+                    id.clone(),
+                    RepoItemStatus::Held(HeldItemRefusal::direct(
+                        id.clone(),
+                        ItemState::Unreadable,
+                        Some(reason.clone()),
+                        Some(project_root.to_path_buf()),
+                    )),
+                );
+            }
+        }
+    }
+    Ok(RepoTrustSnapshot {
+        items,
+        config_doc: scanned.config_doc,
+        workflow_folders: scanned.workflow_folders,
+        refused_workflows: scanned.refused_workflows,
+        unreadable_files: scanned.unreadable_files,
+        unreadable_scopes: scanned.unreadable_scopes,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SeatPolicyConfigProbe {
+    Hash([u8; 32]),
+    Unreadable(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SeatPolicyItemProbe {
+    Ready {
+        digest: String,
+        granted: bool,
+    },
+    Unreadable {
+        reason: String,
+        granted_digest: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SeatPolicyRepoKey {
+    config: Option<SeatPolicyConfigProbe>,
+    items: BTreeMap<ItemId, SeatPolicyItemProbe>,
+    unreadable_scopes: BTreeMap<ItemKind, String>,
+    unreadable_scope_grants: BTreeMap<ItemId, String>,
+    refused_workflows: BTreeMap<String, String>,
+    refused_workflows_dir: Option<String>,
+    unreadable_files: Vec<UnreadableRepoFile>,
+    warnings: Vec<String>,
+}
+
+impl SeatPolicyRepoKey {
+    pub(crate) fn probe(project_root: &Path, config_root: &Path) -> Result<Option<Self>> {
+        if crate::disk::paths::holds_rimz_home(project_root, config_root) {
+            return Ok(None);
+        }
+        let config_path = project_root.join(CONFIG_REL);
+        let config = match std::fs::read(&config_path) {
+            Ok(bytes) => Some(SeatPolicyConfigProbe::Hash(
+                <sha2::Sha256 as sha2::Digest>::digest(&bytes).into(),
+            )),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(source) => Some(SeatPolicyConfigProbe::Unreadable(source.to_string())),
+        };
+        let scanned = scan::scan_seat_policy_items(project_root, config_root);
+        if config.is_none()
+            && scanned.items.is_empty()
+            && scanned.unreadable_scopes.is_empty()
+            && scanned.refused_workflows.is_empty()
+            && scanned.refused_workflows_dir.is_none()
+            && scanned.unreadable_files.is_empty()
+            && scanned.warnings.is_empty()
+        {
+            return Ok(None);
+        }
+        let workspace_id = WorkspaceId::from_project_root(project_root);
+        let mut items = BTreeMap::new();
+        for (id, item) in &scanned.items {
+            let path = store::item_record_path(config_root, &workspace_id, id);
+            let record = store::read_item_record(&path)?;
+            let probe = match item {
+                scan::ScannedItem::Ready { digest, .. } => SeatPolicyItemProbe::Ready {
+                    digest: digest.clone(),
+                    granted: record.is_some_and(|rec| rec.digest == *digest),
+                },
+                scan::ScannedItem::Unreadable {
+                    reason,
+                    source_path,
+                } => SeatPolicyItemProbe::Unreadable {
+                    reason: scan::unreadable_reason(reason, source_path.as_deref()),
+                    granted_digest: record.map(|rec| rec.digest),
+                },
+            };
+            items.insert(id.clone(), probe);
+        }
+        let mut unreadable_scope_grants = BTreeMap::new();
+        if !scanned.unreadable_scopes.is_empty() {
+            let records = store::read_all_item_records(config_root, &workspace_id)?;
+            for (id, (_, rec)) in records {
+                if scanned.unreadable_scopes.contains_key(&id.kind) && !items.contains_key(&id) {
+                    unreadable_scope_grants.insert(id, rec.digest);
+                }
+            }
+        }
+        Ok(Some(Self {
+            config,
+            items,
+            unreadable_scopes: scanned.unreadable_scopes,
+            unreadable_scope_grants,
+            refused_workflows: scanned.refused_workflows,
+            refused_workflows_dir: scanned.refused_workflows_dir,
+            unreadable_files: scanned.unreadable_files,
+            warnings: scanned.warnings,
+        }))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

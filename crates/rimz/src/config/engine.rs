@@ -1104,7 +1104,10 @@ fn pick_tier<T>(
             pinned,
             |kind| {
                 let error: &DefinitionErr = exclusions.get(kind)?;
-                if matches!(error.cause, DefinitionCause::DependsOnFailed { .. }) {
+                if matches!(
+                    error.cause,
+                    DefinitionCause::DependsOnFailed { .. } | DefinitionCause::HeldItem(_)
+                ) {
                     blocked.get_or_init(|| error.cause.clone());
                 }
                 Some(error.message.as_str())

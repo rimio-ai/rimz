@@ -2621,7 +2621,8 @@ fn lane_resume_refuses_home_fallback_when_repo_cohort_team_is_held_or_removed() 
             .recovery
             .warnings
             .iter()
-            .any(|warning| warning.contains("untrusted") && warning.contains("rimz trust")),
+            .any(|warning| warning.contains("held (new)")
+                && warning.contains("rimz trust grant team:crew")),
         "expected trust warning for held repo cohort, got: {:?}",
         held_plan.recovery.warnings
     );

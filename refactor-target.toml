@@ -86,7 +86,7 @@ surface-budget = 1
 
 [[module]]
 path = "crates/rimz/src/lsp"
-surface-budget = 123
+surface-budget = 124
 
 [[module]]
 path = "crates/rimz/src/agent_activity.rs"
@@ -219,7 +219,7 @@ upward-dependencies = [
     "harness::workflow_script",
     "store::message",
 ]
-surface-budget = 411
+surface-budget = 418
 
 [[module]]
 path = "crates/rimz/src/daemon_content.rs"
@@ -413,7 +413,7 @@ surface-budget = 32
 
 [[module]]
 path = "crates/rimz/src/trust"
-surface-budget = 61
+surface-budget = 62
 
 [[module]]
 path = "crates/rimz/src/tui.rs"
