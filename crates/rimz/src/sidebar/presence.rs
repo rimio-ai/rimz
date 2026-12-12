@@ -386,6 +386,8 @@ fn derive_work_boundary_moves(
     events
 }
 
+const DETACHED_SEED_COLS: u64 = 50;
+
 fn zellij_view_cols(panes: &[PaneTopologyPane], tab_position: u64) -> Option<u64> {
     // A single pane is a mid-layout snapshot during sidebar birth, not proof
     // of the viewport, so require two extents before accepting the maximum.
@@ -400,7 +402,8 @@ fn zellij_view_cols(panes: &[PaneTopologyPane], tab_position: u64) -> Option<u64
         .filter_map(|pane| pane.pane_x?.checked_add(pane.pane_columns?));
     let first = extents.next()?;
     let second = extents.next()?;
-    Some(extents.fold(first.max(second), u64::max))
+    let cols = extents.fold(first.max(second), u64::max);
+    (cols != DETACHED_SEED_COLS).then_some(cols)
 }
 
 fn derive_zellij_transitions(
