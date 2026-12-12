@@ -1026,6 +1026,8 @@ pub(super) struct LaunchAskState {
     pub(super) scroll: usize,
     pub(super) profile: String,
     pub(super) footer: FooterCommand,
+    pub(super) opened_at: Option<Instant>,
+    pub(super) pending_accept_at: Option<Instant>,
 }
 
 impl LaunchAskState {
@@ -1324,7 +1326,8 @@ struct NewWarningAck {
     short_text: String,
 }
 
-const PASTE_BURST_WINDOW: Duration = Duration::from_millis(8);
+pub(super) const PASTE_BURST_WINDOW: Duration = Duration::from_millis(8);
+pub(super) const ASK_SETTLE_WINDOW: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug)]
 struct BurstAnchor {
@@ -1557,7 +1560,17 @@ impl PaletteState {
             || self.started_fresh().is_some()
     }
 
+    #[cfg(test)]
     pub(super) fn open_launch_ask(&mut self, ask: LaunchAsk, launch_args: &[String]) {
+        self.open_launch_ask_at(ask, launch_args, None);
+    }
+
+    pub(super) fn open_launch_ask_at(
+        &mut self,
+        ask: LaunchAsk,
+        launch_args: &[String],
+        opened_at: Option<Instant>,
+    ) {
         let profile = self
             .launching_status()
             .map(|status| status.summary.profile.clone())
@@ -1578,7 +1591,26 @@ impl PaletteState {
             scroll: 0,
             profile,
             footer,
+            opened_at,
+            pending_accept_at: None,
         })));
+    }
+
+    pub(super) fn tick_launch_ask(&mut self, now: Instant) -> bool {
+        let due = self
+            .launch_ask()
+            .and_then(|ask| ask.pending_accept_at)
+            .is_some_and(|deadline| now >= deadline);
+        if !due {
+            return false;
+        }
+        self.takeover = None;
+        true
+    }
+
+    pub(super) fn launch_ask_deadline(&self, now: Instant) -> Option<Duration> {
+        let deadline = self.launch_ask()?.pending_accept_at?;
+        Some(deadline.saturating_duration_since(now))
     }
 
     pub(super) fn close_takeover(&mut self) -> bool {
@@ -2913,6 +2945,9 @@ impl PaletteState {
     pub(super) fn handle_paste(&mut self, raw: &str) {
         self.burst_anchor = None;
         self.burst_capture = None;
+        if let Some(ask) = self.launch_ask_mut() {
+            ask.pending_accept_at = None;
+        }
         if self.is_launching()
             || self.is_checking()
             || matches!(
@@ -3035,10 +3070,14 @@ impl PaletteState {
             && !modifiers
                 .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::CONTROL);
         if matches!(self.takeover, Some(BodyTakeover::LaunchAsk(_))) {
-            if is_bare_enter && in_burst {
+            if let Some(ask) = self.launch_ask_mut() {
+                ask.pending_accept_at = None;
+            }
+            let is_plain_y = code == KeyCode::Char('y') && modifiers == KeyModifiers::NONE;
+            if in_burst && (is_bare_enter || is_plain_y) {
                 return KeyOutcome::Continue;
             }
-            return self.handle_ask_key(code, modifiers);
+            return self.handle_ask_key_at(code, modifiers, now);
         }
         if self.is_launching() {
             return match (code, modifiers) {
@@ -4026,13 +4065,39 @@ impl PaletteState {
         KeyOutcome::AnswerLaunch(false)
     }
 
-    fn handle_ask_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> KeyOutcome {
+    fn ask_within_settle(&self, now: Option<Instant>) -> bool {
+        let (Some(at), Some(opened)) = (now, self.launch_ask().and_then(|ask| ask.opened_at))
+        else {
+            return false;
+        };
+        at.saturating_duration_since(opened) < ASK_SETTLE_WINDOW
+    }
+
+    fn handle_ask_key_at(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        now: Option<Instant>,
+    ) -> KeyOutcome {
         match (code, modifiers) {
             (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => KeyOutcome::Close,
             (KeyCode::Esc, _) | (KeyCode::Char('n'), KeyModifiers::NONE) => {
                 self.decline_launch_ask()
             }
-            (KeyCode::Char('y'), KeyModifiers::NONE) => self.accept_launch_ask(),
+            (KeyCode::Char('y'), KeyModifiers::NONE) => {
+                if self.ask_within_settle(now) {
+                    return KeyOutcome::Continue;
+                }
+                if let Some(at) = now {
+                    if let Some(ask) = self.launch_ask_mut() {
+                        ask.pending_accept_at =
+                            Some(at.checked_add(PASTE_BURST_WINDOW).unwrap_or(at));
+                    }
+                    KeyOutcome::Continue
+                } else {
+                    self.accept_launch_ask()
+                }
+            }
             (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
                 if let Some(ask) = self.launch_ask_mut() {
                     ask.selected = ask.selected.saturating_sub(1);
@@ -4059,6 +4124,9 @@ impl PaletteState {
             }
             (KeyCode::Enter, _) => {
                 if self.launch_ask().is_some_and(|ask| ask.selected == 1) {
+                    if self.ask_within_settle(now) {
+                        return KeyOutcome::Continue;
+                    }
                     self.accept_launch_ask()
                 } else {
                     self.decline_launch_ask()

@@ -788,6 +788,7 @@ fn palette_unmanaged_worktree_ask_declines_on_no_and_enters_on_yes() {
         screen.contains("THE LAUNCH ASKS") && screen.contains("yes, enter old-spike")
     });
 
+    std::thread::sleep(Duration::from_millis(300));
     writer.write_all(b"y").unwrap();
     writer.flush().unwrap();
     let exit_deadline = Instant::now() + Duration::from_secs(15);
