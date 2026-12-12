@@ -15,19 +15,13 @@ pub trait Runner: Send + Sync {
     /// Carry out `call`. `cancelled` turns true once the client cancels the
     /// call or the server ends, when its reply is withheld; a call that blocks
     /// reads it at each poll and returns.
-    fn run(&self, call: Call, cancelled: &dyn Fn() -> bool) -> Answer;
-
-    /// Carry out `call` with its original tool name and JSON arguments as
-    /// received by the MCP server. Defaults to [`Self::run`].
-    fn run_call(
+    fn run(
         &self,
-        _tool: &str,
-        _raw_arguments: Value,
+        tool: &str,
+        raw_arguments: Value,
         call: Call,
         cancelled: &dyn Fn() -> bool,
-    ) -> Answer {
-        self.run(call, cancelled)
-    }
+    ) -> Answer;
 
     /// The binary of the build the server's room moved to, when a read due by
     /// `now` finds one other than the server's own; each move is reported once.

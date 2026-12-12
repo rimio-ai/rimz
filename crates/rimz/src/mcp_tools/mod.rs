@@ -129,6 +129,33 @@ impl Tools {
         }
         Ok(dir)
     }
+
+    fn run_local(&self, call: Call, cancelled: &dyn Fn() -> bool) -> Answer {
+        let answered = match call {
+            Call::Lsp(args) => lsp::run(self, &args),
+            Call::Shell(args) => wait::shell(self, &args),
+            Call::Watch(args) => wait::watch(self, &args),
+            Call::Subagent(args) => subagent::launch(self, &args),
+            Call::Agent(args) => layout::launch_agent(self, &args),
+            Call::Team(args) => layout::launch_team(self, &args),
+            Call::Workflow(args) => workflow::start(self, &args),
+            Call::Schedule(args) => schedule::book(self, &args),
+            Call::Message(args) => message::send(self, &args),
+            Call::Ask(args) => ask::arm(self, &args),
+            Call::Tasks(args) => tasks::tasks(self, &args),
+            Call::Join(args) => join::join(self, &args, cancelled),
+            Call::Stop(args) => stop::stop(self, &args),
+            Call::SelfStop(args) => control::stop(self, &args),
+            Call::SelfCompact(args) => control::compact(self, &args),
+            Call::SelfMolt(args) => control::molt(self, &args),
+            Call::Notes(args) => notes::add(self, args),
+            Call::BlackboardFlip(args) => blackboard::flip(self, &args),
+            Call::BlackboardRecord(args) => blackboard::record(self, &args),
+            Call::Submit(args) => submit::submit(self, &args),
+            Call::Guide(_) => Err(Failure::new("the server answers guide itself")),
+        };
+        answered.unwrap_or_else(Answer::Failure)
+    }
 }
 
 /// Whether `tool` belongs to the closed Contract 6 set of MCP tools forwarded
@@ -168,7 +195,7 @@ pub fn run_one_shot(input: &str) -> Result<String, String> {
     let answer = match tool.call(req.arguments) {
         Ok(call) => {
             let tools = Tools::with_roots(req.start_dir, req.pinned_room);
-            tools.run(call, &|| false)
+            tools.run_local(call, &|| false)
         }
         Err(err) => Answer::Failure(tool.invalid_arguments(err)),
     };
@@ -176,7 +203,7 @@ pub fn run_one_shot(input: &str) -> Result<String, String> {
 }
 
 impl Runner for Tools {
-    fn run_call(
+    fn run(
         &self,
         tool: &str,
         raw_arguments: serde_json::Value,
@@ -195,34 +222,7 @@ impl Runner for Tools {
             )
             .unwrap_or_else(Answer::Failure);
         }
-        self.run(call, cancelled)
-    }
-
-    fn run(&self, call: Call, cancelled: &dyn Fn() -> bool) -> Answer {
-        let answered = match call {
-            Call::Lsp(args) => lsp::run(self, &args),
-            Call::Shell(args) => wait::shell(self, &args),
-            Call::Watch(args) => wait::watch(self, &args),
-            Call::Subagent(args) => subagent::launch(self, &args),
-            Call::Agent(args) => layout::launch_agent(self, &args),
-            Call::Team(args) => layout::launch_team(self, &args),
-            Call::Workflow(args) => workflow::start(self, &args),
-            Call::Schedule(args) => schedule::book(self, &args),
-            Call::Message(args) => message::send(self, &args),
-            Call::Ask(args) => ask::arm(self, &args),
-            Call::Tasks(args) => tasks::tasks(self, &args),
-            Call::Join(args) => join::join(self, &args, cancelled),
-            Call::Stop(args) => stop::stop(self, &args),
-            Call::SelfStop(args) => control::stop(self, &args),
-            Call::SelfCompact(args) => control::compact(self, &args),
-            Call::SelfMolt(args) => control::molt(self, &args),
-            Call::Notes(args) => notes::add(self, args),
-            Call::BlackboardFlip(args) => blackboard::flip(self, &args),
-            Call::BlackboardRecord(args) => blackboard::record(self, &args),
-            Call::Submit(args) => submit::submit(self, &args),
-            Call::Guide(_) => Err(Failure::new("the server answers guide itself")),
-        };
-        answered.unwrap_or_else(Answer::Failure)
+        self.run_local(call, cancelled)
     }
 
     fn poll_build(&self, now: Instant) -> Option<PathBuf> {
