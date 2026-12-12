@@ -39,6 +39,11 @@ pub(super) fn probe(login_env: &BTreeMap<String, String>) -> crate::agents::acco
     })
 }
 
+#[cfg(test)]
+pub(super) fn used_provider(login_env: &BTreeMap<String, String>) -> UsedProvider {
+    resolve_provider_from(&pi_session_roots(login_env))
+}
+
 pub(super) fn probe_usage(
     login_env: &BTreeMap<String, String>,
     sub_provider: Option<&str>,

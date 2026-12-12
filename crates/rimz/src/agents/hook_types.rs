@@ -688,7 +688,7 @@ impl HookRouting {
         self
     }
 
-    fn event_agent_id(&self) -> Option<&AgentSessionId> {
+    pub(super) fn event_agent_id(&self) -> Option<&AgentSessionId> {
         match &self.event {
             EventRouting::Root => self.root_agent_id.as_ref(),
             EventRouting::Override(agent_id) => agent_id.as_ref(),

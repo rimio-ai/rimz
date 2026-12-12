@@ -17,12 +17,16 @@ use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
 use crate::agent_activity::{self, ToolRun};
+use crate::agents::account::{AccountProbe, AccountProbeError};
 use crate::agents::context::reading::{ContextFill, ReadingShapeMarker};
 use crate::agents::context::record::AgentContextRecord;
-use crate::agents::context::{AgentContext, AgentTurnError, TurnSettleOutcome};
+use crate::agents::context::{
+    AgentAccount, AgentContext, AgentTurnError, SubagentContext, TurnSettleOutcome,
+};
 use crate::agents::definition::{AgentDefinition, LocalSessionDiscovery, PermissionMode};
 use crate::agents::folder_trust::FolderTrust;
-use crate::agents::lifecycle::{LifecycleSignal, TurnPhase};
+use crate::agents::hook_types::{HookRouting, ProviderRest};
+use crate::agents::lifecycle::{AskKind, LifecycleSignal, TurnPhase};
 use crate::agents::local_session_cache::normalized_workspace_inputs;
 use crate::agents::login::{BirthLoginErr, ProviderLogin};
 use crate::agents::open_ask::read_open_ask_at;
@@ -43,11 +47,12 @@ use crate::agents::samples::{
     CheckpointSessionLinesChanged, CheckpointSessionUsage, CheckpointShownScript,
     CheckpointSubAgent, CheckpointSubAgentHeading, CheckpointSubAgentTokens,
     CheckpointSubagentTurnDedup, CheckpointToolRepeat, FileContent, FileRoot, Provenance, Sample,
-    Step, replay_prices_path, resolve_sample_tokens, resolve_sample_tokens_str,
-    restore_sample_tokens, validate_relative_provider_path,
+    SqliteTable, Step, populate_sqlite_connection, replay_prices_path, resolve_sample_tokens,
+    resolve_sample_tokens_str, restore_sample_tokens, validate_relative_provider_path,
 };
 use crate::agents::spending;
 use crate::agents::state::{AgentState, AgentStatus, AskDelivery, settled_outcome};
+use crate::agents::support_catalog::OBSERVATION_ELEMENTS;
 use crate::agents::{
     AgentHookClass, AgentLifecycleObservation, BACKGROUND_SCRIPT_SHOWN_AFTER,
     BackgroundScriptReport, BackgroundShell, BackgroundShellReport, ContextObservation, HookOutput,
@@ -477,6 +482,147 @@ pub(super) struct UnmetCheckpoint {
     pub(super) projected: CheckpointProjected,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ReplayTrace {
+    pub(super) scenario: String,
+    pub(super) provenance: Provenance,
+    pub(super) inputs: Vec<InputStepTrace>,
+    pub(super) checkpoints: Vec<CheckpointTrace>,
+    pub(super) unmet: Vec<UnmetCheckpoint>,
+    pub(super) witnesses: Vec<CatalogWitnessTrace>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum InputStepTrace {
+    Hook(Box<HookStepTrace>),
+    Statusline(Box<StatuslineStepTrace>),
+    Mod(Box<ModStepTrace>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct TracedEvent {
+    pub(super) schema_version: String,
+    pub(super) workspace_id: WorkspaceId,
+    pub(super) session_name: String,
+    pub(super) mux: Option<MuxName>,
+    pub(super) source: String,
+    pub(super) source_kind: String,
+    pub(super) method: String,
+    pub(super) timestamp: Timestamp,
+    pub(super) params: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct TracedContextObservation {
+    pub(super) agent_id: AgentSessionId,
+    pub(super) context: AgentContext,
+    pub(super) provider_at_rest: bool,
+    pub(super) provider_permission_pending: Option<bool>,
+    pub(super) turn_error_observed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct TracedToolRun {
+    pub(super) agent_id: AgentSessionId,
+    pub(super) tool: Option<String>,
+    pub(super) digest_ordinal: Option<u32>,
+    pub(super) root_tool_used: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct TracedHookRouting {
+    pub(super) context_agent_id: Option<AgentSessionId>,
+    pub(super) event_agent_id: Option<AgentSessionId>,
+    pub(super) worktree_path: Option<String>,
+    pub(super) server_url: Option<String>,
+}
+
+impl TracedHookRouting {
+    fn from_routing(routing: &HookRouting) -> Self {
+        Self {
+            context_agent_id: routing.context_agent_id().cloned(),
+            event_agent_id: routing.event_agent_id().cloned(),
+            worktree_path: routing.worktree_path().map(str::to_owned),
+            server_url: routing.server_url().map(str::to_owned),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct HookStepTrace {
+    pub(super) offset_ms: u32,
+    pub(super) event: String,
+    pub(super) decoded_event_name: String,
+    pub(super) class: AgentHookClass,
+    pub(super) ask_kind: Option<AskKind>,
+    pub(super) routing: TracedHookRouting,
+    pub(super) admitted: bool,
+    pub(super) provider_rest: Option<ProviderRest>,
+    pub(super) is_state_snapshot: bool,
+    pub(super) ends_session: bool,
+    pub(super) records_progress: bool,
+    pub(super) opens_native_subagent: bool,
+    pub(super) events: Vec<TracedEvent>,
+    pub(super) context: Option<TracedContextObservation>,
+    pub(super) turn_error: Option<(AgentSessionId, AgentTurnError)>,
+    pub(super) activity: Vec<TracedToolRun>,
+    pub(super) transcript_entries: Vec<TranscriptEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct StatuslineStepTrace {
+    pub(super) offset_ms: u32,
+    pub(super) context: Option<TracedContextObservation>,
+    pub(super) emitted_events: Vec<&'static str>,
+    pub(super) provider_rest: Option<ProviderRest>,
+    pub(super) events: Vec<TracedEvent>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct TracedModReport {
+    pub(super) session_id: String,
+    pub(super) mod_version: String,
+    pub(super) provider_version: Option<String>,
+    pub(super) subagents: Vec<(String, SubagentContext)>,
+    pub(super) context: AgentContext,
+    pub(super) readings: bool,
+    pub(super) turn_report: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ModStepTrace {
+    pub(super) offset_ms: u32,
+    pub(super) report: Option<TracedModReport>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum TracedAccountProbe {
+    Found(Box<AgentAccount>),
+    LoggedOut,
+    Unavailable(AccountProbeError),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct TracedAccountIdentity {
+    pub(super) probe: TracedAccountProbe,
+    pub(super) used_provider: Option<(&'static str, Option<String>)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct CheckpointTrace {
+    pub(super) offset_ms: Option<u32>,
+    pub(super) resolved_offset_ms: i64,
+    pub(super) rows: Vec<SidebarRow>,
+    pub(super) projected: CheckpointProjected,
+    pub(super) account: Option<TracedAccountIdentity>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CatalogWitnessTrace {
+    pub(super) element_id: &'static str,
+    pub(super) matched: Vec<bool>,
+}
+
 /// Result of replaying one versioned sample through the production decoders and projection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ReplayedSample {
@@ -532,6 +678,191 @@ pub(super) fn seed_replay_pricing_cache(cache_path: &Path) -> Result<(), String>
     )
 }
 
+struct TraceNormalizer {
+    provider_home: PathBuf,
+    fake_home: PathBuf,
+    staged_workspace: PathBuf,
+    ask_ids: HashMap<String, String>,
+    tool_digests: HashMap<String, u32>,
+}
+
+impl TraceNormalizer {
+    fn new(provider_home: &Path, fake_home: &Path, staged_workspace: &Path) -> Self {
+        Self {
+            provider_home: provider_home.to_path_buf(),
+            fake_home: fake_home.to_path_buf(),
+            staged_workspace: staged_workspace.to_path_buf(),
+            ask_ids: HashMap::new(),
+            tool_digests: HashMap::new(),
+        }
+    }
+
+    fn normalize_ask_id_str(&mut self, raw: &str) -> String {
+        if let Some(existing) = self.ask_ids.get(raw) {
+            return existing.clone();
+        }
+        let ordinal = self.ask_ids.len() as u32 + 1;
+        let normalized = format!("ask_{ordinal:016x}");
+        self.ask_ids.insert(raw.to_owned(), normalized.clone());
+        normalized
+    }
+
+    fn tool_digest_ordinal(&mut self, digest: &str) -> u32 {
+        let next = self.tool_digests.len() as u32 + 1;
+        *self.tool_digests.entry(digest.to_owned()).or_insert(next)
+    }
+
+    fn normalize_value(&mut self, value: serde_json::Value) -> serde_json::Value {
+        let restored = restore_sample_tokens(
+            &value,
+            &self.provider_home,
+            &self.fake_home,
+            &self.staged_workspace,
+        );
+        self.rewrite_ask_ids(restored)
+    }
+
+    fn rewrite_ask_ids(&mut self, value: serde_json::Value) -> serde_json::Value {
+        match value {
+            serde_json::Value::String(text) => {
+                if AskId::parse(&text).is_ok() {
+                    serde_json::Value::String(self.normalize_ask_id_str(&text))
+                } else {
+                    let mut out = text;
+                    for (raw, normalized) in &self.ask_ids {
+                        if out.contains(raw.as_str()) {
+                            out = out.replace(raw.as_str(), normalized);
+                        }
+                    }
+                    serde_json::Value::String(out)
+                }
+            }
+            serde_json::Value::Array(items) => serde_json::Value::Array(
+                items
+                    .into_iter()
+                    .map(|item| self.rewrite_ask_ids(item))
+                    .collect(),
+            ),
+            serde_json::Value::Object(map) => serde_json::Value::Object(
+                map.into_iter()
+                    .map(|(k, v)| (k, self.rewrite_ask_ids(v)))
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+
+    fn normalize_serde<T>(&mut self, value: &T, label: &str) -> Result<T, String>
+    where
+        T: Serialize + for<'de> Deserialize<'de>,
+    {
+        let encoded = serde_json::to_value(value)
+            .map_err(|err| format!("serializing {label} for trace normalization: {err}"))?;
+        let normalized = self.normalize_value(encoded);
+        serde_json::from_value(normalized)
+            .map_err(|err| format!("deserializing normalized {label}: {err}"))
+    }
+
+    fn normalize_events(
+        &mut self,
+        envelopes: Vec<EventEnvelope>,
+    ) -> Result<Vec<TracedEvent>, String> {
+        envelopes
+            .into_iter()
+            .map(|envelope| {
+                let params: serde_json::Value = serde_json::from_str(envelope.params.get())
+                    .map_err(|err| {
+                        format!("parsing event params for trace normalization: {err}")
+                    })?;
+                Ok(TracedEvent {
+                    schema_version: envelope.schema_version,
+                    workspace_id: envelope.workspace_id,
+                    session_name: envelope.session_name,
+                    mux: envelope.mux,
+                    source: envelope.source,
+                    source_kind: envelope.source_kind,
+                    method: envelope.method,
+                    timestamp: envelope.timestamp,
+                    params: self.normalize_value(params),
+                })
+            })
+            .collect()
+    }
+
+    fn normalize_context_observation(
+        &mut self,
+        obs: &ContextObservation,
+    ) -> Result<TracedContextObservation, String> {
+        Ok(TracedContextObservation {
+            agent_id: obs.agent_id.clone(),
+            context: self.normalize_serde(&obs.context, "agent context")?,
+            provider_at_rest: obs.provider_at_rest,
+            provider_permission_pending: obs.provider_permission_pending,
+            turn_error_observed: obs.turn_error_observed,
+        })
+    }
+
+    fn normalize_row(&mut self, row: &SidebarRow) -> Result<SidebarRow, String> {
+        let mut normalized = self.normalize_serde(row, "sidebar row")?;
+        if let Some(card) = normalized.as_agent_mut()
+            && let Some(repeat) = card.tool_repeat.as_mut()
+        {
+            let ordinal = self.tool_digest_ordinal(&repeat.digest);
+            repeat.digest = format!("digest_{ordinal}");
+        }
+        Ok(normalized)
+    }
+
+    fn normalize_transcript_entries(
+        &mut self,
+        entries: Vec<TranscriptEntry>,
+    ) -> Result<Vec<TranscriptEntry>, String> {
+        entries
+            .into_iter()
+            .map(|entry| self.normalize_serde(&entry, "transcript entry"))
+            .collect()
+    }
+}
+
+struct TraceCollector {
+    normalizer: TraceNormalizer,
+    inputs: Vec<InputStepTrace>,
+    checkpoints: Vec<CheckpointTrace>,
+}
+
+fn evaluate_sample_witnesses(sample: &Sample) -> Vec<CatalogWitnessTrace> {
+    OBSERVATION_ELEMENTS
+        .iter()
+        .filter_map(|element| {
+            let check = element.check?;
+            if check.scenario != sample.scenario || check.witnesses.is_empty() {
+                return None;
+            }
+            let matched = check
+                .witnesses
+                .iter()
+                .map(|&witness| witness.matches_steps(&sample.steps))
+                .collect();
+            Some(CatalogWitnessTrace {
+                element_id: element.id,
+                matched,
+            })
+        })
+        .collect()
+}
+
+pub(super) fn trace_sample(sample: &Sample) -> Result<ReplayTrace, String> {
+    trace_sample_with_prices_json(sample, None)
+}
+
+pub(super) fn trace_sample_with_prices_json(
+    sample: &Sample,
+    prices_json: Option<&str>,
+) -> Result<ReplayTrace, String> {
+    let (_, trace) = replay_sample_inner(sample, prices_json, true)?;
+    trace.ok_or_else(|| "replay trace was not collected".to_owned())
+}
+
 /// Replay one sample from a fresh provider home and temporary event log, evaluating every
 /// checkpoint against the projected card at sample time.
 pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
@@ -544,6 +875,15 @@ pub(super) fn replay_sample_with_prices_json(
     sample: &Sample,
     prices_json: Option<&str>,
 ) -> Result<ReplayedSample, String> {
+    let (replayed, _) = replay_sample_inner(sample, prices_json, false)?;
+    Ok(replayed)
+}
+
+fn replay_sample_inner(
+    sample: &Sample,
+    prices_json: Option<&str>,
+    record_trace: bool,
+) -> Result<(ReplayedSample, Option<ReplayTrace>), String> {
     let _managed_pricing = pricing::managed_pricing_isolation::ignore_host();
     let agent = definition_by_kind(&sample.adapter)
         .map_err(|err| format!("resolving adapter `{}`: {err}", sample.adapter))?;
@@ -601,6 +941,11 @@ pub(super) fn replay_sample_with_prices_json(
     let mut checkpoint_index = 0usize;
     let mut unmet = Vec::new();
     let mut checkpoints = Vec::new();
+    let mut trace = record_trace.then(|| TraceCollector {
+        normalizer: TraceNormalizer::new(&provider_home, &fake_home, &staged_workspace),
+        inputs: Vec::new(),
+        checkpoints: Vec::new(),
+    });
 
     for step in &sample.steps {
         match step {
@@ -635,6 +980,18 @@ pub(super) fn replay_sample_with_prices_json(
                             &mut staged_files,
                         )?;
                     }
+                    ChannelInput::Sqlite { root, path, tables } => {
+                        write_staged_sqlite(
+                            *root,
+                            &provider_home,
+                            &fake_home,
+                            &staged_workspace,
+                            path,
+                            tables,
+                            step_time,
+                            &mut staged_files,
+                        )?;
+                    }
                     ChannelInput::ProbeResponse { response } => {
                         probe_captures.record(response);
                     }
@@ -651,10 +1008,57 @@ pub(super) fn replay_sample_with_prices_json(
                             .decode_hook(event, &resolved, &login_env)
                             .map_err(|err| format!("decoding hook `{event}`: {err}"))?;
                         let wall_after = Timestamp::now();
+                        let event_name = decoded.event_name().to_owned();
+                        let hook_class = decoded.class();
+                        let hook_ask_kind = decoded.ask_kind();
+                        let provider_rest = decoded.provider_rest();
+                        let ends_session = decoded.ends_session();
+                        let records_progress = decoded.records_progress();
+                        let opens_native_subagent = decoded.opens_native_subagent();
+                        let is_state_snapshot = decoded
+                            .lifecycle()
+                            .is_some_and(AgentLifecycleObservation::is_state_snapshot);
+                        let mut hook_trace = match trace.as_mut() {
+                            Some(trace) => {
+                                let routing = trace.normalizer.normalize_serde(
+                                    &TracedHookRouting::from_routing(decoded.routing()),
+                                    "hook routing",
+                                )?;
+                                Some(HookStepTrace {
+                                    offset_ms: input.offset_ms,
+                                    event: event.clone(),
+                                    decoded_event_name: event_name.clone(),
+                                    class: hook_class,
+                                    ask_kind: hook_ask_kind,
+                                    routing,
+                                    admitted: true,
+                                    provider_rest,
+                                    is_state_snapshot,
+                                    ends_session,
+                                    records_progress,
+                                    opens_native_subagent,
+                                    events: Vec::new(),
+                                    context: None,
+                                    turn_error: None,
+                                    activity: Vec::new(),
+                                    transcript_entries: Vec::new(),
+                                })
+                            }
+                            None => None,
+                        };
                         if !admit_decoded_hook(agent.spec().capabilities.native_ask_ui, &decoded) {
+                            if let (Some(trace), Some(mut step_trace)) =
+                                (trace.as_mut(), hook_trace)
+                            {
+                                step_trace.admitted = false;
+                                trace
+                                    .inputs
+                                    .push(InputStepTrace::Hook(Box::new(step_trace)));
+                            }
                             continue;
                         }
-                        if decoded.reports_provider_rest() {
+                        let mut step_envelopes = trace.as_ref().map(|_| Vec::new());
+                        if provider_rest.is_some() {
                             apply_provider_rest(
                                 agent,
                                 &workspace_id,
@@ -667,22 +1071,32 @@ pub(super) fn replay_sample_with_prices_json(
                                 &staged_workspace,
                                 &login_env,
                                 step_time,
+                                step_envelopes.as_mut(),
                             )?;
+                            if let (Some(trace), Some(mut step_trace)) =
+                                (trace.as_mut(), hook_trace)
+                            {
+                                step_trace.events = trace
+                                    .normalizer
+                                    .normalize_events(step_envelopes.unwrap_or_default())?;
+                                trace
+                                    .inputs
+                                    .push(InputStepTrace::Hook(Box::new(step_trace)));
+                            }
                             continue;
                         }
-                        let event_name = decoded.event_name().to_owned();
-                        let ends_session = decoded.ends_session();
-                        let records_progress = decoded.records_progress();
-                        let opens_native_subagent = decoded.opens_native_subagent();
                         let hook_turn_error = decoded.turn_error().cloned();
                         let decoded_context_agent_id = decoded.context_agent_id().cloned();
                         let event_agent_id = decoded.event_agent_id().cloned();
-                        let is_state_snapshot = decoded
-                            .lifecycle()
-                            .is_some_and(AgentLifecycleObservation::is_state_snapshot);
                         if is_state_snapshot {
                             if let Some(mut obs) = decoded.take_observed_context() {
                                 normalize_context_observation(&mut obs, step_time);
+                                if let (Some(trace), Some(step_trace)) =
+                                    (trace.as_mut(), hook_trace.as_mut())
+                                {
+                                    step_trace.context =
+                                        Some(trace.normalizer.normalize_context_observation(&obs)?);
+                                }
                                 record_context_observation(
                                     agent,
                                     &obs,
@@ -712,7 +1126,18 @@ pub(super) fn replay_sample_with_prices_json(
                                     &staged_workspace,
                                     &login_env,
                                     step_time,
+                                    step_envelopes.as_mut(),
                                 )?;
+                            }
+                            if let (Some(trace), Some(mut step_trace)) =
+                                (trace.as_mut(), hook_trace)
+                            {
+                                step_trace.events = trace
+                                    .normalizer
+                                    .normalize_events(step_envelopes.unwrap_or_default())?;
+                                trace
+                                    .inputs
+                                    .push(InputStepTrace::Hook(Box::new(step_trace)));
                             }
                             continue;
                         }
@@ -738,11 +1163,22 @@ pub(super) fn replay_sample_with_prices_json(
                                 &staged_workspace,
                                 &login_env,
                                 step_time,
+                                step_envelopes.as_mut(),
                             )?
                         } else {
                             None
                         };
                         if event_name == PROVIDER_PERMISSION_ASK_EVENT && recorded.is_none() {
+                            if let (Some(trace), Some(mut step_trace)) =
+                                (trace.as_mut(), hook_trace)
+                            {
+                                step_trace.events = trace
+                                    .normalizer
+                                    .normalize_events(step_envelopes.unwrap_or_default())?;
+                                trace
+                                    .inputs
+                                    .push(InputStepTrace::Hook(Box::new(step_trace)));
+                            }
                             continue;
                         }
                         let (
@@ -802,6 +1238,23 @@ pub(super) fn replay_sample_with_prices_json(
                                     step_time,
                                 )
                                 .map_err(|err| format!("updating agent activity: {err}"))?;
+                                if let (Some(trace), Some(step_trace)) =
+                                    (trace.as_mut(), hook_trace.as_mut())
+                                {
+                                    let (tool, digest_ordinal) = match tool_call.as_ref() {
+                                        Some((tool, digest)) => (
+                                            Some((*tool).to_owned()),
+                                            Some(trace.normalizer.tool_digest_ordinal(digest)),
+                                        ),
+                                        None => (None, None),
+                                    };
+                                    step_trace.activity.push(TracedToolRun {
+                                        agent_id: agent_id.clone(),
+                                        tool,
+                                        digest_ordinal,
+                                        root_tool_used,
+                                    });
+                                }
                             } else if root_tool_used {
                                 agent_activity::touch_tool_clock(
                                     &runtime_paths,
@@ -810,6 +1263,14 @@ pub(super) fn replay_sample_with_prices_json(
                                     step_time,
                                 )
                                 .map_err(|err| format!("updating agent tool clock: {err}"))?;
+                                if let Some(step_trace) = hook_trace.as_mut() {
+                                    step_trace.activity.push(TracedToolRun {
+                                        agent_id: agent_id.clone(),
+                                        tool: None,
+                                        digest_ordinal: None,
+                                        root_tool_used: true,
+                                    });
+                                }
                             }
                             if let Some(parent_id) = subagent_stopped_parent.as_ref() {
                                 agent_activity::touch(
@@ -821,6 +1282,14 @@ pub(super) fn replay_sample_with_prices_json(
                                     step_time,
                                 )
                                 .map_err(|err| format!("updating parent agent activity: {err}"))?;
+                                if let Some(step_trace) = hook_trace.as_mut() {
+                                    step_trace.activity.push(TracedToolRun {
+                                        agent_id: parent_id.clone(),
+                                        tool: None,
+                                        digest_ordinal: None,
+                                        root_tool_used: false,
+                                    });
+                                }
                             }
                         }
                         if parent_agent_id.is_none() {
@@ -833,6 +1302,16 @@ pub(super) fn replay_sample_with_prices_json(
                                     wall_after,
                                     step_time,
                                 );
+                                if let (Some(trace), Some(step_trace)) =
+                                    (trace.as_mut(), hook_trace.as_mut())
+                                {
+                                    step_trace.turn_error = Some((
+                                        agent_id.clone(),
+                                        trace
+                                            .normalizer
+                                            .normalize_serde(&marker, "hook turn error")?,
+                                    ));
+                                }
                                 record_hook_turn_error(
                                     agent,
                                     agent_id,
@@ -843,6 +1322,12 @@ pub(super) fn replay_sample_with_prices_json(
                             }
                             if let Some(mut obs) = decoded.take_observed_context() {
                                 normalize_context_observation(&mut obs, step_time);
+                                if let (Some(trace), Some(step_trace)) =
+                                    (trace.as_mut(), hook_trace.as_mut())
+                                {
+                                    step_trace.context =
+                                        Some(trace.normalizer.normalize_context_observation(&obs)?);
+                                }
                                 record_context_observation(
                                     agent,
                                     &obs,
@@ -851,6 +1336,7 @@ pub(super) fn replay_sample_with_prices_json(
                                 );
                             }
                         }
+                        let mut step_transcript = trace.as_ref().map(|_| Vec::new());
                         record_replay_native_answer(
                             agent,
                             &paths,
@@ -858,11 +1344,29 @@ pub(super) fn replay_sample_with_prices_json(
                             &decoded,
                             recorded.as_ref(),
                             step_time,
+                            step_transcript.as_mut(),
                         )?;
                         if let Some(recorded) = recorded.as_ref() {
                             record_replay_conversation(
-                                agent, &paths, &decoded, recorded, step_time,
+                                agent,
+                                &paths,
+                                &decoded,
+                                recorded,
+                                step_time,
+                                step_transcript.as_mut(),
                             )?;
+                        }
+                        if let (Some(trace), Some(mut step_trace)) = (trace.as_mut(), hook_trace) {
+                            step_trace.events = trace
+                                .normalizer
+                                .normalize_events(step_envelopes.unwrap_or_default())?;
+                            step_trace.transcript_entries =
+                                trace.normalizer.normalize_transcript_entries(
+                                    step_transcript.unwrap_or_default(),
+                                )?;
+                            trace
+                                .inputs
+                                .push(InputStepTrace::Hook(Box::new(step_trace)));
                         }
                     }
                     ChannelInput::Statusline { payload } => {
@@ -874,6 +1378,10 @@ pub(super) fn replay_sample_with_prices_json(
                             &staged_workspace,
                         );
                         let _clock = crate::utils::time::pin_clock(step_time);
+                        let mut step_envelopes = trace.as_ref().map(|_| Vec::new());
+                        let mut traced_context = None;
+                        let mut traced_emitted = Vec::new();
+                        let mut traced_provider_rest = None;
                         if let Some(mut obs) = agent.observe_context(agent.spec().kind, &resolved) {
                             agent.attach_context_cost(
                                 &resolved,
@@ -881,12 +1389,20 @@ pub(super) fn replay_sample_with_prices_json(
                                 &mut obs.context,
                             );
                             normalize_context_observation(&mut obs, step_time);
-                            for event in record_context_observation(
+                            if let Some(trace) = trace.as_mut() {
+                                traced_context =
+                                    Some(trace.normalizer.normalize_context_observation(&obs)?);
+                            }
+                            let emitted = record_context_observation(
                                 agent,
                                 &obs,
                                 step_time,
                                 &mut context_records,
-                            ) {
+                            );
+                            if trace.is_some() {
+                                traced_emitted = emitted.clone();
+                            }
+                            for event in emitted {
                                 match event {
                                     PROVIDER_PERMISSION_ASK_EVENT => {
                                         let mut decoded = agent
@@ -922,6 +1438,7 @@ pub(super) fn replay_sample_with_prices_json(
                                                 &staged_workspace,
                                                 &login_env,
                                                 step_time,
+                                                step_envelopes.as_mut(),
                                             )?;
                                         }
                                     }
@@ -933,7 +1450,8 @@ pub(super) fn replay_sample_with_prices_json(
                                                     "decoding hook `{PROVIDER_REST_EVENT}`: {err}"
                                                 )
                                             })?;
-                                        if decoded.reports_provider_rest() {
+                                        traced_provider_rest = decoded.provider_rest();
+                                        if traced_provider_rest.is_some() {
                                             apply_provider_rest(
                                                 agent,
                                                 &workspace_id,
@@ -946,12 +1464,27 @@ pub(super) fn replay_sample_with_prices_json(
                                                 &staged_workspace,
                                                 &login_env,
                                                 step_time,
+                                                step_envelopes.as_mut(),
                                             )?;
                                         }
                                     }
                                     _ => {}
                                 }
                             }
+                        }
+                        if let Some(trace) = trace.as_mut() {
+                            let events = trace
+                                .normalizer
+                                .normalize_events(step_envelopes.unwrap_or_default())?;
+                            trace.inputs.push(InputStepTrace::Statusline(Box::new(
+                                StatuslineStepTrace {
+                                    offset_ms: input.offset_ms,
+                                    context: traced_context,
+                                    emitted_events: traced_emitted,
+                                    provider_rest: traced_provider_rest,
+                                    events,
+                                },
+                            )));
                         }
                     }
                     ChannelInput::Mod { payload } => {
@@ -962,9 +1495,62 @@ pub(super) fn replay_sample_with_prices_json(
                             &fake_home,
                             &staged_workspace,
                         );
+                        let _clock = crate::utils::time::pin_clock(step_time);
+                        let wall_before = Timestamp::now();
+                        let mut traced_report = None;
                         if let Some(mut report) = agent.observe_mod_report(&resolved) {
+                            let wall_after = Timestamp::now();
                             for obs in &mut report.subagents {
                                 obs.context.observed_at = step_time;
+                            }
+                            normalize_agent_context(&mut report.context, step_time);
+                            if let Some(error) = report.context.turn_error.as_mut() {
+                                normalize_hook_turn_error(
+                                    error,
+                                    wall_before,
+                                    wall_after,
+                                    step_time,
+                                );
+                            }
+                            if let Some(settle) = report.context.settle.as_mut()
+                                && settle.at >= wall_before
+                                && settle.at <= wall_after
+                            {
+                                settle.at = step_time;
+                            }
+                            if let Some(trace) = trace.as_mut() {
+                                let mut traced_subagents =
+                                    Vec::with_capacity(report.subagents.len());
+                                for obs in &report.subagents {
+                                    traced_subagents.push((
+                                        obs.agent_id.clone(),
+                                        trace
+                                            .normalizer
+                                            .normalize_serde(&obs.context, "subagent context")?,
+                                    ));
+                                }
+                                let session_id = trace
+                                    .normalizer
+                                    .normalize_serde(&report.session_id, "mod session id")?;
+                                let mod_version = trace
+                                    .normalizer
+                                    .normalize_serde(&report.mod_version, "mod version")?;
+                                let provider_version = trace.normalizer.normalize_serde(
+                                    &report.provider_version,
+                                    "mod provider version",
+                                )?;
+                                let context = trace
+                                    .normalizer
+                                    .normalize_serde(&report.context, "mod context")?;
+                                traced_report = Some(TracedModReport {
+                                    session_id,
+                                    mod_version,
+                                    provider_version,
+                                    subagents: traced_subagents,
+                                    context,
+                                    readings: report.readings,
+                                    turn_report: report.turn_report,
+                                });
                             }
                             if !report.subagents.is_empty() {
                                 subagent_context::write_observations(
@@ -977,6 +1563,14 @@ pub(super) fn replay_sample_with_prices_json(
                                     format!("writing subagent context sidecar: {err}")
                                 })?;
                             }
+                        }
+                        if let Some(trace) = trace.as_mut() {
+                            trace
+                                .inputs
+                                .push(InputStepTrace::Mod(Box::new(ModStepTrace {
+                                    offset_ms: input.offset_ms,
+                                    report: traced_report,
+                                })));
                         }
                     }
                 }
@@ -1096,17 +1690,69 @@ pub(super) fn replay_sample_with_prices_json(
                     &fake_home,
                     &staged_workspace,
                 )?;
-                if !checkpoint_met(&resolved_checkpoint, &projected) {
-                    let redacted = restore_projected_tokens(
+                let met = checkpoint_met(&resolved_checkpoint, &projected);
+                let redacted = if trace.is_some() || !met {
+                    Some(restore_projected_tokens(
                         &projected,
                         &provider_home,
                         &fake_home,
                         &staged_workspace,
-                    )?;
+                    )?)
+                } else {
+                    None
+                };
+                if let Some(trace) = trace.as_mut() {
+                    let rows = snapshot
+                        .rows()
+                        .map(|row| trace.normalizer.normalize_row(row))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let projected = redacted
+                        .clone()
+                        .ok_or_else(|| "redacted projected checkpoint missing".to_owned())?;
+                    let account = match super::account_tests::probe_account_identity_for_trace(
+                        agent,
+                        &login_env,
+                        &probe_captures,
+                        checkpoint_time,
+                    ) {
+                        Some(probed) => {
+                            let traced_probe = match probed.probe {
+                                AccountProbe::Found(account) => {
+                                    TracedAccountProbe::Found(Box::new(
+                                        trace
+                                            .normalizer
+                                            .normalize_serde(&account, "account identity")?,
+                                    ))
+                                }
+                                AccountProbe::LoggedOut => TracedAccountProbe::LoggedOut,
+                                AccountProbe::Unavailable(err) => {
+                                    TracedAccountProbe::Unavailable(err)
+                                }
+                            };
+                            Some(TracedAccountIdentity {
+                                probe: traced_probe,
+                                used_provider: probed.used_provider,
+                            })
+                        }
+                        None => None,
+                    };
+                    let resolved_offset_ms =
+                        checkpoint_time.as_millisecond() - sample.clock_epoch.as_millisecond();
+                    trace.checkpoints.push(CheckpointTrace {
+                        offset_ms: checkpoint.offset_ms,
+                        resolved_offset_ms,
+                        rows,
+                        projected,
+                        account,
+                    });
+                }
+                if !met {
+                    let projected = redacted
+                        .ok_or_else(|| "redacted projected checkpoint missing".to_owned())?;
                     unmet.push(UnmetCheckpoint {
                         checkpoint: checkpoint_index,
                         expected: checkpoint.as_ref().clone(),
-                        projected: redacted,
+                        projected,
                     });
                 }
                 checkpoints.push(projected);
@@ -1115,12 +1761,24 @@ pub(super) fn replay_sample_with_prices_json(
         }
     }
 
-    Ok(ReplayedSample {
+    let trace_out = trace.map(|collector| ReplayTrace {
         scenario: sample.scenario.clone(),
         provenance: sample.provenance,
-        unmet,
-        checkpoints,
-    })
+        inputs: collector.inputs,
+        checkpoints: collector.checkpoints,
+        unmet: unmet.clone(),
+        witnesses: evaluate_sample_witnesses(sample),
+    });
+
+    Ok((
+        ReplayedSample {
+            scenario: sample.scenario.clone(),
+            provenance: sample.provenance,
+            unmet,
+            checkpoints,
+        },
+        trace_out,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1650,6 +2308,7 @@ fn record_lifecycle_observation(
     default_workspace: &Path,
     login_env: &BTreeMap<String, String>,
     step_time: Timestamp,
+    mut event_sink: Option<&mut Vec<EventEnvelope>>,
 ) -> Result<Option<RecordedReplayLifecycle>, String> {
     let is_state_snapshot = obs.is_state_snapshot();
     let raw_was_subagent_stopped = matches!(obs.signal, LifecycleSignal::SubagentStopped { .. });
@@ -1691,6 +2350,7 @@ fn record_lifecycle_observation(
             &[],
             false,
             step_time,
+            event_sink.as_deref_mut(),
         )?;
         true
     } else {
@@ -1745,6 +2405,7 @@ fn record_lifecycle_observation(
         &spawned_subagents,
         raw_was_subagent_stopped,
         step_time,
+        event_sink,
     )?;
     let waiting_cleared = planned.receipt.waiting_cleared;
     let cleared_ask_id = planned.receipt.cleared_ask_id;
@@ -1771,6 +2432,7 @@ fn append_lifecycle_observation(
     spawned_subagents: &[SpawnedSubagent],
     raw_was_subagent_stopped: bool,
     step_time: Timestamp,
+    mut event_sink: Option<&mut Vec<EventEnvelope>>,
 ) -> Result<PlannedLifecycleEvents, String> {
     let mut obs = obs.clone();
     obs.pane_id.get_or_insert_with(synthetic_pane_id);
@@ -1810,6 +2472,9 @@ fn append_lifecycle_observation(
         envelope.timestamp = step_time;
         event_log::append(&paths.events_log, &envelope)
             .map_err(|err| format!("appending lifecycle event: {err}"))?;
+        if let Some(sink) = event_sink.as_deref_mut() {
+            sink.push(envelope);
+        }
         if let Some(event_agent_id) = item.agent_id.as_ref() {
             let (_, item_rollup, _) = cursor
                 .fold(paths)
@@ -1856,6 +2521,7 @@ fn record_replay_native_answer(
     decoded: &HookOutput,
     recorded: Option<&RecordedReplayLifecycle>,
     step_time: Timestamp,
+    transcript_sink: Option<&mut Vec<TranscriptEntry>>,
 ) -> Result<(), String> {
     let Some(agent_id) = decoded.event_agent_id() else {
         return Ok(());
@@ -1878,8 +2544,11 @@ fn record_replay_native_answer(
     ) else {
         return Ok(());
     };
-    transcript::append_answer_if_missing_at(paths, &entry, step_time)
+    let appended = transcript::append_answer_if_missing_at(paths, &entry, step_time)
         .map_err(|err| format!("appending native ask answer: {err}"))?;
+    if appended && let Some(sink) = transcript_sink {
+        sink.push(entry);
+    }
     Ok(())
 }
 
@@ -1889,6 +2558,7 @@ fn record_replay_conversation(
     decoded: &HookOutput,
     recorded: &RecordedReplayLifecycle,
     step_time: Timestamp,
+    mut transcript_sink: Option<&mut Vec<TranscriptEntry>>,
 ) -> Result<(), String> {
     let obs = &recorded.observation;
     if obs.parent_agent_id.is_some() && obs.ask_queue.is_none() {
@@ -1911,10 +2581,16 @@ fn record_replay_conversation(
     for entry in queued_asks {
         transcript::append(paths, &entry)
             .map_err(|err| format!("appending queued ask transcript entry: {err}"))?;
+        if let Some(sink) = transcript_sink.as_deref_mut() {
+            sink.push(entry);
+        }
     }
     for entry in queued_answers {
-        transcript::append_answer_if_missing_at(paths, &entry, step_time)
+        let appended = transcript::append_answer_if_missing_at(paths, &entry, step_time)
             .map_err(|err| format!("appending queued answer transcript entry: {err}"))?;
+        if appended && let Some(sink) = transcript_sink.as_deref_mut() {
+            sink.push(entry);
+        }
     }
     if obs.parent_agent_id.is_some() {
         return Ok(());
@@ -1941,8 +2617,13 @@ fn record_replay_conversation(
                     let mut entry =
                         entry_base(TranscriptKind::Prompt, sections[index].text.clone());
                     entry.make_human_answer(ask_id);
-                    transcript::append_answer_if_missing_at(paths, &entry, step_time)
-                        .map_err(|err| format!("appending human answer transcript entry: {err}"))?;
+                    let appended = transcript::append_answer_if_missing_at(
+                        paths, &entry, step_time,
+                    )
+                    .map_err(|err| format!("appending human answer transcript entry: {err}"))?;
+                    if appended && let Some(sink) = transcript_sink {
+                        sink.push(entry);
+                    }
                 }
             }
         }
@@ -1954,6 +2635,9 @@ fn record_replay_conversation(
             ) {
                 transcript::append(paths, &entry)
                     .map_err(|err| format!("appending blocking ask transcript entry: {err}"))?;
+                if let Some(sink) = transcript_sink {
+                    sink.push(entry);
+                }
             }
         }
         _ => {}
@@ -2006,17 +2690,13 @@ fn create_canonical_subdir(root: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(fs::canonicalize(&dir).unwrap_or(dir))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn write_staged_file(
+fn prepare_staged_path(
     root: FileRoot,
     provider_home: &Path,
     fake_home: &Path,
     staged_workspace: &Path,
     relative_path: &str,
-    content: &FileContent,
-    step_time: Timestamp,
-    staged_files: &mut BTreeSet<PathBuf>,
-) -> Result<(), String> {
+) -> Result<PathBuf, String> {
     let rel = validate_relative_provider_path(relative_path)?;
     let base = match root {
         FileRoot::ProviderHome => provider_home,
@@ -2028,6 +2708,27 @@ fn write_staged_file(
         fs::create_dir_all(parent)
             .map_err(|err| format!("creating staged dir `{}`: {err}", parent.display()))?;
     }
+    Ok(full)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_staged_file(
+    root: FileRoot,
+    provider_home: &Path,
+    fake_home: &Path,
+    staged_workspace: &Path,
+    relative_path: &str,
+    content: &FileContent,
+    step_time: Timestamp,
+    staged_files: &mut BTreeSet<PathBuf>,
+) -> Result<(), String> {
+    let full = prepare_staged_path(
+        root,
+        provider_home,
+        fake_home,
+        staged_workspace,
+        relative_path,
+    )?;
     let mut file = OpenOptions::new()
         .create(true)
         .write(true)
@@ -2043,6 +2744,71 @@ fn write_staged_file(
     };
     file.write_all(&bytes)
         .map_err(|err| format!("writing staged file `{}`: {err}", full.display()))?;
+    set_staged_mtime(&file, &full, step_time)?;
+    if let Ok(canonical) = fs::canonicalize(&full) {
+        staged_files.insert(canonical);
+    }
+    staged_files.insert(full);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn write_staged_sqlite(
+    root: FileRoot,
+    provider_home: &Path,
+    fake_home: &Path,
+    staged_workspace: &Path,
+    relative_path: &str,
+    tables: &BTreeMap<String, SqliteTable>,
+    step_time: Timestamp,
+    staged_files: &mut BTreeSet<PathBuf>,
+) -> Result<(), String> {
+    let full = prepare_staged_path(
+        root,
+        provider_home,
+        fake_home,
+        staged_workspace,
+        relative_path,
+    )?;
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut os = full.as_os_str().to_os_string();
+        os.push(suffix);
+        let target = PathBuf::from(os);
+        match fs::remove_file(&target) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(format!(
+                    "removing prior staged sqlite file `{}`: {err}",
+                    target.display()
+                ));
+            }
+        }
+    }
+    {
+        let conn = rusqlite::Connection::open(&full)
+            .map_err(|err| format!("creating staged sqlite db `{}`: {err}", full.display()))?;
+        conn.execute_batch("PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF;")
+            .map_err(|err| format!("configuring staged sqlite db `{}`: {err}", full.display()))?;
+        populate_sqlite_connection(
+            &conn,
+            tables,
+            Some((provider_home, fake_home, staged_workspace)),
+        )?;
+        if tables.is_empty() {
+            conn.execute_batch("PRAGMA user_version = 0;")
+                .map_err(|err| {
+                    format!(
+                        "initializing empty staged sqlite db `{}`: {err}",
+                        full.display()
+                    )
+                })?;
+        }
+    }
+    let file = OpenOptions::new()
+        .write(true)
+        .open(&full)
+        .map_err(|err| format!("opening staged sqlite db `{}`: {err}", full.display()))?;
     set_staged_mtime(&file, &full, step_time)?;
     if let Ok(canonical) = fs::canonicalize(&full) {
         staged_files.insert(canonical);
@@ -2141,6 +2907,7 @@ fn apply_provider_rest(
     default_workspace: &Path,
     login_env: &BTreeMap<String, String>,
     step_time: Timestamp,
+    event_sink: Option<&mut Vec<EventEnvelope>>,
 ) -> Result<(), String> {
     let Some(agent_id) = decoded.event_agent_id() else {
         return Ok(());
@@ -2169,6 +2936,7 @@ fn apply_provider_rest(
         default_workspace,
         login_env,
         step_time,
+        event_sink,
     )?;
     Ok(())
 }
@@ -2859,31 +3627,35 @@ fn shift_turn_error_clock(marker: &mut AgentTurnError, step_time: Timestamp) {
 
 /// Neutralize wall-clock instants stamped by `observe_context` while leaving transcript-origin
 /// instants untouched.
-fn normalize_context_observation(obs: &mut ContextObservation, step_time: Timestamp) {
-    let raw_observed_at = obs.context.observed_at;
-    obs.context.observed_at = step_time;
-    if let Some(tokens) = &mut obs.context.tokens
+fn normalize_agent_context(context: &mut AgentContext, step_time: Timestamp) {
+    let raw_observed_at = context.observed_at;
+    context.observed_at = step_time;
+    if let Some(tokens) = &mut context.tokens
         && tokens.reading_observed_at == Some(raw_observed_at)
     {
         tokens.reading_observed_at = Some(step_time);
     }
-    if let Some(settle) = &mut obs.context.settle
+    if let Some(settle) = &mut context.settle
         && settle.outcome == TurnSettleOutcome::NativeWait
     {
         settle.at = step_time;
     }
-    if let Some(limits) = &mut obs.context.rate_limits {
+    if let Some(limits) = &mut context.rate_limits {
         for window in &mut limits.windows {
             if window.observed_at == Some(raw_observed_at) {
                 window.observed_at = Some(step_time);
             }
         }
     }
-    if let Some(error) = &mut obs.context.turn_error
+    if let Some(error) = &mut context.turn_error
         && error.at == raw_observed_at
     {
         shift_turn_error_clock(error, step_time);
     }
+}
+
+fn normalize_context_observation(obs: &mut ContextObservation, step_time: Timestamp) {
+    normalize_agent_context(&mut obs.context, step_time);
 }
 
 fn record_hook_turn_error(

@@ -6,8 +6,9 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 
 use super::{
-    CapturedProbe, ChannelInput, FileContent, HOME_TOKEN, PROVIDER_HOME_TOKEN, Provenance, Sample,
-    Step, WORKSPACE_TOKEN, corpus, corpus_from, load_sample, parse_sample, resolve_sample_tokens,
+    CapturedProbe, ChannelInput, FileContent, FileRoot, HOME_TOKEN, PROVIDER_HOME_TOKEN,
+    Provenance, Sample, Step, WORKSPACE_TOKEN, corpus, corpus_from, load_sample, parse_sample,
+    resolve_sample_tokens,
 };
 use crate::agents::state::AgentStatus;
 use crate::agents::support_catalog;
@@ -1564,6 +1565,28 @@ fn check_sample_sanitization(sample: &Sample) -> Result<(), String> {
                     }
                 }
             }
+            ChannelInput::Sqlite { path, tables, .. } => {
+                let mut check_sqlite_text = |text: &str| {
+                    if violation.is_none()
+                        && let Some(marker) = find_forbidden_marker_in_bytes(text.as_bytes())
+                    {
+                        violation = Some(format!(
+                            "sqlite `{path}` contains forbidden marker {marker:?}: {text:?}"
+                        ));
+                    }
+                };
+                check_sqlite_text(path);
+                for (table_name, table) in tables {
+                    check_sqlite_text(table_name);
+                    check_sqlite_text(&table.ddl);
+                    for row in &table.rows {
+                        for (column, value) in row {
+                            check_sqlite_text(column);
+                            walk_strings(value, &mut check_sqlite_text);
+                        }
+                    }
+                }
+            }
             ChannelInput::ProbeResponse { response } => match response {
                 CapturedProbe::Subprocess {
                     program,
@@ -2415,4 +2438,361 @@ fn mod_channel_validates_payload_and_provider_paths() {
         err.contains("unknown variant `subagent_statusline`"),
         "expected unknown variant rejection, got: {err}"
     );
+}
+
+#[test]
+fn sqlite_channel_validates_schema_and_rejects_unbuildable_shapes() {
+    let valid = json!({
+        "adapter": "opencode",
+        "version": "2.5.1",
+        "scenario": "account_status",
+        "provenance": "synthetic",
+        "citation": "synthetic sqlite schema validation test",
+        "clock_epoch": "2026-10-09T12:00:00Z",
+        "workspace": "/workspace/sample",
+        "steps": [
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "sqlite",
+                    "root": "home",
+                    "path": ".local/share/opencode/opencode.db",
+                    "tables": {
+                        "items": {
+                            "ddl": "CREATE TABLE items (id TEXT PRIMARY KEY, count INTEGER, ratio REAL, note TEXT, data BLOB)",
+                            "rows": [
+                                {
+                                    "rowid": 5,
+                                    "id": "a",
+                                    "count": 42,
+                                    "ratio": 1.5,
+                                    "note": null,
+                                    "data": { "path": "{{workspace}}/file.rs", "tags": ["x"] }
+                                }
+                            ]
+                        },
+                        "empty_table": {
+                            "ddl": "CREATE TABLE empty_table (k TEXT PRIMARY KEY)",
+                            "rows": []
+                        }
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "card_present": false
+            }
+        ]
+    });
+    parse_value(&valid).expect("valid sqlite sample parses");
+
+    let mut default_root = valid.clone();
+    default_root["steps"][0]["channel"]
+        .as_object_mut()
+        .unwrap()
+        .remove("root");
+    let parsed_default = parse_value(&default_root).expect("sqlite step defaults root");
+    let Step::Input(input) = &parsed_default.steps[0] else {
+        panic!("expected input step");
+    };
+    assert!(matches!(
+        &input.channel,
+        ChannelInput::Sqlite {
+            root: FileRoot::ProviderHome,
+            ..
+        }
+    ));
+
+    let invalid_cases = [
+        (
+            "empty tables",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "db.sqlite",
+                "tables": {}
+            }),
+        ),
+        (
+            "parent traversal path",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "../escape.sqlite",
+                "tables": {
+                    "t": { "ddl": "CREATE TABLE t (a TEXT)", "rows": [] }
+                }
+            }),
+        ),
+        (
+            "empty ddl",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "db.sqlite",
+                "tables": {
+                    "t": { "ddl": "   ", "rows": [] }
+                }
+            }),
+        ),
+        (
+            "bad ddl syntax",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "db.sqlite",
+                "tables": {
+                    "t": { "ddl": "NOT VALID SQL", "rows": [] }
+                }
+            }),
+        ),
+        (
+            "ddl table name mismatch",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "db.sqlite",
+                "tables": {
+                    "expected_name": { "ddl": "CREATE TABLE other_name (a TEXT)", "rows": [] }
+                }
+            }),
+        ),
+        (
+            "multiple statements in ddl",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "db.sqlite",
+                "tables": {
+                    "t": { "ddl": "CREATE TABLE t (a TEXT); CREATE TABLE extra (b TEXT)", "rows": [] }
+                }
+            }),
+        ),
+        (
+            "unknown column in row",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "db.sqlite",
+                "tables": {
+                    "t": {
+                        "ddl": "CREATE TABLE t (a TEXT)",
+                        "rows": [{ "missing_col": "x" }]
+                    }
+                }
+            }),
+        ),
+        (
+            "boolean value in row",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "db.sqlite",
+                "tables": {
+                    "t": {
+                        "ddl": "CREATE TABLE t (a INTEGER)",
+                        "rows": [{ "a": true }]
+                    }
+                }
+            }),
+        ),
+        (
+            "non-integer rowid",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "db.sqlite",
+                "tables": {
+                    "t": {
+                        "ddl": "CREATE TABLE t (a TEXT)",
+                        "rows": [{ "rowid": "bad", "a": "x" }]
+                    }
+                }
+            }),
+        ),
+        (
+            "non-object row",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "db.sqlite",
+                "tables": {
+                    "t": {
+                        "ddl": "CREATE TABLE t (a TEXT)",
+                        "rows": [["not", "an", "object"]]
+                    }
+                }
+            }),
+        ),
+        (
+            "overflowing unsigned integer",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "db.sqlite",
+                "tables": {
+                    "t": {
+                        "ddl": "CREATE TABLE t (a INTEGER)",
+                        "rows": [{ "a": 18446744073709551615_u64 }]
+                    }
+                }
+            }),
+        ),
+    ];
+
+    for (label, channel) in invalid_cases {
+        let mut doc = valid.clone();
+        doc["steps"][0]["channel"] = channel;
+        assert!(
+            parse_value(&doc).is_err(),
+            "sqlite invalid case `{label}` must be rejected"
+        );
+    }
+}
+
+#[test]
+fn sanitization_scan_checks_sqlite_path_ddl_keys_and_nested_values() {
+    let base = json!({
+        "adapter": "opencode",
+        "version": "2.5.1",
+        "scenario": "account_status",
+        "provenance": "synthetic",
+        "citation": "synthetic sqlite sanitization test",
+        "clock_epoch": "2026-10-09T12:00:00Z",
+        "workspace": "/workspace/sample",
+        "steps": [
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "sqlite",
+                    "root": "home",
+                    "path": "state/opencode.db",
+                    "tables": {
+                        "items": {
+                            "ddl": "CREATE TABLE items (k TEXT, v TEXT)",
+                            "rows": [
+                                {
+                                    "k": "ok",
+                                    "v": {
+                                        "nested": "clean",
+                                        "patch": "@@ -1,2 +1,3 @@\n+line three\n"
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "card_present": false
+            }
+        ]
+    });
+    let clean = parse_value(&base).expect("clean sqlite sample parses");
+    check_sample_sanitization(&clean).expect("clean sqlite sample passes sanitization");
+
+    let dirty_cases = [
+        (
+            "path",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "tmp/Users/alice/opencode.db",
+                "tables": {
+                    "items": { "ddl": "CREATE TABLE items (k TEXT)", "rows": [] }
+                }
+            }),
+            "/Users/",
+        ),
+        (
+            "ddl",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "opencode.db",
+                "tables": {
+                    "items": {
+                        "ddl": "CREATE TABLE items (k TEXT DEFAULT '/home/alice/x')",
+                        "rows": []
+                    }
+                }
+            }),
+            "/home/",
+        ),
+        (
+            "row key",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "opencode.db",
+                "tables": {
+                    "items": {
+                        "ddl": "CREATE TABLE items (\"/tmp/col\" TEXT)",
+                        "rows": [{ "/tmp/col": "ok" }]
+                    }
+                }
+            }),
+            "/tmp/",
+        ),
+        (
+            "string value",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "opencode.db",
+                "tables": {
+                    "items": {
+                        "ddl": "CREATE TABLE items (k TEXT)",
+                        "rows": [{ "k": "alice@example.com" }]
+                    }
+                }
+            }),
+            "email",
+        ),
+        (
+            "nested json value",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "opencode.db",
+                "tables": {
+                    "items": {
+                        "ddl": "CREATE TABLE items (v TEXT)",
+                        "rows": [{ "v": { "auth": { "header": "Bearer secret-token" } } }]
+                    }
+                }
+            }),
+            "Bearer ",
+        ),
+        (
+            "nested json key",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "opencode.db",
+                "tables": {
+                    "items": {
+                        "ddl": "CREATE TABLE items (v TEXT)",
+                        "rows": [{ "v": { "/home/alice/project": 1 } }]
+                    }
+                }
+            }),
+            "/home/",
+        ),
+    ];
+
+    for (label, channel, expected_marker) in dirty_cases {
+        let mut doc = base.clone();
+        doc["steps"][0]["channel"] = channel;
+        let sample = parse_value(&doc).unwrap_or_else(|err| panic!("{label}: {err}"));
+        let err = check_sample_sanitization(&sample)
+            .expect_err(&format!("dirty sqlite `{label}` must fail sanitization"));
+        assert!(
+            err.contains(expected_marker),
+            "{label}: expected `{expected_marker}` in `{err}`"
+        );
+    }
 }

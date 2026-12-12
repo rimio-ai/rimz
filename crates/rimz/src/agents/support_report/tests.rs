@@ -17,7 +17,7 @@ use crate::agents::context::reading::{
     ChannelReadingShape, OccupancyMeasure, ReadingChannel, ReadingShapeMarker,
 };
 use crate::agents::registry::definition_by_kind;
-use crate::agents::samples::{Step, corpus, corpus_from};
+use crate::agents::samples::{Step, corpus, corpus_from, parse_sample};
 use crate::agents::state::AgentStatus;
 use crate::agents::support_catalog::{
     Area, CheckWitness, OBSERVATION_ELEMENTS, ObservationElement, ObservationUnsupportedReason,
@@ -14690,5 +14690,719 @@ fn context_reading_conformance_rejects_declaration_and_replay_mismatch() {
     assert!(
         err.contains("OccupancyOnly") && err.contains("paired"),
         "unexpected occupancy-only error: {err}"
+    );
+}
+
+#[test]
+fn replay_trace_is_deterministic_across_checked_in_corpus() {
+    let entries = corpus().expect("checked-in sample corpus loads");
+    assert!(!entries.is_empty());
+    for entry in &entries {
+        let first = super::collector::trace_sample(&entry.sample)
+            .unwrap_or_else(|err| panic!("first trace failed for {}: {err}", entry.path.display()));
+        let second = super::collector::trace_sample(&entry.sample).unwrap_or_else(|err| {
+            panic!("second trace failed for {}: {err}", entry.path.display())
+        });
+        assert_eq!(
+            first,
+            second,
+            "trace must be deterministic for {}",
+            entry.path.display()
+        );
+    }
+}
+
+#[test]
+fn replay_trace_captures_decoded_inputs_sidebar_rows_and_witnesses() {
+    let base = json!({
+        "adapter": "claude",
+        "version": "2.1.345",
+        "scenario": "turn_starts",
+        "provenance": "synthetic",
+        "citation": "synthetic replay trace sensitivity test",
+        "clock_epoch": "2026-10-09T12:00:00Z",
+        "workspace": "/workspace/sample",
+        "steps": [
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "UserPromptSubmit",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000009001",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "UserPromptSubmit",
+                        "prompt": "Explain the parser"
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "status": "running"
+            }
+        ]
+    });
+    let sample = parse_sample(&base.to_string()).expect("base sample parses");
+    let trace = super::collector::trace_sample(&sample).expect("base sample traces");
+    assert_eq!(trace.scenario, "turn_starts");
+    assert!(trace.unmet.is_empty());
+    assert_eq!(trace.inputs.len(), 1);
+    assert_eq!(trace.checkpoints.len(), 1);
+    assert_eq!(trace.checkpoints[0].rows.len(), 1);
+    assert!(
+        trace
+            .witnesses
+            .iter()
+            .any(|item| item.element_id == "state.turn_starts" && item.matched == vec![true])
+    );
+
+    let mut prompt_changed = base.clone();
+    prompt_changed["steps"][0]["channel"]["payload"]["prompt"] = json!("Different prompt");
+    let changed_sample =
+        parse_sample(&prompt_changed.to_string()).expect("prompt-changed sample parses");
+    let changed_trace =
+        super::collector::trace_sample(&changed_sample).expect("prompt-changed sample traces");
+    assert_ne!(
+        trace, changed_trace,
+        "changing prompt must change decoded input and projected SidebarRow"
+    );
+
+    let mut unused_file = base.clone();
+    unused_file["steps"].as_array_mut().unwrap().insert(
+        0,
+        json!({
+            "kind": "input",
+            "offset_ms": 0,
+            "channel": {
+                "type": "file",
+                "root": "provider_home",
+                "path": "unused.txt",
+                "content": "unused"
+            }
+        }),
+    );
+    let unused_sample = parse_sample(&unused_file.to_string()).expect("unused-file sample parses");
+    let unused_trace =
+        super::collector::trace_sample(&unused_sample).expect("unused-file sample traces");
+    assert_eq!(
+        trace, unused_trace,
+        "staging an unread file must not change the replay trace"
+    );
+
+    let mut unmet_doc = base;
+    unmet_doc["steps"][1] = json!({
+        "kind": "checkpoint",
+        "status": "idle"
+    });
+    let unmet_sample = parse_sample(&unmet_doc.to_string()).expect("unmet sample parses");
+    let unmet_trace = super::collector::trace_sample(&unmet_sample).expect("unmet sample traces");
+    assert_eq!(unmet_trace.unmet.len(), 1);
+    assert!(
+        unmet_trace
+            .witnesses
+            .iter()
+            .any(|item| item.element_id == "state.turn_starts" && item.matched == vec![false])
+    );
+    assert_ne!(trace, unmet_trace);
+}
+
+#[test]
+fn sqlite_step_builds_database_replaces_file_sets_mtime_expands_tokens_and_handles_traps() {
+    let grok_doc = json!({
+        "adapter": "grok",
+        "version": "2.0.15",
+        "scenario": "context_fill",
+        "provenance": "synthetic",
+        "citation": "synthetic grok ItemTable BLOB-as-TEXT and FK-off sqlite step test",
+        "clock_epoch": "2026-10-09T12:00:00Z",
+        "workspace": "/workspace/sample",
+        "steps": [
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "sqlite",
+                    "root": "provider_home",
+                    "path": "agent-host/sessions/00000000-0000-4000-8000-000000009002/session.sqlite",
+                    "tables": {
+                        "ItemTable": {
+                            "ddl": "CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)",
+                            "rows": [
+                                {
+                                    "key": "agentHost:turnModel",
+                                    "value": {
+                                        "parameters": [
+                                            { "id": "context", "value": "256k" }
+                                        ]
+                                    }
+                                }
+                            ]
+                        },
+                        "child_fk": {
+                            "ddl": "CREATE TABLE child_fk (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES missing_parent(id))",
+                            "rows": [
+                                {
+                                    "rowid": 7,
+                                    "id": "c1",
+                                    "parent_id": "dangling-fk"
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 500,
+                "channel": {
+                    "type": "hook",
+                    "event": "SessionStart",
+                    "payload": {
+                        "cwd": "/workspace/sample",
+                        "hookEventName": "session_start",
+                        "hook_event_name": "SessionStart",
+                        "permissionMode": "default",
+                        "permission_mode": "default",
+                        "sessionId": "00000000-0000-4000-8000-000000009002",
+                        "session_id": "00000000-0000-4000-8000-000000009002",
+                        "source": "new",
+                        "timestamp": "2026-10-09T12:00:00.500Z",
+                        "workspaceRoot": "/workspace/sample"
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "offset_ms": 600,
+                "reported_context_window": { "size": 256_000, "capacity": 256_000 }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 1000,
+                "channel": {
+                    "type": "sqlite",
+                    "root": "provider_home",
+                    "path": "agent-host/sessions/00000000-0000-4000-8000-000000009002/session.sqlite",
+                    "tables": {
+                        "ItemTable": {
+                            "ddl": "CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)",
+                            "rows": [
+                                {
+                                    "key": "agentHost:turnModel",
+                                    "value": {
+                                        "parameters": [
+                                            { "id": "context", "value": "512k" }
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 1100,
+                "channel": {
+                    "type": "hook",
+                    "event": "UserPromptSubmit",
+                    "payload": {
+                        "cwd": "/workspace/sample",
+                        "hookEventName": "user_prompt_submit",
+                        "hook_event_name": "UserPromptSubmit",
+                        "permissionMode": "default",
+                        "permission_mode": "default",
+                        "prompt": "Check context",
+                        "sessionId": "00000000-0000-4000-8000-000000009002",
+                        "session_id": "00000000-0000-4000-8000-000000009002",
+                        "timestamp": "2026-10-09T12:00:01.100Z",
+                        "workspaceRoot": "/workspace/sample"
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "offset_ms": 1200,
+                "reported_context_window": { "size": 512_000, "capacity": 512_000 }
+            }
+        ]
+    });
+    let grok_sample = parse_sample(&grok_doc.to_string()).expect("grok sqlite sample parses");
+    let grok_trace =
+        super::collector::trace_sample(&grok_sample).expect("grok sqlite sample replays");
+    assert!(
+        grok_trace.unmet.is_empty(),
+        "grok sqlite replacement and BLOB-declared TEXT must update reported_context_window: {:#?}",
+        grok_trace.unmet
+    );
+
+    let opencode_doc = json!({
+        "adapter": "opencode",
+        "version": "2.5.1",
+        "scenario": "account_status",
+        "provenance": "synthetic",
+        "citation": "synthetic opencode sqlite step token expansion and rowid test",
+        "clock_epoch": "2026-10-09T12:00:00Z",
+        "workspace": "/workspace/sample",
+        "steps": [
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "sqlite",
+                    "root": "home",
+                    "path": ".local/share/opencode/opencode.db",
+                    "tables": {
+                        "session_v2": {
+                            "ddl": "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)",
+                            "rows": [
+                                {
+                                    "id": "ses_sqlite_1",
+                                    "directory": "/workspace/sample",
+                                    "time_created": 1791547200000_i64,
+                                    "time_updated": 1791547201000_i64
+                                }
+                            ]
+                        },
+                        "session_message": {
+                            "ddl": "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES session_v2(id), type TEXT NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL)",
+                            "rows": [
+                                {
+                                    "rowid": 20,
+                                    "id": "msg_sqlite_2",
+                                    "session_id": "ses_sqlite_1",
+                                    "type": "assistant",
+                                    "time_created": 1791547200000_i64,
+                                    "data": {
+                                        "model": {
+                                            "id": "claude-sonnet-4-6",
+                                            "providerID": "opencode-go"
+                                        },
+                                        "cost": 0.042,
+                                        "tokens": {
+                                            "input": 1000,
+                                            "output": 200,
+                                            "cache": { "read": 1000, "write": 0 }
+                                        },
+                                        "time": {
+                                            "created": 1791547200000_i64,
+                                            "completed": 1791547201000_i64
+                                        },
+                                        "finish": "stop",
+                                        "content": [
+                                            {
+                                                "type": "text",
+                                                "text": "second by rowid"
+                                            }
+                                        ]
+                                    }
+                                },
+                                {
+                                    "rowid": 10,
+                                    "id": "msg_sqlite_1",
+                                    "session_id": "ses_sqlite_1",
+                                    "type": "assistant",
+                                    "time_created": 1791547200000_i64,
+                                    "data": {
+                                        "model": {
+                                            "id": "claude-sonnet-4-6",
+                                            "providerID": "opencode-go"
+                                        },
+                                        "cost": 0.042,
+                                        "tokens": {
+                                            "input": 1000,
+                                            "output": 200,
+                                            "cache": { "read": 1000, "write": 0 }
+                                        },
+                                        "time": {
+                                            "created": 1791547200000_i64,
+                                            "completed": 1791547201000_i64
+                                        },
+                                        "finish": "stop",
+                                        "content": [
+                                            {
+                                                "type": "text",
+                                                "text": "expanded {{workspace}}"
+                                            }
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 1000,
+                "channel": {
+                    "type": "hook",
+                    "event": "session_idle",
+                    "payload": {
+                        "session_id": "ses_sqlite_1",
+                        "directory": "/workspace/sample"
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "offset_ms": 2000,
+                "history_messages": [
+                    {
+                        "role": "assistant",
+                        "text": "expanded {{workspace}}"
+                    },
+                    {
+                        "role": "assistant",
+                        "text": "second by rowid"
+                    }
+                ]
+            }
+        ]
+    });
+    let opencode_sample =
+        parse_sample(&opencode_doc.to_string()).expect("opencode sqlite sample parses");
+    let opencode_trace =
+        super::collector::trace_sample(&opencode_sample).expect("opencode sqlite sample replays");
+    assert!(
+        opencode_trace.unmet.is_empty(),
+        "opencode sqlite token expansion, rowid tie-break, and history must match: {:#?}",
+        opencode_trace.unmet
+    );
+    let opencode_trace_again = super::collector::trace_sample(&opencode_sample)
+        .expect("opencode sqlite sample replays second time");
+    assert_eq!(opencode_trace, opencode_trace_again);
+
+    let staged_root = TempDir::new().unwrap();
+    let provider_home = staged_root.path().join("provider");
+    let fake_home = staged_root.path().join("home");
+    let staged_workspace = staged_root.path().join("workspace");
+    let mut staged_files = BTreeSet::new();
+    let expected_time: jiff::Timestamp = "2026-10-09T12:34:56Z".parse().unwrap();
+    super::collector::write_staged_sqlite(
+        crate::agents::samples::FileRoot::Home,
+        &provider_home,
+        &fake_home,
+        &staged_workspace,
+        "empty.sqlite",
+        &BTreeMap::new(),
+        expected_time,
+        &mut staged_files,
+    )
+    .expect("empty sqlite step writes a valid empty database file");
+    let db_path = fake_home.join("empty.sqlite");
+    let modified = fs::metadata(&db_path)
+        .expect("staged sqlite db metadata exists")
+        .modified()
+        .expect("staged sqlite db mtime readable");
+    let expected_system_time = std::time::SystemTime::UNIX_EPOCH
+        + std::time::Duration::new(
+            u64::try_from(expected_time.as_second()).unwrap(),
+            u32::try_from(expected_time.subsec_nanosecond()).unwrap(),
+        );
+    assert_eq!(modified, expected_system_time);
+    let conn =
+        rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("empty staged sqlite db opens read-only");
+    let table_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get(0))
+        .expect("querying sqlite_master on empty staged db");
+    assert_eq!(table_count, 0);
+}
+
+#[test]
+fn replay_trace_captures_routing_rest_mod_account_and_resolved_checkpoint_time() {
+    let ask_hook = json!({
+        "adapter": "claude",
+        "version": "2.1.345",
+        "scenario": "permission_waiting",
+        "provenance": "synthetic",
+        "citation": "synthetic hook routing and ask_kind trace test",
+        "clock_epoch": "2026-10-09T12:00:00Z",
+        "workspace": "/workspace/sample",
+        "steps": [
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "PermissionRequest",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000009101",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "PermissionRequest",
+                        "tool_name": "Bash",
+                        "tool_input": { "command": "ls" }
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "status": "waiting"
+            }
+        ]
+    });
+    let ask_trace =
+        super::collector::trace_sample(&parse_sample(&ask_hook.to_string()).unwrap()).unwrap();
+    let mut ask_no_cwd = ask_hook.clone();
+    ask_no_cwd["steps"][0]["channel"]["payload"]
+        .as_object_mut()
+        .unwrap()
+        .remove("cwd");
+    let ask_no_cwd_trace =
+        super::collector::trace_sample(&parse_sample(&ask_no_cwd.to_string()).unwrap()).unwrap();
+    assert_ne!(
+        ask_trace, ask_no_cwd_trace,
+        "dropping hook cwd must change HookStepTrace.routing.worktree_path"
+    );
+
+    let rest_base = |subagents: Value| {
+        json!({
+            "adapter": "antigravity",
+            "version": "1.5.29",
+            "scenario": "turn_ends",
+            "provenance": "synthetic",
+            "citation": "synthetic provider_rest variant trace test",
+            "clock_epoch": "2026-10-09T12:00:00Z",
+            "workspace": "/workspace/sample",
+            "steps": [
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "statusline",
+                        "payload": {
+                            "conversation_id": "00000000-0000-4000-8000-000000009102",
+                            "agent_state": "idle",
+                            "task_count": 0,
+                            "tool_confirmation_pending": false,
+                            "subagents": subagents
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "card_present": false
+                }
+            ]
+        })
+    };
+    let rest_complete =
+        super::collector::trace_sample(&parse_sample(&rest_base(json!([])).to_string()).unwrap())
+            .unwrap();
+    let rest_foreground = super::collector::trace_sample(
+        &parse_sample(&rest_base(json!([{ "id": "s1", "status": "running" }])).to_string())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_ne!(
+        rest_complete, rest_foreground,
+        "ProviderRest::Complete vs ProviderRest::Foreground must differ in trace"
+    );
+
+    let mod_base = json!({
+        "adapter": "claude",
+        "version": "2.1.345",
+        "scenario": "native_subagent",
+        "provenance": "synthetic",
+        "citation": "synthetic mod report trace test",
+        "clock_epoch": "2026-10-09T12:00:00Z",
+        "workspace": "/workspace/sample",
+        "steps": [
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "mod",
+                    "payload": {
+                        "v": "1.2.0",
+                        "event": "turn.step",
+                        "session_id": "00000000-0000-4000-8000-000000009103",
+                        "step": { "model": "claude-opus-4-6" },
+                        "usage": { "context": { "tokens": 12000 } }
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "card_present": false
+            }
+        ]
+    });
+    let mod_trace =
+        super::collector::trace_sample(&parse_sample(&mod_base.to_string()).unwrap()).unwrap();
+    let mut mod_empty = mod_base.clone();
+    mod_empty["steps"][0]["channel"]["payload"] = json!({});
+    let mod_empty_trace =
+        super::collector::trace_sample(&parse_sample(&mod_empty.to_string()).unwrap()).unwrap();
+    assert_ne!(
+        mod_trace, mod_empty_trace,
+        "emptying mod payload so observe_mod_report returns None must change trace"
+    );
+    let mut mod_version_changed = mod_base;
+    mod_version_changed["steps"][0]["channel"]["payload"]["v"] = json!("1");
+    let mod_version_trace =
+        super::collector::trace_sample(&parse_sample(&mod_version_changed.to_string()).unwrap())
+            .unwrap();
+    assert_ne!(
+        mod_trace, mod_version_trace,
+        "changing mod_version must change ModStepTrace.report"
+    );
+
+    let opencode_provider = |provider_id: &str| {
+        json!({
+            "adapter": "opencode",
+            "version": "2.5.1",
+            "scenario": "turn_starts",
+            "provenance": "synthetic",
+            "citation": "synthetic delegated used_provider trace test",
+            "clock_epoch": "2026-10-09T12:00:00Z",
+            "workspace": "/workspace/sample",
+            "steps": [
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "sqlite",
+                        "root": "home",
+                        "path": ".local/share/opencode/opencode.db",
+                        "tables": {
+                            "session_message": {
+                                "ddl": "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL)",
+                                "rows": [
+                                    {
+                                        "id": "msg_1",
+                                        "session_id": "ses_1",
+                                        "type": "assistant",
+                                        "time_created": 1791547200000_i64,
+                                        "data": {
+                                            "model": { "id": "m1", "providerID": provider_id }
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "card_present": false
+                }
+            ]
+        })
+    };
+    let oc_full = super::collector::trace_sample(
+        &parse_sample(&opencode_provider("opencode").to_string()).unwrap(),
+    )
+    .unwrap();
+    let oc_cut =
+        super::collector::trace_sample(&parse_sample(&opencode_provider("o").to_string()).unwrap())
+            .unwrap();
+    assert_ne!(
+        oc_full, oc_cut,
+        "shortening OpenCode data.model.providerID must change CheckpointTrace.account"
+    );
+
+    let pi_provider = |provider_id: &str| {
+        json!({
+            "adapter": "pi",
+            "version": "1.9.1",
+            "scenario": "turn_starts",
+            "provenance": "synthetic",
+            "citation": "synthetic pi used_provider trace test",
+            "clock_epoch": "2026-10-09T12:00:00Z",
+            "workspace": "/workspace/sample",
+            "steps": [
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "session_file",
+                        "path": "sessions/s1.jsonl",
+                        "rows": [
+                            {
+                                "type": "session",
+                                "version": 3,
+                                "id": "s1",
+                                "timestamp": "2026-10-09T12:00:00Z",
+                                "cwd": "/workspace/sample"
+                            },
+                            {
+                                "type": "message",
+                                "timestamp": "2026-10-09T12:00:01Z",
+                                "message": {
+                                    "role": "assistant",
+                                    "provider": provider_id
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "card_present": false
+                }
+            ]
+        })
+    };
+    let pi_full = super::collector::trace_sample(
+        &parse_sample(&pi_provider("anthropic").to_string()).unwrap(),
+    )
+    .unwrap();
+    let pi_cut =
+        super::collector::trace_sample(&parse_sample(&pi_provider("a").to_string()).unwrap())
+            .unwrap();
+    assert_ne!(
+        pi_full, pi_cut,
+        "shortening Pi session_file message.provider must change CheckpointTrace.account"
+    );
+
+    let offset_two_steps = json!({
+        "adapter": "claude",
+        "version": "2.1.345",
+        "scenario": "turn_starts",
+        "provenance": "synthetic",
+        "citation": "synthetic resolved checkpoint time trace test",
+        "clock_epoch": "2026-10-09T12:00:00Z",
+        "workspace": "/workspace/sample",
+        "steps": [
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "file",
+                    "path": "a.txt",
+                    "content": "a"
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 2500,
+                "channel": {
+                    "type": "file",
+                    "path": "b.txt",
+                    "content": "b"
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "card_present": false
+            }
+        ]
+    });
+    let trace_two =
+        super::collector::trace_sample(&parse_sample(&offset_two_steps.to_string()).unwrap())
+            .unwrap();
+    assert_eq!(trace_two.checkpoints[0].resolved_offset_ms, 2500);
+    let mut offset_one_step = offset_two_steps;
+    offset_one_step["steps"].as_array_mut().unwrap().remove(1);
+    let trace_one =
+        super::collector::trace_sample(&parse_sample(&offset_one_step.to_string()).unwrap())
+            .unwrap();
+    assert_eq!(trace_one.checkpoints[0].resolved_offset_ms, 0);
+    assert_ne!(
+        trace_two, trace_one,
+        "dropping a step that shifts a checkpoint's resolved evaluation time must change trace"
     );
 }

@@ -50,6 +50,17 @@ pub(super) enum UsedProvider {
     Silent,
 }
 
+#[cfg(test)]
+impl UsedProvider {
+    pub(super) fn into_trace_tuple(self) -> (&'static str, Option<String>) {
+        match self {
+            Self::Named(provider) => ("named", Some(provider)),
+            Self::Fallback(provider) => ("fallback", Some(provider)),
+            Self::Silent => ("silent", None),
+        }
+    }
+}
+
 impl UsedProvider {
     pub(super) fn provider(&self) -> Option<&str> {
         match self {

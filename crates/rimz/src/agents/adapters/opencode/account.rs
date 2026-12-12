@@ -25,6 +25,11 @@ pub(super) fn probe(login_env: &BTreeMap<String, String>) -> crate::agents::acco
     crate::agents::delegated_account::probe_account(&config(login_env))
 }
 
+#[cfg(test)]
+pub(super) fn used_provider(login_env: &BTreeMap<String, String>) -> UsedProvider {
+    database::latest_message_provider(login_env).map_or(UsedProvider::Silent, UsedProvider::Named)
+}
+
 pub(super) fn probe_usage(
     login_env: &BTreeMap<String, String>,
     sub_provider: Option<&str>,
