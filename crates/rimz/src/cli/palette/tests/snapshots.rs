@@ -66,7 +66,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 171);
+    assert_eq!(expected_pairs.len(), 172);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -895,8 +895,10 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
     for no_color in [false, true] {
         let new_here = render_fixture_buffer(fixture("actions_new_here"), FixtureSize::L, no_color);
         let cont = render_fixture_buffer(fixture("actions_continue"), FixtureSize::L, no_color);
-        let cont_fresh =
+        let cont_fresh_l =
             render_fixture_buffer(fixture("actions_continue_fresh"), FixtureSize::L, no_color);
+        let cont_fresh_s =
+            render_fixture_buffer(fixture("actions_continue_fresh"), FixtureSize::S, no_color);
         let solo_l = render_fixture_buffer(fixture("actions_solo_muted"), FixtureSize::L, no_color);
         let solo_s = render_fixture_buffer(fixture("actions_solo_muted"), FixtureSize::S, no_color);
         let all_live =
@@ -909,7 +911,8 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         if no_color {
             assert_all_reset(&new_here);
             assert_all_reset(&cont);
-            assert_all_reset(&cont_fresh);
+            assert_all_reset(&cont_fresh_l);
+            assert_all_reset(&cont_fresh_s);
             assert_all_reset(&solo_l);
             assert_all_reset(&solo_s);
             assert_all_reset(&all_live);
@@ -932,18 +935,26 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             );
             assert_eq!(cont[(cont_footer_x, 29)].fg, accent);
 
-            let fresh_notice_x = find_substring_x(&cont_fresh, 28, "⚠");
-            assert_eq!(cont_fresh[(fresh_notice_x, 28)].fg, warn);
-            let fresh_hdr_y = (3..cont_fresh.area.height)
-                .find(|&row| row_text(&cont_fresh, row).contains("STARTED FRESH"))
-                .expect("actions_continue_fresh must render STARTED FRESH header");
-            let fresh_hdr_x = find_substring_x(&cont_fresh, fresh_hdr_y, "STARTED FRESH");
-            assert!(
-                cont_fresh[(fresh_hdr_x, fresh_hdr_y)]
-                    .modifier
-                    .contains(Modifier::BOLD)
-            );
-            assert_eq!(cont_fresh[(fresh_hdr_x, fresh_hdr_y)].fg, warn);
+            for (cont_fresh, notice_y, footer_y) in
+                [(&cont_fresh_l, 28, 29), (&cont_fresh_s, 14, 15)]
+            {
+                let fresh_notice_x = find_substring_x(cont_fresh, notice_y, "⚠");
+                assert_eq!(cont_fresh[(fresh_notice_x, notice_y)].fg, warn);
+                let fresh_hdr_y = (2..cont_fresh.area.height)
+                    .find(|&row| row_text(cont_fresh, row).contains("STARTED FRESH"))
+                    .expect("actions_continue_fresh must render STARTED FRESH header");
+                let fresh_hdr_x = find_substring_x(cont_fresh, fresh_hdr_y, "STARTED FRESH");
+                assert!(
+                    cont_fresh[(fresh_hdr_x, fresh_hdr_y)]
+                        .modifier
+                        .contains(Modifier::BOLD)
+                );
+                assert_eq!(cont_fresh[(fresh_hdr_x, fresh_hdr_y)].fg, warn);
+                let fresh_warn_x = find_substring_x(cont_fresh, fresh_hdr_y + 1, "⚠");
+                assert_eq!(cont_fresh[(fresh_warn_x, fresh_hdr_y + 1)].fg, warn);
+                let fresh_footer_x = find_substring_x(cont_fresh, footer_y, "nothing to run");
+                assert_eq!(cont_fresh[(fresh_footer_x, footer_y)].fg, muted);
+            }
 
             let solo_row_x = find_substring_x(&solo_l, 5, "Continue its cohort");
             assert_eq!(solo_l[(0, 5)].symbol(), "▶");

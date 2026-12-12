@@ -11,7 +11,6 @@ use crate::cli::palette::Mode;
 use crate::cli::palette::actions::{
     CardActionsState, CardPlace, ContinueStatus, TeamSeatLoadState,
 };
-use crate::cli::palette::launch::FreshSeatStart;
 use crate::cli::palette::model::{
     CommandGroup, Effect, Entry, LaunchFailure, PaletteState, SelectedNewRow,
 };
@@ -556,8 +555,6 @@ fn render_agent_details(
     }
     if let Some(failure) = state.launch_failure() {
         render_launch_failure_block(buf, cur, failure, theme);
-    } else if let Some(report) = state.continue_fresh_report() {
-        render_fresh_starts_block(buf, cur, &report.fresh_starts, theme);
     }
 }
 
@@ -773,47 +770,7 @@ fn render_launch_failure_block(
         None => "LAUNCH FAILED".to_owned(),
     };
     cur.text_line(buf, &header, theme.alarm_header());
-    if failure.fresh_starts.is_empty() {
-        cur.wrapped_head(buf, &failure.detail, theme.body(), theme.muted());
-        return;
-    }
-    let fresh_detail = failure
-        .fresh_starts
-        .iter()
-        .map(FreshSeatStart::notice_line)
-        .collect::<Vec<_>>()
-        .join("\n");
-    let fresh_lines = wrap_lines(&fresh_detail, cur.inner_w);
-    let remaining = usize::from(cur.bottom.saturating_sub(cur.y));
-    let reserve = if remaining > 3 {
-        (fresh_lines.len() + 2).min(remaining - 2)
-    } else {
-        0
-    };
-    let saved_bottom = cur.bottom;
-    cur.bottom = cur.bottom.saturating_sub(reserve as u16);
     cur.wrapped_head(buf, &failure.detail, theme.body(), theme.muted());
-    cur.bottom = saved_bottom;
-    render_fresh_starts_block(buf, cur, &failure.fresh_starts, theme);
-}
-
-fn render_fresh_starts_block(
-    buf: &mut Buffer,
-    cur: &mut PaneCursor,
-    fresh_starts: &[FreshSeatStart],
-    theme: &PaletteTheme,
-) {
-    if fresh_starts.is_empty() {
-        return;
-    }
-    cur.rule(buf, theme);
-    cur.text_line(buf, "STARTED FRESH", theme.warn_header());
-    let detail = fresh_starts
-        .iter()
-        .map(FreshSeatStart::notice_line)
-        .collect::<Vec<_>>()
-        .join("\n");
-    cur.wrapped_head(buf, &detail, theme.body(), theme.muted());
 }
 
 fn render_preview_error_detail(

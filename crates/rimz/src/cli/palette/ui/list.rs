@@ -7,14 +7,14 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{
     FrameView, PaletteTheme, StyledSeg, put_char, put_highlighted, put_str, put_styled_segments,
-    put_truncated, wrap_lines,
+    put_truncated, render_scroll_gutter, wrap_lines,
 };
 use crate::cli::palette::Mode;
 use crate::cli::palette::actions::CardActionsState;
 use crate::cli::palette::launch::{Profile, RecentDisplay, RecentRow, Team};
 use crate::cli::palette::model::{
     Candidate, CommandGroup, Entry, LaunchAskState, LaunchRefusedState, ListMessageTone,
-    MatchField, MatchHighlight, NewRowRef, NewSection, PaletteState,
+    MatchField, MatchHighlight, NewRowRef, NewSection, PaletteState, StartedFreshState,
 };
 use crate::cli::palette::picker::{ModelTag, PickerDisplayRow, PickerView};
 use crate::cli::palette::score::{
@@ -1644,6 +1644,80 @@ pub(super) fn render_launch_refused(
         &rows,
         refused.selected,
         &mut refused.scroll,
+        theme,
+    );
+}
+
+enum StartedFreshLine {
+    Header,
+    First(String),
+    Continuation(String),
+}
+
+pub(super) fn render_started_fresh(
+    buf: &mut Buffer,
+    area: Rect,
+    fresh: &mut StartedFreshState,
+    theme: &PaletteTheme,
+) {
+    let viewport_h = usize::from(area.height);
+    fresh.last_viewport_height = viewport_h;
+    if viewport_h == 0 || area.width < 4 {
+        fresh.last_total_lines = 0;
+        return;
+    }
+    let content_w = usize::from(area.width).saturating_sub(3).max(1);
+    let body_w = content_w.saturating_sub(2).max(1);
+    let mut lines = vec![StartedFreshLine::Header];
+    for seat in &fresh.fresh_starts {
+        for (idx, wrapped) in wrap_lines(&seat.notice_line(), body_w)
+            .into_iter()
+            .enumerate()
+        {
+            if idx == 0 {
+                lines.push(StartedFreshLine::First(wrapped));
+            } else {
+                lines.push(StartedFreshLine::Continuation(wrapped));
+            }
+        }
+    }
+    let total = lines.len();
+    fresh.last_total_lines = total;
+    fresh.scroll.clamp(total, viewport_h);
+    let x = area.x + 1;
+    let body_x = x + 2;
+    for (row_idx, line) in lines
+        .iter()
+        .skip(fresh.scroll.offset)
+        .take(viewport_h)
+        .enumerate()
+    {
+        let y = area.y + row_idx as u16;
+        match line {
+            StartedFreshLine::Header => {
+                put_str(
+                    buf,
+                    x,
+                    y,
+                    x + content_w as u16,
+                    "STARTED FRESH",
+                    theme.warn_header(),
+                );
+            }
+            StartedFreshLine::First(text) => {
+                put_str(buf, x, y, body_x, "⚠ ", theme.warn());
+                put_str(buf, body_x, y, body_x + body_w as u16, text, theme.body());
+            }
+            StartedFreshLine::Continuation(text) => {
+                put_str(buf, body_x, y, body_x + body_w as u16, text, theme.body());
+            }
+        }
+    }
+    render_scroll_gutter(
+        buf,
+        area,
+        fresh.scroll.can_up(),
+        fresh.scroll.can_down(total, viewport_h),
         theme,
     );
 }

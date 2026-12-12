@@ -868,7 +868,7 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
     },
     PaletteFixture {
         name: "actions_continue_fresh",
-        sizes: &[FixtureSize::L],
+        sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: true,
         build: build_actions_continue_fresh,
     },
@@ -3693,10 +3693,16 @@ fn build_actions_continue_fresh() -> PaletteState {
     };
     state.begin_launch(pending.summary);
     state.finish_launch(LaunchChildOutcome::ContinueStartedFresh {
-        fresh_starts: vec![FreshSeatStart {
-            seat: "forge.reviewer".to_owned(),
-            reason: "nothing to resume for `forge.reviewer` in worktree `palette-seams`; launch without `--continue` to start a new session".to_owned(),
-        }],
+        fresh_starts: vec![
+            FreshSeatStart {
+                seat: "forge.scout".to_owned(),
+                reason: "no resumable session".to_owned(),
+            },
+            FreshSeatStart {
+                seat: "forge.reviewer".to_owned(),
+                reason: "nothing to resume for `forge.reviewer` in worktree `palette-seams`; launch without `--continue` to start a new session".to_owned(),
+            },
+        ],
     });
     state
 }

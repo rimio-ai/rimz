@@ -570,12 +570,16 @@ impl LoopDriver {
                             Timestamp::now(),
                         );
                     }
-                    if !(was_declining && matches!(outcome, LaunchChildOutcome::Declined)) {
+                    if !(was_declining
+                        && !state.is_launching()
+                        && matches!(outcome, LaunchChildOutcome::Declined))
+                    {
                         self.apply_launch_outcome(state, outcome);
                     }
                 }
             }
-        } else if !running.is_declining() && state.launch_ask().is_none() {
+        } else if (!running.is_declining() || state.is_launching()) && state.launch_ask().is_none()
+        {
             let elapsed = running.elapsed();
             let tick_nanos = crate::cli::spinner::SPINNER_TICK.as_nanos().max(1);
             let frame = (elapsed.as_nanos() / tick_nanos) as usize;
