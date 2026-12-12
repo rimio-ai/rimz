@@ -302,6 +302,64 @@ fn supervised_term_thaws_before_delivering_the_signal() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn signal_process_term_thaws_live_scope_and_skips_non_live() {
+    let dir = tempfile::tempdir().unwrap();
+    let uid = nix::unistd::Uid::current().as_raw();
+    let scope = crate::proc::cgroup::ScopePath::from_cgroup(
+        dir.path(),
+        &format!(
+            "0::/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/rimz-agent-term.scope"
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(scope.as_path()).unwrap();
+    let freeze = scope.as_path().join("cgroup.freeze");
+    std::fs::write(&freeze, "1").unwrap();
+
+    for liveness in [
+        crate::proc::ProcessLiveness::Dead,
+        crate::proc::ProcessLiveness::ForeignNamespace,
+    ] {
+        let signaled = signal_process_term_with(
+            42,
+            liveness,
+            |_| panic!("non-live process ({liveness:?}) must not resolve scope"),
+            |_| panic!("non-live process ({liveness:?}) must not be signaled"),
+        );
+        assert!(
+            !signaled,
+            "expected false for non-live process ({liveness:?})"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&freeze).unwrap(),
+            "1",
+            "non-live process ({liveness:?}) must leave scope frozen"
+        );
+    }
+
+    let mut observed_pid = None;
+    let signaled = signal_process_term_with(
+        42,
+        crate::proc::ProcessLiveness::Live,
+        |pid| {
+            assert_eq!(pid, 42);
+            Some(scope.clone())
+        },
+        |pid| {
+            observed_pid = Some(pid);
+            let state = std::fs::read_to_string(&freeze).unwrap();
+            assert_eq!(
+                state, "0",
+                "signal_process_term must thaw live scope before SIGTERM (got {state:?})"
+            );
+        },
+    );
+    assert!(signaled);
+    assert_eq!(observed_pid, Some(42));
+}
+
+#[test]
 fn supervised_child_signals_stop_running_children() {
     for signal in [
         SupervisedChild::signal_term as fn(&mut SupervisedChild),
