@@ -83,16 +83,13 @@ pub fn serve(
         input,
         runner,
     });
-    #[cfg(unix)]
-    {
-        let server = Arc::clone(&server);
-        let signals = vec![signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM];
-        if let Err(err) = crate::child_process::register_signal_wake(signals, move |_| {
-            server.calls.close();
-            std::process::exit(0);
-        }) {
-            tracing::warn!(%err, "rimz mcp serve: SIGINT and SIGTERM will not end the server");
-        }
+    let signal_server = Arc::clone(&server);
+    let signals = vec![signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM];
+    if let Err(err) = crate::child_process::register_signal_wake(signals, move |_| {
+        signal_server.calls.close();
+        std::process::exit(0);
+    }) {
+        tracing::warn!(%err, "rimz mcp serve: SIGINT and SIGTERM will not end the server");
     }
     if followed {
         server.send(&json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
