@@ -636,7 +636,7 @@ impl ProcFixture {
             .unwrap_or(StdioTerminal::Terminal)
     }
 
-    fn in_pane_agent(&self, kind: &str, root: u32) -> Option<InPaneAgentProcess> {
+    fn in_pane_agent(&self, kind: &str, root: u32) -> Option<HostedAgentProcess> {
         in_pane_agent_process_for_root_with(
             kind,
             root,
