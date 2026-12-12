@@ -105,7 +105,11 @@ pub(crate) fn touch_tool_clock(
     let Some(mut record) = read_one(path.clone()) else {
         return Ok(());
     };
-    record.tool_at = record.tool_at.max(Some(observed_at));
+    let next = record.tool_at.max(Some(observed_at));
+    if next == record.tool_at {
+        return Ok(());
+    }
+    record.tool_at = next;
     atomic::write_temp_then_rename_cache(&path, &record)
 }
 
