@@ -1301,3 +1301,65 @@ fn git_command_resolves_per_frame_path() {
     assert_eq!(PathBuf::from(first), git_a);
     assert_eq!(PathBuf::from(second), git_b);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn process_group_has_env_matches_live_group_member_only() {
+    use std::os::unix::process::CommandExt as _;
+
+    let key = "RIMZ_TEST_GROUP_MARKER";
+    let value = format!("marker-{}", std::process::id());
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .env(key, &value)
+        .process_group(0)
+        .spawn()
+        .expect("spawn sleeping process-group leader");
+    let pid = child.id();
+
+    let matched = process_group_has_env(pid, key, &value);
+    let wrong_value = process_group_has_env(pid, key, "wrong-marker");
+    let absent_group = process_group_has_env(i32::MAX as u32, key, &value);
+
+    let _ = child.kill();
+    let _ = child.wait();
+
+    assert!(
+        matched,
+        "expected live group {pid} with {key}={value} to match"
+    );
+    assert!(
+        !wrong_value,
+        "expected live group {pid} not to match wrong value"
+    );
+    assert!(
+        !absent_group,
+        "expected absent group not to match {key}={value}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn exe_path_reports_deleted_flag_after_binary_unlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let copy = std::fs::canonicalize(dir.path()).unwrap().join("sleep");
+    let source = crate::utils::env::which("sleep").expect("locate sleep binary");
+    std::fs::copy(&source, &copy).expect("copy sleep binary");
+
+    let mut child = std::process::Command::new(&copy)
+        .arg("30")
+        .spawn()
+        .expect("spawn copied sleep binary");
+    let pid = child.id();
+
+    let before = exe_path(pid);
+    let remove_res = std::fs::remove_file(&copy);
+    let after = exe_path(pid);
+
+    let _ = child.kill();
+    let _ = child.wait();
+
+    remove_res.expect("unlink copied sleep binary");
+    assert_eq!(before, Some((copy.clone(), false)));
+    assert_eq!(after, Some((copy, true)));
+}
