@@ -41,7 +41,7 @@ fn launch_chrome_excludes_every_agents_subcommand_and_alias_except_launch() {
     assert_eq!(
         cases
             .iter()
-            .map(|(command, _)| (command, rimz::command_is_launch_chrome(command)))
+            .map(|(command, _)| (command, rimz::pane::command_is_launch_chrome(command)))
             .collect::<Vec<_>>(),
         cases
             .iter()
