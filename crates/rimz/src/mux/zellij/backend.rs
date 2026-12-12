@@ -413,6 +413,7 @@ impl ZellijBackend {
         pane: &PaneId,
         timeout: Duration,
     ) -> Result<(u64, Option<String>, Vec<RawListedPane>)> {
+        ensure_pane_backend(pane, MuxName::Zellij)?;
         let pane_id = ZellijPaneId::terminal_id_of(pane).ok_or_else(|| {
             output_error(format!("target pane `{pane}` has no numeric Zellij id"))
         })?;
@@ -1954,6 +1955,7 @@ impl MuxBackend for ZellijBackend {
         name: &str,
         intent: TabNameIntent,
     ) -> Result<()> {
+        ensure_pane_backend(anchor, MuxName::Zellij)?;
         let rename = |owners: Option<&mut BTreeMap<u64, TabOwnerRecord>>| {
             let (tab_id, current, listed) =
                 self.tab_for_pane_within(session, anchor, super::super::TAB_RENAME_TIMEOUT)?;
@@ -2031,9 +2033,7 @@ impl MuxBackend for ZellijBackend {
     }
 
     fn close_pane(&self, session: &str, pane: &PaneId) -> Result<()> {
-        let target = ZellijPaneId::try_from(pane)
-            .map_err(output_error)?
-            .action_target();
+        let target = zellij_action_target(pane)?;
         self.zellij_action(session)
             .args(["close-pane".to_owned(), "--pane-id".to_owned(), target])
             .run()
