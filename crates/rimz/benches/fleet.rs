@@ -536,6 +536,14 @@ fn bench_concurrent_fanout(
             let hidden_locks: u64 = report.hidden.iter().map(|thread| thread.views_locks).sum();
             let events: u64 = report.hidden.iter().map(|thread| thread.events_takes).sum();
             let hidden_paints: usize = report.hidden.iter().map(|thread| thread.paints).sum();
+            let hidden_pub_wakes: u64 = report
+                .hidden
+                .iter()
+                .map(|thread| thread.publication_wakes)
+                .sum();
+            let hidden_backstops: u64 = report.hidden.iter().map(|thread| thread.backstops).sum();
+            let window_secs = report.window.as_secs_f64();
+            let hidden_panes = report.hidden.len() as f64;
             let paint_label = if report.last_mirror_latency.is_some() {
                 "watched_paint_ms"
             } else {
@@ -551,17 +559,26 @@ fn bench_concurrent_fanout(
             writeln!(
                 std::io::stderr(),
                 concat!(
-                    "{}: publications={} ",
+                    "{}: publications={} window_s={:.3} ",
                     "attach_cpu_us_per_publication={:.1} hidden_cpu_us_per_publication={:.1} ",
-                    "watched_cpu_us_per_publication={:.1} {}{} {} ",
+                    "watched_cpu_us_per_publication={:.1} publisher_cpu_us_per_publication={:.1} ",
+                    "hidden_pub_wakes_per_pane_s={:.3} hidden_backstops_per_pane_s={:.3} ",
+                    "hidden_pub_wakes={} hidden_backstops={} ",
+                    "{}{} {} ",
                     "reveal_ms={:.3} views_locks_hidden={} ",
                     "views_locks_total={} events_takes_hidden={} hidden_paints={}",
                 ),
                 label,
                 report.publications,
+                window_secs,
                 (hidden_cpu + report.watched.cpu_us) as f64 / publications,
                 hidden_cpu as f64 / publications,
                 report.watched.cpu_us as f64 / publications,
+                report.publisher_cpu_us as f64 / publications,
+                hidden_pub_wakes as f64 / (hidden_panes * window_secs),
+                hidden_backstops as f64 / (hidden_panes * window_secs),
+                hidden_pub_wakes,
+                hidden_backstops,
                 latency,
                 mirrors,
                 lateness,

@@ -580,13 +580,14 @@ impl IdleCycleFixture {
             ..Default::default()
         }));
         let mut subscriptions = BTreeMap::new();
-        let mut receivers = Vec::new();
+        let mut receiver_map = BTreeMap::new();
         for index in 0..subscribers {
-            let (wake, receiver) = std::sync::mpsc::sync_channel(1);
-            receivers.push(receiver);
+            let (wake, receiver) = std::sync::mpsc::sync_channel(64);
             let instance_id = SidebarInstanceId::new();
+            let key = instance_id.as_str().to_owned();
+            receiver_map.insert(key.clone(), receiver);
             subscriptions.insert(
-                instance_id.as_str().to_owned(),
+                key,
                 Subscriber {
                     mirror_offer: Arc::default(),
                     instance_id,
@@ -600,6 +601,7 @@ impl IdleCycleFixture {
                 },
             );
         }
+        let receivers: Vec<_> = receiver_map.into_values().collect();
         Self {
             worker,
             sink: ResultSink::shared(Arc::new(Mutex::new(subscriptions)), host_data),
@@ -751,15 +753,15 @@ impl IdleCycleFixture {
             pane.metrics.rss_kb = Some(1024);
             pane.metrics.io_bps = Some(0);
         }
-        self.run_cycle();
-        for renderer in &mut self.renderers {
-            renderer.bench_frame_timing(false);
-            renderer.bench_frame_timing(false);
-        }
+        self.run_cycle_driving(true);
     }
 
     /// Fold without production; count clock-only replays unless renderer application is enabled.
     pub fn run_cycle(&mut self) -> usize {
+        self.run_cycle_driving(false)
+    }
+
+    fn run_cycle_driving(&mut self, time_frames: bool) -> usize {
         // A stamp ahead of the clock keeps production not-due however long the fold takes.
         self.worker.producer_cadence.last_attempt =
             Some(Instant::now() + Duration::from_secs(3600));
@@ -801,13 +803,24 @@ impl IdleCycleFixture {
             }
             cursor.revision = views.revision;
         }
-        for renderer in &mut self.renderers {
+        for (renderer, receiver) in self.renderers.iter_mut().zip(&self.receivers) {
+            let mut woken = false;
+            while receiver.try_recv().is_ok() {
+                woken = true;
+            }
+            if !woken {
+                continue;
+            }
             let before = renderer.views.mirror().now;
             renderer.on_snapshot();
             assert!(
                 renderer.views.mirror().now >= before,
                 "renderer clock never regresses"
             );
+            if time_frames {
+                renderer.bench_frame_timing(false);
+                renderer.bench_frame_timing(false);
+            }
         }
         unchanged
     }
