@@ -28,10 +28,9 @@ pub struct LaunchSelection {
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "{ENV_SERVE} entry `{0}` is not a RimZ capability (rimz-lsp, rimz-shell, rimz-watch, \
-     rimz-subagents, rimz-agents, rimz-teams, rimz-workflow, rimz-loop, rimz-message, rimz-ask, \
-     rimz-control, rimz-notes, rimz-blackboard, rimz-submit) with an optional `:always` or \
-     `:deferred`, named once"
+    "{ENV_SERVE} entry `{0}` is not a RimZ capability ({names}) with an optional `:always` or \
+     `:deferred`, named once",
+    names = Capability::ALL.map(Capability::name).join(", ")
 )]
 pub struct LaunchEnvErr(String);
 
