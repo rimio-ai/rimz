@@ -853,3 +853,73 @@ fn spawn_detached_reaped_as_agent_counts_spawn() {
         "spawn_detached_reaped_as_agent must record one spawn (got {delta})"
     );
 }
+
+#[test]
+fn reaper_loop_blocks_when_idle_and_paces_disconnect_drain() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    let poll_interval = Duration::from_millis(10);
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let idle_transitions = Arc::new(AtomicUsize::new(0));
+    let (tx, rx) = mpsc::channel();
+    let ticks_bg = Arc::clone(&ticks);
+    let idle_bg = Arc::clone(&idle_transitions);
+
+    let handle = std::thread::spawn(move || {
+        reaper_loop_with(rx, poll_interval, |pending_len| {
+            ticks_bg.fetch_add(1, Ordering::SeqCst);
+            if pending_len == 0 {
+                idle_bg.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+    });
+
+    std::thread::sleep(Duration::from_millis(100));
+    let idle_ticks = ticks.load(Ordering::SeqCst);
+    assert_eq!(
+        idle_ticks, 0,
+        "idle reaper must block on recv with zero wakeups (got {idle_ticks})"
+    );
+
+    let fast = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+    let fast_pid = fast.id();
+    tx.send(fast).unwrap();
+    wait_until_reaped(fast_pid);
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    while idle_transitions.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        idle_transitions.load(Ordering::SeqCst) >= 1,
+        "reaper must transition back to idle after reaping fast child"
+    );
+
+    let ticks_after_reap = ticks.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(100));
+    let ticks_after_idle_wait = ticks.load(Ordering::SeqCst);
+    assert_eq!(
+        ticks_after_idle_wait, ticks_after_reap,
+        "reaper must stay blocked after returning to idle (before={ticks_after_reap}, after={ticks_after_idle_wait})"
+    );
+
+    let slow = Command::new("sh")
+        .args(["-c", "sleep 0.08"])
+        .spawn()
+        .unwrap();
+    let slow_pid = slow.id();
+    let before_disconnect = ticks.load(Ordering::SeqCst);
+    let started = Instant::now();
+    tx.send(slow).unwrap();
+    drop(tx);
+    handle.join().unwrap();
+    let elapsed = started.elapsed();
+
+    wait_until_reaped(slow_pid);
+    let disconnect_ticks = ticks.load(Ordering::SeqCst) - before_disconnect;
+    let max_expected = (elapsed.as_millis() / poll_interval.as_millis()) as usize + 5;
+    assert!(
+        disconnect_ticks <= max_expected,
+        "disconnected drain must pace polling instead of spinning (ticks={disconnect_ticks}, max={max_expected}, elapsed={elapsed:?})"
+    );
+}

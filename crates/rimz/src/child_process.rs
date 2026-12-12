@@ -805,14 +805,24 @@ fn reaper_sender() -> io::Result<&'static Sender<Child>> {
 }
 
 fn reaper_loop(rx: Receiver<Child>) {
+    reaper_loop_with(rx, POLL_INTERVAL, |_| {});
+}
+
+fn reaper_loop_with(rx: Receiver<Child>, poll_interval: Duration, mut on_tick: impl FnMut(usize)) {
     let mut pending = Vec::new();
 
     loop {
-        match rx.recv_timeout(POLL_INTERVAL) {
-            Ok(child) => pending.push(child),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) if pending.is_empty() => return,
-            Err(RecvTimeoutError::Disconnected) => {}
+        if pending.is_empty() {
+            match rx.recv() {
+                Ok(child) => pending.push(child),
+                Err(_) => return,
+            }
+        } else {
+            match rx.recv_timeout(poll_interval) {
+                Ok(child) => pending.push(child),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => std::thread::sleep(poll_interval),
+            }
         }
 
         while let Ok(child) = rx.try_recv() {
@@ -830,6 +840,7 @@ fn reaper_loop(rx: Receiver<Child>) {
                 false
             }
         });
+        on_tick(pending.len());
     }
 }
 
