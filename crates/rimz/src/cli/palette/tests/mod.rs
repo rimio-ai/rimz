@@ -15339,6 +15339,127 @@ fn prompt_history_list_filters_whole_text_uses_forgets_and_esc_restores() {
 }
 
 #[test]
+fn prompt_history_walk_does_not_panic_after_forgetting_entries() {
+    const CASE_ENV: &str = "RIMZ_TEST_PROMPT_HISTORY_FORGET_WALK";
+    let test_name = concat!(
+        module_path!(),
+        "::prompt_history_walk_does_not_panic_after_forgetting_entries"
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    let now = fixtures::fixture_now();
+    rimz::prompt_history::record(
+        "oldest task",
+        "coder",
+        now.checked_sub(jiff::SignedDuration::from_hours(3))
+            .unwrap(),
+    )
+    .unwrap();
+    rimz::prompt_history::record(
+        "middle task",
+        "coder",
+        now.checked_sub(jiff::SignedDuration::from_hours(2))
+            .unwrap(),
+    )
+    .unwrap();
+    rimz::prompt_history::record(
+        "newest task",
+        "coder",
+        now.checked_sub(jiff::SignedDuration::from_hours(1))
+            .unwrap(),
+    )
+    .unwrap();
+
+    let mut s = setup();
+    s.now = now;
+    s.prompt_history_enabled = true;
+    s.prompt_history = rimz::prompt_history::load().unwrap();
+    let mut state = launch_state(s, None);
+    type_text(&mut state, "cod");
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut state, "unsent draft");
+
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.text(),
+        "oldest task"
+    );
+
+    state.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+    state.handle_key(KeyCode::Char('x'), KeyModifiers::CONTROL, 10);
+    state.handle_key(KeyCode::Char('x'), KeyModifiers::CONTROL, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.text(),
+        "unsent draft",
+        "Down after forgetting newer entries must step back to the unsent draft without panicking"
+    );
+
+    rimz::prompt_history::record(
+        "second oldest",
+        "coder",
+        now.checked_sub(jiff::SignedDuration::from_mins(30))
+            .unwrap(),
+    )
+    .unwrap();
+    rimz::prompt_history::record(
+        "fresh newest",
+        "coder",
+        now.checked_sub(jiff::SignedDuration::from_mins(10))
+            .unwrap(),
+    )
+    .unwrap();
+    let mut s2 = setup();
+    s2.now = now;
+    s2.prompt_history_enabled = true;
+    s2.prompt_history = rimz::prompt_history::load().unwrap();
+    let mut state2 = launch_state(s2, None);
+    type_text(&mut state2, "cod");
+    state2.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut state2, "keep me");
+    state2.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    state2.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    state2.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    state2.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+    state2.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state2.handle_key(KeyCode::Char('x'), KeyModifiers::CONTROL, 10);
+    state2.handle_key(KeyCode::Char('x'), KeyModifiers::CONTROL, 10);
+    state2.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state2.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state2.prompt_editor().expect("editor").area.text(),
+        "fresh newest"
+    );
+    state2.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state2.prompt_editor().expect("editor").area.text(),
+        "keep me"
+    );
+
+    state2.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    state2.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+    state2.handle_key(KeyCode::Char('x'), KeyModifiers::CONTROL, 10);
+    state2.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state2.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state2.prompt_editor().expect("editor").area.text(),
+        "keep me",
+        "Down after forgetting every history entry must still restore the unsent draft"
+    );
+}
+
+#[test]
 fn prompt_history_records_only_on_exit_zero_and_respects_off_switch() {
     const CASE_ENV: &str = "RIMZ_TEST_PROMPT_HISTORY_RECORD";
     let test_name = concat!(
