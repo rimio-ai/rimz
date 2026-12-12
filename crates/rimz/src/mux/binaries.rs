@@ -106,8 +106,24 @@ fn is_server_cmdline(mux: MuxName, cmdline: &str) -> bool {
     }
 }
 
-fn is_zellij_server_cmdline(cmdline: &str) -> bool {
-    let mut args = cmdline.split_whitespace();
+pub(super) fn is_zellij_server_cmdline(cmdline: &str) -> bool {
+    let trimmed = cmdline.trim();
+    if let Some((prefix, rest)) = trimmed.split_once(" --server")
+        && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+    {
+        let prefix = prefix.trim_end();
+        if (prefix == "zellij"
+            || prefix.starts_with('/')
+            || prefix.starts_with("./")
+            || prefix.starts_with("../"))
+            && path_ends_with_program(prefix, "zellij")
+            && !prefix.contains(" -")
+            && !prefix.contains(" /")
+        {
+            return true;
+        }
+    }
+    let mut args = trimmed.split_whitespace();
     let Some(program) = args.next() else {
         return false;
     };
@@ -143,9 +159,18 @@ mod tests {
         assert!(is_zellij_server_cmdline(
             "/home/dev/.cargo/bin/zellij --server /run/user/1000/zellij",
         ));
+        assert!(is_zellij_server_cmdline(
+            "/Users/Alice Smith/.local/bin/zellij --server /var/folders/x/zellij",
+        ));
         assert!(!is_zellij_server_cmdline("zellij action list-panes"));
         assert!(!is_zellij_server_cmdline(
             "rimz sidebar serve --mux zellij --server /tmp/nope",
+        ));
+        assert!(!is_zellij_server_cmdline(
+            "/usr/local/bin/rimz sidebar serve --mux /opt/zellij --server /tmp/nope",
+        ));
+        assert!(!is_zellij_server_cmdline(
+            "rimz bar/zellij --server /tmp/nope",
         ));
 
         assert!(is_tmux_server_cmdline(
