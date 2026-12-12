@@ -1715,3 +1715,22 @@ fn for_sibling_workspace_resolves_under_owners_state_home() {
         sibling_combined.workspace_lock
     );
 }
+
+#[test]
+fn holds_rimz_home_and_is_under_root_resolve_missing_paths_through_symlinked_ancestors() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    let link = dir.path().join("link");
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    assert!(holds_rimz_home(&link, &real.join(".rimz")));
+    assert!(holds_rimz_home(&real, &link.join(".rimz")));
+
+    let real_empty = real.join("empty");
+    let link_empty = link.join("empty");
+    fs::create_dir(&real_empty).unwrap();
+    assert!(is_under_root(&link_empty.join("new-child"), &real_empty));
+    assert!(is_under_root(&real_empty.join("new-child"), &link_empty));
+    assert!(!is_under_root(&link.join("outside/new-child"), &real_empty));
+}

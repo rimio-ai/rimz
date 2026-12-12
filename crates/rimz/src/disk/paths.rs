@@ -1615,16 +1615,22 @@ pub fn holds_rimz_home(dir: &Path, home: &Path) -> bool {
     let dot_rimz = dir.join(".rimz");
     dot_rimz == home
         || matches!(
-            (dot_rimz.canonicalize(), home.canonicalize()),
-            (Ok(a), Ok(b)) if a == b
+            (
+                canonicalize_existing_prefix(&dot_rimz),
+                canonicalize_existing_prefix(home),
+            ),
+            (Ok(Some(a)), Ok(Some(b))) if a == b
         )
 }
 
 pub(crate) fn is_under_root(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
         || matches!(
-            (path.canonicalize(), root.canonicalize()),
-            (Ok(path), Ok(root)) if path.starts_with(&root)
+            (
+                canonicalize_existing_prefix(path),
+                canonicalize_existing_prefix(root),
+            ),
+            (Ok(Some(path)), Ok(Some(root))) if path.starts_with(&root)
         )
 }
 
