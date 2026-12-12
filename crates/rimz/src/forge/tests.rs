@@ -2018,3 +2018,34 @@ fn gt_2_1_0_pr_list_and_detail_record_head_branch_and_cross_repo() {
     assert_eq!(owner_only_detail.head_branch, None);
     assert_eq!(owner_only_detail.cross_repo, Some(true));
 }
+
+#[test]
+fn gt_2_1_0_error_json_extracts_http_status_only_when_server_answered() {
+    let not_found = r#"{"error":{"code":1,"kind":"failure","message":"not found (HTTP 404 GET /api/v1/repos/org/repo/commits/missing/status): GetCommit: object does not exist [id: missing, rel_path: ]","status":404}}"#;
+    let server_error = r#"{"error":{"code":1,"kind":"failure","message":"Gitea API returned HTTP 500 for GET /api/v1/repos/org/repo/commits/err500/status: internal server error","status":500}}"#;
+    let unauthorized = r#"{"error":{"code":4,"kind":"authentication","message":"GITEA_TOKEN was rejected by http://127.0.0.1:42255; fix or unset GITEA_TOKEN","status":401}}"#;
+    let conn_refused = r#"{"error":{"code":1,"kind":"failure","message":"cannot reach http://127.0.0.1:58217 (connection refused); check --host or your network"}}"#;
+    let http_timeout = r#"{"error":{"code":1,"kind":"failure","message":"http://127.0.0.1:40867 did not respond within http_timeout (100ms); raise GITEA_CLI_HTTP_TIMEOUT"}}"#;
+    let human_text = "Error: not found (HTTP 404 GET /api/v1/repos/org/repo/commits/missing/status): GetCommit: object does not exist\n";
+
+    assert_eq!(parse_gt_error_status(&format!("{not_found}\n")), Some(404));
+    assert_eq!(
+        parse_gt_error_status(&format!("{server_error}\n")),
+        Some(500)
+    );
+    assert_eq!(
+        parse_gt_error_status(&format!("{unauthorized}\n")),
+        Some(401)
+    );
+    assert_eq!(parse_gt_error_status(&format!("{conn_refused}\n")), None);
+    assert_eq!(parse_gt_error_status(&format!("{http_timeout}\n")), None);
+    assert_eq!(parse_gt_error_status(human_text), None);
+    assert_eq!(parse_gt_error_status(r#"{"error":{"status":"404"}}"#), None);
+    assert_eq!(parse_gt_error_status(r#"{"error":{"status":null}}"#), None);
+    assert_eq!(parse_gt_error_status(r#"{"status":404}"#), None);
+    assert_eq!(parse_gt_error_status(""), None);
+    assert_eq!(
+        parse_gt_error_status(&format!("warning: something\n{not_found}\n")),
+        Some(404)
+    );
+}

@@ -1580,7 +1580,7 @@ fn signal_and_condition_demand_read_a_branch_alike_through_the_poll() {
             *calls.entry(endpoint.to_owned()).or_default() += 1;
             (endpoint != "other")
                 .then_some(answer)
-                .ok_or(ProbeFailureReason::Error)
+                .ok_or(GtCommandErr::Failed(ProbeFailureReason::Error))
         });
         reads.push(calls);
     }
@@ -1622,7 +1622,7 @@ fn gt_pass(
     let (repo, group) = groups.first_key_value().unwrap();
     let result = probe_gt_repo_group_with(repo, group, &prior.states, |_, program, args| {
         assert_eq!(program, "gt");
-        command(args).ok_or(ProbeFailureReason::Error)
+        command(args).ok_or(GtCommandErr::Failed(ProbeFailureReason::Error))
     });
     let failed = result.failed.clone();
     let mut next = prior.clone();

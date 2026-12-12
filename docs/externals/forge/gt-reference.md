@@ -18,6 +18,7 @@ Baseline: **gt 2.1.0**, tag [`v2.1.0`](https://gitea.com/gitea/cli/releases/tag/
 | Raw API passthrough | `gt api --help` (2.1.0) |
 | Settings files and update notifier | `gt config --help`, `gt upgrade --help` (2.1.0), [`internal/app/upgrade.go`](https://gitea.com/gitea/cli/src/tag/v2.1.0/internal/app/upgrade.go) (`notifiesUpdates`) |
 | Unauthenticated and credential-URL exit codes | Isolated 2.1.0 probes with empty `GITEA_CLI_CONFIG_DIR` and `GITEA_CLI_ERROR_FORMAT=json` |
+| Structured JSON error lines (HTTP 404, 500, connection refused, `http_timeout`) | Isolated 2.1.0 probes against a loopback HTTP server with empty `GITEA_CLI_CONFIG_DIR`, dummy `GITEA_TOKEN`, and `GITEA_CLI_ERROR_FORMAT=json` |
 
 ## Instance and repository selection
 
@@ -111,7 +112,7 @@ gt api <endpoint> -R <url> --no-input
 Two Gitea REST API endpoints have quirks in their raw payloads (observed through `gt api` 2.1.0):
 
 - **`GET repos/<owner>/<repo>/pulls/<n>`**: returns Gitea's raw pull request object. Unlike `gt pr list`, raw `state` is `"closed"` on merged pull requests (`merged: true`, `merged_at` populated with server timezone offset, `merge_commit_sha` populated). `head` is an object `{label, ref, sha, repo_id, repo}` where `head.ref` may carry `refs/pull/<n>/head` instead of the branch name and `head.repo` is `null` when a fork repository was deleted.
-- **`GET repos/<owner>/<repo>/commits/<ref>/status`**: returns Gitea's combined commit status object with keys `state`, `sha`, `total_count`, `statuses`, `repository`, `commit_url`, and `url`. For a commit with no reported statuses, Gitea returns `state: "pending"`, `total_count: 0`, and `statuses: null` (or `[]`). Gitea's `CommitStatusState` includes `"pending"`, `"success"`, `"error"`, `"failure"`, and `"warning"`.
+- **`GET repos/<owner>/<repo>/commits/<ref>/status`**: returns Gitea's combined commit status object with keys `state`, `sha`, `total_count`, `statuses`, `repository`, `commit_url`, and `url`. For a commit with no reported statuses, Gitea returns `state: "pending"`, `total_count: 0`, and `statuses: null` (or `[]`). Gitea's `CommitStatusState` includes `"pending"`, `"success"`, `"error"`, `"failure"`, and `"warning"`. For a commit SHA or ref the repository does not have, Gitea answers HTTP 404 (`go-gitea/gitea@v1.27.3:routers/api/v1/repo/status.go::GetCombinedCommitStatusByRef`).
 
 ## Exit codes and structured errors
 
@@ -129,7 +130,16 @@ Exit codes from `gt help exit-codes` (2.1.0):
 | `8` | `pending` | `gt pr checks` still has pending checks. |
 | `130` | none | Interrupted with Ctrl-C. |
 
-With `GITEA_CLI_ERROR_FORMAT=json`, failures emit one JSON line on stderr (`{"error":{"code":N,"kind":"...","message":"...","status":HTTP?}}`) while keeping the exit codes above (`gt help environment`).
+With `GITEA_CLI_ERROR_FORMAT=json`, failures emit one JSON line on stderr (`{"error":{"code":N,"kind":"...","message":"...","status":HTTP?}}`) while keeping stdout and the exit codes above identical to default text errors (`gt help environment`; verified on 2.1.0 against a loopback HTTP server with empty `GITEA_CLI_CONFIG_DIR` and dummy `GITEA_TOKEN`). `error.status` is a JSON integer present only when the server returned an HTTP status (such as `404`, `500`, `401`, or `403`) and omitted on connection failures and `http_timeout` expiry (2.1.0 loopback probes, stderr lines):
+
+```json
+{"error":{"code":1,"kind":"failure","message":"not found (HTTP 404 GET /api/v1/repos/org/repo/commits/missing/status): GetCommit: object does not exist [id: missing, rel_path: ]","status":404}}
+{"error":{"code":1,"kind":"failure","message":"Gitea API returned HTTP 500 for GET /api/v1/repos/org/repo/commits/err500/status: internal server error","status":500}}
+{"error":{"code":1,"kind":"failure","message":"cannot reach http://127.0.0.1:58217 (connection refused); check --host or your network"}}
+{"error":{"code":1,"kind":"failure","message":"http://127.0.0.1:40867 did not respond within http_timeout (100ms); raise GITEA_CLI_HTTP_TIMEOUT"}}
+```
+
+The variable and the numeric `error.status` field ship from `gt` 1.1.0 ([`internal/app/error_json.go`](https://gitea.com/gitea/cli/src/tag/v1.1.0/internal/app/error_json.go) at tag `v1.1.0`, read at the source); tags `v0.1.0`, `v0.2.0`, and `v1.0.0` have neither and print plain `Error: ...` text, so RimZ reads every failure from those releases, a 404 included, as an error.
 
 Note the split between HTTPS and SSH when an instance is not configured (2.1.0 probes with empty `GITEA_CLI_CONFIG_DIR`):
 

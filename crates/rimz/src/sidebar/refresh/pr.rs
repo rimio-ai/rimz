@@ -3,8 +3,8 @@
 //! The probe shells out to the repo's forge CLI on a long TTL, publishes `pr-state.json`, and lets
 //! consumers project the cached map without forking. GitHub resolves each due repository in bounded
 //! GraphQL batches; `gt` follows terminal candidates with a Gitea detail read for canonical merge
-//! state and commit metadata. CI enrichment stays best-effort: GitHub projects aggregate check
-//! rollups, while `gt` reads combined commit status for branches and commits.
+//! state and commit metadata. GitHub projects aggregate check rollups; `gt` reads combined commit
+//! status where HTTP 404 means no CI and any other failure fails checkout targets.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -1818,9 +1818,11 @@ fn apply_repo_probe(
     result
         .states
         .extend(carry_prior_states(&failed_targets, &prior.states));
-    result
-        .branch_ci
-        .extend(carry_prior_branch_ci(&failed_targets, &prior.branch_ci));
+    result.branch_ci.extend(carry_prior_branch_ci(
+        &failed_targets,
+        &prior.branch_ci,
+        &prior.branch_ci_sha,
+    ));
     result.branch_ci_sha.extend(carry_prior_branch_ci_sha(
         &failed_targets,
         &prior.branch_ci,
@@ -2242,6 +2244,36 @@ fn failed_repo_group_probe(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GtCommandErr {
+    NotFound,
+    Failed(ProbeFailureReason),
+}
+
+impl GtCommandErr {
+    fn reason(self) -> ProbeFailureReason {
+        match self {
+            Self::NotFound => ProbeFailureReason::Error,
+            Self::Failed(reason) => reason,
+        }
+    }
+}
+
+fn merge_failure_reason(
+    current: Option<ProbeFailureReason>,
+    next: ProbeFailureReason,
+) -> Option<ProbeFailureReason> {
+    let rank = |reason| match reason {
+        ProbeFailureReason::Error => 0,
+        ProbeFailureReason::Auth => 1,
+        ProbeFailureReason::CliMissing => 2,
+    };
+    Some(match current {
+        Some(current) if rank(current) >= rank(next) => current,
+        _ => next,
+    })
+}
+
 fn probe_gt_repo_group(
     repo_key: &str,
     group: &RepoGroup,
@@ -2254,7 +2286,7 @@ fn probe_gt_repo_group_with(
     repo_key: &str,
     group: &RepoGroup,
     prior: &BTreeMap<String, PrLink>,
-    mut command: impl FnMut(&Path, &str, &[&str]) -> Result<String, ProbeFailureReason>,
+    mut command: impl FnMut(&Path, &str, &[&str]) -> Result<String, GtCommandErr>,
 ) -> RepoGroupProbe {
     let (open_map, open) = match query_open_gt_prs(group, &mut command) {
         Ok(result) => result,
@@ -2269,7 +2301,7 @@ fn probe_gt_repo_group_with(
         let args = forge::gt_pr_list_args("all", &group.origin_url);
         let output = match command(&group.worktree, "gt", &args) {
             Ok(output) => output,
-            Err(reason) => return failed_repo_group_probe(repo_key, group, reason),
+            Err(err) => return failed_repo_group_probe(repo_key, group, err.reason()),
         };
         Some(output)
     } else {
@@ -2277,6 +2309,8 @@ fn probe_gt_repo_group_with(
     };
     let mut states = assigned.states;
     let mut failed = BTreeSet::new();
+    let mut unread_ci = BTreeSet::new();
+    let mut failure_reason = None;
     for (target, number) in assigned.transitions {
         let result = probe_gt(
             &target,
@@ -2286,6 +2320,14 @@ fn probe_gt_repo_group_with(
         );
         if !result.ok {
             failed.insert(target.path.clone());
+            failure_reason = merge_failure_reason(
+                failure_reason,
+                result.failure_reason.unwrap_or(ProbeFailureReason::Error),
+            );
+            continue;
+        }
+        if result.unread_ci {
+            unread_ci.insert(target.path.clone());
             continue;
         }
         if let Some(state) = result.state {
@@ -2295,14 +2337,13 @@ fn probe_gt_repo_group_with(
     let mut branch_ci = BTreeMap::new();
     let mut branch_ci_sha = BTreeMap::new();
     let mut branch_heads = BTreeMap::new();
-    let mut unread_ci = BTreeSet::new();
     if let Some(repo_slug) = group.repo_slug.as_deref() {
         for target in &group.targets {
-            if failed.contains(&target.path) {
+            if failed.contains(&target.path) || unread_ci.contains(&target.path) {
                 continue;
             }
-            if let Some(link) = states.get_mut(&target.path) {
-                if link.state == WorktreePrState::Open {
+            if let Some(state) = states.get(&target.path).map(|link| link.state) {
+                if state == WorktreePrState::Open {
                     match probe_gt_ci_with(
                         &group.worktree,
                         repo_slug,
@@ -2311,16 +2352,23 @@ fn probe_gt_repo_group_with(
                         &mut command,
                     ) {
                         Ok((ci, ci_sha)) => {
-                            link.ci = ci;
-                            link.ci_sha = ci_sha;
+                            if let Some(link) = states.get_mut(&target.path) {
+                                link.ci = ci;
+                                link.ci_sha = ci_sha;
+                            }
                         }
                         Err(_) if target.branch_only => {
                             unread_ci.insert(target.path.clone());
                         }
-                        Err(_) => {}
+                        Err(reason) => {
+                            states.remove(&target.path);
+                            failed.insert(target.path.clone());
+                            failure_reason = merge_failure_reason(failure_reason, reason);
+                            continue;
+                        }
                     }
                 }
-                if !target.branch_only || link.state == WorktreePrState::Open {
+                if !target.branch_only || state == WorktreePrState::Open {
                     continue;
                 }
             }
@@ -2353,11 +2401,15 @@ fn probe_gt_repo_group_with(
                 Err(_) if target.branch_only => {
                     unread_ci.insert(target.path.clone());
                 }
-                Err(_) => {}
+                Err(reason) => {
+                    failed.insert(target.path.clone());
+                    failure_reason = merge_failure_reason(failure_reason, reason);
+                }
             }
         }
     }
-    let failure_reason = (!failed.is_empty()).then_some(ProbeFailureReason::Error);
+    let failure_reason =
+        failure_reason.or_else(|| (!failed.is_empty()).then_some(ProbeFailureReason::Error));
     RepoGroupProbe {
         repo_key: repo_key.to_owned(),
         targets: group.targets.clone(),
@@ -2418,12 +2470,20 @@ fn carry_prior_states(
         .collect()
 }
 
+fn carried_branch_ci_matches_head(target: &Target, prior_sha: &BTreeMap<String, String>) -> bool {
+    prior_sha
+        .get(&target.path)
+        .is_none_or(|carried| target.head_sha.as_deref() == Some(carried.as_str()))
+}
+
 fn carry_prior_branch_ci(
     targets: &[Target],
     prior: &BTreeMap<String, WorktreeCi>,
+    prior_sha: &BTreeMap<String, String>,
 ) -> BTreeMap<String, WorktreeCi> {
     targets
         .iter()
+        .filter(|target| !target.branch_only && carried_branch_ci_matches_head(target, prior_sha))
         .filter_map(|target| {
             prior
                 .get(&target.path)
@@ -2440,7 +2500,11 @@ fn carry_prior_branch_ci_sha(
 ) -> BTreeMap<String, String> {
     targets
         .iter()
-        .filter(|target| !target.branch_only && prior_ci.contains_key(&target.path))
+        .filter(|target| {
+            !target.branch_only
+                && prior_ci.contains_key(&target.path)
+                && carried_branch_ci_matches_head(target, prior_sha)
+        })
         .filter_map(|target| {
             prior_sha
                 .get(&target.path)
@@ -2452,10 +2516,10 @@ fn carry_prior_branch_ci_sha(
 
 fn query_open_gt_prs(
     group: &RepoGroup,
-    command: &mut impl FnMut(&Path, &str, &[&str]) -> Result<String, ProbeFailureReason>,
+    command: &mut impl FnMut(&Path, &str, &[&str]) -> Result<String, GtCommandErr>,
 ) -> Result<(BTreeMap<String, forge::PrCandidate>, Vec<forge::OpenPr>), ProbeFailureReason> {
     let args = forge::gt_pr_list_args("open", &group.origin_url);
-    let output = command(&group.worktree, "gt", &args)?;
+    let output = command(&group.worktree, "gt", &args).map_err(GtCommandErr::reason)?;
     let links = forge::parse_gt_pr_list_links(&output, group.repo_slug.as_deref())
         .inspect_err(|err| tracing::debug!(error = %err, "forge PR open-set parse failed"))
         .map_err(|_| ProbeFailureReason::Error)?;
@@ -2471,20 +2535,64 @@ fn query_open_gt_prs(
 struct ProbeState {
     state: Option<PrLink>,
     ok: bool,
+    unread_ci: bool,
+    failure_reason: Option<ProbeFailureReason>,
+}
+
+impl ProbeState {
+    fn ok(state: Option<PrLink>) -> Self {
+        Self {
+            state,
+            ok: true,
+            unread_ci: false,
+            failure_reason: None,
+        }
+    }
+
+    fn unread_ci() -> Self {
+        Self {
+            state: None,
+            ok: true,
+            unread_ci: true,
+            failure_reason: None,
+        }
+    }
+
+    fn failed(reason: ProbeFailureReason) -> Self {
+        Self {
+            state: None,
+            ok: false,
+            unread_ci: false,
+            failure_reason: Some(reason),
+        }
+    }
+}
+
+enum GtDetail {
+    Resolved(Box<ProbeState>),
+    NotFound,
+}
+
+impl GtDetail {
+    fn resolved(state: ProbeState) -> Self {
+        Self::Resolved(Box::new(state))
+    }
 }
 
 fn probe_gt(
     target: &Target,
     prior_number: Option<u64>,
     shared_list: Option<&str>,
-    command: &mut impl FnMut(&Path, &str, &[&str]) -> Result<String, ProbeFailureReason>,
+    command: &mut impl FnMut(&Path, &str, &[&str]) -> Result<String, GtCommandErr>,
 ) -> ProbeState {
     let repo = target.repo_slug.as_deref();
     if let Some(number) = prior_number
         && let Some(repo) = repo
-        && let Some(state) = probe_gt_detail_with(target, repo, number, &mut *command)
     {
-        return state;
+        match probe_gt_detail_with(target, repo, number, &mut *command) {
+            GtDetail::Resolved(state) => return *state,
+            GtDetail::NotFound => {}
+        }
     }
     let origin_url = target.remote.origin_url();
     let list_args = forge::gt_pr_list_args("all", &origin_url);
@@ -2494,12 +2602,7 @@ fn probe_gt(
     };
     let output = match output {
         Ok(output) => output,
-        Err(_) => {
-            return ProbeState {
-                state: None,
-                ok: false,
-            };
-        }
+        Err(err) => return ProbeState::failed(err.reason()),
     };
     probe_gt_list_with(target, &output, |target, repo, number| {
         probe_gt_detail_with(target, repo, number, &mut *command)
@@ -2509,24 +2612,18 @@ fn probe_gt(
 fn probe_gt_list_with(
     target: &Target,
     output: &str,
-    detail: impl FnOnce(&Target, &str, u64) -> Option<ProbeState>,
+    detail: impl FnOnce(&Target, &str, u64) -> GtDetail,
 ) -> ProbeState {
     let candidate =
         match forge::parse_gt_pr_list_json(output, &target.branch, target.repo_slug.as_deref()) {
             Ok(candidate) => candidate,
             Err(err) => {
                 tracing::debug!(error = %err, "gitea PR state parse failed");
-                return ProbeState {
-                    state: None,
-                    ok: false,
-                };
+                return ProbeState::failed(ProbeFailureReason::Error);
             }
         };
     let Some(candidate) = candidate else {
-        return ProbeState {
-            state: None,
-            ok: true,
-        };
+        return ProbeState::ok(None);
     };
     // The API detail object is canonical for merge state, merge SHA, and CI.
     if matches!(
@@ -2534,58 +2631,52 @@ fn probe_gt_list_with(
         WorktreePrState::Closed | WorktreePrState::Merged
     ) && let Some(repo) = target.repo_slug.as_deref()
     {
-        if let Some(state) = detail(target, repo, candidate.number) {
-            return state;
-        }
-        if target.branch_only {
-            return ProbeState {
-                state: None,
-                ok: false,
-            };
-        }
+        return match detail(target, repo, candidate.number) {
+            GtDetail::Resolved(state) => *state,
+            GtDetail::NotFound => ProbeState::failed(ProbeFailureReason::Error),
+        };
     }
     if candidate.state != WorktreePrState::Open
         && !target.accepts_terminal_pr(candidate.number, candidate.created_at)
     {
-        return ProbeState {
-            state: None,
-            ok: true,
-        };
+        return ProbeState::ok(None);
     }
-    ProbeState {
-        state: Some(target.pr_link(
-            candidate.state,
-            candidate.number,
-            PrIdentity {
-                head_branch: candidate.head_branch,
-                cross_repo: candidate.cross_repo,
-            },
-            None,
-            None,
-            None,
-        )),
-        ok: true,
-    }
+    ProbeState::ok(Some(target.pr_link(
+        candidate.state,
+        candidate.number,
+        PrIdentity {
+            head_branch: candidate.head_branch,
+            cross_repo: candidate.cross_repo,
+        },
+        None,
+        None,
+        None,
+    )))
 }
 
 fn probe_gt_detail_with(
     target: &Target,
     repo: &str,
     number: u64,
-    mut command: impl FnMut(&Path, &str, &[&str]) -> Result<String, ProbeFailureReason>,
-) -> Option<ProbeState> {
+    mut command: impl FnMut(&Path, &str, &[&str]) -> Result<String, GtCommandErr>,
+) -> GtDetail {
     let worktree = &target.worktree;
     let origin_url = target.remote.origin_url();
     let endpoint = format!("repos/{repo}/pulls/{number}");
     let args = forge::gt_api_args(&endpoint, &origin_url);
-    let output = command(worktree, "gt", &args).ok()?;
-    let detail = forge::parse_gt_pr_detail_json(&output, Some(repo)).ok()?;
-    let state = detail.state?;
+    let output = match command(worktree, "gt", &args) {
+        Ok(output) => output,
+        Err(GtCommandErr::NotFound) => return GtDetail::NotFound,
+        Err(GtCommandErr::Failed(reason)) => return GtDetail::resolved(ProbeState::failed(reason)),
+    };
+    let Ok(detail) = forge::parse_gt_pr_detail_json(&output, Some(repo)) else {
+        return GtDetail::resolved(ProbeState::failed(ProbeFailureReason::Error));
+    };
+    let Some(state) = detail.state else {
+        return GtDetail::resolved(ProbeState::failed(ProbeFailureReason::Error));
+    };
     if state != WorktreePrState::Open && !target.accepts_terminal_pr(number, detail.created_at) {
-        return Some(ProbeState {
-            state: None,
-            ok: true,
-        });
+        return GtDetail::resolved(ProbeState::ok(None));
     }
     let merge_sha = (state == WorktreePrState::Merged)
         .then(|| {
@@ -2595,43 +2686,57 @@ fn probe_gt_detail_with(
                 .or_else(|| detail.head_sha.clone())
         })
         .flatten();
-    let mut read_ci = |sha: &str| {
-        probe_gt_ci_with(worktree, repo, &origin_url, sha, &mut command)
-            .ok()
-            .filter(|(ci, _)| ci.is_some())
+    let (ci, ci_sha) = if state == WorktreePrState::Merged {
+        match probe_gt_merged_ci(
+            worktree,
+            repo,
+            &origin_url,
+            detail.merged_sha.as_deref(),
+            detail.head_sha.as_deref(),
+            &mut command,
+        ) {
+            Ok(result) => result,
+            Err(_) if target.branch_only => return GtDetail::resolved(ProbeState::unread_ci()),
+            Err(reason) => return GtDetail::resolved(ProbeState::failed(reason)),
+        }
+    } else {
+        (None, None)
     };
-    let (ci, ci_sha) = (state == WorktreePrState::Merged)
-        .then(|| {
-            detail
-                .merged_sha
-                .as_deref()
-                .and_then(&mut read_ci)
-                .or_else(|| {
-                    detail.head_sha.as_deref().and_then(|head_sha| {
-                        if detail.merged_sha.as_deref() == Some(head_sha) {
-                            None
-                        } else {
-                            read_ci(head_sha)
-                        }
-                    })
-                })
-        })
-        .flatten()
-        .unwrap_or_default();
-    Some(ProbeState {
-        state: Some(target.pr_link(
-            state,
-            number,
-            PrIdentity {
-                head_branch: detail.head_branch,
-                cross_repo: detail.cross_repo,
-            },
-            ci,
-            ci_sha,
-            merge_sha,
-        )),
-        ok: true,
-    })
+    GtDetail::resolved(ProbeState::ok(Some(target.pr_link(
+        state,
+        number,
+        PrIdentity {
+            head_branch: detail.head_branch,
+            cross_repo: detail.cross_repo,
+        },
+        ci,
+        ci_sha,
+        merge_sha,
+    ))))
+}
+
+fn probe_gt_merged_ci(
+    worktree: &Path,
+    repo: &str,
+    origin_url: &str,
+    merged_sha: Option<&str>,
+    head_sha: Option<&str>,
+    command: &mut impl FnMut(&Path, &str, &[&str]) -> Result<String, GtCommandErr>,
+) -> Result<(Option<WorktreeCi>, Option<String>), ProbeFailureReason> {
+    for sha in [
+        merged_sha,
+        head_sha.filter(|head| merged_sha != Some(*head)),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        match probe_gt_ci_with(worktree, repo, origin_url, sha, command) {
+            Ok((Some(ci), ci_sha)) => return Ok((Some(ci), ci_sha)),
+            Ok((None, _)) => {}
+            Err(reason) => return Err(reason),
+        }
+    }
+    Ok((None, None))
 }
 
 fn probe_gt_ci_with(
@@ -2639,25 +2744,27 @@ fn probe_gt_ci_with(
     repo_slug: &str,
     repo_url: &str,
     branch: &str,
-    command: &mut impl FnMut(&Path, &str, &[&str]) -> Result<String, ProbeFailureReason>,
-) -> Result<(Option<WorktreeCi>, Option<String>), String> {
+    command: &mut impl FnMut(&Path, &str, &[&str]) -> Result<String, GtCommandErr>,
+) -> Result<(Option<WorktreeCi>, Option<String>), ProbeFailureReason> {
     let endpoint = forge::gt_commit_status_endpoint(repo_slug, branch);
     let args = forge::gt_api_args(&endpoint, repo_url);
-    let output = command(worktree, "gt", &args)
-        .map_err(|_| "gt combined commit-status probe failed".to_owned())?;
+    let output = match command(worktree, "gt", &args) {
+        Ok(output) => output,
+        Err(GtCommandErr::NotFound) => return Ok((None, None)),
+        Err(GtCommandErr::Failed(reason)) => return Err(reason),
+    };
     forge::parse_gt_combined_status(&output).map_err(|err| {
         tracing::debug!(error = %err, "gitea combined commit-status parse failed");
-        err
+        ProbeFailureReason::Error
     })
 }
 
-fn run_gt_command(
-    worktree: &Path,
-    program: &str,
-    args: &[&str],
-) -> Result<String, ProbeFailureReason> {
+fn run_gt_command(worktree: &Path, program: &str, args: &[&str]) -> Result<String, GtCommandErr> {
     let mut command = crate::child_process::command(program);
-    command.current_dir(worktree).args(args);
+    command
+        .current_dir(worktree)
+        .env("GITEA_CLI_ERROR_FORMAT", "json")
+        .args(args);
     classify_gt_output(crate::proc::run_bounded_output(
         &mut command,
         PR_STATE_COMMAND_TIMEOUT,
@@ -2666,22 +2773,25 @@ fn run_gt_command(
 
 fn classify_gt_output(
     result: std::io::Result<crate::proc::BoundedOutput>,
-) -> Result<String, ProbeFailureReason> {
+) -> Result<String, GtCommandErr> {
     let output = match result {
         Ok(output) => output,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(ProbeFailureReason::CliMissing);
+            return Err(GtCommandErr::Failed(ProbeFailureReason::CliMissing));
         }
-        Err(_) => return Err(ProbeFailureReason::Error),
+        Err(_) => return Err(GtCommandErr::Failed(ProbeFailureReason::Error)),
     };
     if output.timed_out {
-        return Err(ProbeFailureReason::Error);
+        return Err(GtCommandErr::Failed(ProbeFailureReason::Error));
     }
     if !output.status.success() {
         if matches!(output.status.code(), Some(2 | 4)) {
-            return Err(ProbeFailureReason::Auth);
+            return Err(GtCommandErr::Failed(ProbeFailureReason::Auth));
         }
-        return Err(ProbeFailureReason::Error);
+        if forge::parse_gt_error_status(&String::from_utf8_lossy(&output.stderr)) == Some(404) {
+            return Err(GtCommandErr::NotFound);
+        }
+        return Err(GtCommandErr::Failed(ProbeFailureReason::Error));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
