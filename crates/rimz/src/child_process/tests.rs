@@ -719,3 +719,65 @@ fn adopt_inherited_fd_checks_open_before_make_pair_and_accepts_non_socket() {
     reader.read_exact(&mut buf).unwrap();
     assert_eq!(&buf, b"hi");
 }
+
+#[test]
+fn spawn_detached_allows_configure_to_override_restored_temp_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let override_out = dir.path().join("override.txt");
+    let restored_out = dir.path().join("restored.txt");
+    let frame_env = std::collections::BTreeMap::from([
+        ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+        ("TMPDIR".to_owned(), "/agent/unit/tmp".to_owned()),
+        (
+            "CLAUDE_CODE_TMPDIR".to_owned(),
+            "/agent/unit/tmp".to_owned(),
+        ),
+        (USER_TMPDIR_ENV.to_owned(), "/user/tmp".to_owned()),
+        (
+            TEMP_ROOT_KEYS_ENV.to_owned(),
+            "CLAUDE_CODE_TMPDIR".to_owned(),
+        ),
+    ]);
+    let dump = "printf '%s|%s|%s|%s' \"${TMPDIR-}\" \"${CLAUDE_CODE_TMPDIR-}\" \"${RIMZ_USER_TMPDIR-}\" \"${RIMZ_TEMP_ROOT_KEYS-}\" > \"$1\"";
+
+    let (override_pid, restored_pid) =
+        crate::utils::env::with_frame(frame_env, dir.path().to_path_buf(), || {
+            let override_pid = spawn_detached_with(
+                OsStr::new("/bin/sh"),
+                |cmd| {
+                    cmd.args(["-c", dump, "_", override_out.to_str().unwrap()])
+                        .env("TMPDIR", "/custom/tmp")
+                        .env("CLAUDE_CODE_TMPDIR", "/custom/claude");
+                    Ok(())
+                },
+                "test-override-temp-env",
+                None,
+            )
+            .unwrap();
+            let restored_pid = spawn_detached_with(
+                OsStr::new("/bin/sh"),
+                |cmd| {
+                    cmd.args(["-c", dump, "_", restored_out.to_str().unwrap()]);
+                    Ok(())
+                },
+                "test-restored-temp-env",
+                None,
+            )
+            .unwrap();
+            (override_pid, restored_pid)
+        });
+
+    wait_until_reaped(override_pid);
+    wait_until_reaped(restored_pid);
+
+    assert_eq!(
+        std::fs::read_to_string(&override_out).unwrap(),
+        "/custom/tmp|/custom/claude||",
+        "configure overrides must survive spawn_detached_with temp env restoration"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&restored_out).unwrap(),
+        "/user/tmp|||",
+        "default detached spawn must restore user temp env"
+    );
+}

@@ -190,6 +190,7 @@ pub fn spawn_refresh_detached(
                 command.env_remove(name);
             }
             command.args(&spawn.args).envs(capture_env());
+            crate::child_process::restore_user_temp_env(command);
             Ok(())
         },
         label,

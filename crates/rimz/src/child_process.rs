@@ -628,8 +628,8 @@ fn spawn_detached_with(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    configure(&mut command)?;
     restore_user_temp_env(&mut command);
+    configure(&mut command)?;
     let sender = reaper_sender()?;
     crate::proc::testkit::count_spawn();
     match command.spawn() {
