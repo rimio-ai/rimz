@@ -1483,12 +1483,11 @@ fn remove_runtime_dir_with(
     path: &Path,
     remove: impl FnOnce(&Path) -> Result<bool>,
 ) -> Result<bool> {
-    let detached = path.with_extension(format!("reset-{}", uuid::Uuid::now_v7().simple()));
+    let mut detached = path.as_os_str().to_os_string();
+    detached.push(format!(".reset-{}", uuid::Uuid::now_v7().simple()));
+    let detached = PathBuf::from(detached);
     match fs::rename(path, &detached) {
-        Ok(()) => {
-            remove(&detached)?;
-            Ok(true)
-        }
+        Ok(()) => remove(&detached),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(source) => Err(PathErr::io(path)(source)),
     }

@@ -1734,3 +1734,23 @@ fn holds_rimz_home_and_is_under_root_resolve_missing_paths_through_symlinked_anc
     assert!(is_under_root(&real_empty.join("new-child"), &link_empty));
     assert!(!is_under_root(&link.join("outside/new-child"), &real_empty));
 }
+
+#[test]
+fn runtime_cleanup_preserves_dotted_name_and_propagates_callback_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let dotted = dir.path().join("unit.v2");
+    fs::create_dir(&dotted).unwrap();
+    fs::write(dotted.join("hint"), b"old").unwrap();
+
+    let removed = remove_runtime_dir_with(&dotted, |detached| {
+        let name = detached.file_name().unwrap().to_str().unwrap();
+        assert!(
+            name.starts_with("unit.v2.reset-"),
+            "expected unit.v2.reset-* prefix, got {name}"
+        );
+        fs::remove_dir_all(detached).unwrap();
+        Ok(false)
+    })
+    .unwrap();
+    assert!(!removed);
+}
