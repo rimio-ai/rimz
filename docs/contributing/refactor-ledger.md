@@ -82,8 +82,8 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `agents/plugins` | holds; landed pass-21c | `dde310cbf` | 30 | with `agents/adapters/plugin`. |
 | `agents/conformance` | holds | `6f49ccef0` | 30 | `#[cfg(test)]`, no production surface. |
 | `agents/testkit` | holds | `6f49ccef0` | 30 | `#[cfg(test)]`, no production surface. |
-| `agent_activity` | holds; landed pass-r1-003 | `892183b2dd` | 30 | keyed and direct readers only, no directory-wide reader. |
-| `child_process` | holds; landed pass-24a; pass-r1-004 | `6ff260270` | 30 | one drop-driven wait guard; `agent_helper_argv` and `register_signal_wake` stay `pub` for integration tests and the dead non-Unix `cli` arm. |
+| `agent_activity` | holds; landed pass-r1-003 | `03a73e5a81` | 30 | keyed and direct readers only, no directory-wide reader. |
+| `child_process` | holds; landed pass-24a; pass-r1-004 | `bc5f5592f` | 30 | one drop-driven wait guard; `agent_helper_argv` and `register_signal_wake` stay `pub` for integration tests and the dead non-Unix `cli` arm. |
 | `config` | holds; landed pass-24a | `2a9ec66e5` | 30 | the façade alone decides reach; child declarations keep `pub` as "offered to the façade". |
 | `config/(root)` | holds; landed pass-24a | `2a9ec66e5` | 30 | with `config`; owns façade, loaders, notices and file registry. |
 | `config/accounts` | holds; landed pass-24a | `2a9ec66e5` | 30 | named-account and budget records. |
@@ -117,8 +117,8 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `config/worktree` | holds; landed pass-24a | `2a9ec66e5` | 30 | base parse errors left the façade. |
 | `daemon_view` | holds; landed pass-15c | `944c8120e` | 30 | background-view specs and repair; both cycles held by intent. |
 | `diag` | holds; landed pass-16 | `b90a229cb` | 30 | evidence vocabulary and append mechanics at L3 below store; one sink admission point. |
-| `disk` | holds; landed pass-31e; pass-r1-002 | `5c8538cb9` | 30 | the constructor family holds as ambient and explicit-root pairs with private raw runtime builder; one parse-cache key, one lock guard core, surface narrowed to its readers. |
-| `fs_watch` | holds; landed pass-r1-002 | `5c8538cb9` | 30 | one constructor over notify with file-open events masked off. |
+| `disk` | holds; landed pass-31e; pass-r1-002 | `67e525bf6` | 30 | the constructor family holds as ambient and explicit-root pairs with private raw runtime builder; one parse-cache key, one lock guard core, surface narrowed to its readers. |
+| `fs_watch` | holds; landed pass-r1-002 | `67e525bf6` | 30 | one constructor over notify with file-open events masked off. |
 | `harness` | landed pass-5; pass-7; pass-8; pass-14; pass-20a; pass-23b; pass-25; pass-32c | — | — | policy reaching down; never reaches `sidebar`: usage refresh returns, its CLI entry publishes; the supervised launch plan and verify settlement are harness calls. |
 | `harness/schedule` | holds; landed pass-14; pass-23b; pass-28e | `38acd72cb` | 30 | one arming rule and one check gate with `run_command`, `team_lifecycle_signals` and `build_entry` inherent by verdict. |
 | `harness/resume` | holds; landed pass-32d | `292a99451` | 30 | the resolver core is fallible with one degrade policy, and cohort restore has one arm per posture source. |
@@ -155,33 +155,33 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `harness/(root)` | holds; landed pass-24c | `e083557ba` | 30 | declarations and re-exports. |
 | `ids` | holds; landed pass-5; pass-16; pass-24c; pass-34a | `ccd385fc2` | 30 | one `InvalidId` parse error (`FromStr::Err`, beside `UnknownMux`, `InvalidTeamInstanceId` and `InvalidLane`), shared string-trait and label macros, and crate-only lane helpers. |
 | `lsp` | holds; landed pass-26a | `1ec086301` | 30 | one sweep, memory measure, parsed target and lease list; domain presentation and broker RAII hold. |
-| `mcp` | holds; landed pass-r1-005 | `35319fa909` | 30 | catalog, wording, server, runner and launch_env stay behind one `Runner::run` seam, `Tool::call` returns `Failure`, `TOOLS` and `BUILT_IN` hold production data once, capability error names come from `Capability::ALL`, and module-internal helpers sit at `pub(super)` or private reach. |
+| `mcp` | holds; landed pass-r1-005 | `c4679ab997` | 30 | catalog, wording, server, runner and launch_env stay behind one `Runner::run` seam, `Tool::call` returns `Failure`, `TOOLS` and `BUILT_IN` hold production data once, capability error names come from `Capability::ALL`, and module-internal helpers sit at `pub(super)` or private reach. |
 | `message` | holds; landed pass-31a; pass-33c | `f32dffda9` | 30 | each attempt's batch fate settles in `execute_attempt`; send drops two unconstructed `SendErr` variants; approved SLOC ceiling +23 for request type and struct-literal composition at seven call sites. |
 | `mux` | holds; landed pass-18c | `9ba3585b9` | 30 | planner verdicts private; `SplitPaneOptions::from_command` owns the pane-command projection. |
-| `mux/(root)` | holds; landed pass-34-mux | `c0b7dd3245` | 30 | `MuxBackend` facade, shared `sidebar_serve_argv` builder and docked-only `TabOptions` narrowed to their readers. |
-| `mux/tmux` | holds; landed pass-34-mux | `c0b7dd3245` | 30 | imperative tmux backend with shared quoting, `output_error`, `room_option_commands`, `Layout::tiled_geometry` and `Option<ControlLine>` behind its adapter seam. |
-| `mux/zellij` | holds; landed pass-34-mux | `c0b7dd3245` | 30 | Zellij backend over one `topology_listing` ladder, shared pane-target and JSON-read helpers, stepwise width convergence and test-gated presence probes. |
-| `mux/capabilities` | holds; landed pass-34-mux | `c0b7dd3245` | 30 | crate-internal backend capability predicates including `drops_desktop_osc` behind the mux seam. |
-| `mux/width` | holds; landed pass-34-mux | `c0b7dd3245` | 30 | width vocabulary public for integration and `cli`, with `WidthPermille::cols` private and client-size helpers at crate reach. |
-| `mux/keymap` | holds | `c0b7dd3245` | 30 | crate-internal room-key registration delegating to `MuxBackend::apply_room_keymap`. |
-| `mux/focus_anchor` | holds; landed pass-34-mux | `c0b7dd3245` | 30 | public `execute_action` boundary and shared `execute_action_with` hook, with `FocusAnchor` fields, `load` and stamp helpers at crate reach. |
-| `mux/reconcile` | holds; landed pass-34-mux | `c0b7dd3245` | 30 | sidebar reconcile planner and executor over boolean `is_sidebar` and `occupied` flags, driven by the integration crate. |
-| `mux/recovery` | holds; landed pass-34-mux | `c0b7dd3245` | 30 | crate-internal orphan sweep and process cleanup using `proc::own_uid` and private kill grace. |
-| `mux/command` | holds; landed pass-34-mux | `c0b7dd3245` | 30 | `CommandSpec` bounded subprocess verbs public for integration and `cli`, with mux timeouts and `restore_process_user_tmpdir` scoped to `mux`. |
-| `mux/selection` | holds | `c0b7dd3245` | 30 | public backend selection and environment detection for the CLI. |
-| `mux/domain` | holds | `c0b7dd3245` | 30 | process-domain ownership checks driven by the integration proc suite. |
-| `mux/binaries` | holds | `c0b7dd3245` | 30 | multiplexer binary discovery and version probing read by `cli/doctor`. |
-| `mux/width_target` | holds; landed pass-34-mux | `c0b7dd3245` | 30 | room width intent store whose `NonZeroU16` `pin` entry returns the persisted `SidebarTarget`. |
-| `mux/tab_name` | holds | `c0b7dd3245` | 30 | crate-internal tab-title and window-name rules shared by both backends. |
-| `mux/mount_proof` | holds | `c0b7dd3245` | 30 | sidebar mount-proof sentinel shared by both backends. |
-| `mux/pane_writer` | holds | `c0b7dd3245` | 30 | per-pane write lock serialized across `pane send` callers. |
-| `mux/typing` | holds | `c0b7dd3245` | 30 | crate-internal pane typing-hold tracker exposing `TypingRecord` and `InputSource::observe_deadline`. |
-| `mux/room_settings` | holds; landed pass-34-mux | `c0b7dd3245` | 30 | room-settings drift tracker with public query types and mux-internal `record_birth` and `record_live` writers. |
-| `mux/winsize` | holds | `c0b7dd3245` | 30 | public zero-winsize tty repair loop over `MuxBackend::pane_content_size`. |
-| `mux/popup` | holds | `c0b7dd3245` | 30 | mux-internal popup sizing rules shared by both backends. |
-| `packs` | holds; landed pass-r1-005 | `35319fa909` | 30 | record, manifest, claims, two-phase `Transaction`, layout GC, source grammar, bounded git client and installed workflows stay in place, with `Record` owning lookups, `InstalledSource::git_source` owning URL defaulting, `Exclusions::fate` and `ItemType::ALL` owning fate and type tables, `layout.rs` owning on-disk names, and one manifest RimZ-range check. |
-| `pane` | holds; landed pass-24a; pass-r1-003 | `892183b2dd` | 30 | owns `ClientPaneView`; `proc` cycle by intent; typing-attention clock lives in `mux/typing`. |
-| `proc` | holds; landed pass-25; pass-r1-004 | `6ff260270` | 30 | platform seams, shared procfs readers, bounded execution and pane-probe abstention hold. |
+| `mux/(root)` | holds; landed pass-34-mux | `f1f50e0afc` | 30 | `MuxBackend` facade, shared `sidebar_serve_argv` builder and docked-only `TabOptions` narrowed to their readers. |
+| `mux/tmux` | holds; landed pass-34-mux | `f1f50e0afc` | 30 | imperative tmux backend with shared quoting, `output_error`, `room_option_commands`, `Layout::tiled_geometry` and `Option<ControlLine>` behind its adapter seam. |
+| `mux/zellij` | holds; landed pass-34-mux | `f1f50e0afc` | 30 | Zellij backend over one `topology_listing` ladder, shared pane-target and JSON-read helpers, stepwise width convergence and test-gated presence probes. |
+| `mux/capabilities` | holds; landed pass-34-mux | `f1f50e0afc` | 30 | crate-internal backend capability predicates including `drops_desktop_osc` behind the mux seam. |
+| `mux/width` | holds; landed pass-34-mux | `f1f50e0afc` | 30 | width vocabulary public for integration and `cli`, with `WidthPermille::cols` private and client-size helpers at crate reach. |
+| `mux/keymap` | holds | `f1f50e0afc` | 30 | crate-internal room-key registration delegating to `MuxBackend::apply_room_keymap`. |
+| `mux/focus_anchor` | holds; landed pass-34-mux | `f1f50e0afc` | 30 | public `execute_action` boundary and shared `execute_action_with` hook, with `FocusAnchor` fields, `load` and stamp helpers at crate reach. |
+| `mux/reconcile` | holds; landed pass-34-mux | `f1f50e0afc` | 30 | sidebar reconcile planner and executor over boolean `is_sidebar` and `occupied` flags, driven by the integration crate. |
+| `mux/recovery` | holds; landed pass-34-mux | `f1f50e0afc` | 30 | crate-internal orphan sweep and process cleanup using `proc::own_uid` and private kill grace. |
+| `mux/command` | holds; landed pass-34-mux | `f1f50e0afc` | 30 | `CommandSpec` bounded subprocess verbs public for integration and `cli`, with mux timeouts and `restore_process_user_tmpdir` scoped to `mux`. |
+| `mux/selection` | holds | `f1f50e0afc` | 30 | public backend selection and environment detection for the CLI. |
+| `mux/domain` | holds | `f1f50e0afc` | 30 | process-domain ownership checks driven by the integration proc suite. |
+| `mux/binaries` | holds | `f1f50e0afc` | 30 | multiplexer binary discovery and version probing read by `cli/doctor`. |
+| `mux/width_target` | holds; landed pass-34-mux | `f1f50e0afc` | 30 | room width intent store whose `NonZeroU16` `pin` entry returns the persisted `SidebarTarget`. |
+| `mux/tab_name` | holds | `f1f50e0afc` | 30 | crate-internal tab-title and window-name rules shared by both backends. |
+| `mux/mount_proof` | holds | `f1f50e0afc` | 30 | sidebar mount-proof sentinel shared by both backends. |
+| `mux/pane_writer` | holds | `f1f50e0afc` | 30 | per-pane write lock serialized across `pane send` callers. |
+| `mux/typing` | holds | `f1f50e0afc` | 30 | crate-internal pane typing-hold tracker exposing `TypingRecord` and `InputSource::observe_deadline`. |
+| `mux/room_settings` | holds; landed pass-34-mux | `f1f50e0afc` | 30 | room-settings drift tracker with public query types and mux-internal `record_birth` and `record_live` writers. |
+| `mux/winsize` | holds | `f1f50e0afc` | 30 | public zero-winsize tty repair loop over `MuxBackend::pane_content_size`. |
+| `mux/popup` | holds | `f1f50e0afc` | 30 | mux-internal popup sizing rules shared by both backends. |
+| `packs` | holds; landed pass-r1-005 | `c4679ab997` | 30 | record, manifest, claims, two-phase `Transaction`, layout GC, source grammar, bounded git client and installed workflows stay in place, with `Record` owning lookups, `InstalledSource::git_source` owning URL defaulting, `Exclusions::fate` and `ItemType::ALL` owning fate and type tables, `layout.rs` owning on-disk names, and one manifest RimZ-range check. |
+| `pane` | holds; landed pass-24a; pass-r1-003 | `03a73e5a81` | 30 | owns `ClientPaneView`; `proc` cycle by intent; typing-attention clock lives in `mux/typing`. |
+| `proc` | holds; landed pass-25; pass-r1-004 | `bc5f5592f` | 30 | platform seams, shared procfs readers, bounded execution and pane-probe abstention hold. |
 | `reload` | holds; landed pass-23c | `1830bd0c6` | 30 | one durable staged-build path. |
 | `remote` | holds; landed pass-21a; pass-29d | `85448a2f5` | 30 | pure transitions here, drivers in `cli/remote`; recovery frame owns the panel's row model. |
 | `remote_control` | holds; landed pass-15c | `944c8120e` | 30 | one enable preflight; typed snapshot and batch toggle. |
@@ -247,12 +247,12 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `store/run` | holds; landed pass-31d | `2f84d791a` | 30 | `WakeupFrame` is the pinned run-wake wire; `RunStatus` owns the one human label. |
 | `store/active_time` | holds | `250f10820` | 30 | floored by `read_for_keys`. |
 | `theme` | holds; landed pass-22b | `339310452` | 30 | every re-export has an outside reader; OKLab blends private. |
-| `transcript` | holds; landed pass-24a; pass-29g; pass-r1-003 | `892183b2dd` | 30 | `SectionOrigin` and its entry encoding sit beside `origin()`; owns the recent-answer scan (`has_recent_answer`). |
+| `transcript` | holds; landed pass-24a; pass-29g; pass-r1-003 | `03a73e5a81` | 30 | `SectionOrigin` and its entry encoding sit beside `origin()`; owns the recent-answer scan (`has_recent_answer`). |
 | `trust` | holds; landed pass-22b | `339310452` | 30 | `_with_roots` seams private except `grant_with_roots`. |
-| `wakeup` | holds; landed pass-24a; pass-r1-003 | `892183b2dd` | 30 | the sidebar wire at L2 below `store`; owns the one fresh-heartbeat reader (`read_fresh_heartbeats`). |
+| `wakeup` | holds; landed pass-24a; pass-r1-003 | `03a73e5a81` | 30 | the sidebar wire at L2 below `store`; owns the one fresh-heartbeat reader (`read_fresh_heartbeats`). |
 | `web` | holds; landed pass-28b | `83b184ffb` | 30 | `pixel_ttyd_pids` is the renderer's one read of current-page ttyd daemons. |
-| `pixel_wire` | holds; landed pass-28b | `5c8538cb9` | 30 | leaf kitty placeholder encoding shared by native and browser renderers. |
-| `workspace` | holds; landed pass-22b; pass-r1-003 | `892183b2dd` | 30 | owns the room identity pin keys, the verified env-pin reader (`verified_env_pin`) and `workspace.json`. |
+| `pixel_wire` | holds; landed pass-28b | `67e525bf6` | 30 | leaf kitty placeholder encoding shared by native and browser renderers. |
+| `workspace` | holds; landed pass-22b; pass-r1-003 | `03a73e5a81` | 30 | owns the room identity pin keys, the verified env-pin reader (`verified_env_pin`) and `workspace.json`. |
 | `worktree` | holds; landed pass-8; pass-23b | `25faa1bf6` | 30 | landed proof at crate reach; request types named by `cli/worktree.rs`. |
 | `forge` | holds; landed pass-8; pass-24c | `e083557ba` | 30 | URL forwarders deleted; `PrLink` floored by `RefreshedLanes::pr_states`. |
 | `osc` | holds; landed pass-8; pass-24c | `e083557ba` | 30 | one escape writer. |
