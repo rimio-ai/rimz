@@ -590,3 +590,81 @@ fn single_component_and_relative_paths_work_without_directory_prefix() {
     assert!(Path::new("a/b").is_dir());
     assert_eq!(testkit::fsync_count() - before, 2);
 }
+
+#[test]
+fn create_dir_all_mode_never_exposes_umask_restricted_mode_to_concurrent_callers() {
+    if std::env::var_os("RIMZ_TEST_DIR_MODE_RACE").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "disk::atomic::tests::create_dir_all_mode_never_exposes_umask_restricted_mode_to_concurrent_callers",
+                "--nocapture",
+            ])
+            .env("RIMZ_TEST_DIR_MODE_RACE", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o077));
+    let dir = tempdir().unwrap();
+    for round in 0..200 {
+        let target = dir.path().join(format!("dir-{round}"));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let target = target.clone();
+                let barrier = barrier.clone();
+                scope.spawn(move || {
+                    barrier.wait();
+                    create_dir_all_mode(&target, 0o755).unwrap();
+                    let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+                    assert_eq!(mode, 0o755, "round {round} saw mode {mode:o}");
+                });
+            }
+        });
+    }
+}
+
+#[test]
+fn hidden_temp_sibling_is_dot_prefixed_and_recognized_as_orphan_temp() {
+    let staged = hidden_temp_sibling(Path::new("/tmp/20261212"));
+    assert_eq!(staged.parent(), Some(Path::new("/tmp")));
+    let name = staged.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with(".20261212.tmp."), "{name}");
+    assert!(is_orphan_temp_name(name), "{name}");
+
+    let already_hidden = hidden_temp_sibling(Path::new("/tmp/.staged"));
+    let hidden_name = already_hidden.file_name().unwrap().to_str().unwrap();
+    assert!(hidden_name.starts_with(".staged.tmp."), "{hidden_name}");
+    assert!(is_orphan_temp_name(hidden_name), "{hidden_name}");
+
+    let bare = hidden_temp_sibling(Path::new("single_dir"));
+    assert_eq!(bare.parent(), Some(Path::new("")));
+    let bare_name = bare.file_name().unwrap().to_str().unwrap();
+    assert!(bare_name.starts_with(".single_dir.tmp."), "{bare_name}");
+    assert!(is_orphan_temp_name(bare_name), "{bare_name}");
+
+    let dir = tempdir().unwrap();
+    let occupied = dir.path().join("occupied");
+    std::fs::write(&occupied, b"file").unwrap();
+    let err = create_dir_all_mode(&occupied, 0o755).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            AtomicErr::Io { ref source, .. } if source.kind() == io::ErrorKind::AlreadyExists
+        ),
+        "expected AlreadyExists when regular file occupies directory path, got {err:?}"
+    );
+    let entries: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(entries, vec![std::ffi::OsString::from("occupied")]);
+}

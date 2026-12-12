@@ -53,7 +53,7 @@ pub(crate) fn write_bytes_if_absent_mode(path: &Path, bytes: &[u8], mode: u32) -
 
 pub(crate) fn write_bytes_new_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     let tmp = temp_sibling(path);
-    let _guard = TempFileGuard::new(tmp.clone());
+    let _guard = TempGuard::file(tmp.clone());
     write_temp_file(&tmp, Fsync::Durable, Some(mode), |writer| {
         writer.write_all(bytes).map_err(AtomicErr::io(&tmp))
     })?;
@@ -112,14 +112,24 @@ pub(crate) fn create_dir_all_mode(path: &Path, mode: u32) -> Result<()> {
             sync_parent_dir(ancestor)?;
         }
     }
-    match std::fs::create_dir(path) {
+    let tmp = hidden_temp_sibling(path);
+    let mut guard = TempGuard::dir(tmp.clone());
+    std::fs::create_dir(&tmp).map_err(AtomicErr::io(&tmp))?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))
+        .map_err(AtomicErr::io(&tmp))?;
+    match publish_staged_no_replace(&tmp, path) {
         Ok(()) => {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-                .map_err(AtomicErr::io(path))?;
+            guard.disarm();
+            Ok(())
+        }
+        Err(AtomicErr::Exists { .. }) if path.is_dir() => {
+            drop(guard);
             sync_parent_dir(path)
         }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
-        Err(source) => Err(AtomicErr::io(path)(source)),
+        Err(AtomicErr::Exists { .. }) => Err(AtomicErr::io(path)(io::Error::from(
+            io::ErrorKind::AlreadyExists,
+        ))),
+        Err(err) => Err(err),
     }
 }
 
@@ -219,14 +229,32 @@ enum Fsync {
     Skip,
 }
 
-struct TempFileGuard {
+enum TempKind {
+    File,
+    Dir,
+}
+
+struct TempGuard {
     path: PathBuf,
+    kind: TempKind,
     active: bool,
 }
 
-impl TempFileGuard {
-    fn new(path: PathBuf) -> Self {
-        TempFileGuard { path, active: true }
+impl TempGuard {
+    fn file(path: PathBuf) -> Self {
+        Self {
+            path,
+            kind: TempKind::File,
+            active: true,
+        }
+    }
+
+    fn dir(path: PathBuf) -> Self {
+        Self {
+            path,
+            kind: TempKind::Dir,
+            active: true,
+        }
     }
 
     fn disarm(&mut self) {
@@ -234,10 +262,13 @@ impl TempFileGuard {
     }
 }
 
-impl Drop for TempFileGuard {
+impl Drop for TempGuard {
     fn drop(&mut self) {
         if self.active {
-            let _ = std::fs::remove_file(&self.path);
+            let _ = match self.kind {
+                TempKind::File => std::fs::remove_file(&self.path),
+                TempKind::Dir => std::fs::remove_dir(&self.path),
+            };
         }
     }
 }
@@ -353,7 +384,7 @@ fn publish_temp_existing<E: From<AtomicErr>>(
     materialize: impl FnOnce(&Path) -> std::result::Result<(), E>,
 ) -> std::result::Result<(), E> {
     let tmp = temp_sibling(path);
-    let mut temp_guard = TempFileGuard::new(tmp.clone());
+    let mut temp_guard = TempGuard::file(tmp.clone());
     materialize(&tmp)?;
     std::fs::rename(&tmp, path).map_err(AtomicErr::io(path))?;
     match std::fs::remove_file(&tmp) {
@@ -529,12 +560,24 @@ pub mod testkit {
 }
 
 fn temp_sibling(path: &Path) -> PathBuf {
+    temp_sibling_named(path, false)
+}
+
+fn hidden_temp_sibling(path: &Path) -> PathBuf {
+    temp_sibling_named(path, true)
+}
+
+fn temp_sibling_named(path: &Path, hidden: bool) -> PathBuf {
     let pid = std::process::id();
     let nonce = uuid::Uuid::now_v7().simple();
-    let mut name = path
-        .file_name()
-        .map(|s| s.to_os_string())
-        .unwrap_or_default();
+    let leaf = path.file_name();
+    let mut name = std::ffi::OsString::new();
+    if hidden && !leaf.is_some_and(|leaf| leaf.as_encoded_bytes().starts_with(b".")) {
+        name.push(".");
+    }
+    if let Some(leaf) = leaf {
+        name.push(leaf);
+    }
     name.push(format!(".tmp.{pid}.{nonce}"));
     path.with_file_name(name)
 }
