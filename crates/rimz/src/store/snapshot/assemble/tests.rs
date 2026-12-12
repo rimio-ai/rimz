@@ -597,8 +597,23 @@ fn pre_129_report_to_snapshot_is_not_a_fresh_view() {
 }
 
 #[test]
-fn snapshot_diff_review_ask_kind_contract_is_version_143() {
-    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 143);
+fn snapshot_context_reading_contract_is_version_144() {
+    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 144);
+}
+
+#[test]
+fn pre_144_context_reading_snapshot_is_not_a_fresh_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace, dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let mut legacy = serde_json::to_value(rebuild(&paths).unwrap()).unwrap();
+    legacy["snapshot_version"] = serde_json::json!(143);
+    atomic::write_temp_then_rename_cache(&paths.latest_snapshot().unwrap(), &legacy).unwrap();
+    assert!(
+        read_fresh_latest_cold(&paths).is_none(),
+        "views published before AgentCard carried context_reading and D folded whole readings must refold"
+    );
 }
 
 #[test]

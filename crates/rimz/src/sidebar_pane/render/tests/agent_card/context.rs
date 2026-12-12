@@ -73,6 +73,7 @@ fn empty_cache_snapshot(
         current_context_tokens: Some(0),
         ..Default::default()
     });
+    card.sync_context_reading();
     snapshot
 }
 
@@ -131,6 +132,7 @@ fn compaction_gap_hides_age_even_during_a_hold() {
                 card.usage.context_pct = Some(40);
                 card.usage.total_tokens = Some(40_000);
             }
+            card.sync_context_reading();
             for width in [32, 45, 46, 47, 58] {
                 let lines = group_lines_at_width(&snapshot, &theme, 0, width);
                 let text = line_texts(&lines).join("\n");
@@ -966,20 +968,13 @@ fn empty_glyph_and_cache_pin_follow_the_same_meter_scale() {
     for used in [None, Some(0), Some(1)] {
         for window in [None, Some(100_000)] {
             let mut snapshot = cache_meter_snapshot(40 * 60, Some(half_hour_cache()));
-            snapshot
-                .rows_mut()
-                .next()
-                .unwrap()
-                .as_agent_mut()
-                .unwrap()
-                .context
-                .as_mut()
-                .unwrap()
-                .tokens = Some(AgentTokenUsage {
+            let card = snapshot.rows_mut().next().unwrap().as_agent_mut().unwrap();
+            card.context.as_mut().unwrap().tokens = Some(AgentTokenUsage {
                 current_context_tokens: used,
                 context_window_size: window,
                 ..Default::default()
             });
+            card.sync_context_reading();
             for scale in [
                 crate::config::ContextMeterScale::Window,
                 crate::config::ContextMeterScale::Compaction,
@@ -2850,6 +2845,7 @@ fn measured_sub_percent_context_uses_a_filled_glyph() {
         }),
         ..Default::default()
     });
+    card.sync_context_reading();
     for set in ["unicode", "nerd_font"] {
         let theme = Theme::fixed_for_theme(
             false,
@@ -3334,6 +3330,12 @@ fn antigravity_card_follows_reported_context_fill_over_current_usage_sum() {
         .observe_context("antigravity", payload)
         .expect("antigravity statusline projects context");
     observed.context.observed_at = fixed_now();
+    let mut record = crate::agents::context::record::AgentContextRecord::new(
+        "antigravity",
+        "00000000-0000-4000-8000-000000000004",
+        AgentContext::new("antigravity", fixed_now()),
+    );
+    record.apply_observation(false, "antigravity", &observed, None, |_| true);
 
     let mut agy = agent(
         "00000000-0000-4000-8000-000000000004",
@@ -3343,7 +3345,7 @@ fn antigravity_card_follows_reported_context_fill_over_current_usage_sum() {
         Some("main"),
         Some("check context"),
     );
-    agy.attach_context(Some(observed.context));
+    agy.attach_context(Some(record.context));
     assert_eq!(agy.context_fill_pct(), Some(captured_pct));
 
     let snapshot = snapshot_with(vec![agy]);
@@ -3353,8 +3355,13 @@ fn antigravity_card_follows_reported_context_fill_over_current_usage_sum() {
     assert_eq!(row.context_used_tokens(), Some(14_383));
     assert_eq!(
         row.as_agent().unwrap().call_split(),
-        None,
-        "uncorrelated current_usage split drops when current_context_tokens is authoritative"
+        Some(crate::store::snapshot::RowCallSplit {
+            cache_read: 8_075,
+            cache_write: 0,
+            fresh_input: 2_052,
+            output: 14,
+        }),
+        "co-arrived ProviderAndCall keeps its call split alongside reported occupancy"
     );
 
     let lines = group_lines_at_width(&snapshot, &theme, 0, 58);
@@ -3368,7 +3375,7 @@ fn antigravity_card_follows_reported_context_fill_over_current_usage_sum() {
         "stats line must paint agy's 14383 tokens, not 10k: {rendered}"
     );
     assert!(
-        !rendered.contains("◌ 8k"),
-        "uncorrelated current_usage legend must not appear: {rendered}"
+        rendered.contains("◌ 8k"),
+        "co-arrived current_usage legend appears beside agy's reported total: {rendered}"
     );
 }

@@ -363,6 +363,10 @@ impl SidebarRow {
     pub fn call_split(&self) -> Option<RowCallSplit> {
         self.as_agent().and_then(AgentCard::call_split)
     }
+
+    pub fn context_reading(&self) -> Option<crate::agents::context::reading::JoinedContextReading> {
+        self.as_agent().and_then(AgentCard::context_reading)
+    }
 }
 
 /// The usable session window, label capacity, native point and fractions on that scale.
@@ -627,6 +631,8 @@ pub struct AgentCard {
     pub usage: AgentUsageSummary,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<AgentContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_reading: Option<crate::agents::context::reading::JoinedContextReading>,
     /// Cost of every pane-backed child this session launched, across all turns.
     /// The retained `sub_agents` list excludes reaped running ghosts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -801,6 +807,7 @@ impl Default for AgentCard {
             launch_ordinal: None,
             usage: AgentUsageSummary::default(),
             context: None,
+            context_reading: None,
             delegated_cost_usd: None,
             context_severity: None,
             registered_at: None,
@@ -1215,6 +1222,7 @@ impl AgentCard {
                     ..agent.usage.clone()
                 }),
             context: agent.context.clone(),
+            context_reading: agent.joined_context_reading(),
             delegated_cost_usd: None,
             context_severity: None,
             registered_at: agent.registered_at,
@@ -1353,6 +1361,19 @@ impl AgentCard {
             .or(self.usage.context_pct)
     }
 
+    pub fn context_reading(&self) -> Option<crate::agents::context::reading::JoinedContextReading> {
+        self.context_reading
+    }
+
+    pub(crate) fn sync_context_reading(&mut self) {
+        self.context_reading = crate::agents::context::reading::join_context_readings(
+            self.context.as_ref(),
+            &self.usage,
+            None,
+            self.compacted_unmeasured,
+        );
+    }
+
     /// Tokens currently occupying the context window — the authoritative live
     /// scalar when present, else the current message's categorized input.
     pub fn context_used_tokens(&self) -> Option<u64> {
@@ -1363,37 +1384,11 @@ impl AgentCard {
             .or_else(|| self.call_split().map(|split| split.filled()))
     }
 
-    /// The latest call's composition: the rich `context.tokens.current_usage`
-    /// blob, else the lifecycle rail's split. Each counts only when the
-    /// authoritative `current_context_tokens` scalar is absent or equals its
-    /// filled side, and a correlated rich blob stands even when it sums to 0.
+    /// The latest call's composition from the joined [`Self::context_reading`].
     pub fn call_split(&self) -> Option<RowCallSplit> {
-        let tokens = self
-            .context
-            .as_ref()
-            .and_then(|context| context.tokens.as_ref());
-        let authoritative = tokens.and_then(|tokens| tokens.current_context_tokens);
-        let correlated = |split: RowCallSplit| {
-            (authoritative.is_none() || authoritative == Some(split.filled())).then_some(split)
-        };
-        let rich = tokens
-            .and_then(|tokens| tokens.current_usage.as_ref())
-            .map(|usage| RowCallSplit {
-                cache_read: usage.cache_read_input_tokens.unwrap_or(0),
-                cache_write: usage.cache_creation_input_tokens.unwrap_or(0),
-                fresh_input: usage.input_tokens.unwrap_or(0),
-                output: usage.output_tokens.unwrap_or(0),
-            });
-        if let Some(split) = rich.and_then(correlated) {
-            return Some(split);
-        }
-        self.usage.input_context_tokens()?;
-        correlated(RowCallSplit {
-            cache_read: self.usage.cache_read_input_tokens.unwrap_or(0),
-            cache_write: self.usage.cache_write_input_tokens.unwrap_or(0),
-            fresh_input: self.usage.fresh_input_tokens?,
-            output: self.usage.output_tokens.unwrap_or(0),
-        })
+        self.context_reading
+            .and_then(crate::agents::context::reading::JoinedContextReading::call)
+            .map(RowCallSplit::from)
     }
 
     /// Evidence that the session has already done work. A compacted session may
@@ -1488,6 +1483,17 @@ pub struct RowCallSplit {
     pub fresh_input: u64,
     /// Output generated (`↗`) — it joins the window next turn.
     pub output: u64,
+}
+
+impl From<crate::agents::context::reading::CallSplit> for RowCallSplit {
+    fn from(split: crate::agents::context::reading::CallSplit) -> Self {
+        Self {
+            cache_read: split.cache_read(),
+            cache_write: split.cache_write(),
+            fresh_input: split.fresh_input(),
+            output: split.output(),
+        }
+    }
 }
 
 impl RowCallSplit {

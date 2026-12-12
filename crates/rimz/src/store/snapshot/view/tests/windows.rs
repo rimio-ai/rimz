@@ -322,16 +322,32 @@ fn call_split_projects_only_with_known_input_sides() {
     assert_eq!(split.filled(), 139_200);
     assert_eq!(projected.context_used_tokens(), Some(139_200));
 
-    // Until the input side of a call is known the row keeps the bare total —
-    // a pre-first-turn agent never legends a partial composition.
     let mut codex = agent("codex", "sess-1", AgentStatus::Running, 1_000).worktree("/repo/main");
     codex.usage.total_tokens = Some(5_000);
-    codex.usage.cache_read_input_tokens = Some(99);
+    codex.usage.output_tokens = Some(99);
     let snapshot = room_with_agent_panes(vec![codex]);
 
     let projected = row(&snapshot, "sess-1");
     assert_eq!(projected.call_split(), None);
     assert_eq!(projected.context_used_tokens(), None);
+
+    let mut cached_only =
+        agent("codex", "sess-2", AgentStatus::Running, 1_000).worktree("/repo/main");
+    cached_only.usage.total_tokens = Some(5_000);
+    cached_only.usage.cache_read_input_tokens = Some(99);
+    let snapshot = room_with_agent_panes(vec![cached_only]);
+
+    let projected = row(&snapshot, "sess-2");
+    assert_eq!(
+        projected.call_split(),
+        Some(crate::store::snapshot::row::RowCallSplit {
+            cache_read: 99,
+            cache_write: 0,
+            fresh_input: 0,
+            output: 0,
+        })
+    );
+    assert_eq!(projected.context_used_tokens(), Some(99));
 }
 
 /// The cockpit's live headline and local-day spend ride the published frame
