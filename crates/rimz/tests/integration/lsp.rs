@@ -2616,6 +2616,162 @@ fn lsp_check_multiple_files() {
 }
 
 #[test]
+fn lsp_check_directory_support() {
+    let env = Env::new();
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(&env.project_root)
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(env.project_root.join("lib.rs"), "struct Type;\n").unwrap();
+    std::fs::write(env.project_root.join("standalone.md"), "`lib.rs::Type`\n").unwrap();
+    std::fs::create_dir_all(env.project_root.join("empty")).unwrap();
+    std::fs::create_dir_all(env.project_root.join("one")).unwrap();
+    std::fs::write(env.project_root.join("one/only.md"), "`lib.rs::Type`\n").unwrap();
+
+    let archive = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(archive.path().join("sub")).unwrap();
+    std::fs::write(
+        archive.path().join("blackboard.md"),
+        "`lib.rs::Type` (~90-99)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        archive.path().join("implement-notes.md"),
+        "`lib.rs::Type`\n",
+    )
+    .unwrap();
+    std::fs::write(
+        archive.path().join("run.json"),
+        "{\"stage\":\"Implement\"}\n",
+    )
+    .unwrap();
+    std::fs::write(archive.path().join("README.MD"), "`gone.rs::x`\n").unwrap();
+    std::fs::write(archive.path().join("sub/nested.md"), "`gone.rs::x`\n").unwrap();
+    std::fs::create_dir_all(env.project_root.join(".rimz")).unwrap();
+    std::os::unix::fs::symlink(archive.path(), env.project_root.join(".rimz/team")).unwrap();
+
+    let (mut broker, _, _) = start_stub_broker(&env, env.project_root.clone());
+
+    let output = env
+        .rimz()
+        .args(["lsp", "check", "--fix", "--json", ".rimz/team/"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let fixed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let items = fixed.as_array().unwrap();
+    assert_eq!(items.len(), 2, "{fixed}");
+    assert_eq!(items[0]["notes"], ".rimz/team/blackboard.md");
+    assert_eq!(items[0]["exit"], 0);
+    assert_eq!(items[0]["fixes"].as_array().map(Vec::len), Some(1));
+    assert_eq!(items[1]["notes"], ".rimz/team/implement-notes.md");
+    assert_eq!(items[1]["exit"], 0);
+    assert_eq!(items[1]["fixes"].as_array().map(Vec::len), Some(0));
+    assert!(env.project_root.join(".rimz/team").is_symlink());
+    assert!(
+        !std::fs::read_to_string(archive.path().join("blackboard.md"))
+            .unwrap()
+            .contains("90-99")
+    );
+    assert_eq!(
+        std::fs::read_to_string(archive.path().join("run.json")).unwrap(),
+        "{\"stage\":\"Implement\"}\n"
+    );
+
+    let empty_text = env
+        .rimz()
+        .args(["lsp", "check", "empty/"])
+        .output()
+        .unwrap();
+    assert_eq!(empty_text.status.code(), Some(0), "{empty_text:?}");
+    assert!(empty_text.stdout.is_empty(), "{empty_text:?}");
+    assert!(empty_text.stderr.is_empty(), "{empty_text:?}");
+
+    let empty_json = env
+        .rimz()
+        .args(["lsp", "check", "--json", "empty/"])
+        .output()
+        .unwrap();
+    assert_eq!(empty_json.status.code(), Some(0), "{empty_json:?}");
+    assert!(empty_json.stderr.is_empty(), "{empty_json:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&empty_json.stdout).unwrap(),
+        json!([])
+    );
+
+    let one_json = env
+        .rimz()
+        .args(["lsp", "check", "--json", "one/"])
+        .output()
+        .unwrap();
+    assert_eq!(one_json.status.code(), Some(0), "{one_json:?}");
+    assert!(one_json.stderr.is_empty(), "{one_json:?}");
+    let one_parsed: Value = serde_json::from_slice(&one_json.stdout).unwrap();
+    assert_eq!(one_parsed.as_array().map(Vec::len), Some(1), "{one_parsed}");
+    assert_eq!(one_parsed[0]["notes"], "one/only.md");
+    assert_eq!(one_parsed[0]["exit"], 0);
+
+    let mixed = env
+        .rimz()
+        .args([
+            "lsp",
+            "check",
+            "standalone.md",
+            "one/",
+            "missing/",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(mixed.status.code(), Some(1), "{mixed:?}");
+    assert!(mixed.stderr.is_empty(), "{mixed:?}");
+    let mixed_parsed: Value = serde_json::from_slice(&mixed.stdout).unwrap();
+    let mixed_items = mixed_parsed.as_array().unwrap();
+    assert_eq!(mixed_items.len(), 3, "{mixed_parsed}");
+    assert_eq!(mixed_items[0]["notes"], "standalone.md");
+    assert_eq!(mixed_items[0]["exit"], 0);
+    assert_eq!(mixed_items[1]["notes"], "one/only.md");
+    assert_eq!(mixed_items[1]["exit"], 0);
+    assert_eq!(mixed_items[2]["notes"], "missing/");
+    assert_eq!(mixed_items[2]["exit"], 1);
+    assert!(
+        mixed_items[2]["error"]
+            .as_str()
+            .unwrap()
+            .contains("missing/")
+    );
+
+    let missing = env
+        .rimz()
+        .args(["lsp", "check", "missing/"])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(missing.stdout.is_empty(), "{missing:?}");
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("cannot read missing/:"),
+        "{missing:?}"
+    );
+
+    broker.kill().unwrap();
+    broker.wait().unwrap();
+
+    let unavailable = env.rimz().args(["lsp", "check", "one/"]).output().unwrap();
+    assert_eq!(unavailable.status.code(), Some(3), "{unavailable:?}");
+    assert!(unavailable.stderr.is_empty(), "{unavailable:?}");
+    let unavailable_text = String::from_utf8_lossy(&unavailable.stdout);
+    assert!(
+        unavailable_text.starts_with("one/only.md  error  "),
+        "{unavailable:?}"
+    );
+}
+
+#[test]
 fn lsp_check_reports_anchor_failures_and_coverage() {
     use serde_json::{Value, json};
 

@@ -56,7 +56,7 @@ enum Command {
     },
     /// Check every path::symbol anchor in Markdown files against the outline.
     Check {
-        /// Markdown files containing code anchors to verify.
+        /// Markdown files or directories of Markdown files containing code anchors to verify.
         #[arg(value_name = "FILE", required = true)]
         files: Vec<PathBuf>,
         /// Print structured anchor verdicts as JSON.

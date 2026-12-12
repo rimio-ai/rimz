@@ -4970,6 +4970,11 @@ fn lsp_server_selection_batch_failures_and_mcp_hints() {
     std::fs::write(root.join("notes_b.md"), "`show.rs::Parent`\n").unwrap();
     std::fs::write(root.join("notes_line.md"), "`show.rs:1`\n").unwrap();
     std::fs::write(root.join("py_notes.md"), "`app.py::greet`\n").unwrap();
+    std::fs::create_dir_all(root.join("team_dir")).unwrap();
+    std::fs::write(root.join("team_dir/a.md"), "`show.rs::Parent`\n").unwrap();
+    std::fs::write(root.join("team_dir/b.md"), "`show.rs::Parent`\n").unwrap();
+    std::fs::write(root.join("team_dir/run.json"), "{}\n").unwrap();
+    std::fs::create_dir_all(root.join("empty_dir")).unwrap();
 
     let stub = crate::common::cargo_bin("lsp-server-stub", env!("CARGO_BIN_EXE_lsp-server-stub"));
     let stub_cmd = vec![stub.to_string_lossy().into_owned()];
@@ -5072,6 +5077,32 @@ fn lsp_server_selection_batch_failures_and_mcp_hints() {
         !is_error,
         "all-verdict show batch must stay text: {show_verdicts}"
     );
+
+    let (check_dir_fail, is_error) = mcp.answer(
+        19,
+        "lsp",
+        json!({"verb": "check", "targets": ["team_dir/"], "cwd": cwd}),
+    );
+    assert!(
+        is_error,
+        "all-server-failed check directory must fail: {check_dir_fail}"
+    );
+    let err = check_dir_fail["error"].as_str().unwrap();
+    assert!(
+        err.contains("team_dir/a.md  error  ") && err.contains("team_dir/b.md  error  "),
+        "{err}"
+    );
+
+    let (check_empty_dir, is_error) = mcp.answer(
+        20,
+        "lsp",
+        json!({"verb": "check", "targets": ["empty_dir/"], "cwd": cwd}),
+    );
+    assert!(
+        !is_error,
+        "empty check directory must stay text: {check_empty_dir}"
+    );
+    assert_eq!(check_empty_dir.as_str(), Some(""));
 
     // 2. Script deterministic answers for app.py, show.rs outline, and refs.rs references.
     let loc = |path: &str, line: u32| {
@@ -5189,6 +5220,19 @@ fn lsp_server_selection_batch_failures_and_mcp_hints() {
             .unwrap()
             .contains("1 anchors in py_notes.md: 1 ok, 0 failed, 0 unchecked"),
         "{py_check}"
+    );
+
+    let (dir_check, is_error) = mcp.answer(
+        21,
+        "lsp",
+        json!({"verb": "check", "targets": ["team_dir/"], "cwd": cwd}),
+    );
+    assert!(!is_error, "directory check must stay text: {dir_check}");
+    let dir_text = dir_check.as_str().unwrap();
+    assert!(
+        dir_text.contains("1 anchors in team_dir/a.md: 1 ok, 0 failed, 0 unchecked")
+            && dir_text.contains("1 anchors in team_dir/b.md: 1 ok, 0 failed, 0 unchecked"),
+        "{dir_text}"
     );
 
     // 4. Explicit `server`: honors ruff on def and show, refuses unknown names, refuses check.

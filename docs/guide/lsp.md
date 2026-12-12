@@ -154,10 +154,11 @@ A note can name a symbol that does not exist or point at an old line. Before han
 rimz lsp check notes.md
 ```
 
-When a hand-off spans several notes files, check them together; each gets its own result, even if another cannot be read:
+When a hand-off spans several notes files or a notes directory such as `.rimz/team/`, check them together; a directory checks every direct `.md` file inside it in name order, and each file gets its own result even if another cannot be read:
 
 ```sh
 rimz lsp check notes.md plan.md
+rimz lsp check .rimz/team/
 ```
 
 When a symbol still exists but its line hint has drifted, refresh the hint instead of editing each number by hand. The same pass repairs a common slip: using a bare file name such as `install.rs` where the whole checkout-relative path is needed. The check flags such a suffix whether one file matches (`short-path`) or several do (`ambiguous-path`).
