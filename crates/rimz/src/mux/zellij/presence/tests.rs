@@ -212,6 +212,25 @@ fn seed_presence_permissions_is_noop_when_complete() {
     assert_eq!(document.to_string(), once);
 }
 
+#[test]
+fn seed_presence_permissions_leaves_unparseable_cache_untouched() {
+    let temp = tempfile::tempdir().expect("temp cache root");
+    let zellij_dir = temp.path().join("zellij");
+    std::fs::create_dir_all(&zellij_dir).expect("create zellij cache dir");
+    let path = zellij_dir.join("permissions.kdl");
+    let original = "\"/other-plugin.wasm\" {\n    RunCommands\n}\nunclosed-block {\n";
+    std::fs::write(&path, original).expect("write unparseable permissions.kdl");
+
+    let opts = presence_opts("rimz-test", "/usr/bin/rimz");
+    seed_presence_permissions_in(temp.path(), &opts);
+
+    let after = std::fs::read_to_string(&path).expect("read permissions.kdl after seed");
+    assert_eq!(
+        after, original,
+        "unparseable permissions.kdl must remain untouched instead of wiping foreign grants"
+    );
+}
+
 #[cfg(unix)]
 fn presence_convergence_log(writer: Option<TopologyWriter>) -> String {
     use crate::disk::paths::RuntimePaths;

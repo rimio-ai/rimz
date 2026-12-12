@@ -697,9 +697,9 @@ fn read_presence_permissions_document(path: &Path) -> Option<KdlDocument> {
                 tracing::debug!(
                     path = %path.display(),
                     error = %err,
-                    "parsing Zellij permission cache failed; rebuilding RimZ presence grant only",
+                    "parsing Zellij permission cache failed; leaving permission cache untouched",
                 );
-                Some(KdlDocument::new())
+                None
             }
         },
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(KdlDocument::new()),
