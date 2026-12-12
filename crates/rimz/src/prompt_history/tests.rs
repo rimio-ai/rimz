@@ -501,3 +501,35 @@ fn delete_removes_leftover_temp_siblings_under_lock_without_touching_other_files
     );
     assert!(unrelated.exists());
 }
+
+#[test]
+fn record_rechecks_prompt_history_setting_uncached_before_writing() {
+    let home = tempfile::tempdir().unwrap();
+    let config_path = home.path().join("config.toml");
+    let path = paths::prompt_history_path_under(home.path());
+
+    assert!(crate::config::MachineConfig::load_palette_from(&config_path).prompt_history);
+    assert!(record_under(home.path(), "allowed while on", "coder", ts(100)).unwrap());
+    assert!(path.exists());
+
+    std::fs::write(&config_path, "[palette]\nprompt_history = false\n").unwrap();
+    assert!(delete_under(home.path()).unwrap());
+    assert!(!path.exists());
+
+    assert!(
+        !record_under(home.path(), "blocked after off", "coder", ts(200)).unwrap(),
+        "record_under must recheck prompt_history uncached and skip when false"
+    );
+    assert!(
+        !path.exists(),
+        "disabled prompt_history must not recreate prompts.jsonl"
+    );
+
+    std::fs::write(&config_path, "[palette]\nprompt_history = true\n").unwrap();
+    assert!(
+        record_under(home.path(), "allowed again", "coder", ts(300)).unwrap(),
+        "re-enabling prompt_history must allow recording immediately"
+    );
+    assert_eq!(load_under(home.path()).unwrap().len(), 1);
+    assert_eq!(load_under(home.path()).unwrap()[0].text, "allowed again");
+}
