@@ -65,15 +65,133 @@ fn zellij_client_cmdline(cmdline: &str, session: &str) -> bool {
     {
         return false;
     }
-    let mut has_session = false;
-    for token in tokens {
-        if token == "--server" {
+
+    let mut session_flag: Option<&str> = None;
+    let mut subcommand: Option<&str> = None;
+
+    while let Some(token) = tokens.next() {
+        if token == "--" {
+            break;
+        }
+        if token == "--server"
+            || token.starts_with("--server=")
+            || matches!(token, "-h" | "--help" | "-V" | "--version")
+        {
             return false;
         }
-        let file_name = Path::new(token).file_name().and_then(|name| name.to_str());
-        has_session |= token == session || file_name == Some(session);
+        if token == "--session" {
+            session_flag = tokens.next();
+            continue;
+        }
+        if let Some(value) = token.strip_prefix("--session=") {
+            session_flag = Some(value);
+            continue;
+        }
+        if matches!(
+            token,
+            "--max-panes"
+                | "--data-dir"
+                | "--layout"
+                | "--layout-string"
+                | "--new-session-with-layout"
+                | "--config"
+                | "--config-dir"
+        ) {
+            let _ = tokens.next();
+            continue;
+        }
+        if token.starts_with("--") {
+            continue;
+        }
+        if let Some(short) = token.strip_prefix('-').filter(|rest| !rest.is_empty()) {
+            for (index, ch) in short.char_indices() {
+                let rest = &short[index + ch.len_utf8()..];
+                match ch {
+                    'h' | 'V' => return false,
+                    's' => {
+                        session_flag = if rest.is_empty() {
+                            tokens.next()
+                        } else {
+                            Some(rest.strip_prefix('=').unwrap_or(rest))
+                        };
+                        break;
+                    }
+                    'l' | 'n' | 'c' => {
+                        if rest.is_empty() {
+                            let _ = tokens.next();
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        subcommand = Some(token);
+        break;
     }
-    has_session
+
+    match subcommand {
+        None | Some("options") => session_flag == Some(session),
+        Some("attach" | "a") => zellij_subcommand_session(tokens, true)
+            .is_some_and(|sub| sub.or(session_flag) == Some(session)),
+        Some("watch" | "w") => zellij_subcommand_session(tokens, false)
+            .is_some_and(|sub| sub.or(session_flag) == Some(session)),
+        Some(_) => false,
+    }
+}
+
+fn zellij_subcommand_session<'a>(
+    mut tokens: impl Iterator<Item = &'a str>,
+    is_attach: bool,
+) -> Option<Option<&'a str>> {
+    let mut sub_session: Option<&'a str> = None;
+    while let Some(token) = tokens.next() {
+        if is_attach && token == "options" {
+            break;
+        }
+        if token == "--" {
+            if sub_session.is_none() {
+                sub_session = tokens.next();
+            }
+            break;
+        }
+        if token == "help" && sub_session.is_none() {
+            return None;
+        }
+        if matches!(token, "--help" | "--version") || (is_attach && token == "--create-background")
+        {
+            return None;
+        }
+        if is_attach && matches!(token, "--index" | "--token" | "--ca-cert") {
+            let _ = tokens.next();
+            continue;
+        }
+        if token.starts_with("--") {
+            continue;
+        }
+        if let Some(short) = token.strip_prefix('-').filter(|rest| !rest.is_empty()) {
+            for (index, ch) in short.char_indices() {
+                let rest = &short[index + ch.len_utf8()..];
+                match ch {
+                    'h' | 'V' => return None,
+                    'b' if is_attach => return None,
+                    't' if is_attach => {
+                        if rest.is_empty() {
+                            let _ = tokens.next();
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        if sub_session.is_none() {
+            sub_session = Some(token);
+        }
+    }
+    Some(sub_session)
 }
 
 pub fn parse_tmux_client_pids(raw: &[u8]) -> Vec<u32> {
@@ -354,6 +472,54 @@ ESTAB 0 0 10.0.0.5:22 203.0.113.11:54322
             vec![10]
         );
         assert!(zellij_client_pids(&procs, "rimz-room", None).is_empty());
+    }
+
+    #[test]
+    fn zellij_client_cmdline_matches_only_attached_client_forms() {
+        let cases = [
+            ("zellij attach rimz-room", true),
+            ("/usr/bin/zellij a rimz-room", true),
+            ("zellij attach -c rimz-room", true),
+            (
+                "zellij attach --create rimz-room options --default-mode locked",
+                true,
+            ),
+            ("zellij --config /tmp/rimz-other attach rimz-room", true),
+            ("zellij -s rimz-room", true),
+            ("zellij --session rimz-room", true),
+            ("zellij --session=rimz-room", true),
+            ("zellij -srimz-room", true),
+            ("zellij -s rimz-room options --default-mode locked", true),
+            ("zellij watch rimz-room", true),
+            ("zellij w rimz-room", true),
+            ("zellij --server /tmp/rimz-room", false),
+            ("zellij --config-dir /tmp/rimz-room", false),
+            ("zellij --layout /tmp/rimz-room", false),
+            ("zellij --data-dir /tmp/rimz-room attach other-room", false),
+            ("zellij --session rimz-room action list-clients", false),
+            ("zellij -s rimz-room ac dump-layout", false),
+            ("zellij --session rimz-room pipe --name rimz", false),
+            ("zellij delete-session rimz-room", false),
+            ("zellij kill-session rimz-room", false),
+            ("zellij attach -b rimz-room", false),
+            ("zellij attach rimz-room -b", false),
+            ("zellij attach -cb rimz-room", false),
+            ("zellij attach --create-background rimz-room", false),
+            ("zellij attach other-room -- echo rimz-room", false),
+            ("zellij attach --help rimz-room", false),
+            ("zellij attach help rimz-room", false),
+            ("zellij attach /tmp/rimz-room", false),
+            ("zellij run -- rimz-room", false),
+            ("zellij setup --dump-config rimz-room", false),
+        ];
+
+        assert_eq!(
+            cases
+                .iter()
+                .map(|(cmdline, _)| (*cmdline, zellij_client_cmdline(cmdline, "rimz-room")))
+                .collect::<Vec<_>>(),
+            cases.to_vec(),
+        );
     }
 
     #[test]
