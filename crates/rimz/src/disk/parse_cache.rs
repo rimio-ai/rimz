@@ -18,15 +18,21 @@ pub(crate) struct FileStamp {
 }
 
 impl FileStamp {
+    const MISSING: Self = Self {
+        len: 0,
+        modified_secs: 0,
+        modified_nanos: 0,
+        device: 0,
+        inode: 0,
+    };
+
+    fn is_missing(self) -> bool {
+        self == Self::MISSING
+    }
+
     fn of(path: &Path) -> Self {
         let Ok(meta) = std::fs::metadata(path) else {
-            return Self {
-                len: 0,
-                modified_secs: 0,
-                modified_nanos: 0,
-                device: 0,
-                inode: 0,
-            };
+            return Self::MISSING;
         };
         Self::from_metadata(&meta)
     }
@@ -79,6 +85,9 @@ impl<T> ParseCache<T> {
     }
 
     pub(crate) fn get_stamped(&self, stamped: &StampedPath) -> Option<Arc<T>> {
+        if stamped.stamp.is_missing() {
+            return None;
+        }
         self.slot.borrow().as_ref().and_then(|entry| {
             (entry.path == stamped.path && entry.stamp == stamped.stamp)
                 .then(|| Arc::clone(&entry.value))
@@ -86,6 +95,9 @@ impl<T> ParseCache<T> {
     }
 
     pub(crate) fn store_stamped(&self, stamped: &StampedPath, value: Arc<T>) {
+        if stamped.stamp.is_missing() {
+            return;
+        }
         *self.slot.borrow_mut() = Some(Entry {
             path: stamped.path.clone(),
             stamp: stamped.stamp,
@@ -96,12 +108,23 @@ impl<T> ParseCache<T> {
 
 impl<T: DeserializeOwned> ParseCache<T> {
     pub(crate) fn read_stamped_json(&self, path: &Path) -> Option<Arc<T>> {
-        let stamped = StampedPath::of(path);
+        let meta = std::fs::metadata(path).ok()?;
+        let stamped = StampedPath {
+            path: path.to_path_buf(),
+            stamp: FileStamp::from_metadata(&meta),
+        };
         if let Some(value) = self.get_stamped(&stamped) {
             return Some(value);
         }
-        let value = Arc::new(serde_json::from_slice(&std::fs::read(path).ok()?).ok()?);
-        self.store_stamped(&stamped, Arc::clone(&value));
+        let mut file = std::fs::File::open(path).ok()?;
+        let mut bytes = Vec::new();
+        io::Read::read_to_end(&mut file, &mut bytes).ok()?;
+        let read_stamp = StampedPath {
+            path: stamped.path,
+            stamp: FileStamp::from_metadata(&file.metadata().ok()?),
+        };
+        let value = Arc::new(serde_json::from_slice(&bytes).ok()?);
+        self.store_stamped(&read_stamp, Arc::clone(&value));
         Some(value)
     }
 }

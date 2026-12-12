@@ -707,17 +707,28 @@ fn recorded_workspace_id(dir: &Path) -> Option<String> {
 }
 
 pub(crate) fn read_workspace_record_bytes(path: &Path) -> io::Result<std::sync::Arc<Vec<u8>>> {
-    use super::parse_cache::{ParseCache, StampedPath};
+    use super::parse_cache::{FileStamp, ParseCache, StampedPath};
     thread_local! {
         static BYTES: ParseCache<Vec<u8>> = const { ParseCache::new() };
     }
-    let stamped = StampedPath::of(path);
+    let meta = fs::metadata(path)?;
+    let stamped = StampedPath {
+        path: path.to_path_buf(),
+        stamp: FileStamp::from_metadata(&meta),
+    };
     BYTES.with(|cache| {
         if let Some(bytes) = cache.get_stamped(&stamped) {
             return Ok(bytes);
         }
-        let bytes = std::sync::Arc::new(fs::read(path)?);
-        cache.store_stamped(&stamped, bytes.clone());
+        let mut file = fs::File::open(path)?;
+        let mut bytes = Vec::new();
+        io::Read::read_to_end(&mut file, &mut bytes)?;
+        let read_stamp = StampedPath {
+            path: stamped.path,
+            stamp: FileStamp::from_metadata(&file.metadata()?),
+        };
+        let bytes = std::sync::Arc::new(bytes);
+        cache.store_stamped(&read_stamp, bytes.clone());
         Ok(bytes)
     })
 }
