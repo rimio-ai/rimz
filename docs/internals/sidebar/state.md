@@ -200,7 +200,7 @@ Reload requests reach the host inbox directly: room reload words and envelopes, 
 
 ### Shared lanes
 
-The host starts its lanes when its first pane subscribes. The fetch worker skips an empty subscriber set, and the cache refresher skips a pass with no pane. The fetch worker and the cache refresher are essential: neither returns while the host lives, and the end of either ends the host ([lane death](#host-lifetime-and-reload)). The other lanes are latency or enrichment behind the fetch backstop, and the host keeps serving without them. Heartbeats remain per-pane liveness and wakeup hints, never ownership votes.
+The host starts its lanes when its first pane subscribes. The fetch worker skips an empty subscriber set, and the cache refresher skips a pass with no pane. The fetch worker and the cache refresher are essential: neither returns while the host lives, and the end of either ends the host ([lane death](#host-lifetime-and-reload)). The other lanes are latency or enrichment behind the fetch backstop, and the host keeps serving without them. Heartbeats remain per-pane liveness and wakeup hints, never ownership votes. Any thread started by code the host runs follows [Long-lived processes](../../contributing/rust-conventions.md#long-lived-processes).
 
 | Thread | Owns |
 | --- | --- |
