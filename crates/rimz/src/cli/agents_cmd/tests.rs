@@ -62,6 +62,85 @@ fn launch_chrome_matches_option_before_subcommand_name_that_clap_parses_as_spec(
 }
 
 #[test]
+fn launch_chrome_handles_every_global_flag_before_and_after_agents() {
+    let command = crate::cli::Cli::command();
+    let globals: Vec<_> = command
+        .get_arguments()
+        .filter(|arg| arg.is_global_set())
+        .collect();
+    assert!(!globals.is_empty());
+
+    for arg in globals {
+        let long = arg
+            .get_long()
+            .expect("global CLI flags must have a long name");
+        let takes_value = arg.get_action().takes_values();
+        let forms: Vec<Vec<String>> = if takes_value {
+            let value = match long {
+                "mux" => "zellij",
+                "color" => "never",
+                _ => "/repo",
+            };
+            vec![
+                vec![format!("--{long}"), value.to_owned()],
+                vec![format!("--{long}={value}")],
+            ]
+        } else {
+            vec![vec![format!("--{long}")]]
+        };
+
+        for form in forms {
+            let mut before_launch = vec!["rimz".to_owned()];
+            before_launch.extend(form.iter().cloned());
+            before_launch.extend(["agents".to_owned(), "claude".to_owned()]);
+            assert!(
+                crate::cli::Cli::try_parse_from(&before_launch).is_ok(),
+                "{before_launch:?}"
+            );
+            assert!(
+                rimz::pane::command_is_launch_chrome(&before_launch.join(" ")),
+                "{before_launch:?}"
+            );
+
+            let mut after_launch = vec!["rimz".to_owned(), "agents".to_owned()];
+            after_launch.extend(form.iter().cloned());
+            after_launch.push("claude".to_owned());
+            assert!(
+                crate::cli::Cli::try_parse_from(&after_launch).is_ok(),
+                "{after_launch:?}"
+            );
+            assert!(
+                rimz::pane::command_is_launch_chrome(&after_launch.join(" ")),
+                "{after_launch:?}"
+            );
+
+            let mut before_logs = vec!["rimz".to_owned()];
+            before_logs.extend(form.iter().cloned());
+            before_logs.extend(["agents".to_owned(), "logs".to_owned()]);
+            assert!(
+                !rimz::pane::command_is_launch_chrome(&before_logs.join(" ")),
+                "{before_logs:?}"
+            );
+
+            let mut after_logs = vec!["rimz".to_owned(), "agents".to_owned()];
+            after_logs.extend(form.iter().cloned());
+            after_logs.push("logs".to_owned());
+            assert!(
+                !rimz::pane::command_is_launch_chrome(&after_logs.join(" ")),
+                "{after_logs:?}"
+            );
+
+            let mut bare_agents = vec!["rimz".to_owned(), "agents".to_owned()];
+            bare_agents.extend(form.iter().cloned());
+            assert!(
+                !rimz::pane::command_is_launch_chrome(&bare_agents.join(" ")),
+                "{bare_agents:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn fresh_launch_account_pins_supervised_runs() {
     for verb in [false, true] {
         let mut argv = vec!["agents"];
