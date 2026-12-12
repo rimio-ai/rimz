@@ -1,0 +1,156 @@
+{
+  "adapter": "grok",
+  "version": "2.0.15",
+  "scenario": "clean_exit",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/grok-reference.md (#common-input-envelope, #event-catalog, #turn-end-reports-and-notifications, #key-slash-commands); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, default mode, /quit before first prompt).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 178,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000016/grok-session-effort",
+        "content": "grok-4.6\nhigh"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 178,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000016/grok-session-model",
+        "content": "grok-4.6"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 178,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000016/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000016\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033599959,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 178,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "session_start",
+          "hook_event_name": "SessionStart",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "sessionId": "00000000-0000-4000-8000-000000000016",
+          "session_id": "00000000-0000-4000-8000-000000000016",
+          "source": "new",
+          "timestamp": "2026-12-12T00:00:00.125Z",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "card_present": true,
+      "agent_row_count": 1,
+      "status": "idle",
+      "row_id": "00000000-0000-4000-8000-000000000016"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2331,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000016/grok-session-effort",
+        "content": "grok-4.6\nlow"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2331,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_window_size": 256000,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 79
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "low"
+          },
+          "model": {
+            "display_name": "Grok 4.6",
+            "id": "grok-4.6"
+          },
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000016",
+          "trigger": "state",
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2445,
+      "channel": {
+        "type": "hook",
+        "event": "SessionEnd",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "session_end",
+          "hook_event_name": "SessionEnd",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "reason": "shutdown",
+          "sessionId": "00000000-0000-4000-8000-000000000016",
+          "session_id": "00000000-0000-4000-8000-000000000016",
+          "timestamp": "2026-12-12T00:00:02.414Z",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2445,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "stop",
+          "hook_event_name": "Stop",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "reason": "shutdown",
+          "sessionId": "00000000-0000-4000-8000-000000000016",
+          "session_id": "00000000-0000-4000-8000-000000000016",
+          "stopHookActive": false,
+          "stop_hook_active": false,
+          "timestamp": "2026-12-12T00:00:02.414Z",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "card_present": false,
+      "agent_row_count": 0
+    }
+  ]
+}

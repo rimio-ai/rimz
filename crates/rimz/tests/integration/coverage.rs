@@ -254,6 +254,7 @@ fn coverage_reports_support_levels_and_progress_in_human_output() {
         ("claude", "2.1.345"),
         ("codex", "0.163.0"),
         ("antigravity", "1.5.29"),
+        ("grok", "2.0.15"),
     ] {
         let line = levels_block
             .lines()
@@ -296,7 +297,7 @@ fn coverage_reports_support_levels_and_progress_in_human_output() {
             "amp missing `{element}`: {amp_missing}"
         );
     }
-    for usable in ["claude", "codex", "antigravity"] {
+    for usable in ["claude", "codex", "antigravity", "grok"] {
         assert!(
             !missing_block
                 .lines()
@@ -400,6 +401,7 @@ fn coverage_json_includes_adapter_support_levels_with_and_without_wiring() {
             ("claude", "2.1.345"),
             ("codex", "0.163.0"),
             ("antigravity", "1.5.29"),
+            ("grok", "2.0.15"),
         ] {
             let entry = by_kind(kind);
             assert_eq!(entry["level"].as_str(), Some("usable"), "{kind}");

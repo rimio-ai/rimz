@@ -1,0 +1,255 @@
+{
+  "adapter": "grok",
+  "version": "2.0.15",
+  "scenario": "usage_limit_pause",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/grok-reference.md (#common-input-envelope, #event-catalog, #turn-end-reports-and-notifications); Grok Build 2.0.15 live capture dated 2026-12-12 (claude-haiku-5-5 on Grok weekly plan; emits Notification agent_error then StopFailure with error=rate_limit).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 411,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000012/grok-session-effort",
+        "content": "claude-haiku-5-5\nhigh"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 411,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000012/grok-session-model",
+        "content": "claude-haiku-5-5"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 411,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000012/meta.json",
+        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000012\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033600192,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 411,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "session_start",
+          "hook_event_name": "SessionStart",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "sessionId": "00000000-0000-4000-8000-000000000012",
+          "session_id": "00000000-0000-4000-8000-000000000012",
+          "source": "new",
+          "timestamp": "2026-12-12T00:00:00.376Z",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1233,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_window_size": 300000,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 40
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "high"
+          },
+          "model": {
+            "display_name": "Claude Haiku 5.5",
+            "id": "claude-haiku-5-5"
+          },
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000012",
+          "trigger": "state",
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1330,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "user_prompt_submit",
+          "hook_event_name": "UserPromptSubmit",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "prompt": "<PROMPT_USAGE_LIMIT_PAUSE_1>",
+          "promptId": "00000000-0000-4000-9000-000000000001",
+          "sessionId": "00000000-0000-4000-8000-000000000012",
+          "session_id": "00000000-0000-4000-8000-000000000012",
+          "timestamp": "2026-12-12T00:00:01.299Z",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1418,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_window_size": 300000,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 972
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "high"
+          },
+          "model": {
+            "display_name": "Claude Haiku 5.5",
+            "id": "claude-haiku-5-5"
+          },
+          "prompt_id": "00000000-0000-4000-9000-000000000002",
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000012",
+          "trigger": "state",
+          "turn": {
+            "started_at_ms": 1797033601298
+          },
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1717,
+      "channel": {
+        "type": "file",
+        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000012/grok-session-tally",
+        "content": "{\"toolCalls\":0,\"compactions\":0}"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1717,
+      "channel": {
+        "type": "hook",
+        "event": "Notification",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "notification",
+          "hook_event_name": "Notification",
+          "level": "error",
+          "message": "Claude Haiku 5.5 is not included in your weekly usage Buy credits or switch to a Grok model to continue.",
+          "notificationType": "agent_error",
+          "notification_type": "agent_error",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "promptId": "00000000-0000-4000-9000-000000000001",
+          "sessionId": "00000000-0000-4000-8000-000000000012",
+          "session_id": "00000000-0000-4000-8000-000000000012",
+          "timestamp": "2026-12-12T00:00:01.685Z",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1757,
+      "channel": {
+        "type": "hook",
+        "event": "StopFailure",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "error": "rate_limit",
+          "errorDetails": "Claude Haiku 5.5 is not included in your weekly usage Buy credits or switch to a Grok model to continue.",
+          "error_details": "Claude Haiku 5.5 is not included in your weekly usage Buy credits or switch to a Grok model to continue.",
+          "hookEventName": "stop_failure",
+          "hook_event_name": "StopFailure",
+          "lastAssistantMessage": "Turn failed: Claude Haiku 5.5 is not included in your weekly usage Buy credits or switch to a Grok model to continue.",
+          "last_assistant_message": "Turn failed: Claude Haiku 5.5 is not included in your weekly usage Buy credits or switch to a Grok model to continue.",
+          "permissionMode": "default",
+          "permission_mode": "default",
+          "promptId": "00000000-0000-4000-9000-000000000001",
+          "sessionId": "00000000-0000-4000-8000-000000000012",
+          "session_id": "00000000-0000-4000-8000-000000000012",
+          "timestamp": "2026-12-12T00:00:01.685Z",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1987,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "context_window": {
+            "context_window_size": 300000,
+            "session_input_tokens": 0,
+            "session_output_tokens": 0
+          },
+          "cost": {
+            "total_api_duration_ms": 0,
+            "total_duration_ms": 1378
+          },
+          "cwd": "/workspace/sample",
+          "effort": {
+            "level": "high"
+          },
+          "model": {
+            "display_name": "Claude Haiku 5.5",
+            "id": "claude-haiku-5-5"
+          },
+          "schema_version": 1,
+          "session_id": "00000000-0000-4000-8000-000000000012",
+          "trigger": "state",
+          "version": "2.0.15",
+          "workspace": {
+            "branch": "master",
+            "current_dir": "/workspace/sample",
+            "repo_root": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "paused",
+      "turn_error_label": "Claude Haiku 5.5 is not included in your weekly usage Buy credits or switch to a Grok model to continue."
+    }
+  ]
+}

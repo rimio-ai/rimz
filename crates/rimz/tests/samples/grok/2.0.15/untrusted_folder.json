@@ -1,0 +1,28 @@
+{
+  "adapter": "grok",
+  "version": "2.0.15",
+  "scenario": "untrusted_folder",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/grok-reference.md (#folder-trust-trustedfolderstoml); Grok Build 2.0.15 file-only capture dated 2026-12-12 (staged provider-home trusted_folders.toml carrying another workspace and omitting /workspace/sample, verified live on 2.0.15 to gate hooks behind the startup folder-trust prompt and write [folders.\"<ws>\"] trusted = true with Unix-second decided_at on acceptance).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "file",
+        "root": "provider_home",
+        "path": "trusted_folders.toml",
+        "content": "[folders.\"/workspace/other\"]\ntrusted = true\ndecided_at = 1797033600\n"
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "folder_trust": {
+        "state": "undecided",
+        "answer_location": "/workspace/sample"
+      }
+    }
+  ]
+}
