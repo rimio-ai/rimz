@@ -1,11 +1,24 @@
+#[cfg(unix)]
+use super::truecolor;
 use super::{
     Arc, BracketedPaste, DISABLE_CLICK_WHEEL_CAPTURE, ENABLE_CLICK_WHEEL_CAPTURE, LOG_CAPTURE_CAP,
     MouseCapture, Screen, TerminalModeGuard, TruecolorSignals, TuiLogWriter, begin_log_capture,
-    end_log_capture, io, log_capture, panic, replace_frame, terminal, write_crlf,
+    end_log_capture, io, log_capture, panic, replace_frame, terminal,
 };
+#[cfg(unix)]
+use std::collections::BTreeMap;
 use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
+use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(unix)]
+use tempfile::TempDir;
 use tracing_subscriber::fmt::MakeWriter;
+
+#[cfg(unix)]
+use crate::utils::env::with_frame;
 
 const ENABLE_BRACKETED_PASTE_SEQ: &str = "\x1b[?2004h";
 const DISABLE_BRACKETED_PASTE_SEQ: &str = "\x1b[?2004l";
@@ -109,54 +122,206 @@ fn count_seq(haystack: &[u8], needle: &str) -> usize {
         .count()
 }
 
+#[cfg(unix)]
+fn write_fake_tput(dir: &Path, body: &str) -> PathBuf {
+    let path = dir.join("tput");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
 #[test]
 fn truecolor_signals_accept_colorterm_or_terminfo() {
     assert!(signals(Some("truecolor"), false).truecolor());
     assert!(signals(Some("24bit"), false).truecolor());
     assert!(signals(None, true).truecolor());
     assert!(signals(Some("8bit"), true).truecolor());
+    assert!(!signals(Some("TRUECOLOR"), false).truecolor());
     assert!(!signals(Some("8bit"), false).truecolor());
     assert!(!signals(Some(""), false).truecolor());
     assert!(!signals(None, false).truecolor());
 }
 
 #[test]
-fn raw_mode_writer_uses_crlf_line_endings_and_clears_each_line() {
-    let mut out = Vec::new();
+#[cfg(unix)]
+fn truecolor_signals_detect_probes_terminfo_capabilities_and_ignores_empty_env() {
+    let dir = TempDir::new().unwrap();
+    write_fake_tput(
+        dir.path(),
+        r#"
+if [ -n "$RIMZ_TEST_TPUT_LOG" ]; then
+  printf '%s\n' "$*" >> "$RIMZ_TEST_TPUT_LOG"
+fi
+case "$RIMZ_TEST_TPUT_MODE:$*" in
+  "tc_ext:-x -T xterm-256color Tc") exit 0 ;;
+  "tc_plain:-T xterm-256color Tc") exit 0 ;;
+  "rgb:-x -T xterm-256color RGB") exit 0 ;;
+  "setrgbf_only:-x -T xterm-256color setrgbf 1 2 3") exit 0 ;;
+  "setrgbb_only:-x -T xterm-256color setrgbb 1 2 3") exit 0 ;;
+  "setrgbf_and_b:-x -T xterm-256color setrgbf 1 2 3") exit 0 ;;
+  "setrgbf_and_b:-x -T xterm-256color setrgbb 1 2 3") exit 0 ;;
+  *) exit 1 ;;
+esac
+"#,
+    );
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let cwd = dir.path().to_path_buf();
 
-    write_crlf(&mut out, b"head\nrow\r\ntail").expect("write frame");
+    let empty_log = dir.path().join("empty.log");
+    for vars in [&[("COLORTERM", ""), ("TERM", "")][..], &[][..]] {
+        let mut env = BTreeMap::from([
+            ("PATH".to_owned(), path.clone()),
+            (
+                "RIMZ_TEST_TPUT_LOG".to_owned(),
+                empty_log.to_str().unwrap().to_owned(),
+            ),
+        ]);
+        for &(key, value) in vars {
+            env.insert(key.to_owned(), value.to_owned());
+        }
+        let detected = with_frame(env, cwd.clone(), TruecolorSignals::detect);
+        assert_eq!(
+            detected,
+            TruecolorSignals {
+                colorterm: None,
+                term: None,
+                terminfo: false,
+            }
+        );
+        assert!(!detected.truecolor());
+    }
+    assert!(!empty_log.exists());
 
-    assert_eq!(out, b"\x1b[Khead\r\n\x1b[Krow\r\n\x1b[Jtail");
+    let cases = [
+        ("tc_ext", Some("256color"), "xterm-256color", true),
+        ("tc_plain", None, "xterm-256color", true),
+        ("rgb", None, "xterm-256color", true),
+        ("setrgbf_only", None, "xterm-256color", false),
+        ("setrgbb_only", None, "xterm-256color", false),
+        ("setrgbf_and_b", None, "xterm-256color", true),
+        ("none", None, "xterm-256color", false),
+    ];
+    let tc_plain_log = dir.path().join("tc-plain.log");
+    let observed: Vec<_> = cases
+        .iter()
+        .map(|&(mode, colorterm, term, _)| {
+            let mut env = BTreeMap::from([
+                ("PATH".to_owned(), path.clone()),
+                ("TERM".to_owned(), term.to_owned()),
+                ("RIMZ_TEST_TPUT_MODE".to_owned(), mode.to_owned()),
+            ]);
+            if let Some(ct) = colorterm {
+                env.insert("COLORTERM".to_owned(), ct.to_owned());
+            }
+            if mode == "tc_plain" {
+                env.insert(
+                    "RIMZ_TEST_TPUT_LOG".to_owned(),
+                    tc_plain_log.to_str().unwrap().to_owned(),
+                );
+            }
+            let detected = with_frame(env, cwd.clone(), TruecolorSignals::detect);
+            (mode, detected)
+        })
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|&(mode, colorterm, term, terminfo)| {
+            (
+                mode,
+                TruecolorSignals {
+                    colorterm: colorterm.map(str::to_owned),
+                    term: Some(term.to_owned()),
+                    terminfo,
+                },
+            )
+        })
+        .collect();
+    assert_eq!(observed, expected);
+    assert_eq!(
+        std::fs::read_to_string(&tc_plain_log).unwrap(),
+        "-x -T xterm-256color Tc\n-T xterm-256color Tc\n"
+    );
 }
 
 #[test]
-fn frame_replacement_orders_multiline_output_and_flushes_once() {
-    let mut out = RecordingWriter::default();
+#[cfg(unix)]
+fn truecolor_short_circuits_terminfo_probe_when_colorterm_matches() {
+    let dir = TempDir::new().unwrap();
+    write_fake_tput(
+        dir.path(),
+        r#"
+printf 'invoked\n' > "$RIMZ_TEST_TPUT_MARKER"
+exit 1
+"#,
+    );
+    let marker = dir.path().join("tput-ran");
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let env = BTreeMap::from([
+        ("PATH".to_owned(), path),
+        ("COLORTERM".to_owned(), "truecolor".to_owned()),
+        ("TERM".to_owned(), "xterm-256color".to_owned()),
+        (
+            "RIMZ_TEST_TPUT_MARKER".to_owned(),
+            marker.to_str().unwrap().to_owned(),
+        ),
+    ]);
 
-    replace_frame(&mut out, b"head\nrow").expect("replace frame");
-
-    assert_eq!(out.bytes, b"\x1b[1;1H\x1b[Khead\r\n\x1b[Jrow");
-    assert_eq!(out.flushes, 1);
+    assert!(with_frame(env, dir.path().to_path_buf(), truecolor));
+    assert!(!marker.exists());
 }
 
 #[test]
-fn frame_replacement_preserves_trailing_newline() {
-    let mut out = RecordingWriter::default();
-
-    replace_frame(&mut out, b"head\n").expect("replace frame");
-
-    assert_eq!(out.bytes, b"\x1b[1;1H\x1b[Khead\r\n\x1b[J");
-    assert_eq!(out.flushes, 1);
-}
-
-#[test]
-fn frame_replacement_clears_unterminated_final_line() {
-    let mut out = RecordingWriter::default();
-
-    replace_frame(&mut out, b"head").expect("replace frame");
-
-    assert_eq!(out.bytes, b"\x1b[1;1H\x1b[Jhead");
-    assert_eq!(out.flushes, 1);
+fn replace_frame_normalizes_lines_clears_tails_and_flushes() {
+    let cases: &[(&str, &[u8], &[u8])] = &[
+        (
+            "mixed_lf_and_crlf",
+            b"head\nrow\r\ntail",
+            b"\x1b[1;1H\x1b[Khead\r\n\x1b[Krow\r\n\x1b[Jtail",
+        ),
+        (
+            "multiline",
+            b"head\nrow",
+            b"\x1b[1;1H\x1b[Khead\r\n\x1b[Jrow",
+        ),
+        (
+            "trailing_newline",
+            b"head\n",
+            b"\x1b[1;1H\x1b[Khead\r\n\x1b[J",
+        ),
+        ("unterminated_line", b"head", b"\x1b[1;1H\x1b[Jhead"),
+        ("empty", b"", b"\x1b[1;1H\x1b[J"),
+        (
+            "leading_and_consecutive_newlines",
+            b"\n\r\n\n",
+            b"\x1b[1;1H\x1b[K\r\n\x1b[K\r\n\x1b[K\r\n\x1b[J",
+        ),
+        (
+            "midline_cr_preserved",
+            b"a\rb\n",
+            b"\x1b[1;1H\x1b[Ka\rb\r\n\x1b[J",
+        ),
+    ];
+    let observed: Vec<_> = cases
+        .iter()
+        .map(|&(label, input, _)| {
+            let mut out = RecordingWriter::default();
+            replace_frame(&mut out, input).expect(label);
+            (label, out.bytes, out.flushes)
+        })
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|&(label, _, want)| (label, want.to_vec(), 1usize))
+        .collect();
+    assert_eq!(observed, expected);
 }
 
 #[test]
@@ -189,51 +354,69 @@ fn mouse_capture_requests_only_click_wheel_and_sgr_modes() {
 }
 
 #[test]
-fn tracing_writer_captures_and_bounds_full_screen_logs() {
+fn log_capture_nesting_and_tail_cap() {
     let writer = TuiLogWriter;
+    assert_eq!(end_log_capture(), None);
+
     begin_log_capture();
-    let mut output = writer.make_writer();
-    output
+    writer
+        .make_writer()
         .write_all(b"\x1b[31mwarning\x1b[0m\nnext\n")
         .expect("capture log");
     assert_eq!(
-        end_log_capture().expect("drain capture"),
-        b"\x1b[31mwarning\x1b[0m\nnext\n"
+        end_log_capture(),
+        Some(b"\x1b[31mwarning\x1b[0m\nnext\n".to_vec())
     );
     begin_log_capture();
-    assert!(
-        end_log_capture()
-            .expect("drain capture after previous drain")
-            .is_empty()
-    );
+    assert_eq!(end_log_capture(), Some(Vec::new()));
+    assert_eq!(end_log_capture(), None);
 
     begin_log_capture();
-    let oversized = vec![b'x'; LOG_CAPTURE_CAP + 1];
+    writer
+        .make_writer()
+        .write_all(b"outer\n")
+        .expect("capture outer log");
+    begin_log_capture();
+    writer
+        .make_writer()
+        .write_all(b"inner\n")
+        .expect("capture inner log");
+    assert_eq!(end_log_capture(), None);
+    writer
+        .make_writer()
+        .write_all(b"tail\n")
+        .expect("capture tail log");
+    assert_eq!(end_log_capture(), Some(b"outer\ninner\ntail\n".to_vec()));
+
+    begin_log_capture();
+    let mut first = vec![b'X'; 100];
+    first.resize(LOG_CAPTURE_CAP - 50, b'a');
+    let second = vec![b'b'; 150];
+    writer
+        .make_writer()
+        .write_all(&first)
+        .expect("capture first chunk");
+    writer
+        .make_writer()
+        .write_all(&second)
+        .expect("capture overflowing chunk");
+    let mut expected_incremental = vec![b'a'; LOG_CAPTURE_CAP - 150];
+    expected_incremental.extend_from_slice(&second);
+    assert_eq!(end_log_capture(), Some(expected_incremental));
+
+    begin_log_capture();
+    writer
+        .make_writer()
+        .write_all(b"stale-seed\n")
+        .expect("capture seed before oversized write");
+    let mut oversized = vec![b'p'; 500];
+    oversized.resize(500 + LOG_CAPTURE_CAP - 16, b'm');
+    oversized.extend_from_slice(&[b'z'; 16]);
     writer
         .make_writer()
         .write_all(&oversized)
         .expect("capture oversized log");
-    assert_eq!(
-        end_log_capture().expect("drain bounded capture").len(),
-        LOG_CAPTURE_CAP
-    );
-}
-
-#[test]
-fn nested_capture_leaves_the_buffer_to_the_outer_release() {
-    let writer = TuiLogWriter;
-    begin_log_capture();
-    begin_log_capture();
-    writer
-        .make_writer()
-        .write_all(b"nested log\n")
-        .expect("capture nested log");
-
-    assert_eq!(end_log_capture(), None);
-    assert_eq!(
-        end_log_capture().expect("outer release drains buffer"),
-        b"nested log\n"
-    );
+    assert_eq!(end_log_capture(), Some(oversized[500..].to_vec()));
 }
 
 #[test]
