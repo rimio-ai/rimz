@@ -37,9 +37,9 @@ use crate::cli::agents_cmd::draft::{
 };
 use crate::cli::palette::actions::{CardPlace, load_team_seats};
 use crate::cli::palette::launch::{
-    ContinueReason, ContinueReport, ContinueSeatOutcome, ContinueStopKind, FoldedHistory,
-    LaunchDataState, LaunchSetup, Profile, SeatOutcomeKind, Team, Tree, classify_continue_reason,
-    load_teams,
+    ContinueFocusTarget, ContinueReason, ContinueReport, ContinueRunKind, ContinueSeatOutcome,
+    ContinueStopKind, FoldedHistory, LaunchDataState, LaunchSetup, Profile, SeatOutcomeKind, Team,
+    Tree, classify_continue_reason, load_teams,
 };
 use crate::cli::palette::model::{
     Candidate, ChildOutcome, InputMode, KeyOutcome, LaunchChildOutcome, PaletteState,
@@ -4857,6 +4857,7 @@ fn build_actions_continue_fresh() -> PaletteState {
     );
     state.finish_launch(LaunchChildOutcome::ContinueOutcome(Box::new(
         ContinueReport {
+            kind: ContinueRunKind::Continue,
             team: "forge".to_owned(),
             lane: "palette-seams".to_owned(),
             opener_label: "@coder".to_owned(),
@@ -4866,6 +4867,11 @@ fn build_actions_continue_fresh() -> PaletteState {
                     role: "scout".to_owned(),
                     lane: "palette-seams".to_owned(),
                     seat: "forge.scout".to_owned(),
+                    focus_target: ContinueFocusTarget::TeamSeat {
+                        team: "forge".to_owned(),
+                        role: "scout".to_owned(),
+                        lane: "palette-seams".to_owned(),
+                    },
                     kind: SeatOutcomeKind::StartedFresh {
                         reason: ContinueReason::from_fresh_receipt(),
                     },
@@ -4875,6 +4881,11 @@ fn build_actions_continue_fresh() -> PaletteState {
                     role: "reviewer".to_owned(),
                     lane: "palette-seams".to_owned(),
                     seat: "forge.reviewer".to_owned(),
+                    focus_target: ContinueFocusTarget::TeamSeat {
+                        team: "forge".to_owned(),
+                        role: "reviewer".to_owned(),
+                        lane: "palette-seams".to_owned(),
+                    },
                     kind: SeatOutcomeKind::StartedFresh {
                         reason: classify_continue_reason(
                             "nothing to resume for `forge.reviewer` in worktree `palette-seams`; launch without `--continue` to start a new session",

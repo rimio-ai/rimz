@@ -38,9 +38,10 @@ use super::actions::{
     TeamSeatLoadState, classify_card_place, extract_card_cohort, target_actions,
 };
 use super::launch::{
-    ContinueReport, ContinueSeatOutcome, ContinueStopKind, LaunchDataState, LaunchSetup,
-    PendingLaunch, Place, PlaceOption, Profile, RecentDisplay, RecentRow, Team,
-    canonicalize_pin_key, opener_place, recent_display, recent_entry_id, resolve_cwd_path,
+    ContinueFocusTarget, ContinuePlan, ContinueReport, ContinueRunKind, ContinueSeatOutcome,
+    ContinueStopKind, LaunchDataState, LaunchSetup, PendingLaunch, Place, PlaceOption, Profile,
+    RecentDisplay, RecentRow, SeatOutcomeKind, Team, canonicalize_pin_key,
+    classify_continue_reason, opener_place, recent_display, recent_entry_id, resolve_cwd_path,
     split_new_query, worktree_flag_text,
 };
 use super::new_draft::{
@@ -84,6 +85,10 @@ impl ClosedMute {
             Self::BlockedOther => "cannot be reopened",
             Self::NoSession => "no resumable session",
         }
+    }
+
+    pub(super) fn notice(self, handle: &str) -> String {
+        format!("cannot resume {handle}: {}", self.footer_hint())
     }
 }
 
@@ -788,13 +793,18 @@ impl ContinueOutcomeState {
     }
 }
 
+pub(super) fn reopen_pending_launch(row: &ClosedRow) -> PendingLaunch {
+    PendingLaunch::continue_seats(
+        ContinuePlan::for_reopen(row),
+        LaunchingSummary::for_reopen(row.agent.handle.clone()),
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ContinueFocusWait {
     pub(super) status: LaunchingStatus,
     pub(super) report: ContinueReport,
-    pub(super) target_team: String,
-    pub(super) target_role: String,
-    pub(super) target_lane: String,
+    pub(super) target: ContinueFocusTarget,
     pub(super) started_at: Instant,
 }
 
@@ -836,12 +846,20 @@ fn continue_report_notice(report: &ContinueReport) -> Option<Notice> {
                 });
             }
             if report.is_clean() {
-                return Some(Notice {
-                    tone: NoticeTone::Warn,
-                    text: format!(
+                let text = if report.is_reopen() {
+                    format!(
+                        "{} resumed; pane is still publishing",
+                        report.instance_label()
+                    )
+                } else {
+                    format!(
                         "{} resumed; panes are still publishing",
                         report.instance_label()
-                    ),
+                    )
+                };
+                return Some(Notice {
+                    tone: NoticeTone::Warn,
+                    text,
                 });
             }
             None
@@ -855,6 +873,11 @@ fn continue_report_notice(report: &ContinueReport) -> Option<Notice> {
                         NoticeTone::Muted
                     },
                     text: format!("launch aborted at {seat}; {prior}"),
+                })
+            } else if report.is_reopen() {
+                Some(Notice {
+                    tone: NoticeTone::Muted,
+                    text: format!("reopen aborted for {seat}; nothing changed"),
                 })
             } else {
                 Some(Notice {
@@ -885,6 +908,23 @@ fn build_continue_failure(report: &ContinueReport) -> Option<LaunchFailure> {
     else {
         return None;
     };
+    if report.is_reopen() {
+        let reason = report
+            .seats
+            .first()
+            .and_then(|outcome| match &outcome.kind {
+                SeatOutcomeKind::NotReopened { reason } => Some(reason.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                classify_continue_reason(&extract_failure_notice(*exit_code, stderr))
+            });
+        return Some(LaunchFailure {
+            exit_code: *exit_code,
+            notice: format!("reopen failed on {seat}: {}", reason.short),
+            detail: format!("{seat}\n{}", reason.detail),
+        });
+    }
     let summary = extract_failure_notice(*exit_code, stderr);
     let mut qualifiers = Vec::new();
     if *unattempted > 0 {
@@ -1973,7 +2013,7 @@ fn closed_entry(row: &ClosedRow, highlight: Option<MatchHighlight>) -> Entry {
         command_muted_suffix: None,
         continue_launch: None,
         highlight,
-        action: Some(row.reopen_action()),
+        action: None,
     }
 }
 
@@ -2692,13 +2732,48 @@ impl PaletteState {
         Some(first)
     }
 
-    pub(super) fn published_seat_pane(
-        &self,
-        team: &str,
-        role: &str,
-        lane: &str,
-    ) -> Option<&PaneId> {
-        self.published_seat_card(team, role, lane)
+    pub(super) fn published_target_card(&self, target: &ContinueFocusTarget) -> Option<&Candidate> {
+        match target {
+            ContinueFocusTarget::TeamSeat { team, role, lane } => {
+                self.published_seat_card(team, role, lane)
+            }
+            ContinueFocusTarget::Session { id, handle, seat } => {
+                if !id.is_empty() {
+                    let mut by_id = self
+                        .cards
+                        .iter()
+                        .filter(|card| card.id == *id && card.pane.is_some());
+                    if let Some(first) = by_id.next()
+                        && by_id.next().is_none()
+                    {
+                        return Some(first);
+                    }
+                }
+                if let Some((team, role, lane)) = seat
+                    && let Some(card) = self.published_seat_card(team, role, lane)
+                {
+                    return Some(card);
+                }
+                let bare = handle.trim_start_matches('@');
+                if !bare.is_empty() {
+                    let mut by_launch = self.cards.iter().filter(|card| {
+                        rimz::ids::AgentSessionId::from(card.id.as_str()).is_provisional()
+                            && card.pane.is_some()
+                            && card.name.trim_start_matches('@') == bare
+                    });
+                    if let Some(first) = by_launch.next()
+                        && by_launch.next().is_none()
+                    {
+                        return Some(first);
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    pub(super) fn published_target_pane(&self, target: &ContinueFocusTarget) -> Option<&PaneId> {
+        self.published_target_card(target)
             .and_then(|card| card.pane.as_ref())
     }
 
@@ -3344,9 +3419,7 @@ impl PaletteState {
         let LaunchExecState::WaitingFocus(wait) = &self.launch_exec else {
             return ContinueFocusDecision::Idle;
         };
-        if let Some(pane) =
-            self.published_seat_pane(&wait.target_team, &wait.target_role, &wait.target_lane)
-        {
+        if let Some(pane) = self.published_target_pane(&wait.target) {
             return ContinueFocusDecision::Focus(pane.clone());
         }
         if now.saturating_duration_since(wait.started_at) >= CONTINUE_FOCUS_TIMEOUT {
@@ -3532,28 +3605,31 @@ impl PaletteState {
                 self.closed = false;
             }
             LaunchChildOutcome::ContinueClean(report) => {
-                let status = self.launching_status().cloned().unwrap_or(LaunchingStatus {
-                    summary: LaunchingSummary::for_continue(
-                        report.team.clone(),
-                        report.lane.clone(),
-                    ),
-                    elapsed: Duration::ZERO,
-                    frame: 0,
+                let status = self.launching_status().cloned().unwrap_or_else(|| {
+                    let summary = match &report.kind {
+                        ContinueRunKind::Reopen { handle, .. } => {
+                            LaunchingSummary::for_reopen(handle.clone())
+                        }
+                        ContinueRunKind::Continue => {
+                            LaunchingSummary::for_continue(report.team.clone(), report.lane.clone())
+                        }
+                    };
+                    LaunchingStatus {
+                        summary,
+                        elapsed: Duration::ZERO,
+                        frame: 0,
+                    }
                 });
                 self.takeover = None;
                 self.notice = None;
                 self.history_load_notice = None;
                 self.prompt_history_notice = None;
                 if let Some(first) = report.first_reopened_seat() {
-                    let target_team = first.team.clone();
-                    let target_role = first.role.clone();
-                    let target_lane = first.lane.clone();
+                    let target = first.focus_target.clone();
                     self.launch_exec = LaunchExecState::WaitingFocus(Box::new(ContinueFocusWait {
                         status,
                         report: *report,
-                        target_team,
-                        target_role,
-                        target_lane,
+                        target,
                         started_at: now,
                     }));
                     self.closed = false;
@@ -4702,15 +4778,26 @@ impl PaletteState {
                 }
                 if self.mode() == Mode::Cards {
                     let entries = self.entries();
-                    if let Some(group_key) = entries
-                        .get(self.selected)
-                        .and_then(|entry| entry.rowless_group.as_deref())
-                        && let Some(place) = self
-                            .group_by_key(group_key)
-                            .map(|group| group.place.clone())
-                    {
-                        self.seed_new_from_card(&place);
-                        return KeyOutcome::Continue;
+                    if let Some(entry) = entries.get(self.selected) {
+                        if let Some(row) = self.closed_entry_row(entry).cloned() {
+                            if let Some(mute) = row.mute() {
+                                self.notice = Some(Notice {
+                                    tone: NoticeTone::Alarm,
+                                    text: mute.notice(&row.agent.handle),
+                                });
+                                return KeyOutcome::Continue;
+                            }
+                            self.notice = None;
+                            return KeyOutcome::ResumeLaunch(Box::new(reopen_pending_launch(&row)));
+                        }
+                        if let Some(group_key) = entry.rowless_group.as_deref()
+                            && let Some(place) = self
+                                .group_by_key(group_key)
+                                .map(|group| group.place.clone())
+                        {
+                            self.seed_new_from_card(&place);
+                            return KeyOutcome::Continue;
+                        }
                     }
                 }
                 if self.mode() == Mode::Commands {
@@ -5567,10 +5654,12 @@ impl PaletteState {
 
     fn decline_launch_ask(&mut self) -> KeyOutcome {
         self.takeover = None;
-        if self
-            .launching_status()
-            .is_some_and(|status| status.summary.verb == LaunchingVerb::Continue)
-        {
+        if self.launching_status().is_some_and(|status| {
+            matches!(
+                status.summary.verb,
+                LaunchingVerb::Continue | LaunchingVerb::Reopen
+            )
+        }) {
             return KeyOutcome::AnswerLaunch(false);
         }
         self.launch_exec = LaunchExecState::Idle;
@@ -6015,15 +6104,15 @@ impl PaletteState {
                 if !seat.is_focusable() {
                     return KeyOutcome::Continue;
                 }
-                if self
-                    .published_seat_pane(&seat.team, &seat.role, &seat.lane)
-                    .is_some()
-                {
+                if self.published_target_pane(&seat.focus_target).is_some() {
                     KeyOutcome::Activate
                 } else {
                     self.notice = Some(Notice {
                         tone: NoticeTone::Warn,
-                        text: format!("@{} is starting; try again in a moment", seat.role),
+                        text: format!(
+                            "{} is starting; try again in a moment",
+                            seat.display_handle()
+                        ),
                     });
                     KeyOutcome::Continue
                 }
@@ -6877,7 +6966,7 @@ impl PaletteState {
             if let Some(seat) = outcome.selected_seat()
                 && seat.is_focusable()
             {
-                if let Some(pane) = self.published_seat_pane(&seat.team, &seat.role, &seat.lane) {
+                if let Some(pane) = self.published_target_pane(&seat.focus_target) {
                     return FooterCommand::from_action(&focus_pane_action(pane), true);
                 }
                 return FooterCommand {
@@ -7699,7 +7788,7 @@ impl PaletteState {
             if !seat.is_focusable() {
                 return None;
             }
-            let pane = self.published_seat_pane(&seat.team, &seat.role, &seat.lane)?;
+            let pane = self.published_target_pane(&seat.focus_target)?;
             return Some(focus_pane_action(pane));
         }
         if let Some(plan) = self.plan_view() {
