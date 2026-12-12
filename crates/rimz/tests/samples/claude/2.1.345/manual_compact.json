@@ -543,7 +543,7 @@
     {
       "kind": "checkpoint",
       "status": "success",
-      "context_fill_pct": 8,
+      "context_fill_pct": 3,
       "compacting": false
     },
     {
