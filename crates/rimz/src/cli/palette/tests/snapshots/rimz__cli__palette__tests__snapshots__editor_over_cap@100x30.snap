@@ -24,9 +24,9 @@ expression: buffer_text(&buffer)
  boundary condition.........                              │ ───────────────────────────────────────
  Review palette module section 1597 and verify every      │ ⚠ auto-approve is not on codex; runs in
  boundary condition.........                              │   auto mode
- Review palette module section 1598 and verify every      │ ───────────────────────────────────────
- boundary condition.........                              │ 9 launches · 6 palette, 3 shell
- Review palette module section 1599 and verify every      │ last 2h ago
+ Review palette module section 1598 and verify every      │
+ boundary condition.........                              │
+ Review palette module section 1599 and verify every      │
  boundary condition.........                              │
  Review palette module section 1600 and verify every      │
  boundary condition..........█                            │

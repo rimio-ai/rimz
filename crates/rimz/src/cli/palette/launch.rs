@@ -70,7 +70,7 @@ fn push_unique<'a>(out: &mut Vec<&'a str>, exclude: &str, spelling: &'a str) {
     }
 }
 
-fn push_catalog_aliases<'a>(
+pub(super) fn push_catalog_aliases<'a>(
     out: &mut Vec<&'a str>,
     exclude: &str,
     spelling: &'a str,

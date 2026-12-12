@@ -6,10 +6,10 @@ expression: buffer_text(&buffer)
  + brain --model astra --effort xhigh█                                                            3
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  RECENT                                                2  │ brainstormer · codex
-▶  brainstormer · neon · high      antigravity   ×9   2h  │ Talks a fuzzy problem, hunch, or
+   brainstormer · neon · high      antigravity   ×9   2h  │ Talks a fuzzy problem, hunch, or
    brainstormer · opus · high           claude   ×6   1d  │ direction through with the user,
  PROFILES                                              1  │ arguing its own view, until they can
-   brainstormer    claude · opus · high                   │ say what they want and what to do next.
+▶  brainstormer    claude · opus · high                   │ say what they want and what to do next.
                                                           │ For a question not yet a defined…
                                                           │ ───────────────────────────────────────
                                                           │   model   astra  → codex         ← opus
@@ -24,9 +24,9 @@ expression: buffer_text(&buffer)
                                                           │ ───────────────────────────────────────
                                                           │ ⚠ auto-approve is not on codex; runs in
                                                           │   auto mode
-                                                          │ ───────────────────────────────────────
-                                                          │ 9 launches · 6 palette, 3 shell
-                                                          │ last 2h ago
+                                                          │
+                                                          │
+                                                          │
                                                           │
                                                           │
                                                           │

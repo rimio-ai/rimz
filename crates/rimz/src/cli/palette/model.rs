@@ -12,9 +12,11 @@ use rimz::address::{
     AddressContext, ChannelOrigin, addressable_agents, agent_handle, resolve_many,
 };
 use rimz::agents::{
-    AgentState, AgentStatus, CompactRequest, ParkDemotion, find_definition, single_line_description,
+    AgentState, AgentStatus, CompactRequest, ModelCatalog, ParkDemotion, find_definition,
+    single_line_description,
 };
-use rimz::config::AnimationRole;
+use rimz::config::tiers::ModelTier;
+use rimz::config::{AnimationRole, CombinationKey};
 use rimz::ids::PaneId;
 use rimz::launcher::answer_channel::{LaunchAsk, LaunchRefusal};
 use rimz::store::snapshot::{
@@ -41,15 +43,17 @@ use super::launch::{
     ContinueFocusTarget, ContinuePlan, ContinueReport, ContinueRunKind, ContinueSeatOutcome,
     ContinueStopKind, LaunchDataState, LaunchSetup, PendingLaunch, Place, PlaceOption, Profile,
     RecentDisplay, RecentRow, SeatOutcomeKind, Team, canonicalize_pin_key,
-    classify_continue_reason, opener_place, recent_display, recent_entry_id, resolve_cwd_path,
-    root_checkout_name, same_path, split_new_query, worktree_flag_text,
+    classify_continue_reason, fold_model_name, opener_place, push_catalog_aliases, recent_display,
+    recent_entry_id, resolve_cwd_path, root_checkout_name, same_path, split_new_query,
+    worktree_flag_text,
 };
 use super::new_draft::{
     CachedWorktreeClass, DefaultPlace, DraftBlock, DraftParser, DraftSummary, LaunchingSummary,
     LaunchingVerb, NewDraftView, OwnedPlace, PreviewKey, PreviewOutcome, PreviewRequest,
     PreviewResult, PreviewState, PreviewTrigger, PreviewViewState, REVALIDATION_TIMEOUT,
     ResolveInput, WORKTREE_CLASS_MAX_AGE, canonical_worktree_key, collect_live_team_lanes,
-    first_unseen_warning, format_revalidation_warning, resolve_new_draft,
+    edit_touches_model_or_tier_flag, first_unseen_warning, format_revalidation_warning,
+    resolve_new_draft,
 };
 use super::picker::{
     ActiveField, FormField, PickerChoice, PickerContext, PickerView, apply_choice_to_query,
@@ -4815,7 +4819,8 @@ impl PaletteState {
         let pos = self.cursor.min(query.len());
         query.insert_str(pos, &flat);
         self.input_mode = InputMode::Typing;
-        self.apply_query_edit(query, pos + flat.len());
+        let end = pos + flat.len();
+        self.apply_query_edit(query, end, QueryEditSource::Typed(pos..end));
     }
 
     pub(super) fn handle_key_at(
@@ -5245,7 +5250,7 @@ impl PaletteState {
         while new_cursor > 0 && !new_query.is_char_boundary(new_cursor) {
             new_cursor -= 1;
         }
-        self.apply_query_edit(new_query, new_cursor);
+        self.apply_query_edit(new_query, new_cursor, QueryEditSource::Picker);
         if let Some(prev_id) = prev_row_id
             && let Some(idx) = self.entries().iter().position(|entry| entry.id == prev_id)
         {
@@ -7354,7 +7359,76 @@ impl PaletteState {
         }
     }
 
-    fn apply_query_edit(&mut self, query: String, cursor: usize) {
+    fn typed_model_override_for(
+        &self,
+        profile_name: &str,
+        raw_query: &str,
+    ) -> (Option<String>, Option<ModelTier>) {
+        let (_, rest) = split_new_query(raw_query);
+        let rest_trimmed = rest.trim();
+        if rest_trimmed.is_empty() {
+            return (None, None);
+        }
+        let parse_input = format!("{profile_name} {rest_trimmed}");
+        let parsed = match self.draft_parser.as_ref() {
+            Some(parser) => parser(&parse_input),
+            None => LaunchDraft::parse(&parse_input),
+        };
+        match parsed {
+            DraftParse::Ready(draft) => {
+                let slots = draft.slots();
+                (slots.model.map(str::to_owned), slots.tier)
+            }
+            DraftParse::Pending(_) | DraftParse::Error(_) => (None, None),
+        }
+    }
+
+    fn move_replaced_recent_to_profile(&mut self, new_raw: &str, raw_edit: std::ops::Range<usize>) {
+        if !edit_touches_model_or_tier_flag(new_raw, raw_edit) {
+            return;
+        }
+        let Some(setup) = self.launch.ready() else {
+            return;
+        };
+        let entries = self.launch_entries(new_raw);
+        let Some(NewRowRef::Recent(recent_idx)) =
+            entries.get(self.selected).and_then(|entry| entry.new_row)
+        else {
+            return;
+        };
+        let Some(row) = setup.history.recents.get(recent_idx) else {
+            return;
+        };
+        let Some((profile_idx, profile)) = setup
+            .profiles
+            .iter()
+            .enumerate()
+            .find(|(_, profile)| profile.name == row.key.profile())
+        else {
+            return;
+        };
+        let new_override = self.typed_model_override_for(&profile.name, new_raw);
+        if new_override == (None, None) {
+            return;
+        }
+        if !typed_override_replaces_recent_model(
+            &row.key,
+            profile,
+            &setup.catalog,
+            new_override.0.as_deref(),
+            new_override.1,
+        ) {
+            return;
+        }
+        if let Some(target_idx) = entries
+            .iter()
+            .position(|entry| entry.new_row == Some(NewRowRef::Profile(profile_idx)))
+        {
+            self.selected = target_idx;
+        }
+    }
+
+    fn apply_query_edit(&mut self, query: String, cursor: usize, source: QueryEditSource) {
         let prev_result_row = self.has_launch_result().then(|| self.selected_entry_id());
         let old_mode = self.mode();
         let old_filter = (old_mode == Mode::New).then(|| {
@@ -7362,16 +7436,23 @@ impl PaletteState {
             split_new_query(raw).0.to_owned()
         });
         let new_mode = Mode::from_query(&query);
+        let new_raw =
+            (new_mode == Mode::New).then(|| query.strip_prefix('+').unwrap_or("").to_owned());
         let same_new_filter = old_mode == Mode::New
             && new_mode == Mode::New
-            && old_filter.as_deref()
-                == Some(split_new_query(query.strip_prefix('+').unwrap_or("")).0);
+            && old_filter.as_deref() == new_raw.as_deref().map(|raw| split_new_query(raw).0);
         self.query = query;
         self.cursor = cursor.min(self.query.len());
         self.initial_selection_pending = false;
         if !same_new_filter {
             self.selected = 0;
             self.scroll = 0;
+        }
+        if let QueryEditSource::Typed(edit) = source
+            && let Some(raw) = new_raw.as_deref()
+        {
+            let raw_edit = edit.start.saturating_sub(1)..edit.end.saturating_sub(1);
+            self.move_replaced_recent_to_profile(raw, raw_edit);
         }
         self.input_scroll = 0;
         self.preview_trigger = PreviewTrigger::QueryIdle;
@@ -7387,7 +7468,8 @@ impl PaletteState {
         let mut query = self.query.clone();
         let pos = self.cursor.min(query.len());
         query.insert(pos, character);
-        self.apply_query_edit(query, pos + character.len_utf8());
+        let end = pos + character.len_utf8();
+        self.apply_query_edit(query, end, QueryEditSource::Typed(pos..end));
     }
 
     pub(super) fn backspace(&mut self) {
@@ -7404,7 +7486,7 @@ impl PaletteState {
         };
         let mut query = self.query.clone();
         query.drain(prev..pos);
-        self.apply_query_edit(query, prev);
+        self.apply_query_edit(query, prev, QueryEditSource::Typed(prev..prev));
     }
 
     pub(super) fn current_checkout(&self) -> Option<PathBuf> {
@@ -8275,4 +8357,51 @@ fn scroll_viewport_lines(
         usize::MAX / 2
     };
     scroll.scroll_by(delta, total, viewport);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum QueryEditSource {
+    Typed(std::ops::Range<usize>),
+    Picker,
+}
+
+fn typed_override_replaces_recent_model(
+    key: &CombinationKey,
+    profile: &Profile,
+    catalog: &ModelCatalog,
+    typed_model: Option<&str>,
+    typed_tier: Option<ModelTier>,
+) -> bool {
+    let row_model = key.model().or_else(|| {
+        (key.tier().is_none() && !profile.model.is_empty()).then_some(profile.model.as_str())
+    });
+    let row_tier = key
+        .tier()
+        .or_else(|| key.model().is_none().then_some(profile.tier).flatten());
+
+    if let Some(tier) = typed_tier {
+        if let Some(existing_tier) = row_tier {
+            return existing_tier != tier;
+        }
+        return row_model.is_some();
+    }
+    let Some(model) = typed_model else {
+        return false;
+    };
+    let Some(row_spelling) = row_model else {
+        return row_tier.is_some();
+    };
+    let folded_row = fold_model_name(catalog, row_spelling);
+    if fold_model_name(catalog, model).eq_ignore_ascii_case(folded_row) {
+        return false;
+    }
+    if catalog.entry_for(model).is_some() {
+        return true;
+    }
+    let mut spellings = vec![folded_row];
+    push_catalog_aliases(&mut spellings, folded_row, row_spelling, catalog);
+    let lowered = model.to_ascii_lowercase();
+    !spellings
+        .into_iter()
+        .any(|spelling| spelling.to_ascii_lowercase().starts_with(&lowered))
 }
