@@ -1,5 +1,3 @@
-//! Pane-local process probes layered on the minimal process reader.
-
 use std::path::{Path, PathBuf};
 
 use crate::ids::AgentKind;
@@ -7,13 +5,8 @@ use crate::pane::ElevatedAgent;
 use crate::proc::StdioTerminal;
 use crate::proc::command::basename;
 
-/// Maximum process-tree depth walked below a pane root when looking for an
-/// elevated or pane-hosted agent. `sudo su` + login shell + node launcher +
-/// agent is shallow; this cap keeps a pathological pane from turning a sidebar
-/// tick into an unbounded tree walk.
 const PANE_AGENT_DESCENT_DEPTH: usize = 8;
 
-/// A live known agent CLI proven along a pane root's single-child process chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostedAgentProcess {
     pub kind: AgentKind,
@@ -22,8 +15,6 @@ pub struct HostedAgentProcess {
     pub cwd: Option<PathBuf>,
 }
 
-/// Whether a mux foreground command is an elevation entrypoint. The producer
-/// uses this as the cheap gate before walking descendants of a pane root.
 pub(crate) fn command_starts_with_elevation_wrapper(command: &str) -> bool {
     command
         .split_whitespace()
@@ -32,10 +23,6 @@ pub(crate) fn command_starts_with_elevation_wrapper(command: &str) -> bool {
         .is_some_and(is_elevation_wrapper)
 }
 
-/// A different-real-uid agent descendant under an elevation wrapper in this
-/// pane, if one is visible through the process backend. The marker is display-only; callers
-/// must keep the pane's original command unchanged so the sidebar never binds a
-/// foreign-user agent as a local store session.
 pub(crate) fn elevated_in_pane_agent(pane_pid: u32) -> Option<ElevatedAgent> {
     elevated_in_pane_agent_with(
         pane_pid,
@@ -89,9 +76,6 @@ fn is_elevation_wrapper(program: &str) -> bool {
     matches!(program, "sudo" | "su" | "doas")
 }
 
-/// Start times for in-pane agent CLI processes whose process cwd equals
-/// `pane_cwd`. Callers that know other panes' exact starts subtract those before
-/// deciding whether one unaccounted process remains.
 pub(crate) fn in_pane_agent_starts(kind: &str, pane_cwd: &str) -> Vec<jiff::Timestamp> {
     in_pane_agent_starts_with(
         kind,
@@ -145,28 +129,10 @@ fn in_pane_agent_starts_with(
     starts
 }
 
-/// Start time of the in-pane agent CLI behind a pane's bound root process —
-/// the per-pane exact signal the frame stamp prefers over the cwd scan above.
-/// The root is the CLI itself when its cmdline reads as the agent TUI (a pane
-/// running it directly); shell-hosted and wrapper-hosted CLIs are accepted only
-/// along a single-child chain from the pane root. The cmdline check is
-/// load-bearing twice over: a shell outlives the agents it hosts, so stamping
-/// its older start would re-admit the very sessions `pane_start_allows_bind`
-/// refuses, and a re-run CLI is a fresh child pid even when the hosting shell
-/// survives, so re-tenancy stays visible. `None` for an unknown kind, a branchy
-/// process tree, or when no descendant reads as the CLI, so the caller falls
-/// back rather than guesses.
 pub(crate) fn in_pane_agent_start_for_root(kind: &str, root_pid: u32) -> Option<jiff::Timestamp> {
     in_pane_agent_process_for_root(kind, root_pid).map(|process| process.started_at)
 }
 
-/// The requested in-pane agent CLI process backing a live pane, including its cwd
-/// when readable. RimZ walks only a single-child chain from the pane root:
-/// direct agent launches, shell-hosted agents, and wrapper-spawned subshells
-/// such as `chezmoi cd -> zsh -> codex` are unambiguous, while a branching
-/// process tree abstains. A CLI proven not driven from the terminal (see
-/// `StdioTerminal`) is an ordinary process here, as in
-/// [`hosted_agent_process_for_root`].
 pub(crate) fn in_pane_agent_process_for_root(
     kind: &str,
     root_pid: u32,
@@ -182,10 +148,6 @@ pub(crate) fn in_pane_agent_process_for_root(
     )
 }
 
-/// The outermost known agent CLI hosted below a pane root. RimZ classifies the
-/// full command line at each node on one single-child walk, passes over a CLI
-/// proven not driven from the terminal (see `StdioTerminal`), and abstains when
-/// the tree cannot prove one unambiguous live CLI.
 pub fn hosted_agent_process_for_root(root_pid: u32) -> Option<HostedAgentProcess> {
     hosted_agent_process_for_root_with(
         root_pid,
@@ -197,12 +159,6 @@ pub fn hosted_agent_process_for_root(root_pid: u32) -> Option<HostedAgentProcess
     )
 }
 
-/// Whether an agent of the requested kind is authoritatively absent below a pane root.
-/// This is stricter than [`in_pane_agent_process_for_root`]: unreadable or
-/// empty cmdlines, branching trees, and depth exhaustion are indeterminate, so they
-/// return `false` and keep callers on their transient-miss path. A matching CLI
-/// proven not driven from the terminal (see `StdioTerminal`) is no match, so both
-/// walks agree on it.
 pub(crate) fn hosted_agent_absent_under_root(kind: &str, root_pid: u32) -> bool {
     hosted_agent_absent_under_root_with(
         kind,
@@ -260,11 +216,6 @@ fn hosted_agent_process_for_root_with(
     )
 }
 
-/// The single-child walk both hosted-agent questions share. A node counts only
-/// when its command line classifies and it is not proven off the terminal (see
-/// [`StdioTerminal`]): stdin not a terminal, or stdout neither a terminal nor a file.
-/// A CLI another command runs with piped or null stdio, such as a version probe,
-/// is an ordinary process the walk goes on past.
 fn pane_agent_process_for_root_with(
     root_pid: u32,
     classify: &dyn Fn(&str) -> Option<AgentKind>,
@@ -325,18 +276,11 @@ fn hosted_agent_absent_under_root_with(
     false
 }
 
-/// A node's command line as evidence. An empty one (a process mid-execve, such
-/// as the exec wrapper parking into its supervisor, or an unreaped zombie)
-/// proves no more than an unreadable one, so both walks abstain on it rather
-/// than descend.
 fn proven_cmdline(cmdline: &dyn Fn(u32) -> Option<String>, pid: u32) -> Option<String> {
     cmdline(pid).filter(|command| !command.trim().is_empty())
 }
 
 fn in_pane_agent_cmdline_matches(kind: &str, cmdline: &str) -> bool {
-    // The caller already owns provider identity from a durable session or hook.
-    // Admit a colliding native basename for liveness without exposing that
-    // candidate to generic pane classification.
     crate::agents::registry::command_may_be_agent_kind(cmdline, kind)
 }
 

@@ -1,12 +1,3 @@
-//! Minimal process reader. Linux uses `/proc`; macOS uses `sysinfo`. The `rimz
-//! reset` orphan sweep walks every process
-//! ([`list_processes`]); the sidebar resolves a pane's owning shell from its root
-//! pid ([`comm`]), dates an in-pane agent instance from its start
-//! (`process_start`), and matches a process to a pane by working directory
-//! ([`cwd`]). Unsupported platforms return an empty list / `None`, so callers
-//! fall back rather than guessing. It also owns the hot-path subprocess spawn
-//! seams the perf guards count and the user's login-shell selection.
-
 mod bounded;
 pub mod cgroup;
 pub(crate) mod command;
@@ -32,7 +23,6 @@ use std::time::Instant;
 #[cfg(all(target_os = "linux", any(test, feature = "testkit")))]
 use crate::testkit::host_pass::{Counter, count};
 
-/// Share Linux process reads within one production, never across its confirmation re-pull.
 pub(crate) fn with_read_memo<T>(read: impl FnOnce() -> T) -> T {
     #[cfg(target_os = "linux")]
     {
@@ -44,8 +34,6 @@ pub(crate) fn with_read_memo<T>(read: impl FnOnce() -> T) -> T {
     }
 }
 
-/// Native Linux boot identity, cached once per process, including failed reads.
-/// Other platforms have no cheap native identity and return `None`.
 pub fn boot_id() -> Option<String> {
     static BOOT_ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     BOOT_ID
@@ -60,9 +48,6 @@ pub fn boot_id() -> Option<String> {
         .clone()
 }
 
-/// Observer's Linux `/proc/self/ns/pid` inode as a decimal string, cached once
-/// per process. Returns `None` off Linux or when the namespace link cannot be
-/// read.
 pub fn pid_namespace_id() -> Option<&'static str> {
     #[cfg(target_os = "linux")]
     {
@@ -83,17 +68,10 @@ pub fn pid_namespace_id() -> Option<&'static str> {
     }
 }
 
-/// Tri-state process liveness relative to the observer's PID namespace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessLiveness {
-    /// Confirmed running in the observer's PID namespace (and matching any
-    /// expected start token).
     Live,
-    /// Confirmed absent, zombie/dead, or replaced by a different incarnation in
-    /// the observer's PID namespace.
     Dead,
-    /// The expected start token names a different Linux PID namespace, so this
-    /// observer cannot judge whether the process is alive or dead.
     ForeignNamespace,
 }
 
@@ -110,10 +88,6 @@ fn split_ns_token(token: &str) -> (Option<&str>, &str) {
     (Some(ns), payload)
 }
 
-/// Whether two start tokens can name the same process incarnation. Two tokens
-/// are compatible iff their start payloads match and neither carries a
-/// conflicting `ns:<ino>:` tag (matching pre-upgrade bare `<ticks>` against
-/// `ns:<ino>:<ticks>`, while rejecting distinct namespaces).
 pub(crate) fn start_tokens_compatible(a: &str, b: &str) -> bool {
     let (ns_a, payload_a) = split_ns_token(a);
     let (ns_b, payload_b) = split_ns_token(b);
@@ -126,8 +100,6 @@ pub(crate) fn start_tokens_compatible(a: &str, b: &str) -> bool {
     }
 }
 
-/// Whether `token` belongs to the observer's current PID namespace (or carries
-/// no namespace tag).
 pub(crate) fn token_in_current_namespace(token: &str) -> bool {
     token_in_namespace(token, pid_namespace_id())
 }
@@ -142,14 +114,11 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Record that this process runs in a room's host Linux PID namespace and can
-/// therefore judge foreign-tagged child PID namespaces against `/proc`.
 pub(crate) fn mark_current_ns_is_host() {
     #[cfg(target_os = "linux")]
     HOST_PID_NS_AUTHORITY.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Whether this process holds host Linux PID-namespace authority.
 pub(crate) fn has_host_pid_ns_authority() -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -165,8 +134,6 @@ pub(crate) fn has_host_pid_ns_authority() -> bool {
     }
 }
 
-/// Whether `pid` currently exists in `/proc` and shares this process's Linux
-/// PID namespace inode.
 #[cfg(target_os = "linux")]
 pub(crate) fn pid_shares_current_namespace(pid: u32) -> bool {
     use std::os::unix::fs::MetadataExt as _;
@@ -200,8 +167,6 @@ fn format_start_token(ticks: u64, ns: Option<&str>) -> String {
     }
 }
 
-/// Stable per-device identity carried to the remote attach so a replacement
-/// can retire an orphaned predecessor before entering the multiplexer.
 pub const REMOTE_LINEAGE_ENV: &str = "RIMZ_REMOTE_LINEAGE";
 
 #[cfg(test)]
@@ -212,7 +177,6 @@ pub(crate) use pane_probe::{
     in_pane_agent_process_for_root, in_pane_agent_start_for_root, in_pane_agent_starts,
 };
 
-/// Return at most the final `cap` bytes, decoding an initial partial codepoint lossily.
 #[doc(hidden)]
 pub fn tail_output(bytes: &[u8], cap: usize) -> String {
     let start = bytes.len().saturating_sub(cap);
@@ -233,21 +197,17 @@ fn git_binary() -> PathBuf {
     crate::utils::env::which_cached("git")
 }
 
-/// `git -C <worktree>` with the binary resolved once, so repeated hot-path
-/// probes skip PATH lookup. Counts the spawn for the subprocess perf guards.
 pub(crate) fn git_command(worktree: &Path) -> Command {
     testkit::count_spawn();
     git_command_uncounted(worktree)
 }
 
-/// Build git with its cached binary path; bounded callers count at the runner.
 pub(crate) fn git_command_uncounted(worktree: &Path) -> Command {
     let mut cmd = crate::child_process::command(git_binary());
     cmd.arg("-C").arg(worktree);
     cmd
 }
 
-/// Run git within a deadline, counting the spawn attempt only at the bounded runner.
 pub(crate) fn run_bounded_git_output(
     worktree: &Path,
     args: &[&str],
@@ -262,15 +222,6 @@ fn bin_name(stem: &str) -> String {
     format!("{stem}{}", crate::utils::env::consts::EXE_SUFFIX)
 }
 
-/// The `rimz` binary to execute for self-spawns.
-///
-/// Returns `RIMZ_BIN` when set (without checking that the path exists, via
-/// `crate::disk::paths::env_path`), else the current executable (or the
-/// replacement at its path on Linux with any trailing ` (deleted)` suffix
-/// stripped after an atomic reinstall), else a bare `rimz` on `PATH`. Staged
-/// builds stay on disk while any live process runs from them (`crate::reload`),
-/// so processes started from a staged build resolve to that build rather than
-/// falling back to `PATH`.
 pub fn rimz_exe() -> PathBuf {
     crate::disk::paths::env_path("RIMZ_BIN")
         .or_else(|| {
@@ -281,16 +232,8 @@ pub fn rimz_exe() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(bin_name("rimz")))
 }
 
-/// The user's own shell, stamped on an agent launched under a configured
-/// `[agents] shell` so a `rimz` that agent runs still opens the user's shell
-/// panes rather than the agent's `$SHELL`.
 pub(crate) const USER_SHELL_ENV: &str = "RIMZ_USER_SHELL";
 
-/// Resolve the user's configured shell for launches that should match a
-/// normal terminal. A set [`USER_SHELL_ENV`] wins over a set `$SHELL`; either
-/// one, when unlaunchable, returns `None`. The passwd shell is consulted only
-/// when both are unset or empty. Sentinels such as `false` and `nologin`, and
-/// missing absolute paths, are rejected.
 pub(crate) fn user_shell() -> Option<PathBuf> {
     user_shell_from(env_shell(USER_SHELL_ENV), env_shell("SHELL"))
 }
@@ -302,7 +245,6 @@ fn user_shell_from(stamped: Option<PathBuf>, shell: Option<PathBuf>) -> Option<P
     }
 }
 
-/// Resolve the user's shell program for an ordinary shell pane.
 pub fn user_shell_program() -> String {
     user_shell()
         .unwrap_or_else(|| PathBuf::from("sh"))
@@ -310,7 +252,6 @@ pub fn user_shell_program() -> String {
         .into_owned()
 }
 
-/// Short, stable identity for an ordinary shell pane.
 pub fn shell_pane_name() -> String {
     let shell = user_shell_program();
     Path::new(&shell)
@@ -353,8 +294,6 @@ fn shell_exists(shell: &Path) -> bool {
     crate::utils::env::which(shell).is_ok()
 }
 
-/// Distinct executable files on PATH in search order, optionally excluding one file.
-/// Each pair keeps the found path and its canonical path.
 pub fn path_copies(program: &std::ffi::OsStr, exclude: Option<&Path>) -> Vec<(PathBuf, PathBuf)> {
     let path = crate::utils::env::var_os("PATH");
     let cwd = crate::utils::env::current_dir().ok();
@@ -387,7 +326,6 @@ fn file_identity(path: &Path) -> Option<(u64, u64)> {
     Some((metadata.dev(), metadata.ino()))
 }
 
-/// Resolve an executable path reported by the OS to a real file on disk.
 pub fn resolve_existing_or_replacement(path: &Path) -> Option<PathBuf> {
     resolve_existing_or_replacement_with(path, Path::is_file)
 }
@@ -410,8 +348,6 @@ fn strip_deleted_suffix(path: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(stripped)))
 }
 
-/// One process as the reset sweep needs to see it: its pid, its parent, the real
-/// uid that owns it, and its full command line (argv joined by spaces).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcInfo {
     pub pid: u32,
@@ -431,8 +367,6 @@ fn proc_pids() -> Option<impl Iterator<Item = u32>> {
     }))
 }
 
-/// Every process visible to this user, best-effort. An entry that vanishes
-/// mid-scan, or one whose `/proc` files this user cannot read, is skipped.
 #[cfg(target_os = "linux")]
 pub fn list_processes() -> Vec<ProcInfo> {
     let Some(pids) = proc_pids() else {
@@ -446,8 +380,6 @@ pub fn list_processes() -> Vec<ProcInfo> {
     Vec::new()
 }
 
-/// Whether a live member of `pgid` carries the exact environment marker.
-/// A surviving member reserves the group ID after its leader has been reaped.
 fn process_group_has_env(pgid: u32, key: &str, value: &str) -> bool {
     use nix::unistd::{Pid, getpgid};
 
@@ -472,14 +404,10 @@ fn process_group_has_env(pgid: u32, key: &str, value: &str) -> bool {
         getpgid(Some(member)) == Ok(group)
             && env_var(pid, key).as_deref() == Some(value)
             && process_liveness(pid, None) == ProcessLiveness::Live
-            // Membership may change while reading the environment and liveness.
             && getpgid(Some(member)) == Ok(group)
     })
 }
 
-/// Kill the process group `pid` leads, or `pid` alone while it leads none yet, when it is still
-/// the process its start token `start` names, or, where no start token can be read, when a live
-/// member of its group carries the environment marker `key=value`.
 pub(crate) fn kill_owned_group(pid: u32, start: Option<&str>, (key, value): (&str, &str)) {
     let owns_group = kill_owned_group_allows(
         pid_namespace_id(),
@@ -491,7 +419,6 @@ pub(crate) fn kill_owned_group(pid: u32, start: Option<&str>, (key, value): (&st
         use nix::sys::signal::{Signal, kill, killpg};
 
         let pid = nix::unistd::Pid::from_raw(pid);
-        // A child that has not reached its trampoline's `setsid` leads no group yet.
         if killpg(pid, Signal::SIGKILL) == Err(nix::errno::Errno::ESRCH) {
             let _ = kill(pid, Signal::SIGKILL);
         }
@@ -513,11 +440,6 @@ fn kill_owned_group_allows(
     }
 }
 
-/// The base command name of `pid` from `/proc/<pid>/comm`. A pane's root process
-/// is the shell that owns it, so this names the shell anchor a process row shows
-/// on its primary line while a command runs underneath. Non-Linux, or an
-/// unreadable `/proc`, yields `None` and the caller falls back to the foreground
-/// program.
 #[cfg(target_os = "linux")]
 pub fn comm(pid: u32) -> Option<String> {
     memo::text(Some(pid), "comm", parse_comm)
@@ -528,17 +450,11 @@ pub fn comm(_pid: u32) -> Option<String> {
     None
 }
 
-/// The base command name and parent pid for `pid`, read in one process-status
-/// probe. Hook attribution walks parent links through this instead of carrying
-/// a private platform reader.
 #[cfg(target_os = "linux")]
 pub fn comm_and_ppid(pid: u32) -> Option<(String, u32)> {
     memo::text(Some(pid), "status", parse_status_name_ppid)
 }
 
-/// The exact argument vector of `pid`. Hook ownership classifiers use this
-/// instead of flattened command lines so argument text cannot impersonate a
-/// process role. Unreadable and unsupported process tables abstain.
 #[cfg(target_os = "linux")]
 pub fn argv(pid: u32) -> Option<Vec<std::ffi::OsString>> {
     parse_argv(&memo::file(Some(pid), "cmdline")?)
@@ -566,8 +482,6 @@ pub fn comm_and_ppid(_pid: u32) -> Option<(String, u32)> {
     None
 }
 
-/// Parent process ids from nearest to farthest, capped to avoid cycles in a
-/// malformed process table. Unsupported platforms return an empty list.
 pub(crate) fn ancestor_pids() -> Vec<u32> {
     let mut ancestors = Vec::new();
     let mut pid = std::os::unix::process::parent_id();
@@ -584,11 +498,6 @@ pub(crate) fn ancestor_pids() -> Vec<u32> {
     ancestors
 }
 
-/// The parents of `pid`, nearest first, without `pid` itself and without
-/// pid 1, or an empty list unless the walk was whole: every parent read
-/// succeeded up to a parent pid of 1 or 0, within the depth cap, with no
-/// repeat. A pane binder compares the list with a pane's root pid, so a
-/// partial chain is never returned: empty means not known.
 pub(crate) fn whole_ancestor_pids(pid: u32) -> Vec<u32> {
     whole_parent_chain(pid, |pid| comm_and_ppid(pid).map(|(_, parent)| parent))
 }
@@ -612,11 +521,6 @@ fn whole_parent_chain(pid: u32, parent_of: impl Fn(u32) -> Option<u32>) -> Vec<u
     Vec::new()
 }
 
-/// The value of environment variable `key` for `pid`, read from
-/// `/proc/<pid>/environ` (NUL-separated `key=value` pairs). A sidebar inherits
-/// its pane's `ZELLIJ_PANE_ID` / `TMUX_PANE`, so `rimz reload` reads it back to
-/// attribute a running renderer to the pane it paints. Non-Linux, or an
-/// unreadable `/proc`, yields `None`, so callers fall back rather than guess.
 #[cfg(target_os = "linux")]
 pub fn env_var(pid: u32, key: &str) -> Option<String> {
     parse_environ(&std::fs::read(format!("/proc/{pid}/environ")).ok()?, key)
@@ -627,9 +531,6 @@ pub fn env_var(_pid: u32, _key: &str) -> Option<String> {
     None
 }
 
-/// The complete environment of `pid` as parsed `key=value` pairs. A readable
-/// empty environment is `Some(Vec::new())`; an unreadable process environment
-/// is `None`, so signal callers can spare a process whose domain is unknown.
 #[cfg(target_os = "linux")]
 pub(crate) fn environ(pid: u32) -> Option<Vec<(String, String)>> {
     Some(parse_environ_pairs(
@@ -642,7 +543,6 @@ pub(crate) fn environ(_pid: u32) -> Option<Vec<(String, String)>> {
     None
 }
 
-/// Find `key`'s value in a NUL-separated `key=value` environ blob.
 #[cfg(target_os = "linux")]
 fn parse_environ(raw: &[u8], key: &str) -> Option<String> {
     String::from_utf8_lossy(raw)
@@ -651,8 +551,6 @@ fn parse_environ(raw: &[u8], key: &str) -> Option<String> {
         .find_map(|(candidate, value)| (candidate == key).then(|| value.to_owned()))
 }
 
-/// Parse a NUL-separated environment snapshot, splitting each entry at its
-/// first `=` so values may contain further equals signs.
 #[cfg(target_os = "linux")]
 fn parse_environ_pairs(raw: &[u8]) -> Vec<(String, String)> {
     String::from_utf8_lossy(raw)
@@ -667,7 +565,9 @@ fn parse_environ_pair(pair: &str) -> Option<(&str, &str)> {
     pair.split_once('=')
 }
 
-/// Socket inodes held by a Linux process, bounded to 4096 file descriptors.
+#[cfg(target_os = "linux")]
+const MAX_PROCESS_FDS_SCANNED: usize = 4096;
+
 #[cfg(target_os = "linux")]
 fn socket_inodes(fd_dir: &Path) -> BTreeSet<u64> {
     let Ok(entries) = std::fs::read_dir(fd_dir) else {
@@ -675,7 +575,7 @@ fn socket_inodes(fd_dir: &Path) -> BTreeSet<u64> {
     };
     entries
         .flatten()
-        .take(4096)
+        .take(MAX_PROCESS_FDS_SCANNED)
         .filter_map(|entry| std::fs::read_link(entry.path()).ok())
         .filter_map(|target| socket_inode(target.as_os_str().to_string_lossy().as_ref()))
         .collect()
@@ -690,8 +590,6 @@ fn socket_inode(target: &str) -> Option<u64> {
         .ok()
 }
 
-/// Resolve requested Linux socket inodes in one same-uid process sweep.
-/// Any readable owner with the matching environment value qualifies the socket.
 #[cfg(target_os = "linux")]
 pub fn socket_inodes_for_env(
     proc_root: &Path,
@@ -736,8 +634,6 @@ pub fn socket_inodes_for_env(
     found
 }
 
-/// Trim the trailing newline `/proc/<pid>/comm` always carries; an empty name is
-/// no name.
 #[cfg(target_os = "linux")]
 fn parse_comm(raw: &str) -> Option<String> {
     let name = raw.trim();
@@ -763,7 +659,6 @@ fn parse_status_identity(status: &str) -> Option<(u32, u32)> {
         if let Some(rest) = line.strip_prefix("PPid:") {
             ppid = rest.trim().parse::<u32>().ok();
         } else if let Some(rest) = line.strip_prefix("Uid:") {
-            // "Uid:\t<real>\t<effective>\t<saved>\t<fs>" — the real uid is first.
             real_uid = rest
                 .split_whitespace()
                 .next()
@@ -796,11 +691,6 @@ fn parse_status_name_ppid(status: &str) -> Option<(String, u32)> {
     Some((name?, ppid?))
 }
 
-/// The flattened command line of `pid` — `/proc/<pid>/cmdline`'s NUL-separated
-/// argv joined by spaces for substring matching. The sidebar runs it through
-/// the agent-CLI classifiers to tell an in-pane agent from the shell hosting
-/// it. `None` on a non-Linux target or an unreadable entry — another user's
-/// process — so callers fall back rather than guess.
 #[cfg(target_os = "linux")]
 pub(crate) fn cmdline(pid: u32) -> Option<String> {
     let raw = memo::file(Some(pid), "cmdline")?;
@@ -817,10 +707,6 @@ pub(crate) fn cmdline(_pid: u32) -> Option<String> {
     None
 }
 
-/// The real uid of `pid` from `/proc/<pid>/status`. `cmdline`, `comm`, and
-/// `stat` are normally readable across uids; `cwd`/`environ` are not. This lets
-/// the sidebar distinguish an elevated descendant without crossing into that
-/// user's private environment or config.
 #[cfg(target_os = "linux")]
 pub(crate) fn real_uid(pid: u32) -> Option<u32> {
     memo::text(Some(pid), "status", parse_status_identity).map(|(_, uid)| uid)
@@ -831,13 +717,6 @@ pub(crate) fn real_uid(_pid: u32) -> Option<u32> {
     None
 }
 
-/// Wall-clock start time of `pid`, anchoring `/proc/<pid>/stat` field 22
-/// (`starttime`, in clock ticks since boot) to the boot epoch (`btime` in
-/// `/proc/stat`). A start time dates the in-pane instance: the sidebar compares
-/// it against a session's last activity so a freshly-launched agent process never
-/// inherits the stale session that last ran in the same worktree (the
-/// `pane_start_allows_bind` guard). `None` on a non-Linux target or an unreadable
-/// `/proc` — another user's process — so callers fall back rather than guess.
 #[cfg(target_os = "linux")]
 pub(crate) fn process_start(pid: u32) -> Option<jiff::Timestamp> {
     let ticks = memo::text(Some(pid), "stat", parse_starttime_ticks)?;
@@ -851,11 +730,6 @@ pub(crate) fn process_start(_pid: u32) -> Option<jiff::Timestamp> {
     None
 }
 
-/// Opaque per-platform start token for pid-reuse checks. Linux tags the
-/// `/proc/<pid>/stat` field 22 ticks with the observer's cached
-/// `/proc/self/ns/pid` inode (`ns:<ino>:<ticks>`, falling back to bare
-/// `<ticks>` only when `/proc/self/ns/pid` is unreadable); macOS tags the
-/// process start timestamp (`start:<secs>`).
 #[cfg(target_os = "linux")]
 pub fn process_start_token(pid: u32) -> Option<String> {
     memo::text(Some(pid), "stat", parse_starttime_ticks)
@@ -879,16 +753,6 @@ pub(crate) fn with_host_pid_ns_authority<T>(authorized: bool, f: impl FnOnce() -
     f()
 }
 
-/// Tri-state liveness of `pid` relative to the observer's PID namespace. The
-/// optional start token comes from [`process_start_token`] and rejects pid
-/// reuse where the platform exposes process identity. On Linux, an
-/// `expected_start` tagged with another PID namespace returns
-/// [`ProcessLiveness::ForeignNamespace`] immediately without reading `/proc`
-/// when this process lacks host PID-namespace authority; when host authority is
-/// held, a cached descendant-namespace `/proc` check resolves absent or retired
-/// namespaces to [`ProcessLiveness::Dead`] while still returning
-/// [`ProcessLiveness::ForeignNamespace`] for a live process in a child
-/// namespace so host signalers never target an inner PID number.
 #[cfg(target_os = "linux")]
 pub fn process_liveness(pid: u32, expected_start: Option<&str>) -> ProcessLiveness {
     process_liveness_in(
@@ -1120,9 +984,6 @@ fn unix_kill_probe(pid: u32) -> bool {
     matches!(kill(Pid::from_raw(pid), None), Ok(()) | Err(Errno::EPERM))
 }
 
-/// The working directory of `pid` from the `/proc/<pid>/cwd` symlink. The sidebar
-/// matches this against a pane's reported cwd to find the in-pane agent process
-/// that backs the pane. `None` on a non-Linux target or an unreadable link.
 #[cfg(target_os = "linux")]
 pub fn cwd(pid: u32) -> Option<std::path::PathBuf> {
     memo::cwd(pid, || {
@@ -1132,29 +993,23 @@ pub fn cwd(pid: u32) -> Option<std::path::PathBuf> {
     })
 }
 
-/// Whether a process's standard input is a terminal and its output a terminal or a
-/// file: the mark of a CLI a person drives, as against one a command runs for its
-/// output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StdioTerminal {
-    /// fd 0 is a tty or a pty, whichever terminal that is, and fd 1 is one too or a
-    /// regular file. Only the Linux reader can prove it.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Terminal,
-    /// fd 0 was read and is not a terminal, or fd 1 was read and is neither a terminal
-    /// nor a regular file: a pipe, a socket, `/dev/null`.
     NotTerminal,
-    /// Neither is proven: a descriptor cannot be read (another uid, another user
-    /// namespace, a process gone), or the platform has no reader.
     Unreadable,
 }
 
-/// Whether fd 0 of `pid` is a terminal and fd 1 a terminal or a regular file, decided
-/// from the file type and device major the `/proc/<pid>/fd` links resolve to. A
-/// version probe piped from a command still fails on fd 0. It never opens a descriptor's
-/// target, since opening another process's pty or pipe has side effects and can
-/// block, and it asks no filesystem server: `AT_STATX_DONT_SYNC` has NFS and FUSE
-/// answer from cached attributes, so a hung mount behind a redirect cannot stall it.
+#[cfg(target_os = "linux")]
+const TTY_DEVICE_MAJOR: u32 = 4;
+#[cfg(target_os = "linux")]
+const TTY_AUX_DEVICE_MAJOR: u32 = 5;
+#[cfg(target_os = "linux")]
+const UNIX98_PTS_MAJOR_START: u32 = 136;
+#[cfg(target_os = "linux")]
+const UNIX98_PTS_MAJOR_END: u32 = 143;
+
 #[cfg(target_os = "linux")]
 fn stdio_terminal(pid: u32) -> StdioTerminal {
     memo::stdio_terminal(pid, || {
@@ -1185,33 +1040,27 @@ fn stdio_terminal(pid: u32) -> StdioTerminal {
     })
 }
 
-/// A regular file: where a CLI a person drives may send its output, a log.
 #[cfg(target_os = "linux")]
 fn is_regular_file(target: &rustix::fs::Statx) -> bool {
     rustix::fs::FileType::from_raw_mode(u32::from(target.stx_mode))
         == rustix::fs::FileType::RegularFile
 }
 
-/// A tty (major 4), `/dev/tty` or the console (major 5), or a pty slave (136-143).
 #[cfg(target_os = "linux")]
 fn is_terminal_device(target: &rustix::fs::Statx) -> bool {
     let file_type = rustix::fs::FileType::from_raw_mode(u32::from(target.stx_mode));
     file_type == rustix::fs::FileType::CharacterDevice
-        && matches!(target.stx_rdev_major, 4 | 5 | 136..=143)
+        && matches!(
+            target.stx_rdev_major,
+            TTY_DEVICE_MAJOR | TTY_AUX_DEVICE_MAJOR | UNIX98_PTS_MAJOR_START..=UNIX98_PTS_MAJOR_END
+        )
 }
 
-/// macOS has no descriptor reader without a new unsafe site, so its walks keep
-/// deciding by command line alone.
 #[cfg(not(target_os = "linux"))]
 fn stdio_terminal(_pid: u32) -> StdioTerminal {
     StdioTerminal::Unreadable
 }
 
-/// The `(dev, ino)` of what `pid` sees at the absolute `path` in its own root,
-/// read through `/proc/<pid>/root`. A bind mount keeps its source directory's
-/// identity, so this names the directory a mount view put there whatever host
-/// path it has since been renamed to. `None` off Linux, or when the root or
-/// the path cannot be read.
 #[cfg(target_os = "linux")]
 pub(crate) fn root_path_identity(pid: u32, path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
@@ -1229,11 +1078,6 @@ pub(crate) fn root_path_identity(_pid: u32, _path: &Path) -> Option<(u64, u64)> 
     None
 }
 
-/// The executable backing `pid` from `/proc/<pid>/exe`. Linux appends
-/// ` (deleted)` when the inode has been unlinked; return the stripped path plus
-/// that flag so callers can name a stale running binary without treating the
-/// suffix as part of the filesystem path. Non-Linux, or an unreadable link,
-/// yields `None`.
 #[cfg(target_os = "linux")]
 pub(crate) fn exe_path(pid: u32) -> Option<(std::path::PathBuf, bool)> {
     let path = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
@@ -1243,15 +1087,10 @@ pub(crate) fn exe_path(pid: u32) -> Option<(std::path::PathBuf, bool)> {
     }
 }
 
-/// The real uid this process runs as. The sidebar's pane-pid backfill matches a
-/// session's Zellij server by uid so a same-named session of another user is
-/// never walked. `None` on hosts without a unix uid.
 pub fn own_uid() -> Option<u32> {
     Some(nix::unistd::getuid().as_raw())
 }
 
-/// Best-effort account name for a real uid. UI-only; a missing name falls back
-/// to a numeric uid at the row projection layer.
 pub fn user_name(uid: u32) -> Option<String> {
     nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid))
         .ok()
@@ -1269,15 +1108,6 @@ pub(crate) fn exe_path(_pid: u32) -> Option<(std::path::PathBuf, bool)> {
     None
 }
 
-/// Executable paths of live processes visible to this user, or `None` when
-/// the process table cannot be read (including on unsupported platforms).
-///
-/// Linux strips any trailing ` (deleted)` suffix so callers see the path the
-/// process was started from; macOS resolves each path with
-/// `std::fs::canonicalize`, falling back to the raw path when resolution
-/// fails. Individual processes whose executable cannot be read (another
-/// user's, kernel threads, non-dumpable processes, or processes that exit
-/// mid-scan) are skipped rather than failing the scan.
 pub(crate) fn running_exe_paths() -> Option<Vec<PathBuf>> {
     #[cfg(target_os = "linux")]
     {
@@ -1297,17 +1127,12 @@ pub(crate) fn running_exe_paths() -> Option<Vec<PathBuf>> {
     }
 }
 
-/// Always-on observability seam for subprocesses on hot paths. The counter is
-/// per-process and relaxed, matching the store counters: benchmarks,
-/// integration gates, and the sidebar tick meter care about exact call counts at
-/// the fork funnels, not cross-process aggregation.
 #[doc(hidden)]
 pub mod testkit {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static SPAWNS: AtomicU64 = AtomicU64::new(0);
 
-    /// Subprocess spawn attempts counted since process start.
     pub fn spawn_count() -> u64 {
         SPAWNS.load(Ordering::Relaxed)
     }
@@ -1318,7 +1143,6 @@ pub mod testkit {
     }
 }
 
-/// Test-only subprocess seams: thread-scoped capture replay and a process-wide forced timeout.
 #[cfg(test)]
 pub(crate) mod replay {
     use std::cell::RefCell;
@@ -1445,37 +1269,16 @@ pub(crate) mod replay {
     }
 }
 
-/// One process's resource metrics from a **single** `/proc/<pid>/stat` read:
-/// self CPU ticks, waited-child CPU ticks, resident set size, and the raw start
-/// time. One read serves the sidebar's CPU% delta, its `M` memory figure, and
-/// the pid-reuse guard — where a separate `status` read used to pay a second
-/// file open per pane for `VmRSS` alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct StatMetrics {
-    /// Process state character from field 3 (`R`, `S`, `D`, `Z`, ...).
     pub(crate) state: char,
-    /// Thread count from field 20; one thread needs no task-directory scan.
-    /// Zero when the process backend does not report a thread count.
     pub(crate) num_threads: u32,
-    /// utime + stime (fields 14 + 15), in clock ticks. Two readings diffed
-    /// over a known interval give CPU%.
     pub(crate) cpu_ticks: u64,
-    /// cutime + cstime (fields 16 + 17), in clock ticks. The kernel accounts
-    /// CPU used by waited-for children here, so pane-tree sampling can keep
-    /// short-lived rustc/linker work visible after the child process exits.
     pub(crate) child_cpu_ticks: u64,
-    /// Resident set size in KiB: field 24 (`rss`, in pages) × the page size.
-    /// `rss` is the kernel's resident-page counter and can run a few pages
-    /// apart from `status`'s `VmRSS`; invisible at the display's MiB
-    /// granularity, and the field is display-only by contract.
     pub(crate) rss_kb: u64,
-    /// Raw `starttime` (field 22) in clock ticks since boot — an exact integer
-    /// identity for pid-reuse detection, with no `btime` anchoring round-trip.
     pub(crate) start_ticks: u64,
 }
 
-/// Read `StatMetrics` for `pid`. `None` on a non-Linux target or an
-/// unreadable/garbled stat line, so callers abstain rather than guess.
 #[cfg(target_os = "linux")]
 pub(crate) fn stat_metrics(pid: u32) -> Option<StatMetrics> {
     memo::text(Some(pid), "stat", |stat| {
@@ -1488,7 +1291,6 @@ pub(crate) fn stat_metrics(_pid: u32) -> Option<StatMetrics> {
     None
 }
 
-/// Open a provider's controlling pty without consuming input or acquiring a controlling terminal.
 pub(crate) fn input_tty(provider_pid: u32) -> Option<std::fs::File> {
     #[cfg(target_os = "linux")]
     {
@@ -1510,7 +1312,6 @@ pub(crate) fn input_tty(provider_pid: u32) -> Option<std::fs::File> {
     }
 }
 
-/// Resolve a process's controlling pty without opening it; absent off Linux.
 pub(crate) fn input_tty_path(pid: u32) -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
@@ -1535,15 +1336,13 @@ fn parse_input_tty_path(stat: &str) -> Option<PathBuf> {
     let device = u64::from(tty.cast_unsigned());
     let major = nix::sys::stat::major(device);
     let minor = nix::sys::stat::minor(device);
-    (136..=143)
+    let pts_start = u64::from(UNIX98_PTS_MAJOR_START);
+    let pts_end = u64::from(UNIX98_PTS_MAJOR_END);
+    (pts_start..=pts_end)
         .contains(&major)
-        .then(|| PathBuf::from(format!("/dev/pts/{}", (major - 136) * 256 + minor)))
+        .then(|| PathBuf::from(format!("/dev/pts/{}", (major - pts_start) * 256 + minor)))
 }
 
-/// Parse a `/proc/<pid>/stat` line into `StatMetrics`. The same
-/// `rsplit_once(')')` anchor as [`parse_starttime_ticks`] — `comm` may carry
-/// spaces and parens — then, indexed past the closing paren: state 0, utime 11,
-/// stime 12, cutime 13, cstime 14, num_threads 17, starttime 19, rss 21.
 #[cfg(target_os = "linux")]
 fn parse_stat_metrics(stat: &str, page_kb: u64) -> Option<StatMetrics> {
     let tail = stat.rsplit_once(')')?.1;
@@ -1586,9 +1385,9 @@ fn stat_metrics_liveness(
     }
 }
 
-/// The system page size in KiB, for scaling stat's `rss` page count. An
-/// unavailable or nonsensical `sysconf` answer falls back to 4 KiB — the
-/// near-universal Linux default.
+#[cfg(target_os = "linux")]
+const FALLBACK_PAGE_SIZE_KB: u64 = 4;
+
 #[cfg(target_os = "linux")]
 fn page_size_kb() -> u64 {
     nix::unistd::sysconf(nix::unistd::SysconfVar::PAGE_SIZE)
@@ -1597,12 +1396,9 @@ fn page_size_kb() -> u64 {
         .and_then(|bytes| u64::try_from(bytes).ok())
         .map(|bytes| bytes / 1024)
         .filter(|&kb| kb > 0)
-        .unwrap_or(4)
+        .unwrap_or(FALLBACK_PAGE_SIZE_KB)
 }
 
-/// `rchar` and `wchar` lines from `/proc/<pid>/io`, summed. Captures all VFS
-/// I/O (including page-cache reads) so a build reading cached files still shows
-/// I/O activity.
 #[cfg(target_os = "linux")]
 fn parse_io_bytes(io: &str) -> Option<u64> {
     let mut rchar: Option<u64> = None;
@@ -1620,8 +1416,6 @@ fn parse_io_bytes(io: &str) -> Option<u64> {
     Some(rchar?.saturating_add(wchar?))
 }
 
-/// The `wchar` counter from `/proc/<pid>/io`. This counts bytes passed to
-/// write-like syscalls, including terminal output and non-pty writes.
 #[cfg(target_os = "linux")]
 fn parse_write_bytes(io: &str) -> Option<u64> {
     io.lines()
@@ -1631,11 +1425,6 @@ fn parse_write_bytes(io: &str) -> Option<u64> {
         .ok()
 }
 
-/// Field 22 (`starttime`) of a `/proc/<pid>/stat` line. The second field (`comm`)
-/// is parenthesized and may itself contain spaces and parens, so anchor on the
-/// *last* `)` and count whitespace-separated fields after it: `starttime` is the
-/// 20th field past `comm` (index 19), since `comm` is field 2 and `starttime` is
-/// field 22.
 #[cfg(target_os = "linux")]
 fn parse_starttime_ticks(stat: &str) -> Option<u64> {
     stat.rsplit_once(')')?
@@ -1646,8 +1435,6 @@ fn parse_starttime_ticks(stat: &str) -> Option<u64> {
         .ok()
 }
 
-/// System boot time as a Unix epoch (seconds) from the `btime <secs>` line of
-/// `/proc/stat`.
 #[cfg(target_os = "linux")]
 fn parse_btime(stat: &str) -> Option<i64> {
     stat.lines()
@@ -1657,16 +1444,6 @@ fn parse_btime(stat: &str) -> Option<i64> {
         .ok()
 }
 
-/// Direct children of `pid`. A single-threaded stat needs only the leader's
-/// `children` file; other processes union every `/proc/<pid>/task/<tid>/children`.
-/// Linux records the child under the task that forked it, so a process spawned
-/// by a worker thread — cargo job
-/// threads and tokio runtimes included — appears under that thread's tid rather
-/// than the process leader. This costs O(threads) for multi-threaded processes,
-/// without walking the whole process table to build a ppid map. Needs
-/// `CONFIG_PROC_CHILDREN` (mainstream kernels enable it); an unreadable task dir
-/// yields the empty list for that process,
-/// and an unreadable task file skips that task's child edge for the sample.
 #[cfg(target_os = "linux")]
 pub fn children(pid: u32) -> Vec<u32> {
     memo::children(pid, || read_children(pid))
@@ -1711,8 +1488,6 @@ pub fn children(_pid: u32) -> Vec<u32> {
     Vec::new()
 }
 
-/// Parse the space-separated pid list of a `/proc/<pid>/task/<tid>/children`
-/// file (a trailing space and no newline, per procfs).
 #[cfg(target_os = "linux")]
 fn parse_children(raw: &str) -> Vec<u32> {
     raw.split_whitespace()
@@ -1720,11 +1495,6 @@ fn parse_children(raw: &str) -> Vec<u32> {
         .collect()
 }
 
-/// Combined VFS I/O bytes (rchar + wchar) for `pid` from `/proc/<pid>/io`.
-/// Captures all I/O through the filesystem interface, cached reads included.
-/// Two readings diffed over a known interval give bytes/s. `None` on a
-/// non-Linux target, an unreadable file (e.g. another user's process), or a
-/// missing field.
 #[cfg(target_os = "linux")]
 pub(crate) fn io_bytes(pid: u32) -> Option<u64> {
     memo::text(Some(pid), "io", parse_io_bytes)
@@ -1735,9 +1505,6 @@ pub(crate) fn io_bytes(_pid: u32) -> Option<u64> {
     None
 }
 
-/// Process write-like bytes (`wchar`) for `pid` from `/proc/<pid>/io`. Two
-/// readings diffed over a known interval give process write-rate. `None` on a
-/// non-Linux target, an unreadable file, or a missing field.
 #[cfg(target_os = "linux")]
 pub fn write_bytes(pid: u32) -> Option<u64> {
     memo::text(Some(pid), "io", parse_write_bytes)
@@ -1764,20 +1531,12 @@ pub(crate) struct ProcessSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ProcessSubtreeSample {
-    /// CPU of the descendants plus the waited-child CPU the root and each
-    /// descendant report, in clock ticks. Not monotone: it falls when a
-    /// process exits on macOS (no waited-child counter there) or leaves the
-    /// tree on Linux. Sum the positive rises between samples; never subtract
-    /// one total from another.
     pub(crate) cpu_ticks: u64,
     pub(crate) live_count: u32,
     pub(crate) all_stopped: bool,
     pub(crate) deepest: Option<ProcessSnapshot>,
 }
 
-/// Sample command subtrees rooted at each pid in `root_pids`, excluding each
-/// root itself. Returns `None` on platforms without a process reader or when
-/// the platform's process table cannot be read; missing roots are omitted.
 pub(crate) fn sample_subtrees(
     root_pids: &[u32],
 ) -> Option<std::collections::BTreeMap<u32, ProcessSubtreeSample>> {
@@ -1826,7 +1585,6 @@ fn sample_subtree_with(
     let mut cpu_ticks = root_stat.child_cpu_ticks;
     let mut live_count = 0u32;
     let mut all_stopped = true;
-    // Tie-break: greatest depth, then newest start_ticks, then highest pid.
     let mut deepest: Option<(u32, u64, u32)> = None;
     while let Some((pid, depth)) = queue.pop_front() {
         for child in children(pid) {
@@ -1865,9 +1623,6 @@ fn sample_subtree_with(
     })
 }
 
-/// Sum CPU, resident memory, and VFS I/O over a process tree rooted at
-/// `root_pid`. `None` means the root cannot be sampled on this platform or it
-/// vanished before its first stat read.
 pub fn tree_totals(root_pid: u32) -> Option<TreeTotals> {
     tree_totals_with(root_pid, &stat_metrics, &children, &io_bytes)
 }
@@ -1896,7 +1651,6 @@ fn parse_tree_memory(status: &str) -> Option<TreeMemory> {
     })
 }
 
-/// Sum kernel resident-memory high-water marks and current swap over the live process tree, in KiB.
 #[cfg(target_os = "linux")]
 pub(crate) fn tree_memory_kb(root_pid: u32) -> Option<TreeMemory> {
     tree_memory_kb_with(
@@ -1980,10 +1734,9 @@ fn tree_totals_with(
     Some(totals)
 }
 
-/// Clock ticks per second for `/proc` `starttime` (`SC_CLK_TCK`). Linux reports
-/// `starttime` in USER_HZ; `sysconf` returns it, and an unavailable or nonsensical
-/// answer falls back to 100 — the USER_HZ every mainstream Linux target fixes it
-/// at, independent of the kernel's `CONFIG_HZ`.
+#[cfg(not(target_os = "macos"))]
+const FALLBACK_USER_HZ: u64 = 100;
+
 #[cfg(target_os = "linux")]
 pub fn clk_tck() -> u64 {
     nix::unistd::sysconf(nix::unistd::SysconfVar::CLK_TCK)
@@ -1991,12 +1744,12 @@ pub fn clk_tck() -> u64 {
         .flatten()
         .and_then(|ticks| u64::try_from(ticks).ok())
         .filter(|&ticks| ticks > 0)
-        .unwrap_or(100)
+        .unwrap_or(FALLBACK_USER_HZ)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn clk_tck() -> u64 {
-    100
+    FALLBACK_USER_HZ
 }
 
 #[cfg(test)]

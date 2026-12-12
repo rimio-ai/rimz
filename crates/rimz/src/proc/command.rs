@@ -1,7 +1,3 @@
-//! Wrapper-aware command labels shared by process and agent consumers. Source spans preserve quoted
-//! shell commands and flattened process argv; shell scripts select the first non-setup command
-//! lexically, without evaluating shell syntax.
-
 use std::ops::Range;
 
 #[cfg(test)]
@@ -9,18 +5,10 @@ thread_local! {
     pub(crate) static TOKENIZE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The base name of the program a command runs, seeing past a `sudo` wrapper
-/// and through known wrappers to the real command: `npm` for `sudo npm install
-/// …`, `codex` for `node /usr/bin/codex`, `opencode` for `bun
-/// /usr/bin/opencode`, `codex` for `rimz agents exec codex`, `cargo` for
-/// `/usr/bin/cargo build`, and `systemctl` for `! systemctl is-active …`.
 pub(crate) fn program_label(command: &str) -> String {
     basename(effective_program_info(command).program).to_owned()
 }
 
-/// The sole child that could host an agent, skipping RimZ helpers and children
-/// without a command line. Exec wrappers label as their provider kind, not RimZ.
-/// Two candidates abstain rather than choosing a sibling agent.
 pub(crate) fn sole_agent_child(
     children: Vec<u32>,
     cmdline: &dyn Fn(u32) -> Option<String>,
@@ -34,8 +22,6 @@ pub(crate) fn sole_agent_child(
     candidates.next().is_none().then_some(candidate)
 }
 
-/// Whether pane birth argv still names the live foreground root. A missing or
-/// empty foreground is a reporting race; missing birth argv carries no identity.
 pub(crate) fn spawn_command_names_live_root(
     command: Option<&str>,
     spawn_command: Option<&str>,
@@ -50,11 +36,6 @@ pub(crate) fn spawn_command_names_live_root(
     program_label(command) == basename(spawn.root_program)
 }
 
-/// The command with an absolute program path reduced to a basename: `/usr/bin/cargo
-/// build` reads as `cargo build`, while relative paths like
-/// `target/debug/xtask install-dev` stay verbatim as build-location context.
-/// Arguments always stay verbatim. Sees past a `sudo` wrapper, so the wrapped
-/// program's own path is the one considered.
 pub(crate) fn command_program_basename(command: &str) -> String {
     let Some(parsed) = effective_program_and_args(command) else {
         return command.to_owned();
@@ -77,8 +58,6 @@ pub(crate) fn command_program_basename(command: &str) -> String {
     out
 }
 
-/// The file name of a path-or-bare token (`codex` from `/usr/bin/codex`), or
-/// the token itself when it has no path component.
 pub(crate) fn basename(token: &str) -> &str {
     std::path::Path::new(token)
         .file_name()
@@ -87,7 +66,6 @@ pub(crate) fn basename(token: &str) -> &str {
         .unwrap_or(token)
 }
 
-/// Raw executable identity for flattened process argv, without wrapper or script projection.
 pub(crate) fn argv0_label(command: &str) -> &str {
     basename(command.split_whitespace().next().unwrap_or_default())
 }
@@ -462,11 +440,6 @@ fn rimz_exec_kind<'a>(parsed: &ParsedCommand<'a>) -> Option<&'a str> {
         .flatten()
 }
 
-/// Worktree path carried by RimZ's own supervised agent wrapper, when the mux's
-/// live pane read has not reported `cwd` yet. This is intentionally narrower
-/// than command parsing in general: only the hidden `rimz agents exec <kind>
-/// --worktree-path <path>` envelope supplies path truth; opaque wrapper state
-/// after that envelope is deliberately ignored.
 pub(crate) fn rimz_exec_worktree_path(command: &str) -> Option<&str> {
     let parsed = effective_program_and_args(command)?;
     rimz_exec_kind(&parsed)?;
@@ -486,8 +459,6 @@ pub(crate) fn rimz_exec_worktree_path(command: &str) -> Option<&str> {
 pub(crate) struct EffectiveProgram<'a> {
     pub(crate) program: &'a str,
     pub(crate) root_program: &'a str,
-    /// `program` is the agent kind a `rimz agents exec <kind>` envelope names,
-    /// not a program name.
     pub(crate) from_exec_wrapper: bool,
 }
 
@@ -522,20 +493,12 @@ pub(crate) fn effective_program_info(command: &str) -> EffectiveProgram<'_> {
     }
 }
 
-/// Flattened process argv from the script a JS launcher runs, which is the argv
-/// that script hands its agent: `/usr/bin/grok --resume X` for `node /usr/bin/grok
-/// --resume X`. `None` when the command runs no launcher script.
 pub(crate) fn launched_script_command(command: &str) -> Option<&str> {
     let parsed = effective_program_and_args(command)?;
     let script = launched_script(&parsed)?;
     Some(&command[script.span.start..])
 }
 
-/// The words a command line runs, program first, seen through the same wrappers
-/// and JS launchers as [`effective_program_info`], through a shell running a
-/// script file, and through RimZ's `rimz daemon host … -- <argv>` envelope:
-/// `/usr/bin/codex app-server` for `node /usr/bin/codex app-server` or `/bin/sh
-/// /usr/bin/codex app-server`. A `rimz agents exec` envelope stays as written.
 pub(crate) fn effective_argv(command: &str) -> EffectiveArgv<'_> {
     let Some(parsed) = effective_program_and_args(command) else {
         return EffectiveArgv::default();
@@ -557,16 +520,12 @@ pub(crate) fn effective_argv(command: &str) -> EffectiveArgv<'_> {
     }
 }
 
-/// What [`effective_argv`] reads from a command line.
 #[derive(Debug, Default)]
 pub(crate) struct EffectiveArgv<'a> {
     pub(crate) words: Vec<&'a str>,
-    /// The first word is the script a JS launcher runs (`node …/codex.js`).
     pub(crate) from_launcher: bool,
 }
 
-/// The command a `rimz daemon host … -- <argv>` envelope runs, as written after
-/// the `--`, so its own wrappers unwrap in turn.
 fn rimz_daemon_hosted_command<'a>(command: &'a str, parsed: &ParsedCommand<'a>) -> Option<&'a str> {
     if basename(parsed.program.text) != "rimz" {
         return None;
@@ -579,15 +538,10 @@ fn rimz_daemon_hosted_command<'a>(command: &'a str, parsed: &ParsedCommand<'a>) 
     Some(&command[hosted.span.start - usize::from(hosted.quoted)..])
 }
 
-/// A JS launcher runs the script named by its first non-flag argument, so the
-/// agent is that script (`node /usr/bin/codex` → codex), not the launcher.
 fn launched_script<'p, 'a>(parsed: &'p ParsedCommand<'a>) -> Option<&'p Word<'a>> {
     launched_script_index(parsed).map(|index| &parsed.args[index])
 }
 
-/// A shell left as the program after unwrapping runs no `-c` script, so its
-/// first operand is the script file it interprets (a shebang shim's `/proc`
-/// cmdline).
 fn shell_script_index(parsed: &ParsedCommand<'_>) -> Option<usize> {
     let program = basename(parsed.program.text);
     let is_shell = WRAPPERS
@@ -612,9 +566,6 @@ fn launched_script_index(parsed: &ParsedCommand<'_>) -> Option<usize> {
         .position(|word| !word.text.starts_with('-'))
 }
 
-/// JS launchers whose agent identity is the script they run, not the launcher
-/// binary — so `node …/codex` reads as codex and `bun …/opencode` reads as
-/// opencode.
 const LAUNCHERS: &[&str] = &["node", "nodejs", "npx", "bun"];
 
 pub(crate) fn is_launcher(program: &str) -> bool {
@@ -955,10 +906,6 @@ mod tests {
 
     #[test]
     fn parser_sees_past_rimz_supervised_agent_wrapper() {
-        // `rimz agents --worktree` leaves RimZ's supervised wrapper as the
-        // pane's root command while the real agent runs underneath it, so the
-        // sidebar must classify the pane by the wrapped agent during the
-        // startup gap.
         let wrapped = "/home/me/.cargo/bin/rimz agents exec codex --worktree-path /repo/wt";
         assert_eq!(program_label(wrapped), "codex");
         assert_eq!(rimz_exec_worktree_path(wrapped), Some("/repo/wt"));

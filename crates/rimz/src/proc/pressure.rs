@@ -1,8 +1,5 @@
-//! Machine/container pressure-stall readings, preferring the cgroup namespace root.
-
 use std::path::{Path, PathBuf};
 
-/// A resource with a kernel pressure-stall reading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Resource {
     Cpu,
@@ -20,7 +17,6 @@ impl Resource {
     }
 }
 
-/// The `some` line of one pressure file, in percent of wall time stalled.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Pressure {
     pub(crate) avg10: f32,
@@ -39,7 +35,6 @@ pub(crate) enum PressureErr {
     MissingSome(PathBuf),
 }
 
-/// Parse the `some` line shared by cgroup and proc pressure files.
 fn parse_pressure(text: &str) -> Option<Pressure> {
     let mut fields = text
         .lines()
@@ -59,7 +54,6 @@ fn parse_pressure(text: &str) -> Option<Pressure> {
     })
 }
 
-/// Read the namespace-wide cgroup PSI, falling back to proc per resource.
 pub(crate) fn read(resource: Resource) -> Result<Pressure, PressureErr> {
     #[cfg(any(test, feature = "testkit"))]
     if let Some(root) = crate::utils::env::var_os("RIMZ_TEST_PRESSURE_ROOT") {
@@ -97,7 +91,6 @@ mod tests {
                 avg60: 23.06
             })
         );
-        // `/proc/pressure/cpu` on an older kernel carries only the `some` line.
         assert_eq!(
             parse_pressure("some avg10=0.00 avg60=0.10 avg300=0.05 total=5\n"),
             Some(Pressure {
@@ -107,6 +100,17 @@ mod tests {
         );
         assert_eq!(parse_pressure("full avg10=0.00 avg60=0.00\n"), None);
         assert_eq!(parse_pressure(""), None);
+    }
+
+    #[test]
+    fn cpu_pressure_without_full_line_still_parses() {
+        assert_eq!(
+            parse_pressure("some avg10=0.00 avg60=0.10 avg300=0.05 total=5\n"),
+            Some(Pressure {
+                avg10: 0.0,
+                avg60: 0.1
+            })
+        );
     }
 
     #[test]

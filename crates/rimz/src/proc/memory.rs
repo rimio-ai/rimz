@@ -1,8 +1,3 @@
-//! Host memory reading: `/proc/meminfo`, with the available figure clamped to
-//! the headroom of every cgroup-v2 `memory.max` above this process and the free
-//! swap figure clamped to every `memory.swap.max` headroom (an unreadable swap
-//! limit counts as no free swap), plus the memory pressure-stall reading.
-
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,7 +39,6 @@ fn parse_pressure(text: &str) -> Option<Pressure> {
     })
 }
 
-/// The kernel's memory stall averages, or `None` where PSI is off or unreadable.
 pub(crate) fn pressure() -> Option<Pressure> {
     pressure_from(Path::new("/proc"))
 }
@@ -53,7 +47,6 @@ fn pressure_from(proc_root: &Path) -> Option<Pressure> {
     parse_pressure(&std::fs::read_to_string(proc_root.join("pressure/memory")).ok()?)
 }
 
-/// `limit - usage` for one cgroup directory; `None` when there is no numeric limit.
 fn headroom(path: &Path, limit: &str, usage: &str) -> Result<Option<u64>> {
     let limit = match std::fs::read_to_string(path.join(limit)) {
         Ok(limit) => limit,
@@ -92,7 +85,6 @@ pub(crate) fn parse_meminfo(text: &str) -> Result<Memory> {
     })
 }
 
-/// Both `available_bytes` and `swap_free_bytes` are clamped to cgroup headroom.
 pub(crate) fn sample() -> Result<Memory> {
     sample_from(Path::new("/proc"), Path::new("/sys/fs/cgroup"))
 }
@@ -150,7 +142,6 @@ mod tests {
     const MEMINFO: &str =
         "MemTotal: 1000 kB\nMemAvailable: 800 kB\nSwapTotal: 500 kB\nSwapFree: 400 kB\n";
 
-    /// A fake `/proc` and cgroup root with the process in `/a/b`.
     fn fake_host() -> tempfile::TempDir {
         let host = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(host.path().join("proc/self")).unwrap();

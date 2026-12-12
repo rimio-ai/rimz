@@ -149,7 +149,6 @@ fn agent_wrapper_root_is_the_hosted_cli_whatever_its_children() {
                 "--request-file /runtime/exec.json --supervise /tmp/rimz/unit/supervise.json"
             ),
         ),
-        // The kind token is not among antigravity's program names (`agy`).
         (
             "antigravity",
             "agy --model gemini-4",
@@ -166,7 +165,6 @@ fn agent_wrapper_root_is_the_hosted_cli_whatever_its_children() {
 
     for (kind, cli, launch, parked) in launches {
         let cases = [
-            // No provider below the wrapper: only the wrapper itself can say not absent.
             chain([(10, launch), (30, duty)]),
             chain([(10, launch), (20, cli), (30, duty)]).branch(10, [20, 30]),
             chain([(10, parked), (20, cli), (30, duty)]).branch(10, [20, 30]),
@@ -196,10 +194,6 @@ fn agent_wrapper_root_is_the_hosted_cli_whatever_its_children() {
     }
 }
 
-/// The root `AGENTS.md` invariant: a provider's official launch is always
-/// recognized. Each declared program name, run by hand with terminal stdio,
-/// reads as its agent (an ambiguous name only once the caller owns the kind),
-/// and so does RimZ's wrapper around it.
 #[test]
 fn every_official_launch_reads_as_its_agent() {
     let start = timestamp("2026-11-23T06:00:00Z");

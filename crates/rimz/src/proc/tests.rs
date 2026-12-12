@@ -394,7 +394,6 @@ mod procfs {
     fn parse_environ_missing_key_is_none() {
         let blob = b"PATH=/usr/bin\0TERM=xterm\0";
         assert_eq!(parse_environ(blob, "ZELLIJ_PANE_ID"), None);
-        // A bare key with no `=` never matches the `key=` prefix.
         assert_eq!(parse_environ(b"ZELLIJ_PANE_ID\0", "ZELLIJ_PANE_ID"), None);
     }
 
@@ -489,15 +488,12 @@ Uid:\t1000\t1000\t1000\t1000
 
     #[test]
     fn parse_starttime_ticks_reads_field_22() {
-        // pid (comm) state ppid … starttime(field 22) …
         let stat = "1234 (codex) S 1 1234 1234 0 -1 0 0 0 0 0 1 2 3 4 20 0 5 0 646245020 …";
         assert_eq!(parse_starttime_ticks(stat), Some(646_245_020));
     }
 
     #[test]
     fn parse_starttime_ticks_handles_comm_with_spaces_and_parens() {
-        // `comm` can carry spaces and nested parens; anchoring on the last `)`
-        // keeps field 22 correct.
         let stat = "1234 (codex (1) :)) S 1 1234 1234 0 -1 0 0 0 0 0 1 2 3 4 20 0 5 0 777 0";
         assert_eq!(parse_starttime_ticks(stat), Some(777));
     }
@@ -505,17 +501,11 @@ Uid:\t1000\t1000\t1000\t1000
     #[test]
     fn parse_starttime_ticks_rejects_malformed() {
         assert_eq!(parse_starttime_ticks("no parens here"), None);
-        // Too few fields after `comm` to reach field 22.
         assert_eq!(parse_starttime_ticks("1 (sh) S 1 2 3"), None);
     }
 
     #[test]
     fn parse_stat_metrics_reads_cpu_rss_and_start_from_one_line() {
-        // Indexed past the closing `)`:
-        // state ppid pgrp session ttyno tpgid flags minflt cminflt majflt cmajflt utime stime
-        //   0    1    2    3       4     5     6     7      8       9      10      11    12
-        // cutime cstime priority nice threads itreal starttime vsize rss
-        //   13     14      15     16    17      18      19       20   21
         let stat =
             "1234 (codex) S 1 1234 1234 0 -1 0 0 0 0 0 42 17 0 0 20 0 1 0 646245020 9000000 2048 …";
         assert_eq!(
@@ -523,9 +513,9 @@ Uid:\t1000\t1000\t1000\t1000
             Some(StatMetrics {
                 state: 'S',
                 num_threads: 1,
-                cpu_ticks: 59, // 42 + 17
+                cpu_ticks: 59,
                 child_cpu_ticks: 0,
-                rss_kb: 8192, // 2048 pages × 4 KiB
+                rss_kb: 8192,
                 start_ticks: 646_245_020,
             })
         );
@@ -545,8 +535,6 @@ Uid:\t1000\t1000\t1000\t1000
 
     #[test]
     fn parse_stat_metrics_handles_comm_with_spaces_and_parens() {
-        // `comm` can carry spaces and nested parens; anchoring on the last `)`
-        // keeps every field index correct.
         let stat = "1 (rust (1) :)) S 1 1 1 0 -1 0 0 0 0 0 10 5 0 0 20 0 1 0 100 500 3 0";
         let metrics = parse_stat_metrics(stat, 4).expect("stat metrics");
         assert_eq!(
@@ -554,9 +542,9 @@ Uid:\t1000\t1000\t1000\t1000
             StatMetrics {
                 state: 'S',
                 num_threads: 1,
-                cpu_ticks: 15, // 10 + 5
+                cpu_ticks: 15,
                 child_cpu_ticks: 0,
-                rss_kb: 12, // 3 pages × 4 KiB
+                rss_kb: 12,
                 start_ticks: 100,
             }
         );
@@ -636,8 +624,6 @@ Uid:\t1000\t1000\t1000\t1000
 
     #[test]
     fn parse_stat_metrics_rejects_truncated_lines() {
-        // Enough fields for CPU but not for rss: the whole read abstains
-        // rather than reporting a partial metric set.
         let stat = "1 (sh) S 1 1 1 0 -1 0 0 0 0 0 10 5 0 0 20 0 1 0 100";
         assert_eq!(parse_stat_metrics(stat, 4), None);
         assert_eq!(parse_stat_metrics("no parens here", 4), None);
@@ -647,7 +633,6 @@ Uid:\t1000\t1000\t1000\t1000
     fn parse_children_reads_the_space_separated_pid_list() {
         assert_eq!(parse_children("123 456 789 "), vec![123, 456, 789]);
         assert_eq!(parse_children(""), Vec::<u32>::new());
-        // Garbage tokens are skipped rather than poisoning the list.
         assert_eq!(parse_children("12 x 34"), vec![12, 34]);
     }
 
@@ -666,7 +651,6 @@ Uid:\t1000\t1000\t1000\t1000
 
     #[test]
     fn parse_io_bytes_rejects_incomplete() {
-        // Only rchar present: returns None (wchar is missing).
         let io = "rchar: 1000\n";
         assert_eq!(parse_io_bytes(io), None);
     }
@@ -897,13 +881,9 @@ fn sample_subtree_counts_live_descendants_tracks_stopped_and_picks_deepest() {
         &|pid| cmds.get(&pid).cloned(),
     )
     .expect("root exists");
-    // Root's own cpu_ticks (500) is excluded; root's child_cpu_ticks (100) plus all descendants
-    // (including zombie 40's 7) are included.
     assert_eq!(sample.cpu_ticks, 100 + 20 + 30 + 40 + 7);
-    // Zombie 40 is excluded from live count and stopped check; 20, 30, 31 are all stopped.
     assert_eq!(sample.live_count, 3);
     assert!(sample.all_stopped);
-    // Deepest tie-break: depth 2, newest start_ticks (1025 > 1020) picks pid 31.
     assert_eq!(
         sample.deepest,
         Some(ProcessSnapshot {
@@ -1112,21 +1092,15 @@ fn foreign_namespace_token_resolves_dead_under_host_authority_and_live_child_ns_
     let retired_ns = current_ns.parse::<u64>().unwrap().wrapping_add(77);
     let retired_token = format!("ns:{retired_ns}:{bare_ticks}");
 
-    // Without host authority (private sandbox observer), an unseen foreign tag
-    // stays `ForeignNamespace`.
     assert_eq!(
         with_host_pid_ns_authority(false, || process_liveness(pid, Some(&retired_token))),
         ProcessLiveness::ForeignNamespace,
     );
-    // Under host authority, a retired/unmatched namespace tag resolves `Dead`.
     assert_eq!(
         with_host_pid_ns_authority(true, || process_liveness(pid, Some(&retired_token))),
         ProcessLiveness::Dead,
     );
 
-    // If `bwrap --unshare-pid` works on this host, verify a live process in a
-    // child PID namespace reads `ForeignNamespace` under host authority while
-    // running and flips immediately to `Dead` once it exits.
     let probe = std::process::Command::new("bwrap")
         .args([
             "--dev-bind",
@@ -1224,7 +1198,6 @@ fn parse_nspid_innermost_and_process_liveness_in_skip_foreign_scan_in_steady_sta
         rss_kb: 4,
         start_ticks: 100,
     };
-    // Same-namespace steady state never triggers descendant-ns scans.
     assert_eq!(
         process_liveness_in(
             Some("4026531836"),
@@ -1236,7 +1209,6 @@ fn parse_nspid_innermost_and_process_liveness_in_skip_foreign_scan_in_steady_sta
         ),
         ProcessLiveness::Live,
     );
-    // Without host authority, foreign-tagged token never scans child namespaces.
     assert_eq!(
         process_liveness_in(
             Some("4026531836"),
@@ -1248,8 +1220,6 @@ fn parse_nspid_innermost_and_process_liveness_in_skip_foreign_scan_in_steady_sta
         ),
         ProcessLiveness::ForeignNamespace,
     );
-    // With host authority, foreign-tagged token consults child_ns_live and maps
-    // live -> ForeignNamespace, absent -> Dead.
     assert_eq!(
         process_liveness_in(
             Some("4026531836"),

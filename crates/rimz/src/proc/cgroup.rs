@@ -1,5 +1,3 @@
-//! Cgroup-v2 agent scopes. Scope paths carry the injected cgroup root.
-
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -22,7 +20,6 @@ type Result<T> = std::result::Result<T, CgroupErr>;
 pub struct ScopePath(PathBuf);
 
 impl ScopePath {
-    /// Resolve this user's agent scope from cgroup membership under `cgroup_root`.
     pub(crate) fn from_cgroup(cgroup_root: &Path, membership: &str) -> Option<Self> {
         scope_in(
             cgroup_root,
@@ -94,7 +91,6 @@ pub(crate) fn workspace_scopes_in(
     Ok(scopes)
 }
 
-/// Prefix shared by launch and workspace-scoped reconciliation.
 pub(crate) fn scope_prefix(workspace: &crate::ids::WorkspaceId) -> String {
     let id: String = workspace
         .as_str()

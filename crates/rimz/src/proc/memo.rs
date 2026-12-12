@@ -1,7 +1,3 @@
-//! Process reads shared only within one synchronous pane production. Dropping
-//! the scope, including on unwind, discards every value before a confirmation
-//! candidate or another sampling pass can observe it.
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -23,7 +19,6 @@ struct Reads {
 }
 
 thread_local! {
-    // Bounded by the processes visited in this production; never retained across passes.
     static READS: RefCell<Option<Reads>> = const { RefCell::new(None) };
 }
 
