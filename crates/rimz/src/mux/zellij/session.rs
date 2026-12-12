@@ -437,7 +437,6 @@ impl ZellijBackend {
                 workspace_id: workspace_id.clone(),
                 project_root: std::path::PathBuf::new(),
                 session_name: session.to_owned(),
-                root_class: workspace::RootClass::Directory,
                 rimz_bin: self.recorded_rimz_bin(workspace_id),
                 updated_at: jiff::Timestamp::now(),
             });

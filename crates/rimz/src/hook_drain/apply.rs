@@ -720,11 +720,7 @@ pub fn apply_stream(input: impl std::os::fd::AsFd) -> Result<()> {
 }
 
 fn frame_root(frame: &HookIngress) -> Result<PathBuf> {
-    frame
-        .env
-        .get(workspace::ENV_WORKSPACE_ID)
-        .zip(frame.env.get(workspace::ENV_PROJECT_ROOT))
-        .and_then(|(id, root)| workspace::verify_pin(id, Path::new(root)))
+    workspace::verified_env_pin(|key| frame.env.get(key))
         .context("hook apply requires verified workspace pins")
 }
 
@@ -777,13 +773,9 @@ pub fn process_frame(
                 .unwrap_or_else(|| "agent".to_owned()),
         ))?,
     };
-    let workspace = WorkspaceResolver::resolve_hook(
-        &frame.cwd,
-        // The frontend has already rejected ambient daemon pins and selected this room.
-        false,
-        &frame.env,
-        &|cwd| sibling_agent_pins(frame.source.as_str(), cwd),
-    )?;
+    let workspace = WorkspaceResolver::resolve_hook(&frame.cwd, &frame.env, &|cwd| {
+        sibling_agent_pins(frame.source.as_str(), cwd)
+    })?;
     anyhow::ensure!(
         workspace.workspace_id == store.paths().workspace_id,
         "hook frame resolved outside its ingress room"

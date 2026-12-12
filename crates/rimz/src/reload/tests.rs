@@ -206,7 +206,6 @@ fn staging_sweeps_only_unreferenced_builds() {
         workspace_id: workspace.workspace_id.clone(),
         project_root: workspace.project_root.clone(),
         session_name: workspace.session_name.clone(),
-        root_class: workspace.root_class,
         rimz_bin: record.rimz_bin.clone(),
         updated_at: record.updated_at,
     };

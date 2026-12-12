@@ -51,7 +51,7 @@ pub enum WorkspaceErr {
     Paths(#[from] crate::disk::paths::PathErr),
 }
 
-pub type Result<T> = std::result::Result<T, WorkspaceErr>;
+type Result<T> = std::result::Result<T, WorkspaceErr>;
 
 /// Environment key carrying the session's pinned workspace id.
 pub const ENV_WORKSPACE_ID: &str = "RIMZ_WORKSPACE_ID";
@@ -178,7 +178,6 @@ pub struct KnownWorkspace {
     pub dir_name: crate::ids::WorkspaceDirName,
     pub project_root: PathBuf,
     pub session_name: String,
-    pub root_class: RootClass,
     pub rimz_bin: Option<PathBuf>,
     pub updated_at: jiff::Timestamp,
 }
@@ -217,7 +216,7 @@ fn known_workspaces_in(workspaces_root: &Path, repair: bool) -> io::Result<Vec<K
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(err),
     };
-    let mut by_session: BTreeMap<String, KnownWorkspaceCandidate> = BTreeMap::new();
+    let mut by_session: BTreeMap<String, KnownWorkspace> = BTreeMap::new();
     for entry in entries {
         let path = entry?.path();
         if !path.is_dir() {
@@ -242,19 +241,21 @@ fn known_workspaces_in(workspaces_root: &Path, repair: bool) -> io::Result<Vec<K
                         )
                     })?,
                 );
-                let Some(candidate) =
+                let Some(workspace) =
                     normalize_known_workspace_record(dir_name, &paths, record, repair)
                 else {
                     continue;
                 };
-                by_session
-                    .entry(candidate.workspace.session_name.clone())
-                    .and_modify(|current| {
-                        if candidate.updated_at > current.updated_at {
-                            *current = candidate.clone();
+                match by_session.entry(workspace.session_name.clone()) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(workspace);
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut entry) => {
+                        if workspace.updated_at > entry.get().updated_at {
+                            entry.insert(workspace);
                         }
-                    })
-                    .or_insert(candidate);
+                    }
+                }
             }
             // A dir without a record isn't a usable workspace: an unroomed
             // project's loop dir stays unrecorded on purpose, and `rimz gc`
@@ -267,16 +268,7 @@ fn known_workspaces_in(workspaces_root: &Path, repair: bool) -> io::Result<Vec<K
             }
         }
     }
-    Ok(by_session
-        .into_values()
-        .map(|candidate| candidate.workspace)
-        .collect())
-}
-
-#[derive(Clone)]
-struct KnownWorkspaceCandidate {
-    workspace: KnownWorkspace,
-    updated_at: jiff::Timestamp,
+    Ok(by_session.into_values().collect())
 }
 
 fn normalize_known_workspace_record(
@@ -284,7 +276,7 @@ fn normalize_known_workspace_record(
     paths: &crate::disk::paths::StatePaths,
     mut record: WorkspaceRecord,
     repair: bool,
-) -> Option<KnownWorkspaceCandidate> {
+) -> Option<KnownWorkspace> {
     let record_path = &paths.workspace_record;
     let workspace_id = record.workspace_id.clone();
     if !dir_name.may_name(&workspace_id) {
@@ -321,16 +313,12 @@ fn normalize_known_workspace_record(
         record.project_root = project_root;
     }
 
-    Some(KnownWorkspaceCandidate {
-        workspace: KnownWorkspace {
-            workspace_id,
-            dir_name,
-            project_root: record.project_root,
-            session_name: record.session_name,
-            root_class: record.root_class,
-            rimz_bin: record.rimz_bin,
-            updated_at: record.updated_at,
-        },
+    Some(KnownWorkspace {
+        workspace_id,
+        dir_name,
+        project_root: record.project_root,
+        session_name: record.session_name,
+        rimz_bin: record.rimz_bin,
         updated_at: record.updated_at,
     })
 }
@@ -521,16 +509,11 @@ impl WorkspaceResolver {
     /// Resolve a persisted hook using its captured environment, not the drainer's.
     pub fn resolve_hook(
         start: &Path,
-        daemon: bool,
         env: &std::collections::BTreeMap<String, String>,
         scan: PinScan,
     ) -> Result<ResolvedWorkspace> {
         Self::resolve_with(
-            if daemon {
-                ResolveMode::ParticipateDaemon
-            } else {
-                ResolveMode::Participate
-            },
+            ResolveMode::Participate,
             start,
             None,
             &|key| env.get(key).map(std::ffi::OsString::from),
@@ -587,7 +570,7 @@ impl WorkspaceResolver {
             } else if let Some(pinned) = match mode {
                 ResolveMode::Create => None,
                 ResolveMode::Participate => {
-                    read_verified_pin(env).or_else(|| recover_pinned_root(&start, scan))
+                    verified_env_pin(env).or_else(|| recover_pinned_root(&start, scan))
                 }
                 ResolveMode::ParticipateDaemon => recover_pinned_root(&start, scan),
             } {
@@ -692,19 +675,18 @@ fn normalized_root(root: PathBuf) -> Result<PathBuf> {
     Ok(normalized)
 }
 
-/// Read and verify the session's identity pin from the participant's own
-/// environment. `None` silently falls through to recovery or the ladder.
-fn read_verified_pin(env: EnvReader) -> Option<PathBuf> {
-    let id = env(ENV_WORKSPACE_ID)?.to_string_lossy().into_owned();
-    let root = PathBuf::from(env(ENV_PROJECT_ROOT)?);
-    verify_pin(&id, &root)
+pub fn verified_env_pin<V: AsRef<OsStr>>(env: impl Fn(&str) -> Option<V>) -> Option<PathBuf> {
+    let id = env(ENV_WORKSPACE_ID)?;
+    let id = id.as_ref().to_string_lossy();
+    let root = env(ENV_PROJECT_ROOT)?;
+    verify_pin(&id, Path::new(root.as_ref()))
 }
 
 /// Verify one identity pin: `None` unless the id parses, the root exists, and
 /// the id is the hash of that root, so a stale or corrupt pin never misroutes
 /// a write into the wrong store. The single validation path for the env pin
 /// and every sibling-process candidate a `PinScan` yields.
-pub fn verify_pin(id: &str, root: &Path) -> Option<PathBuf> {
+pub(crate) fn verify_pin(id: &str, root: &Path) -> Option<PathBuf> {
     let Ok(id) = WorkspaceId::parse(id) else {
         tracing::warn!(pin = %id, "ignoring unparseable workspace pin");
         return None;

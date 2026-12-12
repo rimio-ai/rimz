@@ -1765,7 +1765,6 @@ fn known_workspace(root: &str) -> rimz::workspace::KnownWorkspace {
         workspace_id: rimz::WorkspaceId::from_project_root(std::path::Path::new(root)),
         project_root: root.into(),
         session_name: root.to_owned(),
-        root_class: rimz::workspace::RootClass::Directory,
         dir_name: rimz::ids::WorkspaceDirName::parse("repo-f89e").unwrap(),
         rimz_bin: None,
         updated_at: jiff::Timestamp::UNIX_EPOCH,

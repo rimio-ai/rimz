@@ -5,7 +5,6 @@ fn workspace() -> KnownWorkspace {
         workspace_id: crate::WorkspaceId::parse("ws_f89e49906df0621ad2765112").unwrap(),
         project_root: PathBuf::from("/repo"),
         session_name: "rimz-test".to_owned(),
-        root_class: crate::workspace::RootClass::Directory,
         dir_name: crate::ids::WorkspaceDirName::parse("repo-f89e").unwrap(),
         rimz_bin: None,
         updated_at: jiff::Timestamp::UNIX_EPOCH,
