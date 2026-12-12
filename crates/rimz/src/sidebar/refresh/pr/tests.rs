@@ -1990,7 +1990,7 @@ fn gt_detail_args_carry_cached_pr_numbers_origin_url_and_no_input() {
                     "--no-input",
                 ]
             );
-            Err(ProbeFailureReason::Error)
+            Err(GtCommandErr::Failed(ProbeFailureReason::Error))
         },
     );
     assert_eq!(calls, 1);
@@ -3209,7 +3209,7 @@ fn gt_merged_ci_keeps_the_commit_of_the_status_that_answered() {
         (Some("unknown"), WorktreeCi::Failing, "head"),
     ] {
         let mut status_reads = Vec::new();
-        let result = probe_gt_detail_with(
+        let GtDetail::Resolved(result) = probe_gt_detail_with(
             &gt_target("/repo/local", "feature"),
             "org/repo",
             42,
@@ -3234,7 +3234,7 @@ fn gt_merged_ci_keeps_the_commit_of_the_status_that_answered() {
                         .map(|state| {
                             serde_json::json!({"state": state, "sha": "merge"}).to_string()
                         })
-                        .ok_or(ProbeFailureReason::Error);
+                        .ok_or(GtCommandErr::NotFound);
                 }
                 assert_eq!(
                     args,
@@ -3248,8 +3248,9 @@ fn gt_merged_ci_keeps_the_commit_of_the_status_that_answered() {
                 );
                 Ok(r#"{"state":"failure","sha":"head"}"#.into())
             },
-        )
-        .unwrap();
+        ) else {
+            panic!("expected resolved detail");
+        };
         let link = result.state.unwrap();
         assert_eq!(link.ci, Some(expected_ci));
         assert_eq!(link.ci_sha.as_deref(), Some(expected_sha));
@@ -3280,17 +3281,14 @@ fn gt_branch_targets_resolve_all_states_from_first_sight() {
                 (target.branch.as_str(), repo, number),
                 ("feature", "org/repo", 42)
             );
-            Some(ProbeState {
-                state: Some(target.pr_link(
-                    WorktreePrState::Merged,
-                    number,
-                    PrIdentity::default(),
-                    Some(WorktreeCi::Passing),
-                    Some("merge".into()),
-                    Some("merge".into()),
-                )),
-                ok: true,
-            })
+            GtDetail::resolved(ProbeState::ok(Some(target.pr_link(
+                WorktreePrState::Merged,
+                number,
+                PrIdentity::default(),
+                Some(WorktreeCi::Passing),
+                Some("merge".into()),
+                Some("merge".into()),
+            ))))
         },
     );
     assert!(result.ok);
@@ -3414,15 +3412,10 @@ fn gt_branch_status_errors_leave_unknown_ci_without_failing_checkouts() {
             status_calls.push(args[1].to_owned());
             (args[1] == "repos/org/repo/commits/local/status")
                 .then(|| r#"{"state":"success"}"#.to_owned())
-                .ok_or(ProbeFailureReason::Error)
+                .ok_or(GtCommandErr::Failed(ProbeFailureReason::Error))
         });
         assert_eq!(result.states[&checkout.path].ci, Some(WorktreeCi::Passing));
-        let expected_statuses = if state == "merged" { 4 } else { 2 };
-        assert_eq!(
-            status_calls.len(),
-            expected_statuses,
-            "{state}: {status_calls:?}"
-        );
+        assert_eq!(status_calls.len(), 2, "{state}: {status_calls:?}");
         outcomes.push((
             state,
             result.ok(),
@@ -3438,6 +3431,30 @@ fn gt_branch_status_errors_leave_unknown_ci_without_failing_checkouts() {
             ("closed", true, None, None),
             ("absent", true, None, None),
         ]
+    );
+}
+
+#[test]
+fn gt_branch_status_404_reads_as_a_branch_without_ci() {
+    let mut branch = gt_target("\0feature", "feature");
+    branch.branch_only = true;
+    branch.head_sha = None;
+    let groups = group_targets(vec![branch.clone()]);
+    let (repo, group) = groups.first_key_value().unwrap();
+    let result = probe_gt_repo_group_with(repo, group, &BTreeMap::new(), |_, _, args| {
+        if args.starts_with(&["pr", "list"]) {
+            return Ok("[]".to_owned());
+        }
+        assert!(args[1].ends_with("/status"), "{args:?}");
+        Err(GtCommandErr::NotFound)
+    });
+    assert!(result.ok());
+    assert!(result.unread_ci.is_empty());
+    let mut cache = PrStateCache::default();
+    apply_repo_probe(&mut cache, &PrStateCache::default(), result, 1_000);
+    assert_eq!(
+        cache.branches[&branch.repo_key]["feature"],
+        BranchRow::default()
     );
 }
 
@@ -3713,7 +3730,6 @@ fn pr_less_checkout_and_branch_take_folded_dispatched_ci_from_null_rollup() {
 fn branch_ci_sha_is_written_carried_on_failure_and_evicted_with_verdict() {
     use serde_json::json;
 
-    // GitHub: writes matched commit OID, keeps it on failure while head_seen moves.
     let mut gh_target = target("/repo/main", "main");
     gh_target.trunk = true;
     gh_target.head_sha = Some("sha-v1".to_owned());
@@ -3741,16 +3757,11 @@ fn branch_ci_sha_is_written_carried_on_failure_and_evicted_with_verdict() {
         Some("sha-v1")
     );
 
-    // Next pass fails after local HEAD moves to sha-v2: verdict and sha-v1 stay while head_seen
-    // moves.
-    let mut moved_target = gh_target.clone();
-    moved_target.head_sha = Some("sha-v2".to_owned());
-    let moved_group = repo_group(vec![moved_target]);
     let prior = cache.clone();
     apply_repo_probe(
         &mut cache,
         &prior,
-        failed_repo_group_probe(&gh_target.repo_key, &moved_group, ProbeFailureReason::Error),
+        failed_repo_group_probe(&gh_target.repo_key, &gh_group, ProbeFailureReason::Error),
         2_000,
     );
     assert_eq!(
@@ -3759,11 +3770,27 @@ fn branch_ci_sha_is_written_carried_on_failure_and_evicted_with_verdict() {
     );
     assert_eq!(
         cache.branch_ci_sha.get("/repo/main").map(String::as_str),
-        Some("sha-v1"),
-        "failed probe keeps prior branch_ci_sha while head_seen advances"
+        Some("sha-v1")
     );
     assert_eq!(
         cache.head_seen.get("/repo/main").map(String::as_str),
+        Some("sha-v1")
+    );
+
+    let mut moved_target = gh_target.clone();
+    moved_target.head_sha = Some("sha-v2".to_owned());
+    let moved_group = repo_group(vec![moved_target]);
+    let mut moved_cache = cache.clone();
+    apply_repo_probe(
+        &mut moved_cache,
+        &cache,
+        failed_repo_group_probe(&gh_target.repo_key, &moved_group, ProbeFailureReason::Error),
+        2_500,
+    );
+    assert!(!moved_cache.branch_ci.contains_key("/repo/main"));
+    assert!(!moved_cache.branch_ci_sha.contains_key("/repo/main"));
+    assert_eq!(
+        moved_cache.head_seen.get("/repo/main").map(String::as_str),
         Some("sha-v2")
     );
 
@@ -3924,7 +3951,7 @@ fn repo_probe_preserves_last_ok_and_classifies_gh_and_gt_failures() {
         Ok(bounded_output(0, "", "", true)),
     ]
     .into_iter()
-    .map(|outcome| classify_gt_output(outcome).unwrap_err())
+    .map(|outcome| classify_gt_output(outcome).unwrap_err().reason())
     .collect::<Vec<_>>();
     assert_eq!(
         gt_reasons,
@@ -3961,7 +3988,7 @@ fn repo_probe_preserves_last_ok_and_classifies_gh_and_gt_failures() {
             if args.starts_with(&["pr", "list", "--state", "open"]) {
                 return Ok("[]".to_owned());
             }
-            Err(ProbeFailureReason::Error)
+            Err(GtCommandErr::Failed(ProbeFailureReason::Error))
         });
     assert!(!gt_target_fail.ok());
     assert_eq!(
@@ -6218,5 +6245,1032 @@ fn host_pr_pass_reuses_one_worker_thread_across_passes_and_panics() {
     assert_eq!(
         recorded[0].0, recorded[2].0,
         "a host pass after a probe panic must continue on the same worker thread"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn gt_classifier_separates_json_404_from_timeout_500_and_transport() {
+    let not_found_stderr = r#"{"error":{"code":1,"kind":"failure","message":"not found (HTTP 404 GET /api/v1/repos/org/repo/commits/missing/status): GetCommit: object does not exist [id: missing, rel_path: ]","status":404}}"#;
+    let server_err_stderr = r#"{"error":{"code":1,"kind":"failure","message":"Gitea API returned HTTP 500 for GET /api/v1/repos/org/repo/commits/err500/status: internal server error","status":500}}"#;
+    let conn_refused_stderr = r#"{"error":{"code":1,"kind":"failure","message":"cannot reach http://127.0.0.1:58217 (connection refused); check --host or your network"}}"#;
+    let http_timeout_stderr = r#"{"error":{"code":1,"kind":"failure","message":"http://127.0.0.1:40867 did not respond within http_timeout (100ms); raise GITEA_CLI_HTTP_TIMEOUT"}}"#;
+    let unauth_stderr = r#"{"error":{"code":4,"kind":"authentication","message":"GITEA_TOKEN was rejected by http://127.0.0.1:42255; fix or unset GITEA_TOKEN","status":401}}"#;
+
+    assert_eq!(
+        classify_gt_output(Ok(bounded_output(
+            1,
+            "",
+            &format!("{not_found_stderr}\n"),
+            false,
+        ))),
+        Err(GtCommandErr::NotFound)
+    );
+    assert_eq!(
+        classify_gt_output(Ok(bounded_output(
+            0,
+            "",
+            &format!("{not_found_stderr}\n"),
+            true,
+        ))),
+        Err(GtCommandErr::Failed(ProbeFailureReason::Error))
+    );
+    assert_eq!(
+        classify_gt_output(Ok(bounded_output(
+            1,
+            "",
+            &format!("{server_err_stderr}\n"),
+            false,
+        ))),
+        Err(GtCommandErr::Failed(ProbeFailureReason::Error))
+    );
+    assert_eq!(
+        classify_gt_output(Ok(bounded_output(
+            1,
+            "",
+            &format!("{conn_refused_stderr}\n"),
+            false,
+        ))),
+        Err(GtCommandErr::Failed(ProbeFailureReason::Error))
+    );
+    assert_eq!(
+        classify_gt_output(Ok(bounded_output(
+            1,
+            "",
+            &format!("{http_timeout_stderr}\n"),
+            false,
+        ))),
+        Err(GtCommandErr::Failed(ProbeFailureReason::Error))
+    );
+    assert_eq!(
+        classify_gt_output(Ok(bounded_output(
+            1,
+            "",
+            "Error: not found (HTTP 404 GET /api/v1/repos/org/repo/commits/missing/status)\n",
+            false,
+        ))),
+        Err(GtCommandErr::Failed(ProbeFailureReason::Error))
+    );
+    assert_eq!(
+        classify_gt_output(Ok(bounded_output(
+            4,
+            "",
+            &format!("{unauth_stderr}\n"),
+            false,
+        ))),
+        Err(GtCommandErr::Failed(ProbeFailureReason::Auth))
+    );
+    assert_eq!(
+        classify_gt_output(Ok(bounded_output(2, "", "usage error\n", false))),
+        Err(GtCommandErr::Failed(ProbeFailureReason::Auth))
+    );
+    assert_eq!(
+        classify_gt_output(Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "missing",
+        ))),
+        Err(GtCommandErr::Failed(ProbeFailureReason::CliMissing))
+    );
+    assert_eq!(
+        classify_gt_output(Err(std::io::Error::other("spawn error"))),
+        Err(GtCommandErr::Failed(ProbeFailureReason::Error))
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let format = run_gt_command(
+        dir.path(),
+        "/bin/sh",
+        &["-c", r#"printf '%s' "$GITEA_CLI_ERROR_FORMAT""#],
+    );
+    assert_eq!(format, Ok("json".to_owned()));
+    let not_found_run = run_gt_command(
+        dir.path(),
+        "/bin/sh",
+        &[
+            "-c",
+            &format!("printf '%s\\n' '{not_found_stderr}' >&2; exit 1"),
+        ],
+    );
+    assert_eq!(not_found_run, Err(GtCommandErr::NotFound));
+}
+
+#[test]
+fn gt_open_pr_ci_timeout_keeps_prior_verdict_and_fails_repo() {
+    let target = gt_target("/repo/feat", "feature");
+    let groups = group_targets(vec![target.clone()]);
+    let (repo, group) = groups.first_key_value().unwrap();
+    let open_json = r#"[{"base":"main","created_at":"2026-09-25T07:58:38Z","head":"feature","head_repo":"org/repo","number":42,"state":"open"}]"#;
+
+    let mut prior = PrStateCache::default();
+    prior.repos.insert(
+        repo.clone(),
+        RepoProbe {
+            refreshed_at_ms: 1_000,
+            ok: true,
+            consecutive_failures: 0,
+            last_ok_at_ms: Some(1_000),
+            failure_reason: None,
+        },
+    );
+    prior.states.insert(
+        target.path.clone(),
+        target.pr_link(
+            WorktreePrState::Open,
+            42,
+            PrIdentity::default(),
+            Some(WorktreeCi::Passing),
+            Some("sha-1".to_owned()),
+            None,
+        ),
+    );
+    prior
+        .head_seen
+        .insert(target.path.clone(), "sha".to_owned());
+    prior.path_repos.insert(target.path.clone(), repo.clone());
+    prior
+        .target_seen
+        .insert(target.path.clone(), target.stamp());
+
+    let timed_out = probe_gt_repo_group_with(repo, group, &prior.states, |_, _, args| {
+        if args.starts_with(&["pr", "list", "--state", "open"]) {
+            return Ok(open_json.to_owned());
+        }
+        Err(GtCommandErr::Failed(ProbeFailureReason::Error))
+    });
+    assert!(!timed_out.ok());
+    assert!(timed_out.failed.contains(&target.path));
+    assert!(!timed_out.states.contains_key(&target.path));
+    assert_eq!(timed_out.failure_reason, Some(ProbeFailureReason::Error));
+
+    let failed_set = timed_out.failed.clone();
+    let mut after_timeout = prior.clone();
+    apply_repo_probe(&mut after_timeout, &prior, timed_out, 2_000);
+    assert_eq!(
+        after_timeout.states[&target.path],
+        prior.states[&target.path]
+    );
+    assert!(!after_timeout.repos[repo].ok);
+    assert_eq!(after_timeout.repos[repo].consecutive_failures, 1);
+    assert_eq!(after_timeout.repos[repo].last_ok_at_ms(), Some(1_000));
+    assert!(
+        super::transitions::transitions(&prior, &after_timeout, &groups, &failed_set).is_empty()
+    );
+
+    let recovered = probe_gt_repo_group_with(repo, group, &after_timeout.states, |_, _, args| {
+        if args.starts_with(&["pr", "list", "--state", "open"]) {
+            return Ok(open_json.to_owned());
+        }
+        Ok(r#"{"state":"success","sha":"sha-1"}"#.to_owned())
+    });
+    assert!(recovered.ok());
+    let recovered_failed = recovered.failed.clone();
+    let mut after_recovery = after_timeout.clone();
+    apply_repo_probe(&mut after_recovery, &after_timeout, recovered, 3_000);
+    assert!(after_recovery.repos[repo].ok);
+    assert_eq!(
+        after_recovery.states[&target.path].ci,
+        Some(WorktreeCi::Passing)
+    );
+    assert!(
+        super::transitions::transitions(
+            &after_timeout,
+            &after_recovery,
+            &groups,
+            &recovered_failed
+        )
+        .is_empty(),
+        "recovery with an unchanged verdict must emit no ci.* signal"
+    );
+
+    let first_sight_timeout =
+        probe_gt_repo_group_with(repo, group, &BTreeMap::new(), |_, _, args| {
+            if args.starts_with(&["pr", "list", "--state", "open"]) {
+                return Ok(open_json.to_owned());
+            }
+            Err(GtCommandErr::Failed(ProbeFailureReason::Auth))
+        });
+    assert!(!first_sight_timeout.ok());
+    assert_eq!(
+        first_sight_timeout.failure_reason,
+        Some(ProbeFailureReason::Auth)
+    );
+    let mut first_sight_cache = PrStateCache::default();
+    apply_repo_probe(
+        &mut first_sight_cache,
+        &PrStateCache::default(),
+        first_sight_timeout,
+        4_000,
+    );
+    assert!(!first_sight_cache.states.contains_key(&target.path));
+    assert!(!first_sight_cache.target_seen.contains_key(&target.path));
+    assert!(!first_sight_cache.repos[repo].ok);
+    assert_eq!(
+        first_sight_cache.repos[repo].failure_reason,
+        Some(ProbeFailureReason::Auth)
+    );
+
+    let bad_body = probe_gt_repo_group_with(repo, group, &prior.states, |_, _, args| {
+        if args.starts_with(&["pr", "list", "--state", "open"]) {
+            return Ok(open_json.to_owned());
+        }
+        Ok("not-json".to_owned())
+    });
+    assert!(!bad_body.ok());
+    assert!(bad_body.failed.contains(&target.path));
+}
+
+#[test]
+fn gt_pr_less_head_ci_404_is_no_ci_while_timeout_keeps_prior_verdict() {
+    let mut target = gt_target("/repo/main", "main");
+    target.trunk = true;
+    let groups = group_targets(vec![target.clone()]);
+    let (repo, group) = groups.first_key_value().unwrap();
+
+    let not_found = probe_gt_repo_group_with(repo, group, &BTreeMap::new(), |_, _, args| {
+        if args.starts_with(&["pr", "list", "--state", "open"]) {
+            return Ok("[]".to_owned());
+        }
+        Err(GtCommandErr::NotFound)
+    });
+    assert!(not_found.ok());
+    assert!(not_found.failed.is_empty());
+    assert_eq!(not_found.failure_reason, None);
+    assert!(not_found.branch_ci.is_empty());
+    let mut not_found_cache = PrStateCache::default();
+    apply_repo_probe(
+        &mut not_found_cache,
+        &PrStateCache::default(),
+        not_found,
+        1_000,
+    );
+    assert!(not_found_cache.repos[repo].ok);
+    assert!(not_found_cache.branch_ci.is_empty());
+
+    let mut prior = PrStateCache::default();
+    prior.repos.insert(
+        repo.clone(),
+        RepoProbe {
+            refreshed_at_ms: 1_000,
+            ok: true,
+            consecutive_failures: 0,
+            last_ok_at_ms: Some(1_000),
+            failure_reason: None,
+        },
+    );
+    prior
+        .branch_ci
+        .insert(target.path.clone(), WorktreeCi::Passing);
+    prior
+        .branch_ci_sha
+        .insert(target.path.clone(), "sha".to_owned());
+    prior
+        .head_seen
+        .insert(target.path.clone(), "sha".to_owned());
+    prior.path_repos.insert(target.path.clone(), repo.clone());
+    prior
+        .target_seen
+        .insert(target.path.clone(), target.stamp());
+
+    let timed_out = probe_gt_repo_group_with(repo, group, &prior.states, |_, _, args| {
+        if args.starts_with(&["pr", "list", "--state", "open"]) {
+            return Ok("[]".to_owned());
+        }
+        Err(GtCommandErr::Failed(ProbeFailureReason::Error))
+    });
+    assert!(!timed_out.ok());
+    assert!(timed_out.failed.contains(&target.path));
+    let failed_set = timed_out.failed.clone();
+    let mut after_timeout = prior.clone();
+    apply_repo_probe(&mut after_timeout, &prior, timed_out, 2_000);
+    assert_eq!(
+        after_timeout.branch_ci.get(&target.path),
+        Some(&WorktreeCi::Passing)
+    );
+    assert_eq!(
+        after_timeout
+            .branch_ci_sha
+            .get(&target.path)
+            .map(String::as_str),
+        Some("sha")
+    );
+    assert!(!after_timeout.repos[repo].ok);
+    assert_eq!(after_timeout.repos[repo].consecutive_failures, 1);
+    assert!(
+        super::transitions::transitions(&prior, &after_timeout, &groups, &failed_set).is_empty()
+    );
+
+    let recovered = probe_gt_repo_group_with(repo, group, &after_timeout.states, |_, _, args| {
+        if args.starts_with(&["pr", "list", "--state", "open"]) {
+            return Ok("[]".to_owned());
+        }
+        Ok(r#"{"state":"success","sha":"sha"}"#.to_owned())
+    });
+    assert!(recovered.ok());
+    let recovered_failed = recovered.failed.clone();
+    let mut after_recovery = after_timeout.clone();
+    apply_repo_probe(&mut after_recovery, &after_timeout, recovered, 3_000);
+    assert!(after_recovery.repos[repo].ok);
+    assert_eq!(
+        after_recovery.branch_ci.get(&target.path),
+        Some(&WorktreeCi::Passing)
+    );
+    assert!(
+        super::transitions::transitions(
+            &after_timeout,
+            &after_recovery,
+            &groups,
+            &recovered_failed
+        )
+        .is_empty(),
+        "recovery with an unchanged branch CI verdict must emit no ci.* signal"
+    );
+}
+
+#[test]
+fn gt_merged_ci_timeout_fails_without_pinning_and_rereads_on_next_pass() {
+    let origin = "git@gitea.example.test:org/repo.git";
+    let target = gt_target("/repo/feat", "feature");
+    let groups = group_targets(vec![target.clone()]);
+    let (repo, group) = groups.first_key_value().unwrap();
+    let detail_json =
+        r#"{"state":"closed","merged":true,"merge_commit_sha":"merge","head":{"sha":"head"}}"#;
+
+    let mut prior = PrStateCache::default();
+    prior.repos.insert(
+        repo.clone(),
+        RepoProbe {
+            refreshed_at_ms: 1_000,
+            ok: true,
+            consecutive_failures: 0,
+            last_ok_at_ms: Some(1_000),
+            failure_reason: None,
+        },
+    );
+    prior.states.insert(
+        target.path.clone(),
+        target.pr_link(
+            WorktreePrState::Open,
+            42,
+            PrIdentity::default(),
+            Some(WorktreeCi::Pending),
+            Some("head".to_owned()),
+            None,
+        ),
+    );
+    prior
+        .head_seen
+        .insert(target.path.clone(), "sha".to_owned());
+    prior.path_repos.insert(target.path.clone(), repo.clone());
+    prior
+        .target_seen
+        .insert(target.path.clone(), target.stamp());
+
+    let mut calls = Vec::new();
+    let merge_timeout = probe_gt_repo_group_with(repo, group, &prior.states, |_, _, args| {
+        calls.push(args[1].to_owned());
+        if args.starts_with(&["pr", "list", "--state", "open"]) {
+            return Ok("[]".to_owned());
+        }
+        if args == ["api", "repos/org/repo/pulls/42", "-R", origin, "--no-input"] {
+            return Ok(detail_json.to_owned());
+        }
+        Err(GtCommandErr::Failed(ProbeFailureReason::Error))
+    });
+    assert!(!merge_timeout.ok());
+    assert!(merge_timeout.failed.contains(&target.path));
+    assert!(
+        !calls.iter().any(|arg| arg.contains("/commits/head/status")),
+        "timeout on merge_commit_sha must fail without falling back to head: {calls:?}"
+    );
+    let failed_set = merge_timeout.failed.clone();
+    let mut after_first = prior.clone();
+    apply_repo_probe(&mut after_first, &prior, merge_timeout, 2_000);
+    assert_eq!(after_first.states[&target.path], prior.states[&target.path]);
+    assert!(!after_first.repos[repo].ok);
+    assert!(super::transitions::transitions(&prior, &after_first, &groups, &failed_set).is_empty());
+
+    let mut head_calls = Vec::new();
+    let head_timeout = probe_gt_repo_group_with(repo, group, &after_first.states, |_, _, args| {
+        head_calls.push(args[1].to_owned());
+        if args.starts_with(&["pr", "list", "--state", "open"]) {
+            return Ok("[]".to_owned());
+        }
+        if args == ["api", "repos/org/repo/pulls/42", "-R", origin, "--no-input"] {
+            return Ok(detail_json.to_owned());
+        }
+        if args[1] == "repos/org/repo/commits/merge/status" {
+            return Err(GtCommandErr::NotFound);
+        }
+        Err(GtCommandErr::Failed(ProbeFailureReason::Error))
+    });
+    assert!(!head_timeout.ok());
+    assert!(head_timeout.failed.contains(&target.path));
+    assert!(
+        head_calls
+            .iter()
+            .any(|arg| arg.contains("/commits/merge/status"))
+    );
+    assert!(
+        head_calls
+            .iter()
+            .any(|arg| arg.contains("/commits/head/status"))
+    );
+    let failed_set_2 = head_timeout.failed.clone();
+    let mut after_second = after_first.clone();
+    apply_repo_probe(&mut after_second, &after_first, head_timeout, 3_000);
+    assert_eq!(
+        after_second.states[&target.path],
+        prior.states[&target.path]
+    );
+    assert!(!after_second.repos[repo].ok);
+    assert!(
+        super::transitions::transitions(&after_first, &after_second, &groups, &failed_set_2)
+            .is_empty()
+    );
+
+    let recovered = probe_gt_repo_group_with(repo, group, &after_second.states, |_, _, args| {
+        if args.starts_with(&["pr", "list", "--state", "open"]) {
+            return Ok("[]".to_owned());
+        }
+        if args == ["api", "repos/org/repo/pulls/42", "-R", origin, "--no-input"] {
+            return Ok(detail_json.to_owned());
+        }
+        Ok(r#"{"state":"success","sha":"merge"}"#.to_owned())
+    });
+    assert!(recovered.ok());
+    let recovered_failed = recovered.failed.clone();
+    let mut after_recovery = after_second.clone();
+    apply_repo_probe(&mut after_recovery, &after_second, recovered, 4_000);
+    assert!(after_recovery.repos[repo].ok);
+    let merged_link = &after_recovery.states[&target.path];
+    assert_eq!(merged_link.state, WorktreePrState::Merged);
+    assert_eq!(merged_link.ci, Some(WorktreeCi::Passing));
+    assert_eq!(merged_link.ci_sha.as_deref(), Some("merge"));
+    assert_eq!(merged_link.merge_sha.as_deref(), Some("merge"));
+    let signals =
+        super::transitions::transitions(&after_second, &after_recovery, &groups, &recovered_failed);
+    let names = signals.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+    assert_eq!(names, vec!["pr.merged", "ci.passed"]);
+
+    let mut both_404_prior = prior.clone();
+    both_404_prior.states.insert(
+        target.path.clone(),
+        target.pr_link(
+            WorktreePrState::Merged,
+            42,
+            PrIdentity::default(),
+            Some(WorktreeCi::Pending),
+            Some("merge".to_owned()),
+            Some("merge".to_owned()),
+        ),
+    );
+    let pending_timeout =
+        probe_gt_repo_group_with(repo, group, &both_404_prior.states, |_, _, args| {
+            if args.starts_with(&["pr", "list", "--state", "open"]) {
+                return Ok("[]".to_owned());
+            }
+            if args == ["api", "repos/org/repo/pulls/42", "-R", origin, "--no-input"] {
+                return Ok(detail_json.to_owned());
+            }
+            Err(GtCommandErr::Failed(ProbeFailureReason::Error))
+        });
+    assert!(!pending_timeout.ok());
+    let mut after_pending_timeout = both_404_prior.clone();
+    apply_repo_probe(
+        &mut after_pending_timeout,
+        &both_404_prior,
+        pending_timeout,
+        5_000,
+    );
+    assert_eq!(
+        after_pending_timeout.states[&target.path].ci,
+        Some(WorktreeCi::Pending),
+        "timed-out merged CI read must keep prior Pending verdict rather than pinning None"
+    );
+
+    let both_404 =
+        probe_gt_repo_group_with(repo, group, &after_pending_timeout.states, |_, _, args| {
+            if args.starts_with(&["pr", "list", "--state", "open"]) {
+                return Ok("[]".to_owned());
+            }
+            if args == ["api", "repos/org/repo/pulls/42", "-R", origin, "--no-input"] {
+                return Ok(detail_json.to_owned());
+            }
+            Err(GtCommandErr::NotFound)
+        });
+    assert!(both_404.ok());
+    let mut pinned_cache = after_pending_timeout.clone();
+    apply_repo_probe(&mut pinned_cache, &after_pending_timeout, both_404, 6_000);
+    assert!(pinned_cache.repos[repo].ok);
+    assert_eq!(pinned_cache.states[&target.path].ci, None);
+    assert_eq!(
+        pinned_cache.states[&target.path].merge_sha.as_deref(),
+        Some("merge")
+    );
+    let mut detail_reads_after_pin = 0;
+    let pinned_pass = probe_gt_repo_group_with(repo, group, &pinned_cache.states, |_, _, args| {
+        if args.starts_with(&["pr", "list", "--state", "open"]) {
+            return Ok("[]".to_owned());
+        }
+        detail_reads_after_pin += 1;
+        Ok(String::new())
+    });
+    assert!(pinned_pass.ok());
+    assert_eq!(detail_reads_after_pin, 0);
+}
+
+#[test]
+fn gt_404_on_pr_list_or_pr_detail_remains_a_failure() {
+    let origin = "git@gitea.example.test:org/repo.git";
+    let target = gt_target("/repo/feat", "feature");
+    let groups = group_targets(vec![target.clone()]);
+    let (repo, group) = groups.first_key_value().unwrap();
+
+    let list_404 = probe_gt_repo_group_with(repo, group, &BTreeMap::new(), |_, _, _| {
+        Err(GtCommandErr::NotFound)
+    });
+    assert!(!list_404.ok());
+    assert_eq!(list_404.failure_reason, Some(ProbeFailureReason::Error));
+
+    let prior_open = BTreeMap::from([(
+        target.path.clone(),
+        target.pr_link(
+            WorktreePrState::Open,
+            42,
+            PrIdentity::default(),
+            Some(WorktreeCi::Passing),
+            Some("sha".to_owned()),
+            None,
+        ),
+    )]);
+    let detail_404 = probe_gt_repo_group_with(repo, group, &prior_open, |_, _, args| {
+        if args.starts_with(&["pr", "list", "--state", "open"]) {
+            return Ok("[]".to_owned());
+        }
+        if args.starts_with(&["pr", "list", "--state", "all"]) {
+            return Ok(
+                r#"[{"base":"main","created_at":"2026-09-25T07:58:38Z","head":"feature","head_repo":"org/repo","number":42,"state":"closed"}]"#
+                    .to_owned(),
+            );
+        }
+        assert_eq!(
+            args,
+            ["api", "repos/org/repo/pulls/42", "-R", origin, "--no-input"]
+        );
+        Err(GtCommandErr::NotFound)
+    });
+    assert!(!detail_404.ok());
+    assert!(detail_404.failed.contains(&target.path));
+    assert_eq!(detail_404.failure_reason, Some(ProbeFailureReason::Error));
+    assert!(!detail_404.states.contains_key(&target.path));
+
+    let mut branch = gt_target("\0feat", "feat");
+    branch.branch_only = true;
+    branch.head_sha = None;
+    let branch_groups = group_targets(vec![branch]);
+    let (branch_repo, branch_group) = branch_groups.first_key_value().unwrap();
+    let all_list_404 =
+        probe_gt_repo_group_with(branch_repo, branch_group, &BTreeMap::new(), |_, _, args| {
+            if args.starts_with(&["pr", "list", "--state", "open"]) {
+                return Ok("[]".to_owned());
+            }
+            Err(GtCommandErr::NotFound)
+        });
+    assert!(!all_list_404.ok());
+    assert_eq!(all_list_404.failure_reason, Some(ProbeFailureReason::Error));
+}
+
+#[test]
+fn gt_branch_merged_ci_timeout_keeps_prior_row_even_when_branch_ref_404s() {
+    let origin = "git@gitea.example.test:org/repo.git";
+    let checkout = gt_target("/repo/local", "local");
+    let mut branch = gt_target("\0feature", "feature");
+    branch.branch_only = true;
+    branch.head_sha = None;
+    let groups = group_targets(vec![checkout.clone(), branch.clone()]);
+    let (repo, group) = groups.first_key_value().unwrap();
+
+    let prior_row = BranchRow {
+        pr: Some(branch.pr_link(
+            WorktreePrState::Merged,
+            42,
+            PrIdentity::default(),
+            Some(WorktreeCi::Passing),
+            Some("merge".to_owned()),
+            Some("merge".to_owned()),
+        )),
+        ci: None,
+        ci_sha: None,
+        unread: false,
+    };
+    let mut prior = PrStateCache::default();
+    prior.states.insert(
+        checkout.path.clone(),
+        checkout.pr_link(
+            WorktreePrState::Open,
+            1,
+            PrIdentity::default(),
+            Some(WorktreeCi::Passing),
+            Some("local".to_owned()),
+            None,
+        ),
+    );
+    prior.path_repos.insert(checkout.path.clone(), repo.clone());
+    prior
+        .target_seen
+        .insert(checkout.path.clone(), checkout.stamp());
+    prior
+        .branches
+        .entry(repo.clone())
+        .or_default()
+        .insert("feature".to_owned(), prior_row.clone());
+
+    let detail_json =
+        r#"{"state":"closed","merged":true,"merge_commit_sha":"merge","head":{"sha":"head"}}"#;
+    let open_list_json = r#"[{"base":"main","created_at":"2026-09-25T07:58:38Z","head":"local","head_repo":"org/repo","number":1,"state":"open"}]"#;
+    let all_list_json = r#"[{"base":"main","created_at":"2026-09-25T08:00:00Z","head":"feature","head_repo":"org/repo","number":42,"state":"closed"}]"#;
+
+    let mut status_calls = Vec::new();
+    let timeout_probe = probe_gt_repo_group_with(repo, group, &prior.states, |_, _, args| {
+        if args.starts_with(&["pr", "list", "--state", "open"]) {
+            return Ok(open_list_json.to_owned());
+        }
+        if args.starts_with(&["pr", "list", "--state", "all"]) {
+            return Ok(all_list_json.to_owned());
+        }
+        if args == ["api", "repos/org/repo/pulls/42", "-R", origin, "--no-input"] {
+            return Ok(detail_json.to_owned());
+        }
+        status_calls.push(args[1].to_owned());
+        if args[1] == "repos/org/repo/commits/local/status" {
+            return Ok(r#"{"state":"success","sha":"local"}"#.to_owned());
+        }
+        if args[1] == "repos/org/repo/commits/feature/status" {
+            return Err(GtCommandErr::NotFound);
+        }
+        Err(GtCommandErr::Failed(ProbeFailureReason::Error))
+    });
+    assert!(timeout_probe.ok());
+    assert!(timeout_probe.unread_ci.contains(&branch.path));
+    assert_eq!(
+        timeout_probe.states[&checkout.path].ci,
+        Some(WorktreeCi::Passing)
+    );
+    assert_eq!(
+        status_calls,
+        vec![
+            "repos/org/repo/commits/merge/status",
+            "repos/org/repo/commits/local/status",
+        ]
+    );
+    let timeout_failed = timeout_probe.failed.clone();
+    let mut after_timeout = prior.clone();
+    apply_repo_probe(&mut after_timeout, &prior, timeout_probe, 2_000);
+    assert!(after_timeout.repos[repo].ok);
+    assert_eq!(after_timeout.branches[repo]["feature"], prior_row);
+    assert!(
+        super::transitions::transitions(&prior, &after_timeout, &groups, &timeout_failed)
+            .is_empty()
+    );
+
+    let recovery_probe =
+        probe_gt_repo_group_with(repo, group, &after_timeout.states, |_, _, args| {
+            if args.starts_with(&["pr", "list", "--state", "open"]) {
+                return Ok(open_list_json.to_owned());
+            }
+            if args.starts_with(&["pr", "list", "--state", "all"]) {
+                return Ok(all_list_json.to_owned());
+            }
+            if args == ["api", "repos/org/repo/pulls/42", "-R", origin, "--no-input"] {
+                return Ok(detail_json.to_owned());
+            }
+            if args[1] == "repos/org/repo/commits/local/status" {
+                return Ok(r#"{"state":"success","sha":"local"}"#.to_owned());
+            }
+            if args[1] == "repos/org/repo/commits/merge/status" {
+                return Ok(r#"{"state":"success","sha":"merge"}"#.to_owned());
+            }
+            if args[1] == "repos/org/repo/commits/feature/status" {
+                return Err(GtCommandErr::NotFound);
+            }
+            panic!("unexpected gt call: {args:?}")
+        });
+    assert!(recovery_probe.ok());
+    assert!(recovery_probe.unread_ci.is_empty());
+    let recovery_failed = recovery_probe.failed.clone();
+    let mut after_recovery = after_timeout.clone();
+    apply_repo_probe(&mut after_recovery, &after_timeout, recovery_probe, 3_000);
+    assert!(after_recovery.repos[repo].ok);
+    assert_eq!(after_recovery.branches[repo]["feature"], prior_row);
+    assert!(
+        super::transitions::transitions(&after_timeout, &after_recovery, &groups, &recovery_failed)
+            .is_empty()
+    );
+}
+
+#[test]
+fn gt_checkout_detail_failure_does_not_fall_back_while_404_falls_back_to_list() {
+    let origin = "git@gitea.example.test:org/repo.git";
+    let target = gt_target("/repo/feat", "feature");
+    let groups = group_targets(vec![target.clone()]);
+    let (repo, group) = groups.first_key_value().unwrap();
+
+    let mut prior = PrStateCache::default();
+    prior.states.insert(
+        target.path.clone(),
+        target.pr_link(
+            WorktreePrState::Open,
+            42,
+            PrIdentity::default(),
+            Some(WorktreeCi::Passing),
+            Some("sha".to_owned()),
+            None,
+        ),
+    );
+    prior
+        .head_seen
+        .insert(target.path.clone(), "sha".to_owned());
+    prior.path_repos.insert(target.path.clone(), repo.clone());
+    prior
+        .target_seen
+        .insert(target.path.clone(), target.stamp());
+
+    let all_list_42 = r#"[{"base":"main","created_at":"2026-09-25T07:58:38Z","head":"feature","head_repo":"org/repo","number":42,"state":"closed"}]"#;
+
+    for (label, response, expected_reason) in [
+        (
+            "timeout",
+            Err(GtCommandErr::Failed(ProbeFailureReason::Error)),
+            ProbeFailureReason::Error,
+        ),
+        (
+            "auth",
+            Err(GtCommandErr::Failed(ProbeFailureReason::Auth)),
+            ProbeFailureReason::Auth,
+        ),
+        (
+            "unparseable",
+            Ok("not-json".to_owned()),
+            ProbeFailureReason::Error,
+        ),
+        (
+            "missing-state",
+            Ok("{}".to_owned()),
+            ProbeFailureReason::Error,
+        ),
+    ] {
+        let mut detail_calls = 0;
+        let mut all_list_calls = 0;
+        let probe = probe_gt_repo_group_with(repo, group, &prior.states, |_, _, args| {
+            if args.starts_with(&["pr", "list", "--state", "open"]) {
+                return Ok("[]".to_owned());
+            }
+            if args.starts_with(&["pr", "list", "--state", "all"]) {
+                all_list_calls += 1;
+                return Ok(all_list_42.to_owned());
+            }
+            assert_eq!(
+                args,
+                ["api", "repos/org/repo/pulls/42", "-R", origin, "--no-input"],
+                "{label}"
+            );
+            detail_calls += 1;
+            response.clone()
+        });
+        assert!(!probe.ok(), "{label}");
+        assert!(probe.failed.contains(&target.path), "{label}");
+        assert_eq!(probe.failure_reason, Some(expected_reason), "{label}");
+        assert_eq!(detail_calls, 1, "{label}");
+        assert_eq!(all_list_calls, 0, "{label}");
+        let failed = probe.failed.clone();
+        let mut next = prior.clone();
+        apply_repo_probe(&mut next, &prior, probe, 2_000);
+        assert!(!next.repos[repo].ok, "{label}");
+        assert_eq!(
+            next.repos[repo].failure_reason,
+            Some(expected_reason),
+            "{label}"
+        );
+        assert_eq!(
+            next.states[&target.path], prior.states[&target.path],
+            "{label}"
+        );
+        assert!(
+            super::transitions::transitions(&prior, &next, &groups, &failed).is_empty(),
+            "{label}"
+        );
+    }
+
+    let mut detail_404_calls = Vec::new();
+    let mut all_list_404_calls = 0;
+    let fallback_same_404 = probe_gt_repo_group_with(repo, group, &prior.states, |_, _, args| {
+        if args.starts_with(&["pr", "list", "--state", "open"]) {
+            return Ok("[]".to_owned());
+        }
+        if args.starts_with(&["pr", "list", "--state", "all"]) {
+            all_list_404_calls += 1;
+            return Ok(all_list_42.to_owned());
+        }
+        detail_404_calls.push(args[1].to_owned());
+        Err(GtCommandErr::NotFound)
+    });
+    assert!(!fallback_same_404.ok());
+    assert!(fallback_same_404.failed.contains(&target.path));
+    assert_eq!(
+        fallback_same_404.failure_reason,
+        Some(ProbeFailureReason::Error)
+    );
+    assert_eq!(all_list_404_calls, 1);
+    assert_eq!(
+        detail_404_calls,
+        vec!["repos/org/repo/pulls/42", "repos/org/repo/pulls/42"]
+    );
+    let mut after_404 = prior.clone();
+    let failed_404 = fallback_same_404.failed.clone();
+    apply_repo_probe(&mut after_404, &prior, fallback_same_404, 3_000);
+    assert!(!after_404.repos[repo].ok);
+    assert_eq!(after_404.states[&target.path], prior.states[&target.path]);
+    assert!(super::transitions::transitions(&prior, &after_404, &groups, &failed_404).is_empty());
+
+    let all_list_43 = r#"[{"base":"main","created_at":"2026-09-25T07:58:38Z","head":"feature","head_repo":"org/repo","number":43,"state":"closed"}]"#;
+    let fallback_replacement = probe_gt_repo_group_with(
+        repo,
+        group,
+        &prior.states,
+        |_, _, args| {
+            if args.starts_with(&["pr", "list", "--state", "open"]) {
+                return Ok("[]".to_owned());
+            }
+            if args.starts_with(&["pr", "list", "--state", "all"]) {
+                return Ok(all_list_43.to_owned());
+            }
+            if args == ["api", "repos/org/repo/pulls/42", "-R", origin, "--no-input"] {
+                return Err(GtCommandErr::NotFound);
+            }
+            if args == ["api", "repos/org/repo/pulls/43", "-R", origin, "--no-input"] {
+                return Ok(
+                    r#"{"state":"closed","merged":true,"merge_commit_sha":"merge43","head":{"sha":"head43"}}"#
+                        .to_owned(),
+                );
+            }
+            if args[1] == "repos/org/repo/commits/merge43/status" {
+                return Ok(r#"{"state":"success","sha":"merge43"}"#.to_owned());
+            }
+            panic!("unexpected gt call: {args:?}")
+        },
+    );
+    assert!(fallback_replacement.ok());
+    let link = &fallback_replacement.states[&target.path];
+    assert_eq!(link.number, Some(43));
+    assert_eq!(link.state, WorktreePrState::Merged);
+    assert_eq!(link.ci, Some(WorktreeCi::Passing));
+
+    let mut branch = gt_target("\0feature", "feature");
+    branch.branch_only = true;
+    branch.head_sha = None;
+    let branch_groups = group_targets(vec![branch.clone()]);
+    let (branch_repo, branch_group) = branch_groups.first_key_value().unwrap();
+    let branch_auth_fail =
+        probe_gt_repo_group_with(branch_repo, branch_group, &BTreeMap::new(), |_, _, args| {
+            if args.starts_with(&["pr", "list", "--state", "open"]) {
+                return Ok("[]".to_owned());
+            }
+            if args.starts_with(&["pr", "list", "--state", "all"]) {
+                return Ok(all_list_42.to_owned());
+            }
+            Err(GtCommandErr::Failed(ProbeFailureReason::Auth))
+        });
+    assert!(!branch_auth_fail.ok());
+    assert!(branch_auth_fail.failed.contains(&branch.path));
+    assert_eq!(
+        branch_auth_fail.failure_reason,
+        Some(ProbeFailureReason::Auth)
+    );
+}
+
+#[test]
+fn failed_checkout_drops_carried_branch_ci_on_proven_head_change_and_keeps_link() {
+    let mut gt_a = gt_target("/repo/work", "branch-a");
+    gt_a.head_sha = Some("sha-a".to_owned());
+    let mut prior = PrStateCache::default();
+    prior
+        .branch_ci
+        .insert(gt_a.path.clone(), WorktreeCi::Passing);
+    prior
+        .branch_ci_sha
+        .insert(gt_a.path.clone(), "sha-a".to_owned());
+    prior
+        .head_seen
+        .insert(gt_a.path.clone(), "sha-a".to_owned());
+    prior
+        .path_repos
+        .insert(gt_a.path.clone(), gt_a.repo_key.clone());
+    prior.target_seen.insert(gt_a.path.clone(), gt_a.stamp());
+
+    let mut gt_b = gt_target("/repo/work", "branch-b");
+    gt_b.head_sha = Some("sha-b".to_owned());
+    let gt_b_groups = group_targets(vec![gt_b.clone()]);
+    let (gt_repo, gt_b_group) = gt_b_groups.first_key_value().unwrap();
+    let gt_failed = probe_gt_repo_group_with(gt_repo, gt_b_group, &prior.states, |_, _, args| {
+        if args.starts_with(&["pr", "list", "--state", "open"]) {
+            return Ok("[]".to_owned());
+        }
+        Err(GtCommandErr::Failed(ProbeFailureReason::Error))
+    });
+    assert!(!gt_failed.ok());
+    let gt_failed_set = gt_failed.failed.clone();
+    let mut gt_moved = prior.clone();
+    apply_repo_probe(&mut gt_moved, &prior, gt_failed, 2_000);
+    assert!(!gt_moved.repos[gt_repo].ok);
+    assert!(!gt_moved.branch_ci.contains_key(&gt_b.path));
+    assert!(!gt_moved.branch_ci_sha.contains_key(&gt_b.path));
+    assert_eq!(
+        gt_moved.head_seen.get(&gt_b.path).map(String::as_str),
+        Some("sha-b")
+    );
+    assert!(
+        super::transitions::transitions(&prior, &gt_moved, &gt_b_groups, &gt_failed_set).is_empty()
+    );
+
+    let gt_a_groups = group_targets(vec![gt_a.clone()]);
+    let (_, gt_a_group) = gt_a_groups.first_key_value().unwrap();
+    let gt_same_failed =
+        probe_gt_repo_group_with(gt_repo, gt_a_group, &prior.states, |_, _, args| {
+            if args.starts_with(&["pr", "list", "--state", "open"]) {
+                return Ok("[]".to_owned());
+            }
+            Err(GtCommandErr::Failed(ProbeFailureReason::Error))
+        });
+    assert!(!gt_same_failed.ok());
+    let mut gt_same = prior.clone();
+    apply_repo_probe(&mut gt_same, &prior, gt_same_failed, 2_000);
+    assert!(!gt_same.repos[gt_repo].ok);
+    assert_eq!(
+        gt_same.branch_ci.get(&gt_a.path),
+        Some(&WorktreeCi::Passing)
+    );
+    assert_eq!(
+        gt_same.branch_ci_sha.get(&gt_a.path).map(String::as_str),
+        Some("sha-a")
+    );
+
+    let mut legacy_prior = prior.clone();
+    legacy_prior.branch_ci_sha.clear();
+    let gt_legacy_failed =
+        probe_gt_repo_group_with(gt_repo, gt_b_group, &legacy_prior.states, |_, _, args| {
+            if args.starts_with(&["pr", "list", "--state", "open"]) {
+                return Ok("[]".to_owned());
+            }
+            Err(GtCommandErr::Failed(ProbeFailureReason::Error))
+        });
+    let mut gt_legacy = legacy_prior.clone();
+    apply_repo_probe(&mut gt_legacy, &legacy_prior, gt_legacy_failed, 2_000);
+    assert_eq!(
+        gt_legacy.branch_ci.get(&gt_b.path),
+        Some(&WorktreeCi::Passing)
+    );
+    assert!(!gt_legacy.branch_ci_sha.contains_key(&gt_b.path));
+
+    let mut gh_a = target("/repo/gh-work", "feat");
+    gh_a.head_sha = Some("sha-a".to_owned());
+    let link = gh_a.pr_link(
+        WorktreePrState::Open,
+        9,
+        PrIdentity::default(),
+        Some(WorktreeCi::Passing),
+        Some("sha-a".to_owned()),
+        None,
+    );
+    let mut gh_prior = PrStateCache::default();
+    gh_prior.states.insert(gh_a.path.clone(), link.clone());
+    gh_prior
+        .branch_ci
+        .insert(gh_a.path.clone(), WorktreeCi::Passing);
+    gh_prior
+        .branch_ci_sha
+        .insert(gh_a.path.clone(), "sha-a".to_owned());
+    gh_prior
+        .head_seen
+        .insert(gh_a.path.clone(), "sha-a".to_owned());
+    gh_prior
+        .path_repos
+        .insert(gh_a.path.clone(), gh_a.repo_key.clone());
+    gh_prior.target_seen.insert(gh_a.path.clone(), gh_a.stamp());
+
+    let mut gh_b = gh_a.clone();
+    gh_b.head_sha = Some("sha-b".to_owned());
+    let gh_b_group = repo_group(vec![gh_b.clone()]);
+    let gh_failed = failed_repo_group_probe(&gh_b.repo_key, &gh_b_group, ProbeFailureReason::Error);
+    let gh_failed_set = gh_failed.failed.clone();
+    let gh_groups = BTreeMap::from([(gh_b.repo_key.clone(), gh_b_group)]);
+    let mut gh_moved = gh_prior.clone();
+    apply_repo_probe(&mut gh_moved, &gh_prior, gh_failed, 2_000);
+    assert!(!gh_moved.repos[&gh_b.repo_key].ok);
+    assert_eq!(gh_moved.states.get(&gh_b.path), Some(&link));
+    assert!(!gh_moved.branch_ci.contains_key(&gh_b.path));
+    assert!(!gh_moved.branch_ci_sha.contains_key(&gh_b.path));
+    assert!(
+        super::transitions::transitions(&gh_prior, &gh_moved, &gh_groups, &gh_failed_set)
+            .is_empty()
     );
 }

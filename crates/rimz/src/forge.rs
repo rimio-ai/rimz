@@ -1332,6 +1332,14 @@ pub(crate) fn parse_gt_combined_status(
     Ok((verdict, sha))
 }
 
+pub(crate) fn parse_gt_error_status(stderr: &str) -> Option<u16> {
+    stderr.lines().rev().find_map(|line| {
+        let value: Value = serde_json::from_str(line.trim()).ok()?;
+        let status = value.get("error")?.get("status")?.as_u64()?;
+        u16::try_from(status).ok()
+    })
+}
+
 /// Whether a combined status says outright that no status was reported: a zero `total_count`
 /// and no status record beside it. A response without a count keeps its aggregate state.
 fn reports_no_statuses(object: &serde_json::Map<String, Value>) -> bool {
