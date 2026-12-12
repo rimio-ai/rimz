@@ -131,11 +131,11 @@ fn racy_index_locks_once_when_preload_ran_then_stays_warm() {
     let (_dir, runtime) = runtime_for(repo.path());
     let mut state = GitRefreshState::default();
     let before = index_snapshot(&repo);
-    pass(&repo, &runtime, &mut state, GitPass::Host);
+    pass(&repo, &runtime, &mut state, RefreshPass::Host);
     assert_eq!(index_snapshot(&repo), before);
     let stale = state.index_refresh[repo.path_str()].stale_entries;
     assert_eq!(stale >= 128, preloaded, "racy stale count: {stale}");
-    pass(&repo, &runtime, &mut state, GitPass::Host);
+    pass(&repo, &runtime, &mut state, RefreshPass::Host);
     assert_eq!(index_snapshot(&repo) != before, preloaded);
     assert_eq!(
         state.index_refresh[repo.path_str()]
@@ -144,7 +144,7 @@ fn racy_index_locks_once_when_preload_ran_then_stays_warm() {
         preloaded
     );
     let warm = index_snapshot(&repo);
-    pass(&repo, &runtime, &mut state, GitPass::Host);
+    pass(&repo, &runtime, &mut state, RefreshPass::Host);
     assert!(state.index_refresh[repo.path_str()].stale_entries < 128);
     assert_eq!(index_snapshot(&repo), warm);
 }
@@ -160,8 +160,8 @@ fn deleted_files_do_not_trigger_index_refresh() {
     let (_dir, runtime) = runtime_for(repo.path());
     let mut state = GitRefreshState::default();
     let before = index_snapshot(&repo);
-    pass(&repo, &runtime, &mut state, GitPass::Host);
-    pass(&repo, &runtime, &mut state, GitPass::Host);
+    pass(&repo, &runtime, &mut state, RefreshPass::Host);
+    pass(&repo, &runtime, &mut state, RefreshPass::Host);
     assert_eq!(state.index_refresh[repo.path_str()].stale_entries, 0);
     assert!(
         state.index_refresh[repo.path_str()]
@@ -248,9 +248,9 @@ fn worktree_change_codes_do_not_trigger_index_refresh_with_preload() {
         let (_dir, runtime) = runtime_for(repo.path());
         let mut state = GitRefreshState::default();
         let before = index_snapshot(&repo);
-        pass(&repo, &runtime, &mut state, GitPass::Host);
+        pass(&repo, &runtime, &mut state, RefreshPass::Host);
         let stale = state.index_refresh[repo.path_str()].stale_entries;
-        pass(&repo, &runtime, &mut state, GitPass::Host);
+        pass(&repo, &runtime, &mut state, RefreshPass::Host);
         actual.push((
             code,
             stale,
@@ -334,8 +334,8 @@ fn unmerged_status_codes_do_not_trigger_index_refresh() {
         let (_dir, runtime) = runtime_for(repo.path());
         let mut state = GitRefreshState::default();
         let before = index_snapshot(&repo);
-        pass(&repo, &runtime, &mut state, GitPass::Host);
-        pass(&repo, &runtime, &mut state, GitPass::Host);
+        pass(&repo, &runtime, &mut state, RefreshPass::Host);
+        pass(&repo, &runtime, &mut state, RefreshPass::Host);
         assert_eq!(
             state.index_refresh[repo.path_str()].stale_entries,
             0,
@@ -394,7 +394,7 @@ fn pass(
     repo: &GitFixture,
     runtime: &crate::RuntimePaths,
     state: &mut GitRefreshState,
-    kind: GitPass,
+    kind: RefreshPass,
 ) -> DiffStatsCacheEntry {
     let cache: DiffStatsCache = atomic::read_json_cache(&runtime.diff_stats_path());
     let now_ms = cache
@@ -458,7 +458,7 @@ fn host_pass_preserves_the_index_below_the_stale_threshold() {
                 &repo,
                 &runtime,
                 &mut GitRefreshState::default(),
-                GitPass::Host,
+                RefreshPass::Host,
             );
             actual.push((
                 count,
@@ -514,7 +514,7 @@ fn host_pass_preserves_the_index_below_the_stale_threshold() {
         &repo,
         &runtime,
         &mut GitRefreshState::default(),
-        GitPass::Host,
+        RefreshPass::Host,
     );
     assert_eq!(facts.clean, Some(true));
     assert_eq!(std::fs::read(&submodule_index).unwrap(), before);
@@ -536,14 +536,14 @@ fn host_refreshes_only_after_a_stale_status_and_waits_out_the_cooldown() {
     stale_files(&repo, 128, 1);
     assert_eq!(scan_count(&repo), 128);
     let before = index_snapshot(&repo);
-    let first = pass(&repo, &runtime, &mut state, GitPass::Host);
+    let first = pass(&repo, &runtime, &mut state, RefreshPass::Host);
     let first_unchanged = index_snapshot(&repo) == before;
-    let second = pass(&repo, &runtime, &mut state, GitPass::Host);
+    let second = pass(&repo, &runtime, &mut state, RefreshPass::Host);
     let second_refreshed = index_snapshot(&repo) != before && scan_count(&repo) == 0;
     stale_files(&repo, 128, 2);
     let restaled = index_snapshot(&repo);
-    pass(&repo, &runtime, &mut state, GitPass::Host);
-    pass(&repo, &runtime, &mut state, GitPass::Host);
+    pass(&repo, &runtime, &mut state, RefreshPass::Host);
+    pass(&repo, &runtime, &mut state, RefreshPass::Host);
     let cooldown_unchanged = index_snapshot(&repo) == restaled;
     assert_eq!(
         (
@@ -560,7 +560,7 @@ fn host_refreshes_only_after_a_stale_status_and_waits_out_the_cooldown() {
         .get_mut(repo.path_str())
         .unwrap()
         .last_locked_at = Some(Instant::now() - Duration::from_secs(60));
-    pass(&repo, &runtime, &mut state, GitPass::Host);
+    pass(&repo, &runtime, &mut state, RefreshPass::Host);
     assert_ne!(index_snapshot(&repo), restaled);
     assert_eq!(scan_count(&repo), 0);
 }
@@ -576,11 +576,11 @@ fn a_contended_index_refresh_returns_facts_and_consumes_its_lock_window() {
             repo.write("f000.txt", "base\nedit\n");
         }
         stale_files(&repo, 129, 1);
-        pass(&repo, &runtime, &mut state, GitPass::Host);
+        pass(&repo, &runtime, &mut state, RefreshPass::Host);
         let lock = index_path(&repo).with_extension("lock");
         std::fs::write(&lock, "held by agent").unwrap();
         let before = index_snapshot(&repo);
-        let facts = pass(&repo, &runtime, &mut state, GitPass::Host);
+        let facts = pass(&repo, &runtime, &mut state, RefreshPass::Host);
         let unchanged = index_snapshot(&repo) == before;
         let attempted = state
             .index_refresh
@@ -595,11 +595,11 @@ fn a_contended_index_refresh_returns_facts_and_consumes_its_lock_window() {
             &BTreeMap::new(),
             &BTreeSet::new(),
             u64::MAX,
-            GitPass::Host,
+            RefreshPass::Host,
             &mut state,
         );
-        pass(&repo, &runtime, &mut state, GitPass::Host);
-        pass(&repo, &runtime, &mut state, GitPass::Host);
+        pass(&repo, &runtime, &mut state, RefreshPass::Host);
+        pass(&repo, &runtime, &mut state, RefreshPass::Host);
         actual.push((
             dirty,
             unchanged,
@@ -656,7 +656,7 @@ fn unused_index_refresh_state_expires_only_after_its_lock_window() {
 #[test]
 fn modified_files_do_not_trigger_refresh_and_one_shot_never_locks() {
     let mut actual = Vec::new();
-    for kind in [GitPass::Host, GitPass::OneShot] {
+    for kind in [RefreshPass::Host, RefreshPass::OneShot] {
         let repo = tracked_repo(129);
         let (_dir, runtime) = runtime_for(repo.path());
         let mut state = GitRefreshState::default();
@@ -682,8 +682,8 @@ fn modified_files_do_not_trigger_refresh_and_one_shot_never_locks() {
     let mut state = GitRefreshState::default();
     stale_files(&repo, 128, 1);
     let before = index_snapshot(&repo);
-    pass(&repo, &runtime, &mut state, GitPass::Host);
-    let facts = pass(&repo, &runtime, &mut state, GitPass::OneShot);
+    pass(&repo, &runtime, &mut state, RefreshPass::Host);
+    let facts = pass(&repo, &runtime, &mut state, RefreshPass::OneShot);
     let attempted = state
         .index_refresh
         .get(repo.path_str())
@@ -725,8 +725,8 @@ fn intent_to_add_paths_and_worktree_renames_never_trigger_refresh() {
         assert!(repo.git(&args));
         let scanned = scan_count(&repo);
         let before = index_snapshot(&repo);
-        pass(&repo, &runtime, &mut state, GitPass::Host);
-        pass(&repo, &runtime, &mut state, GitPass::Host);
+        pass(&repo, &runtime, &mut state, RefreshPass::Host);
+        pass(&repo, &runtime, &mut state, RefreshPass::Host);
         let attempted = state
             .index_refresh
             .get(repo.path_str())

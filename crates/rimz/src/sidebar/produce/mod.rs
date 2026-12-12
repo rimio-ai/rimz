@@ -406,7 +406,7 @@ pub fn produce_snapshot_with_refresh(
                 runtime,
                 config,
                 crate::agents::spending::service::SpendingServiceStartup::OneShot,
-                crate::sidebar::refresh::git_stats::GitPass::OneShot,
+                crate::sidebar::refresh::RefreshPass::OneShot,
                 &crate::diag::DiagSink::disabled(),
                 &mut Default::default(),
             )
@@ -530,7 +530,7 @@ pub fn refresh_producer_caches(
         runtime,
         &config,
         crate::agents::spending::service::SpendingServiceStartup::HostEligible,
-        crate::sidebar::refresh::git_stats::GitPass::Host,
+        crate::sidebar::refresh::RefreshPass::Host,
         diag,
         refresh_state,
     );
