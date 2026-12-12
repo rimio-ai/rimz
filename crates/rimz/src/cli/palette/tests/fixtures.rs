@@ -12,16 +12,20 @@ use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
 use rimz::agents::account::{AccountProbeError, AccountsCache, ProviderRecord, RecordedLogin};
-use rimz::agents::{AgentState, AgentStatus, ModelCatalog};
+use rimz::agents::{
+    AgentState, AgentStatus, AskKind, DelegatedWait, DelegatedWaitStart, ModelCatalog, OpenAsk,
+};
 use rimz::config::{CombinationFields, CombinationKey, MachineConfig, ThemeConfig};
-use rimz::ids::{AgentKind, Lane, LoginKey, PaneId, WorkspaceId};
+use rimz::ids::{AgentKind, AskId, Lane, LoginKey, PaneId, WorkspaceId};
 use rimz::launch_history::{self, LaunchOrigin};
 use rimz::launcher::answer_channel::{
     ChannelInteraction, ChildMessage, LaunchAsk, LaunchRefusal, RecvStatus,
 };
 use rimz::launcher::{Interaction, Notice as LauncherNotice};
 use rimz::store::snapshot::{
-    AgentCard, RowCard, SidebarRow, SidebarSnapshot, SidebarWorktreeGroup,
+    AgentCard, ProcessCard, ProcessState, RowCard, SidebarInactive, SidebarPlace, SidebarRow,
+    SidebarSnapshot, SidebarWorktreeGroup, SidebarWorktreeKind, WorktreeCi, WorktreePrState,
+    WorktreeTrunkSync,
 };
 use rimz::workspace::{ResolvedWorkspace, RootClass};
 use rimz::{RuntimePaths, StatePaths};
@@ -39,7 +43,8 @@ use crate::cli::palette::launch::{
 };
 use crate::cli::palette::model::{
     Candidate, ChildOutcome, InputMode, KeyOutcome, LaunchChildOutcome, PaletteState,
-    PreviewApplyOutcome, RevalidationDecision, candidates,
+    PreviewApplyOutcome, RevalidationDecision, RowAgeClock, candidates, rest_inbox_key,
+    room_roster_with_root_at, status_head_from_str,
 };
 use crate::cli::palette::new_draft::{PreviewOutcome, PreviewResult};
 use crate::cli::palette::plan::ExplainPlan;
@@ -285,6 +290,78 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::S],
         isolated_home: false,
         build: build_agents_read_error,
+    },
+    PaletteFixture {
+        name: "agents.inbox",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_inbox,
+    },
+    PaletteFixture {
+        name: "agents.inbox-permission",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_agents_inbox_permission,
+    },
+    PaletteFixture {
+        name: "agents.inbox-nav",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_inbox_nav,
+    },
+    PaletteFixture {
+        name: "agents.inbox-none",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_inbox_none,
+    },
+    PaletteFixture {
+        name: "agents.inbox-opener-waits",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_inbox_opener_waits,
+    },
+    PaletteFixture {
+        name: "agents.filter-team",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_filter_team,
+    },
+    PaletteFixture {
+        name: "agents.scope-all",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_agents_scope_all,
+    },
+    PaletteFixture {
+        name: "agents.scope-filtered",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_scope_filtered,
+    },
+    PaletteFixture {
+        name: "agents.rowless",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_rowless,
+    },
+    PaletteFixture {
+        name: "agents.paused-unread",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_paused_unread,
+    },
+    PaletteFixture {
+        name: "agents.process-stuck",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_process_stuck,
+    },
+    PaletteFixture {
+        name: "agents.headers-dropped",
+        sizes: &[FixtureSize::M],
+        isolated_home: false,
+        build: build_agents_headers_dropped,
     },
     PaletteFixture {
         name: "commands.target",
@@ -1254,6 +1331,7 @@ fn agent_card(
         kind: kind.to_owned(),
         status: status.to_owned(),
         description: desc.to_owned(),
+        row_description: desc.to_owned(),
         worktree: worktree.to_owned(),
         branch: branch.to_owned(),
         pr,
@@ -1261,6 +1339,11 @@ fn agent_card(
         checkout: Some(checkout),
         place,
         cohort: None,
+        team: None,
+        status_head: status_head_from_str(true, status),
+        age_clock: RowAgeClock::None,
+        unread: false,
+        inbox_key: rest_inbox_key(num as usize),
     }
 }
 
@@ -1428,6 +1511,7 @@ fn room16() -> Vec<Candidate> {
             kind: String::new(),
             status: "idle".to_owned(),
             description: String::new(),
+            row_description: String::new(),
             worktree: "root".to_owned(),
             branch: "main".to_owned(),
             pr: None,
@@ -1438,6 +1522,11 @@ fn room16() -> Vec<Candidate> {
                 path: PathBuf::from("/workspace/main"),
             },
             cohort: None,
+            team: None,
+            status_head: status_head_from_str(false, "idle"),
+            age_clock: RowAgeClock::None,
+            unread: false,
+            inbox_key: rest_inbox_key(16),
         },
     ]
 }
@@ -1490,6 +1579,7 @@ fn room16_with_child() -> Vec<Candidate> {
         kind: "claude".to_owned(),
         status: "success".to_owned(),
         description: "map sidebar consumers".to_owned(),
+        row_description: "map sidebar consumers".to_owned(),
         worktree: "root".to_owned(),
         branch: "main".to_owned(),
         pr: None,
@@ -1500,6 +1590,11 @@ fn room16_with_child() -> Vec<Candidate> {
             path: PathBuf::from("/workspace/main"),
         },
         cohort: None,
+        team: None,
+        status_head: status_head_from_str(true, "success"),
+        age_clock: RowAgeClock::None,
+        unread: false,
+        inbox_key: rest_inbox_key(100),
     };
     cards.insert(10, child);
     cards
@@ -2075,6 +2170,859 @@ fn build_agents_read_error() -> PaletteState {
             .to_owned(),
     );
     state
+}
+
+fn inbox_fixture_now() -> Timestamp {
+    "2026-12-09T14:00:00Z"
+        .parse()
+        .expect("static inbox fixture timestamp")
+}
+
+fn inbox_mins_ago(now: Timestamp, mins: i64) -> Timestamp {
+    now.checked_sub(SignedDuration::from_mins(mins))
+        .expect("inbox fixture minutes arithmetic")
+}
+
+fn inbox_hours_ago(now: Timestamp, hours: i64) -> Timestamp {
+    now.checked_sub(SignedDuration::from_hours(hours))
+        .expect("inbox fixture hours arithmetic")
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "builds paired SidebarRow and AgentState for inbox snapshot fixtures"
+)]
+fn inbox_fixture_agent(
+    id: &str,
+    pane_num: u32,
+    kind: &str,
+    handle: &str,
+    status: AgentStatus,
+    unread: bool,
+    last_activity: Timestamp,
+    mut card: AgentCard,
+) -> (SidebarRow, AgentState) {
+    card.status = status;
+    let pane_ref = serde_json::from_value(serde_json::json!({
+        "pane_id": pane(pane_num),
+        "session_name": SESSION,
+    }))
+    .expect("fixture pane ref");
+    let row = SidebarRow {
+        id: id.to_owned(),
+        name: kind.to_owned(),
+        pane: Some(pane_ref),
+        worktree_path: None,
+        checkout: None,
+        worktree_branch: None,
+        channel: None,
+        lane: None,
+        unread,
+        inactive: false,
+        archived: false,
+        attention_score: 0,
+        attention_at_ms: None,
+        last_activity,
+        card: RowCard::Agent(card.into()),
+    };
+    let mut agent = AgentState::stub(kind, id, status);
+    agent.name = Some(handle.to_owned());
+    agent.name_explicit = true;
+    agent.last_activity = last_activity;
+    agent.last_seen = last_activity;
+    agent.waiting_since = (status == AgentStatus::Waiting).then_some(last_activity);
+    (row, agent)
+}
+
+fn inbox_fixture_group(
+    key: &str,
+    label: &str,
+    branch: Option<&str>,
+    kind: SidebarWorktreeKind,
+    root_lane: bool,
+    rows: Vec<SidebarRow>,
+) -> SidebarWorktreeGroup {
+    SidebarWorktreeGroup {
+        key: key.to_owned(),
+        label: label.to_owned(),
+        label_qualifier: None,
+        branch: branch.map(str::to_owned),
+        kind,
+        place: None,
+        team: None,
+        cohort_effort: None,
+        pipeline: None,
+        workflows: Vec::new(),
+        stalled_since: None,
+        status_counts: Vec::new(),
+        rows: rows.into(),
+        diff_added: None,
+        diff_removed: None,
+        commits_ahead: None,
+        commits_behind: None,
+        trunk: Some("main".to_owned()),
+        root_lane,
+        inactive: None,
+        clean: None,
+        landed: None,
+        trunk_sync: Some(WorktreeTrunkSync::Diverged),
+        pr_state: None,
+        pr_queue: None,
+        pr_conflicting: false,
+        ci: None,
+        pr_number: None,
+        pr_url: None,
+        pr_stack: Default::default(),
+    }
+}
+
+fn inbox_fixture_process(
+    id: &str,
+    pane_num: u32,
+    name: &str,
+    root: &Path,
+    last_activity: Timestamp,
+    state: ProcessState,
+) -> SidebarRow {
+    SidebarRow {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        pane: Some(
+            serde_json::from_value(serde_json::json!({
+                "pane_id": pane(pane_num),
+                "session_name": SESSION,
+            }))
+            .expect("fixture process pane ref"),
+        ),
+        worktree_path: Some(root.display().to_string()),
+        checkout: None,
+        worktree_branch: Some("main".to_owned()),
+        channel: None,
+        lane: None,
+        unread: false,
+        inactive: false,
+        archived: false,
+        attention_score: 0,
+        attention_at_ms: None,
+        last_activity,
+        card: RowCard::Process(ProcessCard {
+            state,
+            ..Default::default()
+        }),
+    }
+}
+
+fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
+    let root = PathBuf::from("/workspace/main");
+    let wt_engine = PathBuf::from("/workspace/worktrees/engine-dedup");
+    let wt_stage = PathBuf::from("/workspace/worktrees/stage-file");
+    let wt_seams = PathBuf::from("/workspace/worktrees/palette-seams");
+    let wt_compact = PathBuf::from("/workspace/worktrees/compact-strand");
+    let wt_account = PathBuf::from("/workspace/worktrees/account-facts");
+
+    let (mut level_row, mut level_agent) = inbox_fixture_agent(
+        "level-kernel",
+        2,
+        "claude",
+        "level-kernel",
+        AgentStatus::Waiting,
+        true,
+        inbox_mins_ago(now, 4),
+        AgentCard {
+            ask_detail: Some("Bash: cargo xtask check --all".to_owned()),
+            description: Some("palette overhaul".to_owned()),
+            ..Default::default()
+        },
+    );
+    level_row.worktree_branch = Some("main".to_owned());
+    level_agent.open_ask = Some(OpenAsk {
+        id: AskId::new(),
+        kind: AskKind::Permission,
+        detail: Some("Bash: cargo xtask check --all".to_owned()),
+        extra_questions: 0,
+        native_key: None,
+        granted_mode: None,
+        since: inbox_mins_ago(now, 4),
+    });
+
+    let (mut witty_row, witty_agent) = inbox_fixture_agent(
+        "witty-lens",
+        3,
+        "claude",
+        "witty-lens",
+        AgentStatus::Failed,
+        false,
+        inbox_mins_ago(now, 9),
+        AgentCard {
+            turn_error_label: Some("API Error: 529 overloaded".to_owned()),
+            description: Some("triage hooks".to_owned()),
+            ..Default::default()
+        },
+    );
+    witty_row.worktree_branch = Some("main".to_owned());
+
+    let (mut sure_row, sure_agent) = inbox_fixture_agent(
+        "sure-vista",
+        4,
+        "codex",
+        "sure-vista",
+        AgentStatus::Success,
+        true,
+        inbox_mins_ago(now, 18),
+        AgentCard {
+            description: Some("m2 anchors".to_owned()),
+            ..Default::default()
+        },
+    );
+    sure_row.worktree_branch = Some("main".to_owned());
+
+    let (mut even_row, even_agent) = inbox_fixture_agent(
+        "even-glyph",
+        5,
+        "codex",
+        "even-glyph",
+        AgentStatus::Success,
+        true,
+        inbox_mins_ago(now, 25),
+        AgentCard {
+            description: Some("m1 anchors".to_owned()),
+            ..Default::default()
+        },
+    );
+    even_row.worktree_branch = Some("main".to_owned());
+
+    let (mut ux_row, ux_agent) = inbox_fixture_agent(
+        "ux-palette-r4",
+        1,
+        "claude",
+        "ux-palette-r4",
+        AgentStatus::Running,
+        false,
+        now,
+        AgentCard {
+            description: Some("palette UX round 4".to_owned()),
+            ..Default::default()
+        },
+    );
+    ux_row.worktree_branch = Some("main".to_owned());
+
+    let (mut early_row, early_agent) = inbox_fixture_agent(
+        "early-flare",
+        6,
+        "claude",
+        "early-flare",
+        AgentStatus::Success,
+        false,
+        inbox_hours_ago(now, 1),
+        AgentCard {
+            description: Some("palette pop-up brief".to_owned()),
+            ..Default::default()
+        },
+    );
+    early_row.worktree_branch = Some("main".to_owned());
+
+    let (mut open_row, open_agent) = inbox_fixture_agent(
+        "open-river",
+        7,
+        "claude",
+        "open-river",
+        AgentStatus::Idle,
+        false,
+        inbox_hours_ago(now, 2),
+        AgentCard {
+            description: Some("stage the file split".to_owned()),
+            ..Default::default()
+        },
+    );
+    open_row.worktree_branch = Some("main".to_owned());
+
+    let (mut stable_row, stable_agent) = inbox_fixture_agent(
+        "stable-module",
+        8,
+        "claude",
+        "stable-module",
+        AgentStatus::Sleeping,
+        false,
+        inbox_mins_ago(now, 49),
+        AgentCard {
+            description: Some("wakes when pr[target-pruned]".to_owned()),
+            ..Default::default()
+        },
+    );
+    stable_row.worktree_branch = Some("main".to_owned());
+
+    let sh_row = inbox_fixture_process(
+        "proc-sh",
+        9,
+        "sh",
+        &root,
+        inbox_mins_ago(now, 15),
+        ProcessState::Idle,
+    );
+
+    let (mut tidy_row, tidy_agent) = inbox_fixture_agent(
+        "tidy-valley",
+        10,
+        "claude",
+        "tidy-valley",
+        AgentStatus::Waiting,
+        false,
+        inbox_mins_ago(now, 11),
+        AgentCard {
+            description: Some("cli engine debt".to_owned()),
+            delegated_wait: Some(DelegatedWait {
+                child_id: "explore-3".to_owned(),
+                kind: AgentKind::new_unchecked("claude"),
+                handle: "explore-3".to_owned(),
+                pane: None,
+                start: DelegatedWaitStart::Unknown,
+                detail: None,
+                own_turn_running: false,
+            }),
+            ..Default::default()
+        },
+    );
+    tidy_row.worktree_path = Some(wt_engine.display().to_string());
+    tidy_row.worktree_branch = Some("engine-dedup".to_owned());
+
+    let (mut kind_row, kind_agent) = inbox_fixture_agent(
+        "kind-cloud",
+        11,
+        "claude",
+        "kind-cloud",
+        AgentStatus::Paused,
+        true,
+        inbox_mins_ago(now, 6),
+        AgentCard {
+            turn_error_label: Some("usage limit; resets 14:00".to_owned()),
+            description: Some("pause test".to_owned()),
+            ..Default::default()
+        },
+    );
+    kind_row.worktree_path = Some(wt_stage.display().to_string());
+    kind_row.worktree_branch = Some("stage-file".to_owned());
+
+    let (mut deft_row, deft_agent) = inbox_fixture_agent(
+        "deft-forge",
+        12,
+        "codex",
+        "deft-forge",
+        AgentStatus::Idle,
+        false,
+        inbox_hours_ago(now, 3),
+        AgentCard {
+            description: Some("ralph schema".to_owned()),
+            ..Default::default()
+        },
+    );
+    deft_row.worktree_path = Some(wt_stage.display().to_string());
+    deft_row.worktree_branch = Some("stage-file".to_owned());
+
+    let (mut coder_row, mut coder_agent) = inbox_fixture_agent(
+        "coder",
+        13,
+        "claude",
+        "coder",
+        AgentStatus::Running,
+        false,
+        now,
+        AgentCard {
+            description: Some("m2 palette seams".to_owned()),
+            team: Some("forge".to_owned()),
+            ..Default::default()
+        },
+    );
+    coder_row.worktree_path = Some(wt_seams.display().to_string());
+    coder_row.worktree_branch = Some("palette-seams".to_owned());
+    coder_agent.team = Some("forge".to_owned());
+    coder_agent.role = Some("coder".to_owned());
+
+    let (mut scout_row, mut scout_agent) = inbox_fixture_agent(
+        "scout",
+        14,
+        "claude",
+        "scout",
+        AgentStatus::Idle,
+        false,
+        inbox_mins_ago(now, 12),
+        AgentCard {
+            description: Some("map draft.rs callers".to_owned()),
+            team: Some("forge".to_owned()),
+            ..Default::default()
+        },
+    );
+    scout_row.worktree_path = Some(wt_seams.display().to_string());
+    scout_row.worktree_branch = Some("palette-seams".to_owned());
+    scout_agent.team = Some("forge".to_owned());
+    scout_agent.role = Some("scout".to_owned());
+
+    let (mut hardy_row, hardy_agent) = inbox_fixture_agent(
+        "hardy-badge",
+        15,
+        "codex",
+        "hardy-badge",
+        AgentStatus::Idle,
+        false,
+        inbox_hours_ago(now, 48),
+        AgentCard {
+            description: Some("ralph usable".to_owned()),
+            ..Default::default()
+        },
+    );
+    hardy_row.worktree_path = Some(wt_account.display().to_string());
+    hardy_row.worktree_branch = Some("account-facts".to_owned());
+
+    let mut g_main = inbox_fixture_group(
+        "root",
+        "main",
+        Some("main"),
+        SidebarWorktreeKind::Worktree,
+        true,
+        vec![
+            level_row, witty_row, ux_row, sure_row, even_row, early_row, open_row, stable_row,
+            sh_row,
+        ],
+    );
+    g_main.place = Some(SidebarPlace {
+        path: root.clone(),
+        foreign: false,
+    });
+    g_main.ci = Some(WorktreeCi::Passing);
+
+    let mut g_engine = inbox_fixture_group(
+        "channel:engine-dedup",
+        "engine-dedup",
+        Some("engine-dedup"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![tidy_row],
+    );
+    g_engine.place = Some(SidebarPlace {
+        path: wt_engine.clone(),
+        foreign: false,
+    });
+
+    let mut g_stage = inbox_fixture_group(
+        "channel:stage-file",
+        "stage-file",
+        Some("stage-file"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![kind_row, deft_row],
+    );
+    g_stage.place = Some(SidebarPlace {
+        path: wt_stage.clone(),
+        foreign: false,
+    });
+    g_stage.ci = Some(WorktreeCi::Passing);
+    g_stage.pr_number = Some(2146);
+    g_stage.pr_state = Some(WorktreePrState::Open);
+
+    let mut g_seams = inbox_fixture_group(
+        "channel:palette-seams",
+        "palette-seams",
+        Some("palette-seams"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![coder_row, scout_row],
+    );
+    g_seams.place = Some(SidebarPlace {
+        path: wt_seams.clone(),
+        foreign: false,
+    });
+    g_seams.team = Some("forge".to_owned());
+    g_seams.ci = Some(WorktreeCi::Pending);
+    g_seams.pr_number = Some(2231);
+    g_seams.pr_state = Some(WorktreePrState::Open);
+
+    let mut g_compact = inbox_fixture_group(
+        "channel:compact-strand",
+        "compact-strand",
+        Some("compact-strand"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        Vec::new(),
+    );
+    g_compact.place = Some(SidebarPlace {
+        path: wt_compact.clone(),
+        foreign: false,
+    });
+    g_compact.ci = Some(WorktreeCi::Failing);
+    g_compact.pr_number = Some(2149);
+    g_compact.pr_state = Some(WorktreePrState::Open);
+    g_compact.pr_conflicting = true;
+
+    let mut g_account = inbox_fixture_group(
+        "channel:account-facts",
+        "account-facts",
+        Some("account-facts"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![hardy_row],
+    );
+    g_account.place = Some(SidebarPlace {
+        path: wt_account.clone(),
+        foreign: false,
+    });
+    g_account.inactive = Some(SidebarInactive::Landed);
+    g_account.landed = Some(true);
+    g_account.ci = Some(WorktreeCi::Passing);
+    g_account.pr_number = Some(2140);
+    g_account.pr_state = Some(WorktreePrState::Merged);
+
+    let mut channels = BTreeMap::new();
+    channels.insert(wt_engine, "engine-dedup".to_owned());
+    channels.insert(wt_stage, "stage-file".to_owned());
+    channels.insert(wt_seams, "palette-seams".to_owned());
+    channels.insert(wt_compact, "compact-strand".to_owned());
+    channels.insert(wt_account, "account-facts".to_owned());
+
+    let ws = WorkspaceId::from_project_root(&root);
+    let mut snap = SidebarSnapshot::build_with_agents(
+        ws,
+        vec![
+            level_agent,
+            witty_agent,
+            ux_agent,
+            sure_agent,
+            even_agent,
+            early_agent,
+            open_agent,
+            stable_agent,
+            tidy_agent,
+            kind_agent,
+            deft_agent,
+            coder_agent,
+            scout_agent,
+            hardy_agent,
+        ],
+        now,
+    );
+    snap.project_root = Some(root);
+    snap.worktree_channels = channels;
+    snap.worktree_groups = vec![g_main, g_engine, g_stage, g_seams, g_compact, g_account].into();
+    snap
+}
+
+fn inbox_state(snap: &SidebarSnapshot, opener: Option<PaneId>, now: Timestamp) -> PaletteState {
+    let mut state = PaletteState::new(Mode::Cards, opener, SESSION);
+    state.refresh_room_at(
+        room_roster_with_root_at(snap, snap.project_root.as_deref(), now),
+        true,
+        now,
+    );
+    state
+}
+
+fn build_agents_inbox() -> PaletteState {
+    let now = inbox_fixture_now();
+    let snap = inbox_room_snapshot(now);
+    inbox_state(&snap, Some(pane(1)), now)
+}
+
+fn build_agents_inbox_permission() -> PaletteState {
+    let mut state = build_agents_inbox();
+    select_label(&mut state, "@level-kernel");
+    state
+}
+
+fn build_agents_inbox_nav() -> PaletteState {
+    let mut state = build_agents_inbox_permission();
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state
+}
+
+fn build_agents_inbox_none() -> PaletteState {
+    let now = inbox_fixture_now();
+    let root = PathBuf::from("/workspace/main");
+    let wt_stage = PathBuf::from("/workspace/worktrees/stage-file");
+    let wt_seams = PathBuf::from("/workspace/worktrees/palette-seams");
+
+    let (mut ux_row, ux_agent) = inbox_fixture_agent(
+        "ux-palette-r4",
+        1,
+        "claude",
+        "ux-palette-r4",
+        AgentStatus::Running,
+        false,
+        now,
+        AgentCard {
+            description: Some("palette UX round 4".to_owned()),
+            ..Default::default()
+        },
+    );
+    ux_row.worktree_branch = Some("main".to_owned());
+
+    let (mut early_row, early_agent) = inbox_fixture_agent(
+        "early-flare",
+        6,
+        "claude",
+        "early-flare",
+        AgentStatus::Success,
+        false,
+        inbox_hours_ago(now, 1),
+        AgentCard {
+            description: Some("palette pop-up brief".to_owned()),
+            ..Default::default()
+        },
+    );
+    early_row.worktree_branch = Some("main".to_owned());
+
+    let (mut open_row, open_agent) = inbox_fixture_agent(
+        "open-river",
+        7,
+        "claude",
+        "open-river",
+        AgentStatus::Idle,
+        false,
+        inbox_hours_ago(now, 2),
+        AgentCard {
+            description: Some("stage the file split".to_owned()),
+            ..Default::default()
+        },
+    );
+    open_row.worktree_branch = Some("main".to_owned());
+
+    let (mut stable_row, stable_agent) = inbox_fixture_agent(
+        "stable-module",
+        8,
+        "claude",
+        "stable-module",
+        AgentStatus::Sleeping,
+        false,
+        inbox_mins_ago(now, 49),
+        AgentCard {
+            description: Some("wakes when pr[target-pruned]".to_owned()),
+            ..Default::default()
+        },
+    );
+    stable_row.worktree_branch = Some("main".to_owned());
+
+    let sh_row = inbox_fixture_process(
+        "proc-sh",
+        9,
+        "sh",
+        &root,
+        inbox_mins_ago(now, 15),
+        ProcessState::Idle,
+    );
+
+    let (mut deft_row, deft_agent) = inbox_fixture_agent(
+        "deft-forge",
+        12,
+        "codex",
+        "deft-forge",
+        AgentStatus::Idle,
+        false,
+        inbox_hours_ago(now, 3),
+        AgentCard {
+            description: Some("ralph schema".to_owned()),
+            ..Default::default()
+        },
+    );
+    deft_row.worktree_path = Some(wt_stage.display().to_string());
+    deft_row.worktree_branch = Some("stage-file".to_owned());
+
+    let (mut coder_row, mut coder_agent) = inbox_fixture_agent(
+        "coder",
+        13,
+        "claude",
+        "coder",
+        AgentStatus::Running,
+        false,
+        now,
+        AgentCard {
+            description: Some("m2 palette seams".to_owned()),
+            team: Some("forge".to_owned()),
+            ..Default::default()
+        },
+    );
+    coder_row.worktree_path = Some(wt_seams.display().to_string());
+    coder_row.worktree_branch = Some("palette-seams".to_owned());
+    coder_agent.team = Some("forge".to_owned());
+    coder_agent.role = Some("coder".to_owned());
+
+    let (mut scout_row, mut scout_agent) = inbox_fixture_agent(
+        "scout",
+        14,
+        "claude",
+        "scout",
+        AgentStatus::Idle,
+        false,
+        inbox_mins_ago(now, 12),
+        AgentCard {
+            description: Some("map draft.rs callers".to_owned()),
+            team: Some("forge".to_owned()),
+            ..Default::default()
+        },
+    );
+    scout_row.worktree_path = Some(wt_seams.display().to_string());
+    scout_row.worktree_branch = Some("palette-seams".to_owned());
+    scout_agent.team = Some("forge".to_owned());
+    scout_agent.role = Some("scout".to_owned());
+
+    let mut g_main = inbox_fixture_group(
+        "root",
+        "main",
+        Some("main"),
+        SidebarWorktreeKind::Worktree,
+        true,
+        vec![ux_row, early_row, open_row, stable_row, sh_row],
+    );
+    g_main.place = Some(SidebarPlace {
+        path: root.clone(),
+        foreign: false,
+    });
+    g_main.ci = Some(WorktreeCi::Passing);
+
+    let mut g_stage = inbox_fixture_group(
+        "channel:stage-file",
+        "stage-file",
+        Some("stage-file"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![deft_row],
+    );
+    g_stage.place = Some(SidebarPlace {
+        path: wt_stage.clone(),
+        foreign: false,
+    });
+    g_stage.ci = Some(WorktreeCi::Passing);
+    g_stage.pr_number = Some(2146);
+    g_stage.pr_state = Some(WorktreePrState::Open);
+
+    let mut g_seams = inbox_fixture_group(
+        "channel:palette-seams",
+        "palette-seams",
+        Some("palette-seams"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![coder_row, scout_row],
+    );
+    g_seams.place = Some(SidebarPlace {
+        path: wt_seams.clone(),
+        foreign: false,
+    });
+    g_seams.team = Some("forge".to_owned());
+    g_seams.ci = Some(WorktreeCi::Pending);
+    g_seams.pr_number = Some(2231);
+    g_seams.pr_state = Some(WorktreePrState::Open);
+
+    let mut channels = BTreeMap::new();
+    channels.insert(wt_stage, "stage-file".to_owned());
+    channels.insert(wt_seams, "palette-seams".to_owned());
+
+    let ws = WorkspaceId::from_project_root(&root);
+    let mut snap = SidebarSnapshot::build_with_agents(
+        ws,
+        vec![
+            ux_agent,
+            early_agent,
+            open_agent,
+            stable_agent,
+            deft_agent,
+            coder_agent,
+            scout_agent,
+        ],
+        now,
+    );
+    snap.project_root = Some(root);
+    snap.worktree_channels = channels;
+    snap.worktree_groups = vec![g_main, g_stage, g_seams].into();
+    inbox_state(&snap, Some(pane(1)), now)
+}
+
+fn build_agents_inbox_opener_waits() -> PaletteState {
+    let now = inbox_fixture_now();
+    let snap = inbox_room_snapshot(now);
+    inbox_state(&snap, Some(pane(10)), now)
+}
+
+fn build_agents_filter_team() -> PaletteState {
+    let mut state = build_agents_inbox();
+    state.set_query("forge".to_owned());
+    select_label(&mut state, "@coder");
+    state
+}
+
+fn build_agents_scope_all() -> PaletteState {
+    let mut state = build_agents_inbox();
+    state.set_query("#".to_owned());
+    state
+}
+
+fn build_agents_scope_filtered() -> PaletteState {
+    let mut state = build_agents_inbox();
+    state.set_query("#pal".to_owned());
+    state
+}
+
+fn build_agents_rowless() -> PaletteState {
+    let mut state = build_agents_inbox();
+    let idx = state
+        .entries()
+        .iter()
+        .position(|entry| entry.rowless_group.as_deref() == Some("channel:compact-strand"))
+        .expect("compact-strand rowless entry");
+    state.selected = idx;
+    state
+}
+
+fn build_agents_paused_unread() -> PaletteState {
+    let mut state = build_agents_inbox();
+    select_label(&mut state, "@kind-cloud");
+    state
+}
+
+fn build_agents_process_stuck() -> PaletteState {
+    let now = inbox_fixture_now();
+    let root = PathBuf::from("/workspace/main");
+    let (mut ux_row, ux_agent) = inbox_fixture_agent(
+        "ux-palette-r4",
+        1,
+        "claude",
+        "ux-palette-r4",
+        AgentStatus::Running,
+        false,
+        now,
+        AgentCard {
+            description: Some("palette UX round 4".to_owned()),
+            ..Default::default()
+        },
+    );
+    ux_row.worktree_branch = Some("main".to_owned());
+    let stuck_sh = inbox_fixture_process(
+        "proc-sh",
+        9,
+        "sh",
+        &root,
+        inbox_mins_ago(now, 15),
+        ProcessState::Stuck,
+    );
+    let mut g_main = inbox_fixture_group(
+        "root",
+        "main",
+        Some("main"),
+        SidebarWorktreeKind::Worktree,
+        true,
+        vec![ux_row, stuck_sh],
+    );
+    g_main.place = Some(SidebarPlace {
+        path: root.clone(),
+        foreign: false,
+    });
+    g_main.ci = Some(WorktreeCi::Passing);
+    let ws = WorkspaceId::from_project_root(&root);
+    let mut snap = SidebarSnapshot::build_with_agents(ws, vec![ux_agent], now);
+    snap.project_root = Some(root);
+    snap.worktree_groups = vec![g_main].into();
+    let mut state = inbox_state(&snap, Some(pane(1)), now);
+    select_label(&mut state, "sh");
+    state
+}
+
+fn build_agents_headers_dropped() -> PaletteState {
+    build_agents_inbox()
 }
 
 fn build_commands_target() -> PaletteState {

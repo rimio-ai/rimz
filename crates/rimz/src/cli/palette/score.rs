@@ -49,8 +49,11 @@ pub(super) enum CardField {
     Name,
     Kind,
     Worktree,
+    Team,
+    Role,
     Branch,
     Pr,
+    RowDescription,
     Description,
 }
 
@@ -326,6 +329,13 @@ pub(super) fn score_card(query: &str, card: &Candidate) -> Option<FieldMatch<Car
         .pr
         .map(|number| format!("#{number}"))
         .unwrap_or_default();
+    let team = card.team.as_deref().unwrap_or("");
+    let role = card.role.as_deref().unwrap_or("");
+    let row_desc = if card.row_description == card.description {
+        ""
+    } else {
+        card.row_description.as_str()
+    };
     score_fields(
         query,
         &[
@@ -337,8 +347,11 @@ pub(super) fn score_card(query: &str, card: &Candidate) -> Option<FieldMatch<Car
                 FieldKind::Identity,
                 card.worktree.as_str(),
             ),
+            (CardField::Team, FieldKind::Identity, team),
+            (CardField::Role, FieldKind::Identity, role),
             (CardField::Branch, FieldKind::Identity, card.branch.as_str()),
             (CardField::Pr, FieldKind::Identity, pr.as_str()),
+            (CardField::RowDescription, FieldKind::Prose, row_desc),
             (
                 CardField::Description,
                 FieldKind::Prose,

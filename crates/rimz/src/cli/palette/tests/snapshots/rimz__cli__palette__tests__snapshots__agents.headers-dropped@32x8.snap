@@ -1,0 +1,12 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands
+ █                           16
+▶? @tidy-valley           ~11m
+ ? @level-kernel            4m
+ ! @witty-lens              9m
+ ✓ @sure-vista             18m ↓
+ #engine-dedup · branch engine-…
+ $ rimz pane focus @tidy-valley

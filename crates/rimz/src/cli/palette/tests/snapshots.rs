@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
-use rimz::config::ThemeConfig;
-use rimz::theme::{Palette, resolve_provider_brand};
+use rimz::config::{AnimationRole, ThemeConfig};
+use rimz::store::snapshot::{WorktreeCi, WorktreeMarker};
+use rimz::theme::{Palette, resolve_provider_brand, status_head_tone};
 
 use super::fixtures::{
     FIXTURES, FixtureSize, PaletteFixture, buffer_text, export_fixture_ansi_frames,
@@ -45,9 +46,9 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 121);
+    assert_eq!(FIXTURES.len(), 133);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 121);
+    assert_eq!(unique.len(), 133);
 
     let mut expected_pairs: HashSet<(&str, &str)> = HashSet::new();
     let mut expected_snaps: HashSet<String> = HashSet::new();
@@ -66,7 +67,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 176);
+    assert_eq!(expected_pairs.len(), 191);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -126,8 +127,7 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(inactive_cell.bg, Color::Reset);
         }
 
-        // Row 4 is selected (@level-kernel, index 1, after top rule on row 2).
-        let sel_y = 4;
+        let sel_y = 6;
         assert_eq!(buf[(0, sel_y)].symbol(), "▶");
         let handle_x = find_substring_x(&buf, sel_y, "@level-kernel");
         let desc_x = find_substring_x(&buf, sel_y, "palette overhaul");
@@ -138,9 +138,7 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(buf[(0, sel_y)].fg, selection);
             assert_eq!(buf[(handle_x, sel_y)].fg, selection);
             assert_eq!(buf[(desc_x, sel_y)].fg, muted);
-            // Unselected row 3 has Reset background.
-            assert_eq!(buf[(0, 3)].bg, Color::Reset);
-            // Enabled footer command uses accent.
+            assert_eq!(buf[(0, 5)].bg, Color::Reset);
             let footer_x = find_substring_x(&buf, 29, "$ rimz");
             assert_eq!(buf[(footer_x, 29)].fg, accent);
         }
@@ -1101,6 +1099,100 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(team_plan[(tplan_star_x, tplan_star_y)].fg, accent);
             let tplan_footer_x = find_substring_x(&team_plan, 29, "$ rimz teams launch forge");
             assert_eq!(team_plan[(tplan_footer_x, 29)].fg, accent);
+        }
+    }
+
+    let body = tui_color(palette.body());
+    let wait_fg = tui_color(status_head_tone(AnimationRole::Waiting, &palette).unwrap());
+    let fail_fg = tui_color(status_head_tone(AnimationRole::Failed, &palette).unwrap());
+    let done_fg = tui_color(status_head_tone(AnimationRole::Success, &palette).unwrap());
+    let paused_fg = tui_color(status_head_tone(AnimationRole::Paused, &palette).unwrap());
+    let work_fg = tui_color(status_head_tone(AnimationRole::Working, &palette).unwrap());
+    let sleep_fg = tui_color(status_head_tone(AnimationRole::Sleeping, &palette).unwrap());
+    let ci_pass_fg = tui_color(WorktreeCi::Passing.tone(&palette));
+    let pr_conflict_fg = tui_color(WorktreeMarker::PrConflict.tone(&palette));
+
+    for no_color in [false, true] {
+        let inbox = render_fixture_buffer(fixture("agents.inbox"), FixtureSize::L, no_color);
+        let stuck =
+            render_fixture_buffer(fixture("agents.process-stuck"), FixtureSize::S, no_color);
+        let rowless = render_fixture_buffer(fixture("agents.rowless"), FixtureSize::L, no_color);
+        let scope = render_fixture_buffer(fixture("agents.scope-all"), FixtureSize::L, no_color);
+        if no_color {
+            assert_all_reset(&inbox);
+            assert_all_reset(&stuck);
+            assert_all_reset(&rowless);
+            assert_all_reset(&scope);
+        }
+
+        let left_row = |buf: &Buffer, needle: &str| {
+            (3..buf.area.height)
+                .find(|&y| {
+                    let line = row_text(buf, y);
+                    line.split('│')
+                        .next()
+                        .is_some_and(|left| left.contains(needle))
+                })
+                .unwrap_or_else(|| panic!("missing {needle:?} in list"))
+        };
+
+        let needs_y = left_row(&inbox, "NEEDS YOU");
+        let tidy_y = left_row(&inbox, "@tidy-valley");
+        let level_y = left_row(&inbox, "@level-kernel");
+        let witty_y = left_row(&inbox, "@witty-lens");
+        let sure_y = left_row(&inbox, "@sure-vista");
+        let kind_y = left_row(&inbox, "@kind-cloud");
+        let ux_y = left_row(&inbox, "@ux-palette-r4");
+        let open_y = left_row(&inbox, "@open-river");
+        let sleep_y = left_row(&inbox, "@stable-module");
+        let engine_y = left_row(&inbox, "engine-dedup");
+        let main_y = left_row(&inbox, "⑂ main");
+        let compact_y = left_row(&inbox, "compact-strand");
+
+        let level_hx = find_substring_x(&inbox, level_y, "@level-kernel");
+        assert!(inbox[(level_hx, level_y)].modifier.contains(Modifier::BOLD));
+        let ux_hx = find_substring_x(&inbox, ux_y, "@ux-palette-r4");
+        assert!(!inbox[(ux_hx, ux_y)].modifier.contains(Modifier::BOLD));
+
+        let stuck_y = (2..stuck.area.height)
+            .find(|&y| row_text(&stuck, y).contains("! sh"))
+            .expect("stuck process row");
+        assert!(stuck[(1, stuck_y)].modifier.contains(Modifier::BOLD));
+
+        if !no_color {
+            let needs_x = find_substring_x(&inbox, needs_y, "NEEDS YOU");
+            assert!(inbox[(needs_x, needs_y)].modifier.contains(Modifier::BOLD));
+            assert_eq!(inbox[(needs_x, needs_y)].fg, muted);
+            let count_x = find_substring_x(&inbox, needs_y, " 3 ");
+            assert_eq!(inbox[(count_x + 1, needs_y)].fg, faint);
+
+            assert_eq!(inbox[(1, tidy_y)].fg, wait_fg);
+            assert_eq!(inbox[(1, tidy_y)].bg, selection_bg);
+            assert_eq!(inbox[(1, level_y)].fg, wait_fg);
+            assert_eq!(inbox[(1, witty_y)].fg, fail_fg);
+            assert_eq!(inbox[(1, sure_y)].fg, done_fg);
+            assert_eq!(inbox[(1, kind_y)].fg, paused_fg);
+            assert_eq!(inbox[(1, ux_y)].fg, work_fg);
+            assert_eq!(inbox[(1, open_y)].fg, body);
+            assert_eq!(inbox[(1, sleep_y)].fg, sleep_fg);
+
+            let fallback_x = find_substring_x(&inbox, tidy_y, "~11m");
+            assert_eq!(inbox[(fallback_x, tidy_y)].fg, muted);
+            let observed_x = find_substring_x(&inbox, level_y, "4m");
+            assert_eq!(inbox[(observed_x, level_y)].fg, body);
+
+            let above_x = find_substring_x(&inbox, engine_y, "1 above");
+            assert_eq!(inbox[(above_x, engine_y)].fg, faint);
+            let ci_x = find_substring_x(&inbox, main_y, "✓");
+            assert_eq!(inbox[(ci_x, main_y)].fg, ci_pass_fg);
+            let conflict_x = find_substring_x(&inbox, compact_y, "↯ conflict");
+            assert_eq!(inbox[(conflict_x, compact_y)].fg, pr_conflict_fg);
+
+            assert_eq!(stuck[(1, stuck_y)].fg, alarm);
+            let rowless_footer_x = find_substring_x(&rowless, 29, "opens New in compact-strand");
+            assert_eq!(rowless[(rowless_footer_x, 29)].fg, muted);
+            let sigil_x = find_substring_x(&scope, 1, "#");
+            assert_eq!(scope[(sigil_x, 1)].fg, accent);
         }
     }
 }

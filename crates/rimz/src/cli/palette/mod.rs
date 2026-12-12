@@ -56,7 +56,7 @@ use launch::{
 use model::{
     Action, CONTINUE_FOCUS_POLL_INTERVAL, ChildOutcome, ContinueFocusDecision, Effect, KeyOutcome,
     LaunchChildOutcome, Notice, NoticeTone, PaletteState, RevalidationDecision, RevalidationTick,
-    RoomRoster, command_line, room_roster_with_root,
+    RoomRoster, command_line, room_roster_with_root_at,
 };
 use new_draft::{LaunchingSummary, PreviewEnv, PreviewRequest, PreviewWorker, has_extra_flag};
 use plan::{ExplainChildOutcome, RunningExplain};
@@ -853,6 +853,7 @@ fn run_terminal(
             }
         }
         driver.mark_dirty(state.tick_preview_resolving(now));
+        driver.mark_dirty(state.tick_ages(Timestamp::now()));
         match state.tick_revalidation(now) {
             RevalidationTick::Idle | RevalidationTick::Waiting => {}
             RevalidationTick::Redraw => driver.mark_dirty(true),
@@ -1084,9 +1085,11 @@ fn refresh(
     }
     match reader.read_with_config(ctx.store.paths(), MachineConfig::load_settings_lenient()) {
         Ok(snapshot) => {
-            let changed = state.refresh_room(
-                room_roster_with_root(&snapshot, Some(&ctx.workspace.project_root)),
+            let now = Timestamp::now();
+            let changed = state.refresh_room_at(
+                room_roster_with_root_at(&snapshot, Some(&ctx.workspace.project_root), now),
                 true,
+                now,
             );
             (changed, Some(Arc::new(snapshot)))
         }

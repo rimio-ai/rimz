@@ -1,9 +1,10 @@
 use jiff::Timestamp;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use rimz::agents::ModelCatalog;
-use rimz::store::snapshot::SidebarWorktreeKind;
+use rimz::config::GlyphRole;
+use rimz::store::snapshot::{InboxTier, SidebarWorktreeKind, WorktreeMarker};
 use unicode_width::UnicodeWidthStr;
 
 use super::{
@@ -18,6 +19,7 @@ use crate::cli::palette::launch::{
 use crate::cli::palette::model::{
     Candidate, CommandGroup, ContinueOutcomeState, Entry, LaunchAskState, LaunchRefusedState,
     ListMessageTone, MatchField, MatchHighlight, NewRowRef, NewSection, PaletteState, RoomGroup,
+    format_row_age,
 };
 use crate::cli::palette::picker::{ModelTag, PickerDisplayRow, PickerView};
 use crate::cli::palette::score::{
@@ -31,11 +33,15 @@ enum ListRow<'a> {
     },
     WorktreeHeader {
         group: &'a RoomGroup,
+        above_count: usize,
     },
     Agent {
         entry_idx: usize,
         card: &'a Candidate,
         highlight: Option<&'a MatchHighlight>,
+    },
+    RowlessGroup {
+        entry_idx: usize,
     },
     Command {
         entry_idx: usize,
@@ -72,6 +78,7 @@ impl ListRow<'_> {
     fn is_selected(&self, selected: usize) -> bool {
         match self {
             Self::Agent { entry_idx, .. }
+            | Self::RowlessGroup { entry_idx }
             | Self::Command { entry_idx, .. }
             | Self::Recent { entry_idx, .. }
             | Self::Profile { entry_idx, .. }
@@ -86,6 +93,7 @@ pub(super) fn render_list(
     area: Rect,
     state: &mut PaletteState,
     view: &FrameView<'_>,
+    compact_headers: bool,
     theme: &PaletteTheme,
 ) {
     let viewport_h = usize::from(area.height);
@@ -155,6 +163,7 @@ pub(super) fn render_list(
     }
 
     let selected = state.selected;
+    let now = state.now();
     render_viewport_rows(
         buf,
         area,
@@ -162,7 +171,9 @@ pub(super) fn render_list(
         scroll,
         theme,
         |row| row.is_selected(selected),
-        |buf, area, y, row, is_selected| render_row(buf, area, y, row, is_selected, theme),
+        |buf, area, y, row, is_selected| {
+            render_row(buf, area, y, row, is_selected, now, compact_headers, theme)
+        },
     );
     drop(rows);
     state.scroll = scroll;
@@ -232,36 +243,7 @@ fn build_rows<'a>(
     viewport_h: usize,
 ) -> Vec<ListRow<'a>> {
     match state.mode() {
-        Mode::Cards => {
-            let show_worktree_headers = state.worktree_scope_query().is_some() && viewport_h >= 6;
-            let mut rows = Vec::with_capacity(entries.len());
-            let mut current_group: Option<&str> = None;
-            let mut in_inactive = false;
-            for (entry_idx, entry) in entries.iter().enumerate() {
-                let Some(card) = state.card_by_id(&entry.id) else {
-                    continue;
-                };
-                if show_worktree_headers && current_group != Some(card.group_key.as_str()) {
-                    current_group = Some(card.group_key.as_str());
-                    if let Some(group) = state.group_by_key(&card.group_key) {
-                        if group.inactive && !in_inactive {
-                            in_inactive = true;
-                            rows.push(ListRow::Header {
-                                label: "INACTIVE".to_owned(),
-                                count: None,
-                            });
-                        }
-                        rows.push(ListRow::WorktreeHeader { group });
-                    }
-                }
-                rows.push(ListRow::Agent {
-                    entry_idx,
-                    card,
-                    highlight: entry.highlight.as_ref(),
-                });
-            }
-            rows
-        }
+        Mode::Cards => build_cards_rows(state, entries, viewport_h),
         Mode::Commands => {
             let mut rows = Vec::new();
             let mut current_group: Option<CommandGroup> = None;
@@ -281,6 +263,173 @@ fn build_rows<'a>(
         }
         Mode::New => build_new_rows(state, entries),
     }
+}
+
+fn build_cards_rows<'a>(
+    state: &'a PaletteState,
+    entries: &'a [Entry],
+    viewport_h: usize,
+) -> Vec<ListRow<'a>> {
+    let show_headers = viewport_h >= 6;
+    if !show_headers {
+        return entries
+            .iter()
+            .enumerate()
+            .filter_map(|(entry_idx, entry)| {
+                if entry.rowless_group.is_some() {
+                    Some(ListRow::RowlessGroup { entry_idx })
+                } else {
+                    state.card_by_id(&entry.id).map(|card| ListRow::Agent {
+                        entry_idx,
+                        card,
+                        highlight: entry.highlight.as_ref(),
+                    })
+                }
+            })
+            .collect();
+    }
+
+    if state.worktree_scope_query().is_some() {
+        let mut rows = Vec::with_capacity(entries.len() + 4);
+        let mut current_group: Option<&str> = None;
+        let mut in_inactive = false;
+        for (entry_idx, entry) in entries.iter().enumerate() {
+            let group_key = entry.rowless_group.as_deref().or_else(|| {
+                state
+                    .card_by_id(&entry.id)
+                    .map(|card| card.group_key.as_str())
+            });
+            if let Some(key) = group_key
+                && current_group != Some(key)
+            {
+                current_group = Some(key);
+                if let Some(group) = state.group_by_key(key) {
+                    if group.inactive && !in_inactive {
+                        in_inactive = true;
+                        rows.push(ListRow::Header {
+                            label: "INACTIVE".to_owned(),
+                            count: None,
+                        });
+                    }
+                    rows.push(ListRow::WorktreeHeader {
+                        group,
+                        above_count: 0,
+                    });
+                }
+            }
+            if entry.rowless_group.is_some() {
+                rows.push(ListRow::RowlessGroup { entry_idx });
+            } else if let Some(card) = state.card_by_id(&entry.id) {
+                rows.push(ListRow::Agent {
+                    entry_idx,
+                    card,
+                    highlight: entry.highlight.as_ref(),
+                });
+            }
+        }
+        return rows;
+    }
+
+    if !state.query.trim().is_empty() {
+        return entries
+            .iter()
+            .enumerate()
+            .filter_map(|(entry_idx, entry)| {
+                state.card_by_id(&entry.id).map(|card| ListRow::Agent {
+                    entry_idx,
+                    card,
+                    highlight: entry.highlight.as_ref(),
+                })
+            })
+            .collect();
+    }
+
+    let mut rows = Vec::with_capacity(entries.len() + state.groups().len() + 3);
+    let mut idx = 0usize;
+    let mut needs_rows = Vec::new();
+    while idx < entries.len() {
+        let Some(card) = state.card_by_id(&entries[idx].id) else {
+            break;
+        };
+        if card.inbox_key.tier() != InboxTier::NeedsYou {
+            break;
+        }
+        needs_rows.push(ListRow::Agent {
+            entry_idx: idx,
+            card,
+            highlight: entries[idx].highlight.as_ref(),
+        });
+        idx += 1;
+    }
+    rows.push(ListRow::Header {
+        label: "NEEDS YOU".to_owned(),
+        count: Some(needs_rows.len()),
+    });
+    rows.extend(needs_rows);
+
+    let mut unread_rows = Vec::new();
+    while idx < entries.len() {
+        let Some(card) = state.card_by_id(&entries[idx].id) else {
+            break;
+        };
+        if card.inbox_key.tier() != InboxTier::Unread {
+            break;
+        }
+        unread_rows.push(ListRow::Agent {
+            entry_idx: idx,
+            card,
+            highlight: entries[idx].highlight.as_ref(),
+        });
+        idx += 1;
+    }
+    if !unread_rows.is_empty() {
+        rows.push(ListRow::Header {
+            label: "UNREAD".to_owned(),
+            count: Some(unread_rows.len()),
+        });
+        rows.extend(unread_rows);
+    }
+
+    let tail_start = idx;
+    let mut emitted_inactive = false;
+    for target_inactive in [false, true] {
+        for group in state
+            .groups()
+            .iter()
+            .filter(|group| group.inactive == target_inactive)
+        {
+            let mut group_rows = Vec::new();
+            for (offset, entry) in entries[tail_start..].iter().enumerate() {
+                let entry_idx = tail_start + offset;
+                if entry.rowless_group.as_deref() == Some(group.key.as_str()) {
+                    group_rows.push(ListRow::RowlessGroup { entry_idx });
+                } else if let Some(card) = state.card_by_id(&entry.id)
+                    && card.group_key == group.key
+                {
+                    group_rows.push(ListRow::Agent {
+                        entry_idx,
+                        card,
+                        highlight: entry.highlight.as_ref(),
+                    });
+                }
+            }
+            let lifted = state.lifted_count_for_group(&group.key);
+            if group_rows.is_empty() && lifted == 0 {
+                continue;
+            }
+            if target_inactive && !emitted_inactive {
+                emitted_inactive = true;
+                rows.push(ListRow::Header {
+                    label: "INACTIVE".to_owned(),
+                    count: None,
+                });
+            }
+            let above_count = if group_rows.is_empty() { lifted } else { 0 };
+            rows.push(ListRow::WorktreeHeader { group, above_count });
+            rows.extend(group_rows);
+        }
+    }
+    rows
 }
 
 fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<ListRow<'a>> {
@@ -402,12 +551,18 @@ fn indices_for(highlight: Option<&MatchHighlight>, field: MatchField) -> &[usize
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "renders one list row with pre-resolved selection, clock, and layout flags"
+)]
 fn render_row(
     buf: &mut Buffer,
     area: Rect,
     y: u16,
     row: &ListRow<'_>,
     selected: bool,
+    now: Timestamp,
+    compact_headers: bool,
     theme: &PaletteTheme,
 ) {
     if selected {
@@ -441,8 +596,19 @@ fn render_row(
                 theme,
             );
         }
-        ListRow::WorktreeHeader { group } => {
-            render_worktree_header(buf, area, y, group, theme);
+        ListRow::WorktreeHeader { group, above_count } => {
+            render_worktree_header(buf, area, y, group, *above_count, compact_headers, theme);
+        }
+        ListRow::RowlessGroup { .. } => {
+            let row_style = if selected { primary_style } else { muted_style };
+            put_truncated(
+                buf,
+                new_content_x,
+                y,
+                new_content_w,
+                "no agents · ⏎ new agent here",
+                row_style,
+            );
         }
         ListRow::Command { entry, .. } => {
             let indices = indices_for(entry.highlight.as_ref(), MatchField::Command);
@@ -462,13 +628,12 @@ fn render_row(
         } => {
             render_agent_row(
                 buf,
-                content_x,
-                area.right() - 1,
+                area,
                 y,
-                content_w,
                 card,
                 *highlight,
                 selected,
+                now,
                 primary_style,
                 muted_style,
                 match_style,
@@ -557,28 +722,31 @@ fn render_row(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "renders one row with pre-resolved styles"
+    reason = "renders one row with pre-resolved styles and frame clock"
 )]
 fn render_agent_row(
     buf: &mut Buffer,
-    content_x: u16,
-    gutter_x: u16,
+    area: Rect,
     y: u16,
-    content_w: usize,
     card: &Candidate,
     highlight: Option<&MatchHighlight>,
     selected: bool,
-    primary_style: ratatui::style::Style,
-    muted_style: ratatui::style::Style,
-    match_style: ratatui::style::Style,
+    now: Timestamp,
+    primary_style: Style,
+    muted_style: Style,
+    match_style: Style,
     theme: &PaletteTheme,
 ) {
-    // Leave one blank column between the right-aligned status word and the scroll gutter.
-    let row_w = content_w.saturating_sub(1);
+    let (glyph, glyph_style) = theme.row_status_glyph_and_style(card.status_head, selected);
+    put_str(buf, area.x + 1, y, area.x + 2, glyph, glyph_style);
+
+    let content_x = area.x + 3;
+    let gutter_x = area.right() - 1;
     let right_x = gutter_x.saturating_sub(1);
-    let status_w = 7.min(row_w);
-    let rem = row_w.saturating_sub(status_w + 1);
-    let (handle_w, kind_w, desc_w) = if rem >= 28 {
+    let row_w = usize::from(right_x.saturating_sub(content_x));
+    let age_w = 4.min(row_w);
+    let rem = row_w.saturating_sub(age_w + 1);
+    let (handle_w, kind_w, desc_w) = if area.width >= 44 && rem >= 28 {
         (15, 7, rem - 24)
     } else if rem >= 23 {
         (15, 7, 0)
@@ -595,13 +763,18 @@ fn render_agent_row(
         .iter()
         .map(|&idx| idx + label_shift)
         .collect();
+    let handle_style = if card.unread {
+        primary_style.add_modifier(Modifier::BOLD)
+    } else {
+        primary_style
+    };
     put_highlighted(
         buf,
         content_x,
         y,
         handle_w,
         &primary_text,
-        primary_style,
+        handle_style,
         match_style,
         &label_indices,
     );
@@ -629,6 +802,28 @@ fn render_agent_row(
                 format!("#{}", card.worktree),
                 hl.indices.iter().map(|&idx| idx + 1).collect(),
             ),
+            Some(hl) if hl.field == MatchField::Card(CardField::Team) => {
+                match (card.team.as_deref(), card.role.as_deref()) {
+                    (Some(team), Some(role)) if !role.is_empty() => {
+                        (format!("{team} · {role}"), hl.indices.clone())
+                    }
+                    (Some(team), _) => (team.to_owned(), hl.indices.clone()),
+                    _ => (card.row_description.clone(), Vec::new()),
+                }
+            }
+            Some(hl) if hl.field == MatchField::Card(CardField::Role) => {
+                match (card.team.as_deref(), card.role.as_deref()) {
+                    (Some(team), Some(role)) if !team.is_empty() => {
+                        let shift = team.chars().count() + 3;
+                        (
+                            format!("{team} · {role}"),
+                            hl.indices.iter().map(|&idx| idx + shift).collect(),
+                        )
+                    }
+                    (_, Some(role)) => (role.to_owned(), hl.indices.clone()),
+                    _ => (card.row_description.clone(), Vec::new()),
+                }
+            }
             Some(hl) if hl.field == MatchField::Card(CardField::Branch) => (
                 format!("branch {}", card.branch),
                 hl.indices.iter().map(|&idx| idx + 7).collect(),
@@ -640,10 +835,13 @@ fn render_agent_row(
             Some(hl) if hl.field == MatchField::Card(CardField::Name) => {
                 (card.name.clone(), hl.indices.clone())
             }
-            Some(hl) if hl.field == MatchField::Card(CardField::Description) => {
-                (card.description.clone(), hl.indices.clone())
+            Some(hl) if hl.field == MatchField::Card(CardField::RowDescription) => {
+                description_excerpt(&card.row_description, &hl.indices, desc_w)
             }
-            _ => (card.description.clone(), Vec::new()),
+            Some(hl) if hl.field == MatchField::Card(CardField::Description) => {
+                description_excerpt(&card.description, &hl.indices, desc_w)
+            }
+            _ => (card.row_description.clone(), Vec::new()),
         };
         if !desc_text.is_empty() {
             put_highlighted(
@@ -659,10 +857,32 @@ fn render_agent_row(
         }
     }
 
-    if status_w > 0 {
-        let sw = UnicodeWidthStr::width(card.status.as_str()).min(status_w);
-        let sx = right_x.saturating_sub(sw as u16);
-        put_truncated(buf, sx, y, status_w, &card.status, muted_style);
+    if age_w > 0
+        && let Some((age_text, observed_wait)) = format_row_age(card.age_clock, now)
+    {
+        let age_style = if observed_wait {
+            primary_style
+        } else {
+            muted_style
+        };
+        let aw = UnicodeWidthStr::width(age_text.as_str()).min(age_w);
+        let ax = right_x.saturating_sub(aw as u16);
+        put_truncated(buf, ax, y, age_w, &age_text, age_style);
+    }
+}
+
+fn pr_marker_word(marker: WorktreeMarker) -> Option<&'static str> {
+    match marker {
+        WorktreeMarker::PrDequeued => Some("dequeued"),
+        WorktreeMarker::PrConflict => Some("conflict"),
+        WorktreeMarker::PrQueued => Some("queued"),
+        WorktreeMarker::PrOpen => Some("open"),
+        WorktreeMarker::PrMerged => Some("merged"),
+        WorktreeMarker::PrClosed => Some("closed"),
+        WorktreeMarker::Reconciling
+        | WorktreeMarker::TrunkMerged
+        | WorktreeMarker::TrunkPristine
+        | WorktreeMarker::TrunkDiverged => None,
     }
 }
 
@@ -671,23 +891,158 @@ fn render_worktree_header(
     area: Rect,
     y: u16,
     group: &RoomGroup,
+    above_count: usize,
+    compact_headers: bool,
     theme: &PaletteTheme,
 ) {
-    let prefix = if group.inactive {
-        "↩ "
-    } else {
-        match group.kind {
-            SidebarWorktreeKind::Worktree => "⑂ ",
-            SidebarWorktreeKind::Channel if group.worktree_backed => "⑂ ",
-            SidebarWorktreeKind::Channel => "# ",
-            SidebarWorktreeKind::Root | SidebarWorktreeKind::External => "",
+    let avail = usize::from(area.width).saturating_sub(3);
+    if avail == 0 {
+        return;
+    }
+
+    let prefix = match group.kind {
+        SidebarWorktreeKind::Root | SidebarWorktreeKind::External => None,
+        SidebarWorktreeKind::Channel if !group.worktree_backed => {
+            Some(format!("{} ", theme.glyph(GlyphRole::ChannelHash)))
+        }
+        SidebarWorktreeKind::Worktree | SidebarWorktreeKind::Channel => {
+            let role = if group.landed_glyph {
+                GlyphRole::WorktreeMerge
+            } else {
+                GlyphRole::WorktreeBranch
+            };
+            Some(format!("{} ", theme.glyph(role)))
         }
     };
-    let mut label = format!("{prefix}{}", group.label);
-    if let Some(pr) = group.pr_number {
-        label.push_str(&format!(" #{pr}"));
+    let qual = group
+        .label_qualifier
+        .as_deref()
+        .map(|text| format!(" · {text}"));
+    let team_text = group.team.as_deref().map(|team| format!(" · {team}"));
+    let ci_seg = group.ci.map(|ci| theme.worktree_ci_glyph_and_style(ci));
+    let pr_text = (!group.root_lane
+        && !matches!(
+            group.kind,
+            SidebarWorktreeKind::Root | SidebarWorktreeKind::External
+        ))
+    .then_some(group.pr_number)
+    .flatten()
+    .map(|n| format!(" #{n}"));
+
+    let right_above = (above_count > 0).then(|| (format!("{above_count} above"), theme.faint()));
+    let right_pr = if right_above.is_none()
+        && !group.root_lane
+        && !matches!(
+            group.kind,
+            SidebarWorktreeKind::Root | SidebarWorktreeKind::External
+        ) {
+        group.trunk_marker.and_then(|marker| {
+            let word = pr_marker_word(marker)?;
+            let (glyph, style) = theme.worktree_marker_glyph_and_style(marker);
+            Some((glyph, word, style))
+        })
+    } else {
+        None
+    };
+
+    let mut show_word = !compact_headers && right_pr.is_some();
+    let mut show_team = !compact_headers && team_text.is_some();
+    let mut show_pr = pr_text.is_some();
+    let mut show_ci = ci_seg.is_some();
+    let mut show_right = right_above.is_some() || right_pr.is_some();
+
+    let prefix_w = prefix.as_deref().map_or(0, UnicodeWidthStr::width);
+    let full_name_w = UnicodeWidthStr::width(group.label.as_str())
+        + qual.as_deref().map_or(0, UnicodeWidthStr::width);
+
+    let right_display = |show_right: bool, show_word: bool| -> Option<(String, Style)> {
+        if !show_right {
+            return None;
+        }
+        if let Some((text, style)) = &right_above {
+            return Some((text.clone(), *style));
+        }
+        right_pr.as_ref().map(|(glyph, word, style)| {
+            let text = if show_word {
+                format!("{glyph} {word}")
+            } else {
+                (*glyph).to_owned()
+            };
+            (text, *style)
+        })
+    };
+
+    let extra_w =
+        |show_team: bool, show_ci: bool, show_pr: bool, show_right: bool, show_word: bool| {
+            let mut w = prefix_w;
+            if show_team && let Some(team) = &team_text {
+                w += UnicodeWidthStr::width(team.as_str());
+            }
+            if show_ci && let Some((glyph, _)) = &ci_seg {
+                w += 1 + UnicodeWidthStr::width(*glyph);
+            }
+            if show_pr && let Some(pr) = &pr_text {
+                w += UnicodeWidthStr::width(pr.as_str());
+            }
+            if let Some((right, _)) = right_display(show_right, show_word) {
+                w += 1 + UnicodeWidthStr::width(right.as_str());
+            }
+            w
+        };
+
+    let fits_full = |show_team, show_ci, show_pr, show_right, show_word| {
+        full_name_w + extra_w(show_team, show_ci, show_pr, show_right, show_word) <= avail
+    };
+
+    if !fits_full(show_team, show_ci, show_pr, show_right, show_word) && show_word {
+        show_word = false;
     }
-    paint_header_row(buf, area, y, &label, None, theme);
+    if !fits_full(show_team, show_ci, show_pr, show_right, show_word) && show_team {
+        show_team = false;
+    }
+
+    let min_name_w = 4.min(full_name_w);
+    if min_name_w + extra_w(show_team, show_ci, show_pr, show_right, show_word) > avail && show_pr {
+        show_pr = false;
+    }
+    if min_name_w + extra_w(show_team, show_ci, show_pr, show_right, show_word) > avail && show_ci {
+        show_ci = false;
+    }
+    if min_name_w + extra_w(show_team, show_ci, show_pr, show_right, show_word) > avail
+        && show_right
+    {
+        show_right = false;
+    }
+
+    let right = right_display(show_right, show_word);
+    let fixed_w = extra_w(show_team, show_ci, show_pr, show_right, show_word);
+    let name_budget = avail.saturating_sub(fixed_w).min(full_name_w);
+
+    let mut x = area.x + 1;
+    let right_limit = area.right() - 1;
+    if let Some(prefix) = &prefix {
+        x = put_str(buf, x, y, right_limit, prefix, theme.muted());
+    }
+    let mut name_segs = vec![StyledSeg::plain(&group.label, theme.header())];
+    if let Some(qual) = &qual {
+        name_segs.push(StyledSeg::plain(qual, theme.faint()));
+    }
+    x = put_styled_segments(buf, x, y, name_budget, &name_segs, theme.header());
+    if show_team && let Some(team) = &team_text {
+        x = put_str(buf, x, y, right_limit, team, theme.faint());
+    }
+    if show_ci && let Some((glyph, style)) = &ci_seg {
+        x = put_str(buf, x, y, right_limit, " ", theme.muted());
+        x = put_str(buf, x, y, right_limit, glyph, *style);
+    }
+    if show_pr && let Some(pr) = &pr_text {
+        put_str(buf, x, y, right_limit, pr, theme.muted());
+    }
+    if let Some((text, style)) = right {
+        let rw = UnicodeWidthStr::width(text.as_str());
+        let rx = area.right().saturating_sub(2 + rw as u16);
+        put_str(buf, rx, y, right_limit, &text, style);
+    }
 }
 
 #[expect(

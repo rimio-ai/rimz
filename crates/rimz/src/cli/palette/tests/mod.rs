@@ -143,6 +143,7 @@ fn cards() -> Vec<Candidate> {
             kind: "codex".to_owned(),
             status: "running".to_owned(),
             description: "ship the popup".to_owned(),
+            row_description: "ship the popup".to_owned(),
             worktree: "feature".to_owned(),
             branch: "feature/keyboard".to_owned(),
             pr: Some(42),
@@ -150,6 +151,11 @@ fn cards() -> Vec<Candidate> {
             checkout: None,
             place: CardPlace::Unknown,
             cohort: None,
+            team: None,
+            status_head: status_head_from_str(true, "running"),
+            age_clock: RowAgeClock::None,
+            unread: false,
+            inbox_key: rest_inbox_key(id as usize),
         })
         .collect()
 }
@@ -2715,28 +2721,31 @@ fn wrap_lines_keeps_backticked_span_on_one_line_when_it_fits() {
 
 #[test]
 fn right_aligned_columns_leave_a_blank_column_before_scroll_gutter() {
-    // Build a 16-card Agents list at 60x16 so row 13 carries the bottom scroll marker `↓`.
+    let now = fixtures::fixture_now();
     let mut state = PaletteState::new(Mode::Cards, None, "room");
     let mut many = Vec::new();
     for id in 1..=16u32 {
         let mut card = cards().remove(0);
         card.id = id.to_string();
         card.label = format!("@agent-{id:02}");
-        card.status = "running".to_owned();
+        card.status = "idle".to_owned();
+        card.status_head = status_head_from_str(true, "idle");
+        card.age_clock = RowAgeClock::Activity(inbox_sub_hours(now, 2));
         many.push(card);
     }
     state.refresh(many, true);
+    state.tick_ages(now);
     let buf = fixtures::render_state_buffer(&mut state, 60, 16, true);
     assert_eq!(buf[(59, 13)].symbol(), "↓", "gutter col 59 holds ↓");
     assert_eq!(
         buf[(58, 13)].symbol(),
         " ",
-        "col 58 between status and scroll gutter must stay blank"
+        "col 58 between age and scroll gutter must stay blank"
     );
     let row_line: String = (0..60).map(|x| buf[(x, 13)].symbol()).collect();
     assert!(
-        row_line.ends_with("running ↓"),
-        "status must sit one column left of scroll gutter: {row_line:?}"
+        row_line.ends_with("2h ↓"),
+        "age must sit one column left of scroll gutter: {row_line:?}"
     );
 }
 
@@ -5419,6 +5428,7 @@ fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteS
             },
             status: "running".to_owned(),
             description: String::new(),
+            row_description: String::new(),
             worktree: wt.to_owned(),
             branch: if root {
                 "main".to_owned()
@@ -5444,6 +5454,11 @@ fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteS
                 }
             },
             cohort: None,
+            team: None,
+            status_head: status_head_from_str(agent, "running"),
+            age_clock: RowAgeClock::None,
+            unread: false,
+            inbox_key: rest_inbox_key(pane_num as usize),
         }
     };
     state.refresh(
@@ -6158,6 +6173,7 @@ fn repeat_launch_selects_matching_row_when_data_lands() {
             kind: "claude".to_owned(),
             status: "running".to_owned(),
             description: String::new(),
+            row_description: String::new(),
             worktree: "engine-dedup".to_owned(),
             branch: "engine-dedup".to_owned(),
             pr: None,
@@ -6168,6 +6184,11 @@ fn repeat_launch_selects_matching_row_when_data_lands() {
                 path: PathBuf::from("/workspace/worktrees/engine-dedup"),
             },
             cohort: None,
+            team: None,
+            status_head: status_head_from_str(true, "running"),
+            age_clock: RowAgeClock::None,
+            unread: false,
+            inbox_key: rest_inbox_key(0),
         }],
         true,
     );
@@ -6264,6 +6285,7 @@ fn repeat_retry_keeps_channel_record_verbatim_from_unmanaged_opener() {
             kind: "claude".to_owned(),
             status: "running".to_owned(),
             description: String::new(),
+            row_description: String::new(),
             worktree: "ext".to_owned(),
             branch: "main".to_owned(),
             pr: None,
@@ -6273,6 +6295,11 @@ fn repeat_retry_keeps_channel_record_verbatim_from_unmanaged_opener() {
                 path: PathBuf::from("/tmp/other"),
             },
             cohort: None,
+            team: None,
+            status_head: status_head_from_str(true, "running"),
+            age_clock: RowAgeClock::None,
+            unread: false,
+            inbox_key: rest_inbox_key(0),
         }],
         true,
     );
@@ -6383,6 +6410,7 @@ fn repeat_retry_keeps_root_record_when_opener_card_lands_after_prepare_repeat() 
         kind: "claude".to_owned(),
         status: "running".to_owned(),
         description: String::new(),
+        row_description: String::new(),
         worktree: "engine-dedup".to_owned(),
         branch: "engine-dedup".to_owned(),
         pr: None,
@@ -6393,6 +6421,11 @@ fn repeat_retry_keeps_root_record_when_opener_card_lands_after_prepare_repeat() 
             path: PathBuf::from("/workspace/worktrees/engine-dedup"),
         },
         cohort: None,
+        team: None,
+        status_head: status_head_from_str(true, "running"),
+        age_clock: RowAgeClock::None,
+        unread: false,
+        inbox_key: rest_inbox_key(0),
     };
 
     let recorded_plain: Vec<String> = ["agents", "launch", "brainstormer"]
@@ -6539,6 +6572,7 @@ fn repeat_pin_drops_on_query_edit_and_row_move_returning_to_normal_resolution() 
                 kind: "claude".to_owned(),
                 status: "running".to_owned(),
                 description: String::new(),
+                row_description: String::new(),
                 worktree: "engine-dedup".to_owned(),
                 branch: "engine-dedup".to_owned(),
                 pr: None,
@@ -6549,6 +6583,11 @@ fn repeat_pin_drops_on_query_edit_and_row_move_returning_to_normal_resolution() 
                     path: PathBuf::from("/workspace/worktrees/engine-dedup"),
                 },
                 cohort: None,
+                team: None,
+                status_head: status_head_from_str(true, "running"),
+                age_clock: RowAgeClock::None,
+                unread: false,
+                inbox_key: rest_inbox_key(0),
             }],
             true,
         );
@@ -7365,6 +7404,7 @@ fn root_lane_cards_and_reserved_root_name_follow_trunk_rename() {
             kind: "claude".to_owned(),
             status: "running".to_owned(),
             description: String::new(),
+            row_description: String::new(),
             worktree: worktree.to_owned(),
             branch: if worktree == rimz::ids::LaneName::TRUNK {
                 "main".to_owned()
@@ -7390,6 +7430,11 @@ fn root_lane_cards_and_reserved_root_name_follow_trunk_rename() {
                 },
             },
             cohort: None,
+            team: None,
+            status_head: status_head_from_str(true, "running"),
+            age_clock: RowAgeClock::None,
+            unread: false,
+            inbox_key: rest_inbox_key(pane_num),
         };
 
     let mut with_named_trees = setup();
@@ -9512,6 +9557,7 @@ fn idle_poll_ticks_skip_redraw_while_state_changes_and_events_redraw() {
         kind: "claude".to_owned(),
         status: "running".to_owned(),
         description: String::new(),
+        row_description: String::new(),
         worktree: "root".to_owned(),
         branch: "main".to_owned(),
         pr: None,
@@ -9522,6 +9568,11 @@ fn idle_poll_ticks_skip_redraw_while_state_changes_and_events_redraw() {
             path: PathBuf::from("/workspace/main"),
         },
         cohort: None,
+        team: None,
+        status_head: status_head_from_str(true, "running"),
+        age_clock: RowAgeClock::None,
+        unread: false,
+        inbox_key: rest_inbox_key(0),
     }];
     let changed = state.refresh(same_cards.clone(), true);
     assert!(changed);
@@ -11029,6 +11080,7 @@ fn picker_choices_across_row_kinds_and_draft_states_parse_ready_and_preview_ok()
                 kind: "claude".to_owned(),
                 status: "running".to_owned(),
                 description: String::new(),
+                row_description: String::new(),
                 worktree: "account-facts".to_owned(),
                 branch: "account-facts".to_owned(),
                 pr: None,
@@ -11039,6 +11091,11 @@ fn picker_choices_across_row_kinds_and_draft_states_parse_ready_and_preview_ok()
                     path: root.path().join("wt-account-facts"),
                 },
                 cohort: None,
+                team: None,
+                status_head: status_head_from_str(true, "running"),
+                age_clock: RowAgeClock::None,
+                unread: false,
+                inbox_key: rest_inbox_key(0),
             }],
             true,
         );
@@ -16807,6 +16864,7 @@ fn actions_test_card(
         | CardPlace::Worktree { path, .. }
         | CardPlace::OtherCheckout { path } => Some(path.clone()),
     };
+    let team = cohort.as_ref().map(|c| c.team.clone());
     Candidate {
         id: id.to_owned(),
         pane: Some(pane(pane_num)),
@@ -16821,6 +16879,7 @@ fn actions_test_card(
         kind: "claude".to_owned(),
         status: "running".to_owned(),
         description: "work on palette".to_owned(),
+        row_description: "work on palette".to_owned(),
         worktree: worktree.to_owned(),
         branch: worktree.to_owned(),
         pr: None,
@@ -16828,6 +16887,11 @@ fn actions_test_card(
         checkout,
         place,
         cohort,
+        team,
+        status_head: status_head_from_str(true, "running"),
+        age_clock: RowAgeClock::None,
+        unread: false,
+        inbox_key: rest_inbox_key(pane_num as usize),
     }
 }
 
@@ -19847,6 +19911,7 @@ fn team_cohort_card(pane_num: u32, team: &str, lane: &str, role: &str) -> Candid
         kind: "claude".to_owned(),
         status: "running".to_owned(),
         description: String::new(),
+        row_description: String::new(),
         worktree: lane.to_owned(),
         branch: lane.to_owned(),
         pr: None,
@@ -19863,6 +19928,11 @@ fn team_cohort_card(pane_num: u32, team: &str, lane: &str, role: &str) -> Candid
             live_ordinals: Vec::new(),
             live_count: 1,
         }),
+        team: Some(team.to_owned()),
+        status_head: status_head_from_str(true, "running"),
+        age_clock: RowAgeClock::None,
+        unread: false,
+        inbox_key: rest_inbox_key(pane_num as usize),
     }
 }
 
@@ -23787,5 +23857,1173 @@ fn hash_scope_filters_groups_by_name_branch_or_pr_whole_and_mode_worktrees_seeds
     assert_eq!(
         state.list_message().map(|msg| msg.text),
         Some("no matching worktree".to_owned())
+    );
+}
+
+fn inbox_agent_row(
+    handle: &str,
+    pane_num: u32,
+    kind: &str,
+    status: AgentStatus,
+    unread: bool,
+    last_activity: jiff::Timestamp,
+    mut card: AgentCard,
+) -> (SidebarRow, AgentState) {
+    card.handle = Some(handle.to_owned());
+    card.status = status;
+    let pane_ref: rimz::pane::PaneRef = serde_json::from_value(serde_json::json!({
+        "pane_id": pane(pane_num),
+        "session_name": "rimz-7552",
+    }))
+    .unwrap();
+    let row = SidebarRow {
+        id: handle.to_owned(),
+        name: kind.to_owned(),
+        pane: Some(pane_ref),
+        worktree_path: None,
+        checkout: None,
+        worktree_branch: None,
+        channel: None,
+        lane: None,
+        unread,
+        inactive: false,
+        archived: false,
+        attention_score: 0,
+        attention_at_ms: None,
+        last_activity,
+        card: RowCard::Agent(card.into()),
+    };
+    let mut agent = AgentState::stub(kind, handle, status);
+    agent.name = Some(handle.to_owned());
+    agent.name_explicit = true;
+    agent.last_activity = last_activity;
+    agent.last_seen = last_activity;
+    agent.waiting_since = (status == AgentStatus::Waiting).then_some(last_activity);
+    (row, agent)
+}
+
+fn inbox_snapshot(
+    root: PathBuf,
+    worktree_channels: std::collections::BTreeMap<PathBuf, String>,
+    agents: Vec<AgentState>,
+    worktree_groups: Vec<SidebarWorktreeGroup>,
+    now: jiff::Timestamp,
+) -> SidebarSnapshot {
+    let ws = rimz::ids::WorkspaceId::from_project_root(&root);
+    let mut snap = SidebarSnapshot::build_with_agents(ws, agents, now);
+    snap.project_root = Some(root);
+    snap.worktree_channels = worktree_channels;
+    snap.worktree_groups = worktree_groups.into();
+    snap
+}
+
+fn inbox_group(
+    key: &str,
+    label: &str,
+    branch: Option<&str>,
+    kind: rimz::store::snapshot::SidebarWorktreeKind,
+    root_lane: bool,
+    rows: Vec<SidebarRow>,
+) -> SidebarWorktreeGroup {
+    SidebarWorktreeGroup {
+        key: key.to_owned(),
+        label: label.to_owned(),
+        label_qualifier: None,
+        branch: branch.map(str::to_owned),
+        kind,
+        place: None,
+        team: None,
+        cohort_effort: None,
+        pipeline: None,
+        workflows: Vec::new(),
+        stalled_since: None,
+        status_counts: Vec::new(),
+        rows: rows.into(),
+        diff_added: None,
+        diff_removed: None,
+        commits_ahead: None,
+        commits_behind: None,
+        trunk: Some("main".to_owned()),
+        root_lane,
+        inactive: None,
+        clean: None,
+        landed: None,
+        trunk_sync: Some(rimz::store::snapshot::WorktreeTrunkSync::Diverged),
+        pr_state: None,
+        pr_queue: None,
+        pr_conflicting: false,
+        ci: None,
+        pr_number: None,
+        pr_url: None,
+        pr_stack: Default::default(),
+    }
+}
+
+fn inbox_sub_mins(now: jiff::Timestamp, mins: i64) -> jiff::Timestamp {
+    now.checked_sub(jiff::SignedDuration::from_mins(mins))
+        .unwrap()
+}
+
+fn inbox_sub_hours(now: jiff::Timestamp, hours: i64) -> jiff::Timestamp {
+    now.checked_sub(jiff::SignedDuration::from_hours(hours))
+        .unwrap()
+}
+
+fn inbox_test_snapshot(now: jiff::Timestamp) -> SidebarSnapshot {
+    use rimz::agents::{AskKind, DelegatedWait, DelegatedWaitStart, OpenAsk};
+    use rimz::ids::{AgentKind, AskId};
+    use rimz::store::snapshot::{
+        ProcessState, SidebarInactive, SidebarPlace, SidebarWorktreeKind, WorktreeCi,
+        WorktreePrState, WorktreeTrunkSync,
+    };
+
+    let root = PathBuf::from("/workspace/main");
+    let wt_engine = PathBuf::from("/workspace/worktrees/engine-dedup");
+    let wt_seams = PathBuf::from("/workspace/worktrees/palette-seams");
+    let wt_compact = PathBuf::from("/workspace/worktrees/compact-strand");
+    let wt_account = PathBuf::from("/workspace/worktrees/account-facts");
+
+    let (mut level_row, mut level_agent) = inbox_agent_row(
+        "level-kernel",
+        2,
+        "claude",
+        AgentStatus::Waiting,
+        true,
+        inbox_sub_mins(now, 4),
+        AgentCard {
+            ask_detail: Some("Bash: cargo xtask check --all".to_owned()),
+            description: Some("palette overhaul".to_owned()),
+            ..Default::default()
+        },
+    );
+    level_row.worktree_branch = Some("main".to_owned());
+    level_agent.open_ask = Some(OpenAsk {
+        id: AskId::new(),
+        kind: AskKind::Permission,
+        detail: Some("Bash: cargo xtask check --all".to_owned()),
+        extra_questions: 0,
+        native_key: None,
+        granted_mode: None,
+        since: inbox_sub_mins(now, 4),
+    });
+
+    let (mut witty_row, witty_agent) = inbox_agent_row(
+        "witty-lens",
+        3,
+        "claude",
+        AgentStatus::Failed,
+        false,
+        inbox_sub_mins(now, 9),
+        AgentCard {
+            turn_error_label: Some("API Error: 529 overloaded".to_owned()),
+            description: Some("triage hooks".to_owned()),
+            ..Default::default()
+        },
+    );
+    witty_row.worktree_branch = Some("main".to_owned());
+
+    let (mut sure_row, sure_agent) = inbox_agent_row(
+        "sure-vista",
+        4,
+        "codex",
+        AgentStatus::Success,
+        true,
+        inbox_sub_mins(now, 18),
+        AgentCard {
+            description: Some("m2 anchors".to_owned()),
+            ..Default::default()
+        },
+    );
+    sure_row.worktree_branch = Some("main".to_owned());
+
+    let (mut kind_row, kind_agent) = inbox_agent_row(
+        "kind-cloud",
+        5,
+        "claude",
+        AgentStatus::Paused,
+        true,
+        inbox_sub_mins(now, 6),
+        AgentCard {
+            turn_error_label: Some("usage limit; resets 14:00".to_owned()),
+            description: Some("pause test".to_owned()),
+            ..Default::default()
+        },
+    );
+    kind_row.worktree_branch = Some("main".to_owned());
+
+    let (mut ux_row, ux_agent) = inbox_agent_row(
+        "ux-palette-r4",
+        1,
+        "claude",
+        AgentStatus::Running,
+        false,
+        now,
+        AgentCard {
+            description: Some("palette UX round 4".to_owned()),
+            ..Default::default()
+        },
+    );
+    ux_row.worktree_branch = Some("main".to_owned());
+
+    let (mut native_fail_row, native_fail_agent) = inbox_agent_row(
+        "native-parent",
+        6,
+        "claude",
+        AgentStatus::Idle,
+        false,
+        inbox_sub_mins(now, 2),
+        AgentCard {
+            description: Some("parent with failed child".to_owned()),
+            sub_agents: vec![SidebarSubAgent {
+                id: "native-child-1".to_owned(),
+                kind: AgentKind::new_unchecked("claude"),
+                name: "sub".to_owned(),
+                petname: None,
+                pane: None,
+                provider_native: true,
+                reopenable: false,
+                prior_turn: false,
+                status: AgentStatus::Failed,
+                stalled: false,
+                compacting: false,
+                phase: rimz::agents::TurnPhase::Idle,
+                turn_error_label: Some("tool failed".to_owned()),
+                task: None,
+                first_prompt: None,
+                profile: None,
+                lane: None,
+                model: None,
+                fast: false,
+                effort: None,
+                description: None,
+                tokens: None,
+                context_window: None,
+                compaction_count: 0,
+                cost_usd: None,
+                elapsed_secs: None,
+                started_at: None,
+                finished_at: None,
+                rested_at: None,
+                last_activity: inbox_sub_mins(now, 2),
+                quiet_since: None,
+                registered_at: None,
+            }],
+            ..Default::default()
+        },
+    );
+    native_fail_row.worktree_branch = Some("main".to_owned());
+
+    let stuck_sh = SidebarRow {
+        id: "proc-sh".to_owned(),
+        name: "sh".to_owned(),
+        pane: Some(
+            serde_json::from_value(serde_json::json!({
+                "pane_id": pane(7),
+                "session_name": "rimz-7552",
+            }))
+            .unwrap(),
+        ),
+        worktree_path: Some(root.display().to_string()),
+        checkout: None,
+        worktree_branch: Some("main".to_owned()),
+        channel: None,
+        lane: None,
+        unread: false,
+        inactive: false,
+        archived: false,
+        attention_score: 0,
+        attention_at_ms: None,
+        last_activity: inbox_sub_mins(now, 15),
+        card: RowCard::Process(ProcessCard {
+            state: ProcessState::Stuck,
+            ..Default::default()
+        }),
+    };
+
+    let (mut tidy_row, tidy_agent) = inbox_agent_row(
+        "tidy-valley",
+        8,
+        "claude",
+        AgentStatus::Waiting,
+        false,
+        inbox_sub_mins(now, 11),
+        AgentCard {
+            description: Some("cli engine debt".to_owned()),
+            delegated_wait: Some(DelegatedWait {
+                child_id: "explore-3".to_owned(),
+                kind: AgentKind::new_unchecked("claude"),
+                handle: "explore-3".to_owned(),
+                pane: None,
+                start: DelegatedWaitStart::Unknown,
+                detail: None,
+                own_turn_running: false,
+            }),
+            ..Default::default()
+        },
+    );
+    tidy_row.worktree_path = Some(wt_engine.display().to_string());
+    tidy_row.worktree_branch = Some("engine-dedup".to_owned());
+
+    let (mut coder_row, mut coder_agent) = inbox_agent_row(
+        "coder",
+        9,
+        "claude",
+        AgentStatus::Running,
+        false,
+        now,
+        AgentCard {
+            description: Some("m2 palette seams".to_owned()),
+            team: Some("forge".to_owned()),
+            ..Default::default()
+        },
+    );
+    coder_row.worktree_path = Some(wt_seams.display().to_string());
+    coder_row.worktree_branch = Some("palette-seams".to_owned());
+    coder_agent.team = Some("forge".to_owned());
+    coder_agent.role = Some("coder".to_owned());
+
+    let (mut scout_row, mut scout_agent) = inbox_agent_row(
+        "scout",
+        10,
+        "claude",
+        AgentStatus::Idle,
+        false,
+        inbox_sub_mins(now, 12),
+        AgentCard {
+            description: Some("map draft.rs callers".to_owned()),
+            team: Some("forge".to_owned()),
+            ..Default::default()
+        },
+    );
+    scout_row.worktree_path = Some(wt_seams.display().to_string());
+    scout_row.worktree_branch = Some("palette-seams".to_owned());
+    scout_agent.team = Some("forge".to_owned());
+    scout_agent.role = Some("scout".to_owned());
+
+    let (mut hardy_row, hardy_agent) = inbox_agent_row(
+        "hardy-badge",
+        11,
+        "codex",
+        AgentStatus::Idle,
+        false,
+        inbox_sub_hours(now, 48),
+        AgentCard {
+            description: Some("ralph usable".to_owned()),
+            ..Default::default()
+        },
+    );
+    hardy_row.worktree_path = Some(wt_account.display().to_string());
+    hardy_row.worktree_branch = Some("account-facts".to_owned());
+
+    let mut g_main = inbox_group(
+        "root",
+        "main",
+        Some("main"),
+        SidebarWorktreeKind::Worktree,
+        true,
+        vec![
+            level_row,
+            witty_row,
+            sure_row,
+            kind_row,
+            ux_row,
+            native_fail_row,
+            stuck_sh,
+        ],
+    );
+    g_main.place = Some(SidebarPlace {
+        path: root.clone(),
+        foreign: false,
+    });
+    g_main.ci = Some(WorktreeCi::Passing);
+
+    let mut g_engine = inbox_group(
+        "channel:engine-dedup",
+        "engine-dedup",
+        Some("engine-dedup"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![tidy_row],
+    );
+    g_engine.place = Some(SidebarPlace {
+        path: wt_engine.clone(),
+        foreign: false,
+    });
+
+    let mut g_seams = inbox_group(
+        "channel:palette-seams",
+        "palette-seams",
+        Some("palette-seams"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![coder_row, scout_row],
+    );
+    g_seams.place = Some(SidebarPlace {
+        path: wt_seams.clone(),
+        foreign: false,
+    });
+    g_seams.team = Some("forge".to_owned());
+    g_seams.ci = Some(WorktreeCi::Pending);
+    g_seams.pr_number = Some(2231);
+    g_seams.pr_state = Some(WorktreePrState::Open);
+
+    let mut g_compact = inbox_group(
+        "channel:compact-strand",
+        "compact-strand",
+        Some("compact-strand"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        Vec::new(),
+    );
+    g_compact.place = Some(SidebarPlace {
+        path: wt_compact.clone(),
+        foreign: false,
+    });
+    g_compact.ci = Some(WorktreeCi::Failing);
+    g_compact.pr_number = Some(2149);
+    g_compact.pr_state = Some(WorktreePrState::Open);
+    g_compact.pr_conflicting = true;
+
+    let mut g_account = inbox_group(
+        "channel:account-facts",
+        "account-facts",
+        Some("account-facts"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![hardy_row],
+    );
+    g_account.place = Some(SidebarPlace {
+        path: wt_account.clone(),
+        foreign: false,
+    });
+    g_account.inactive = Some(SidebarInactive::Landed);
+    g_account.landed = Some(true);
+    g_account.trunk_sync = Some(WorktreeTrunkSync::Merged);
+    g_account.ci = Some(WorktreeCi::Passing);
+    g_account.pr_number = Some(2140);
+    g_account.pr_state = Some(WorktreePrState::Merged);
+
+    let mut worktree_channels = std::collections::BTreeMap::new();
+    worktree_channels.insert(wt_engine, "engine-dedup".to_owned());
+    worktree_channels.insert(wt_seams, "palette-seams".to_owned());
+    worktree_channels.insert(wt_compact, "compact-strand".to_owned());
+    worktree_channels.insert(wt_account, "account-facts".to_owned());
+
+    inbox_snapshot(
+        root,
+        worktree_channels,
+        vec![
+            level_agent,
+            witty_agent,
+            sure_agent,
+            kind_agent,
+            ux_agent,
+            native_fail_agent,
+            tidy_agent,
+            coder_agent,
+            scout_agent,
+            hardy_agent,
+        ],
+        vec![g_main, g_engine, g_seams, g_compact, g_account],
+        now,
+    )
+}
+
+#[test]
+fn inbox_order_and_sections_follow_pr_a_inbox_key_and_lift_groups() {
+    let now = fixtures::fixture_now();
+    let snap = inbox_test_snapshot(now);
+    let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+
+    let ids: Vec<String> = state.entries().into_iter().map(|e| e.id).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "tidy-valley",
+            "level-kernel",
+            "witty-lens",
+            "native-parent",
+            "sure-vista",
+            "kind-cloud",
+            "ux-palette-r4",
+            "proc-sh",
+            "coder",
+            "scout",
+            "rowless:channel:compact-strand",
+            "hardy-badge",
+        ]
+    );
+
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        frame.contains("NEEDS YOU") && frame.contains("UNREAD") && frame.contains("INACTIVE"),
+        "inbox sections must render:\n{frame}"
+    );
+    assert!(
+        frame.contains("1 above"),
+        "group whose cards were all lifted must show `1 above`:\n{frame}"
+    );
+    assert!(
+        frame.contains("⑂ palette-seams · forge ◌ #2231") && frame.contains("⑃ open"),
+        "worktree header must show lane glyph, team, CI, PR, and state word:\n{frame}"
+    );
+    assert!(
+        frame.contains("↩ account-facts ✓ #2140") && frame.contains("✓ merged"),
+        "landed inactive header must show merge glyph and merged marker:\n{frame}"
+    );
+    assert!(
+        frame.contains("? @tidy-valley")
+            && frame.contains("? @level-kernel")
+            && frame.contains("! @witty-lens")
+            && frame.contains("✓ @sure-vista")
+            && frame.contains("⏸\u{FE0E} @kind-cloud")
+            && frame.contains("⢿ @ux-palette-r4"),
+        "rows must draw sidebar status glyphs:\n{frame}"
+    );
+}
+
+#[test]
+fn inbox_zero_count_needs_you_header_and_no_unread_when_empty() {
+    let now = fixtures::fixture_now();
+    let (ux_row, ux_agent) = inbox_agent_row(
+        "ux-palette-r4",
+        1,
+        "claude",
+        AgentStatus::Running,
+        false,
+        now,
+        AgentCard {
+            description: Some("palette UX round 4".to_owned()),
+            ..Default::default()
+        },
+    );
+    let (open_row, open_agent) = inbox_agent_row(
+        "open-river",
+        2,
+        "claude",
+        AgentStatus::Idle,
+        false,
+        inbox_sub_hours(now, 2),
+        AgentCard {
+            description: Some("stage the file split".to_owned()),
+            ..Default::default()
+        },
+    );
+    let mut g_main = inbox_group(
+        "root",
+        "main",
+        Some("main"),
+        rimz::store::snapshot::SidebarWorktreeKind::Worktree,
+        true,
+        vec![ux_row, open_row],
+    );
+    g_main.ci = Some(rimz::store::snapshot::WorktreeCi::Passing);
+    let snap = inbox_snapshot(
+        PathBuf::from("/workspace/main"),
+        std::collections::BTreeMap::new(),
+        vec![ux_agent, open_agent],
+        vec![g_main],
+        now,
+    );
+
+    let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    let needs_line = frame
+        .lines()
+        .find(|line| line.contains("NEEDS YOU"))
+        .unwrap_or_else(|| panic!("NEEDS YOU header missing:\n{frame}"));
+    assert!(
+        needs_line.contains("0"),
+        "empty NEEDS YOU header must print 0:\n{frame}"
+    );
+    assert!(
+        !frame.contains("UNREAD"),
+        "UNREAD header must be omitted when empty:\n{frame}"
+    );
+}
+
+#[test]
+fn inbox_ages_and_fallback_tilde_reflect_wait_clock_provenance() {
+    use rimz::agents::{AskKind, DelegatedWait, DelegatedWaitStart, OpenAsk};
+    use rimz::ids::{AgentKind, AskId};
+    use rimz::store::snapshot::SidebarWorktreeKind;
+
+    let now = fixtures::fixture_now();
+    let (obs_row, mut obs_agent) = inbox_agent_row(
+        "obs",
+        1,
+        "claude",
+        AgentStatus::Waiting,
+        false,
+        inbox_sub_mins(now, 4),
+        AgentCard {
+            ask_detail: Some("run checks".to_owned()),
+            ..Default::default()
+        },
+    );
+    obs_agent.open_ask = Some(OpenAsk {
+        id: AskId::new(),
+        kind: AskKind::Permission,
+        detail: Some("run checks".to_owned()),
+        extra_questions: 0,
+        native_key: None,
+        granted_mode: None,
+        since: inbox_sub_mins(now, 4),
+    });
+
+    let (raised_row, raised_agent) = inbox_agent_row(
+        "raised",
+        2,
+        "claude",
+        AgentStatus::Waiting,
+        false,
+        inbox_sub_mins(now, 7),
+        AgentCard {
+            ask_detail: Some("which option".to_owned()),
+            overlay_raised_at: Some(inbox_sub_mins(now, 7)),
+            ..Default::default()
+        },
+    );
+
+    let (noreq_row, noreq_agent) = inbox_agent_row(
+        "noreq",
+        3,
+        "claude",
+        AgentStatus::Waiting,
+        false,
+        inbox_sub_mins(now, 5),
+        AgentCard {
+            turn_error_label: Some("turn never reached model".to_owned()),
+            overlay_raised_at: Some(inbox_sub_mins(now, 5)),
+            ..Default::default()
+        },
+    );
+
+    let (del_row, del_agent) = inbox_agent_row(
+        "del",
+        4,
+        "claude",
+        AgentStatus::Waiting,
+        false,
+        inbox_sub_mins(now, 11),
+        AgentCard {
+            delegated_wait: Some(DelegatedWait {
+                child_id: "c1".to_owned(),
+                kind: AgentKind::new_unchecked("claude"),
+                handle: "explore-3".to_owned(),
+                pane: None,
+                start: DelegatedWaitStart::Unknown,
+                detail: None,
+                own_turn_running: false,
+            }),
+            ..Default::default()
+        },
+    );
+
+    let (fail_row, fail_agent) = inbox_agent_row(
+        "fail",
+        5,
+        "claude",
+        AgentStatus::Failed,
+        false,
+        inbox_sub_mins(now, 9),
+        AgentCard {
+            turn_error_label: Some("529 overloaded".to_owned()),
+            ..Default::default()
+        },
+    );
+
+    let (run_row, run_agent) = inbox_agent_row(
+        "run",
+        6,
+        "claude",
+        AgentStatus::Running,
+        false,
+        inbox_sub_mins(now, 3),
+        AgentCard {
+            description: Some("working".to_owned()),
+            ..Default::default()
+        },
+    );
+
+    let g_main = inbox_group(
+        "root",
+        "main",
+        Some("main"),
+        SidebarWorktreeKind::Worktree,
+        true,
+        vec![obs_row, raised_row, noreq_row, del_row, fail_row, run_row],
+    );
+    let snap = inbox_snapshot(
+        PathBuf::from("/workspace/main"),
+        std::collections::BTreeMap::new(),
+        vec![
+            obs_agent,
+            raised_agent,
+            noreq_agent,
+            del_agent,
+            fail_agent,
+            run_agent,
+        ],
+        vec![g_main],
+        now,
+    );
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+    let buf = fixtures::render_state_buffer(&mut state, 100, 30, false);
+    let text = fixtures::buffer_text(&buf);
+
+    let line_for = |handle: &str| {
+        text.lines()
+            .filter_map(|line| line.split('│').next())
+            .find(|left| left.contains(handle))
+            .unwrap_or_else(|| panic!("missing {handle} in:\n{text}"))
+            .to_owned()
+    };
+    assert!(
+        line_for("@obs").contains(" 4m") && !line_for("@obs").contains("~4m"),
+        "observed ask age must print plain:\n{}",
+        line_for("@obs")
+    );
+    assert!(
+        line_for("@raised").contains(" 7m") && !line_for("@raised").contains("~7m"),
+        "raised ask age must print plain:\n{}",
+        line_for("@raised")
+    );
+    assert!(
+        line_for("@noreq").contains("~5m"),
+        "no-request overlay age must print with ~:\n{}",
+        line_for("@noreq")
+    );
+    assert!(
+        line_for("@del").contains("~11m"),
+        "delegated wait age must print with ~:\n{}",
+        line_for("@del")
+    );
+    assert!(
+        line_for("@fail").contains(" 9m") && !line_for("@fail").contains("~9m"),
+        "failed row age must print plain without ~:\n{}",
+        line_for("@fail")
+    );
+    assert!(
+        !line_for("@run").contains("3m"),
+        "running row must leave age blank:\n{}",
+        line_for("@run")
+    );
+}
+
+#[test]
+fn inbox_initial_selection_skips_opener_and_commands_still_target_opener() {
+    let now = fixtures::fixture_now();
+    let snap = inbox_test_snapshot(now);
+
+    let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+    assert_eq!(
+        state.entries()[state.selected].id,
+        "tidy-valley",
+        "must pick oldest non-opener NEEDS YOU row"
+    );
+    assert_eq!(
+        state.target().map(|card| card.id.as_str()),
+        Some("ux-palette-r4"),
+        "> Commands target must still default to opener"
+    );
+
+    let mut opener_waits = PaletteState::new(Mode::Cards, Some(pane(8)), "rimz-7552");
+    opener_waits.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+    assert_eq!(
+        opener_waits.entries()[0].id,
+        "tidy-valley",
+        "opener stays listed first in NEEDS YOU"
+    );
+    assert_eq!(
+        opener_waits.entries()[opener_waits.selected].id,
+        "level-kernel",
+        "initial selection must skip opener's own waiting pane"
+    );
+
+    opener_waits.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(opener_waits.card_actions().is_some());
+    opener_waits.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        opener_waits.entries()[opener_waits.selected].id,
+        "level-kernel",
+        "Esc from ACTIONS must preserve selection"
+    );
+
+    let (wait_row, wait_agent) = inbox_agent_row(
+        "opener-wait",
+        20,
+        "claude",
+        AgentStatus::Waiting,
+        false,
+        inbox_sub_mins(now, 5),
+        AgentCard::default(),
+    );
+    let (unread_row, unread_agent) = inbox_agent_row(
+        "other-unread",
+        21,
+        "codex",
+        AgentStatus::Success,
+        true,
+        inbox_sub_mins(now, 2),
+        AgentCard::default(),
+    );
+    let g_only = inbox_group(
+        "root",
+        "main",
+        Some("main"),
+        rimz::store::snapshot::SidebarWorktreeKind::Worktree,
+        true,
+        vec![wait_row, unread_row],
+    );
+    let snap_unread = inbox_snapshot(
+        PathBuf::from("/workspace/main"),
+        std::collections::BTreeMap::new(),
+        vec![wait_agent, unread_agent],
+        vec![g_only],
+        now,
+    );
+    let mut fall_unread = PaletteState::new(Mode::Cards, Some(pane(20)), "rimz-7552");
+    fall_unread.refresh_room_at(
+        room_roster_with_root(&snap_unread, snap_unread.project_root.as_deref()),
+        true,
+        now,
+    );
+    assert_eq!(
+        fall_unread.entries()[fall_unread.selected].id,
+        "other-unread",
+        "must fall back to first non-opener UNREAD row"
+    );
+
+    let (calm_a_row, calm_a_agent) = inbox_agent_row(
+        "calm-a",
+        30,
+        "claude",
+        AgentStatus::Running,
+        false,
+        now,
+        AgentCard::default(),
+    );
+    let (calm_b_row, calm_b_agent) = inbox_agent_row(
+        "calm-b",
+        31,
+        "claude",
+        AgentStatus::Idle,
+        false,
+        inbox_sub_mins(now, 5),
+        AgentCard::default(),
+    );
+    let g_calm = inbox_group(
+        "root",
+        "main",
+        Some("main"),
+        rimz::store::snapshot::SidebarWorktreeKind::Worktree,
+        true,
+        vec![calm_a_row, calm_b_row],
+    );
+    let snap_calm = inbox_snapshot(
+        PathBuf::from("/workspace/main"),
+        std::collections::BTreeMap::new(),
+        vec![calm_a_agent, calm_b_agent],
+        vec![g_calm],
+        now,
+    );
+    let mut fall_opener = PaletteState::new(Mode::Cards, Some(pane(31)), "rimz-7552");
+    fall_opener.refresh_room_at(
+        room_roster_with_root(&snap_calm, snap_calm.project_root.as_deref()),
+        true,
+        now,
+    );
+    assert_eq!(
+        fall_opener.entries()[fall_opener.selected].id,
+        "calm-b",
+        "with no NEEDS YOU or UNREAD, initial selection must pick opener's own card"
+    );
+}
+
+#[test]
+fn inbox_typing_flattens_ranks_with_team_and_role_and_breaks_ties_by_inbox_order() {
+    let now = fixtures::fixture_now();
+    let (deft_row, deft_agent) = inbox_agent_row(
+        "deft-forge",
+        1,
+        "codex",
+        AgentStatus::Idle,
+        false,
+        inbox_sub_hours(now, 3),
+        AgentCard {
+            description: Some("ralph schema".to_owned()),
+            ..Default::default()
+        },
+    );
+    let (coder_row, mut coder_agent) = inbox_agent_row(
+        "coder",
+        2,
+        "claude",
+        AgentStatus::Running,
+        false,
+        now,
+        AgentCard {
+            description: Some("m2 palette seams".to_owned()),
+            team: Some("forge".to_owned()),
+            ..Default::default()
+        },
+    );
+    coder_agent.team = Some("forge".to_owned());
+    coder_agent.role = Some("coder".to_owned());
+    let (scout_row, mut scout_agent) = inbox_agent_row(
+        "scout",
+        3,
+        "claude",
+        AgentStatus::Waiting,
+        false,
+        inbox_sub_mins(now, 5),
+        AgentCard {
+            description: Some("map callers".to_owned()),
+            team: Some("forge".to_owned()),
+            ..Default::default()
+        },
+    );
+    scout_agent.team = Some("forge".to_owned());
+    scout_agent.role = Some("scout".to_owned());
+
+    let g_main = inbox_group(
+        "root",
+        "main",
+        Some("main"),
+        rimz::store::snapshot::SidebarWorktreeKind::Worktree,
+        true,
+        vec![deft_row, coder_row, scout_row],
+    );
+    let snap = inbox_snapshot(
+        PathBuf::from("/workspace/main"),
+        std::collections::BTreeMap::new(),
+        vec![deft_agent, coder_agent, scout_agent],
+        vec![g_main],
+        now,
+    );
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+    state.set_query("forge".to_owned());
+
+    let ids: Vec<String> = state.entries().into_iter().map(|e| e.id).collect();
+    assert_eq!(
+        ids,
+        vec!["deft-forge", "scout", "coder"],
+        "Label match wins first, then Team matches tie-broken by empty-query inbox order (Waiting before Running)"
+    );
+
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        !frame.contains("NEEDS YOU") && !frame.contains("⑂ main"),
+        "typing query must flatten without section or worktree headers:\n{frame}"
+    );
+    assert!(
+        frame.contains("forge · scout") && frame.contains("forge · coder"),
+        "Team winning field must display `team · role` in the description slot:\n{frame}"
+    );
+}
+
+#[test]
+fn inbox_rowless_open_pr_group_shows_selectable_row_and_seeds_new() {
+    use rimz::store::snapshot::{SidebarPlace, SidebarWorktreeKind, WorktreeCi, WorktreePrState};
+
+    let wt_compact = PathBuf::from("/workspace/worktrees/compact-strand");
+    let other_path = PathBuf::from("/external/other-repo");
+
+    let mut g_compact = inbox_group(
+        "channel:compact-strand",
+        "compact-strand",
+        Some("compact-strand"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        Vec::new(),
+    );
+    g_compact.place = Some(SidebarPlace {
+        path: wt_compact.clone(),
+        foreign: false,
+    });
+    g_compact.ci = Some(WorktreeCi::Failing);
+    g_compact.pr_number = Some(2149);
+    g_compact.pr_state = Some(WorktreePrState::Open);
+    g_compact.pr_conflicting = true;
+
+    let mut g_other = inbox_group(
+        "other:repo",
+        "other-repo",
+        Some("fix-thing"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        Vec::new(),
+    );
+    g_other.place = Some(SidebarPlace {
+        path: other_path.clone(),
+        foreign: true,
+    });
+    g_other.pr_number = Some(77);
+    g_other.pr_state = Some(WorktreePrState::Open);
+
+    let mut worktree_channels = std::collections::BTreeMap::new();
+    worktree_channels.insert(wt_compact, "compact-strand".to_owned());
+
+    let now = fixtures::fixture_now();
+    let snap = inbox_snapshot(
+        PathBuf::from("/workspace/main"),
+        worktree_channels,
+        Vec::new(),
+        vec![g_compact, g_other],
+        now,
+    );
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+
+    assert!(
+        !state.is_direct_esc_close(),
+        "rowless open-PR group must prevent empty-roster direct-Esc close"
+    );
+    assert!(
+        state.list_message().is_none(),
+        "rowless open-PR group must not show `no cards yet`"
+    );
+
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        frame.contains("NEEDS YOU") && frame.contains("0"),
+        "zero-count NEEDS YOU header must still show above rowless group:\n{frame}"
+    );
+    assert!(
+        frame.contains("⑂ compact-strand ✕ #2149")
+            && frame.contains("↯ conflict")
+            && frame.contains("no agents · ⏎ new agent here")
+            && frame.contains("opens New in compact-strand")
+            && frame.contains("⏎ new agent here"),
+        "rowless group row and footer must render:\n{frame}"
+    );
+
+    let mut scoped = state.clone();
+    scoped.set_query("#compact".to_owned());
+    assert_eq!(scoped.entries().len(), 1);
+    assert_eq!(scoped.entries()[0].id, "rowless:channel:compact-strand");
+
+    let mut wt_enter = state.clone();
+    wt_enter.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(wt_enter.mode(), Mode::New);
+    assert_eq!(wt_enter.query, "+ -w compact-strand");
+
+    let mut other_enter = state.clone();
+    other_enter.move_selection(1);
+    other_enter.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(other_enter.mode(), Mode::New);
+    assert_eq!(other_enter.query, "+ --cwd /external/other-repo");
+}
+
+#[test]
+fn inbox_small_sizes_drop_headers_columns_and_compact_worktree_header() {
+    let now = fixtures::fixture_now();
+    let snap = inbox_test_snapshot(now);
+    let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+
+    let tiny = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 32, 8, true));
+    assert!(
+        !tiny.contains("NEEDS YOU") && !tiny.contains("⑂ main"),
+        "headers must drop when list viewport has fewer than 6 rows (32x8):\n{tiny}"
+    );
+    assert!(
+        tiny.contains("? @tidy-valley") && tiny.contains("~11m") && !tiny.contains("claude"),
+        "under 33 cols must drop description and kind while keeping glyph, handle, and age:\n{tiny}"
+    );
+
+    let narrow = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 40, 16, true));
+    assert!(
+        narrow.contains("NEEDS YOU")
+            && narrow.contains("? @tidy-valley")
+            && narrow.contains("claude")
+            && narrow.contains("~11m")
+            && !narrow.contains("@explore-3"),
+        "at 40x16 (<44 cols, >=6 rows) headers, kind, and age stay while description drops:\n{narrow}"
+    );
+
+    let mut scoped = state.clone();
+    scoped.set_query("#pal".to_owned());
+    let compact = fixtures::buffer_text(&fixtures::render_state_buffer(&mut scoped, 60, 16, true));
+    assert!(
+        compact.contains("⑂ palette-seams ◌ #2231")
+            && compact.contains("⑃")
+            && !compact.contains("· forge")
+            && !compact.contains("⑃ open"),
+        "at 60 cols worktree header drops `· team` and PR state word while keeping marker glyph:\n{compact}"
+    );
+}
+
+#[test]
+fn inbox_tick_ages_marks_dirty_only_when_formatted_age_changes() {
+    let now = fixtures::fixture_now();
+    let snap = inbox_test_snapshot(now);
+    let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+
+    let same_minute = now
+        .checked_add(jiff::SignedDuration::from_secs(30))
+        .expect("advance 30s");
+    assert!(
+        !state.tick_ages(same_minute),
+        "staying inside the same minute bucket must not mark dirty"
+    );
+
+    let next_minute = now
+        .checked_add(jiff::SignedDuration::from_secs(60))
+        .expect("advance 60s");
+    assert!(
+        state.tick_ages(next_minute),
+        "crossing a minute bucket must mark dirty and redraw updated ages"
+    );
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        frame.contains("~12m") && frame.contains("5m"),
+        "advanced clock must update printed ages:\n{frame}"
     );
 }
