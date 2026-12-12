@@ -258,6 +258,20 @@ fn birth_split_clamps_work_shell_width_to_one_column() {
 }
 
 #[test]
+fn birth_split_escapes_format_prefix_in_cwd() {
+    let commands = birth_split_commands(
+        "%0",
+        NonZeroU16::new(24).expect("nonzero"),
+        100,
+        Path::new("/tmp/proj#h/work"),
+        &["rimz".to_owned()],
+    );
+
+    assert_eq!(commands[1][6], "-c");
+    assert_eq!(commands[1][7], "/tmp/proj##h/work");
+}
+
+#[test]
 fn after_new_window_hook_threads_refresh_override_width_option_and_options() {
     let mut opts = sidebar_opts(Some(75));
     let command = after_new_window_hook_set_cmd(&opts);

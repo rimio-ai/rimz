@@ -145,3 +145,85 @@ fn probe_pane_cwd(server: &TmuxServer, project: &std::path::Path) -> String {
     server.wait_for_pane_command("cwd-probe", "sleep");
     server.pane_current_path("cwd-probe")
 }
+
+#[test]
+fn panes_honor_cwd_with_tmux_format_prefix() {
+    require_tmux!();
+    let tempdir = TempDir::new().expect("tempdir");
+    let runtime_root = tempdir.path().join("runtime");
+    std::fs::create_dir_all(&runtime_root).expect("create runtime root");
+    let project = tempdir.path().join("proj#h");
+    std::fs::create_dir_all(&project).expect("create #h project");
+    let canonical = project.canonicalize().expect("canonical #h project");
+
+    let server = TmuxServer::in_runtime_root(&runtime_root);
+    let session = "cwd-hash-contract";
+    let workspace = WorkspaceId::from_project_root(&project);
+    server
+        .backend
+        .ensure_session(&session_opts(
+            session,
+            workspace.clone(),
+            &project,
+            &project,
+            Some((160, 40)),
+        ))
+        .expect("ensure session");
+    let (_stub_dir, stub) = sidebar_command_stub();
+    let mut sidebar = sidebar_opts(&runtime_root, session, stub, Some(160));
+    sidebar.workspace_id = workspace;
+    sidebar.project_root = project.clone();
+    sidebar.cwd = project.clone();
+    sidebar.pristine_birth = true;
+    server
+        .backend
+        .open_sidebar(&sidebar, &[])
+        .expect("open pristine sidebar");
+
+    let work_pane = || rimz::mux::PaneCmd {
+        argv: vec!["sleep".to_owned(), "120".to_owned()],
+        name: None,
+    };
+    server
+        .backend
+        .open_tab(&rimz::mux::TabOptions {
+            env: Default::default(),
+            title: "agents".to_owned(),
+            panes: rimz::mux::LayoutPanes {
+                columns: vec![
+                    tiled_column(vec![work_pane()]),
+                    tiled_column(vec![work_pane()]),
+                ],
+                focused_pane: 0,
+            },
+            focus: false,
+            after: None,
+            sidebar: sidebar.clone(),
+        })
+        .expect("open multi-column tab");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let panes = server.stdout(&[
+            "list-panes",
+            "-s",
+            "-t",
+            session,
+            "-F",
+            "#{pane_current_path}",
+        ]);
+        let paths: Vec<_> = panes.lines().map(str::trim).collect();
+        if paths.len() >= 4
+            && paths
+                .iter()
+                .all(|path| std::path::Path::new(path) == canonical)
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "every pane should land in {canonical:?}, got:\n{panes}",
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
