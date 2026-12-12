@@ -10926,7 +10926,7 @@
           "applicable": 27
         },
         "subagents": {
-          "supplied": 3,
+          "supplied": 4,
           "applicable": 22
         },
         "control": {
@@ -11740,7 +11740,9 @@
               "provenance": "captured"
             },
             "subagents.interrupted_child_stops": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "interrupted_subagent",
+              "provenance": "captured"
             },
             "subagents.child_name_or_type": {
               "state": "untested"

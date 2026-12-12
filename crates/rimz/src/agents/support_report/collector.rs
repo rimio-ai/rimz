@@ -282,15 +282,13 @@ impl AskTracker {
                 let was_running = parent.running_native_children.remove(&state.agent_id);
                 if was_running {
                     let is_interrupted_stop = event.reconciled_interrupted
-                        || (matches!(signal, LifecycleSignal::TurnInterrupted { .. })
-                            && is_affirmative_child_turn_interrupted(
-                                agent,
-                                event_name,
-                                hook_payload,
-                            ))
-                        || (!raw_was_subagent_stopped
-                            && matches!(signal, LifecycleSignal::SubagentStopped { .. })
-                            && is_grok_user_interrupt(agent, event_name, hook_payload));
+                        || is_affirmative_child_turn_interrupted(
+                            agent,
+                            signal,
+                            raw_was_subagent_stopped,
+                            event_name,
+                            hook_payload,
+                        );
                     if is_interrupted_stop {
                         parent
                             .interrupted_native_children
@@ -2952,22 +2950,27 @@ fn is_grok_user_interrupt(
 
 fn is_affirmative_child_turn_interrupted(
     agent: &AgentDefinition,
+    signal: &LifecycleSignal,
+    raw_was_subagent_stopped: bool,
     event_name: Option<&str>,
     hook_payload: Option<&serde_json::Value>,
 ) -> bool {
     match agent.spec().kind {
-        "grok" => is_grok_user_interrupt(agent, event_name, hook_payload),
-        "deepseek" => {
-            event_name == Some("turn_end")
-                && matches!(
-                    hook_payload
-                        .and_then(|payload| payload.get("reason"))
-                        .and_then(|reason| reason.get("kind"))
-                        .and_then(serde_json::Value::as_str),
-                    Some("aborted" | "interrupted")
-                )
+        "grok" => {
+            (matches!(signal, LifecycleSignal::TurnInterrupted { .. })
+                || (!raw_was_subagent_stopped
+                    && matches!(signal, LifecycleSignal::SubagentStopped { .. })))
+                && is_grok_user_interrupt(agent, event_name, hook_payload)
         }
-        "codex" => true,
+        "deepseek" => {
+            matches!(signal, LifecycleSignal::SubagentStopped { .. })
+                && event_name == Some("subagent_end")
+                && hook_payload
+                    .and_then(|payload| payload.get("stop_reason"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("aborted")
+        }
+        "codex" => matches!(signal, LifecycleSignal::TurnInterrupted { .. }),
         _ => false,
     }
 }

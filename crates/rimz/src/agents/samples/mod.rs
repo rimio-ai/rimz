@@ -276,7 +276,8 @@
 //! - `interrupted_native_children` (`[String]`, non-empty child ids): sorted ids of provider-native
 //!   children of the checkpoint pane's parent agent that were running and then stopped by an
 //!   interrupt cause (an interrupted reconciliation, a child `TurnInterrupted` carrying an
-//!   affirmative interrupt cause, or a Grok child cancel stop carrying `user_interrupt`).
+//!   affirmative interrupt cause, a Grok child cancel stop carrying `user_interrupt`, or a DeepSeek
+//!   `subagent_end` carrying `stop_reason: "aborted"`).
 //! - `turn_interrupted` (`bool`): whether the checkpoint pane's current started turn was settled by
 //!   `LifecycleSignal::TurnInterrupted` or `TurnSettleOutcome::Interrupted`; Grok counts only
 //!   `reason: user_interrupt`. A later `Registered`, turn start, or non-interrupt event clears it.
