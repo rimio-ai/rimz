@@ -16746,17 +16746,42 @@ fn continue_launch_falls_back_to_fresh_after_failed_continue_and_stays_open_with
         })
     );
     let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut multi, 100, 30, true));
+    let left_flat = frame
+        .lines()
+        .filter_map(|line| line.split_once('│').map(|(lhs, _)| lhs.trim()))
+        .collect::<Vec<_>>()
+        .join(" ");
     let details_flat = frame
         .lines()
         .filter_map(|line| line.split_once('│').map(|(_, rhs)| rhs.trim()))
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        details_flat.contains("STARTED FRESH")
-            && details_flat.contains("forge.scout started fresh: nothing to resume for scout")
-            && details_flat
-                .contains("forge.reviewer started fresh: transcript missing for reviewer"),
-        "multi fresh frame must list every fresh seat:\n{frame}"
+        left_flat.contains("STARTED FRESH")
+            && left_flat.contains("⚠ forge.scout started fresh: nothing to resume for scout")
+            && left_flat
+                .contains("⚠ forge.reviewer started fresh: transcript missing for reviewer")
+            && !details_flat.contains("STARTED FRESH"),
+        "wide multi fresh frame must render STARTED FRESH takeover in the list area:\n{frame}"
+    );
+    let narrow = fixtures::buffer_text(&fixtures::render_state_buffer(&mut multi, 60, 16, true));
+    let narrow_body = narrow
+        .lines()
+        .skip(2)
+        .take(12)
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let narrow_footer = narrow.lines().nth(15).expect("narrow footer");
+    assert!(
+        narrow_body.contains("STARTED FRESH")
+            && narrow_body.contains("⚠ forge.scout started fresh: nothing to resume for scout")
+            && narrow_body
+                .contains("⚠ forge.reviewer started fresh: transcript missing for reviewer")
+            && narrow_footer.contains("esc back")
+            && narrow_footer.contains("⏎ back")
+            && narrow_footer.contains("↑↓ scroll"),
+        "narrow 60x16 multi fresh frame must show both seat lines, reasons, and keys:\n{narrow}"
     );
     assert_eq!(
         std::fs::read_to_string(&log_two)
@@ -16769,6 +16794,109 @@ fn continue_launch_falls_back_to_fresh_after_failed_continue_and_stays_open_with
             "agents forge.reviewer --continue -w palette-seams --bg",
             "agents forge.reviewer -w palette-seams --existing --bg",
         ]
+    );
+}
+
+#[test]
+fn started_fresh_takeover_scrolls_overflow_and_returns_to_agents_on_esc_and_enter() {
+    let card = actions_test_card(
+        "c2",
+        2,
+        "@coder",
+        "palette-seams",
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+        },
+        None,
+    );
+    let fresh_starts: Vec<crate::cli::palette::launch::FreshSeatStart> = (1..=8)
+        .map(|idx| crate::cli::palette::launch::FreshSeatStart {
+            seat: format!("forge.seat{idx}"),
+            reason: format!(
+                "no resumable session recorded on seat {idx} in worktree palette-seams"
+            ),
+        })
+        .collect();
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh(vec![card], true);
+    state.finish_launch(LaunchChildOutcome::ContinueStartedFresh {
+        fresh_starts: fresh_starts.clone(),
+    });
+
+    let top = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        top.contains("STARTED FRESH")
+            && top.contains("forge.seat1 started fresh:")
+            && !top.contains("forge.seat8")
+            && top.contains('↓'),
+        "overflow takeover must show top seat and down scroll indicator:\n{top}"
+    );
+
+    for _ in 0..20 {
+        assert_eq!(
+            state.handle_key(KeyCode::Down, KeyModifiers::NONE, 12),
+            KeyOutcome::Continue
+        );
+    }
+    let bottom = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    let bottom_body = bottom
+        .lines()
+        .skip(2)
+        .take(12)
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        bottom_body.contains("forge.seat8 started fresh:")
+            && bottom_body.contains("recorded on seat 8 in worktree palette-seams")
+            && bottom.contains('↑'),
+        "scrolling down must reveal the last seat and show up scroll indicator:\n{bottom}"
+    );
+
+    for _ in 0..20 {
+        assert_eq!(
+            state.handle_key(KeyCode::Up, KeyModifiers::NONE, 12),
+            KeyOutcome::Continue
+        );
+    }
+    let back_top = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        back_top.contains("STARTED FRESH") && back_top.contains("forge.seat1 started fresh:"),
+        "scrolling back up must return to the header and first seat:\n{back_top}"
+    );
+
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 12),
+        KeyOutcome::Continue
+    );
+    assert!(!state.closed);
+    let after_esc = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        !after_esc.contains("STARTED FRESH") && after_esc.contains("@coder"),
+        "Esc must return to the Agents list:\n{after_esc}"
+    );
+
+    state.finish_launch(LaunchChildOutcome::ContinueStartedFresh {
+        fresh_starts: fresh_starts.clone(),
+    });
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 12),
+        KeyOutcome::Continue
+    );
+    assert!(!state.closed);
+    let after_enter =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        !after_enter.contains("STARTED FRESH") && after_enter.contains("@coder"),
+        "Enter must return to the Agents list:\n{after_enter}"
+    );
+
+    state.finish_launch(LaunchChildOutcome::ContinueStartedFresh { fresh_starts });
+    assert_eq!(
+        state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL, 12),
+        KeyOutcome::Close
     );
 }
 
@@ -16956,6 +17084,11 @@ fn continue_launch_stops_on_failed_fresh_naming_seat_unattempted_count_and_prior
     );
     let frame_b =
         fixtures::buffer_text(&fixtures::render_state_buffer(&mut state_b, 100, 30, true));
+    let left_b_flat = frame_b
+        .lines()
+        .filter_map(|line| line.split_once('│').map(|(lhs, _)| lhs.trim()))
+        .collect::<Vec<_>>()
+        .join(" ");
     let details_b_flat = frame_b
         .lines()
         .filter_map(|line| line.split_once('│').map(|(_, rhs)| rhs.trim()))
@@ -16964,9 +17097,24 @@ fn continue_launch_stops_on_failed_fresh_naming_seat_unattempted_count_and_prior
     assert!(
         details_b_flat.contains("LAUNCH FAILED · exit 1")
             && details_b_flat.contains("tmux session gone")
-            && details_b_flat.contains("STARTED FRESH")
-            && details_b_flat.contains("forge.coder started fresh: nothing to resume for coder"),
-        "failure after prior fresh seat must still list the fresh seat:\n{frame_b}"
+            && !details_b_flat.contains("STARTED FRESH")
+            && left_b_flat.contains("STARTED FRESH")
+            && left_b_flat.contains("⚠ forge.coder started fresh: nothing to resume for coder"),
+        "failure after prior fresh seat must show LAUNCH FAILED in details and STARTED FRESH takeover:\n{frame_b}"
+    );
+    let narrow_b =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state_b, 60, 16, true));
+    let narrow_b_body = narrow_b
+        .lines()
+        .skip(2)
+        .take(12)
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        narrow_b_body.contains("STARTED FRESH")
+            && narrow_b_body.contains("⚠ forge.coder started fresh: nothing to resume for coder"),
+        "narrow failure after prior fresh seat must show STARTED FRESH takeover:\n{narrow_b}"
     );
 }
 
@@ -17146,6 +17294,20 @@ fn continue_launch_does_not_run_fresh_or_remaining_seats_after_declined_question
         state_b.handle_key(KeyCode::Char('n'), KeyModifiers::NONE, 10),
         KeyOutcome::AnswerLaunch(false)
     );
+    assert!(
+        state_b.is_launching(),
+        "declining a Continue ask must keep launching until the child exits"
+    );
+    assert_eq!(
+        state_b.active_notice(),
+        None,
+        "declining a Continue ask must not prematurely show launch aborted; nothing changed"
+    );
+    assert_eq!(
+        state_b.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue,
+        "Esc right after declining a Continue ask must not close the palette"
+    );
     if let Some(child) = running_b.as_mut() {
         child.mark_declining();
         child.send_answer(false).expect("send false");
@@ -17177,6 +17339,21 @@ fn continue_launch_does_not_run_fresh_or_remaining_seats_after_declined_question
                 .contains("forge.scout started fresh: nothing to resume for scout"),
         "declining after prior fresh seat must keep announcing it: {:?}",
         notice_b.text
+    );
+    let narrow_decline =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state_b, 60, 16, true));
+    let narrow_decline_body = narrow_decline
+        .lines()
+        .skip(2)
+        .take(12)
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        narrow_decline_body.contains("STARTED FRESH")
+            && narrow_decline_body
+                .contains("⚠ forge.scout started fresh: nothing to resume for scout"),
+        "declining after prior fresh seat must open STARTED FRESH takeover:\n{narrow_decline}"
     );
 }
 

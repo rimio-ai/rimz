@@ -294,6 +294,8 @@ pub(super) fn render(
         list::render_launch_ask(buf, layout.list_area, ask, theme);
     } else if let Some(refused) = state.launch_refused_mut() {
         list::render_launch_refused(buf, layout.list_area, refused, theme);
+    } else if let Some(fresh) = state.started_fresh_mut() {
+        list::render_started_fresh(buf, layout.list_area, fresh, theme);
     } else if let Some(actions) = state.card_actions() {
         list::render_card_actions(buf, layout.list_area, actions, theme);
     } else if state.prompt_editor().is_some() {
@@ -1024,6 +1026,9 @@ fn footer_hints(
             .selected_option()
             .map_or("back", RefusalOption::enter_verb);
         return vec![hint("⏎", verb), hint("esc", "back")];
+    }
+    if state.started_fresh().is_some() {
+        return vec![hint("esc", "back"), hint("⏎", "back"), hint("↑↓", "scroll")];
     }
     if let Some(actions) = state.card_actions() {
         return match actions.selected_footer_hint() {

@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                     rimz-7552
+                                                          2
+ STARTED FRESH
+ ⚠ forge.scout started fresh: no resumable session
+ ⚠ forge.reviewer started fresh: nothing to resume for
+   `forge.reviewer` in worktree `palette-seams`; launch
+   without `--continue` to start a new session
+
+
+
+
+
+
+
+ ⚠ 2 seats started fresh
+ nothing to run                 esc back  ⏎ back  ↑↓ scroll

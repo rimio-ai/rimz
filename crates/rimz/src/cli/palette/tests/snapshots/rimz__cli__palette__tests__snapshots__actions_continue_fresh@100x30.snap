@@ -3,22 +3,15 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
  [Agents]  + New   > Commands                                                             rimz-7552
- █                                                                                                2
+                                                                                                  2
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
-▶ @coder          claude  palette launch confid… running  │ @coder · claude
-  @scout          claude  palette launch confid… running  │ running
-                                                          │ ───────────────────────────────────────
-                                                          │ palette launch confidence
-                                                          │ ───────────────────────────────────────
+ STARTED FRESH                                            │ @coder · claude
+ ⚠ forge.scout started fresh: no resumable session        │ running
+ ⚠ forge.reviewer started fresh: nothing to resume for    │ ───────────────────────────────────────
+   `forge.reviewer` in worktree `palette-seams`; launch   │ palette launch confidence
+   without `--continue` to start a new session            │ ───────────────────────────────────────
                                                           │   where   #palette-seams · branch pale…
                                                           │   pet     coder
-                                                          │ ───────────────────────────────────────
-                                                          │ STARTED FRESH
-                                                          │ forge.reviewer started fresh: nothing
-                                                          │ to resume for `forge.reviewer` in
-                                                          │ worktree `palette-seams`; launch
-                                                          │ without `--continue` to start a new
-                                                          │ session
                                                           │
                                                           │
                                                           │
@@ -30,5 +23,12 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
                                                           │
- ⚠ forge.reviewer started fresh: nothing to resume for `forge.reviewer` in worktree `palette-seams`…
- $ rimz pane focus @coder#palette-seams                        ⏎ go to pane  ⇥ actions  esc for j/k
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+ ⚠ 2 seats started fresh
+ nothing to run                                                         esc back  ⏎ back  ↑↓ scroll

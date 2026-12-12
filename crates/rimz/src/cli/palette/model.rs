@@ -53,6 +53,7 @@ use super::score::{
     CardField, ProfileField, RecentField, TeamField, WorktreeField, fuzzy_match, score_card,
     score_profile, score_recent, score_team, score_worktree,
 };
+use super::ui::ScrollState;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Candidate {
@@ -402,7 +403,25 @@ pub(super) struct LaunchFailure {
     pub(super) exit_code: Option<i32>,
     pub(super) notice: String,
     pub(super) detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct StartedFreshState {
     pub(super) fresh_starts: Vec<FreshSeatStart>,
+    pub(super) scroll: ScrollState,
+    pub(super) last_total_lines: usize,
+    pub(super) last_viewport_height: usize,
+}
+
+impl StartedFreshState {
+    fn new(fresh_starts: Vec<FreshSeatStart>) -> Self {
+        Self {
+            fresh_starts,
+            scroll: ScrollState::default(),
+            last_total_lines: 0,
+            last_viewport_height: 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1172,6 +1191,7 @@ pub(super) enum BodyTakeover {
     Plan(Box<PlanViewState>),
     LaunchAsk(Box<LaunchAskState>),
     LaunchRefused(Box<LaunchRefusedState>),
+    StartedFresh(Box<StartedFreshState>),
     PromptEditor(Box<PromptEditorState>),
     PromptHistory(Box<PromptHistoryState>),
     CardActions(Box<CardActionsState>),
@@ -1183,6 +1203,7 @@ impl BodyTakeover {
             Self::Plan(_) => true,
             Self::LaunchAsk(_)
             | Self::LaunchRefused(_)
+            | Self::StartedFresh(_)
             | Self::PromptEditor(_)
             | Self::PromptHistory(_)
             | Self::CardActions(_) => false,
@@ -1516,8 +1537,24 @@ impl PaletteState {
         }
     }
 
+    pub(super) fn started_fresh(&self) -> Option<&StartedFreshState> {
+        match self.takeover.as_ref() {
+            Some(BodyTakeover::StartedFresh(fresh)) => Some(fresh),
+            _ => None,
+        }
+    }
+
+    pub(super) fn started_fresh_mut(&mut self) -> Option<&mut StartedFreshState> {
+        match self.takeover.as_mut() {
+            Some(BodyTakeover::StartedFresh(fresh)) => Some(fresh),
+            _ => None,
+        }
+    }
+
     pub(super) fn has_launch_takeover(&self) -> bool {
-        self.launch_ask().is_some() || self.launch_refused().is_some()
+        self.launch_ask().is_some()
+            || self.launch_refused().is_some()
+            || self.started_fresh().is_some()
     }
 
     pub(super) fn open_launch_ask(&mut self, ask: LaunchAsk, launch_args: &[String]) {
@@ -2142,7 +2179,6 @@ impl PaletteState {
                     exit_code,
                     notice: notice_text,
                     detail,
-                    fresh_starts: Vec::new(),
                 });
                 self.notice = None;
                 self.history_load_notice = None;
@@ -2162,7 +2198,6 @@ impl PaletteState {
                     exit_code: None,
                     notice: notice_text,
                     detail: msg.to_owned(),
-                    fresh_starts: Vec::new(),
                 });
                 self.notice = None;
                 self.history_load_notice = None;
@@ -2170,7 +2205,11 @@ impl PaletteState {
                 self.closed = false;
             }
             LaunchChildOutcome::ContinueStartedFresh { fresh_starts } => {
-                self.takeover = None;
+                self.takeover = (!fresh_starts.is_empty()).then(|| {
+                    BodyTakeover::StartedFresh(Box::new(StartedFreshState::new(
+                        fresh_starts.clone(),
+                    )))
+                });
                 self.launch_exec = LaunchExecState::StartedFresh(ContinueFreshReport {
                     fresh_starts,
                     aborted: false,
@@ -2181,7 +2220,11 @@ impl PaletteState {
                 self.closed = false;
             }
             LaunchChildOutcome::ContinueAbortedAfterFresh { fresh_starts } => {
-                self.takeover = None;
+                self.takeover = (!fresh_starts.is_empty()).then(|| {
+                    BodyTakeover::StartedFresh(Box::new(StartedFreshState::new(
+                        fresh_starts.clone(),
+                    )))
+                });
                 self.launch_exec = LaunchExecState::StartedFresh(ContinueFreshReport {
                     fresh_starts,
                     aborted: true,
@@ -2198,7 +2241,6 @@ impl PaletteState {
                 unattempted,
                 fresh_starts,
             } => {
-                self.takeover = None;
                 let summary = extract_failure_notice(exit_code, &stderr);
                 let mut qualifiers = Vec::new();
                 if unattempted > 0 {
@@ -2233,11 +2275,13 @@ impl PaletteState {
                     seat
                 };
                 let detail = format!("{header_line}\n{stderr_detail}");
+                self.takeover = (!fresh_starts.is_empty()).then(|| {
+                    BodyTakeover::StartedFresh(Box::new(StartedFreshState::new(fresh_starts)))
+                });
                 self.launch_exec = LaunchExecState::Failed(LaunchFailure {
                     exit_code,
                     notice: notice_text,
                     detail,
-                    fresh_starts,
                 });
                 self.notice = None;
                 self.history_load_notice = None;
@@ -2877,6 +2921,7 @@ impl PaletteState {
                     BodyTakeover::Plan(_)
                         | BodyTakeover::LaunchAsk(_)
                         | BodyTakeover::LaunchRefused(_)
+                        | BodyTakeover::StartedFresh(_)
                         | BodyTakeover::CardActions(_)
                 )
             )
@@ -3026,6 +3071,12 @@ impl PaletteState {
                 return KeyOutcome::Continue;
             }
             return self.handle_refused_key(code, modifiers);
+        }
+        if matches!(self.takeover, Some(BodyTakeover::StartedFresh(_))) {
+            if is_bare_enter && in_burst {
+                return KeyOutcome::Continue;
+            }
+            return self.handle_started_fresh_key(code, modifiers, page_size);
         }
         if matches!(self.takeover, Some(BodyTakeover::CardActions(_))) {
             if is_bare_enter && in_burst {
@@ -3959,6 +4010,12 @@ impl PaletteState {
 
     fn decline_launch_ask(&mut self) -> KeyOutcome {
         self.takeover = None;
+        if self
+            .launching_status()
+            .is_some_and(|status| status.summary.verb == LaunchingVerb::Continue)
+        {
+            return KeyOutcome::AnswerLaunch(false);
+        }
         self.launch_exec = LaunchExecState::Idle;
         self.notice = Some(Notice {
             tone: NoticeTone::Muted,
@@ -4296,21 +4353,70 @@ impl PaletteState {
         }
     }
 
+    fn handle_started_fresh_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        page_size: usize,
+    ) -> KeyOutcome {
+        match (code, modifiers) {
+            (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => KeyOutcome::Close,
+            (KeyCode::Esc, _) | (KeyCode::Enter, _) => {
+                self.close_takeover();
+                KeyOutcome::Continue
+            }
+            (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
+                self.scroll_started_fresh(-1, page_size);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
+                self.scroll_started_fresh(1, page_size);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('p' | 'k'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.scroll_started_fresh(-1, page_size);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('n' | 'j'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.scroll_started_fresh(1, page_size);
+                KeyOutcome::Continue
+            }
+            (KeyCode::PageUp, _) => {
+                self.scroll_started_fresh(-(page_size.max(1) as isize), page_size);
+                KeyOutcome::Continue
+            }
+            (KeyCode::PageDown, _) => {
+                self.scroll_started_fresh(page_size.max(1) as isize, page_size);
+                KeyOutcome::Continue
+            }
+            _ => KeyOutcome::Continue,
+        }
+    }
+
+    fn scroll_started_fresh(&mut self, delta: isize, fallback_viewport: usize) {
+        let Some(fresh) = self.started_fresh_mut() else {
+            return;
+        };
+        scroll_viewport_lines(
+            &mut fresh.scroll,
+            fresh.last_total_lines,
+            fresh.last_viewport_height,
+            delta,
+            fallback_viewport,
+        );
+    }
+
     fn scroll_plan(&mut self, delta: isize, fallback_viewport: usize) {
         let Some(plan) = self.plan_view_mut() else {
             return;
         };
-        let viewport = if plan.last_viewport_height > 0 {
-            plan.last_viewport_height
-        } else {
-            fallback_viewport.max(1)
-        };
-        let total = if plan.last_total_lines > 0 {
-            plan.last_total_lines
-        } else {
-            usize::MAX / 2
-        };
-        plan.scroll.scroll_by(delta, total, viewport);
+        scroll_viewport_lines(
+            &mut plan.scroll,
+            plan.last_total_lines,
+            plan.last_viewport_height,
+            delta,
+            fallback_viewport,
+        );
     }
 
     fn handle_field_key(
@@ -5113,6 +5219,14 @@ impl PaletteState {
         if let Some(refused) = self.launch_refused() {
             return self.refused_footer_command(refused, entries);
         }
+        if self.started_fresh().is_some() {
+            return FooterCommand {
+                text: "nothing to run".to_owned(),
+                prompt: None,
+                muted_suffix: None,
+                enabled: false,
+            };
+        }
         if let Some(actions) = self.card_actions() {
             return actions.footer_command();
         }
@@ -5733,4 +5847,24 @@ fn resolve_explain_cwd(
             }
         }
     }
+}
+
+fn scroll_viewport_lines(
+    scroll: &mut ScrollState,
+    last_total_lines: usize,
+    last_viewport_height: usize,
+    delta: isize,
+    fallback_viewport: usize,
+) {
+    let viewport = if last_viewport_height > 0 {
+        last_viewport_height
+    } else {
+        fallback_viewport.max(1)
+    };
+    let total = if last_total_lines > 0 {
+        last_total_lines
+    } else {
+        usize::MAX / 2
+    };
+    scroll.scroll_by(delta, total, viewport);
 }
