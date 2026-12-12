@@ -146,12 +146,15 @@ fn command_daemon_host(command: &str) -> Option<DaemonHost> {
         return None;
     };
     let program = crate::proc::command::basename(path);
+    let runs_claude = program == "claude"
+        || (argv.from_launcher
+            && crate::proc::command::agent_script_path_names_kind(path, "claude"));
     let runs_codex = program == "codex"
         || program.starts_with("codex-")
         || (argv.from_launcher
             && crate::proc::command::agent_script_path_names_kind(path, "codex"));
     match (program, *surface) {
-        ("claude", COMMAND_MARKER) => Some(DaemonHost::ClaudeRemoteControl),
+        (_, COMMAND_MARKER) if runs_claude => Some(DaemonHost::ClaudeRemoteControl),
         (_, APP_SERVER_MARKER | COMMAND_MARKER) if runs_codex => Some(DaemonHost::Codex),
         ("rimz", "codex") if rest.first() == Some(&APP_SERVER_MARKER) => Some(DaemonHost::Codex),
         _ => None,
@@ -577,6 +580,15 @@ mod tests {
         ] {
             assert!(command_is_host(command), "{command}");
         }
+        for command in [
+            "node /opt/@anthropic-ai/claude-code/cli.js remote-control --spawn worktree",
+            "/bin/rimz daemon host --workspace-id w -- \
+             node /opt/@anthropic-ai/claude-code/cli.js remote-control --spawn worktree",
+            "bun /opt/claude/bin/cli.js remote-control",
+        ] {
+            assert!(command_is_host(command), "{command}");
+            assert!(command_is_claude_host(command), "{command}");
+        }
         assert!(pane_runs_daemon_host(&pane(
             "terminal_1",
             "tab_1",
@@ -591,6 +603,8 @@ mod tests {
             "node /opt/@openai/codex/bin/codex.js 'why does the app-server crash'",
             "/w/codex/bin/tool app-server",
             "claude 'is claude remote-control on'",
+            "node /opt/@anthropic-ai/claude-code/cli.js 'is claude remote-control on'",
+            "/w/claude-code/bin/cli.js remote-control",
         ] {
             assert!(!command_is_host(command), "{command}");
             assert!(!pane_runs_daemon_host(&PaneRef {
