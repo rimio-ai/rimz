@@ -1223,6 +1223,21 @@ impl FormRow {
     }
 }
 
+impl NewDraftView {
+    pub(super) fn preview_refused_detail(&self) -> Option<&str> {
+        if self.preview_state != PreviewViewState::Refused {
+            return None;
+        }
+        match self.block.as_ref()? {
+            DraftBlock::Error { notice, .. } => {
+                let trimmed = notice.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            }
+            DraftBlock::Pending { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct NewFormView {
     pub(super) rows: Vec<FormRow>,
@@ -3353,7 +3368,7 @@ fn build_blocked_parse_view(
     let (base_fields, query_slots) =
         recover_blocked_fields(input, profile, row_key, rest_trimmed, typed_fallback);
     let mut projected =
-        project_form_and_strip(input, profile, &base_fields, None, None, query_slots);
+        project_form_and_strip(input, profile, &base_fields, None, None, query_slots, true);
     dim_draft_not_ready(&mut projected.form);
     NewDraftView {
         form: projected.form,
@@ -3432,6 +3447,7 @@ fn build_ready_view(
         preview_outcome,
         preview_place,
         query_slots,
+        block.is_some(),
     );
 
     if let Some(block) = block {
@@ -3920,18 +3936,58 @@ struct ProjectedEffort {
     baseline: Option<String>,
     segments: Vec<FormSegment>,
     mark: Option<String>,
+    mark_faint: bool,
     strip_value: String,
 }
 
+fn selected_row_effort<'a>(selected: &'a SelectedNewRow<'_>, profile: &'a Profile) -> &'a str {
+    match selected {
+        SelectedNewRow::Recent { display, .. } => display.effort.as_str(),
+        SelectedNewRow::Profile(profile) => profile.effort.as_str(),
+        SelectedNewRow::Team(_) => profile.effort.as_str(),
+    }
+}
+
+fn faint_unverified_effort(
+    selected: &SelectedNewRow<'_>,
+    profile: &Profile,
+    explicit_effort: Option<&str>,
+) -> (Vec<FormSegment>, Option<String>, String) {
+    let shown = explicit_effort
+        .filter(|val| !val.is_empty())
+        .unwrap_or_else(|| selected_row_effort(selected, profile));
+    if shown.is_empty() {
+        (
+            vec![FormSegment::faint("provider default")],
+            None,
+            String::new(),
+        )
+    } else {
+        (vec![FormSegment::faint(shown)], None, shown.to_owned())
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "projects the effort row from selected row, typed slots, catalog, and preview state"
+)]
 fn project_effort(
     catalog: &ModelCatalog,
+    selected: &SelectedNewRow<'_>,
     profile: &Profile,
-    row_key: Option<&CombinationKey>,
-    overrides_model: bool,
+    query_slots: &QuerySlots,
     fields: &ResolvedFields,
     described_model: Option<&ModelEntry>,
     preview_outcome: Option<&PreviewOutcome>,
+    not_ready: bool,
 ) -> ProjectedEffort {
+    let row_key = selected.row_key();
+    let overrides_model = query_slots.overrides_model;
+    let unverified = not_ready
+        || matches!(
+            preview_outcome,
+            Some(PreviewOutcome::Refused(_) | PreviewOutcome::Failed { .. })
+        );
     let model_is_profiles_own = fields.tier.is_none()
         && fields.harness.is_none()
         && (fields.model.is_none()
@@ -3964,7 +4020,9 @@ fn project_effort(
         })
     };
 
-    let (segments, mark, strip_value) = if status == EffortAuthority::None {
+    let (segments, mark, strip_value) = if unverified {
+        faint_unverified_effort(selected, profile, query_slots.effort.as_deref())
+    } else if status == EffortAuthority::None {
         (
             vec![FormSegment::muted("takes no effort")],
             None,
@@ -4020,6 +4078,7 @@ fn project_effort(
         baseline,
         segments,
         mark,
+        mark_faint: unverified,
         strip_value,
     }
 }
@@ -4799,6 +4858,7 @@ fn project_form_and_strip(
     preview_outcome: Option<&PreviewOutcome>,
     preview_place: Option<WorktreeClass>,
     query_slots: QuerySlots,
+    not_ready: bool,
 ) -> ProjectedForm {
     let catalog = &input.setup.catalog;
     let profile_model = profile.display_model(catalog);
@@ -4844,12 +4904,13 @@ fn project_form_and_strip(
 
     let effort = project_effort(
         catalog,
+        input.selected,
         profile,
-        input.selected.row_key(),
-        query_slots.overrides_model,
+        &query_slots,
         fields,
         described_model.as_ref(),
         preview_outcome,
+        not_ready,
     );
 
     let baseline_where = input.opener_place.label.as_str();
@@ -4969,7 +5030,7 @@ fn project_form_and_strip(
             display: None,
             segments: effort.segments,
             mark: effort.mark,
-            mark_faint: false,
+            mark_faint: effort.mark_faint,
         },
         FormRow {
             field: None,

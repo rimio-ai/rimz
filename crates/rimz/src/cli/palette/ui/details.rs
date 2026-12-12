@@ -1517,6 +1517,7 @@ fn render_new_details(
             }
         } else if let Some(draft) = new_draft {
             render_preview_warnings(buf, cur, &draft.warnings, theme);
+            render_preview_refused_detail(buf, cur, draft.preview_refused_detail(), theme);
             render_preview_error_detail(buf, cur, draft.preview_error_detail.as_deref(), theme);
         }
         return;
@@ -1524,6 +1525,7 @@ fn render_new_details(
 
     if let Some(draft) = new_draft {
         render_preview_warnings(buf, cur, &draft.warnings, theme);
+        render_preview_refused_detail(buf, cur, draft.preview_refused_detail(), theme);
         render_preview_error_detail(buf, cur, draft.preview_error_detail.as_deref(), theme);
     }
 
@@ -1601,6 +1603,20 @@ fn render_launch_failure_block_with_heading(
     };
     cur.text_line(buf, &header, theme.alarm_header());
     cur.wrapped_head(buf, &failure.detail, theme.body(), theme.muted());
+}
+
+fn render_preview_refused_detail(
+    buf: &mut Buffer,
+    cur: &mut PaneCursor,
+    detail: Option<&str>,
+    theme: &PaletteTheme,
+) {
+    let Some(detail) = detail else {
+        return;
+    };
+    cur.rule(buf, theme);
+    cur.text_line(buf, "REFUSED", theme.alarm_header());
+    cur.wrapped_head(buf, detail, theme.body(), theme.muted());
 }
 
 fn render_preview_error_detail(
