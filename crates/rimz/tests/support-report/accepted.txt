@@ -272,6 +272,7 @@ codex 0.163.0 scenario permission_waiting
 codex 0.163.0 scenario question_waiting
 codex 0.163.0 scenario turn_ends
 codex 0.163.0 scenario turn_starts
+deepseek 0.20.2 element account.signed_out_status
 deepseek 0.20.2 element asks.edit_permission_listed
 deepseek 0.20.2 element asks.extra_questions_count
 deepseek 0.20.2 element asks.multi_select_marked
@@ -287,13 +288,17 @@ deepseek 0.20.2 element control.interrupt_confirmed
 deepseek 0.20.2 element history.details_effort_tokens
 deepseek 0.20.2 element history.historical_cache_reads
 deepseek 0.20.2 element history.historical_input_output
+deepseek 0.20.2 element history.model_spend_dollars
 deepseek 0.20.2 element history.replay_finds_transcript
 deepseek 0.20.2 element history.replay_readable_messages
+deepseek 0.20.2 element history.spend_project_origin
+deepseek 0.20.2 element history.stats_outside_rimz
 deepseek 0.20.2 element live_figures.context_fill
 deepseek 0.20.2 element live_figures.context_window_size
 deepseek 0.20.2 element live_figures.latest_cache_read
 deepseek 0.20.2 element live_figures.latest_fresh_input
 deepseek 0.20.2 element live_figures.latest_output_tokens
+deepseek 0.20.2 element live_figures.live_session_cost
 deepseek 0.20.2 element live_figures.session_cache_hit
 deepseek 0.20.2 element live_figures.session_token_totals
 deepseek 0.20.2 element state.card_before_first_prompt
@@ -338,6 +343,7 @@ deepseek 0.20.2 scenario mid_turn_steer
 deepseek 0.20.2 scenario model_switch
 deepseek 0.20.2 scenario multi_question
 deepseek 0.20.2 scenario native_subagent
+deepseek 0.20.2 scenario outside_rimz_spend
 deepseek 0.20.2 scenario parent_parked_child
 deepseek 0.20.2 scenario permission_waiting
 deepseek 0.20.2 scenario plan_approval
@@ -348,6 +354,8 @@ deepseek 0.20.2 scenario resume_session
 deepseek 0.20.2 scenario same_pane_fork
 deepseek 0.20.2 scenario session_startup
 deepseek 0.20.2 scenario session_title
+deepseek 0.20.2 scenario signed_out
+deepseek 0.20.2 scenario spend_project_origin
 deepseek 0.20.2 scenario subagent_turn_dedup
 deepseek 0.20.2 scenario tool_progress
 deepseek 0.20.2 scenario turn_ends

@@ -1,0 +1,76 @@
+{
+  "adapter": "deepseek",
+  "version": "0.20.2",
+  "scenario": "signed_out",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/deepseek-reference.md (#providers-credentials-and-balance-checks, #hooks-cordis-plugin-seams-and-osc-7501); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 in a freshly bootstrapped scratch home (real ~/.dsh unread; installed rimz plugin recording session_start and /exit session_end). After session_start (+0 ms), .credentials.yaml was written atomically (mode 0600) at +694 ms via the deepseek-ai/dsh-credentials-local yaml serializer with deepseek-account-platform/device and deepseek-account-platform/default carrying a placeholder token; dsh hot-reloaded the store, dsh-auth triggered getNotifications against harness.deepseek.com, and the unauthorized rejection invoked deepseek-ai/dsh-deepseek-account expireCredential -> LocalCredentialProvider.deleteRecord(deepseek-account-platform/default) at +1175 ms, rewriting .credentials.yaml in place (mode 0600) with deepseek-account-platform/device retained and default removed (/auth status confirmed deepseek-account not signed in; /exit emitted session_end at +3284 ms). Placeholder grant token replaced with <REDACTED_DEEPSEEK_GRANT_TOKEN>.",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "agent_version": "0.2.2-rc.5",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "session_start",
+          "session_id": "00000000-0000-4000-8000-000000000001",
+          "source": "startup"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 694,
+      "channel": {
+        "type": "file",
+        "path": ".credentials.yaml",
+        "content": "version: 1\nrecords:\n  deepseek-account-platform/device:\n    kind: grant\n    payload:\n      id: 00000000-0000-4000-8000-000000000009\n  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      version: 1\n      token: <REDACTED_DEEPSEEK_GRANT_TOKEN>\n      issuer: https://platform.deepseek.com\n"
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "idle",
+      "account_login": {
+        "status": "logged_in",
+        "panel_present": true,
+        "panel_logged_in": true
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1175,
+      "channel": {
+        "type": "file",
+        "path": ".credentials.yaml",
+        "content": "version: 1\nrecords:\n  deepseek-account-platform/device:\n    kind: grant\n    payload:\n      id: 00000000-0000-4000-8000-000000000009\n"
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "idle",
+      "account_login": {
+        "status": "logged_out",
+        "panel_present": true,
+        "panel_logged_in": false
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3284,
+      "channel": {
+        "type": "hook",
+        "event": "session_end",
+        "payload": {
+          "agent_version": "0.2.2-rc.5",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "session_end",
+          "session_id": "00000000-0000-4000-8000-000000000001"
+        }
+      }
+    }
+  ]
+}
