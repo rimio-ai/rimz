@@ -195,11 +195,20 @@ pub struct Exclusions {
 
 impl Exclusions {
     pub fn contains(&self, kind: ItemType, name: &str) -> bool {
-        self.types.contains(&kind)
-            || self.items.contains(&ItemKey {
-                kind,
-                name: name.to_owned(),
-            })
+        self.fate(kind, name).is_some()
+    }
+
+    pub fn fate(&self, kind: ItemType, name: &str) -> Option<ItemFate> {
+        if self.types.contains(&kind) {
+            Some(ItemFate::ExcludedType)
+        } else if self.items.contains(&ItemKey {
+            kind,
+            name: name.to_owned(),
+        }) {
+            Some(ItemFate::Excluded)
+        } else {
+            None
+        }
     }
 }
 
@@ -814,6 +823,19 @@ pub enum ClaimResolution {
         claims: Vec<PackClaim>,
         message: String,
     },
+}
+
+impl From<&ClaimResolution> for ItemFate {
+    fn from(resolution: &ClaimResolution) -> Self {
+        match resolution {
+            ClaimResolution::Home(path) => Self::Overridden { path: path.clone() },
+            ClaimResolution::Pack(_) => Self::Loads,
+            ClaimResolution::Conflict { claims, message } => Self::Conflict {
+                claims: claims.clone(),
+                message: message.clone(),
+            },
+        }
+    }
 }
 
 /// Resolve one namespace without I/O. Home claims include files that failed to load.
