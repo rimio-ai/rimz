@@ -135,7 +135,7 @@ pub fn arm_delivery(
     };
     if let Some(name) = name
         && catalog.visible().get(name).is_some_and(|task| {
-            matches!(task.source(), super::catalog::TaskSource::Project { .. })
+            task.source() == super::catalog::TaskSource::Project
                 || ((entry.team.is_some() || entry.loop_task.is_some())
                     && task.source() == super::catalog::TaskSource::Config)
         })

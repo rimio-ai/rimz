@@ -82,7 +82,7 @@ impl Scope {
     fn of(source: TaskSource, root: &Path) -> Self {
         match source {
             TaskSource::Config => Self::Machine,
-            TaskSource::Instance | TaskSource::Project { .. } => {
+            TaskSource::Instance | TaskSource::Project => {
                 Self::Workspace(WorkspaceId::from_project_root(root))
             }
         }

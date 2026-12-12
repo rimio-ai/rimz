@@ -621,7 +621,7 @@ pub fn has_open_fires(root: &Path) -> bool {
 
 /// The rooms holding a mark whose outcome is not recorded, so a tick reaches a room that only a
 /// consumed or removed task's dead fire still names. An unreadable record names none.
-pub fn open_fire_roots() -> std::collections::BTreeSet<PathBuf> {
+pub(super) fn open_fire_roots() -> std::collections::BTreeSet<PathBuf> {
     let Ok(records) = super::task_record::load() else {
         return std::collections::BTreeSet::new();
     };
@@ -811,9 +811,7 @@ fn settle_dead_fire(
         return false;
     };
     let catalog = super::catalog::TaskCatalog::load_lenient(Some(root));
-    let task = catalog
-        .for_run(&record.task)
-        .filter(|task| task.key(&record.task) == binding.key());
+    let task = catalog.for_binding(binding);
     let settled = settle(super::fires::Outcome {
         fire,
         result: record.result,
@@ -1027,9 +1025,10 @@ pub(in crate::harness) fn report_run(
         .then(|| command_exit(state, run))
         .flatten();
     let catalog = super::catalog::TaskCatalog::load_lenient(Some(project_root));
-    let loaded = catalog.for_run(name).filter(|loaded| {
-        bound.is_some_and(|bound| bound.is_live() && loaded.binding(name) == bound.binding)
-    });
+    let live_binding = bound
+        .filter(|bound| bound.is_live())
+        .map(|bound| &bound.binding);
+    let loaded = live_binding.and_then(|binding| catalog.for_binding(binding));
     let root = loaded.map_or_else(
         || project_root.to_path_buf(),
         |loaded| loaded.entry().resolved_root(),
@@ -1073,7 +1072,7 @@ pub(in crate::harness) fn report_run(
     if let RunTransition::AutoDisabled { strikes } = transition {
         notify(name, &root, strikes);
     }
-    consume_until(&catalog, facts.manual, &record);
+    consume_until(&catalog, live_binding, facts.manual, &record);
     drain_waiting(name, Some(fire), &root);
     let collected = if quiet {
         Collected::Forgotten
@@ -1086,16 +1085,23 @@ pub(in crate::harness) fn report_run(
     ))
 }
 
-/// Consume a scheduled fire's `--until` row once its run ended done.
-fn consume_until(catalog: &super::catalog::TaskCatalog, manual: bool, record: &LoopRunRecord) {
-    let Some(loaded) = catalog.for_run(&record.task) else {
+fn consume_until(
+    catalog: &super::catalog::TaskCatalog,
+    binding: Option<&super::task_record::Binding>,
+    manual: bool,
+    record: &LoopRunRecord,
+) {
+    let loaded = binding
+        .and_then(|binding| catalog.for_binding(binding))
+        .or_else(|| catalog.visible().get(&record.task));
+    let Some(loaded) = loaded else {
         return;
     };
     if record.result == LoopRunResult::Completed
         && !manual
         && loaded.is_ephemeral()
         && loaded.entry().deadline.is_some()
-        && let Err(error) = catalog.consume_scheduled(&record.task)
+        && let Err(error) = catalog.consume_task(&record.task, loaded)
     {
         tracing::warn!(task = record.task, %error, "--until row not consumed after its run ended done");
     }

@@ -2099,7 +2099,7 @@ fn trusted_project_tasks_load_with_project_root() {
     let loaded = load_project_tasks(project.path(), config.path()).expect("project tasks");
     let wait = loaded.tasks.0.get("wait").expect("wait task");
 
-    assert_eq!(loaded.state, TrustState::Trusted);
+    assert!(loaded.held.is_empty());
     assert_eq!(loaded.config_path, project.path().join(".rimz/config.toml"));
     assert_eq!(wait.root, project.path());
     assert_eq!(wait.account, Some("work".parse().expect("login name")));
@@ -2145,8 +2145,98 @@ fn untrusted_project_tasks_stay_visible_with_state() {
 
     let loaded = load_project_tasks(project.path(), config.path()).expect("project tasks");
 
-    assert_eq!(loaded.state, TrustState::Untrusted);
+    assert_eq!(
+        loaded.held.get("wait").map(|refusal| refusal.state()),
+        Some(ItemState::New)
+    );
     assert!(loaded.tasks.0.contains_key("wait"));
+}
+
+#[test]
+fn granted_project_task_stays_held_when_static_target_is_held() {
+    let project = tempdir().expect("project");
+    let config = tempdir().expect("config");
+    write_test_file(
+        project.path(),
+        ".rimz/workflows/ship/workflow.js",
+        "export default () => 1;\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/coder.md",
+        "---\ndescription: Coder\nharness: claude\n---\nBody.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/crew.md",
+        "---\nleader: lead\nstages: [Build]\nroles:\n  - { role: lead, profile: claude, owns: [Build] }\n---\nCrew.\n",
+    );
+    write_project_config(
+        &project,
+        "[tasks.run-wf]\nkind = \"workflow\"\ntarget = \"ship\"\ncron = \"0 * * * *\"\n\
+         [tasks.run-agent]\nkind = \"agent\"\ntarget = \"coder\"\ncron = \"0 * * * *\"\n\
+         [tasks.run-team]\nkind = \"team\"\ntarget = \"crew\"\ncron = \"0 * * * *\"\n\
+         [tasks.run-resume]\nkind = \"agent\"\ntarget = \"resume\"\ncron = \"0 * * * *\"\n",
+    );
+    for task in ["run-wf", "run-agent", "run-team", "run-resume"] {
+        crate::trust::grant_item_with_roots(
+            project.path(),
+            config.path(),
+            &ItemId::new(ItemKind::Task, task),
+        )
+        .expect("grant task");
+    }
+
+    let loaded = load_project_tasks(project.path(), config.path()).expect("project tasks");
+    assert_eq!(
+        loaded
+            .held
+            .get("run-wf")
+            .map(|r| (r.requested(), r.held(), r.state())),
+        Some((
+            Some(&ItemId::new(ItemKind::Task, "run-wf")),
+            &ItemId::new(ItemKind::Workflow, "ship"),
+            ItemState::New,
+        ))
+    );
+    assert_eq!(
+        loaded
+            .held
+            .get("run-agent")
+            .map(|r| (r.requested(), r.held(), r.state())),
+        Some((
+            Some(&ItemId::new(ItemKind::Task, "run-agent")),
+            &ItemId::new(ItemKind::Agent, "coder"),
+            ItemState::New,
+        ))
+    );
+    assert_eq!(
+        loaded
+            .held
+            .get("run-team")
+            .map(|r| (r.requested(), r.held(), r.state())),
+        Some((
+            Some(&ItemId::new(ItemKind::Task, "run-team")),
+            &ItemId::new(ItemKind::Team, "crew"),
+            ItemState::New,
+        ))
+    );
+    assert!(
+        !loaded.held.contains_key("run-resume"),
+        "target = \"resume\" is not a repo definition and must stay unheld: {:?}",
+        loaded.held
+    );
+
+    for item in [
+        ItemId::new(ItemKind::Workflow, "ship"),
+        ItemId::new(ItemKind::Agent, "coder"),
+        ItemId::new(ItemKind::Team, "crew"),
+    ] {
+        crate::trust::grant_item_with_roots(project.path(), config.path(), &item)
+            .expect("grant target");
+    }
+    let after = load_project_tasks(project.path(), config.path()).expect("after grant");
+    assert!(after.held.is_empty(), "{:?}", after.held);
 }
 
 #[test]
@@ -5466,14 +5556,17 @@ fn repo_task_accepts_auto_approve_target_and_args() {
             ),
         );
         let untrusted = load_project_tasks(project.path(), config.path()).unwrap();
-        assert_eq!(untrusted.state, TrustState::Untrusted);
+        assert_eq!(
+            untrusted.held.get("sweep").map(|r| r.state()),
+            Some(ItemState::New)
+        );
         let entry = untrusted.tasks.0.get("sweep").expect("sweep row");
         assert!(entry.refused.is_none(), "{target}: {:?}", entry.refused);
         assert_eq!(entry.target.as_deref(), Some(target));
 
         crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
         let trusted = load_project_tasks(project.path(), config.path()).unwrap();
-        assert_eq!(trusted.state, TrustState::Trusted);
+        assert!(trusted.held.is_empty(), "{:?}", trusted.held);
         let entry = trusted.tasks.0.get("sweep").expect("sweep row");
         assert!(entry.refused.is_none(), "{target}: {:?}", entry.refused);
     }
@@ -6271,10 +6364,12 @@ fn repo_workflow_embedded_loader_refuses_symlinks_escaping_folder_and_allows_in_
         "---\ndescription: Sneaky v2 edited\nharness: claude\n---\nSneaky v2.\n",
     );
     let report = crate::trust::status_with_roots(project.path(), home.path()).unwrap();
-    assert_eq!(
-        report.state,
-        TrustState::Trusted,
-        "editing unhashed outside link targets must keep trust Trusted"
+    assert!(
+        report
+            .items
+            .iter()
+            .all(|item| item.state == ItemState::Granted),
+        "editing unhashed outside link targets must keep all workflow items Granted"
     );
 
     let machine =
@@ -6356,10 +6451,11 @@ fn repo_workflow_embedded_loader_refuses_symlinks_escaping_folder_and_allows_in_
         "---\ndescription: In-folder target v2\nharness: claude\n---\nEdited.\n",
     );
     let after_edit = crate::trust::status_with_roots(project.path(), home.path()).unwrap();
-    assert_eq!(
-        after_edit.state,
-        TrustState::Stale,
-        "editing an in-folder symlink target must make trust Stale"
+    assert!(
+        after_edit.items.iter().any(|item| {
+            item.id == ItemId::new(ItemKind::Workflow, "ship") && item.state == ItemState::Changed
+        }),
+        "editing an in-folder symlink target must mark workflow:ship Changed"
     );
 }
 

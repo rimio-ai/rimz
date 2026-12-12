@@ -31,11 +31,6 @@ pub(super) fn add(args: AddArgs) -> Result<()> {
     if let Some(login) = login.as_ref().filter(|_| window.account.is_some()) {
         login.preflight(&rimz::agents::ambient_env())?;
     }
-    let project_pre_state = args
-        .project
-        .then(|| trust::status(&project_root))
-        .transpose()?
-        .map(|report| report.state);
     if !args.project {
         entry.booked_by = booking_chain(&workspace);
     }
@@ -71,11 +66,11 @@ pub(super) fn add(args: AddArgs) -> Result<()> {
 
     let mut out = ui::out();
     writeln!(out, "added loop task `{name}`")?;
-    if mutation.cleared_overlays() {
+    if mutation.cleared_overlays {
         writeln!(out, "arming: reset")?;
     }
-    if let Some(pre_state) = project_pre_state {
-        finish_project_mutation(&mut out, &project_root, true, pre_state)?;
+    if let Some(trust) = &mutation.project_trust {
+        finish_project_mutation(&mut out, trust, true)?;
     }
     let read_back = [
         launch_line(kind, &launch),
@@ -339,13 +334,12 @@ fn build_task_entry(
 
 pub(super) fn remove(name: &str, globals: &GlobalFlags) -> Result<()> {
     let catalog = task_catalog(globals)?;
-    let project_mutation = project_mutation_pre_state(&catalog, name)?;
     let mutation = catalog.remove(name)?;
     let mut out = ui::out();
-    if mutation.changed() {
+    if mutation.changed {
         writeln!(out, "removed loop task `{name}`")?;
-        if let Some((root, pre_state)) = project_mutation {
-            finish_project_mutation(&mut out, &root, false, pre_state)?;
+        if let Some(trust) = &mutation.project_trust {
+            finish_project_mutation(&mut out, trust, false)?;
         }
     } else {
         writeln!(out, "no loop task named `{name}`")?;
@@ -359,34 +353,17 @@ pub(super) fn rename(name: &str, new_name: &str, globals: &GlobalFlags) -> Resul
         bail!("new loop task name must differ from `{name}`");
     }
     let catalog = task_catalog(globals)?;
-    let project_mutation = project_mutation_pre_state(&catalog, name)?;
     let mutation = catalog.rename(name, new_name)?;
     let mut out = ui::out();
-    if mutation.changed() {
+    if mutation.changed {
         writeln!(out, "renamed loop task `{name}` to `{new_name}`")?;
-        if let Some((root, pre_state)) = project_mutation {
-            finish_project_mutation(&mut out, &root, false, pre_state)?;
+        if let Some(trust) = &mutation.project_trust {
+            finish_project_mutation(&mut out, trust, false)?;
         }
     } else {
         writeln!(out, "no loop task named `{name}`")?;
     }
     Ok(())
-}
-
-fn project_mutation_pre_state(
-    catalog: &TaskCatalog,
-    name: &str,
-) -> Result<Option<(PathBuf, TrustState)>> {
-    let Some(task) = catalog
-        .visible()
-        .get(name)
-        .filter(|task| matches!(task.source(), TaskSource::Project { .. }))
-    else {
-        return Ok(None);
-    };
-    let root = task.entry().root.clone();
-    let state = trust::status(&root)?.state;
-    Ok(Some((root, state)))
 }
 
 pub(super) fn pause(args: PauseArgs, globals: &GlobalFlags) -> Result<()> {

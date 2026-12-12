@@ -1,6 +1,6 @@
 //! Opt-in operating-system timer for loop roots without an open room.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use rimz::disk::atomic::write_bytes_atomically;
 use rimz::disk::paths::RuntimePaths;
-use rimz::harness::schedule::catalog::TaskCatalog;
+use rimz::harness::schedule::catalog::discover_task_roots;
 use rimz::harness::schedule::fire::LoopRunHost;
 use rimz::harness::schedule::timer_units::{
     LAUNCHD_LABEL, SYSTEMD_TIMER, launchd_path, systemd_paths,
@@ -112,14 +112,15 @@ pub(super) fn tick(now: &ZonedDateTime) -> Result<()> {
         which::which("systemd-run").is_ok(),
         user_manager_reachable,
     )?;
-    let active_roots = task_roots();
-    let granted_roots: BTreeSet<PathBuf> = match rimz::trust::granted_roots() {
-        Ok(roots) => roots.into_iter().collect(),
+    let discovered = match discover_task_roots(false) {
+        Ok(roots) => roots,
         Err(err) => {
-            tracing::warn!(error = %err, "loop tick could not enumerate trusted project roots");
-            BTreeSet::new()
+            tracing::warn!(error = %err, "loop tick could not discover task roots");
+            Default::default()
         }
     };
+    let active_roots = discovered.active_roots;
+    let granted_roots = discovered.granted_project_roots;
     for root in active_roots.union(&granted_roots) {
         let state = match rimz::StatePaths::for_project_root(root) {
             Ok(state) => state,
@@ -302,7 +303,9 @@ fn user_manager_reachable() -> std::result::Result<(), String> {
 }
 
 pub(super) fn uncovered_task_roots() -> usize {
-    task_roots()
+    discover_task_roots(false)
+        .map(|roots| roots.active_roots)
+        .unwrap_or_default()
         .into_iter()
         .filter(|root| {
             RuntimePaths::for_project_root(root)
@@ -310,56 +313,6 @@ pub(super) fn uncovered_task_roots() -> usize {
                 .is_none_or(|runtime| !runtime_is_open(&runtime))
         })
         .count()
-}
-
-fn task_roots() -> BTreeSet<PathBuf> {
-    let mut roots = TaskCatalog::load_lenient(None)
-        .visible()
-        .values()
-        .map(|task| task.entry().resolved_root())
-        .collect::<BTreeSet<_>>();
-    roots.extend(rimz::harness::schedule::catalog::workspace_instance_roots());
-    roots.extend(rimz::harness::schedule::run_log::open_fire_roots());
-    match workflow_roots() {
-        Ok(workflow) => roots.extend(workflow),
-        Err(error) => tracing::warn!(%error, "loop tick could not enumerate workflow roots"),
-    }
-    match rimz::trust::granted_roots() {
-        Ok(granted) => roots.extend(granted.into_iter().filter(|root| {
-            TaskCatalog::load_lenient(Some(root))
-                .visible()
-                .values()
-                .any(|task| {
-                    matches!(
-                        task.source(),
-                        rimz::harness::schedule::catalog::TaskSource::Project { .. }
-                    ) && task.entry().resolved_root() == root.as_path()
-                })
-        })),
-        Err(err) => {
-            tracing::warn!(error = %err, "loop tick could not enumerate trusted project roots")
-        }
-    }
-    roots
-}
-
-/// The roots whose workflow runs need a tick: the room of a run that has not ended or that owes
-/// its report or a stop. A room that cannot be read is skipped.
-fn workflow_roots() -> std::result::Result<BTreeSet<PathBuf>, rimz::disk::paths::PathErr> {
-    let mut roots = BTreeSet::new();
-    for state in rimz::disk::paths::recorded_rooms_under(&rimz::disk::paths::rimz_home())? {
-        let Ok(runs) = rimz::store::workflow_run::list(&state) else {
-            continue;
-        };
-        if runs
-            .iter()
-            .any(rimz::store::workflow_run::Record::needs_tick)
-            && let Ok(workspace) = rimz::workspace::record::read(&state.workspace_record)
-        {
-            roots.insert(workspace.project_root);
-        }
-    }
-    Ok(roots)
 }
 
 fn runtime_is_open(runtime: &RuntimePaths) -> bool {

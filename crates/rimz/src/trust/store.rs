@@ -187,6 +187,16 @@ pub(super) fn remove_item_record(path: &Path) -> Result<()> {
     }
 }
 
+pub(super) fn remove_item_grant_record_with_roots(
+    project_root: &Path,
+    config_root: &Path,
+    id: &ItemId,
+) -> Result<()> {
+    let workspace_id = WorkspaceId::from_project_root(project_root);
+    let path = item_record_path(config_root, &workspace_id, id);
+    remove_item_record(&path)
+}
+
 pub(super) fn remove_all_item_records(
     config_root: &Path,
     workspace_id: &WorkspaceId,

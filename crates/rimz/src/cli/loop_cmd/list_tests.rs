@@ -356,6 +356,7 @@ fn shared_watch_state_keeps_strike_disabled_reason_out_of_next() {
         ),
         TaskSource::Config,
         None,
+        None,
         Some(&Arming {
             enabled: false,
             at: None,
@@ -783,6 +784,7 @@ fn closed_room_forge_notice_renders_per_task_without_changing_json_or_heading() 
         row.timing = Some(schedule::TaskTiming::evaluate(
             task.trigger(),
             task.source(),
+            task.held(),
             None,
             None,
             &zoned,

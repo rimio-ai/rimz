@@ -48,12 +48,6 @@ pub(super) struct ScannedProject {
     pub warnings: Vec<String>,
 }
 
-impl ScannedProject {
-    pub(super) fn has_unreadable_scope(&self) -> bool {
-        !self.unreadable_scopes.is_empty()
-    }
-}
-
 pub(super) fn read_repo_config_text(
     project_root: &Path,
     config_root: &Path,

@@ -66,6 +66,7 @@ fn reading() -> TaskReading {
             TaskSource::Config,
             None,
             None,
+            None,
             &now,
         ),
         resets: BTreeMap::new(),
@@ -266,15 +267,7 @@ fn only_agent_booked_one_off_launch_commands_are_bookings() {
                 TaskSource::Instance,
             ),
         ),
-        (
-            "project-row",
-            (
-                booked(&root),
-                TaskSource::Project {
-                    state: crate::trust::TrustState::Trusted,
-                },
-            ),
-        ),
+        ("project-row", (booked(&root), TaskSource::Project)),
     ];
     let tasks: BTreeMap<String, LoadedTask> = rows
         .into_iter()

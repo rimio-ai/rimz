@@ -14,15 +14,12 @@ use super::{
     task_record_store,
 };
 use crate::Store;
-use crate::config::{LoopConfig, MachineConfig, TaskEntry, Tasks};
+use crate::config::effective::ProjectTasks;
+use crate::config::{LoopConfig, MachineConfig, TaskEntry, Tasks, WorktreeConfig};
 use crate::disk::paths::{RuntimePaths, StatePaths, rimz_home, workspaces_dir};
 use crate::ids::TaskId;
-use crate::trust::TrustState;
+use crate::trust::{HeldItemRefusal, ItemId, ItemKind};
 use crate::workspace::WorkspaceResolver;
-
-pub fn project_config_path(project_root: &Path) -> PathBuf {
-    config_edit::TaskStore::Project(project_root).path()
-}
 
 /// The state dir holding `project_root`'s instance tasks, minted when unborn.
 fn instance_root(project_root: &Path) -> Result<PathBuf> {
@@ -42,6 +39,73 @@ pub fn workspace_instance_roots() -> BTreeSet<PathBuf> {
         .collect()
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskRootSet {
+    pub active_roots: BTreeSet<PathBuf>,
+    pub granted_project_roots: BTreeSet<PathBuf>,
+}
+
+pub fn discover_task_roots(strict_machine: bool) -> Result<TaskRootSet> {
+    let machine = if strict_machine {
+        TaskCatalog::load(None)?
+    } else {
+        TaskCatalog::load_lenient(None)
+    };
+    let mut active_roots = machine
+        .visible()
+        .values()
+        .map(|task| task.entry().resolved_root())
+        .collect::<BTreeSet<_>>();
+    active_roots.extend(workspace_instance_roots());
+    active_roots.extend(super::run_log::open_fire_roots());
+    match workflow_roots() {
+        Ok(workflow) => active_roots.extend(workflow),
+        Err(error) => {
+            tracing::warn!(%error, "loop task discovery could not enumerate workflow roots")
+        }
+    }
+    let granted_project_roots: BTreeSet<PathBuf> = match crate::trust::granted_roots() {
+        Ok(roots) => roots.into_iter().collect(),
+        Err(err) => {
+            tracing::warn!(error = %err, "loop task discovery could not enumerate trusted project roots");
+            BTreeSet::new()
+        }
+    };
+    for root in &granted_project_roots {
+        if TaskCatalog::load_lenient(Some(root))
+            .visible()
+            .values()
+            .any(|task| {
+                task.source() == TaskSource::Project
+                    && task.entry().resolved_root() == root.as_path()
+            })
+        {
+            active_roots.insert(root.clone());
+        }
+    }
+    Ok(TaskRootSet {
+        active_roots,
+        granted_project_roots,
+    })
+}
+
+fn workflow_roots() -> std::result::Result<BTreeSet<PathBuf>, crate::disk::paths::PathErr> {
+    let mut roots = BTreeSet::new();
+    for state in crate::disk::paths::recorded_rooms_under(&rimz_home())? {
+        let Ok(runs) = crate::store::workflow_run::list(&state) else {
+            continue;
+        };
+        if runs
+            .iter()
+            .any(crate::store::workflow_run::Record::needs_tick)
+            && let Ok(workspace) = crate::workspace::record::read(&state.workspace_record)
+        {
+            roots.insert(workspace.project_root);
+        }
+    }
+    Ok(roots)
+}
+
 /// A checkout path an armed loop task still needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorktreePin {
@@ -49,15 +113,15 @@ pub struct WorktreePin {
     pub path: PathBuf,
 }
 
-/// Paths needed by an enabled machine or instance task, including while paused.
 pub fn worktree_pins(
     name: &str,
     task: &LoadedTask,
     arming: Option<&Arming>,
+    worktree_config: &WorktreeConfig,
     now: Timestamp,
 ) -> Vec<WorktreePin> {
     let entry = task.entry();
-    if matches!(task.source(), TaskSource::Project { .. })
+    if task.is_held()
         || matches!(
             ArmState::resolve(arming, task.source(), now),
             ArmState::Disabled(_)
@@ -73,6 +137,14 @@ pub fn worktree_pins(
         if dir != root {
             paths.push(dir);
         }
+        if let Some(worktree) = entry.worktree.as_deref()
+            && let Ok(path) = crate::worktree::worktree_path(&root, worktree_config, worktree)
+        {
+            let path = crate::utils::path::normalize_path_lexical(&path);
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
     }
     paths
         .into_iter()
@@ -83,24 +155,28 @@ pub fn worktree_pins(
         .collect()
 }
 
-/// Read machine-wide task protection strictly, without loading project config.
 pub fn load_worktree_pins() -> Result<Vec<WorktreePin>> {
     let machine = MachineConfig::load_loop()?;
+    let worktree_config = MachineConfig::load_lenient().agents.worktree.clone();
     pins_from_sources(
         &workspaces_dir(),
+        &rimz_home(),
         machine.tasks,
         &arming::load()?,
+        &worktree_config,
         Timestamp::now(),
     )
 }
 
 fn pins_from_sources(
     workspaces: &Path,
+    config_root: &Path,
     machine: Tasks,
     arming: &BTreeMap<String, Arming>,
+    worktree_config: &WorktreeConfig,
     now: Timestamp,
 ) -> Result<Vec<WorktreePin>> {
-    let mut roots = BTreeMap::<PathBuf, (Tasks, Tasks)>::new();
+    let mut roots = BTreeMap::<PathBuf, (Tasks, Tasks, Option<ProjectTasks>)>::new();
     for workspace in std::fs::read_dir(workspaces)
         .with_context(|| format!("listing {}", workspaces.display()))?
     {
@@ -114,19 +190,40 @@ fn pins_from_sources(
             Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
         }
         for (name, entry) in instances::load_strict_from(&path)?.0 {
-            let (instances, _) = roots.entry(entry.resolved_root()).or_default();
+            let (instances, _, _) = roots.entry(entry.resolved_root()).or_default();
             instances.0.insert(name, entry);
         }
     }
     for (name, entry) in machine.0 {
-        let (_, machine) = roots.entry(entry.resolved_root()).or_default();
+        let (_, machine, _) = roots.entry(entry.resolved_root()).or_default();
         machine.0.insert(name, entry);
     }
+    for root in crate::trust::granted_roots_with_roots(config_root)? {
+        match crate::config::effective::project_tasks(&root, config_root) {
+            Ok(Some(project)) => {
+                roots.entry(root).or_default().2 = Some(project);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::debug!(
+                    root = %root.display(),
+                    error = %err,
+                    "skipping unreadable project tasks while gathering worktree pins"
+                );
+            }
+        }
+    }
     let mut pins = Vec::new();
-    for (root, (instances, machine)) in roots {
-        let catalog = TaskCatalog::from_layers(instances, machine, None, Some(&root));
+    for (root, (instances, machine, project)) in roots {
+        let catalog = TaskCatalog::from_layers(instances, machine, project, Some(&root));
         for (name, task) in catalog.visible() {
-            pins.extend(worktree_pins(name, task, arming.get(&task.key(name)), now));
+            pins.extend(worktree_pins(
+                name,
+                task,
+                arming.get(&task.key(name)),
+                worktree_config,
+                now,
+            ));
         }
     }
     Ok(pins)
@@ -140,22 +237,15 @@ mod pin_tests;
 pub enum TaskSource {
     Config,
     Instance,
-    Project { state: TrustState },
+    Project,
 }
 
 impl TaskSource {
-    pub const fn blocked_state(self) -> Option<TrustState> {
-        match self {
-            Self::Project { state } if !matches!(state, TrustState::Trusted) => Some(state),
-            _ => None,
-        }
-    }
-
     pub const fn label(self) -> &'static str {
         match self {
             Self::Config => "machine",
             Self::Instance => "state",
-            Self::Project { .. } => "project",
+            Self::Project => "project",
         }
     }
 
@@ -166,7 +256,7 @@ impl TaskSource {
             // tasks would live.
             Self::Instance => instance_root(&entry.resolved_root())
                 .map_or_else(|_| workspaces_dir(), |root| instances::path(&root)),
-            Self::Project { .. } => config_edit::TaskStore::Project(&entry.root).path(),
+            Self::Project => config_edit::TaskStore::Project(&entry.root).path(),
         }
     }
 }
@@ -176,6 +266,7 @@ pub struct LoadedTask {
     entry: TaskEntry,
     source: TaskSource,
     shape: TaskShape,
+    held: Option<HeldItemRefusal>,
 }
 
 impl LoadedTask {
@@ -185,7 +276,21 @@ impl LoadedTask {
             entry,
             source,
             shape,
+            held: None,
         }
+    }
+
+    fn with_held(mut self, held: Option<HeldItemRefusal>) -> Self {
+        self.held = held;
+        self
+    }
+
+    pub fn held(&self) -> Option<&HeldItemRefusal> {
+        self.held.as_ref()
+    }
+
+    pub(super) const fn is_held(&self) -> bool {
+        self.held.is_some()
     }
 
     pub fn entry(&self) -> &TaskEntry {
@@ -247,7 +352,7 @@ impl LoadedTask {
 #[derive(Clone, Debug)]
 pub struct TaskCatalog {
     visible: BTreeMap<String, LoadedTask>,
-    runnable: BTreeMap<String, LoadedTask>,
+    shadowed: BTreeMap<String, Vec<LoadedTask>>,
     skipped_machine: Tasks,
     /// The binding of every row the catalog read, skipped machine rows included: what gc
     /// keeps a live task record for.
@@ -291,8 +396,7 @@ impl TaskCatalog {
         let project = project_root
             .map(|root| crate::config::effective::project_tasks(root, &rimz_home()))
             .transpose()?
-            .flatten()
-            .map(|project| (project.tasks, project.state));
+            .flatten();
         Ok(
             Self::from_layers(instances, machine_tasks, project, project_root)
                 .with_skipped_machine(machine.skipped_tasks),
@@ -318,7 +422,6 @@ impl TaskCatalog {
             crate::config::effective::project_tasks(root, &rimz_home())
                 .ok()
                 .flatten()
-                .map(|project| (project.tasks, project.state))
         });
         Self::from_layers(instances, machine.tasks, project, project_root)
             .with_skipped_machine(machine.skipped_tasks)
@@ -327,7 +430,7 @@ impl TaskCatalog {
     fn from_layers(
         instances: Tasks,
         machine: Tasks,
-        project: Option<(Tasks, TrustState)>,
+        project: Option<ProjectTasks>,
         project_root: Option<&Path>,
     ) -> Self {
         let mut row_bindings = instances
@@ -340,36 +443,24 @@ impl TaskCatalog {
                 Binding::for_task(name, TaskSource::Config, &entry.resolved_root())
             }))
             .collect::<BTreeSet<_>>();
-        if let Some((tasks, state)) = &project {
-            row_bindings.extend(tasks.0.iter().map(|(name, entry)| {
-                Binding::for_task(
-                    name,
-                    TaskSource::Project { state: *state },
-                    &entry.resolved_root(),
-                )
+        if let Some(project) = &project {
+            row_bindings.extend(project.tasks.0.iter().map(|(name, entry)| {
+                Binding::for_task(name, TaskSource::Project, &entry.resolved_root())
             }));
         }
-        let mut runnable = merge_base(instances, machine);
-        let mut visible = runnable.clone();
-        if let Some((project, state)) = project {
-            let project = project.0.into_iter().map(|(name, entry)| {
-                let task = LoadedTask::new(&name, entry, TaskSource::Project { state });
-                (name, task)
-            });
-            if state == TrustState::Trusted {
-                let project = project.collect::<Vec<_>>();
-                visible.extend(project.iter().cloned());
-                runnable.extend(project);
-            } else {
-                for (name, task) in project {
-                    visible.insert(name.clone(), task.clone());
-                    runnable.entry(name).or_insert(task);
+        let (mut visible, mut shadowed) = merge_base(instances, machine);
+        if let Some(mut project) = project {
+            for (name, entry) in project.tasks.0 {
+                let held = project.held.remove(&name);
+                let task = LoadedTask::new(&name, entry, TaskSource::Project).with_held(held);
+                if let Some(previous) = visible.insert(name.clone(), task) {
+                    shadowed.entry(name).or_default().push(previous);
                 }
             }
         }
         Self {
             visible,
-            runnable,
+            shadowed,
             skipped_machine: Tasks::default(),
             row_bindings,
             project_root: project_root.map(Path::to_path_buf),
@@ -391,6 +482,35 @@ impl TaskCatalog {
         &self.visible
     }
 
+    pub fn named_rows<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a LoadedTask> {
+        self.visible.get(name).into_iter().chain(
+            self.shadowed
+                .get(name)
+                .into_iter()
+                .flat_map(|rows| rows.iter()),
+        )
+    }
+
+    pub(super) fn for_binding(&self, binding: &Binding) -> Option<&LoadedTask> {
+        let mut fallback = None;
+        for task in self.named_rows(&binding.name) {
+            if task.binding(&binding.name) != *binding {
+                continue;
+            }
+            if !task.is_held() {
+                return Some(task);
+            }
+            fallback.get_or_insert(task);
+        }
+        fallback
+    }
+
+    pub(super) fn watcher_for(&self, name: &str) -> Option<&LoadedTask> {
+        self.named_rows(name)
+            .find(|task| !task.is_held() && task.entry().watch.is_some())
+            .or_else(|| self.visible.get(name))
+    }
+
     /// A `loop-<petname>` name no task of the catalog holds, for a `rimz loop add` without one.
     pub(super) fn mint_name(&self) -> String {
         let taken = |name: &str| {
@@ -398,14 +518,6 @@ impl TaskCatalog {
         };
         let petname = crate::agents::petname::mint(|name| taken(&format!("loop-{name}")));
         format!("loop-{petname}")
-    }
-
-    pub fn for_run(&self, name: &str) -> Option<&LoadedTask> {
-        self.runnable.get(name)
-    }
-
-    pub(super) fn runnable(&self) -> &BTreeMap<String, LoadedTask> {
-        &self.runnable
     }
 
     /// Hold the lock every task-store edit takes, so a check of the rows read under it still
@@ -421,10 +533,7 @@ impl TaskCatalog {
 
     pub(crate) fn replace_machine(&self, name: &str, entry: &TaskEntry) -> Result<TaskMutation> {
         let _held = config_edit::EditLock::acquire()?;
-        if matches!(
-            self.visible.get(name).map(LoadedTask::source),
-            Some(TaskSource::Project { .. })
-        ) {
+        if self.visible.get(name).map(LoadedTask::source) == Some(TaskSource::Project) {
             bail!(
                 "loop task `{name}` is project-owned in {}; use `rimz loop add --project` or choose another name",
                 config_edit::TaskStore::Project(&entry.root)
@@ -451,6 +560,7 @@ impl TaskCatalog {
         Ok(TaskMutation {
             changed: true,
             cleared_overlays: mint(&binding, None)?,
+            project_trust: None,
         })
     }
 
@@ -460,11 +570,21 @@ impl TaskCatalog {
         project_root: &Path,
         entry: &TaskEntry,
     ) -> Result<TaskMutation> {
+        let _held = config_edit::EditLock::acquire()?;
+        let item = ItemId::new(ItemKind::Task, name);
+        let existed = config_edit::has_project_row(project_root, name)?;
+        let auto_grant = !existed || crate::trust::is_item_granted(project_root, &item)?;
         config_edit::set_entry(config_edit::TaskStore::Project(project_root), name, entry)?;
-        self.clear_task_state(name, project_root)?;
-        let source = TaskSource::Project {
-            state: crate::trust::status(project_root)?.state,
+        let project_trust = if auto_grant {
+            crate::trust::grant_item(project_root, &item)?;
+            ProjectTrustMutation::Granted
+        } else {
+            ProjectTrustMutation::Held {
+                project_root: project_root.to_path_buf(),
+                item,
+            }
         };
+        self.clear_task_state(name, project_root)?;
         let enabled = Arming {
             enabled: true,
             at: Some(Timestamp::now()),
@@ -474,9 +594,10 @@ impl TaskCatalog {
         Ok(TaskMutation {
             changed: true,
             cleared_overlays: mint(
-                &Binding::for_task(name, source, project_root),
+                &Binding::for_task(name, TaskSource::Project, project_root),
                 Some(enabled),
             )?,
+            project_trust: Some(project_trust),
         })
     }
 
@@ -524,6 +645,7 @@ impl TaskCatalog {
         name: &str,
         settle_runs: impl FnOnce(&StatePaths, &Path, &TaskId) -> Result<()>,
     ) -> Result<TaskMutation> {
+        let _held = config_edit::EditLock::acquire()?;
         let Some(task) = self.visible.get(name) else {
             let Some(entry) = self.skipped_machine.0.get(name) else {
                 return Ok(TaskMutation::default());
@@ -534,6 +656,7 @@ impl TaskCatalog {
                     &Binding::for_task(name, TaskSource::Config, &entry.root),
                     false,
                 )?,
+                project_trust: None,
             });
         };
         let root = task.entry().resolved_root();
@@ -541,7 +664,28 @@ impl TaskCatalog {
         let id = super::task_record::load()?
             .live(&binding.key())
             .map(|(id, _)| id.clone());
+        let project_item = (task.source() == TaskSource::Project).then(|| {
+            let item = ItemId::new(ItemKind::Task, name);
+            let was_granted = crate::trust::is_item_granted(&task.entry().root, &item);
+            was_granted.map(|granted| (task.entry().root.clone(), item, granted))
+        });
+        let project_item = project_item.transpose()?;
         let changed = remove_definition(name, task)?;
+        let project_trust = if changed {
+            match project_item {
+                Some((project_root, item, true)) => {
+                    crate::trust::remove_item_grant_record(&project_root, &item)?;
+                    Some(ProjectTrustMutation::Kept)
+                }
+                Some((project_root, item, false)) => {
+                    crate::trust::remove_item_grant_record(&project_root, &item)?;
+                    None
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
         if changed && let Some(id) = &id {
             let paths = StatePaths::for_project_root(&root)?;
             settle_runs(&paths, &root, id)?;
@@ -551,12 +695,14 @@ impl TaskCatalog {
         Ok(TaskMutation {
             changed,
             cleared_overlays: retire(&binding, false)?,
+            project_trust,
         })
     }
 
     /// Rename a task's row and rebind its record; nothing else moves, since every other record
     /// of the task is keyed by its id.
     pub fn rename(&self, name: &str, new_name: &str) -> Result<TaskMutation> {
+        let _held = config_edit::EditLock::acquire()?;
         if self.visible.contains_key(new_name) || self.skipped_machine.0.contains_key(new_name) {
             bail!("loop task `{new_name}` already exists");
         }
@@ -572,8 +718,16 @@ impl TaskCatalog {
             return Ok(TaskMutation {
                 changed,
                 cleared_overlays: rebound,
+                project_trust: None,
             });
         };
+        let project_pre = (task.source() == TaskSource::Project)
+            .then(|| {
+                let old_item = ItemId::new(ItemKind::Task, name);
+                crate::trust::is_item_granted(&task.entry().root, &old_item)
+                    .map(|granted| (task.entry().root.clone(), old_item, granted))
+            })
+            .transpose()?;
         let changed = match task.source() {
             TaskSource::Config => {
                 config_edit::rename(config_edit::TaskStore::Machine, name, new_name)?
@@ -583,30 +737,46 @@ impl TaskCatalog {
                 name,
                 new_name,
             )?,
-            TaskSource::Project { .. } => config_edit::rename(
+            TaskSource::Project => config_edit::rename(
                 config_edit::TaskStore::Project(&task.entry().root),
                 name,
                 new_name,
             )?,
         };
+        let project_trust = if changed {
+            match project_pre {
+                Some((project_root, old_item, true)) => {
+                    let new_item = ItemId::new(ItemKind::Task, new_name);
+                    crate::trust::grant_item(&project_root, &new_item)?;
+                    crate::trust::remove_item_grant_record(&project_root, &old_item)?;
+                    Some(ProjectTrustMutation::Kept)
+                }
+                Some((project_root, old_item, false)) => {
+                    crate::trust::remove_item_grant_record(&project_root, &old_item)?;
+                    Some(ProjectTrustMutation::Held {
+                        project_root,
+                        item: ItemId::new(ItemKind::Task, new_name),
+                    })
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
         Ok(TaskMutation {
             changed,
             cleared_overlays: rebind(&task.binding(name), task.binding(new_name))?,
+            project_trust,
         })
     }
 
-    /// Remove only the definition selected by catalog precedence, and retire its record, a
-    /// delivery's too, so `loop logs <name>` still finds its history. Arming and strikes stay
-    /// with the retired record because this is scheduled consumption, not an interactive edit.
-    pub(super) fn consume_scheduled(&self, name: &str) -> Result<TaskMutation> {
-        let Some(task) = self.runnable.get(name) else {
-            return Ok(TaskMutation::default());
-        };
+    pub(super) fn consume_task(&self, name: &str, task: &LoadedTask) -> Result<TaskMutation> {
         let changed = remove_definition(name, task)?;
         retire(&task.binding(name), false)?;
         Ok(TaskMutation {
             changed,
             cleared_overlays: false,
+            project_trust: None,
         })
     }
 
@@ -614,9 +784,8 @@ impl TaskCatalog {
     /// record as a consumed fire does; `false` when no claim holds.
     pub(super) fn consume_joined(&self, name: &str, now: jiff::Timestamp) -> Result<bool> {
         let Some(task) = self
-            .runnable
-            .get(name)
-            .filter(|task| task.source() == TaskSource::Instance)
+            .named_rows(name)
+            .find(|task| task.source() == TaskSource::Instance)
         else {
             return Ok(false);
         };
@@ -726,7 +895,18 @@ impl TaskCatalog {
 
     fn reap_catalog_deliveries(&self) -> Result<usize> {
         let mut reaped = 0;
-        for (name, task) in self.runnable.clone() {
+        let rows: Vec<(String, LoadedTask)> =
+            self.visible
+                .iter()
+                .map(|(name, task)| (name.clone(), task.clone()))
+                .chain(self.shadowed.iter().flat_map(|(name, tasks)| {
+                    tasks.iter().map(|task| (name.clone(), task.clone()))
+                }))
+                .collect();
+        for (name, task) in rows {
+            if task.source() == TaskSource::Project {
+                continue;
+            }
             let target = match task.action() {
                 Ok(TaskAction::Deliver(target)) => target.clone(),
                 Ok(TaskAction::Shell(_) | TaskAction::Launch(_))
@@ -778,7 +958,7 @@ impl TaskCatalog {
         {
             let _ = super::signal::stop_watcher(&runtime, name);
         }
-        self.consume_scheduled(name)?;
+        self.consume_task(name, task)?;
         Ok(())
     }
 }
@@ -984,23 +1164,27 @@ impl TaskSource {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProjectTrustMutation {
+    Granted,
+    Kept,
+    Held { project_root: PathBuf, item: ItemId },
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TaskMutation {
-    changed: bool,
-    cleared_overlays: bool,
+    pub changed: bool,
+    pub cleared_overlays: bool,
+    pub project_trust: Option<ProjectTrustMutation>,
 }
 
-impl TaskMutation {
-    pub const fn changed(&self) -> bool {
-        self.changed
-    }
-
-    pub const fn cleared_overlays(&self) -> bool {
-        self.cleared_overlays
-    }
-}
-
-fn merge_base(instances: Tasks, machine: Tasks) -> BTreeMap<String, LoadedTask> {
+fn merge_base(
+    instances: Tasks,
+    machine: Tasks,
+) -> (
+    BTreeMap<String, LoadedTask>,
+    BTreeMap<String, Vec<LoadedTask>>,
+) {
     let mut tasks = instances
         .0
         .into_iter()
@@ -1009,6 +1193,7 @@ fn merge_base(instances: Tasks, machine: Tasks) -> BTreeMap<String, LoadedTask> 
             (name, task)
         })
         .collect::<BTreeMap<_, _>>();
+    let mut shadowed = BTreeMap::<String, Vec<LoadedTask>>::new();
     for (name, entry) in machine.0 {
         if tasks
             .get(&name)
@@ -1017,9 +1202,11 @@ fn merge_base(instances: Tasks, machine: Tasks) -> BTreeMap<String, LoadedTask> 
             continue;
         }
         let task = LoadedTask::new(&name, entry, TaskSource::Config);
-        tasks.insert(name, task);
+        if let Some(previous) = tasks.insert(name.clone(), task) {
+            shadowed.entry(name).or_default().push(previous);
+        }
     }
-    tasks
+    (tasks, shadowed)
 }
 
 /// Mint a record for a task added over `binding`, retiring the one it replaces; whether that
@@ -1092,7 +1279,7 @@ fn remove_definition(name: &str, task: &LoadedTask) -> Result<bool> {
             }
             Ok(removed)
         }
-        TaskSource::Project { .. } => Ok(config_edit::remove(
+        TaskSource::Project => Ok(config_edit::remove(
             config_edit::TaskStore::Project(&task.entry().root),
             name,
         )?),

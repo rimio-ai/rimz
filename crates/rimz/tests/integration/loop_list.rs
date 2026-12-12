@@ -1379,7 +1379,7 @@ fn other_room_hints_act_on_that_room() {
     );
     let local = loop_ok(&env, &["loop", "list"]);
     assert!(
-        local.contains("blocked · project untrusted") && local.contains("missing"),
+        local.contains("blocked · task:local new") && local.contains("missing"),
         "{local}"
     );
     let remaining: Tasks = serde_json::from_slice(&std::fs::read(instances).unwrap()).unwrap();
@@ -2416,7 +2416,7 @@ fn every_cause_reads_alike_in_list_and_reader() {
         (
             "blocked",
             Some("blocked"),
-            Some("blocked · project untrusted"),
+            Some("blocked · task:blocked new"),
         ),
         ("invalid", Some("invalid"), None),
         ("running-failed", None, None),

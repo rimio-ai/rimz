@@ -574,9 +574,12 @@ fn a_scoped_view_serves_project_skills_in_an_untrusted_repo_and_warns_on_the_ung
         "[[agents]]\nname = 'codex'\nenv = { PROJECT_ONLY = '1' }\n",
     )
     .unwrap();
-    assert_ne!(
-        crate::trust::status(&project).unwrap().state,
-        crate::trust::TrustState::Trusted
+    assert!(
+        !crate::trust::is_item_granted(
+            &project,
+            &crate::trust::ItemId::new(crate::trust::ItemKind::Env, "codex"),
+        )
+        .unwrap()
     );
     write_project_skill(&project.join(".agents/skills/proj"));
     write_project_skill(&project.join(".claude/skills/own"));

@@ -1101,7 +1101,7 @@ impl<'a> Fire<'a> {
     }
 
     fn remove_schedule(&self) -> Result<()> {
-        self.catalog.consume_scheduled(&self.name)?;
+        self.catalog.consume_task(&self.name, &self.task)?;
         Ok(())
     }
 

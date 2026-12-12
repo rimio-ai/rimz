@@ -284,6 +284,7 @@ fn condition_count_projects_the_stored_timing_without_reading_again() {
         let timing = TaskTiming::evaluate(
             &parsed,
             catalog::TaskSource::Config,
+            None,
             Some(now.timestamp()),
             None,
             &now,
@@ -316,7 +317,7 @@ fn condition_count_is_absent_without_an_observed_verdict() {
         TaskTimingState::NoOccurrence,
     ] {
         let mut timing =
-            TaskTiming::evaluate(&parsed, catalog::TaskSource::Config, None, None, &now);
+            TaskTiming::evaluate(&parsed, catalog::TaskSource::Config, None, None, None, &now);
         timing.state = state;
         assert_eq!(timing.condition_count(), None, "{:?}", timing.state());
     }
@@ -332,6 +333,7 @@ fn true_condition_without_hold_is_due() {
     let timing = TaskTiming::evaluate(
         &parse_trigger("ready", &entry),
         catalog::TaskSource::Config,
+        None,
         Some(seconds_before(now.timestamp(), 1)),
         None,
         &now,
@@ -467,7 +469,15 @@ fn fire_at_is_due_and_next_exactly_at_its_instant() {
 
     let parsed = parse_trigger("reset", &entry);
     let timing = |last_fire, now: &ZonedDateTime| {
-        TaskTiming::evaluate(&parsed, catalog::TaskSource::Config, last_fire, None, now).state()
+        TaskTiming::evaluate(
+            &parsed,
+            catalog::TaskSource::Config,
+            None,
+            last_fire,
+            None,
+            now,
+        )
+        .state()
     };
     assert_eq!(
         timing(None, &early),
@@ -1569,6 +1579,7 @@ fn schedule_next_after_reports_the_following_occurrence() {
 /// that has never fired and has no arming record.
 struct Timing {
     source: catalog::TaskSource,
+    held_item: Option<crate::trust::HeldItemRefusal>,
     last_fire: Option<Timestamp>,
     arming: Option<arming::Arming>,
 }
@@ -1577,6 +1588,7 @@ impl Default for Timing {
     fn default() -> Self {
         Self {
             source: catalog::TaskSource::Config,
+            held_item: None,
             last_fire: None,
             arming: None,
         }
@@ -1592,18 +1604,18 @@ impl Timing {
         }
     }
 
-    fn blocked(self, state: crate::trust::TrustState) -> Self {
+    fn blocked(self, refusal: crate::trust::HeldItemRefusal) -> Self {
         Self {
-            source: catalog::TaskSource::Project { state },
+            source: catalog::TaskSource::Project,
+            held_item: Some(refusal),
             ..self
         }
     }
 
     fn project(self) -> Self {
         Self {
-            source: catalog::TaskSource::Project {
-                state: crate::trust::TrustState::Trusted,
-            },
+            source: catalog::TaskSource::Project,
+            held_item: None,
             ..self
         }
     }
@@ -1619,6 +1631,7 @@ impl Timing {
         TaskTiming::evaluate(
             &parse_trigger("task", entry),
             self.source,
+            self.held_item.as_ref(),
             self.last_fire,
             self.arming.as_ref(),
             now,
@@ -1638,7 +1651,12 @@ fn task_timing_state_precedence_and_classification() {
     let now = zdt(2026, 6, 24, 8, 10, 0);
     let interval = entry(Some("*/15 * * * *"));
     let invalid = entry(None);
-    let stale = crate::trust::TrustState::Stale;
+    let changed = crate::trust::HeldItemRefusal::direct(
+        crate::trust::ItemId::new(crate::trust::ItemKind::Task, "task"),
+        crate::trust::ItemState::Changed,
+        None,
+        None,
+    );
     let manual = arming::Arming {
         enabled: false,
         at: Some(now.timestamp()),
@@ -1662,8 +1680,8 @@ fn task_timing_state_precedence_and_classification() {
     // over whatever the schedule half would have said.
     let overlay = |timing: Timing| timing.state(&invalid, &now);
     assert_eq!(
-        overlay(Timing::default().blocked(stale).held(manual)),
-        Blocked(stale)
+        overlay(Timing::default().blocked(changed.clone()).held(manual)),
+        Blocked(changed.clone())
     );
     assert_eq!(
         overlay(Timing::default().held(manual)),
@@ -1682,7 +1700,15 @@ fn task_timing_state_precedence_and_classification() {
     let refused = TaskShape::compile("task", &entry(Some("0 9 * * L")));
     let fired = Timing::fired(0, &now);
     assert_eq!(
-        TaskTiming::evaluate(&refused.trigger, fired.source, fired.last_fire, None, &now).state(),
+        TaskTiming::evaluate(
+            &refused.trigger,
+            fired.source,
+            None,
+            fired.last_fire,
+            None,
+            &now
+        )
+        .state(),
         Invalid
     );
     let refused_row = TaskEntry {
@@ -1693,7 +1719,7 @@ fn task_timing_state_precedence_and_classification() {
         ..entry(None)
     };
     assert_eq!(
-        Timing::default().blocked(stale).state(&refused_row, &now),
+        Timing::default().blocked(changed).state(&refused_row, &now),
         Invalid
     );
     assert_eq!(

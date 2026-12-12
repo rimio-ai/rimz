@@ -12,7 +12,7 @@ use crate::cli::render;
 use rimz::agents::FolderTrust;
 use rimz::trust::{
     self, ItemDiff, ItemId, ItemKind, ItemReport, ItemState, SurfaceDiffEntry, SurfaceDiffKind,
-    TrustReport, TrustState, WorkflowFileDiff,
+    TrustOffer, TrustReport, WorkflowFileDiff,
 };
 use rimz::workspace::WorkspaceResolver;
 
@@ -741,61 +741,55 @@ fn print_folder_trust_row(
     )
 }
 
-pub(crate) fn regrant_own_mutation(project_root: &Path, pre_state: TrustState) -> Result<bool> {
-    if !matches!(pre_state, TrustState::Trusted | TrustState::NoConfig) {
-        return Ok(false);
+pub(crate) fn offer_inline_grant(offer: &TrustOffer, question: &str) -> Result<bool> {
+    if offer.items.is_empty() {
+        return Ok(true);
     }
-    let granted = trust::grant(project_root).context("re-pinning project trust")?;
-    Ok(granted.state == TrustState::Trusted)
-}
-
-pub(crate) fn offer_inline_grant(project_root: &Path, question: &str) -> Result<bool> {
-    let report = trust::status(project_root).context("reading trust state")?;
-    let legacy_notice = report.legacy_notice_due
-        && trust::consume_legacy_notice(project_root).context("clearing legacy trust record")?;
+    let legacy_notice = offer.legacy_notice_due
+        && trust::consume_legacy_notice(&offer.project_root)
+            .context("clearing legacy trust record")?;
     let mut out = render::err();
     if legacy_notice {
         writeln!(out, "{}", trust::LEGACY_TRUST_NOTICE)?;
     }
-    let (banner, style) = trust_banner(&report);
+    let changed = offer
+        .items
+        .iter()
+        .any(|item| item.state == ItemState::Changed);
+    let (banner, style) = if changed {
+        (
+            "changed — review item changes before granting",
+            render::palette::alarm(),
+        )
+    } else {
+        ("pending items require trust", render::palette::warn())
+    };
     writeln!(
         out,
         "{} {}",
         render::paint(render::palette::muted(), "trust:"),
         render::paint(style, banner),
     )?;
-    if report.config_path.exists() {
+    if offer.config_path.exists() {
         writeln!(
             out,
             "  config: {}",
-            render::home_relative(&report.config_path.display().to_string())
+            render::home_relative(&offer.config_path.display().to_string())
         )?;
     }
-    let pending: Vec<ItemReport> = report
-        .items
-        .iter()
-        .filter(|item| item.state != ItemState::Granted)
-        .cloned()
-        .collect();
-    render_items(&mut out, &pending, render::terminal_columns(100))?;
+    render_items(&mut out, &offer.items, render::terminal_columns(100))?;
     drop(out);
 
-    if report.state == TrustState::Trusted {
-        return Ok(true);
-    }
-    if report.state == TrustState::NoConfig || !crate::cli::confirm(question)? {
+    if !crate::cli::confirm(question)? {
         return Ok(false);
     }
 
-    let granted = trust::grant(project_root).context("granting trust")?;
-    if granted.state != TrustState::Trusted {
-        return Ok(false);
-    }
+    trust::grant_offer(offer).context("granting trust")?;
     writeln!(
         render::err(),
         "{} {}",
         render::paint(render::palette::muted(), "trust:"),
-        render::paint(render::status::trust(granted.state), "granted"),
+        render::paint(render::status::trust_item(ItemState::Granted), "granted"),
     )?;
     Ok(true)
 }

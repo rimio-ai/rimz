@@ -875,6 +875,7 @@ impl<'a> List<'a> {
             let timing = TaskTiming::evaluate(
                 task.trigger(),
                 task.source(),
+                task.held(),
                 attention::stamp(&stamps, &records, &key, name).copied(),
                 records
                     .live(&key)

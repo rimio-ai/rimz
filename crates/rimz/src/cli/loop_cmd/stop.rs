@@ -7,10 +7,13 @@ use rimz::harness::schedule::run_control::StopOutcome;
 
 pub(super) fn stop(name: &str, globals: &GlobalFlags) -> Result<()> {
     let catalog = task_catalog(globals)?;
-    let task = catalog.for_run(name);
-    let root = match task {
-        Some(task) => task.entry().resolved_root(),
-        None => match in_flight_without_row(name, globals)? {
+    let rows: Vec<&LoadedTask> = catalog.named_rows(name).collect();
+    let targets: Vec<(PathBuf, Option<&LoadedTask>)> = if !rows.is_empty() {
+        rows.into_iter()
+            .map(|task| (task.entry().resolved_root(), Some(task)))
+            .collect()
+    } else {
+        let root = match in_flight_without_row(name, globals)? {
             Some((root, _)) => root,
             // A removed task's live launch is still the task's to stop.
             None => project_root_for_globals(globals)
@@ -22,27 +25,61 @@ pub(super) fn stop(name: &str, globals: &GlobalFlags) -> Result<()> {
                 .ok_or_else(|| {
                     anyhow::anyhow!("no loop task named `{name}`; see `rimz loop list`")
                 })?,
-        },
+        };
+        vec![(root, None)]
     };
-    let (outcome, pane_open) = stop_active_run(name, &root, globals)?;
-    let (stopped, mut failures) = stop_alive_launches(name, task, &root, globals)?;
-    match outcome {
-        StopOutcome::NoActiveRun if stopped > 0 || !failures.is_empty() => {}
-        StopOutcome::NoActiveRun => writeln!(ui::out(), "loop `{name}`: no active run")?,
-        StopOutcome::Stopped {
-            run_id,
-            signaled,
-            waiting,
-        } => {
-            let run_id = run_id.map(|id| format!(" · run {id}")).unwrap_or_default();
-            let backstop = if signaled { " · SIGTERM" } else { "" };
-            writeln!(ui::out(), "loop `{name}`: stopped{run_id}{backstop}")?;
-            if waiting > 0 {
-                let noun = if waiting == 1 { "trigger" } else { "triggers" };
-                writeln!(
-                    ui::out(),
-                    "  {waiting} {noun} waiting · next starts now; `rimz loop pause {name}` drops them"
-                )?;
+
+    let mut seen_roots = std::collections::BTreeSet::new();
+    let mut outcomes = Vec::new();
+    let mut pane_open = Vec::new();
+    for (root, _) in &targets {
+        if !seen_roots.insert(root.clone()) {
+            continue;
+        }
+        let (outcome, open) = stop_active_run(name, root, globals)?;
+        if !matches!(outcome, StopOutcome::NoActiveRun) {
+            outcomes.push(outcome);
+        }
+        pane_open.extend(open);
+    }
+
+    let mut seen_ids = std::collections::BTreeSet::new();
+    let mut stopped = 0;
+    let mut failures = Vec::new();
+    for (root, task) in &targets {
+        let Some(id) = task_id(name, *task, Some(root)) else {
+            continue;
+        };
+        if !seen_ids.insert((root.clone(), id.clone())) {
+            continue;
+        }
+        let (count, errs) = stop_alive_launches_for_id(name, &id, root, globals)?;
+        stopped += count;
+        failures.extend(errs);
+    }
+
+    if outcomes.is_empty() {
+        if stopped == 0 && failures.is_empty() {
+            writeln!(ui::out(), "loop `{name}`: no active run")?;
+        }
+    } else {
+        for outcome in outcomes {
+            if let StopOutcome::Stopped {
+                run_id,
+                signaled,
+                waiting,
+            } = outcome
+            {
+                let run_id = run_id.map(|id| format!(" · run {id}")).unwrap_or_default();
+                let backstop = if signaled { " · SIGTERM" } else { "" };
+                writeln!(ui::out(), "loop `{name}`: stopped{run_id}{backstop}")?;
+                if waiting > 0 {
+                    let noun = if waiting == 1 { "trigger" } else { "triggers" };
+                    writeln!(
+                        ui::out(),
+                        "  {waiting} {noun} waiting · next starts now; `rimz loop pause {name}` drops them"
+                    )?;
+                }
             }
         }
     }
@@ -57,18 +94,14 @@ pub(super) fn stop(name: &str, globals: &GlobalFlags) -> Result<()> {
 /// stop: `rimz workflow cancel` for a workflow run, the supervised stop for a `-p` run, and
 /// `rimz agents stop` for an agent (a team is its agents), and SIGTERM for a fire's launch
 /// child, which a `-p` child answers with a durable cancel. A launch that fails to stop leaves
-/// the others to try, and its error is returned beside the count stopped. The launches are those
-/// of the loaded `task`'s record, or, with no task, of the record named `name` in the room.
-fn stop_alive_launches(
+/// the others to try, and its error is returned beside the count stopped.
+fn stop_alive_launches_for_id(
     name: &str,
-    task: Option<&LoadedTask>,
+    id: &rimz::ids::TaskId,
     root: &Path,
     globals: &GlobalFlags,
 ) -> Result<(usize, Vec<String>)> {
-    let Some(id) = task_id(name, task, Some(root)) else {
-        return Ok((0, Vec::new()));
-    };
-    let (alive, rows) = alive_launches(&id, root)?;
+    let (alive, rows) = alive_launches(id, root)?;
     let mut stopped = 0;
     let mut failures = Vec::new();
     for launch in &alive {

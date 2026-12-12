@@ -86,7 +86,7 @@ fn removing_a_task_keeping_runs_leaves_its_unacted_run_live_and_names_it() {
     let (mutation, alive) = catalog
         .remove_keeping_runs("review", &[other], std::iter::empty())
         .unwrap();
-    assert!(!mutation.changed());
+    assert!(!mutation.changed);
     assert!(alive.is_empty());
     assert!(instances::load_from(&paths.root).0.contains_key("review"));
 
@@ -94,7 +94,7 @@ fn removing_a_task_keeping_runs_leaves_its_unacted_run_live_and_names_it() {
         .remove_keeping_runs("review", &[], std::iter::empty())
         .unwrap();
 
-    assert!(mutation.changed());
+    assert!(mutation.changed);
     let alive = alive
         .iter()
         .map(|alive| match &alive.launch {
@@ -267,10 +267,9 @@ fn foreign_machine_preserves_instance_and_both_bindings() {
         Some(Path::new("/repo")),
     );
 
-    for loaded in [&catalog.visible()["same"], catalog.for_run("same").unwrap()] {
-        assert_eq!(loaded.source(), TaskSource::Instance);
-        assert_eq!(loaded.entry(), &instance);
-    }
+    let loaded = &catalog.visible()["same"];
+    assert_eq!(loaded.source(), TaskSource::Instance);
+    assert_eq!(loaded.entry(), &instance);
     for (source, entry) in [
         (TaskSource::Instance, instance),
         (TaskSource::Config, machine),
@@ -316,17 +315,33 @@ fn skipped_machine_rows_keep_their_bindings_for_gc() {
 }
 
 #[test]
-fn visible_and_runnable_precedence_diverge_for_untrusted_project() {
+fn held_project_task_shadows_machine_for_new_fires_while_named_rows_keep_shadowed() {
+    let refusal = crate::trust::HeldItemRefusal::direct(
+        crate::trust::ItemId::new(crate::trust::ItemKind::Task, "same"),
+        crate::trust::ItemState::New,
+        None,
+        Some(PathBuf::from("/repo")),
+    );
+    let blocked_refusal = crate::trust::HeldItemRefusal::direct(
+        crate::trust::ItemId::new(crate::trust::ItemKind::Task, "blocked"),
+        crate::trust::ItemState::New,
+        None,
+        Some(PathBuf::from("/repo")),
+    );
     let catalog = TaskCatalog::from_layers(
         Tasks(BTreeMap::from([("same".to_owned(), task("instance"))])),
         Tasks(BTreeMap::from([("same".to_owned(), task("machine"))])),
-        Some((
-            Tasks(BTreeMap::from([
+        Some(ProjectTasks {
+            tasks: Tasks(BTreeMap::from([
                 ("same".to_owned(), task("project")),
                 ("blocked".to_owned(), task("blocked")),
             ])),
-            TrustState::Untrusted,
-        )),
+            held: BTreeMap::from([
+                ("same".to_owned(), refusal.clone()),
+                ("blocked".to_owned(), blocked_refusal.clone()),
+            ]),
+            config_path: PathBuf::from("/repo/.rimz/config.toml"),
+        }),
         Some(Path::new("/repo")),
     );
 
@@ -334,16 +349,22 @@ fn visible_and_runnable_precedence_diverge_for_untrusted_project() {
         catalog.visible()["same"].entry.label.as_deref(),
         Some("project")
     );
+    assert_eq!(catalog.visible()["same"].held(), Some(&refusal));
     assert_eq!(
-        catalog.for_run("same").unwrap().entry.label.as_deref(),
+        catalog
+            .for_binding(&Binding::for_task(
+                "same",
+                TaskSource::Config,
+                Path::new("/repo")
+            ))
+            .unwrap()
+            .entry
+            .label
+            .as_deref(),
         Some("machine")
     );
-    assert!(matches!(
-        catalog.for_run("blocked").unwrap().source,
-        TaskSource::Project {
-            state: TrustState::Untrusted
-        }
-    ));
+    assert_eq!(catalog.visible()["blocked"].source, TaskSource::Project);
+    assert_eq!(catalog.visible()["blocked"].held(), Some(&blocked_refusal));
 }
 
 #[test]
@@ -351,19 +372,16 @@ fn trusted_project_wins_both_merges() {
     let catalog = TaskCatalog::from_layers(
         Tasks(BTreeMap::from([("same".to_owned(), task("instance"))])),
         Tasks(BTreeMap::from([("same".to_owned(), task("machine"))])),
-        Some((
-            Tasks(BTreeMap::from([("same".to_owned(), task("project"))])),
-            TrustState::Trusted,
-        )),
+        Some(ProjectTasks {
+            tasks: Tasks(BTreeMap::from([("same".to_owned(), task("project"))])),
+            held: BTreeMap::new(),
+            config_path: PathBuf::from("/repo/.rimz/config.toml"),
+        }),
         Some(Path::new("/repo")),
     );
 
     assert_eq!(
         catalog.visible()["same"].entry.label.as_deref(),
-        Some("project")
-    );
-    assert_eq!(
-        catalog.for_run("same").unwrap().entry.label.as_deref(),
         Some("project")
     );
     assert!(
@@ -374,9 +392,7 @@ fn trusted_project_wins_both_merges() {
     );
     assert!(catalog.row_bindings.contains(&Binding::for_task(
         "same",
-        TaskSource::Project {
-            state: TrustState::Trusted,
-        },
+        TaskSource::Project,
         Path::new("/repo"),
     )));
 }
@@ -386,7 +402,11 @@ fn empty_project_layer_keeps_its_project_root() {
     let catalog = TaskCatalog::from_layers(
         Tasks::default(),
         Tasks::default(),
-        Some((Tasks::default(), TrustState::Trusted)),
+        Some(ProjectTasks {
+            tasks: Tasks::default(),
+            held: BTreeMap::new(),
+            config_path: PathBuf::from("/repo/.rimz/config.toml"),
+        }),
         Some(Path::new("/repo")),
     );
 
@@ -410,7 +430,6 @@ fn malformed_schedule_stays_visible_with_valid_action() {
         loaded.trigger(),
         Err(ScheduleErr::TimeConflict { .. })
     ));
-    assert!(catalog.for_run("broken").is_some());
 }
 
 #[test]

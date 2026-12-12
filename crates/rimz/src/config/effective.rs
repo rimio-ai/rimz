@@ -9,7 +9,7 @@ use crate::config::{
 };
 use crate::harness::schedule::{self, ScheduleErr};
 use crate::harness::spec::{self as agents_spec, LayoutErr};
-use crate::trust::{self, HeldItemRefusal, ItemId, ItemKind, RepoItemStatus, TrustState};
+use crate::trust::{self, HeldItemRefusal, ItemId, ItemKind, ItemState, RepoItemStatus};
 
 const PROJECT_CONFIG_REL: &str = ".rimz/config.toml";
 
@@ -50,7 +50,7 @@ type Result<T> = std::result::Result<T, EffectiveConfigErr>;
 #[derive(Debug)]
 pub struct ProjectTasks {
     pub tasks: Tasks,
-    pub state: TrustState,
+    pub held: BTreeMap<String, HeldItemRefusal>,
     pub config_path: PathBuf,
 }
 
@@ -258,6 +258,16 @@ pub fn load_with_roots(
     project_root: &Path,
     config_root: &Path,
 ) -> Result<LaunchAgents> {
+    let snapshot = trust::project_snapshot_with_roots(project_root, config_root)?;
+    load_with_snapshot(machine, project_root, config_root, snapshot)
+}
+
+fn load_with_snapshot(
+    machine: &MachineConfig,
+    project_root: &Path,
+    config_root: &Path,
+    snapshot: trust::RepoTrustSnapshot,
+) -> Result<LaunchAgents> {
     let machine_config = machine;
     let mut failed_definitions = machine.failed_definition_details();
     let machine_failed_teams: BTreeMap<String, String> = machine
@@ -272,7 +282,6 @@ pub fn load_with_roots(
     let mut lsp_servers = machine.lsp.servers.clone();
     let machine = &machine.agents;
 
-    let snapshot = trust::project_snapshot_with_roots(project_root, config_root)?;
     let config_path = project_root.join(PROJECT_CONFIG_REL);
 
     let mut held_items: BTreeMap<ItemId, HeldItemRefusal> = BTreeMap::new();
@@ -505,15 +514,87 @@ pub fn load_with_roots(
 }
 
 pub fn project_tasks(project_root: &Path, config_root: &Path) -> Result<Option<ProjectTasks>> {
-    let report = trust::status_with_roots(project_root, config_root)?;
-    if report.state == TrustState::NoConfig {
+    if crate::disk::paths::holds_rimz_home(project_root, config_root) {
         return Ok(None);
     }
     let config_path = project_root.join(PROJECT_CONFIG_REL);
     let Some(repo_value) = read_repo_value(&config_path)? else {
         return Ok(None);
     };
-    project_tasks_from_value(project_root, &config_path, report.state, &repo_value)
+    let Some(mut project) = project_tasks_from_value(project_root, &config_path, &repo_value)?
+    else {
+        return Ok(None);
+    };
+    let snapshot = trust::project_snapshot_with_roots(project_root, config_root)?;
+    let mut launch_targets = Vec::new();
+    for (name, entry) in &project.tasks.0 {
+        let task_id = ItemId::new(ItemKind::Task, name);
+        match snapshot.items.get(&task_id) {
+            Some(RepoItemStatus::Granted) => {
+                if entry.refused.is_none()
+                    && let Some(kind) = entry.kind
+                    && let Some(target) =
+                        entry.target.as_deref().filter(|target| !target.is_empty())
+                    && matches!(
+                        kind,
+                        super::LaunchKind::Workflow
+                            | super::LaunchKind::Team
+                            | super::LaunchKind::Agent
+                    )
+                    && !(kind == super::LaunchKind::Agent && target == "resume")
+                {
+                    launch_targets.push((name.clone(), kind, target.to_owned()));
+                }
+            }
+            Some(RepoItemStatus::Held(refusal)) => {
+                project.held.insert(name.clone(), refusal.clone());
+            }
+            None => {
+                let refusal = match snapshot.unreadable_scopes.get(&ItemKind::Task) {
+                    Some(reason) => HeldItemRefusal::direct(
+                        task_id,
+                        ItemState::Unreadable,
+                        Some(reason.clone()),
+                        Some(project_root.to_path_buf()),
+                    ),
+                    None => HeldItemRefusal::direct(
+                        task_id,
+                        ItemState::New,
+                        None,
+                        Some(project_root.to_path_buf()),
+                    ),
+                };
+                project.held.insert(name.clone(), refusal);
+            }
+        }
+    }
+    if !launch_targets.is_empty() {
+        let machine = MachineConfig::load_lenient();
+        let launch = load_with_snapshot(&machine, project_root, config_root, snapshot)?;
+        for (name, kind, target) in launch_targets {
+            let task_id = ItemId::new(ItemKind::Task, &name);
+            let check = match kind {
+                super::LaunchKind::Workflow => {
+                    launch.check_workflow_runnable(&target, Some(&task_id))
+                }
+                super::LaunchKind::Team => {
+                    let team = target.split_once('#').map_or(target.as_str(), |(t, _)| t);
+                    launch.check_team_runnable(team, &machine.agents.commands, Some(&task_id))
+                }
+                super::LaunchKind::Agent => launch.check_target_runnable(
+                    ProfileScope::Agents,
+                    &target,
+                    &machine.agents.commands,
+                    Some(&task_id),
+                ),
+                super::LaunchKind::Shell => Ok(()),
+            };
+            if let Err(EffectiveConfigErr::Held(refusal)) = check {
+                project.held.insert(name, refusal);
+            }
+        }
+    }
+    Ok(Some(project))
 }
 
 pub fn project_task_failures(project_root: &Path, config_root: &Path) -> ProjectTaskFailures {
@@ -555,7 +636,6 @@ pub fn project_task_failures(project_root: &Path, config_root: &Path) -> Project
 pub(crate) fn project_tasks_from_value(
     project_root: &Path,
     config_path: &Path,
-    state: TrustState,
     value: &toml::Value,
 ) -> Result<Option<ProjectTasks>> {
     let Some(tasks_value) = value.get("tasks") else {
@@ -577,7 +657,7 @@ pub(crate) fn project_tasks_from_value(
     }
     Ok(Some(ProjectTasks {
         tasks,
-        state,
+        held: BTreeMap::new(),
         config_path: config_path.to_path_buf(),
     }))
 }

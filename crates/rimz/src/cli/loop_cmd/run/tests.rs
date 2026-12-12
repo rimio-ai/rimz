@@ -35,6 +35,7 @@ fn manual_condition_notice_reports_unmet_or_unknown_and_counts_conjunctions() {
         let timing = schedule::TaskTiming::evaluate(
             shape.trigger(),
             TaskSource::Config,
+            None,
             Some(now),
             None,
             &now.to_zoned_datetime(jiff::tz::TimeZone::UTC),
@@ -150,22 +151,20 @@ impl RunOutcome {
 
 #[test]
 fn manual_tty_prompts_for_blocked_project_trust() {
-    for state in [TrustState::Untrusted, TrustState::Stale] {
-        assert_eq!(
-            project_trust_decision(state, LoopRunMode::Manual, true),
-            ProjectTrustDecision::Prompt
-        );
-        assert_eq!(
-            project_trust_decision(state, LoopRunMode::Manual, false),
-            ProjectTrustDecision::Refuse
-        );
-        assert_eq!(
-            project_trust_decision(state, LoopRunMode::Scheduled, true),
-            ProjectTrustDecision::Refuse
-        );
-    }
     assert_eq!(
-        project_trust_decision(TrustState::Trusted, LoopRunMode::Manual, true),
+        project_trust_decision(true, LoopRunMode::Manual, true),
+        ProjectTrustDecision::Prompt
+    );
+    assert_eq!(
+        project_trust_decision(true, LoopRunMode::Manual, false),
+        ProjectTrustDecision::Refuse
+    );
+    assert_eq!(
+        project_trust_decision(true, LoopRunMode::Scheduled, true),
+        ProjectTrustDecision::Refuse
+    );
+    assert_eq!(
+        project_trust_decision(false, LoopRunMode::Manual, true),
         ProjectTrustDecision::Proceed
     );
 }

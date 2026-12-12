@@ -538,14 +538,7 @@ enum LoadScope {
 pub(super) fn room_roots(
     caller_root: Option<&Path>,
 ) -> Result<std::collections::BTreeSet<PathBuf>> {
-    let machine = TaskCatalog::load(None)?;
-    let mut roots = schedule::catalog::workspace_instance_roots();
-    roots.extend(
-        machine
-            .visible()
-            .values()
-            .map(|task| task.entry().resolved_root()),
-    );
+    let mut roots = schedule::catalog::discover_task_roots(true)?.active_roots;
     roots.extend(caller_root.map(Path::to_owned));
     Ok(roots)
 }

@@ -3406,11 +3406,12 @@ fn automatic_unload_honors_trusted_room_keep_warm_for_linked_worktree_and_refuse
         "---\ndescription: Warm\nharness: claude\nkeep-warm: 2h\n---\n",
     )
     .unwrap();
-    assert_eq!(
-        crate::trust::grant(&project)
-            .expect("grant trust on room project root")
-            .state,
-        crate::trust::TrustState::Trusted
+    let report = crate::trust::grant(&project).expect("grant trust on room project root");
+    assert!(
+        report
+            .items
+            .iter()
+            .all(|item| item.state == crate::trust::ItemState::Granted)
     );
 
     let id = WorkspaceId::from_project_root(&project);

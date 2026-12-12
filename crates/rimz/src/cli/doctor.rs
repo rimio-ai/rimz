@@ -528,6 +528,7 @@ fn collect_loop(ws: Option<&rimz::ResolvedWorkspace>) -> model::LoopTasks {
                 name,
                 task,
                 arming.get(&task.key(name)),
+                &config.agents.worktree,
                 now,
             ) {
                 let marker = markers.entry(pin.path).or_insert_with_key(|path| {
@@ -647,9 +648,7 @@ fn collect_loop(ws: Option<&rimz::ResolvedWorkspace>) -> model::LoopTasks {
             catalogs
                 .iter()
                 .flat_map(|catalog| catalog.visible().iter())
-                .filter(|(_, task)| {
-                    task.source() != TaskSource::Config && task.source().blocked_state().is_none()
-                }),
+                .filter(|(_, task)| task.source() != TaskSource::Config && task.held().is_none()),
         )
         .map(|(name, task)| (name.as_str(), task.entry()))
         .collect::<Vec<_>>();
