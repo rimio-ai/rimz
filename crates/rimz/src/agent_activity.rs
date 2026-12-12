@@ -167,7 +167,11 @@ pub(crate) fn read_for_keys_with_holds<'a>(
                 match cache.get(&path) {
                     Some(parsed) if parsed.stamp == stamp => parsed.record.clone(),
                     _ => {
-                        let record = read_one(path.clone());
+                        let Ok(bytes) = fs::read(&path) else {
+                            cache.remove(&path);
+                            return None;
+                        };
+                        let record = serde_json::from_slice::<AgentActivity>(&bytes).ok();
                         cache.insert(
                             path,
                             ParsedTouch {
@@ -625,5 +629,38 @@ mod tests {
             read_for_keys(&runtime, [("claude", "sess-bad")]).is_empty(),
             "same-stamp corrupt JSON stays negative-cached"
         );
+    }
+
+    #[test]
+    fn keyed_read_does_not_cache_transient_io_errors() {
+        let (_dir, runtime) = runtime();
+        let path = activity_path(&runtime, "claude", "sess-io");
+        std::fs::create_dir_all(&path).unwrap();
+
+        assert!(read_for_keys(&runtime, [("claude", "sess-io")]).is_empty());
+        assert!(
+            !TOUCH_PARSE_CACHE.with_borrow(|cache| cache.contains_key(&path)),
+            "a cold file read error must not negative-cache the stamp"
+        );
+
+        std::fs::remove_dir(&path).unwrap();
+        let at = Timestamp::from_second(1_700_000_100).unwrap();
+        touch(&runtime, "claude", "sess-io", ToolRun::Reset, false, at).expect("touch");
+        assert_eq!(read_for_keys(&runtime, [("claude", "sess-io")]).len(), 1);
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+
+        assert!(read_for_keys(&runtime, [("claude", "sess-io")]).is_empty());
+        assert!(
+            !TOUCH_PARSE_CACHE.with_borrow(|cache| cache.contains_key(&path)),
+            "a file read error must evict stale state without negative-caching the stamp"
+        );
+
+        std::fs::remove_dir(&path).unwrap();
+        touch(&runtime, "claude", "sess-io", ToolRun::Reset, false, at).expect("touch again");
+        let recovered = read_for_keys(&runtime, [("claude", "sess-io")]);
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].at, at);
     }
 }
