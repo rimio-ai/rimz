@@ -408,6 +408,23 @@ fn zellij_boundary_move_is_emitted_only_for_stable_work_topology() {
 }
 
 #[test]
+fn detached_seed_width_topologies_do_not_emit_work_boundary_moves() {
+    let mut existing = topology(unix_now_ms(), Some(writer(1, 100)));
+    existing.panes = vec![
+        with_geometry(topology_pane(1, 1, SIDEBAR_CHROME_TITLE), 0, 10),
+        with_geometry(topology_pane(2, 1, "architect"), 10, 20),
+        with_geometry(topology_pane(3, 1, "work"), 30, 20),
+    ];
+    let mut incoming = existing.clone();
+    incoming.produced_at_ms += 1;
+    incoming.panes[1].pane_columns = Some(15);
+    incoming.panes[2].pane_x = Some(25);
+    incoming.panes[2].pane_columns = Some(25);
+
+    assert!(derive_work_boundary_moves(&existing, &incoming).is_empty());
+}
+
+#[test]
 fn generation_classification_fences_only_fresh_older_writers() {
     let now_ms = crate::mux::PRESENCE_STAMP_FRESH.as_millis() as u64 + 100_000;
     let fresh = topology(now_ms, Some(writer(2, 200)));
