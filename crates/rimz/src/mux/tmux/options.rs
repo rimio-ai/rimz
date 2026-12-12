@@ -270,13 +270,20 @@ fn tmux_extended_key_bindings(config: &TmuxConfig) -> Vec<Vec<String>> {
     let mut bindings: Vec<Vec<String>> = [("S-Enter", shift_enter), ("M-Enter", alt_enter)]
         .into_iter()
         .map(|(key, sequence)| {
+            let send = super::join_commands(&[vec![
+                "send-keys".to_owned(),
+                "Escape".to_owned(),
+                sequence.to_owned(),
+            ]]);
             vec![
                 "bind-key".to_owned(),
                 "-n".to_owned(),
                 key.to_owned(),
-                "send-keys".to_owned(),
-                "Escape".to_owned(),
-                sequence.to_owned(),
+                "if-shell".to_owned(),
+                "-F".to_owned(),
+                "#{pane_in_mode}".to_owned(),
+                String::new(),
+                send,
             ]
         })
         .collect();

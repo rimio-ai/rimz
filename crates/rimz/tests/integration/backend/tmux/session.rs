@@ -919,3 +919,162 @@ fn doctor_reads_managed_tmux_server_log_and_ignores_other_servers() {
         serde_json::json!(expected_log.display().to_string()),
     );
 }
+
+#[test]
+fn extended_enter_bindings_skip_copy_mode_and_deliver_in_normal_mode() {
+    require_tmux!();
+    let server = TmuxServer::new();
+    let session = "rimz-ext-enter";
+    let dir = TempDir::new().expect("tempdir");
+    let ready = dir.path().join("ready");
+    let out = dir.path().join("out");
+    let workspace_id = WorkspaceId::from_project_root(dir.path());
+    let opts = session_opts(session, workspace_id, dir.path(), dir.path(), None);
+    server.backend.ensure_session(&opts).expect("ensure");
+    server.tmux(&[
+        "respawn-pane",
+        "-k",
+        "-t",
+        session,
+        "sh",
+        "-c",
+        r#"exec > "$2"; stty raw -echo; printf ready > "$1"; exec cat"#,
+        "_",
+        ready.to_str().expect("ready utf8"),
+        out.to_str().expect("out utf8"),
+    ]);
+
+    let mut client = AttachedTmuxClient::attach(&server.socket, session, 80, 24);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while server.client_widths(session).is_empty()
+        || std::fs::read(&ready).ok().as_deref() != Some(b"ready".as_slice())
+    {
+        assert!(
+            Instant::now() < deadline,
+            "client or sink never became ready"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    let send_after_paste_window = |client: &mut AttachedTmuxClient, bytes: &[u8]| {
+        thread::sleep(Duration::from_millis(20));
+        client.send(bytes);
+    };
+
+    server.tmux(&["set-option", "-gw", "mode-keys", "emacs"]);
+    server.tmux(&["copy-mode", "-t", session]);
+    assert_eq!(server.display(session, "#{pane_in_mode}"), "1");
+    for (sequence, expected_rect, label) in [
+        (b"\x1b[13;2uR".as_slice(), "1", "S-Enter"),
+        (b"\x1b[13;3uR".as_slice(), "0", "M-Enter"),
+    ] {
+        send_after_paste_window(&mut client, sequence);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while server.display(session, "#{pane_in_mode}") == "1"
+            && server.display(session, "#{rectangle_toggle}") != expected_rect
+        {
+            assert!(
+                Instant::now() < deadline,
+                "emacs copy-mode never processed barrier key after {label}",
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(
+            server.display(session, "#{pane_in_mode}"),
+            "1",
+            "{label} must not exit emacs copy-mode",
+        );
+        assert_eq!(
+            server.display(session, "#{rectangle_toggle}"),
+            expected_rect,
+            "emacs copy-mode barrier key after {label} must take effect",
+        );
+        assert!(
+            std::fs::read(&out).expect("read out").is_empty(),
+            "copy-mode {label} must not leak to pane",
+        );
+    }
+    send_after_paste_window(&mut client, b"\x1b[27u");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.display(session, "#{pane_in_mode}") != "0" {
+        assert!(
+            Instant::now() < deadline,
+            "ESC[27u must exit emacs copy-mode"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    server.tmux(&["set-option", "-gw", "mode-keys", "vi"]);
+    server.tmux(&["copy-mode", "-t", session]);
+    assert_eq!(server.display(session, "#{pane_in_mode}"), "1");
+    send_after_paste_window(&mut client, b" ");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.display(session, "#{selection_active}") != "1" {
+        assert!(
+            Instant::now() < deadline,
+            "vi copy-mode selection never started",
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    for (sequence, expected_rect, label) in [
+        (b"\x1b[13;2u\x16".as_slice(), "1", "S-Enter"),
+        (b"\x1b[13;3u\x16".as_slice(), "0", "M-Enter"),
+    ] {
+        send_after_paste_window(&mut client, sequence);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while server.display(session, "#{pane_in_mode}") == "1"
+            && server.display(session, "#{rectangle_toggle}") != expected_rect
+        {
+            assert!(
+                Instant::now() < deadline,
+                "vi copy-mode never processed rectangle-toggle barrier after {label}",
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(
+            server.display(session, "#{pane_in_mode}"),
+            "1",
+            "{label} must not exit vi copy-mode",
+        );
+        assert_eq!(
+            server.display(session, "#{selection_active}"),
+            "1",
+            "{label} must not clear vi copy-mode selection",
+        );
+        assert!(
+            std::fs::read(&out).expect("read out").is_empty(),
+            "vi copy-mode {label} must not leak to pane",
+        );
+    }
+    send_after_paste_window(&mut client, b"q");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.display(session, "#{pane_in_mode}") != "0" {
+        assert!(Instant::now() < deadline, "q must exit vi copy-mode");
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    for (sequence, expected, label) in [
+        (
+            b"\x1b[13;2u".as_slice(),
+            b"\x1b[13;2u".as_slice(),
+            "S-Enter",
+        ),
+        (
+            b"\x1b[13;3u".as_slice(),
+            b"\x1b[13;2u\x1b[13;3u".as_slice(),
+            "M-Enter",
+        ),
+    ] {
+        send_after_paste_window(&mut client, sequence);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while std::fs::read(&out).expect("read out").as_slice() != expected {
+            if Instant::now() >= deadline {
+                panic!(
+                    "normal-mode {label} did not deliver CSI-u bytes: {:?}",
+                    std::fs::read(&out).expect("read out"),
+                );
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
