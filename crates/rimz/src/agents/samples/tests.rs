@@ -2,13 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use base64::Engine as _;
 use serde_json::{Value, json};
 
 use super::{
-    CapturedProbe, ChannelInput, FileContent, FileRoot, HOME_TOKEN, PROVIDER_HOME_TOKEN,
-    Provenance, Sample, Step, WORKSPACE_TOKEN, corpus, corpus_from, load_sample, parse_sample,
-    resolve_sample_tokens,
+    CapturedProbe, ChannelInput, FileRoot, HOME_TOKEN, PROVIDER_HOME_TOKEN, Provenance, Sample,
+    Step, WORKSPACE_TOKEN, corpus, corpus_from, load_sample, parse_sample, resolve_sample_tokens,
 };
 use crate::agents::state::AgentStatus;
 use crate::agents::support_catalog;
@@ -1552,18 +1550,7 @@ fn check_sample_sanitization(sample: &Sample) -> Result<(), String> {
             }
             ChannelInput::File { path, content, .. } => {
                 check_text(path);
-                match content {
-                    FileContent::Text(text) => check_text(text),
-                    FileContent::Binary(bytes) => {
-                        if violation.is_none()
-                            && let Some(marker) = find_forbidden_marker_in_bytes(bytes)
-                        {
-                            violation = Some(format!(
-                                "binary file `{path}` contains forbidden marker {marker:?}"
-                            ));
-                        }
-                    }
-                }
+                check_text(content);
             }
             ChannelInput::Sqlite { path, tables, .. } => {
                 let mut check_sqlite_text = |text: &str| {
@@ -1625,34 +1612,22 @@ fn checked_in_corpus_payloads_contain_no_unsanitized_paths_emails_or_tokens() {
 }
 
 #[test]
-fn file_channel_accepts_base64_and_rejects_invalid_content_shapes() {
-    let raw_bytes = b"\x00\xff{{provider_home}}{{home}}{{workspace}}ok\x80".to_vec();
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&raw_bytes);
-
-    let mut valid_bin = valid_sample_json();
-    valid_bin["steps"] = json!([
+fn file_channel_accepts_text_and_rejects_non_string_content() {
+    let mut valid = valid_sample_json();
+    valid["steps"] = json!([
         {
             "kind": "input",
             "offset_ms": 0,
             "channel": {
                 "type": "file",
                 "root": "home",
-                "path": ".local/share/opencode/opencode.db",
-                "content": { "base64": encoded }
+                "path": ".config/app/empty.txt",
+                "content": ""
             }
         },
         {
             "kind": "input",
             "offset_ms": 100,
-            "channel": {
-                "type": "file",
-                "path": "empty.bin",
-                "content": { "base64": "" }
-            }
-        },
-        {
-            "kind": "input",
-            "offset_ms": 200,
             "channel": {
                 "type": "file",
                 "path": "note.txt",
@@ -1661,26 +1636,19 @@ fn file_channel_accepts_base64_and_rejects_invalid_content_shapes() {
         },
         { "kind": "checkpoint", "status": "running" }
     ]);
-    let sample = parse_value(&valid_bin).expect("binary and text file steps parse");
-    let contents: Vec<&FileContent> = sample
+    let sample = parse_value(&valid).expect("text file steps parse");
+    let contents: Vec<&str> = sample
         .steps
         .iter()
         .filter_map(|step| match step {
             Step::Input(input) => match &input.channel {
-                ChannelInput::File { content, .. } => Some(content),
+                ChannelInput::File { content, .. } => Some(content.as_str()),
                 _ => None,
             },
             Step::Checkpoint(_) => None,
         })
         .collect();
-    assert_eq!(
-        contents,
-        vec![
-            &FileContent::Binary(raw_bytes),
-            &FileContent::Binary(Vec::new()),
-            &FileContent::Text("plain".to_owned()),
-        ]
-    );
+    assert_eq!(contents, vec!["", "plain"]);
 
     let sample_with_content = |bad_content: &Value| {
         let mut doc = valid_sample_json();
@@ -1691,7 +1659,7 @@ fn file_channel_accepts_base64_and_rejects_invalid_content_shapes() {
                 "offset_ms": 100,
                 "channel": {
                     "type": "file",
-                    "path": "opencode.db",
+                    "path": "note.txt",
                     "content": bad_content
                 }
             },
@@ -1700,76 +1668,36 @@ fn file_channel_accepts_base64_and_rejects_invalid_content_shapes() {
         doc
     };
 
-    const BASE64_ERR_PREFIX: &str = "invalid `content.base64` standard base64: ";
-    let bad_base64_cases = [
-        ("invalid base64 chars", json!({ "base64": "not!base64" })),
-        ("unpadded base64", json!({ "base64": "YQ" })),
-        ("url-safe base64", json!({ "base64": "ab-_" })),
-        ("whitespace in base64", json!({ "base64": "YWJj\n" })),
-    ];
-    let base64_actual: Vec<(&str, Result<&str, String>)> = bad_base64_cases
-        .iter()
-        .map(|(label, bad_content)| {
-            let outcome = match parse_value(&sample_with_content(bad_content)) {
-                Ok(_) => Err("unexpectedly parsed".to_owned()),
-                Err(err) => match strip_serde_framing(&err) {
-                    Ok(head) => match head.strip_prefix(BASE64_ERR_PREFIX) {
-                        Some(detail) if !detail.is_empty() => Ok(BASE64_ERR_PREFIX),
-                        _ => Err(err),
-                    },
-                    Err(framing_err) => Err(framing_err),
-                },
-            };
-            (*label, outcome)
-        })
-        .collect();
-    let base64_expected: Vec<(&str, Result<&str, String>)> = bad_base64_cases
-        .iter()
-        .map(|(label, _)| (*label, Ok(BASE64_ERR_PREFIX)))
-        .collect();
-    assert_eq!(base64_actual, base64_expected);
-
-    const EXPECTING_CONTENT: &str = r#"a UTF-8 string or `{"base64": "<standard base64>"}`"#;
     let bad_shape_cases = [
         (
-            "non-string base64",
-            json!({ "base64": 123 }),
-            "invalid type: integer `123`, expected a string".to_owned(),
-        ),
-        (
-            "extra key alongside base64",
-            json!({ "base64": "AQID", "extra": true }),
-            "unknown field `extra`, expected `base64`".to_owned(),
+            "removed base64 object",
+            json!({ "base64": "AQID" }),
+            "invalid type: map, expected a string",
         ),
         (
             "empty object",
             json!({}),
-            "missing field `base64`".to_owned(),
-        ),
-        (
-            "unknown object key",
-            json!({ "hex": "0102" }),
-            "unknown field `hex`, expected `base64`".to_owned(),
+            "invalid type: map, expected a string",
         ),
         (
             "integer content",
             json!(42),
-            format!("invalid type: integer `42`, expected {EXPECTING_CONTENT}"),
+            "invalid type: integer `42`, expected a string",
         ),
         (
             "null content",
             json!(null),
-            format!("invalid type: null, expected {EXPECTING_CONTENT}"),
+            "invalid type: null, expected a string",
         ),
         (
             "bool content",
             json!(true),
-            format!("invalid type: boolean `true`, expected {EXPECTING_CONTENT}"),
+            "invalid type: boolean `true`, expected a string",
         ),
         (
             "array content",
             json!([1, 2]),
-            format!("invalid type: sequence, expected {EXPECTING_CONTENT}"),
+            "invalid type: sequence, expected a string",
         ),
     ];
     let shape_actual: Vec<(&str, Result<String, String>)> = bad_shape_cases
@@ -1784,105 +1712,110 @@ fn file_channel_accepts_base64_and_rejects_invalid_content_shapes() {
         .collect();
     let shape_expected: Vec<(&str, Result<String, String>)> = bad_shape_cases
         .iter()
-        .map(|(label, _, expected_reason)| (*label, Ok(expected_reason.clone())))
+        .map(|(label, _, expected_reason)| (*label, Ok((*expected_reason).to_owned())))
         .collect();
     assert_eq!(shape_actual, shape_expected);
 }
 
 #[test]
-fn sanitization_scan_checks_binary_opencode_dbs_and_tmp_paths() {
-    let build_db = |populate: &dyn Fn(&crate::testkit::opencode::OpenCodeDb)| -> Vec<u8> {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("opencode.db");
-        {
-            let db = crate::testkit::opencode::OpenCodeDb::new(&db_path, false, true);
-            populate(&db);
-        }
-        fs::read(&db_path).expect("read sqlite bytes")
-    };
-    let binary_sample = |bytes: &[u8]| -> Sample {
+fn sanitization_scan_checks_sqlite_opencode_dbs_and_tmp_paths() {
+    let sqlite_sample = |sessions: Value, messages: Value, credentials: Value| -> Sample {
         let mut doc = valid_sample_json();
         doc["steps"] = json!([
             {
                 "kind": "input",
                 "offset_ms": 0,
                 "channel": {
-                    "type": "file",
+                    "type": "sqlite",
                     "root": "home",
                     "path": ".local/share/opencode/opencode.db",
-                    "content": {
-                        "base64": base64::engine::general_purpose::STANDARD.encode(bytes)
+                    "tables": {
+                        "session_v2": {
+                            "ddl": "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT NOT NULL, title TEXT)",
+                            "rows": sessions
+                        },
+                        "session_message": {
+                            "ddl": "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, data TEXT NOT NULL)",
+                            "rows": messages
+                        },
+                        "credential": {
+                            "ddl": "CREATE TABLE credential (id TEXT PRIMARY KEY, value TEXT NOT NULL)",
+                            "rows": credentials
+                        }
                     }
                 }
             },
             { "kind": "checkpoint", "status": "running" }
         ]);
-        parse_value(&doc).expect("binary sample parses")
+        parse_value(&doc).expect("sqlite sample parses")
     };
 
-    let clean_db = build_db(&|db| {
-        db.session("ses-clean", Path::new("/workspace/sample"));
-        db.message(
-            "msg-1",
-            "ses-clean",
-            "assistant",
-            1_760_000_000_000,
-            r#"{"model":{"providerID":"anthropic","modelID":"claude-sonnet-4-6"},"text":"task-1 ok"}"#,
-        );
-        db.credential(
-            "cred-1",
-            "anthropic",
-            Some(true),
-            (1_760_000_000_000, 1_760_000_000_000),
-            r#"{"type":"oauth","access":"tok-sample-1"}"#,
-        );
-    });
-    let host_path_db = build_db(&|db| {
-        db.session("ses-host", Path::new("/home/alice/project"));
-    });
-    let tmp_path_db = build_db(&|db| {
-        db.session("ses-tmp", Path::new("/tmp/capture-home/project"));
-    });
-    let email_msg_db = build_db(&|db| {
-        db.session("ses-email", Path::new("/workspace/sample"));
-        db.message(
-            "msg-email",
-            "ses-email",
-            "user",
-            1_760_000_000_000,
-            r#"{"text":"contact alice@example.com"}"#,
-        );
-    });
-    let email_title_db = build_db(&|db| {
-        db.session("ses-title", Path::new("/workspace/sample"));
-        db.connection()
-            .execute(
-                "UPDATE session_v2 SET title = ?1 WHERE id = 'ses-title'",
-                ["owner alice@example.com"],
-            )
-            .expect("update title");
-    });
-    let bearer_db = build_db(&|db| {
-        db.session("ses-bearer", Path::new("/workspace/sample"));
-        db.credential(
-            "cred-bearer",
-            "anthropic",
-            Some(true),
-            (1_760_000_000_000, 1_760_000_000_000),
-            r#"{"type":"oauth","access":"Bearer live-secret-1"}"#,
-        );
-    });
-    let api_key_db = build_db(&|db| {
-        db.session("ses-sk", Path::new("/workspace/sample"));
-        db.credential(
-            "cred-sk",
-            "openai",
-            Some(true),
-            (1_760_000_000_000, 1_760_000_000_000),
-            r#"{"type":"api","key":"sk-live-123456"}"#,
-        );
-    });
-    let binary_noise = b"\x00\x40\x01\xff@\x00foo@bar\x00pkg@1.2.3\x00@scope/pkg\x00a@b.c";
+    let clean_session =
+        json!([{ "id": "ses-clean", "directory": "/workspace/sample", "title": "clean" }]);
+    let clean_db = sqlite_sample(
+        clean_session.clone(),
+        json!([{
+            "id": "msg-1",
+            "session_id": "ses-clean",
+            "data": {
+                "model": { "providerID": "anthropic", "modelID": "claude-sonnet-4-6" },
+                "text": "task-1 ok"
+            }
+        }]),
+        json!([{
+            "id": "cred-1",
+            "value": { "type": "oauth", "access": "tok-sample-1" }
+        }]),
+    );
+    let non_email_at_db = sqlite_sample(
+        clean_session.clone(),
+        json!([{
+            "id": "msg-at",
+            "session_id": "ses-clean",
+            "data": { "text": "foo@bar pkg@1.2.3 @scope/pkg a@b.c @@ -1,2 +1,3 @@" }
+        }]),
+        json!([]),
+    );
+    let host_path_db = sqlite_sample(
+        json!([{ "id": "ses-host", "directory": "/home/alice/project", "title": null }]),
+        json!([]),
+        json!([]),
+    );
+    let tmp_path_db = sqlite_sample(
+        json!([{ "id": "ses-tmp", "directory": "/tmp/capture-home/project", "title": null }]),
+        json!([]),
+        json!([]),
+    );
+    let email_msg_db = sqlite_sample(
+        clean_session.clone(),
+        json!([{
+            "id": "msg-email",
+            "session_id": "ses-clean",
+            "data": { "text": "contact alice@example.com" }
+        }]),
+        json!([]),
+    );
+    let email_title_db = sqlite_sample(
+        json!([{ "id": "ses-title", "directory": "/workspace/sample", "title": "owner alice@example.com" }]),
+        json!([]),
+        json!([]),
+    );
+    let bearer_db = sqlite_sample(
+        clean_session.clone(),
+        json!([]),
+        json!([{
+            "id": "cred-bearer",
+            "value": { "type": "oauth", "access": "Bearer live-secret-1" }
+        }]),
+    );
+    let api_key_db = sqlite_sample(
+        clean_session,
+        json!([]),
+        json!([{
+            "id": "cred-sk",
+            "value": { "type": "api", "key": "sk-live-123456" }
+        }]),
+    );
 
     let mut text_tmp = valid_sample_json();
     text_tmp["steps"][0]["channel"]["payload"]["cwd"] = json!("/tmp/scratch-home/project");
@@ -1892,42 +1825,42 @@ fn sanitization_scan_checks_binary_opencode_dbs_and_tmp_paths() {
         (
             "clean opencode db",
             None,
-            check_sample_sanitization(&binary_sample(&clean_db)),
+            check_sample_sanitization(&clean_db),
         ),
         (
-            "binary noise with bare @",
+            "sqlite text with non-email @ tokens",
             None,
-            check_sample_sanitization(&binary_sample(binary_noise)),
+            check_sample_sanitization(&non_email_at_db),
         ),
         (
             "opencode db with /home/ path",
             Some("/home/"),
-            check_sample_sanitization(&binary_sample(&host_path_db)),
+            check_sample_sanitization(&host_path_db),
         ),
         (
             "opencode db with /tmp/ path",
             Some("/tmp/"),
-            check_sample_sanitization(&binary_sample(&tmp_path_db)),
+            check_sample_sanitization(&tmp_path_db),
         ),
         (
             "opencode db with email in message",
             Some("email"),
-            check_sample_sanitization(&binary_sample(&email_msg_db)),
+            check_sample_sanitization(&email_msg_db),
         ),
         (
-            "opencode db with email adjacent to version column",
+            "opencode db with email in session title",
             Some("email"),
-            check_sample_sanitization(&binary_sample(&email_title_db)),
+            check_sample_sanitization(&email_title_db),
         ),
         (
             "opencode db with Bearer token",
             Some("Bearer "),
-            check_sample_sanitization(&binary_sample(&bearer_db)),
+            check_sample_sanitization(&bearer_db),
         ),
         (
             "opencode db with sk- API key",
             Some("sk-"),
-            check_sample_sanitization(&binary_sample(&api_key_db)),
+            check_sample_sanitization(&api_key_db),
         ),
         (
             "text payload with /tmp/ path",
@@ -2093,18 +2026,11 @@ fn validate_sample_enforces_pi_parent_session_token_rule() {
 
     let raw_session =
         r#"{"type":"session","version":3,"id":"pi-child","parentSession":"/var/pi/parent.jsonl"}"#;
-    let encoded_session = base64::engine::general_purpose::STANDARD.encode(raw_session.as_bytes());
     let bad_pi_files = [
         (
             "pi text file under sessions/",
             "sessions/--workspace-sample--/child.jsonl",
             json!(raw_session),
-            "invalid sample: step 0: Pi `file` step `sessions/--workspace-sample--/child.jsonl` under `sessions/` is rejected; use `session_file` or `transcript` so `parentSession` validation runs",
-        ),
-        (
-            "pi base64 file under sessions/",
-            "sessions/--workspace-sample--/child.jsonl",
-            json!({ "base64": encoded_session }),
             "invalid sample: step 0: Pi `file` step `sessions/--workspace-sample--/child.jsonl` under `sessions/` is rejected; use `session_file` or `transcript` so `parentSession` validation runs",
         ),
         (
@@ -2127,6 +2053,32 @@ fn validate_sample_enforces_pi_parent_session_token_rule() {
         .map(|(label, _, _, expected_err)| (*label, Err((*expected_err).to_owned())))
         .collect();
     assert_eq!(file_actual, file_expected);
+
+    let mut pi_sqlite_under_sessions = valid_sample_json();
+    pi_sqlite_under_sessions["adapter"] = json!("pi");
+    pi_sqlite_under_sessions["version"] = json!("1.8.0");
+    pi_sqlite_under_sessions["steps"] = json!([
+        {
+            "kind": "input",
+            "offset_ms": 0,
+            "channel": {
+                "type": "sqlite",
+                "root": "provider_home",
+                "path": "sessions/--workspace-sample--/child.db",
+                "tables": {
+                    "t": { "ddl": "CREATE TABLE t (x TEXT)", "rows": [] }
+                }
+            }
+        },
+        { "kind": "checkpoint", "status": "running" }
+    ]);
+    assert_eq!(
+        parse_value(&pi_sqlite_under_sessions).map(|_| ()),
+        Err(
+            "invalid sample: step 0: Pi `sqlite` step `sessions/--workspace-sample--/child.db` under `sessions/` is rejected; use `session_file` or `transcript` so `parentSession` validation runs"
+                .to_owned()
+        )
+    );
 
     parse_value(&file_step_sample(
         "pi",

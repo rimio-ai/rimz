@@ -45,10 +45,8 @@
 //! values: strings to `TEXT`, signed integers to `INTEGER`, finite floats to `REAL`, `null` to
 //! `NULL`, and JSON objects or arrays to compact JSON `TEXT`; booleans and unsigned integers above
 //! `i64::MAX` are rejected, and [`validate_sample`] builds each `sqlite` step in memory to reject
-//! shapes replay cannot materialize. `file.content` is either a
-//! UTF-8 JSON string (token-expanded) or `{"base64": "<standard base64>"}` (decoded and staged
-//! verbatim with no token expansion, for binary stores such as SQLite databases or compressed
-//! logs). For an adapter that declares no `config_home_env_keys` (such as OpenCode), replay sets
+//! shapes replay cannot materialize. `file.content` is a UTF-8 JSON string (token-expanded). For
+//! an adapter that declares no `config_home_env_keys` (such as OpenCode), replay sets
 //! `HOME` to the staged fake home in its login environment, so provider state is staged under
 //! `root: "home"` (for OpenCode, `.local/share/opencode/opencode.db`). `probe_response` stages a
 //! captured external probe answer (`transport`: `subprocess` with
@@ -59,11 +57,11 @@
 //! the transport does offline. Every root session lands on the one synthetic pane, where a second
 //! session that starts fresh ends an earlier one holding no open turn; a sample that needs both
 //! alive starts the second as a resume.
-//! All JSON string keys and values across channels and checkpoint expectations, text `file`
-//! content, and `sqlite` row string cells and nested JSON keys and values expand
+//! All JSON string keys and values across channels and checkpoint expectations, `file` content,
+//! and `sqlite` row string cells and nested JSON keys and values expand
 //! [`PROVIDER_HOME_TOKEN`] (`{{provider_home}}`), [`HOME_TOKEN`] (`{{home}}`), and
 //! [`WORKSPACE_TOKEN`] (`{{workspace}}`) via [`resolve_sample_tokens`] and
-//! [`resolve_sample_tokens_str`]; binary `file` content is never token-expanded. `{{workspace}}`
+//! [`resolve_sample_tokens_str`]. `{{workspace}}`
 //! expands to the random staged workspace directory, which is not the literal `workspace` field:
 //! a payload `cwd` compared against discovery, the synthetic pane, or spend scope must stay the
 //! literal `workspace` path. Hook, statusline,
@@ -355,21 +353,6 @@
 //!   against spend scope or pane binding, and uses `{{provider_home}}`, `{{home}}`, or
 //!   `{{workspace}}` when the adapter opens that staged path on disk.
 //!
-//! Binary `file` content (`{"base64": "<standard base64>"}`):
-//!
-//! - Tokens (`{{provider_home}}`, `{{home}}`, `{{workspace}}`) are not expanded inside binary
-//!   content. A workspace path stored in a blob (such as OpenCode `session.directory`) uses the
-//!   sample's literal `workspace` value (`/workspace/sample` across the corpus), which replay's
-//!   spend scope and pane binding match; a blob holds no path that has to exist in the staged tree.
-//! - The corpus sanitization scan decodes binary `file` content and rejects host or scratch paths
-//!   (`/home/`, `/Users/`, `C:\`, `/tmp/`), email addresses, and credential tokens (`Bearer `,
-//!   `ghp_`, token-start `sk-`).
-//! - Replace every credential secret field (for example OpenCode `credential` rows' `access` and
-//!   `refresh` values) with a deterministic synthetic value before encoding, since the byte scan
-//!   sees only the listed token prefixes and cannot recognize opaque tokens.
-//! - A compressed store (such as a zstd-compressed session log) hides its contents from the byte
-//!   scan; sanitize it before compressing and base64-encoding.
-//!
 //! Pi session headers write `parentSession` as `{{provider_home}}/sessions/<file>` rather than a
 //! host or scratch path (see `# Schema` above).
 
@@ -378,7 +361,6 @@ use std::fmt::Display;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use base64::Engine as _;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -457,57 +439,6 @@ pub(crate) enum FileRoot {
     Workspace,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum FileContent {
-    Text(String),
-    Binary(Vec<u8>),
-}
-
-impl<'de> Deserialize<'de> for FileContent {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct FileContentVisitor;
-
-        impl<'de> serde::de::Visitor<'de> for FileContentVisitor {
-            type Value = FileContent;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a UTF-8 string or `{\"base64\": \"<standard base64>\"}`")
-            }
-
-            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                Ok(FileContent::Text(value.to_owned()))
-            }
-
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                map: A,
-            ) -> Result<Self::Value, A::Error> {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Encoded {
-                    base64: String,
-                }
-
-                let Encoded { base64: encoded } =
-                    Encoded::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
-                base64::engine::general_purpose::STANDARD
-                    .decode(encoded)
-                    .map(FileContent::Binary)
-                    .map_err(|err| {
-                        serde::de::Error::custom(format!(
-                            "invalid `content.base64` standard base64: {err}"
-                        ))
-                    })
-            }
-        }
-
-        deserializer.deserialize_any(FileContentVisitor)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SqliteTable {
@@ -541,7 +472,7 @@ pub(crate) enum ChannelInput {
         #[serde(default)]
         root: FileRoot,
         path: String,
-        content: FileContent,
+        content: String,
     },
     Sqlite {
         #[serde(default)]
