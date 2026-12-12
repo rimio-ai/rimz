@@ -113,18 +113,7 @@ fn default_server_socket_path() -> PathBuf {
 }
 
 pub fn server_log_file() -> Option<PathBuf> {
-    let own_uid = crate::proc::own_uid()?;
-    let mut procs = crate::proc::list_processes();
-    procs.sort_by_key(|process| process.pid);
-    procs
-        .into_iter()
-        .filter(|process| process.real_uid == own_uid)
-        .filter(|process| super::binaries::is_tmux_server_cmdline(&process.cmdline))
-        .find_map(|process| {
-            let path =
-                crate::proc::cwd(process.pid)?.join(format!("tmux-server-{}.log", process.pid));
-            path.is_file().then_some(path)
-        })
+    TmuxBackend::default().server_log_file()
 }
 
 fn default_server_socket_path_from(tmpdir: &Path, uid: u32) -> PathBuf {
@@ -363,6 +352,24 @@ impl TmuxBackend {
             spec
         };
         spec
+    }
+
+    fn server_log_file(&self) -> Option<PathBuf> {
+        self.socket.symlink_metadata().ok()?;
+        let output = self
+            .cmd()
+            .args(["-N", "display-message", "-p", "#{pid}"])
+            .output_raw_with_timeout(super::command::LIST_SESSIONS_TIMEOUT)
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let pid: u32 = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .ok()?;
+        let path = crate::proc::cwd(pid)?.join(format!("tmux-server-{pid}.log"));
+        path.is_file().then_some(path)
     }
 
     pub fn set_pane_kind(&self, pane: &crate::PaneId, kind: &crate::ids::AgentKind) -> Result<()> {
