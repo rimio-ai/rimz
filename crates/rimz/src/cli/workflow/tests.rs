@@ -249,7 +249,7 @@ fn render_catalog_formats_blocks_sanitizes_per_line_and_handles_multi_pack_overr
 fn render_catalog_formats_repo_overrides_and_held_rows() {
     use rimz::launcher::workflow_start::{CatalogEntry, CatalogOrigin, CatalogStatus};
     use rimz::packs::PackName;
-    use rimz::trust::TrustState;
+    use rimz::trust::ItemState;
 
     let pack = |name: &str| name.parse::<PackName>().unwrap();
     let entries = vec![
@@ -278,14 +278,14 @@ fn render_catalog_formats_repo_overrides_and_held_rows() {
             },
         },
         CatalogEntry {
-            name: "fallback".into(),
-            origin: CatalogOrigin::Home {
+            name: "held-override".into(),
+            origin: CatalogOrigin::Repo {
+                overrides_home: true,
                 overrides: vec![pack("crew")],
             },
-            repo_held: Some(TrustState::Untrusted),
-            status: CatalogStatus::Loaded {
-                description: "Home fallback".into(),
-                args: None,
+            repo_held: Some(ItemState::New),
+            status: CatalogStatus::Error {
+                error: "repository item workflow:held-override is held (new); run `rimz trust grant workflow:held-override`".into(),
             },
         },
         CatalogEntry {
@@ -294,9 +294,9 @@ fn render_catalog_formats_repo_overrides_and_held_rows() {
                 overrides_home: false,
                 overrides: vec![],
             },
-            repo_held: Some(TrustState::Stale),
+            repo_held: Some(ItemState::Changed),
             status: CatalogStatus::Error {
-                error: "repository workflow is held (project trust is stale); fix".into(),
+                error: "repository item workflow:held-only is held (changed); run `rimz trust grant workflow:held-only`".into(),
             },
         },
     ];
@@ -312,11 +312,10 @@ fn render_catalog_formats_repo_overrides_and_held_rows() {
       Ship repo
       args: no args declared
 
-    fallback [home, overrides crew, repo held: untrusted]
-      Home fallback
-      args: no args declared
+    held-override [repo, overrides home, crew, held: new]
+      error: repository item workflow:held-override is held (new); run `rimz trust grant workflow:held-override`
 
-    held-only [repo, held: stale]
-      error: repository workflow is held (project trust is stale); fix
+    held-only [repo, held: changed]
+      error: repository item workflow:held-only is held (changed); run `rimz trust grant workflow:held-only`
     ");
 }

@@ -89,6 +89,15 @@ pub(super) fn scan_config_only(project_root: &Path, config_root: &Path) -> Scann
     scanned
 }
 
+pub(super) fn scan_workflows_only(project_root: &Path, config_root: &Path) -> ScannedProject {
+    let mut scanned = ScannedProject::default();
+    scan_workflow_items(project_root, config_root, &mut scanned);
+    scanned
+        .unreadable_files
+        .sort_by(|left, right| (&left.path, &left.workflow).cmp(&(&right.path, &right.workflow)));
+    scanned
+}
+
 pub(super) fn unreadable_reason(reason: &str, source_path: Option<&Path>) -> String {
     let reason = crate::packs::one_line(reason);
     match source_path {

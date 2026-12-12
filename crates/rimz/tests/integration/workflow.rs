@@ -2205,105 +2205,31 @@ fn repo_workflows_precedence_trust_hold_fallback_and_worktree_root() {
         ),
     );
 
-    // Untrusted: repo copy is held; home fallback runs with a notice, pack fallback runs with a
-    // notice, and repo-only refuses with the hold, trust state, and blocked_fix.
-    let home_fallback = command(&env, &["workflow", "run", "ship"]);
-    let fallback_stderr = String::from_utf8_lossy(&home_fallback.stderr);
-    assert!(
-        fallback_stderr.contains("repository workflow `ship` is held")
-            && fallback_stderr.contains("untrusted")
-            && fallback_stderr.contains("home copy")
-            && fallback_stderr.contains("rimz trust grant"),
-        "expected untrusted home fallback notice on stderr: {fallback_stderr}"
-    );
-    let id = receipt_id(&home_fallback);
-    let (code, waited) = wait(&env, &id, "60s");
-    assert_eq!(code, Some(0), "{waited}");
-    assert_eq!(
-        show(&env, &id)["record"]["ended"]["ending"],
-        json!({ "state": "done", "result": "home-ship" })
-    );
-
-    let validate_home = command(&env, &["workflow", "validate", "ship"]);
-    assert!(validate_home.status.success(), "{}", text(&validate_home));
-    assert_eq!(
-        String::from_utf8_lossy(&validate_home.stdout),
-        "ship: a fixture\n"
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&validate_home.stderr),
-        "warning: repository workflow `ship` is held (project trust is untrusted); \
-         using the home copy instead (`rimz trust` to review, `rimz trust grant` to approve)\n"
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&validate_home.stderr),
-        fallback_stderr,
-        "validate must emit the same untrusted home fallback warning as start"
-    );
-
-    let pack_fallback = command(&env, &["workflow", "run", "pack-only"]);
-    let pack_stderr = String::from_utf8_lossy(&pack_fallback.stderr);
-    assert!(
-        pack_stderr.contains("repository workflow `pack-only` is held")
-            && pack_stderr.contains("untrusted")
-            && pack_stderr.contains("pack `crew`"),
-        "expected untrusted pack fallback notice on stderr: {pack_stderr}"
-    );
-    let id = receipt_id(&pack_fallback);
-    let (code, waited) = wait(&env, &id, "60s");
-    assert_eq!(code, Some(0), "{waited}");
-    assert_eq!(
-        show(&env, &id)["record"]["ended"]["ending"],
-        json!({ "state": "done", "result": "pack-only" })
-    );
-
-    let validate_pack = command(&env, &["workflow", "validate", "pack-only"]);
-    assert!(validate_pack.status.success(), "{}", text(&validate_pack));
-    assert_eq!(
-        String::from_utf8_lossy(&validate_pack.stdout),
-        "pack-only: Pack only\n"
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&validate_pack.stderr),
-        "warning: repository workflow `pack-only` is held (project trust is untrusted); \
-         using the copy from pack `crew` instead (`rimz trust` to review, `rimz trust grant` to approve)\n"
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&validate_pack.stderr),
-        pack_stderr,
-        "validate must emit the same untrusted pack fallback warning as start"
-    );
-
     let before_refusals = homes(&env);
-    let refused_run = command(
-        &env,
-        &["workflow", "run", "repo-only", "--args", r#"{"tag":"v1"}"#],
-    );
-    assert_eq!(refused_run.status.code(), Some(1), "{}", text(&refused_run));
-    let refused_stderr = String::from_utf8_lossy(&refused_run.stderr);
-    assert!(
-        refused_stderr.contains("repo-only")
-            && refused_stderr.contains("held")
-            && refused_stderr.contains("untrusted")
-            && refused_stderr
-                .contains(rimz::trust::blocked_fix(rimz::trust::TrustState::Untrusted)),
-        "expected held refusal with untrusted blocked_fix: {refused_stderr}"
-    );
+    for (name, args) in [
+        ("ship", vec!["workflow", "run", "ship"]),
+        ("ship", vec!["workflow", "validate", "ship"]),
+        ("pack-only", vec!["workflow", "run", "pack-only"]),
+        ("pack-only", vec!["workflow", "validate", "pack-only"]),
+        (
+            "repo-only",
+            vec!["workflow", "run", "repo-only", "--args", r#"{"tag":"v1"}"#],
+        ),
+        ("repo-only", vec!["workflow", "validate", "repo-only"]),
+    ] {
+        let refused = command(&env, &args);
+        assert_eq!(refused.status.code(), Some(1), "{}", text(&refused));
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        let grant_cmd = format!("rimz trust grant workflow:{name}");
+        assert!(
+            stderr.contains(&format!("workflow:{name}"))
+                && stderr.contains("held")
+                && stderr.contains("(new)")
+                && stderr.contains(&grant_cmd),
+            "expected held refusal for {name} without stepping aside: {stderr}"
+        );
+    }
     assert_eq!(homes(&env), before_refusals, "held refusal leaves no home");
-
-    let refused_validate = command(&env, &["workflow", "validate", "repo-only"]);
-    assert_eq!(
-        refused_validate.status.code(),
-        Some(1),
-        "{}",
-        text(&refused_validate)
-    );
-    assert!(
-        String::from_utf8_lossy(&refused_validate.stderr)
-            .contains(rimz::trust::blocked_fix(rimz::trust::TrustState::Untrusted)),
-        "{}",
-        text(&refused_validate)
-    );
 
     let refused_loop = command(
         &env,
@@ -2327,7 +2253,8 @@ fn repo_workflows_precedence_trust_hold_fallback_and_worktree_root() {
         text(&refused_loop)
     );
     assert!(
-        String::from_utf8_lossy(&refused_loop.stderr).contains("held"),
+        String::from_utf8_lossy(&refused_loop.stderr)
+            .contains("rimz trust grant workflow:repo-only"),
         "{}",
         text(&refused_loop)
     );
@@ -2430,8 +2357,6 @@ fn repo_workflows_precedence_trust_hold_fallback_and_worktree_root() {
     );
     assert!(booked.status.success(), "{}", text(&booked));
 
-    // Edit a repo workflow file -> project goes stale: home fallback runs with a stale warning,
-    // and repo-only refuses with the stale blocked_fix.
     install_repo_workflow(
         &env.project_root,
         "repo-only",
@@ -2442,57 +2367,53 @@ fn repo_workflows_precedence_trust_hold_fallback_and_worktree_root() {
             "return { source: 'repo-only-v2', tag: args.tag }",
         ),
     );
-    let stale_fallback = command(&env, &["workflow", "run", "ship"]);
-    let stale_stderr = String::from_utf8_lossy(&stale_fallback.stderr);
+    let sibling_still_runs = command(&env, &["workflow", "run", "ship"]);
     assert!(
-        stale_stderr.contains("repository workflow `ship` is held")
-            && stale_stderr.contains("stale")
-            && stale_stderr.contains("home copy"),
-        "expected stale home fallback notice: {stale_stderr}"
+        sibling_still_runs.stderr.is_empty(),
+        "unedited granted repo workflow must keep running cleanly: {}",
+        String::from_utf8_lossy(&sibling_still_runs.stderr)
     );
-    let id = receipt_id(&stale_fallback);
+    let id = receipt_id(&sibling_still_runs);
     let (code, waited) = wait(&env, &id, "60s");
     assert_eq!(code, Some(0), "{waited}");
     assert_eq!(
         show(&env, &id)["record"]["ended"]["ending"],
-        json!({ "state": "done", "result": "home-ship" })
+        json!({ "state": "done", "result": "repo-ship" })
     );
 
-    let validate_stale = command(&env, &["workflow", "validate", "ship"]);
-    assert!(validate_stale.status.success(), "{}", text(&validate_stale));
-    assert_eq!(
-        String::from_utf8_lossy(&validate_stale.stdout),
-        "ship: a fixture\n"
+    let validate_sibling = command(&env, &["workflow", "validate", "ship"]);
+    assert!(
+        validate_sibling.status.success(),
+        "{}",
+        text(&validate_sibling)
     );
     assert_eq!(
-        String::from_utf8_lossy(&validate_stale.stderr),
-        "warning: repository workflow `ship` is held (project trust is stale); \
-         using the home copy instead (`rimz trust` to review, `rimz trust grant` to approve)\n"
+        String::from_utf8_lossy(&validate_sibling.stdout),
+        "ship-repo: Repo ship\n"
     );
-    assert_eq!(
-        String::from_utf8_lossy(&validate_stale.stderr),
-        stale_stderr,
-        "validate must emit the same stale home fallback warning as start"
+    assert!(
+        validate_sibling.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&validate_sibling.stderr)
     );
 
-    let stale_refused = command(
+    let changed_refused = command(
         &env,
         &["workflow", "run", "repo-only", "--args", r#"{"tag":"v1"}"#],
     );
     assert_eq!(
-        stale_refused.status.code(),
+        changed_refused.status.code(),
         Some(1),
         "{}",
-        text(&stale_refused)
+        text(&changed_refused)
     );
-    let stale_refused_stderr = String::from_utf8_lossy(&stale_refused.stderr);
+    let changed_refused_stderr = String::from_utf8_lossy(&changed_refused.stderr);
     assert!(
-        stale_refused_stderr.contains("held")
-            && stale_refused_stderr.contains("stale")
-            && rimz::trust::blocked_fix(rimz::trust::TrustState::Stale)
-                .lines()
-                .all(|line| stale_refused_stderr.contains(line)),
-        "expected stale held refusal: {stale_refused_stderr}"
+        changed_refused_stderr.contains("workflow:repo-only")
+            && changed_refused_stderr.contains("held")
+            && changed_refused_stderr.contains("(changed)")
+            && changed_refused_stderr.contains("rimz trust grant workflow:repo-only"),
+        "expected per-item changed refusal: {changed_refused_stderr}"
     );
 
     // Linked git worktree: name lookups always read the main checkout's `.rimz/workflows/`,
@@ -2660,7 +2581,6 @@ fn repo_workflow_resume_after_stale_falls_back_to_home_or_refuses_when_held_alon
     assert_eq!(code, Some(1), "{waited}");
     assert_eq!(show(&env, &id_alone)["run"]["state"], "failed");
 
-    // Edit a repo workflow file -> project becomes stale.
     install_repo_workflow(
         &env.project_root,
         "resumable",
@@ -2672,27 +2592,50 @@ fn repo_workflow_resume_after_stale_falls_back_to_home_or_refuses_when_held_alon
         ),
     );
 
-    let resumed = command(&env, &["workflow", "resume", &id_with_fallback]);
-    assert!(resumed.status.success(), "{}", text(&resumed));
-    let (code, waited) = wait(&env, &id_with_fallback, "60s");
-    assert_eq!(code, Some(0), "{waited}");
+    let refused_resumable = command(&env, &["workflow", "resume", &id_with_fallback]);
     assert_eq!(
-        show(&env, &id_with_fallback)["record"]["ended"]["ending"],
-        json!({ "state": "done", "result": "from-home" }),
-        "resuming after stale must fall back to the home copy"
+        refused_resumable.status.code(),
+        Some(1),
+        "{}",
+        text(&refused_resumable)
+    );
+    let stderr = String::from_utf8_lossy(&refused_resumable.stderr);
+    assert!(
+        stderr.contains("workflow:resumable")
+            && stderr.contains("held")
+            && stderr.contains("(changed)")
+            && stderr.contains("rimz trust grant workflow:resumable"),
+        "resuming a changed repo workflow must refuse rather than fall back to home: {stderr}"
     );
 
+    let resumed_sibling = command(&env, &["workflow", "resume", &id_alone]);
+    assert!(
+        resumed_sibling.status.success(),
+        "unedited granted sibling must stay resumable: {}",
+        text(&resumed_sibling)
+    );
+    let (code, waited) = wait(&env, &id_alone, "60s");
+    assert_eq!(code, Some(1), "{waited}");
+
+    install_repo_workflow(
+        &env.project_root,
+        "repo-only-resume",
+        &workflow_script(
+            "repo-only-resume",
+            "Repo only edited",
+            None,
+            "return 'from-repo-only-v2'",
+        ),
+    );
     let refused = command(&env, &["workflow", "resume", &id_alone]);
     assert_eq!(refused.status.code(), Some(1), "{}", text(&refused));
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
-        stderr.contains("repo-only-resume")
+        stderr.contains("workflow:repo-only-resume")
             && stderr.contains("held")
-            && stderr.contains("stale")
-            && rimz::trust::blocked_fix(rimz::trust::TrustState::Stale)
-                .lines()
-                .all(|line| stderr.contains(line)),
-        "resuming a held-alone repo workflow after stale must refuse with the fix: {stderr}"
+            && stderr.contains("(changed)")
+            && stderr.contains("rimz trust grant workflow:repo-only-resume"),
+        "resuming a changed repo-only workflow must refuse with its grant command: {stderr}"
     );
 }
 
@@ -2752,58 +2695,52 @@ fn catalog_reports_trusted_repo_overrides_and_held_rows_without_reading_held_scr
         install_repo_workflow(&env.project_root, name, "not valid meta at all (\n");
     }
 
-    // 1. Untrusted: held rows with fallbacks keep the fallback row + `repo_held: "untrusted"`;
-    //    held-only row gets `origin: "repo"`, `repo_held: "untrusted"`, and the fix error.
     let untrusted_json = command(&env, &["workflow", "catalog", "--json"]);
     assert!(untrusted_json.status.success(), "{}", text(&untrusted_json));
     let rows: Value = serde_json::from_slice(&untrusted_json.stdout).unwrap();
-    assert_eq!(rows.as_array().unwrap().len(), 4, "{rows:#}");
-    assert_eq!(rows[0]["name"], "both");
-    assert_eq!(rows[0]["origin"], "conflict");
-    assert_eq!(rows[0]["packs"], json!(["crew", "tools"]));
-    assert_eq!(rows[0]["repo_held"], "untrusted");
-    assert!(rows[0]["error"].as_str().unwrap().contains("pack conflict"));
-
     assert_eq!(
-        rows[1],
-        json!({
-            "name": "deploy",
-            "origin": "repo",
-            "repo_held": "untrusted",
-            "error": "repository workflow is held (project trust is untrusted); review the project's command paths with `rimz trust`, then approve with `rimz trust grant`",
-        })
-    );
-    assert_eq!(
-        rows[2],
-        json!({
-            "name": "review",
-            "origin": "pack",
-            "pack": "crew",
-            "repo_held": "untrusted",
-            "description": "Pack review",
-            "args": "{ pr: integer }",
-        })
-    );
-    assert_eq!(
-        rows[3],
-        json!({
-            "name": "ship",
-            "origin": "home",
-            "overrides": ["crew"],
-            "repo_held": "untrusted",
-            "description": "Home ship",
-            "args": "{ target: string }",
-        })
+        rows,
+        json!([
+            {
+                "name": "both",
+                "origin": "repo",
+                "overrides": ["crew", "tools"],
+                "repo_held": "new",
+                "error": "repository item workflow:both is held (new); run `rimz trust grant workflow:both`",
+            },
+            {
+                "name": "deploy",
+                "origin": "repo",
+                "repo_held": "new",
+                "error": "repository item workflow:deploy is held (new); run `rimz trust grant workflow:deploy`",
+            },
+            {
+                "name": "review",
+                "origin": "repo",
+                "overrides": ["crew"],
+                "repo_held": "new",
+                "error": "repository item workflow:review is held (new); run `rimz trust grant workflow:review`",
+            },
+            {
+                "name": "ship",
+                "origin": "repo",
+                "overrides_home": true,
+                "overrides": ["crew"],
+                "repo_held": "new",
+                "error": "repository item workflow:ship is held (new); run `rimz trust grant workflow:ship`",
+            },
+        ]),
+        "{rows:#}"
     );
 
     let untrusted_text = command(&env, &["workflow", "catalog"]);
     assert!(untrusted_text.status.success(), "{}", text(&untrusted_text));
     let untrusted_out = String::from_utf8_lossy(&untrusted_text.stdout);
     assert!(
-        untrusted_out.contains("both [conflict: crew, tools, repo held: untrusted]")
-            && untrusted_out.contains("deploy [repo, held: untrusted]")
-            && untrusted_out.contains("review [pack: crew, repo held: untrusted]")
-            && untrusted_out.contains("ship [home, overrides crew, repo held: untrusted]"),
+        untrusted_out.contains("both [repo, overrides crew, tools, held: new]")
+            && untrusted_out.contains("deploy [repo, held: new]")
+            && untrusted_out.contains("review [repo, overrides crew, held: new]")
+            && untrusted_out.contains("ship [repo, overrides home, crew, held: new]"),
         "{untrusted_out}"
     );
 
@@ -2892,33 +2829,31 @@ fn catalog_reports_trusted_repo_overrides_and_held_rows_without_reading_held_scr
       args: no args declared
     ");
 
-    // 3. Stale: corrupt a repo workflow file -> held again with `repo_held: "stale"`, still never
-    //    reading the repo script.
     install_repo_workflow(&env.project_root, "deploy", "corrupt after grant (\n");
-    let stale_json = command(&env, &["workflow", "catalog", "--json"]);
-    assert!(stale_json.status.success(), "{}", text(&stale_json));
-    let rows: Value = serde_json::from_slice(&stale_json.stdout).unwrap();
+    let changed_json = command(&env, &["workflow", "catalog", "--json"]);
+    assert!(changed_json.status.success(), "{}", text(&changed_json));
+    let rows: Value = serde_json::from_slice(&changed_json.stdout).unwrap();
     assert_eq!(
         rows[1],
         json!({
             "name": "deploy",
             "origin": "repo",
-            "repo_held": "stale",
-            "error": "repository workflow is held (project trust is stale); the executable surface changed since your last grant; review the change with `rimz trust`, then approve with `rimz trust grant`",
+            "repo_held": "changed",
+            "error": "repository item workflow:deploy is held (changed); run `rimz trust grant workflow:deploy`",
         }),
         "{rows:#}"
     );
-    assert_eq!(rows[3]["origin"], "home");
-    assert_eq!(rows[3]["repo_held"], "stale");
-    assert_eq!(rows[3]["description"], "Home ship");
+    assert_eq!(rows[3]["origin"], "repo");
+    assert!(rows[3].get("repo_held").is_none());
+    assert_eq!(rows[3]["description"], "Repo ship");
 
-    let stale_text = command(&env, &["workflow", "catalog"]);
-    assert!(stale_text.status.success(), "{}", text(&stale_text));
-    let stale_out = String::from_utf8_lossy(&stale_text.stdout);
+    let changed_text = command(&env, &["workflow", "catalog"]);
+    assert!(changed_text.status.success(), "{}", text(&changed_text));
+    let changed_out = String::from_utf8_lossy(&changed_text.stdout);
     assert!(
-        stale_out.contains("deploy [repo, held: stale]")
-            && stale_out.contains("ship [home, overrides crew, repo held: stale]"),
-        "{stale_out}"
+        changed_out.contains("deploy [repo, held: changed]")
+            && changed_out.contains("ship [repo, overrides home, crew]"),
+        "{changed_out}"
     );
 }
 
@@ -2956,13 +2891,13 @@ fn repo_workflow_embedded_definitions_validate_start_by_name_refuse_by_path_and_
     )
     .unwrap();
 
-    // 1. Untrusted (held): `validate ship` resolves the home copy and reports the home error, not
-    //    the held repo copy's error.
     let held_val = command(&env, &["workflow", "validate", "ship"]);
     let held_said = text(&held_val);
     assert!(
         !held_val.status.success()
-            && held_said.contains(&home_broken.display().to_string())
+            && held_said.contains("workflow:ship")
+            && held_said.contains("rimz trust grant workflow:ship")
+            && !held_said.contains(&home_broken.display().to_string())
             && !held_said.contains(&repo_broken.display().to_string()),
         "{held_said}"
     );
@@ -3772,24 +3707,25 @@ fn repo_workflow_escaping_symlink_steps_aside_when_held_and_refuses_when_trusted
         .iter()
         .find(|row| row["name"] == "ship")
         .unwrap();
-    assert_eq!(held_ship["origin"], "home", "{held_ship:#}");
-    assert_eq!(held_ship["repo_held"], "untrusted", "{held_ship:#}");
-    assert!(held_ship.get("error").is_none(), "{held_ship:#}");
+    assert_eq!(held_ship["origin"], "repo", "{held_ship:#}");
+    assert_eq!(held_ship["overrides_home"], true, "{held_ship:#}");
+    assert!(held_ship.get("repo_held").is_none(), "{held_ship:#}");
+    assert!(
+        held_ship["error"]
+            .as_str()
+            .is_some_and(|msg| msg.contains(".rimz/workflows/ship")
+                && msg.contains(&outside_wf.display().to_string())),
+        "{held_ship:#}"
+    );
 
     let held_run = command(&env, &["workflow", "run", "ship"]);
+    assert!(!held_run.status.success(), "{}", text(&held_run));
     let held_stderr = String::from_utf8_lossy(&held_run.stderr);
-    assert!(held_run.status.success(), "{}", text(&held_run));
     assert!(
-        held_stderr.contains("is held (project trust is untrusted)")
-            && held_stderr.contains("using the home copy instead"),
+        held_stderr.contains("ship")
+            && held_stderr.contains(".rimz/workflows/ship")
+            && held_stderr.contains(&outside_wf.display().to_string()),
         "{held_stderr}"
-    );
-    let run_id = receipt_id(&held_run);
-    let (code, waited) = wait(&env, &run_id, "60s");
-    assert_eq!(code, Some(0), "{waited}");
-    assert_eq!(
-        show(&env, &run_id)["record"]["ended"]["ending"]["result"],
-        "home-ship"
     );
 
     let grant = command(&env, &["trust", "grant"]);

@@ -393,6 +393,99 @@ pub fn repo_workflows(project_root: &Path) -> Result<RepoWorkflows> {
     repo_workflows_with_roots(project_root, &rimz_home())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RepoWorkflowEntry {
+    Granted(PathBuf),
+    Held(HeldItemRefusal),
+    Refused(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RepoWorkflowScan {
+    pub entries: BTreeMap<String, RepoWorkflowEntry>,
+    pub refused_dir: Option<String>,
+    pub unreadable_files: Vec<UnreadableRepoFile>,
+}
+
+pub(crate) fn repo_workflow_scan_with_roots(
+    project_root: &Path,
+    config_root: &Path,
+) -> Result<RepoWorkflowScan> {
+    let scanned = scan::scan_workflows_only(project_root, config_root);
+    let workspace_id = WorkspaceId::from_project_root(project_root);
+    let records = store::read_all_item_records(config_root, &workspace_id)?;
+    let mut entries = BTreeMap::new();
+    for (id, item) in &scanned.items {
+        if id.kind != ItemKind::Workflow {
+            continue;
+        }
+        let entry = match (item, records.get(id)) {
+            (
+                scan::ScannedItem::Ready {
+                    digest,
+                    source_path: Some(path),
+                    ..
+                },
+                Some((_, record)),
+            ) if record.digest == *digest => RepoWorkflowEntry::Granted(path.clone()),
+            (scan::ScannedItem::Ready { .. }, Some(_)) => {
+                RepoWorkflowEntry::Held(HeldItemRefusal::direct(
+                    id.clone(),
+                    ItemState::Changed,
+                    None,
+                    Some(project_root.to_path_buf()),
+                ))
+            }
+            (scan::ScannedItem::Ready { .. }, None) => {
+                RepoWorkflowEntry::Held(HeldItemRefusal::direct(
+                    id.clone(),
+                    ItemState::New,
+                    None,
+                    Some(project_root.to_path_buf()),
+                ))
+            }
+            (
+                scan::ScannedItem::Unreadable {
+                    reason,
+                    source_path,
+                },
+                _,
+            ) => RepoWorkflowEntry::Held(HeldItemRefusal::direct(
+                id.clone(),
+                ItemState::Unreadable,
+                Some(scan::unreadable_reason(reason, source_path.as_deref())),
+                Some(project_root.to_path_buf()),
+            )),
+        };
+        entries.insert(id.name.clone(), entry);
+    }
+    for (name, reason) in scanned.refused_workflows {
+        entries
+            .entry(name)
+            .or_insert(RepoWorkflowEntry::Refused(reason));
+    }
+    if let Some(reason) = scanned.unreadable_scopes.get(&ItemKind::Workflow) {
+        for id in records.keys() {
+            if id.kind == ItemKind::Workflow && !entries.contains_key(&id.name) {
+                entries.insert(
+                    id.name.clone(),
+                    RepoWorkflowEntry::Held(HeldItemRefusal::direct(
+                        id.clone(),
+                        ItemState::Unreadable,
+                        Some(reason.clone()),
+                        Some(project_root.to_path_buf()),
+                    )),
+                );
+            }
+        }
+    }
+    Ok(RepoWorkflowScan {
+        entries,
+        refused_dir: scanned.refused_workflows_dir,
+        unreadable_files: scanned.unreadable_files,
+    })
+}
+
 pub fn birth_prompt(project_root: &Path) -> Result<Option<BirthPromptOffer>> {
     bridge::birth_prompt_with_roots(project_root, &rimz_home())
 }

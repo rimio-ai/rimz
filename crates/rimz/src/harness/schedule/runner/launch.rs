@@ -221,17 +221,13 @@ impl Fire<'_> {
             None => self.launch_checkout().canonicalize()?,
         };
         let root = self.entry.resolved_root();
-        let repo = crate::trust::repo_workflows(&root).ok();
-        let installed = crate::packs::InstalledWorkflows::load(&crate::disk::paths::agents_home())?;
+        let catalog = crate::harness::workflow_precedence::InstalledWorkflowCatalog::load(&root)?;
         let dir_of = |name: &str| {
-            let repo_dir = repo
-                .as_ref()
-                .filter(|repo| repo.state == crate::trust::TrustState::Trusted)
-                .and_then(|repo| repo.folders.get(name))
-                .map(PathBuf::as_path);
-            repo_dir
-                .or_else(|| installed.find(name).ok().flatten())
-                .and_then(|dir| dir.canonicalize().ok())
+            catalog
+                .resolve(name)
+                .ok()
+                .flatten()
+                .and_then(|resolved| resolved.dir.canonicalize().ok())
         };
         let dir = dir_of(name);
         Ok(crate::store::workflow_run::list(state)?

@@ -548,7 +548,7 @@ fn render_catalog(entries: &[CatalogEntry], w: &mut impl Write) -> std::io::Resu
                 let style = if matches!(entry.origin, CatalogOrigin::Conflict { .. }) {
                     palette::alarm()
                 } else {
-                    render::status::trust(state)
+                    render::status::trust_item(state)
                 };
                 (format!("[{base_label}, {held_tag}]"), style)
             }
@@ -849,10 +849,7 @@ fn script_of(
 /// path holds none.
 fn validate(target: &Path, globals: &super::GlobalFlags) -> Result<()> {
     let project_root = resolve_project_root(globals)?;
-    let (origin, held_warning) = workflow_start::resolve_target(target, &project_root)?;
-    if let Some(warning) = held_warning.as_deref() {
-        writeln!(render::err(), "{warning}")?;
-    }
+    let origin = workflow_start::resolve_target(target, &project_root)?;
     let (script, dir) = script_of(&origin, target, &project_root)?;
     if let (Origin::Path(_), Some(dir)) = (&origin, &dir) {
         workflow_start::refuse_embedded_trees(dir, None)?;
@@ -863,29 +860,29 @@ fn validate(target: &Path, globals: &super::GlobalFlags) -> Result<()> {
         .map_err(|reason| anyhow!("{}: {reason}", script.display()))?;
     if let (Origin::Name(name), Some(dir)) = (&origin, &dir) {
         let machine = crate::cli::machine_config();
-        let repo = rimz::trust::repo_workflows(&project_root)?;
-        let failures =
-            if repo.state == rimz::trust::TrustState::Trusted && repo.folders.contains_key(name) {
-                let effective = rimz::config::effective::load(&machine, &project_root)?;
-                effective.workflow_embedded_failures(name).to_vec()
-            } else {
-                let mut covered = std::collections::BTreeSet::new();
-                let mut failures = Vec::new();
-                for (key, paths) in &machine.notices.failed_definitions {
-                    if paths.iter().any(|path| path.starts_with(dir))
-                        && let Some(detail) = machine.definition_failure_for(key)
-                    {
-                        covered.extend(paths.iter().cloned());
-                        failures.push(detail);
-                    }
+        let catalog =
+            rimz::harness::workflow_precedence::InstalledWorkflowCatalog::load(&project_root)?;
+        let failures = if catalog.is_granted_repo(name) {
+            let effective = rimz::config::effective::load(&machine, &project_root)?;
+            effective.workflow_embedded_failures(name).to_vec()
+        } else {
+            let mut covered = std::collections::BTreeSet::new();
+            let mut failures = Vec::new();
+            for (key, paths) in &machine.notices.failed_definitions {
+                if paths.iter().any(|path| path.starts_with(dir))
+                    && let Some(detail) = machine.definition_failure_for(key)
+                {
+                    covered.extend(paths.iter().cloned());
+                    failures.push(detail);
                 }
-                for error in &machine.notices.definition_errors {
-                    if error.path.starts_with(dir) && !covered.contains(&error.path) {
-                        failures.push(format!("{}: {}", error.path.display(), error.message));
-                    }
+            }
+            for error in &machine.notices.definition_errors {
+                if error.path.starts_with(dir) && !covered.contains(&error.path) {
+                    failures.push(format!("{}: {}", error.path.display(), error.message));
                 }
-                failures
-            };
+            }
+            failures
+        };
         if !failures.is_empty() {
             bail!("{}", failures.join("\n"));
         }
