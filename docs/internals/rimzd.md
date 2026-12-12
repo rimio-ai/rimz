@@ -76,14 +76,15 @@ Token and argv matching keep commands such as `nvim remote-control.md` and `nvim
 
 ## How the rest of the room treats the views
 
-Four predicates in [`pane.rs`](../../crates/rimz/src/pane.rs) classify background views and daemon hosts outside this module:
+Five predicates in [`pane.rs`](../../crates/rimz/src/pane.rs) classify background views and daemon hosts outside this module:
 
-| Predicate | True when | Used by |
+| Predicate | Role | Used by |
 | --- | --- | --- |
-| `is_background_view_name(name)` | `name` is `DASHBOARD_VIEW_NAME` (`"dashboard"`) or `DAEMONS_VIEW_NAME` (`"rimzd"`) | `pane_is_host`, `pane_admits_card`, `tab_status.rs`, `sidebar/cards.rs` (`closes_nothing`), `DaemonRepairTracker` |
-| `command_is_host(command)` | The command runs a daemon host: `claude remote-control`, `codex` (or a JS launcher script whose path names `codex`, such as `node .../codex/bin/codex.js`) on its `app-server` or `remote-control` subcommand, or `rimz codex app-server`, read from the program and its first argument through wrappers, JS launchers, and the `rimz daemon host ... --` envelope. A prompt or worktree path that only mentions a marker stays an agent, and the stats supervisor never matches | Tab status (`sidebar/produce/tab_status.rs`), to drop hosts from a tab's work panes |
-| `pane_runs_daemon_host(pane)` | The pane's spawn or foreground command passes `command_is_host` | Card admission (`pane_admits_card`) and the host reap (`store/snapshot/view/reap.rs`), to skip a daemon host wherever it sits |
-| `pane_is_host(pane)` | The pane runs a daemon host, or it sits in `dashboard` or `rimzd` | The sidebar frame (`sidebar/frame.rs`), to tell a background view from a working one. `only_daemon_view`, to tell a room that has nothing but background views left |
+| `is_background_view_name(name)` | Identifies the managed background view names (`DASHBOARD_VIEW_NAME`, `DAEMONS_VIEW_NAME`) | `pane_is_host`, `pane_admits_card`, `tab_status.rs`, `cli/sidebar/cards.rs` (`closes_nothing`), `DaemonRepairTracker` |
+| `command_is_host(command)` | Identifies a daemon-host command: `claude remote-control`, Codex (a `codex` or `codex-*` program, or a JS launcher script whose path names `codex`, such as `node .../codex/bin/codex.js`) on its `app-server` or `remote-control` subcommand, or `rimz codex app-server`, read from the program and its first argument through wrappers and the `rimz daemon host ... --` envelope, without matching agent prompts, worktree paths, or the stats supervisor | `pane_runs_daemon_host`, `sidebar/produce/tab_status.rs`, and `agents/adapters/codex/process.rs` (excluding Claude hosts) |
+| `command_is_claude_host(command)` | Narrows `command_is_host` to the Claude remote-control host | `daemon_view.rs` (`ManagedPaneMarker::ClaudeRemoteControl`), `agents/adapters/claude/remote_control.rs`, and `agents/adapters/codex/process.rs` |
+| `pane_runs_daemon_host(pane)` | Checks a pane's spawn and foreground commands through `command_is_host` | `pane_is_host`, `pane_admits_card`, `sidebar/produce/hosting.rs`, and `store/snapshot/view/reap.rs` |
+| `pane_is_host(pane)` | View-level classification for a daemon-host pane or any pane inside `dashboard` or `rimzd` | `sidebar/frame.rs` (`own_view_is_daemon`) and `store/snapshot/view/reap.rs` (`only_daemon_view`) |
 
 Card admission ([`store/snapshot/panes.rs`](../../crates/rimz/src/store/snapshot/panes.rs) `pane_admits_card`) reads `pane_runs_daemon_host` and adds one rule for both background views: a pane in `dashboard` or `rimzd` admits a card only when an agent or a launched child is durably stamped on it. Both views' own infrastructure stays chrome, while an agent a user starts there remains addressable. Admission feeds rows, `rimz agents list`, and `agent_panes`, which is where message delivery binds a receiver's pane, so a pane dropped there is also a pane no message can reach.
 
@@ -170,7 +171,7 @@ The tracker makes the common tick free: it rebuilds `BackgroundViewSpecs` only w
 | Stamp field | Source |
 | --- | --- |
 | `config_generation` | `MachineConfig::load_stamp_generation`, a hash over the stamped `config.toml`, `theme.toml`, and `loop.toml` and the Markdown definition, pack, and skill library paths the config loader reads |
-| `workspace` | The workspace record's `project_root`, `worktree_root`, and `remote_control_off`, leaving out `updated_at`, which ordinary CLI and hook traffic rewrites |
+| `workspace` | The workspace record's `project_root`, `worktree_root`, and `remote_control_off` (`crates/rimz/src/daemon_view.rs::DaemonWorkspaceInputs`), leaving out `updated_at` and other fields that do not shape background views so workspace-record writes that restamp `updated_at` (through `crates/rimz/src/store/writer.rs`, such as live room re-entry via `Store::set_terminal_path`, account pin switches, or launch-store recording) do not trigger a rebuild |
 | `rimz_bin` | Stamped path of the RimZ executable |
 | `claude_bin` | Stamped path of `claude` as resolved on `PATH` |
 | `codex_bin` | Stamped path of the binary `installed_broker_bin` resolves |

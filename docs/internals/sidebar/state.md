@@ -74,7 +74,7 @@ The shared wire files:
 | --- | --- |
 | [`wakeup/mod.rs`](../../../crates/rimz/src/wakeup/mod.rs) | Per-host wake-socket fanout, reload heartbeat freshness, envelope encoding, and nonblocking datagram sends. |
 | [`wakeup/events.rs`](../../../crates/rimz/src/wakeup/events.rs) | The versioned wakeup envelope and the event taxonomy. |
-| [`wakeup/heartbeat.rs`](../../../crates/rimz/src/wakeup/heartbeat.rs) | The per-renderer liveness file, its TTL, and the freshness scans launch gates, reload, reconcile, and doctor read. |
+| [`wakeup/heartbeat.rs`](../../../crates/rimz/src/wakeup/heartbeat.rs) | The per-renderer liveness file, its TTL, file classification (`crates/rimz/src/wakeup/heartbeat.rs::SidebarHeartbeat::is_heartbeat_file`), and the freshness scan (`crates/rimz/src/wakeup/heartbeat.rs::read_fresh_heartbeats`). |
 
 The renderer threads, in `crates/rimz/src/sidebar_pane/`:
 
@@ -583,7 +583,7 @@ Queue errors fail the whole repository probe. A GraphQL error whose path reaches
 
 ### Sidecars
 
-Per-session sidecars (`agent_context/`, `subagent_context/`, `agent-activity/`, `active-time/`) are the one exception to producer ownership. Hook, statusline, and `rimz mod feed` runs write the context and activity records, hooks update the active-time accumulators under per-record locks, and the host's transcript watcher refreshes transcript-tail context between hooks ([push channels](#push-channels)). The shared host fold reads context and activity behind stat-gated parse caches. The [hibernated hold](#cadences) retains each key's last value without a stat between checks, preserving its parse memo. A due unchanged sidecar costs one stat and no parse. Removing a key drops its hold clock and memo. The one-shot `rimz sidebar` producer read ([`produce_snapshot_with_refresh`](../../../crates/rimz/src/sidebar/produce/mod.rs)) clears all keyed hold clocks after refreshing heavy lanes, so its second fold rechecks sidecars, ledgers and parks.
+Per-session sidecars (`agent_context/`, `subagent_context/`, `agent-activity/`, `active-time/`) are the one exception to producer ownership. Hook, statusline, and `rimz mod feed` runs write the context records, hook ingestion writes the activity records (`crates/rimz/src/hook_drain/lifecycle/context.rs::touch_agent_activity`), hooks update the active-time accumulators under per-record locks, and the host's transcript watcher refreshes transcript-tail context between hooks ([push channels](#push-channels)). The shared host fold reads context and activity behind stat-gated parse caches. The [hibernated hold](#cadences) retains each key's last value without a stat between checks, preserving its parse memo. A due unchanged sidecar costs one stat and no parse. Removing a key drops its hold clock and memo. The one-shot `rimz sidebar` producer read ([`produce_snapshot_with_refresh`](../../../crates/rimz/src/sidebar/produce/mod.rs)) clears all keyed hold clocks after refreshing heavy lanes, so its second fold rechecks sidecars, ledgers and parks.
 
 ### Coordination and receipts
 
@@ -613,9 +613,9 @@ Heartbeats are bounded by TTL while the session lives and by purge at rebirth: a
 
 ## Realtime events
 
-Wakeup datagrams carry `SidebarEventEnvelope` ([`wakeup/events.rs`](../../../crates/rimz/src/wakeup/events.rs)): a schema version, the workspace id, an optional session scope, a sender timestamp, an optional pane-observation timestamp, and the typed event. A `rimz sidebar wake` that accepted a Zellij topology puts that topology's `produced_at_ms` in `panes_observed_at_ms` on every event in the batch. Topology-less and stale wakes, tmux, and other senders omit it. Structural width decisions use that observation as their proof floor, falling back to `sent_at_ms`. Focus repair, focus ordering, and overlay supersession still use send time.
+Wakeup datagrams carry `SidebarEventEnvelope` ([`wakeup/events.rs`](../../../crates/rimz/src/wakeup/events.rs)). An optional field that older readers ignore and newer readers default requires no version bump, while a change an older reader would reject or misread bumps the envelope or heartbeat protocol version. A `rimz sidebar wake` that accepted a Zellij topology puts that topology's `produced_at_ms` in `panes_observed_at_ms` on every event in the batch. Topology-less and stale wakes, tmux, and other senders omit it. Structural width decisions use that observation as their proof floor, falling back to `sent_at_ms`. Focus repair, focus ordering, and overlay supersession still use send time.
 
-`session_name` is the scope. `Some` targets the one mux session whose pane ids the event names. `None` reaches every room host of the workspace, which is how store deltas and reloads travel. The host drops an event for another workspace or session once. Reload words and envelopes reach the host inbox directly. The plane records every other envelope once, then fans it out to subscribers' bounded wake channels for pane-local reactions and producer verification. The host's tmux watch and body-filter saves use the same in-memory ingress without a datagram.
+`session_name` is the scope. `Some` targets the one mux session whose pane ids the event names. `None` reaches every room host of the workspace, which is how store deltas travel (`rimz reload` sends the bare control word to fresh heartbeat sockets rather than a typed envelope). The host drops an event for another workspace or session once. Reload words and envelopes reach the host inbox directly. The plane records every other envelope once, then fans it out to subscribers' bounded wake channels for pane-local reactions and producer verification. The host's tmux watch and body-filter saves use the same in-memory ingress without a datagram.
 
 Events divide by what the receiver does with them:
 
@@ -628,28 +628,28 @@ A pane keeps its baseline only while a fold applies an overlay or focus intent, 
 
 ### Event taxonomy
 
-| Event | Payload | What the receiver does | Emitter |
-| --- | --- | --- | --- |
-| `PaneClosed` | `pane_id` | Delete every row bound to the pane. Highest precedence in fusion. | Host presence projector |
-| `CommandChanged` | `pane_id`, `command` | Overlay the command until a pull verifies the pane's row shape. | Host presence projector |
-| `FocusChanged` | `focused` and `unfocused` pane id lists | Set `SidebarSnapshot::focused_pane` to the current pane and mark it viewed. A transition naming only the prior pane clears the register. | Host presence projector, from client-derived Zellij focus or tmux pane and view focus |
-| `PaneOpened` | `pane_id`, optional `command` | Nudge a producer verification pull. Admits no card on its own. | Host presence projector |
-| `PanesChanged` | none | Nudge a producer pull: topology moved, identity unknown. Proves a pending width baseline without marking structural evidence; on Zellij, re-arms convergence only when paying a failed roster proof. | Projector fallback, or an incomplete tmux layout |
-| `StoreDelta` | optional event method and lifecycle signal | Refetch the rollup. A session start or end also requests fresh panes. | Store and context-sidecar writers ([store.md → wakeups](../store.md#wakeups)) |
-| `FocusIntent` | target `pane_id`, nonce | Fold the durable focus anchor at once, unless the same nonce was already folded through the host push. | Renderer jumps |
-| `FocusStranded` | owning sidebar `pane_id`, generation, client views | Focus repair in the matching renderer (see below). Other renderers ignore it. | Host presence projector, from a settled Zellij switch or a tmux window switch |
-| `WidthTargetChanged` | none | Re-read the room-runtime width share, resolve it against this renderer's view, and converge only its own pane. | The resolver or renderer that published a new target |
-| `BodyFilterChanged` | none | Re-read the whole body lens and adopt pick and committed query without a producer fetch, leaving any local draft intact. | A renderer that changed the lens or auto-cleared its empty pick |
-| `Notify` | `title`, `body`, target panes, `recheck_unread`, kind | Raise the desktop notification and the tab bell. `recheck_unread` gates the bell on row-unread, not the desktop notification. Never fused into rows ([notifications.md](./notifications.md)). | The fetch worker, after it has run any notification command handlers itself |
-| `Reload` | none | Observe the durable workspace target: a changed host build drains attachments for reattach, and an unchanged build refetches in place. Supervisors poll the record independently. | `rimz reload` |
-| `CardClosing` | `pane_id` | The host's event record marks the card owning the pane as closing in every view, until `CLOSING_MARK_BOUND_MS` (10 seconds) past receipt ([the closing mark](./sidebar.md#the-closing-mark)). Never fused into rows. | `rimz sidebar close` (once the host returns its target pane), `--from-pane`, `--pane`, and `--tab` (one per tiled non-sidebar pane of the tab: from the published frame and reconciled on the hosting read with `--from-pane`, or from the focus listing without it), before the room opens |
-| `CardClosingCleared` | `pane_id` | Lift that mark from every view, and return the cards a tab close's depart removed for that pane ([the closing mark](./sidebar.md#the-closing-mark)). | The same close, for panes the hosting read places outside the tab on `--tab --from-pane`, or for every held mark when the close was refused, failed, or closed nothing |
+| Event | What the receiver does | Emitter |
+| --- | --- | --- |
+| `PaneClosed` | Delete every row bound to the pane. Highest precedence in fusion. | Host presence projector |
+| `CommandChanged` | Overlay the command until a pull verifies the pane's row shape. | Host presence projector |
+| `FocusChanged` | Set `SidebarSnapshot::focused_pane` to the current pane and mark it viewed. A transition naming only the prior pane clears the register. | Host presence projector, from client-derived Zellij focus or tmux pane and view focus |
+| `PaneOpened` | Nudge a producer verification pull. Admits no card on its own. | Host presence projector |
+| `PanesChanged` | Nudge a producer pull: topology moved, identity unknown. Proves a pending width baseline without marking structural evidence; on Zellij, re-arms convergence only when paying a failed roster proof. | Projector fallback, or an incomplete tmux layout |
+| `StoreDelta` | Refetch the rollup. A session start or end also requests fresh panes. | The store's post-commit wake (`crates/rimz/src/store/writer/publish.rs::Store::wake_sidebars_for_event_best_effort`) and bare-nudge callers through `crates/rimz/src/wakeup/mod.rs::wake_store_delta` ([store.md → wakeups](../store.md#wakeups)) |
+| `FocusIntent` | Fold the durable focus anchor at once, unless the same nonce was already folded through the host push. | Renderer jumps through `crates/rimz/src/mux/focus_anchor.rs::request_user_action` and all other focus callers through `crates/rimz/src/mux/focus_anchor.rs::request_action` |
+| `FocusStranded` | Focus repair in the matching renderer (see below). Other renderers ignore it. | Host presence projector, from a settled Zellij switch or a tmux window switch |
+| `WidthTargetChanged` | Re-read the room-runtime width share, resolve it against this renderer's view, and converge only its own pane. | The resolver or renderer that published a new target |
+| `BodyFilterChanged` | Re-read the whole body lens and adopt pick and committed query without a producer fetch, leaving any local draft intact. | A renderer that changed the lens or auto-cleared its empty pick |
+| `Notify` | Raise the desktop notification and the tab bell. `recheck_unread` gates the bell on row-unread, not the desktop notification. Never fused into rows ([notifications.md](./notifications.md)). | The fetch worker (after running any notification command handlers itself), `rimz sidebar notify-test`, and loop task-fire notices (`crates/rimz/src/launcher/task_fire.rs`) |
+| `Reload` | Observe the durable workspace target: a changed host build drains attachments for reattach, and an unchanged build refetches in place. Supervisors poll the record independently. | None (accepted on receive for wire compatibility; `rimz reload` sends `RELOAD_CONTROL_WORD` to fresh heartbeat sockets) |
+| `CardClosing` | The host's event record marks the card owning the pane as closing in every view, until `CLOSING_MARK_BOUND_MS` (10 seconds) past receipt ([the closing mark](./sidebar.md#the-closing-mark)). Never fused into rows. | `rimz sidebar close` (once the host returns its target pane), `--from-pane`, `--pane`, and `--tab` (one per tiled non-sidebar pane of the tab: from the published frame and reconciled on the hosting read with `--from-pane`, or from the focus listing without it), before the room opens |
+| `CardClosingCleared` | Lift that mark from every view, and return the cards a tab close's depart removed for that pane ([the closing mark](./sidebar.md#the-closing-mark)). | The same close, for panes the hosting read places outside the tab on `--tab --from-pane`, or for every held mark when the close was refused, failed, or closed nothing |
 
 `FocusStranded` repair keeps the renderer's baseline if that is a live visible work sibling, and otherwise picks the leftmost sibling. On Zellij it dispatches through the presence plugin's source-scoped `rimz:focus_pane` pipe (`MuxBackend::focus_pane_from`), so distinct observed client views proceed as long as the strand's settled evidence is non-empty and includes a client on the stranded sidebar (when the wake lacks a switching `client_id`, `crates/rimz/src/sidebar/presence.rs::switch_settled_transition` abstains on multi-client wakes), and live pre-action fencing compares only clients viewing the stranded sidebar. On tmux, distinct pulled `client_views` leave focus alone. Neither backend reads fused focus or intents for that check, and the repair is dropped after `FOCUS_STRANDED_EVENT_TTL` (2 seconds) so late delivery cannot yank focus.
 
 On tmux, a direct pane-focus transition never lists sidebar chrome in `unfocused`, so focus leaving a sidebar arrives as `unfocused: []`. A window switch is different: it names the previous window's active pane as the prior pane whatever its role, so a sidebar can appear in `unfocused` there (`crates/rimz/src/sidebar/presence/tmux.rs::TmuxPresenceState::switch_window`). A window switch also puts focus on the destination window's active pane, which can be that window's own sidebar, so a rule keyed on focus leaving a sidebar also handles a view arriving at another sidebar pane.
 
-`Reload` also travels as a bare control word, so it reaches a renderer whose event schema predates the current one. Pane rows carry no focus bit: focus lives only in the session register.
+Reload travels as the bare `RELOAD_CONTROL_WORD` so it reaches a renderer whose event schema predates the current one, while `SidebarEvent::Reload` stays accepted on receive. Pane rows carry no focus bit: focus lives only in the session register.
 
 ### What triggers a mux-derived event
 
@@ -840,7 +840,7 @@ Each row is a staleness budget; the constants live in [`timing.rs`](../../../cra
 | Codex daemon reap | `CODEX_DAEMON_REAP_TTL` (30 s), stale after `CODEX_DAEMON_REAP_STALE` (90 s) | Codex daemon session reaping |
 | Remote link stats | Stale after `LINK_STATS_STALE` (10 s), expired after `LINK_STATS_EXPIRE` (120 s) | Footer link badge for `rimz remote connect` rooms |
 | Background-view repair | 30 s. A fresh, marker-satisfied frame with unchanged inputs and the same `dashboard` and `rimzd` pane-id set as the last pass skips the authoritative check ([rimzd.md](../rimzd.md#who-repairs-and-when)). | Managed `dashboard` and `rimzd` pane recovery and host or toggle changes |
-| Renderer heartbeat | Each attachment publishes its claim on create or change, size changes included, and renews unchanged by pathname mtime every `HEARTBEAT_WRITE_INTERVAL` (2 s). A deleted file is republished. Other failures retry on every loop pass without advancing the success stamp, warning once per failure streak. Fresh through `SIDEBAR_HEARTBEAT_TTL` (5 s), equality and future mtimes included. | Launch freshness, reload, and runtime cleanup |
+| Renderer heartbeat | Each attachment publishes its claim on create or change, size changes included, and renews unchanged by pathname mtime every `HEARTBEAT_WRITE_INTERVAL` (2 s), retaining no file descriptor. A deleted file is republished. Other failures retry on every loop pass without advancing the success stamp, warning once per failure streak. Fresh through `SIDEBAR_HEARTBEAT_TTL` (5 s), equality and future mtimes included. | Launch freshness, reload, and runtime cleanup |
 
 ### The paint clock
 
