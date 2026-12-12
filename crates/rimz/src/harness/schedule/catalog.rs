@@ -664,7 +664,8 @@ impl TaskCatalog {
     /// (`Shown`). Also removes the files the task record replaced.
     pub fn prune_records(&self) -> Result<usize> {
         let scopes = Scope::known(self.project_root.as_deref());
-        let shown = Shown::read(&super::task_record::load()?);
+        let records = super::task_record::load()?;
+        let shown = Shown::read(&records);
         let now = Timestamp::now();
         let pruned = task_record_store::mutate(|records| {
             let before = records.clone();

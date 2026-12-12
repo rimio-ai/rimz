@@ -4573,7 +4573,7 @@ fn durable_latch_claim_under_lock_drops_racing_fire_and_keeps_concurrent_writes(
         }
         // Simulate a winning concurrent tick writing both this task's latch and another task's
         // state before releasing `tasks.lock`.
-        let mut records = task_record::load().unwrap();
+        let mut records = task_record::load_from(&task_record::path()).unwrap();
         let (_, record) = records.bind(&binding);
         record.condition_latches.insert(String::new(), latch_bg);
         records.bind(&other_bg);

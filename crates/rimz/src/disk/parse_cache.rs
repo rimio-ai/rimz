@@ -128,21 +128,48 @@ impl<T> Default for KeyedParseCache<T> {
 }
 
 impl<T> KeyedParseCache<T> {
+    pub(crate) fn clear(&self) {
+        self.entries.borrow_mut().clear();
+        self.order.borrow_mut().clear();
+    }
+
     pub(crate) fn read_with(
         &self,
         path: &Path,
         parse: impl FnOnce(&[u8]) -> Option<T>,
     ) -> io::Result<Option<Arc<T>>> {
+        self.try_read_with_opt(path, std::convert::identity, |bytes| Ok(parse(bytes)))
+    }
+
+    pub(crate) fn try_read_with<E>(
+        &self,
+        path: &Path,
+        map_io: impl FnOnce(io::Error) -> E,
+        parse: impl FnOnce(&[u8]) -> Result<T, E>,
+    ) -> Result<Option<Arc<T>>, E> {
+        self.try_read_with_opt(path, map_io, |bytes| parse(bytes).map(Some))
+    }
+
+    fn try_read_with_opt<E>(
+        &self,
+        path: &Path,
+        map_io: impl FnOnce(io::Error) -> E,
+        parse: impl FnOnce(&[u8]) -> Result<Option<T>, E>,
+    ) -> Result<Option<Arc<T>>, E> {
         #[cfg(any(test, feature = "testkit"))]
         testkit::stat();
         let stamp = match std::fs::metadata(path) {
             Ok(meta) => Some(FileStamp::from_metadata(&meta)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
+            Err(error) => {
+                self.remove(path);
+                return Err(map_io(error));
+            }
         };
-        self.read_entry(path, stamp, || std::fs::read(path), parse)
+        self.try_read_entry(path, stamp, || std::fs::read(path), map_io, parse)
     }
 
+    #[cfg(test)]
     fn read_entry(
         &self,
         path: &Path,
@@ -150,6 +177,19 @@ impl<T> KeyedParseCache<T> {
         read: impl FnOnce() -> io::Result<Vec<u8>>,
         parse: impl FnOnce(&[u8]) -> Option<T>,
     ) -> io::Result<Option<Arc<T>>> {
+        self.try_read_entry(path, stamp, read, std::convert::identity, |bytes| {
+            Ok(parse(bytes))
+        })
+    }
+
+    fn try_read_entry<E>(
+        &self,
+        path: &Path,
+        stamp: Option<FileStamp>,
+        read: impl FnOnce() -> io::Result<Vec<u8>>,
+        map_io: impl FnOnce(io::Error) -> E,
+        parse: impl FnOnce(&[u8]) -> Result<Option<T>, E>,
+    ) -> Result<Option<Arc<T>>, E> {
         if let Some(entry) = self.entries.borrow().get(path)
             && entry.stamp == stamp
         {
@@ -158,33 +198,50 @@ impl<T> KeyedParseCache<T> {
         let value = if stamp.is_some() {
             let bytes = match read() {
                 Ok(bytes) => bytes,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-                Err(error) => return Err(error),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    self.remove(path);
+                    return Ok(None);
+                }
+                Err(error) => {
+                    self.remove(path);
+                    return Err(map_io(error));
+                }
             };
             #[cfg(any(test, feature = "testkit"))]
             testkit::parse();
-            parse(&bytes).map(Arc::new)
+            match parse(&bytes) {
+                Ok(value) => value.map(Arc::new),
+                Err(error) => {
+                    self.remove(path);
+                    return Err(error);
+                }
+            }
         } else {
             None
         };
+        self.store_entry(path, stamp, value.clone());
+        Ok(value)
+    }
+
+    fn remove(&self, path: &Path) {
+        if self.entries.borrow_mut().remove(path).is_some() {
+            self.order.borrow_mut().retain(|entry| entry != path);
+        }
+    }
+
+    fn store_entry(&self, path: &Path, stamp: Option<FileStamp>, value: Option<Arc<T>>) {
         let mut entries = self.entries.borrow_mut();
         if !entries.contains_key(path) {
             let mut order = self.order.borrow_mut();
-            if entries.len() == KEYED_CACHE_LIMIT
-                && let Some(oldest) = order.pop_front()
-            {
+            while entries.len() >= KEYED_CACHE_LIMIT {
+                let Some(oldest) = order.pop_front() else {
+                    break;
+                };
                 entries.remove(&oldest);
             }
             order.push_back(path.to_owned());
         }
-        entries.insert(
-            path.to_owned(),
-            KeyedEntry {
-                stamp,
-                value: value.clone(),
-            },
-        );
-        Ok(value)
+        entries.insert(path.to_owned(), KeyedEntry { stamp, value });
     }
 }
 

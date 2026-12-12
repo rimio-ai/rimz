@@ -120,3 +120,77 @@ fn churn_is_bounded_and_repeated_keys_do_not_fill_the_eviction_queue() {
     assert_eq!(cache.order.borrow().len(), KEYED_CACHE_LIMIT);
     assert_eq!(reads.get(), 0);
 }
+
+#[test]
+fn try_read_evicts_on_parse_error_without_caching_it_and_clear_resets() {
+    let cache = KeyedParseCache::<u64>::default();
+    let path = Path::new("file");
+    let reads = Cell::new(0);
+    let first = cache
+        .try_read_entry(
+            path,
+            Some(stamp(1, 1, 0)),
+            || {
+                reads.set(reads.get() + 1);
+                Ok(b"7".to_vec())
+            },
+            |err| err.to_string(),
+            |bytes| {
+                serde_json::from_slice::<u64>(bytes)
+                    .map(Some)
+                    .map_err(|err| err.to_string())
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(*first, 7);
+    assert_eq!(cache.entries.borrow().len(), 1);
+    assert_eq!(cache.order.borrow().len(), 1);
+
+    for _ in 0..2 {
+        let err = cache
+            .try_read_entry(
+                path,
+                Some(stamp(2, 1, 0)),
+                || {
+                    reads.set(reads.get() + 1);
+                    Ok(b"{".to_vec())
+                },
+                |err| err.to_string(),
+                |bytes| {
+                    serde_json::from_slice::<u64>(bytes)
+                        .map(Some)
+                        .map_err(|err| err.to_string())
+                },
+            )
+            .unwrap_err();
+        assert!(!err.is_empty());
+        assert!(cache.entries.borrow().is_empty());
+        assert!(cache.order.borrow().is_empty());
+    }
+    assert_eq!(reads.get(), 3);
+
+    let recovered = cache
+        .try_read_entry(
+            path,
+            Some(stamp(1, 1, 0)),
+            || {
+                reads.set(reads.get() + 1);
+                Ok(b"9".to_vec())
+            },
+            |err| err.to_string(),
+            |bytes| {
+                serde_json::from_slice::<u64>(bytes)
+                    .map(Some)
+                    .map_err(|err| err.to_string())
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(*recovered, 9);
+    assert_eq!(reads.get(), 4);
+
+    cache.clear();
+    assert!(cache.entries.borrow().is_empty());
+    assert!(cache.order.borrow().is_empty());
+}

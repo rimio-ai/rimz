@@ -491,7 +491,7 @@ impl<'a> ConditionReadings<'a> {
 pub struct RoomReadings<'a> {
     conditions: ConditionReadings<'a>,
     stamps: BTreeMap<String, Timestamp>,
-    records: TaskRecords,
+    records: std::sync::Arc<TaskRecords>,
 }
 
 /// A task's runtime stamp (`loop-fire.json`, `loop-when.json`) as the planner reads it: under the

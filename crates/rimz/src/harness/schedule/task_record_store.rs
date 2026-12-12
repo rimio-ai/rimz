@@ -31,6 +31,7 @@ pub(super) fn mutate<T>(edit: impl FnOnce(&mut TaskRecords) -> T) -> Result<T, T
     let result = edit(&mut records);
     if records != before {
         crate::disk::atomic::write_temp_then_rename(&path, &records)?;
+        task_record::note_write();
     }
     Ok(result)
 }

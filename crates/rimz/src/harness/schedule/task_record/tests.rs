@@ -199,3 +199,87 @@ fn checkout_gone_is_true_only_for_not_found() {
     std::fs::write(&blocker, "").unwrap();
     assert!(!checkout_gone(&blocker.join("wt-unreadable")));
 }
+
+#[test]
+fn cached_load_parses_once_for_unchanged_file_sees_rewrites_and_never_caches_errors() {
+    use crate::disk::parse_cache::testkit::read_counts;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+
+    let before = read_counts();
+    let missing_first = load_cached(&path).unwrap();
+    let missing_second = load_cached(&path).unwrap();
+    let after_missing = read_counts();
+    assert_eq!(*missing_first, TaskRecords::empty());
+    assert!(Arc::ptr_eq(&missing_first, &missing_second));
+    assert_eq!(after_missing.0 - before.0, 2);
+    assert_eq!(after_missing.1 - before.1, 0);
+
+    let mut first_records = TaskRecords::empty();
+    let first_id = TaskId::new();
+    first_records
+        .tasks
+        .insert(first_id.clone(), TaskRecord::new(binding("nightly")));
+    crate::disk::atomic::write_temp_then_rename(&path, &first_records).unwrap();
+
+    let before_warm = read_counts();
+    let warm_first = load_cached(&path).unwrap();
+    let warm_second = load_cached(&path).unwrap();
+    let after_warm = read_counts();
+    assert_eq!(*warm_first, first_records);
+    assert!(Arc::ptr_eq(&warm_first, &warm_second));
+    assert_eq!(after_warm.0 - before_warm.0, 2);
+    assert_eq!(after_warm.1 - before_warm.1, 1);
+
+    let mut rewritten = first_records.clone();
+    let second_id = TaskId::new();
+    rewritten
+        .tasks
+        .insert(second_id.clone(), TaskRecord::new(binding("hourly")));
+    crate::disk::atomic::write_temp_then_rename(&path, &rewritten).unwrap();
+
+    let before_rewrite = read_counts();
+    let reloaded = load_cached(&path).unwrap();
+    let reloaded_again = load_cached(&path).unwrap();
+    let after_rewrite = read_counts();
+    assert_eq!(*reloaded, rewritten);
+    assert!(reloaded.get(&second_id).is_some());
+    assert!(Arc::ptr_eq(&reloaded, &reloaded_again));
+    assert_eq!(after_rewrite.0 - before_rewrite.0, 2);
+    assert_eq!(after_rewrite.1 - before_rewrite.1, 1);
+
+    crate::disk::atomic::write_bytes_atomically(&path, b"not json").unwrap();
+    for _ in 0..2 {
+        let error = load_cached(&path).unwrap_err();
+        assert!(matches!(error, TaskRecordErr::Decode { .. }), "{error:?}");
+    }
+
+    crate::disk::atomic::write_bytes_atomically(
+        &path,
+        br#"{"version": 2, "tasks": {"later": "shape"}}"#,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let error = load_cached(&path).unwrap_err();
+        assert!(
+            matches!(error, TaskRecordErr::Newer { version: 2, .. }),
+            "{error:?}"
+        );
+    }
+
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    for _ in 0..2 {
+        let error = load_cached(&path).unwrap_err();
+        assert!(matches!(error, TaskRecordErr::Read { .. }), "{error:?}");
+    }
+
+    std::fs::remove_dir(&path).unwrap();
+    let before_recovered = read_counts();
+    let recovered = load_cached(&path).unwrap();
+    let after_recovered = read_counts();
+    assert_eq!(*recovered, TaskRecords::empty());
+    assert_eq!(after_recovered.0 - before_recovered.0, 1);
+    assert_eq!(after_recovered.1 - before_recovered.1, 0);
+}
