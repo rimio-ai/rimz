@@ -1176,10 +1176,15 @@ pub fn remove(agents_home: &Path, name: &PackName) -> Result<RemoveOutcome> {
     let root = paths::packs_dir(agents_home);
     let _guard = WorkspaceLock::acquire(&root.join(layout::RECORD_LOCK))?;
     let mut record = read_record(&root)?;
-    let mut cleanup_warning = layout::maintain(&root, &record)
-        .err()
-        .map(|error| problem(&root, format!("pack maintenance failed: {error}")));
     let index = record.source_index(name)?;
+    let dropping_source = record.sources[index]
+        .packs
+        .iter()
+        .all(|pack| pack.name == *name);
+    let mut cleanup_warning =
+        layout::maintain_except(&root, &record, dropping_source.then_some(index))
+            .err()
+            .map(|error| problem(&root, format!("pack maintenance failed: {error}")));
     let source = &mut record.sources[index];
     source.packs.retain(|pack| pack.name != *name);
     let source_text = source.source.clone();

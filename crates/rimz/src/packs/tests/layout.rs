@@ -1,18 +1,39 @@
 use super::*;
 
-fn git_source(home: &Path, commit: char) -> PathBuf {
-    let checkout = source(
-        &home.join("packs/.checkouts"),
-        &format!("repo-{}", commit.to_string().repeat(40)),
-        &[("crew", ".")],
-    );
-    let mut record = seed(home, &[(&checkout, "repo", &["crew"])]);
-    record.sources[0].source = "https://example.test/crew".to_owned();
-    record.sources[0].linked = false;
-    record.sources[0].reference = Some("main".to_owned());
-    record.sources[0].commit = Some(commit.to_string().repeat(40));
+fn git_sources(home: &Path, specs: &[(&str, &str, char)]) -> Vec<PathBuf> {
+    let checkouts: Vec<PathBuf> = specs
+        .iter()
+        .map(|(entry, pack, commit)| {
+            source(
+                &home.join("packs/.checkouts"),
+                &format!("{entry}-{}", commit.to_string().repeat(40)),
+                &[(pack, ".")],
+            )
+        })
+        .collect();
+    let seed_entries: Vec<(&Path, &str, &[&str])> = specs
+        .iter()
+        .zip(&checkouts)
+        .map(|((entry, pack, _), checkout)| {
+            (checkout.as_path(), *entry, std::slice::from_ref(pack))
+        })
+        .collect();
+    let mut record = seed(home, &seed_entries);
+    for (installed, (_, pack, commit)) in record.sources.iter_mut().zip(specs) {
+        installed.source = format!("https://example.test/{pack}");
+        installed.linked = false;
+        installed.reference = Some("main".to_owned());
+        installed.commit = Some(commit.to_string().repeat(40));
+    }
     write_record(&home.join("packs"), &record).unwrap();
-    checkout
+    checkouts
+}
+
+fn git_source(home: &Path, commit: char) -> PathBuf {
+    git_sources(home, &[("repo", "crew", commit)])
+        .into_iter()
+        .next()
+        .unwrap()
 }
 
 #[test]
@@ -64,44 +85,89 @@ fn absolute_recorded_git_targets_are_repaired_to_relative_links() {
 
 #[test]
 fn removal_survives_broken_git_maintenance_and_reports_the_warning() {
-    for missing_commit in [true, false] {
+    {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
         let checkout = git_source(home, 'a');
         let entry = home.join("packs/repo");
-        if missing_commit {
-            let mut record = Record::read(home).unwrap();
-            record.sources[0].commit = None;
-            write_record(&home.join("packs"), &record).unwrap();
-        } else {
-            fs::remove_file(&entry).unwrap();
-            fs::create_dir(&entry).unwrap();
-            write(&entry.join("unexpected"), "Keep me.");
-        }
-        let result = remove(home, &name("crew"));
-        assert!(
-            result.is_ok(),
-            "broken sources must be removable: {result:?}"
-        );
-        let outcome = result.unwrap();
-        assert!(outcome.cleanup_warning.is_some(), "{outcome:?}");
+        let mut record = Record::read(home).unwrap();
+        record.sources[0].commit = None;
+        write_record(&home.join("packs"), &record).unwrap();
+
+        let outcome = remove(home, &name("crew")).expect("broken source must be removable");
+        assert!(outcome.cleanup_warning.is_none(), "{outcome:?}");
         assert_eq!(Record::read(home).unwrap(), Record::default());
         assert!(checkout.is_dir());
-        if missing_commit {
-            assert!(fs::symlink_metadata(&entry).is_err());
-        } else {
-            assert!(entry.is_dir());
-            assert!(entry.join("unexpected").is_file());
-            let warning = &outcome.cleanup_warning.as_ref().unwrap().message;
-            assert!(
-                warning.contains("remove it by hand if it blocks a later install"),
-                "{warning}"
-            );
-            assert!(
-                !warning.contains("replaced by the next install"),
-                "{warning}"
-            );
-        }
+        assert!(fs::symlink_metadata(&entry).is_err());
+    }
+
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let checkouts = git_sources(home, &[("repo", "crew", 'a'), ("other", "other", 'b')]);
+        let checkout = &checkouts[0];
+        let entry = home.join("packs/repo");
+        let sibling_entry = home.join("packs/other");
+        let abandoned = home
+            .join("packs/.checkouts")
+            .join(format!("abandoned-{}", "d".repeat(40)));
+        write(&abandoned.join("skills/review/SKILL.md"), "Review.");
+        fs::remove_file(&entry).unwrap();
+        fs::create_dir(&entry).unwrap();
+        write(&entry.join("unexpected"), "Keep me.");
+
+        let outcome = remove(home, &name("crew")).expect("broken source must be removable");
+        let warning = &outcome
+            .cleanup_warning
+            .as_ref()
+            .expect("directory entry must warn on cleanup")
+            .message;
+        assert!(warning.contains("entry cleanup failed:"), "{warning}");
+        assert!(
+            warning.contains("remove it by hand if it blocks a later install"),
+            "{warning}"
+        );
+        assert!(!warning.contains("pack maintenance failed:"), "{warning}");
+        assert!(
+            !warning.contains("replaced by the next install"),
+            "{warning}"
+        );
+        let remaining = Record::read(home).unwrap();
+        assert_eq!(remaining.sources.len(), 1);
+        assert_eq!(remaining.sources[0].entry, "other");
+        assert!(checkout.is_dir());
+        assert!(entry.is_dir());
+        assert!(entry.join("unexpected").is_file());
+        assert_eq!(
+            fs::read_link(&sibling_entry).unwrap(),
+            Path::new(".checkouts").join(format!("other-{}", "b".repeat(40)))
+        );
+        assert!(!abandoned.exists());
+    }
+
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let checkouts = git_sources(home, &[("repo", "crew", 'a'), ("other", "other", 'b')]);
+        let checkout = &checkouts[0];
+        let entry = home.join("packs/repo");
+        let mut record = Record::read(home).unwrap();
+        record.sources[1].commit = None;
+        write_record(&home.join("packs"), &record).unwrap();
+
+        let outcome = remove(home, &name("crew")).expect("removal must survive broken sibling");
+        let warning = &outcome
+            .cleanup_warning
+            .as_ref()
+            .expect("broken sibling must report maintenance failure")
+            .message;
+        assert!(warning.contains("pack maintenance failed:"), "{warning}");
+        assert!(!warning.contains("entry cleanup failed:"), "{warning}");
+        let remaining = Record::read(home).unwrap();
+        assert_eq!(remaining.sources.len(), 1);
+        assert_eq!(remaining.sources[0].entry, "other");
+        assert!(checkout.is_dir());
+        assert!(fs::symlink_metadata(&entry).is_err());
     }
 }
 
