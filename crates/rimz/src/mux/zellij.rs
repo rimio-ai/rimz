@@ -456,6 +456,7 @@ impl ZellijBackend {
         let program = zellij_binary();
         let mut spec = CommandSpec::new(program)
             .restore_process_user_tmpdir()
+            .track_mux_wait()
             .retry_refusal(RefusalRetry {
                 is_refusal: socket::refused_live_session,
                 reruns: PREDISPATCH_REFUSAL_RERUNS,
