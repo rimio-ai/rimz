@@ -810,6 +810,7 @@ pub struct RuntimePaths {
     pub workspace_id: WorkspaceId,
     pub(crate) dir_name: WorkspaceDirName,
     runtime_root: PathBuf,
+    state_home: PathBuf,
     rimz_root: PathBuf,
     pub root: PathBuf,
     pub shared_root: PathBuf,
@@ -870,6 +871,7 @@ impl RuntimePaths {
     }
 
     pub(crate) fn bind_state_locks(&mut self, state: &StatePaths) {
+        self.state_home = state.home().to_path_buf();
         self.locks_dir = Class::Locks.path_under(&state.root);
     }
 
@@ -878,6 +880,7 @@ impl RuntimePaths {
             .expect("reserved all-zero workspace id is well-formed");
         let dir_name = WorkspaceDirName::fallback(&sentinel);
         let mut paths = Self::under_named(sentinel, dir_name, &runtime_home());
+        paths.state_home = rimz_home();
         paths.persistent_shared_root = providers_cache_dir();
         paths.spending_history = SpendingHistoryPaths::under(&accounts_dir());
         paths.spending_legacy_home = rimz_home();
@@ -916,6 +919,7 @@ impl RuntimePaths {
             workspace_id,
             dir_name,
             runtime_root: runtime_root.to_path_buf(),
+            state_home: runtime_root.to_path_buf(),
             rimz_root,
             root,
             shared_root,
@@ -944,6 +948,7 @@ impl RuntimePaths {
     ) -> Result<Self> {
         let mut paths = Self::under_named(workspace_id, dir_name, runtime_root);
         SockBudget::for_sock_dir(&paths.sock_dir).validate()?;
+        paths.state_home = rimz_home();
         paths.persistent_shared_root = providers_cache_dir();
         paths.spending_history = SpendingHistoryPaths::under(&accounts_dir());
         paths.spending_legacy_home = rimz_home();
@@ -951,8 +956,9 @@ impl RuntimePaths {
     }
 
     pub(crate) fn for_sibling_workspace(&self, workspace_id: WorkspaceId) -> Result<Self> {
-        let state = StatePaths::for_workspace(workspace_id.clone())?;
-        let mut paths = Self::validated(workspace_id, state.dir_name.clone(), &self.runtime_root)?;
+        let state = StatePaths::under(workspace_id.clone(), &self.state_home)?;
+        let mut paths = Self::under_named(workspace_id, state.dir_name.clone(), &self.runtime_root);
+        SockBudget::for_sock_dir(&paths.sock_dir).validate()?;
         paths.bind_state_locks(&state);
         paths.shared_root = self.shared_root.clone();
         paths.persistent_shared_root = self.persistent_shared_root.clone();

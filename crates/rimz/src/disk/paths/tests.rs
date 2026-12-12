@@ -1671,3 +1671,47 @@ fn loop_throttle_tickets_sort_by_enqueue_time() {
         later.file_name()
     );
 }
+
+#[test]
+fn for_sibling_workspace_resolves_under_owners_state_home() {
+    let home = tempfile::tempdir().unwrap();
+    let runtime_root = short_tempdir();
+    let owner_project = home.path().join("owner");
+    let sibling_project = home.path().join("sibling");
+    let owner_state = StatePaths::for_project_root_under(&owner_project, home.path()).unwrap();
+    let sibling_state = StatePaths::for_project_root_under(&sibling_project, home.path()).unwrap();
+    write_record(
+        home.path(),
+        sibling_state.dir_name.as_str(),
+        &sibling_state.workspace_id,
+    );
+
+    let owner_runtime = RuntimePaths::for_state_under(&owner_state, runtime_root.path());
+    let sibling_runtime = owner_runtime
+        .for_sibling_workspace(sibling_state.workspace_id.clone())
+        .unwrap();
+    assert_eq!(sibling_runtime.dir_name, sibling_state.dir_name);
+    assert_eq!(
+        sibling_runtime.lock_path("workspace.lock"),
+        sibling_state.workspace_lock
+    );
+
+    let combined = short_tempdir();
+    let sibling_combined =
+        StatePaths::for_project_root_under(&sibling_project, combined.path()).unwrap();
+    write_record(
+        combined.path(),
+        sibling_combined.dir_name.as_str(),
+        &sibling_combined.workspace_id,
+    );
+    let owner_combined =
+        RuntimePaths::under(owner_state.workspace_id.clone(), combined.path()).unwrap();
+    let sibling_from_under = owner_combined
+        .for_sibling_workspace(sibling_combined.workspace_id.clone())
+        .unwrap();
+    assert_eq!(sibling_from_under.dir_name, sibling_combined.dir_name);
+    assert_eq!(
+        sibling_from_under.lock_path("workspace.lock"),
+        sibling_combined.workspace_lock
+    );
+}
