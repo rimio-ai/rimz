@@ -408,19 +408,43 @@ fn process_group_has_env(pgid: u32, key: &str, value: &str) -> bool {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GroupKillAuth {
+    Denied,
+    LeaderAndGroup,
+    GroupOnly,
+}
+
 pub(crate) fn kill_owned_group(pid: u32, start: Option<&str>, (key, value): (&str, &str)) {
-    let owns_group = kill_owned_group_allows(
+    use nix::sys::signal::{Signal, kill, killpg};
+
+    let auth = kill_owned_group_allows(
         pid_namespace_id(),
         start,
         || process_start_token(pid),
         || process_group_has_env(pid, key, value),
     );
-    if owns_group && let Ok(pid) = i32::try_from(pid) {
-        use nix::sys::signal::{Signal, kill, killpg};
+    kill_owned_group_with(
+        pid,
+        auth,
+        |pid| killpg(pid, Signal::SIGKILL),
+        |pid| kill(pid, Signal::SIGKILL),
+    );
+}
 
+fn kill_owned_group_with(
+    pid: u32,
+    auth: GroupKillAuth,
+    kill_group: impl FnOnce(nix::unistd::Pid) -> Result<(), nix::errno::Errno>,
+    kill_leader: impl FnOnce(nix::unistd::Pid) -> Result<(), nix::errno::Errno>,
+) {
+    if auth != GroupKillAuth::Denied
+        && let Ok(pid) = i32::try_from(pid)
+    {
         let pid = nix::unistd::Pid::from_raw(pid);
-        if killpg(pid, Signal::SIGKILL) == Err(nix::errno::Errno::ESRCH) {
-            let _ = kill(pid, Signal::SIGKILL);
+        if kill_group(pid) == Err(nix::errno::Errno::ESRCH) && auth == GroupKillAuth::LeaderAndGroup
+        {
+            let _ = kill_leader(pid);
         }
     }
 }
@@ -430,13 +454,17 @@ fn kill_owned_group_allows(
     start: Option<&str>,
     actual_token: impl FnOnce() -> Option<String>,
     env_fallback: impl FnOnce() -> bool,
-) -> bool {
+) -> GroupKillAuth {
     if start.is_some_and(|token| !token_in_namespace(token, current_ns)) {
-        return false;
+        return GroupKillAuth::Denied;
     }
     match actual_token() {
-        Some(token) => start.is_some_and(|expected| start_tokens_compatible(&token, expected)),
-        None => env_fallback(),
+        Some(token) if start.is_some_and(|expected| start_tokens_compatible(&token, expected)) => {
+            GroupKillAuth::LeaderAndGroup
+        }
+        Some(_) => GroupKillAuth::Denied,
+        None if env_fallback() => GroupKillAuth::GroupOnly,
+        None => GroupKillAuth::Denied,
     }
 }
 
