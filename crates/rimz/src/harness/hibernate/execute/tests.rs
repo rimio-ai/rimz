@@ -609,3 +609,62 @@ fn deepen_withdraws_stale_entries_and_never_recreates_a_woken_entry() {
         assert!(crate::store::hibernate::read(&paths).is_empty(), "{state}");
     }
 }
+
+#[test]
+fn thaw_scope_if_present_tolerates_vanished_scope_and_surfaces_other_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = WorkspaceId::from_project_root(dir.path());
+    let uid = nix::unistd::Uid::current().as_raw();
+    let make_scope = |name: &str| {
+        ScopePath::from_cgroup(
+            dir.path(),
+            &format!(
+                "0::/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{}{name}.scope",
+                scope_prefix(&id)
+            ),
+        )
+        .unwrap()
+    };
+
+    let live_scope = make_scope("live");
+    std::fs::create_dir_all(live_scope.as_path()).unwrap();
+    std::fs::write(live_scope.as_path().join("cgroup.freeze"), "1").unwrap();
+    thaw_scope_if_present(&live_scope).expect("thaw existing scope");
+    assert_eq!(
+        std::fs::read_to_string(live_scope.as_path().join("cgroup.freeze")).unwrap(),
+        "0"
+    );
+
+    let missing_scope = make_scope("missing");
+    thaw_scope_if_present(&missing_scope).expect("missing scope is ok");
+
+    let racing_scope = make_scope("racing");
+    std::fs::create_dir_all(racing_scope.as_path()).unwrap();
+    std::fs::write(racing_scope.as_path().join("cgroup.freeze"), "1").unwrap();
+    let raced = thaw_scope_if_present_with(&racing_scope, |scope| {
+        std::fs::remove_dir_all(scope.as_path()).unwrap();
+        cgroup::thaw(scope)
+    });
+    assert!(
+        raced.is_ok(),
+        "scope vanishing before thaw must succeed, got {raced:?}"
+    );
+
+    let broken_scope = make_scope("broken");
+    std::fs::create_dir_all(broken_scope.as_path().join("cgroup.freeze")).unwrap();
+    let broken = thaw_scope_if_present(&broken_scope);
+    assert!(
+        broken.is_err(),
+        "non-NotFound thaw error on existing scope must fail, got {broken:?}"
+    );
+
+    let no_freeze_scope = make_scope("no-freeze");
+    std::fs::create_dir_all(no_freeze_scope.as_path()).unwrap();
+    let missing_file = thaw_scope_if_present_with(&no_freeze_scope, |_| {
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound).into())
+    });
+    assert!(
+        missing_file.is_err(),
+        "NotFound while scope dir still exists must still fail, got {missing_file:?}"
+    );
+}
