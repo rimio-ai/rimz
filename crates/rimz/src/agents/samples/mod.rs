@@ -107,7 +107,7 @@
 //!   window_precise_percent_bps? }`): `SidebarRow::context_meter(Compaction)` paired with
 //!   `SidebarRow::context_meter(Window)`, with basis-point precision (`percent * 100`, rounded).
 //! - `post_compaction_estimate` (`{ compacted_unmeasured, total_tokens, estimated_percent_bps }`):
-//!   `AgentCard::compacted_unmeasured`, `AgentCard::usage.total_tokens`, and
+//!   `AgentCard::compacted_unmeasured`, `AgentCard::context_fill()` estimate tokens, and
 //!   `SidebarRow::context_meter(Compaction).estimated_percent` in basis points.
 //! - `latest_fresh_input_tokens` (`u64`): `AgentCard::call_split().fresh_input`.
 //! - `latest_output_tokens` (`u64`): `AgentCard::call_split().output`.
@@ -123,7 +123,7 @@
 //!   totals from `AgentCard::context.cost`.
 //! - `cost_usd_micros` (`u64`): `AgentCard::cost_usd()` scaled to micro-dollars (`usd * 1e6`,
 //!   rounded).
-//! - `default_context_window` (`u64`): descriptor fallback `AgentCard::usage.context_window`,
+//! - `default_context_window` (`u64`): descriptor fallback `SidebarRow::context_window()`,
 //!   projected only when neither the sidecar nor lifecycle state reported a window.
 //! - `prompt_cache_clock` (`{ ceiling_secs, last_request_offset_ms? }`): prompt-cache expiry clock
 //!   projected on `AgentCard::cache` via `project_cache_clocks`, with `last_request_at` expressed

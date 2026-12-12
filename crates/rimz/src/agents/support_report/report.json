@@ -763,7 +763,7 @@
       "area": "live_figures",
       "applicability": "always",
       "kind": "observation",
-      "predicate": "Projected card context fill (AgentCard::context_gauge_percent) reports the context window percentage.",
+      "predicate": "Projected card context fill (AgentCard::context_fill().display_percent()) reports the context window percentage.",
       "check": {
         "scenario": "context_fill",
         "witnesses": [
@@ -814,7 +814,7 @@
       "area": "live_figures",
       "applicability": "always",
       "kind": "observation",
-      "predicate": "Projected card usage and context meter (AgentCard::usage.total_tokens and ContextMeterReading::estimated_percent) report a post-compaction estimate while compacted_unmeasured is true.",
+      "predicate": "Projected card context fill and meter (AgentCard::context_fill() estimate tokens and ContextMeterReading::estimated_percent) report a post-compaction estimate while compacted_unmeasured is true.",
       "check": {
         "scenario": "manual_compact",
         "witnesses": [
@@ -1001,7 +1001,7 @@
       "area": "live_figures",
       "applicability": "always",
       "kind": "observation",
-      "predicate": "Projected card context fill (AgentCard::context_gauge_percent and AgentCard::usage.context_window) resolves via AgentSpec::default_context_window before the agent reports a window.",
+      "predicate": "Projected row context fill (SidebarRow::context_fill().display_percent() and SidebarRow::context_window()) resolves via AgentSpec::default_context_window before the agent reports a window.",
       "check": {
         "scenario": "default_window_fill",
         "witnesses": [

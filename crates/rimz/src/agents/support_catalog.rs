@@ -2186,7 +2186,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "live_figures.context_fill",
         "F1",
         Area::LiveFigures,
-        "Projected card context fill (AgentCard::context_gauge_percent) reports the context window percentage.",
+        "Projected card context fill (AgentCard::context_fill().display_percent()) reports the context window percentage.",
     )
     .with_check("context_fill", &[CheckWitness::ContextFillPct]),
     ObservationElement::new(
@@ -2207,7 +2207,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "live_figures.post_compaction_estimate",
         "F4",
         Area::LiveFigures,
-        "Projected card usage and context meter (AgentCard::usage.total_tokens and ContextMeterReading::estimated_percent) report a post-compaction estimate while compacted_unmeasured is true.",
+        "Projected card context fill and meter (AgentCard::context_fill() estimate tokens and ContextMeterReading::estimated_percent) report a post-compaction estimate while compacted_unmeasured is true.",
     )
     .with_check("manual_compact", &[CheckWitness::PostCompactionEstimate]),
     ObservationElement::new(
@@ -2284,7 +2284,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "live_figures.default_window_fill",
         "C29",
         Area::LiveFigures,
-        "Projected card context fill (AgentCard::context_gauge_percent and AgentCard::usage.context_window) resolves via AgentSpec::default_context_window before the agent reports a window.",
+        "Projected row context fill (SidebarRow::context_fill().display_percent() and SidebarRow::context_window()) resolves via AgentSpec::default_context_window before the agent reports a window.",
     )
     .with_check("default_window_fill", &[CheckWitness::DefaultWindowFill])
     .unsupported_if(ObservationUnsupportedReason::NoDefaultContextWindow),
