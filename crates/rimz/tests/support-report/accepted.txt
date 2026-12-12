@@ -171,6 +171,7 @@ claude 2.1.345 element state.reasoning_effort
 claude 2.1.345 element state.resumed_session_attaches
 claude 2.1.345 element state.rewind_updates_card
 claude 2.1.345 element state.session_title_description
+claude 2.1.345 element state.side_question_isolated
 claude 2.1.345 element state.thinking_label
 claude 2.1.345 element state.tool_call_counted
 claude 2.1.345 element state.tool_effect_phase
@@ -233,6 +234,7 @@ claude 2.1.345 scenario resume_session
 claude 2.1.345 scenario same_pane_fork
 claude 2.1.345 scenario session_startup
 claude 2.1.345 scenario session_title
+claude 2.1.345 scenario side_question
 claude 2.1.345 scenario signed_out
 claude 2.1.345 scenario spend_project_origin
 claude 2.1.345 scenario subagent_turn_dedup
