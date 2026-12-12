@@ -38,14 +38,13 @@ const AUTO_GC_INTERVAL: Duration = Duration::from_secs(24 * 3_600);
 /// Producer age before its first sweep, so a reborn room finishes
 /// materializing panes before the worktree area judges them.
 const AUTO_GC_SETTLE: Duration = Duration::from_secs(5 * 60);
-/// Bounds duplicate helper spawns while a sweep is still running.
 const AUTO_GC_RESPAWN_THROTTLE: Duration = Duration::from_secs(10 * 60);
 
 /// Process-local pacing owned by one long-lived producer.
 #[derive(Debug, Default)]
 pub(crate) struct AutoGcMemo {
     producer_since: Option<Timestamp>,
-    last_spawn: Option<Timestamp>,
+    last_attempt: Option<Timestamp>,
     last_floor_attempt: Option<Timestamp>,
     /// Stamps only move forward, so one read inside the interval settles the
     /// rest of the day without touching disk.
@@ -67,7 +66,7 @@ pub(crate) fn sweep_if_due(
     memo: &mut AutoGcMemo,
 ) {
     let producer_since = *memo.producer_since.get_or_insert(now);
-    let last_spawn = memo.last_spawn;
+    let last_attempt = memo.last_attempt;
     let cached_sweep = &mut memo.last_swept;
     let last_swept = || {
         if let Some(swept) = *cached_sweep
@@ -78,9 +77,10 @@ pub(crate) fn sweep_if_due(
         *cached_sweep = read_stamp(&state_paths.auto_gc_stamp);
         *cached_sweep
     };
-    if !due(config.auto, last_swept, producer_since, last_spawn, now) {
+    if !due(config.auto, last_swept, producer_since, last_attempt, now) {
         return;
     }
+    memo.last_attempt = Some(now);
     sweep_runtime_claims(runtime);
     let Some(project_root) = project_root else {
         return;
@@ -103,9 +103,7 @@ pub(crate) fn sweep_if_due(
             error = &err as &dyn std::error::Error,
             "sidebar: failed to spawn automatic gc",
         );
-        return;
     }
-    memo.last_spawn = Some(now);
 }
 
 /// The stamp is read last, so an idle or opted-out tick never touches disk.
@@ -113,11 +111,11 @@ fn due(
     auto: bool,
     last_swept: impl FnOnce() -> Option<Timestamp>,
     producer_since: Timestamp,
-    last_spawn: Option<Timestamp>,
+    last_attempt: Option<Timestamp>,
     now: Timestamp,
 ) -> bool {
     auto && elapsed(producer_since, AUTO_GC_SETTLE, now)
-        && last_spawn.is_none_or(|spawn| elapsed(spawn, AUTO_GC_RESPAWN_THROTTLE, now))
+        && last_attempt.is_none_or(|attempt| elapsed(attempt, AUTO_GC_RESPAWN_THROTTLE, now))
         && last_swept().is_none_or(|swept| interval_elapsed(swept, now))
 }
 
@@ -420,5 +418,171 @@ mod tests {
 
         std::fs::write(&paths.auto_gc_stamp, b"not json").expect("corrupt stamp");
         assert_eq!(read_stamp(&paths.auto_gc_stamp), None);
+    }
+
+    struct FailDetachedGuard;
+
+    impl FailDetachedGuard {
+        fn enabled() -> Self {
+            crate::child_process::FAIL_DETACHED_RIMZ.set(true);
+            Self
+        }
+    }
+
+    impl Drop for FailDetachedGuard {
+        fn drop(&mut self) {
+            crate::child_process::FAIL_DETACHED_RIMZ.set(false);
+        }
+    }
+
+    fn plant_stale_heartbeat(runtime: &RuntimePaths, hex_tail: &str) -> std::path::PathBuf {
+        use std::time::SystemTime;
+
+        use crate::ids::{MuxName, SidebarInstanceId};
+        use crate::wakeup::heartbeat::{SIDEBAR_HEARTBEAT_TTL, SidebarHeartbeat};
+
+        runtime.ensure_dirs().expect("runtime dirs");
+        let id =
+            SidebarInstanceId::parse(&format!("sb_{hex_tail:0>32}")).expect("valid instance id");
+        let heartbeat = SidebarHeartbeat::new(
+            runtime.workspace_id.clone(),
+            id.clone(),
+            MuxName::Tmux,
+            "session",
+            runtime.sock_dir.join(format!("event.{}.sock", id.short())),
+            None,
+        );
+        let path = runtime.sidebar_heartbeat_path(&id);
+        std::fs::write(&path, serde_json::to_vec(&heartbeat).expect("json"))
+            .expect("write heartbeat");
+        let old = SystemTime::now() - SIDEBAR_HEARTBEAT_TTL - Duration::from_secs(1);
+        let old = nix::sys::time::TimeSpec::from_duration(
+            old.duration_since(SystemTime::UNIX_EPOCH).expect("epoch"),
+        );
+        nix::sys::stat::utimensat(
+            nix::fcntl::AT_FDCWD,
+            &path,
+            &old,
+            &old,
+            nix::sys::stat::UtimensatFlags::NoFollowSymlink,
+        )
+        .expect("set stale mtime");
+        path
+    }
+
+    #[test]
+    fn sweep_if_due_paces_runtime_claim_pass_across_missing_root_failed_spawn_and_success() {
+        for (case, has_root, fail_spawn) in [
+            ("missing project root", false, false),
+            ("failed spawn", true, true),
+            ("successful spawn", true, false),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let workspace_id =
+                WorkspaceId::parse("ws_0123456789abcdef01234567").expect("workspace id");
+            let state_paths =
+                StatePaths::under(workspace_id.clone(), &dir.path().join("state")).expect("state");
+            let runtime =
+                RuntimePaths::under(workspace_id, &dir.path().join("runtime")).expect("runtime");
+            std::fs::create_dir_all(&state_paths.root).expect("state dir");
+            runtime.ensure_dirs().expect("runtime dirs");
+            let root = dir.path().join("project");
+            let project_root = has_root.then_some(root.as_path());
+            let config = GcConfig::default();
+            let mut memo = AutoGcMemo::default();
+            let _fail_guard = fail_spawn.then(FailDetachedGuard::enabled);
+
+            let first = plant_stale_heartbeat(&runtime, "01");
+            sweep_if_due(
+                &state_paths,
+                &runtime,
+                project_root,
+                &config,
+                at(0),
+                &mut memo,
+            );
+            assert!(
+                first.exists(),
+                "{case}: settling pass must not sweep claims"
+            );
+
+            sweep_if_due(
+                &state_paths,
+                &runtime,
+                project_root,
+                &config,
+                at(5),
+                &mut memo,
+            );
+            assert!(!first.exists(), "{case}: due pass must sweep stale claims");
+
+            let second = plant_stale_heartbeat(&runtime, "02");
+            sweep_if_due(
+                &state_paths,
+                &runtime,
+                project_root,
+                &config,
+                at(6),
+                &mut memo,
+            );
+            assert!(
+                second.exists(),
+                "{case}: second pass inside throttle must skip claim sweep"
+            );
+
+            sweep_if_due(
+                &state_paths,
+                &runtime,
+                project_root,
+                &config,
+                at(14),
+                &mut memo,
+            );
+            assert!(
+                second.exists(),
+                "{case}: pass before throttle boundary must skip claim sweep"
+            );
+
+            sweep_if_due(
+                &state_paths,
+                &runtime,
+                project_root,
+                &config,
+                at(15),
+                &mut memo,
+            );
+            assert!(
+                !second.exists(),
+                "{case}: pass after throttle must run claim sweep again"
+            );
+
+            write_stamp(&state_paths, at(15)).expect("write daily stamp");
+            let third = plant_stale_heartbeat(&runtime, "03");
+            sweep_if_due(
+                &state_paths,
+                &runtime,
+                project_root,
+                &config,
+                at(25),
+                &mut memo,
+            );
+            assert!(
+                third.exists(),
+                "{case}: daily stamp must suppress sweep after throttle elapses"
+            );
+
+            sweep_if_due(
+                &state_paths,
+                &runtime,
+                project_root,
+                &config,
+                at(15 + 24 * 60),
+                &mut memo,
+            );
+            assert!(
+                !third.exists(),
+                "{case}: sweep must run again once daily interval elapses"
+            );
+        }
     }
 }
