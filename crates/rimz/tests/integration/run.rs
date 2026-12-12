@@ -4979,10 +4979,9 @@ fn a_print_deadline_that_passes_between_attempts_starts_no_retry() {
     let mut failed = wait_for_run_count(&store, &mut child, 1)
         .pop()
         .expect("first run");
-    move_call_deadline(&store, &failed, Timestamp::now());
     failed.status = RunStatus::Failed;
     failed.failure_tail = Some("compiler failure".to_owned());
-    finish_run(&store, &mut failed);
+    move_call_deadline_and_finish_run(&store, &mut failed, Timestamp::now());
 
     let out = child.wait_with_output().expect("wait print");
     assert_eq!(out.status.code(), Some(124), "{out:?}");
@@ -5021,15 +5020,14 @@ fn a_print_deadline_caps_its_verify_check_and_times_the_run_out() {
     let mut completed = wait_for_run_count(&store, &mut child, 1)
         .pop()
         .expect("initial run");
-    move_call_deadline(
-        &store,
-        &completed,
-        Timestamp::now() + Duration::from_secs(1),
-    );
     completed.status = RunStatus::Completed;
     completed.last_message = Some("claimed done".to_owned());
     let finished = Instant::now();
-    finish_run(&store, &mut completed);
+    move_call_deadline_and_finish_run(
+        &store,
+        &mut completed,
+        Timestamp::now() + Duration::from_secs(1),
+    );
 
     let out = child.wait_with_output().expect("wait capped verify");
     assert_eq!(out.status.code(), Some(124), "{out:?}");
@@ -5064,15 +5062,36 @@ fn a_print_deadline_passed_before_its_verify_check_exits_124() {
     let mut completed = wait_for_run_count(&store, &mut child, 1)
         .pop()
         .expect("initial run");
-    move_call_deadline(&store, &completed, Timestamp::now());
     completed.status = RunStatus::Completed;
     completed.last_message = Some("claimed done".to_owned());
-    finish_run(&store, &mut completed);
+    move_call_deadline_and_finish_run(&store, &mut completed, Timestamp::now());
 
     let out = child.wait_with_output().expect("wait verify");
     assert_eq!(out.status.code(), Some(124), "{out:?}");
     let stored = rimz::harness::run::load(store.paths(), &completed.run_id).unwrap();
     assert_eq!(stored.status, RunStatus::TimedOut);
+    let verify = stored.verify.expect("deadline cut before verify check");
+    assert!(
+        verify.timed_out && !verify.passed && verify.code.is_none() && verify.attempts == 1,
+        "{verify:?}"
+    );
+}
+
+#[cfg(unix)]
+fn move_call_deadline_and_finish_run(
+    store: &rimz::Store,
+    record: &mut RunRecord,
+    deadline: Timestamp,
+) {
+    let mut running = rimz::harness::run::load(store.paths(), &record.run_id)
+        .expect("reload running record before moving deadline");
+    running.deadline_at = Some(Timestamp::now() + Duration::from_secs(3600));
+    running.updated_at = Timestamp::now();
+    rimz::harness::run::create(store.paths(), &running)
+        .expect("shield wait_terminal from deadline move");
+    move_call_deadline(store, record, deadline);
+    record.deadline_at = None;
+    finish_run(store, record);
 }
 
 /// Move the deadline of `run`'s launch to `deadline`.
@@ -5232,14 +5251,11 @@ fn verify_reprompt_wait_timeout_stays_terminal() {
     let mut completed = records.pop().expect("initial run");
     register_verify_agent(&env, &store, &mut completed);
     completed.status = RunStatus::Completed;
-    // The deadline falls due soon after the first turn ends, so only the red check, capped by
-    // the time left, or the re-prompted wait can time out.
-    move_call_deadline(
+    move_call_deadline_and_finish_run(
         &store,
-        &completed,
+        &mut completed,
         Timestamp::now() + Duration::from_secs(3),
     );
-    finish_run(&store, &mut completed);
 
     let out = child
         .wait_with_output()
