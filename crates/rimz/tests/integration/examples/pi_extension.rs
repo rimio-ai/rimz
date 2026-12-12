@@ -79,28 +79,17 @@ fn run_extension_harness(
     aborted: bool,
     fast_supported: Option<bool>,
 ) {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let dir = tempfile::tempdir().unwrap();
     let extension_path = stage_extension(dir.path(), pi_version);
-    let capture_path = dir.path().join("capture.jsonl");
-    let stub_path = dir.path().join("rimz-capture");
-    std::fs::write(
-        &stub_path,
-        "#!/bin/sh\npayload=$(cat)\nprintf '%s\\n' \"$payload\" >> \"$RIMZ_CAPTURE\"\n",
-    )
-    .unwrap();
-    let mut permissions = std::fs::metadata(&stub_path).unwrap().permissions();
-    permissions.set_mode(0o755);
-    std::fs::set_permissions(&stub_path, permissions).unwrap();
+    let (stub_path, capture_path, wait_helper_path) = stage_capture_harness(dir.path());
 
     let harness = dir.path().join("harness.mjs");
     std::fs::write(
         &harness,
         format!(
             r#"
-import fs from "node:fs/promises";
 import assert from "node:assert/strict";
+import {{ waitForPayloads }} from {};
 
 process.env.RIMZ_BIN = {};
 process.env.RIMZ_CAPTURE = {};
@@ -466,28 +455,8 @@ cacheBranch = [cacheMessage({{ cacheWrite: 0 }})];
 cacheHandlers.get("session_tree")({{}}, cacheCtx);
 cacheHandlers.get("session_info_changed")({{ name: "read-only-branch" }}, cacheCtx);
 
-const readPayloads = async () => {{
-  try {{
-    const text = await fs.readFile({}, "utf8");
-    return text.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  }} catch {{
-    return [];
-  }}
-}};
-
-let payloads = [];
 const expectedPayloads = hasNativeSettled ? 56 : 50;
-for (let i = 0; i < 250; i += 1) {{
-  payloads = await readPayloads();
-  if (payloads.length >= expectedPayloads) break;
-  await new Promise((resolve) => setTimeout(resolve, 20));
-}}
-// Give a wrongly forwarded straggler time to land before asserting absence.
-await new Promise((resolve) => setTimeout(resolve, 200));
-payloads = await readPayloads();
-if (payloads.length < expectedPayloads) {{
-  throw new Error(`expected ${{expectedPayloads}} forwarded payloads, got ${{payloads.length}}`);
-}}
+const payloads = await waitForPayloads(process.env.RIMZ_CAPTURE, expectedPayloads);
 const rootPayloads = payloads.filter((payload) =>
   payload.session_id === "sess-1" && !payload.hook_event_name.startsWith("subagent_"));
 const byEvent = Object.fromEntries(rootPayloads.map((payload) => [payload.hook_event_name, payload]));
@@ -658,6 +627,7 @@ if (providerErrors.length > 0) {{
   throw new Error(`provider wire failures:\n${{providerErrors.join("\n")}}`);
 }}
 "#,
+            serde_json::to_string(&format!("file://{}", wait_helper_path.display())).unwrap(),
             serde_json::to_string(stub_path.to_str().unwrap()).unwrap(),
             serde_json::to_string(capture_path.to_str().unwrap()).unwrap(),
             serde_json::to_string(boundary_event).unwrap(),
@@ -665,7 +635,6 @@ if (providerErrors.length > 0) {{
             boundary_event == "agent_end",
             serde_json::to_string(&fast_supported).unwrap(),
             serde_json::to_string(&format!("file://{}", extension_path.display())).unwrap(),
-            serde_json::to_string(capture_path.to_str().unwrap()).unwrap(),
         ),
     )
     .unwrap();
@@ -1038,5 +1007,253 @@ assert.deepEqual({{ registered, notices }}, {});
         "1.0.4",
         true,
         serde_json::json!({"registered": ["rimz"], "notices": []}),
+    );
+}
+
+#[cfg(unix)]
+fn stage_capture_harness(
+    dir: &std::path::Path,
+) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let capture_path = dir.join("capture.jsonl");
+    let stub_path = dir.join("rimz-capture");
+    std::fs::write(
+        &stub_path,
+        "#!/bin/sh\npayload=$(cat)\nprintf '%s\\n' \"$payload\" >> \"$RIMZ_CAPTURE\"\n",
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&stub_path).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&stub_path, permissions).unwrap();
+
+    let wait_helper_path = dir.join("capture-wait.mjs");
+    std::fs::write(
+        &wait_helper_path,
+        r#"
+import fs from "node:fs/promises";
+
+export const readPayloads = async (capturePath) => {
+  try {
+    const text = await fs.readFile(capturePath, "utf8");
+    const lastNewline = text.lastIndexOf("\n");
+    if (lastNewline < 0) return [];
+    return text
+      .slice(0, lastNewline + 1)
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+  } catch (error) {
+    if (error?.code === "ENOENT") return [];
+    throw error;
+  }
+};
+
+export const waitForPayloads = async (capturePath, expected) => {
+  const deadline = Date.now() + 5000;
+  let payloads = [];
+  while (Date.now() < deadline) {
+    payloads = await readPayloads(capturePath);
+    if (payloads.length >= expected) break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  payloads = await readPayloads(capturePath);
+  if (payloads.length < expected) {
+    throw new Error(
+      `expected ${expected} forwarded payloads, got ${payloads.length}: ${JSON.stringify(payloads)}`,
+    );
+  }
+  return payloads;
+};
+"#,
+    )
+    .unwrap();
+
+    (stub_path, capture_path, wait_helper_path)
+}
+
+#[cfg(unix)]
+fn run_lineage_harness(inherited_parent: Option<&str>, scenario: &str) {
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        crate::common::skip("node not on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let extension_path = stage_extension(dir.path(), "1.9.1");
+    let (stub_path, capture_path, wait_helper_path) = stage_capture_harness(dir.path());
+    let harness = dir.path().join("harness.mjs");
+    std::fs::write(
+        &harness,
+        format!(
+            r#"
+import assert from "node:assert/strict";
+import {{ waitForPayloads }} from {};
+
+const {{ default: rimz }} = await import({});
+const makeInstance = () => {{
+  const handlers = new Map();
+  rimz({{
+    on: (event, handler) => handlers.set(event, handler),
+    events: {{ on: () => () => {{}} }},
+    registerTool: () => {{}},
+    registerMcpServer: () => {{}},
+  }});
+  return handlers;
+}};
+const makeCtx = (id) => ({{
+  sessionManager: {{ getSessionId: () => id, getCwd: () => "/work/tree" }},
+  model: {{ id: "claude-haiku-4-5", provider: "anthropic" }},
+}});
+
+{scenario}"#,
+            serde_json::to_string(&format!("file://{}", wait_helper_path.display())).unwrap(),
+            serde_json::to_string(&format!("file://{}", extension_path.display())).unwrap(),
+        ),
+    )
+    .unwrap();
+
+    let mut command = std::process::Command::new("node");
+    command
+        .arg(&harness)
+        .env("RIMZ_BIN", &stub_path)
+        .env("RIMZ_CAPTURE", &capture_path)
+        .env_remove("RIMZ_MCP_SERVE")
+        .env_remove("RIMZ_PI_MCP_EXPOSURE")
+        .env_remove("RIMZ_PI_CODEMODE_ONLY");
+    match inherited_parent {
+        Some(parent) => command.env("RIMZ_PI_PARENT_SESSION", parent),
+        None => command.env_remove("RIMZ_PI_PARENT_SESSION"),
+    };
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "node harness failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn pi_1_9_1_session_switch_fresh_extension_instance_stays_primary() {
+    run_lineage_harness(
+        None,
+        r#"const first = makeInstance();
+first.get("session_start")({ reason: "startup" }, makeCtx("sess-1"));
+first.get("session_shutdown")({ reason: "new" }, makeCtx("sess-1"));
+
+const second = makeInstance();
+second.get("session_start")({ reason: "new" }, makeCtx("sess-2"));
+assert.equal(globalThis[Symbol.for("rimz.pi.primary-session")]?.id, "sess-2");
+assert.equal(process.env.RIMZ_PI_PARENT_SESSION, "sess-2");
+
+const child = makeInstance();
+child.get("session_start")({ reason: "startup" }, makeCtx("child-1"));
+child.get("session_shutdown")({ reason: "quit" }, makeCtx("child-1"));
+assert.equal(globalThis[Symbol.for("rimz.pi.primary-session")]?.id, "sess-2");
+assert.equal(process.env.RIMZ_PI_PARENT_SESSION, "sess-2");
+
+second.get("session_shutdown")({ reason: "quit" }, makeCtx("sess-2"));
+assert.equal(globalThis[Symbol.for("rimz.pi.primary-session")], undefined);
+assert.equal(process.env.RIMZ_PI_PARENT_SESSION, undefined);
+
+const payloads = await waitForPayloads(process.env.RIMZ_CAPTURE, 8);
+assert.equal(
+  payloads.length,
+  8,
+  `unexpected extra feeds after root /new switch: ${JSON.stringify(payloads)}`,
+);
+assert.equal(
+  payloads.some(
+    (ev) =>
+      (ev.hook_event_name === "subagent_started" || ev.hook_event_name === "subagent_stopped") &&
+      ev.subagent_id === "sess-2",
+  ),
+  false,
+  `fresh /new instance must not register as a subagent of the prior session: ${JSON.stringify(payloads)}`,
+);
+assert.equal(
+  payloads.some(
+    (ev) =>
+      ev.hook_event_name === "subagent_started" &&
+      ev.session_id === "sess-2" &&
+      ev.subagent_id === "child-1",
+  ),
+  true,
+  `real in-process child must still attach to the replacement primary sess-2: ${JSON.stringify(payloads)}`,
+);
+assert.equal(
+  payloads.some(
+    (ev) =>
+      ev.hook_event_name === "subagent_stopped" &&
+      ev.session_id === "sess-2" &&
+      ev.subagent_id === "child-1",
+  ),
+  true,
+  `real in-process child stop must attach to sess-2: ${JSON.stringify(payloads)}`,
+);
+"#,
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn pi_1_9_1_subprocess_child_shutdown_preserves_inherited_parent_session() {
+    run_lineage_harness(
+        Some("parent-1"),
+        r#"const first = makeInstance();
+first.get("session_start")({ reason: "startup" }, makeCtx("child-1"));
+assert.equal(globalThis[Symbol.for("rimz.pi.primary-session")]?.id, "child-1");
+assert.equal(process.env.RIMZ_PI_PARENT_SESSION, "child-1");
+first.get("session_shutdown")({ reason: "quit" }, makeCtx("child-1"));
+const globalAfterFirst = globalThis[Symbol.for("rimz.pi.primary-session")];
+const envAfterFirst = process.env.RIMZ_PI_PARENT_SESSION;
+
+const second = makeInstance();
+second.get("session_start")({ reason: "startup" }, makeCtx("child-2"));
+assert.equal(globalThis[Symbol.for("rimz.pi.primary-session")]?.id, "child-2");
+assert.equal(process.env.RIMZ_PI_PARENT_SESSION, "child-2");
+second.get("session_shutdown")({ reason: "quit" }, makeCtx("child-2"));
+const globalAfterSecond = globalThis[Symbol.for("rimz.pi.primary-session")];
+const envAfterSecond = process.env.RIMZ_PI_PARENT_SESSION;
+
+const payloads = await waitForPayloads(process.env.RIMZ_CAPTURE, 8);
+assert.equal(globalAfterFirst, undefined, "primary global must clear after child-1 shutdown");
+assert.equal(
+  envAfterFirst,
+  "parent-1",
+  "inherited RIMZ_PI_PARENT_SESSION must be restored after child-1 shutdown",
+);
+assert.equal(globalAfterSecond, undefined, "primary global must clear after child-2 shutdown");
+assert.equal(
+  envAfterSecond,
+  "parent-1",
+  "inherited RIMZ_PI_PARENT_SESSION must be restored after child-2 shutdown",
+);
+assert.equal(
+  payloads.length,
+  8,
+  `expected 8 feeds for two sequential subprocess children: ${JSON.stringify(payloads)}`,
+);
+for (const childId of ["child-1", "child-2"]) {
+  for (const eventName of ["subagent_started", "subagent_stopped"]) {
+    assert.equal(
+      payloads.some(
+        (ev) =>
+          ev.hook_event_name === eventName &&
+          ev.session_id === "parent-1" &&
+          ev.subagent_id === childId,
+      ),
+      true,
+      `missing ${eventName} under parent-1 for ${childId}: ${JSON.stringify(payloads)}`,
+    );
+  }
+}
+"#,
     );
 }

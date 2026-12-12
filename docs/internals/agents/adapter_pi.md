@@ -196,7 +196,7 @@ The rung rides the post-tool event, not the pre-tool `tool_call`, because a stee
 
 Pi has no built-in subagent lifecycle. Children come from extensions such as [nicobailon's `pi-subagents`](../../externals/agent-adapter/pi-reference.md#nicobailon-pi-subagents) and [tintinweb's](../../externals/agent-adapter/pi-reference.md#tintinweb-tintinwebpi-subagents), and RimZ depends on neither one's event bus or registry. Each RimZ extension instance instead finds its own place in the process lineage at `session_start`:
 
-1. Primary. The first instance in a process writes its session id to `globalThis[Symbol.for("rimz.pi.primary-session")]` and to `RIMZ_PI_PARENT_SESSION`. It keeps both current on every envelope, so a session switch moves them.
+1. Primary. The first instance in a process writes its session id to `globalThis[Symbol.for("rimz.pi.primary-session")]` and to `RIMZ_PI_PARENT_SESSION`. It keeps both current on every envelope, and clears both on a non-reload `session_shutdown`, so a session switch moves them even when Pi instantiates a fresh extension closure (`/new`, `/fork`, `/resume` in Pi 1.9.1).
 2. Child. A later instance whose session id differs from the marker (the global first, then the environment variable) records that id as its parent and feeds `subagent_started`, with the parent as `session_id`, its own session id as `subagent_id`, its label, and `subagent_source: "pi-session"`.
 
 In-process children share the parent's `globalThis`. A child Pi subprocess inherits the environment marker, feeds its start, and then becomes the primary of its own process for its descendants. The child's ordinary events carry its own session id, so its model, effort, context, usage, and cost enrich the same nested row.
