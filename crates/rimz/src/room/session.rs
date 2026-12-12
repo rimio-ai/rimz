@@ -388,31 +388,14 @@ fn freshest_matching_sidebar_heartbeat(
     let state = StatePaths::under(record.workspace_id.clone(), state_root).ok()?;
     let runtime = RuntimePaths::for_state_under(&state, runtime_root);
     let heartbeats =
-        crate::wakeup::heartbeat::read_current_heartbeats(&runtime.heartbeat_dir).ok()?;
+        crate::wakeup::heartbeat::read_fresh_heartbeats(&runtime.heartbeat_dir).ok()?;
     heartbeats
         .into_iter()
-        .filter_map(|(path, heartbeat)| {
-            matching_sidebar_heartbeat_mtime(session, record, &path, &heartbeat)
+        .filter_map(|(modified, heartbeat)| {
+            (heartbeat.session_name == session && heartbeat.workspace_id == record.workspace_id)
+                .then_some(modified)
         })
         .max()
-}
-
-fn matching_sidebar_heartbeat_mtime(
-    session: &str,
-    record: &WorkspaceRecord,
-    path: &Path,
-    heartbeat: &crate::wakeup::heartbeat::SidebarHeartbeat,
-) -> Option<SystemTime> {
-    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
-    let fresh = match SystemTime::now().duration_since(modified) {
-        Ok(age) => age <= crate::wakeup::heartbeat::SIDEBAR_HEARTBEAT_TTL,
-        Err(_) => true,
-    };
-    if !fresh {
-        return None;
-    }
-    (heartbeat.session_name == session && heartbeat.workspace_id == record.workspace_id)
-        .then_some(modified)
 }
 
 #[cfg(test)]

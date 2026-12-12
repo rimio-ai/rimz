@@ -350,7 +350,7 @@ fn run_job(job: EffectJob, pending: &Arc<Mutex<PendingReadMarks>>) {
                 if write_ok {
                     super::state::emit_unread_cleared_trace(&after.diag, &after.trace);
                     if after.wake_room
-                        && let Err(err) = crate::wakeup::wake_store_delta(&runtime, None, None)
+                        && let Err(err) = crate::wakeup::wake_store_delta(&runtime)
                     {
                         debug!(error = %err, "mark read/unread sidebar wake failed");
                     }

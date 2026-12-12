@@ -1694,15 +1694,18 @@ fn fresh_foreign_producer_still_repairs_tmux_session_view() {
     let workspace_id = WorkspaceId::from_project_root(workspace.path());
     let runtime = RuntimePaths::under(workspace_id.clone(), workspace.path()).expect("runtime");
     runtime.ensure_dirs().expect("runtime dirs");
-    write_heartbeat(
-        &runtime,
+    let instance_id = SidebarInstanceId::new();
+    let heartbeat = rimz::wakeup::heartbeat::SidebarHeartbeat::new(
         workspace_id.clone(),
-        &SidebarInstanceId::new(),
+        instance_id.clone(),
         MuxName::Zellij,
         "prior-zellij",
-        &runtime.sock_dir.join("foreign.sock"),
+        runtime.sock_dir.join("foreign.sock"),
         Some(PaneId::from_parts(MuxName::Zellij, "terminal_7")),
-        None,
+    );
+    std::fs::write(
+        runtime.sidebar_heartbeat_path(&instance_id),
+        serde_json::to_vec(&heartbeat).expect("serialize foreign heartbeat"),
     )
     .expect("foreign heartbeat");
     assert!(rimz::sidebar::fresh_sidebar_present(&runtime));

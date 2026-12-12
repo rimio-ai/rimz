@@ -4600,7 +4600,7 @@ fn focus_repair_still_viable(sent_at_ms: u64, now_ms: u64) -> bool {
 /// Ping every sidebar in the room to refold after a mark read/unread — the
 /// host prunes or keeps the episode and peer tabs converge on the new state.
 fn wake_room(runtime: &RuntimePaths) {
-    if let Err(err) = crate::wakeup::wake_store_delta(runtime, None, None) {
+    if let Err(err) = crate::wakeup::wake_store_delta(runtime) {
         debug!(error = %err, "mark read/unread sidebar wake failed");
     }
 }

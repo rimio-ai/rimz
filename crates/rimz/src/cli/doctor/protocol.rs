@@ -141,7 +141,7 @@ fn collect_heartbeat_warnings(
 }
 
 fn heartbeat_kind_and_protocol(name: &str) -> Option<(&'static str, &'static str)> {
-    if name.starts_with("sidebar.") && name.ends_with(".json") {
+    if rimz::wakeup::heartbeat::SidebarHeartbeat::is_heartbeat_file(Path::new(name)) {
         Some(("sidebar", SIDEBAR_PROTOCOL_VERSION))
     } else {
         None

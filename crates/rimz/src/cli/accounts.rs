@@ -361,7 +361,7 @@ fn redeem(
         error: None,
     });
     if in_room && redeemed.report.outcome == Some(RedemptionCode::Reset) {
-        let _ = rimz::wakeup::wake_store_delta(&runtime, None, None);
+        let _ = rimz::wakeup::wake_store_delta(&runtime);
     }
     if let Some(error) = redeemed.refresh_error {
         writeln!(
