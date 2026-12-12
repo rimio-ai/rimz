@@ -937,7 +937,7 @@ path = "crates/rimz/src/mcp"
 # The MCP tools take the block types a workflow script calls, so a field is defined once for both
 # callers, and every tool's schema comes from the block's one generator.
 upward-dependencies = ["harness::block"]
-surface-budget = 87
+surface-budget = 73
 
 [[module]]
 path = "crates/rimz/src/harness/workflow_script"
@@ -2276,3 +2276,53 @@ reason = "StorageKind::label carries the user-visible home and runtime labels sh
 kind = "item"
 key = "pane::keys::UnknownKey"
 reason = "FromStr::Err of pub enum pane::keys::NamedKey, generated inside the named_keys! macro so SCIP sees zero referrers and inspect flags it vestigial; live in cli::pane::parse_key and floored at pub by FromStr::Err (pass r1-003)."
+
+[[verdict]]
+kind = "item"
+key = "mcp::catalog::Tool"
+reason = "Tool::commands stays as a #[cfg(test)] pub(crate) routine-command mapping (edb16ea85f) for agents::conformance's routine-command check, while production Tool rows drop the test-only fields (pass r1-005)."
+
+[[verdict]]
+kind = "item"
+key = "mcp::catalog::ShellArgs::booking_refusal"
+reason = "The four Booked impls on ShellArgs, AgentArgs, TeamArgs (4a71d1999b) and WorkflowArgs (4cf71be419) stay explicit rather than folded into a macro so grep and the language server still resolve each trait impl (pass r1-005)."
+
+[[verdict]]
+kind = "item"
+key = "mcp::catalog::AgentArgs::booking_refusal"
+reason = "Explicit Booked impl for AgentArgs (4a71d1999b), kept beside the other three Booked impls rather than hidden behind a macro (pass r1-005)."
+
+[[verdict]]
+kind = "item"
+key = "mcp::catalog::TeamArgs::booking_refusal"
+reason = "Explicit Booked impl for TeamArgs (4a71d1999b), kept beside the other three Booked impls rather than hidden behind a macro (pass r1-005)."
+
+[[verdict]]
+kind = "item"
+key = "mcp::catalog::WorkflowArgs::booking_refusal"
+reason = "Explicit Booked impl for WorkflowArgs (4cf71be419), kept beside the other three Booked impls rather than hidden behind a macro (pass r1-005)."
+
+[[verdict]]
+kind = "item"
+key = "mcp::catalog::WorkflowArgs"
+reason = "WorkflowArgs::args keeps its serde skip_serializing_if = \"Option::is_none\" attribute (c382abd65b), which SCIP cannot trace and whose removal risks schema drift (pass r1-005)."
+
+[[verdict]]
+kind = "item"
+key = "mcp::catalog::parse"
+reason = "Generic ToolArgs deserialization keeps harness::block::drop_expected_field(..., \"agent\") (63f636111c) to suppress the retired agent field in unknown-field diagnostics across catalog parses rather than scoping it per args type (pass r1-005)."
+
+[[verdict]]
+kind = "item"
+key = "mcp::wording::first_line"
+reason = "Keeps its explicit groups.is_empty() branch (d35ee6c903) because tools_for reads an empty list as every capability; no production caller passes empty groups (pass r1-005)."
+
+[[verdict]]
+kind = "item"
+key = "packs::git::Client"
+reason = "Client::env stays as the test seam (b4d191a461) that injects per-test git environment variables without mutating process env; production callers construct Client::default() (pass r1-005)."
+
+[[verdict]]
+kind = "item"
+key = "packs::workflows::refuse_embedded_trees"
+reason = "Keeps its one-caller installed_name parameter (6bb321a817) while the function stays in packs; rehoming require_script and refuse_embedded_trees to harness is deferred as a cross-area move (pass r1-005)."
