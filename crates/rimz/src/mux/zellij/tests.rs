@@ -1837,6 +1837,126 @@ esac
 
 #[cfg(unix)]
 #[test]
+fn record_new_tab_releases_tab_owner_lock_during_list_panes_and_keeps_concurrent_tabs() {
+    struct ReleaseContinue(std::path::PathBuf);
+    impl Drop for ReleaseContinue {
+        fn drop(&mut self) {
+            let _ = std::fs::write(&self.0, b"");
+        }
+    }
+
+    let room = TestRoom::new();
+    room.publish_workspace();
+    tab_owner::update(&room.runtime, "rimz-test", |tabs| {
+        tabs.insert(
+            99,
+            crate::mux::tab_name::TabOwnerRecord {
+                base: "stale".to_owned(),
+                founders: vec![PaneId::from_parts(crate::MuxName::Zellij, "terminal_99")],
+            },
+        );
+        Ok(true)
+    })
+    .unwrap();
+    let (temp, shim) = zellij_shim(
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+if [ "$1" = "--version" ]; then printf 'zellij 0.45.0\n'; exit 0; fi
+case " $* " in
+  *" action new-tab "*)
+    touch "$dir/opened"
+    printf '45\n' ;;
+  *" action list-tabs "*)
+    printf '[{"tab_id":42,"name":"main","selectable_tiled_panes_count":1}'
+    if [ -f "$dir/opened" ]; then
+      printf ',{"tab_id":45,"name":"new","selectable_tiled_panes_count":1}'
+    fi
+    printf ']\n' ;;
+  *" action list-panes "*)
+    if [ -f "$dir/opened" ]; then
+      touch "$dir/listing"
+      while [ ! -f "$dir/listing-continue" ]; do sleep 0.01; done
+    fi
+    printf '[{"id":7,"tab_id":42,"tab_name":"main"},{"id":8,"tab_id":45,"tab_name":"new"}]\n' ;;
+esac
+exit 0
+"#,
+    );
+    let backend = room.backend(&shim);
+    let lock_path = room.runtime.lock_path("tab-owners.lock");
+    let peer_owner = crate::mux::tab_name::TabOwnerRecord {
+        base: "peer".to_owned(),
+        founders: vec![PaneId::from_parts(crate::MuxName::Zellij, "terminal_88")],
+    };
+    let mut lock_free_during_listing = false;
+    std::thread::scope(|scope| {
+        let open = scope.spawn(|| {
+            backend.open_tab(&TabOptions {
+                env: Default::default(),
+                title: "new".to_owned(),
+                panes: LayoutPanes {
+                    columns: vec![LayoutColumn {
+                        panes: vec![PaneCmd {
+                            argv: vec!["sleep".to_owned(), "600".to_owned()],
+                            name: None,
+                        }],
+                        stacked: false,
+                    }],
+                    focused_pane: 0,
+                },
+                focus: false,
+                after: None,
+                sidebar: room.sidebar_options(120),
+            })
+        });
+        let release = ReleaseContinue(temp.path().join("listing-continue"));
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !temp.path().join("listing").exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "open_tab did not reach record_new_tab list-panes"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let guard = crate::disk::lock::WorkspaceLock::try_acquire(&lock_path).unwrap();
+        lock_free_during_listing = guard.is_some();
+        drop(guard);
+        if lock_free_during_listing {
+            tab_owner::update(&room.runtime, "rimz-test", |tabs| {
+                tabs.insert(88, peer_owner.clone());
+                Ok(true)
+            })
+            .unwrap();
+        }
+        drop(release);
+        open.join().unwrap().unwrap();
+    });
+    assert!(
+        lock_free_during_listing,
+        "record_new_tab must not hold tab-owners.lock across list-panes"
+    );
+    let owners = tab_owner::read(&room.runtime, "rimz-test");
+    assert!(
+        !owners.contains_key(&99),
+        "pre-existing dead tab 99 should be pruned: {owners:?}"
+    );
+    assert_eq!(
+        owners.get(&88),
+        Some(&peer_owner),
+        "concurrently created tab 88 must survive: {owners:?}"
+    );
+    assert_eq!(
+        owners.get(&45),
+        Some(&crate::mux::tab_name::TabOwnerRecord {
+            base: "new".to_owned(),
+            founders: vec![PaneId::from_parts(crate::MuxName::Zellij, "terminal_8")],
+        }),
+        "new tab 45 must record its founders: {owners:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn list_panes_joins_ownership_by_stable_id_on_cached_and_native_paths() {
     let room = TestRoom::new();
     room.publish_workspace();
