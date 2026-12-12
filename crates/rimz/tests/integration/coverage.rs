@@ -265,14 +265,14 @@ fn coverage_reports_support_levels_and_progress_in_human_output() {
         );
     }
 
-    for kind in ["amp", "pi"] {
+    for (kind, version) in [("amp", "none"), ("pi", "1.9.1")] {
         let line = levels_block
             .lines()
             .find(|line| line.split_whitespace().next() == Some(kind))
             .unwrap_or_else(|| panic!("missing `{kind}` row in SUPPORT LEVELS:\n{levels_block}"));
         assert!(
-            line.contains("none") && line.contains("not yet Usable"),
-            "expected `{kind}` at not yet Usable with version none: {line}"
+            line.contains(version) && line.contains("not yet Usable"),
+            "expected `{kind}` at not yet Usable with version `{version}`: {line}"
         );
     }
 
@@ -428,9 +428,9 @@ fn coverage_json_includes_adapter_support_levels_with_and_without_wiring() {
 
         let pi = by_kind("pi");
         assert_eq!(pi["level"].as_str(), Some("not_yet_usable"));
-        assert!(pi["tested_version"].is_null());
+        assert_eq!(pi["tested_version"].as_str(), Some("1.9.1"));
         let pi_missing = pi["missing"].as_array().expect("pi missing");
-        assert_eq!(pi_missing.len(), 5);
+        assert_eq!(pi_missing.len(), 4);
         assert!(
             pi_missing
                 .iter()
