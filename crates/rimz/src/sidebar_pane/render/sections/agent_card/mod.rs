@@ -23,7 +23,7 @@ use crate::sidebar_pane::render::fmt::{
 };
 use crate::sidebar_pane::render::labels::{
     CardAttention, CardEmphasis, TokenColumns, TokenDetail, activity_age_style, agent_glyph,
-    agent_lead_style_with_attention, agent_role, agent_role_style_at, context_breakdown_spans,
+    agent_lead_style_with_attention, agent_role_style_at, context_breakdown_spans,
     context_compaction_spans, context_gauge_spans, context_tool_repeat_spans, context_total_spans,
     elapsed_glyph, emphasize, role_glyph, role_style, severity_heat_amount, severity_heat_color,
     token_breakdown_spans, token_total_glyph, unread_run_spans, value_seam, window_style,

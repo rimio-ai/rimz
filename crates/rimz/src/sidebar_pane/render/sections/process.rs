@@ -55,43 +55,25 @@ fn process_lead(
     // the agent cards sharing their order, and under `NO_COLOR` it survives as
     // the lead's DIM weight. A stuck process keeps the bold failure glyph.
     let state = row.process_state().unwrap_or(ProcessState::Idle);
-    let foreign_user = row
-        .as_process()
-        .and_then(|process| process.foreign_user.as_deref());
-    let (lead, lead_style) = if foreign_user.is_some() && state.is_idle() {
-        let head = AnimationRole::Working;
-        (
-            theme
-                .glyph(crate::theme::status_head_glyph(head))
-                .to_owned(),
-            role_style(theme, head, animation_phase).add_modifier(Modifier::DIM),
-        )
+    let head = row.status_head();
+    let lead = if state.is_busy() {
+        role_glyph(theme, head, head_step)
     } else {
-        let head = state.status_head();
-        let (lead, phase, modifier) = match state {
-            ProcessState::Busy => (
-                role_glyph(theme, head, head_step),
-                animation_phase,
-                Modifier::DIM,
-            ),
-            ProcessState::Stuck => (
-                theme
-                    .glyph(crate::theme::status_head_glyph(head))
-                    .to_owned(),
-                0,
-                Modifier::BOLD,
-            ),
-            ProcessState::Idle => (
-                theme
-                    .glyph(crate::theme::status_head_glyph(head))
-                    .to_owned(),
-                0,
-                Modifier::DIM,
-            ),
-        };
-        (lead, role_style(theme, head, phase).add_modifier(modifier))
+        theme
+            .glyph(crate::theme::status_head_glyph(head))
+            .to_owned()
     };
-    Span::styled(lead, lead_style)
+    let phase = if head == AnimationRole::Working {
+        animation_phase
+    } else {
+        0
+    };
+    let modifier = if state == ProcessState::Stuck {
+        Modifier::BOLD
+    } else {
+        Modifier::DIM
+    };
+    Span::styled(lead, role_style(theme, head, phase).add_modifier(modifier))
 }
 
 pub(super) fn not_tracked_lines(

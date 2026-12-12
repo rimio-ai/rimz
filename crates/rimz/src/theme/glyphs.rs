@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use crate::agents::AgentStatus;
+use crate::agents::{AgentStatus, TurnPhase};
 use crate::config::{AnimationColor, AnimationRole, GlyphRole, ThemeConfig};
 
 use super::{Palette, Tone, ramp_tone};
@@ -267,6 +267,14 @@ pub fn agent_status_head(status: AgentStatus) -> AnimationRole {
         AgentStatus::Success => AnimationRole::Success,
         AgentStatus::Paused => AnimationRole::Paused,
         AgentStatus::Sleeping => AnimationRole::Sleeping,
+    }
+}
+
+pub(crate) fn agent_phase_head(status: AgentStatus, phase: TurnPhase) -> AnimationRole {
+    if status == AgentStatus::Running && phase == TurnPhase::Reasoning {
+        AnimationRole::Thinking
+    } else {
+        agent_status_head(status)
     }
 }
 

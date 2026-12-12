@@ -1381,14 +1381,14 @@ fn command_spawn_receives_unread_env_for_reminders() {
 }
 
 #[test]
-fn raised_ask_after_left_model_delegated_park_keeps_stale_label_today() {
+fn raised_ask_after_left_model_delegated_park_reports_raised_needs_you_and_base_notify() {
     use crate::agents::state::{RaisedAsk, RaisedAskState};
     use crate::agents::{
-        AgentContext, AgentTurnError, ParkDemotion, ProviderCapacity, TurnErrorClass,
+        AgentContext, AgentTurnError, AskKind, ParkDemotion, ProviderCapacity, TurnErrorClass,
     };
     use crate::sidebar::read_marks::ReadMarks;
     use crate::sidebar::unread::UnreadEpisodes;
-    use crate::store::snapshot::{WaitClock, needs_you};
+    use crate::store::snapshot::{NeedsYouAsk, WaitClock, needs_you};
 
     let t0 = Timestamp::from_second(1_000).unwrap();
     let t1 = Timestamp::from_second(1_010).unwrap();
@@ -1453,7 +1453,6 @@ fn raised_ask_after_left_model_delegated_park_keeps_stale_label_today() {
         parent_card.turn_error_label.as_deref(),
         Some("@child: rate limit on model-a")
     );
-    assert!(!parent_card.projects_raised_ask());
 
     let parent_state = find_agent(
         &snap.agents,
@@ -1466,8 +1465,8 @@ fn raised_ask_after_left_model_delegated_park_keeps_stale_label_today() {
     assert_eq!(attention.status, AgentStatus::Waiting);
     assert_eq!(attention.reason.as_deref(), Some("Which option?"));
     assert_eq!(attention.since, t1);
-    assert_eq!(attention.clock, WaitClock::NoRequest);
-    assert_eq!(attention.ask, None);
+    assert_eq!(attention.clock, WaitClock::Raised);
+    assert_eq!(attention.ask, Some(NeedsYouAsk::Kind(AskKind::Question)));
 
     let mut episodes = UnreadEpisodes::default();
     let mut notify_state = NotificationState::default();

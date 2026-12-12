@@ -150,6 +150,33 @@ impl SidebarRow {
         self.as_agent().map(|agent| agent.status)
     }
 
+    pub fn status_head(&self) -> crate::config::AnimationRole {
+        match &self.card {
+            RowCard::Agent(agent) => {
+                if agent.compacting && !agent.status.is_actionable() {
+                    crate::config::AnimationRole::Compacting
+                } else if agent.status == AgentStatus::Running
+                    && (matches!(agent.phase, TurnPhase::Idle | TurnPhase::Parked)
+                        || agent
+                            .sub_agents
+                            .iter()
+                            .any(SidebarSubAgent::holds_parent_turn))
+                {
+                    crate::config::AnimationRole::Delegating
+                } else {
+                    crate::theme::agent_phase_head(agent.status, agent.phase)
+                }
+            }
+            RowCard::Process(process) => {
+                if process.foreign_user.is_some() && process.state.is_idle() {
+                    crate::config::AnimationRole::Working
+                } else {
+                    process.state.status_head()
+                }
+            }
+        }
+    }
+
     /// Real activity for this agent's own provider session. `last_activity`
     /// after the child fold answers "when did this agent or its delegated work
     /// last move", which every stall, sink, ranking, and unread reader wants;
@@ -1230,12 +1257,6 @@ impl AgentCard {
         self.ask_detail.as_deref()
     }
 
-    pub(crate) fn projects_raised_ask(&self) -> bool {
-        self.status == AgentStatus::Waiting
-            && self.overlay_raised_at.is_some()
-            && self.turn_error_label.is_none()
-    }
-
     /// Waiting-subagent label, error reason, a resting turn's wait, activity,
     /// or no description, at the view's clock.
     pub fn description(&self, now: Timestamp) -> CardDescription {
@@ -1427,7 +1448,7 @@ impl ProcessState {
         *self == Self::Busy
     }
 
-    pub fn status_head(self) -> crate::config::AnimationRole {
+    pub(super) fn status_head(self) -> crate::config::AnimationRole {
         match self {
             Self::Busy => crate::config::AnimationRole::Working,
             Self::Stuck => crate::config::AnimationRole::Failed,

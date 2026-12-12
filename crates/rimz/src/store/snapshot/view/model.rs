@@ -146,16 +146,21 @@ pub fn needs_you(
             });
             // A live launched child lifted to Waiting by its raised ask carries no
             // sidebar row of its own, so mirror project_display's ask detail and clock.
+            let (rest_status, rest_phase) = agent.rowless_status(demotion, now);
             if status == AgentStatus::Waiting
                 && card.ask_detail.is_none()
                 && child_label.is_none()
                 && agent.attention_ask(now).is_none()
                 && agent.ended_at.is_none()
-                && let Some(ask) = agent.raised_ask.as_ref()
+                && let Some(ask) = crate::agents::state::raised_ask_lifts(
+                    rest_status,
+                    rest_phase,
+                    agent.raised_ask.as_ref(),
+                )
             {
                 card.ask_detail = ask.detail();
                 card.turn_error_label = None;
-                card.overlay_raised_at = Some(raised_ask_overlay_at(agent, ask));
+                card.overlay_raised_at = Some(agent.raised_ask_overlay_at(ask));
             }
             fallback = card;
             &fallback
@@ -175,7 +180,11 @@ pub fn needs_you(
     if card.status == AgentStatus::Waiting
         && let Some(since) = card.overlay_raised_at
     {
-        let (clock, ask) = if card.projects_raised_ask() {
+        let is_raised = agent
+            .raised_ask
+            .as_ref()
+            .is_some_and(|ask| since == agent.raised_ask_overlay_at(ask));
+        let (clock, ask) = if is_raised {
             (
                 WaitClock::Raised,
                 Some(NeedsYouAsk::Kind(AskKind::Question)),
@@ -211,11 +220,17 @@ pub fn needs_you(
             };
             (since, clock, Some(NeedsYouAsk::Kind(ask.kind)))
         }
-        None => (
-            row.map_or(agent.last_activity, |row| row.last_activity),
-            WaitClock::Activity,
-            None,
-        ),
+        None => {
+            let last_activity = row.map_or(agent.last_activity, |row| row.last_activity);
+            let ask = (status == AgentStatus::Waiting
+                && crate::agents::settled_outcome(
+                    agent.status,
+                    card.context.as_ref(),
+                    last_activity,
+                ) == Some(crate::agents::TurnSettleOutcome::PlanProposed))
+            .then_some(NeedsYouAsk::Kind(AskKind::PlanApproval));
+            (last_activity, WaitClock::Activity, ask)
+        }
     };
     Some(NeedsYou {
         status,
@@ -224,35 +239,6 @@ pub fn needs_you(
         clock,
         ask,
     })
-}
-
-/// Attention clock for a raised ask lifted onto a resting card: the later of
-/// when the ask opened and when the turn rested (mirroring `project_display`).
-fn raised_ask_overlay_at(
-    agent: &AgentState,
-    ask: &crate::agents::state::RaisedAsk,
-) -> jiff::Timestamp {
-    let opened_at = ask.since();
-    let marker = agent
-        .context
-        .as_ref()
-        .and_then(crate::agents::AgentContext::resting_marker)
-        .filter(|settle| {
-            settle.at > agent.last_activity
-                && match settle.outcome {
-                    crate::agents::TurnSettleOutcome::Interrupted => {
-                        matches!(agent.status, AgentStatus::Running | AgentStatus::Waiting)
-                    }
-                    crate::agents::TurnSettleOutcome::Complete
-                    | crate::agents::TurnSettleOutcome::PlanProposed
-                    | crate::agents::TurnSettleOutcome::NativeWait => {
-                        agent.status == AgentStatus::Running
-                    }
-                }
-        })
-        .map(|settle| settle.at);
-    let rested_at = agent.turn_ended_at.max(marker);
-    opened_at.max(rested_at.unwrap_or(opened_at))
 }
 
 /// Starts held by one cause needing a fix, with the oldest start's reason.
@@ -993,29 +979,25 @@ impl SidebarWorktreeGroup {
         self.inactive.is_some() && self.rows.iter().any(SidebarRow::is_agent)
     }
 
+    pub fn pr_marker(&self) -> Option<WorktreeMarker> {
+        Some(match (self.pr_state?, self.pr_queue) {
+            (WorktreePrState::Open, Some(WorktreePrQueue::Dequeued)) => WorktreeMarker::PrDequeued,
+            (WorktreePrState::Open, _) if self.pr_conflicting => WorktreeMarker::PrConflict,
+            (WorktreePrState::Open, Some(WorktreePrQueue::Queued)) => WorktreeMarker::PrQueued,
+            (WorktreePrState::Open, None) => WorktreeMarker::PrOpen,
+            (WorktreePrState::Merged, _) => WorktreeMarker::PrMerged,
+            (WorktreePrState::Closed, _) => WorktreeMarker::PrClosed,
+        })
+    }
+
     pub fn trunk_marker(&self) -> Option<WorktreeMarker> {
-        let sync = self.trunk_sync?;
-        if sync == WorktreeTrunkSync::Reconciling {
-            return Some(WorktreeMarker::Reconciling);
-        }
-        if let Some(state) = self.pr_state {
-            return Some(match (state, self.pr_queue) {
-                (WorktreePrState::Open, Some(WorktreePrQueue::Dequeued)) => {
-                    WorktreeMarker::PrDequeued
-                }
-                (WorktreePrState::Open, _) if self.pr_conflicting => WorktreeMarker::PrConflict,
-                (WorktreePrState::Open, Some(WorktreePrQueue::Queued)) => WorktreeMarker::PrQueued,
-                (WorktreePrState::Open, None) => WorktreeMarker::PrOpen,
-                (WorktreePrState::Merged, _) => WorktreeMarker::PrMerged,
-                (WorktreePrState::Closed, _) => WorktreeMarker::PrClosed,
-            });
-        }
-        match sync {
-            WorktreeTrunkSync::Reconciling => Some(WorktreeMarker::Reconciling),
-            WorktreeTrunkSync::Merged => Some(WorktreeMarker::TrunkMerged),
-            WorktreeTrunkSync::Pristine => Some(WorktreeMarker::TrunkPristine),
-            WorktreeTrunkSync::Diverged => Some(WorktreeMarker::TrunkDiverged),
-        }
+        let fallback = match self.trunk_sync? {
+            WorktreeTrunkSync::Reconciling => return Some(WorktreeMarker::Reconciling),
+            WorktreeTrunkSync::Merged => WorktreeMarker::TrunkMerged,
+            WorktreeTrunkSync::Pristine => WorktreeMarker::TrunkPristine,
+            WorktreeTrunkSync::Diverged => WorktreeMarker::TrunkDiverged,
+        };
+        Some(self.pr_marker().unwrap_or(fallback))
     }
 }
 

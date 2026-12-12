@@ -9,7 +9,7 @@ use super::compose::lead_unread;
 use crate::theme::{GlyphSet, Palette};
 
 use super::theme::{Theme, tone_color};
-use crate::store::snapshot::{RedeemForecast, SidebarRow, SidebarSnapshot};
+use crate::store::snapshot::{RedeemForecast, SidebarSnapshot};
 
 const THINKING_FRAMES: &[&str] = &[
     "⠁", "⠂", "⠄", "⡀", "⡈", "⡐", "⡠", "⣀", "⣁", "⣂", "⣄", "⣌", "⣔", "⣤", "⣥", "⣦", "⣮", "⣶", "⣷",
@@ -46,11 +46,6 @@ pub(super) enum AnimationCadence {
     Fast,
 }
 
-pub(super) fn shows_compacting_head(row: &SidebarRow) -> bool {
-    row.as_agent()
-        .is_some_and(|agent| agent.compacting && !agent.status.is_actionable())
-}
-
 /// Whether any visible row is in an animated state — a running agent (working
 /// or pre-edit thinking), a compacting head, an active process spinning on real
 /// work (a build, a test, a `sudo` install), a row whose resolved status
@@ -77,17 +72,22 @@ pub(super) fn animation_cadence(
         .flat_map(|group| group.rows.iter())
     {
         if row.is_agent() {
-            if row.status() == Some(AgentStatus::Running) || shows_compacting_head(row) {
+            let head = row.status_head();
+            if matches!(
+                head,
+                AnimationRole::Thinking
+                    | AnimationRole::Working
+                    | AnimationRole::Delegating
+                    | AnimationRole::Compacting
+            ) {
                 return AnimationCadence::Fast;
             }
             // The status head asks for the breath grid only when its resolved
             // frames or effect move. The unread treatment is reserved to the
             // single lead row (checked once below); every other unread row
             // settles to the static `bright` crest.
-            if let Some(status) = row.status()
-                && status.is_actionable()
-            {
-                breath |= animations.status(status).has_motion();
+            if matches!(head, AnimationRole::Waiting | AnimationRole::Failed) {
+                breath |= animations.role(head).has_motion();
             }
         } else if row.process_is_busy() {
             return AnimationCadence::Fast;
