@@ -525,10 +525,12 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
 
 #[test]
 fn argument_text_len_counts_nested_descriptions() {
-    let nested = Tool {
-        name: "nested",
-        capability: None,
-        purpose: Purpose::Guides,
+    let nested = tool!(
+        "nested",
+        None,
+        Guides,
+        GuideArgs => Guide,
+        None,
         read_only: true,
         schema: || {
             json!({
@@ -551,10 +553,7 @@ fn argument_text_len_counts_nested_descriptions() {
                 }
             })
         },
-        output: None,
-        parse_error_hint: None,
-        parse: |arguments| parse::<GuideArgs>(arguments).map(Call::Guide),
-    };
+    );
     assert_eq!(nested.argument_text_len(), 27);
 }
 

@@ -358,217 +358,88 @@ impl Tool {
     }
 }
 
+macro_rules! tool {
+    (@cap None) => { None };
+    (@cap $cap:ident) => { Some(Capability::$cap) };
+    (@out None) => { None };
+    (@out $out:ident) => { Some($out) };
+    (@row $name:expr, $cap:ident, $purpose:ident, $args:ty, $output:ident, $parse:expr) => {
+        Tool {
+            name: $name,
+            capability: tool!(@cap $cap),
+            purpose: Purpose::$purpose,
+            read_only: false,
+            schema: mcp_schema::<$args>,
+            output: tool!(@out $output),
+            parse_error_hint: None,
+            parse: $parse,
+        }
+    };
+    (
+        @row $name:expr, $cap:ident, $purpose:ident, $args:ty, $output:ident, $parse:expr,
+        $($field:ident: $value:expr),+
+    ) => {
+        Tool {
+            $($field: $value,)+
+            ..tool!(@row $name, $cap, $purpose, $args, $output, $parse)
+        }
+    };
+    (
+        $name:expr, $cap:ident, $purpose:ident, $args:ty => into $variant:ident, $output:ident
+        $(, $field:ident: $value:expr)* $(,)?
+    ) => {
+        tool!(
+            @row $name, $cap, $purpose, $args, $output,
+            |arguments| parse::<$args>(arguments).map(|args| Call::$variant(args.into()))
+            $(, $field: $value)*
+        )
+    };
+    (
+        $name:expr, $cap:ident, $purpose:ident, $args:ty => $variant:ident, $output:ident
+        $(, $field:ident: $value:expr)* $(,)?
+    ) => {
+        tool!(
+            @row $name, $cap, $purpose, $args, $output,
+            |arguments| parse::<$args>(arguments).map(Call::$variant)
+            $(, $field: $value)*
+        )
+    };
+    (
+        $name:expr, $cap:ident, $purpose:ident, $args:ty, $output:ident, parse: $parse:expr
+        $(, $field:ident: $value:expr)* $(,)?
+    ) => {
+        tool!(@row $name, $cap, $purpose, $args, $output, $parse $(, $field: $value)*)
+    };
+}
+
 pub static TOOLS: [Tool; 21] = [
-    Tool {
-        name: "lsp",
-        capability: Some(Capability::Lsp),
-        purpose: Purpose::Code,
-        read_only: false,
-        schema: mcp_schema::<LspArgs>,
-        output: None,
-        parse_error_hint: None,
-        parse: |arguments| parse::<LspArgs>(arguments).map(Call::Lsp),
-    },
-    Tool {
-        name: "shell",
-        capability: Some(Capability::Shell),
-        purpose: Purpose::Start,
-        read_only: false,
-        schema: mcp_schema::<ShellArgs>,
-        output: Some(start_schema),
-        parse_error_hint: None,
-        parse: |arguments| parse::<ShellArgs>(arguments).map(|args| Call::Shell(args.into())),
-    },
-    Tool {
-        name: "watch",
-        capability: Some(Capability::Watch),
-        purpose: Purpose::Start,
-        read_only: false,
-        schema: mcp_schema::<WatchArgs>,
-        output: Some(start_schema),
-        parse_error_hint: None,
-        parse: |arguments| parse::<WatchArgs>(arguments).map(|args| Call::Watch(args.into())),
-    },
-    Tool {
-        name: "subagent",
-        capability: Some(Capability::Subagents),
-        purpose: Purpose::Delegate,
-        read_only: false,
-        schema: mcp_schema::<SubagentArgs>,
-        output: Some(start_schema),
-        parse_error_hint: None,
-        parse: |arguments| parse::<SubagentArgs>(arguments).map(Call::Subagent),
-    },
-    Tool {
-        name: "agent",
-        capability: Some(Capability::Agents),
-        purpose: Purpose::Delegate,
-        read_only: false,
-        schema: mcp_schema::<AgentArgs>,
-        output: Some(start_schema),
-        parse_error_hint: None,
-        parse: |arguments| parse::<AgentArgs>(arguments).map(|args| Call::Agent(args.into())),
-    },
-    Tool {
-        name: "team",
-        capability: Some(Capability::Teams),
-        purpose: Purpose::Delegate,
-        read_only: false,
-        schema: mcp_schema::<TeamArgs>,
-        output: Some(start_schema),
-        parse_error_hint: None,
-        parse: |arguments| parse::<TeamArgs>(arguments).map(|args| Call::Team(args.into())),
-    },
-    Tool {
-        name: "workflow",
-        capability: Some(Capability::Workflow),
-        purpose: Purpose::Workflows,
-        read_only: false,
-        schema: mcp_schema::<WorkflowArgs>,
-        output: Some(start_schema),
-        parse_error_hint: None,
-        parse: |arguments| parse::<WorkflowArgs>(arguments).map(Call::Workflow),
-    },
-    Tool {
-        name: "schedule",
-        capability: Some(Capability::Loop),
-        purpose: Purpose::Schedule,
-        read_only: false,
-        schema: mcp_schema::<ScheduleArgs>,
-        output: Some(start_schema),
-        parse_error_hint: None,
-        parse: parse_schedule,
-    },
-    Tool {
-        name: "message",
-        capability: Some(Capability::Message),
-        purpose: Purpose::Message,
-        read_only: false,
-        schema: mcp_schema::<MessageArgs>,
-        output: Some(message_schema),
-        parse_error_hint: None,
-        parse: |arguments| parse::<MessageArgs>(arguments).map(Call::Message),
-    },
-    Tool {
-        name: "ask",
-        capability: Some(Capability::Ask),
-        purpose: Purpose::Ask,
-        read_only: false,
-        schema: mcp_schema::<AskArgs>,
-        output: Some(ask_schema),
-        parse_error_hint: None,
-        parse: |arguments| parse::<AskArgs>(arguments).map(Call::Ask),
-    },
-    Tool {
-        name: "tasks",
-        capability: None,
-        purpose: Purpose::Started,
-        read_only: true,
-        schema: mcp_schema::<TasksArgs>,
-        output: Some(tasks_schema),
-        parse_error_hint: None,
-        parse: |arguments| parse::<TasksArgs>(arguments).map(Call::Tasks),
-    },
-    Tool {
-        name: "join",
-        capability: None,
-        purpose: Purpose::Started,
-        read_only: false,
-        schema: mcp_schema::<JoinArgs>,
-        output: Some(join_schema),
+    tool!("lsp", Lsp, Code, LspArgs => Lsp, None),
+    tool!("shell", Shell, Start, ShellArgs => into Shell, start_schema),
+    tool!("watch", Watch, Start, WatchArgs => into Watch, start_schema),
+    tool!("subagent", Subagents, Delegate, SubagentArgs => Subagent, start_schema),
+    tool!("agent", Agents, Delegate, AgentArgs => into Agent, start_schema),
+    tool!("team", Teams, Delegate, TeamArgs => into Team, start_schema),
+    tool!("workflow", Workflow, Workflows, WorkflowArgs => Workflow, start_schema),
+    tool!("schedule", Loop, Schedule, ScheduleArgs, start_schema, parse: parse_schedule),
+    tool!("message", Message, Message, MessageArgs => Message, message_schema),
+    tool!("ask", Ask, Ask, AskArgs => Ask, ask_schema),
+    tool!("tasks", None, Started, TasksArgs => Tasks, tasks_schema, read_only: true),
+    tool!(
+        "join", None, Started, JoinArgs => Join, join_schema,
         parse_error_hint: Some(JOIN_PARSE_HINT),
-        parse: |arguments| parse::<JoinArgs>(arguments).map(Call::Join),
-    },
-    Tool {
-        name: "stop",
-        capability: None,
-        purpose: Purpose::Started,
-        read_only: false,
-        schema: mcp_schema::<StopArgs>,
-        output: Some(stop_schema),
-        parse_error_hint: None,
-        parse: |arguments| parse::<StopArgs>(arguments).map(Call::Stop),
-    },
-    Tool {
-        name: "self_stop",
-        capability: Some(Capability::Control),
-        purpose: Purpose::Yourself,
-        read_only: false,
-        schema: mcp_schema::<SelfStopArgs>,
-        output: Some(self_stop_schema),
-        parse_error_hint: None,
-        parse: |arguments| parse::<SelfStopArgs>(arguments).map(Call::SelfStop),
-    },
-    Tool {
-        name: "self_compact",
-        capability: Some(Capability::Control),
-        purpose: Purpose::Yourself,
-        read_only: false,
-        schema: mcp_schema::<SelfCompactArgs>,
-        output: Some(self_compact_schema),
-        parse_error_hint: None,
-        parse: |arguments| parse::<SelfCompactArgs>(arguments).map(Call::SelfCompact),
-    },
-    Tool {
-        name: "self_molt",
-        capability: Some(Capability::Control),
-        purpose: Purpose::Yourself,
-        read_only: false,
-        schema: mcp_schema::<SelfMoltArgs>,
-        output: Some(self_molt_schema),
-        parse_error_hint: None,
-        parse: |arguments| parse::<SelfMoltArgs>(arguments).map(Call::SelfMolt),
-    },
-    Tool {
-        name: "notes",
-        capability: Some(Capability::Notes),
-        purpose: Purpose::Notes,
-        read_only: false,
-        schema: mcp_schema::<NotesArgs>,
-        output: Some(notes_schema),
-        parse_error_hint: None,
-        parse: |arguments| parse::<NotesArgs>(arguments).map(Call::Notes),
-    },
-    Tool {
-        name: "blackboard_flip",
-        capability: Some(Capability::Blackboard),
-        purpose: Purpose::Board,
-        read_only: false,
-        schema: mcp_schema::<BlackboardFlipArgs>,
-        output: Some(blackboard_flip_schema),
-        parse_error_hint: None,
-        parse: |arguments| parse::<BlackboardFlipArgs>(arguments).map(Call::BlackboardFlip),
-    },
-    Tool {
-        name: "blackboard_record",
-        capability: Some(Capability::Blackboard),
-        purpose: Purpose::Board,
-        read_only: false,
-        schema: mcp_schema::<BlackboardRecordArgs>,
-        output: None,
-        parse_error_hint: None,
-        parse: |arguments| parse::<BlackboardRecordArgs>(arguments).map(Call::BlackboardRecord),
-    },
-    Tool {
-        name: "submit",
-        capability: Some(Capability::Submit),
-        purpose: Purpose::Submit,
-        read_only: false,
-        schema: mcp_schema::<SubmitArgs>,
-        output: Some(submit_schema),
-        parse_error_hint: None,
-        parse: |arguments| parse::<SubmitArgs>(arguments).map(Call::Submit),
-    },
-    Tool {
-        name: GUIDE,
-        capability: None,
-        purpose: Purpose::Guides,
-        read_only: true,
-        schema: mcp_schema::<GuideArgs>,
-        output: None,
-        parse_error_hint: None,
-        parse: |arguments| parse::<GuideArgs>(arguments).map(Call::Guide),
-    },
+    ),
+    tool!("stop", None, Started, StopArgs => Stop, stop_schema),
+    tool!("self_stop", Control, Yourself, SelfStopArgs => SelfStop, self_stop_schema),
+    tool!("self_compact", Control, Yourself, SelfCompactArgs => SelfCompact, self_compact_schema),
+    tool!("self_molt", Control, Yourself, SelfMoltArgs => SelfMolt, self_molt_schema),
+    tool!("notes", Notes, Notes, NotesArgs => Notes, notes_schema),
+    tool!(
+        "blackboard_flip", Blackboard, Board,
+        BlackboardFlipArgs => BlackboardFlip, blackboard_flip_schema,
+    ),
+    tool!("blackboard_record", Blackboard, Board, BlackboardRecordArgs => BlackboardRecord, None),
+    tool!("submit", Submit, Submit, SubmitArgs => Submit, submit_schema),
+    tool!(GUIDE, None, Guides, GuideArgs => Guide, None, read_only: true),
 ];
 
 /// What a tool is for, in the order the instructions' first line names them.
