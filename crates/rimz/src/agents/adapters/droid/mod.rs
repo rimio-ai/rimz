@@ -13,6 +13,7 @@ mod spend;
 mod transcript;
 
 use crate::agents::capabilities::*;
+use crate::agents::context::reading::{ChannelReadingShape, ContextReadingShape};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -78,9 +79,7 @@ static DROID_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         observes_compaction: true,
         reads_live_context: true,
-        context_reading: crate::agents::context::reading::ContextReadingShape::Uniform(
-            crate::agents::context::reading::ChannelReadingShape::Call,
-        ),
+        context_reading: ContextReadingShape::Uniform(ChannelReadingShape::Call),
         hook_install: HookInstallSupport::Managed,
         authoritative_account_spend: false,
         realtime_cost_reconciliation: RealtimeCostReconciliation::Replace,

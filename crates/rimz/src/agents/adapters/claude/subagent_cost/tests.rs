@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::agents::context::reading::{CallSplit, ContextReading};
 
 const BOOK_FINGERPRINT: &str = "1700000000:100";
 
@@ -162,8 +163,8 @@ fn cursor_retains_and_replaces_latest_split_even_without_prices() {
             .last_call
             .as_ref()
             .and_then(crate::agents::AgentUsageSummary::reading)
-            .and_then(crate::agents::context::reading::ContextReading::call)
-            .map(crate::agents::context::reading::CallSplit::input_tokens),
+            .and_then(ContextReading::call)
+            .map(CallSplit::input_tokens),
         Some(2)
     );
     let unchanged = advance(&parent, Some(&first));

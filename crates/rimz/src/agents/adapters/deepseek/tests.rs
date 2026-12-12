@@ -19,6 +19,7 @@ use crate::agents::capabilities::{
     ContextCapability, LaunchCapability, SessionCapability, SpendingCapability,
     TranscriptCapability,
 };
+use crate::agents::context::reading::ContextFill;
 use crate::agents::context::record::AgentContextRecord;
 use crate::agents::lifecycle::TurnPhase;
 use crate::agents::transcript::TranscriptCursor;
@@ -1832,8 +1833,7 @@ fn local_context_refresh_maps_model_display_effort_usage_window_and_fills_card_g
 
     let card = card_from_context(record.context.clone(), None);
     assert_eq!(
-        card.context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::display_percent),
+        card.context_fill().and_then(ContextFill::display_percent),
         Some(40)
     );
 
@@ -1932,9 +1932,7 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
     let log1 = read_session_log(&log_path).unwrap();
     let card1 = card_from_context(record.context.clone(), fold_log(&log1).state.context_pct);
     assert_eq!(
-        card1
-            .context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::display_percent),
+        card1.context_fill().and_then(ContextFill::display_percent),
         Some(40)
     );
 
@@ -1978,7 +1976,7 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
             fold_log(&log_fail).state.context_pct
         )
         .context_fill()
-        .and_then(crate::agents::context::reading::ContextFill::display_percent),
+        .and_then(ContextFill::display_percent),
         Some(40)
     );
 
@@ -2061,7 +2059,7 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
     assert_eq!(
         card_from_context(record.context.clone(), folded_cmp.state.context_pct)
             .context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::display_percent),
+            .and_then(ContextFill::display_percent),
         None
     );
 
@@ -2101,7 +2099,7 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
     assert_eq!(
         card_from_context(record.context.clone(), folded_next.state.context_pct)
             .context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::display_percent),
+            .and_then(ContextFill::display_percent),
         Some(10)
     );
 }
@@ -2162,7 +2160,7 @@ fn local_context_refresh_distinguishes_fresh_zero_torn_tail_and_unreadable_unkno
     assert_eq!(
         card_from_context(fresh_record.context.clone(), None)
             .context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::display_percent),
+            .and_then(ContextFill::display_percent),
         None
     );
 
@@ -2188,7 +2186,7 @@ fn local_context_refresh_distinguishes_fresh_zero_torn_tail_and_unreadable_unkno
     assert_eq!(
         card_from_context(established.context.clone(), None)
             .context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::display_percent),
+            .and_then(ContextFill::display_percent),
         Some(40)
     );
 
@@ -2249,7 +2247,7 @@ fn local_context_refresh_distinguishes_fresh_zero_torn_tail_and_unreadable_unkno
     assert_eq!(
         card_from_context(torn_record.context.clone(), None)
             .context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::display_percent),
+            .and_then(ContextFill::display_percent),
         None
     );
 

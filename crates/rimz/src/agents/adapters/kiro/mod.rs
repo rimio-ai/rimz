@@ -21,6 +21,7 @@ use crate::agents::capabilities::*;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use super::context::reading::{ChannelReadingShape, ContextReadingShape, OccupancyMeasure};
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
     HookCoverage, HookInstallSupport, LifecycleAnnotations, LocalSessionDiscovery,
@@ -72,11 +73,9 @@ static KIRO_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         observes_compaction: false,
         reads_live_context: true,
-        context_reading: crate::agents::context::reading::ContextReadingShape::Uniform(
-            crate::agents::context::reading::ChannelReadingShape::OccupancyOnly(
-                crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
-            ),
-        ),
+        context_reading: ContextReadingShape::Uniform(ChannelReadingShape::OccupancyOnly(
+            OccupancyMeasure::ProviderFigure,
+        )),
         hook_install: HookInstallSupport::Managed,
         authoritative_account_spend: false,
         realtime_cost_reconciliation: RealtimeCostReconciliation::None,

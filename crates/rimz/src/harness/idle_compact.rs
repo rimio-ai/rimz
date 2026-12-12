@@ -12,6 +12,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::RuntimePaths;
+use crate::agents::context::reading::ContextFill;
 use crate::agents::{AgentState, AgentStatus};
 use crate::config::{HarnessConfig, MachineConfig};
 use crate::disk::atomic::write_temp_then_rename_cache;
@@ -79,7 +80,7 @@ fn eligible_seat(agent: &AgentState, floor: u64, now: Timestamp) -> bool {
         )
         && agent
             .context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::tokens)
+            .and_then(ContextFill::tokens)
             .is_some_and(|tokens| {
                 tokens >= floor && agent.last_compact_command_tokens != Some(tokens)
             })
@@ -166,9 +167,7 @@ fn compact_idle_agents_with(
             continue;
         };
         let (Some(occupied_tokens), Some(request_key)) = (
-            agent
-                .context_fill()
-                .and_then(crate::agents::context::reading::ContextFill::tokens),
+            agent.context_fill().and_then(ContextFill::tokens),
             agent.request_key(),
         ) else {
             continue;

@@ -23,6 +23,7 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::agents::capabilities::*;
+use crate::agents::context::reading::{ChannelReadingShape, ContextReadingShape};
 use crate::agents::definition::*;
 use crate::agents::hook_types::{HookEventSpec, decode_catalog_hook};
 use crate::agents::lifecycle::{LifecycleSignal, ToolEffect};
@@ -85,9 +86,7 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
         },
         observes_compaction: true,
         reads_live_context: true,
-        context_reading: crate::agents::context::reading::ContextReadingShape::Uniform(
-            crate::agents::context::reading::ChannelReadingShape::Call,
-        ),
+        context_reading: ContextReadingShape::Uniform(ChannelReadingShape::Call),
         hook_install: HookInstallSupport::Managed,
         authoritative_account_spend: false,
         realtime_cost_reconciliation: RealtimeCostReconciliation::Supplement,

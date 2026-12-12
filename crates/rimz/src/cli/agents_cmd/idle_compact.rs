@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
 
 use rimz::agents::ProviderCapacity;
+use rimz::agents::context::reading::ContextFill;
 use rimz::config::MachineConfig;
 use rimz::harness::assist_log::{Assist, AssistRecord};
 use rimz::harness::cache_keepalive::SeatPolicy;
@@ -48,10 +49,7 @@ pub fn run_idle_compact(request: IdleCompactRequest) -> Result<()> {
             request.kind
         );
     }
-    let Some(occupied_tokens) = agent
-        .context_fill()
-        .and_then(rimz::agents::context::reading::ContextFill::tokens)
-    else {
+    let Some(occupied_tokens) = agent.context_fill().and_then(ContextFill::tokens) else {
         return Ok(());
     };
     if request.occupied_tokens != occupied_tokens {
@@ -96,9 +94,7 @@ pub fn run_idle_compact(request: IdleCompactRequest) -> Result<()> {
     let agent = find_agent(&snapshot.agents, &request.kind, &request.agent_id)
         .context("idle-compaction target agent is no longer in the rollup")?;
     let (Some(occupied_tokens), Some(last_request_at)) = (
-        agent
-            .context_fill()
-            .and_then(rimz::agents::context::reading::ContextFill::tokens),
+        agent.context_fill().and_then(ContextFill::tokens),
         agent.last_request_at(),
     ) else {
         return Ok(());

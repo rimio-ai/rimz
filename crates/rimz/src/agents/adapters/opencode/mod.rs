@@ -43,6 +43,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::AskKind;
+use super::context::reading::{ChannelReadingShape, ContextReadingShape};
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
     HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
@@ -98,9 +99,7 @@ static OPENCODE_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         observes_compaction: true,
         reads_live_context: true,
-        context_reading: crate::agents::context::reading::ContextReadingShape::Uniform(
-            crate::agents::context::reading::ChannelReadingShape::Call,
-        ),
+        context_reading: ContextReadingShape::Uniform(ChannelReadingShape::Call),
         hook_install: HookInstallSupport::Managed,
         authoritative_account_spend: true,
         realtime_cost_reconciliation: RealtimeCostReconciliation::Supplement,

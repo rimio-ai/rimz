@@ -4,6 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::super::subagents::{spawned_subagents_under, subagent_transcripts_under};
+use crate::agents::context::reading::{CallSplit, ContextReading};
 use crate::ids::AgentSessionId;
 
 fn legacy_session() -> (tempfile::TempDir, PathBuf, PathBuf) {
@@ -199,8 +200,8 @@ fn nested_replay_cannot_close_the_outer_child() {
         found[0]
             .usage
             .reading()
-            .and_then(crate::agents::context::reading::ContextReading::call)
-            .map(crate::agents::context::reading::CallSplit::input_tokens),
+            .and_then(ContextReading::call)
+            .map(CallSplit::input_tokens),
         Some(18)
     );
     assert!(

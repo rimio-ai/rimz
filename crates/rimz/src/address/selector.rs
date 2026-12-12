@@ -13,6 +13,7 @@ use super::{
     AddressContext, LaneSelector, Roster, agent_in_lane, lane_label, launch_row, launched_parent,
     parse_selector, resolve_many,
 };
+use crate::agents::context::reading::ContextFill;
 use crate::agents::{AgentState, AgentStatus, ParkDemotion, TurnErrorClass, TurnPhase};
 use crate::ids::{AgentKind, AgentSessionId};
 use crate::store::snapshot::{
@@ -392,12 +393,8 @@ impl<'a> AgentRow<'a> {
                 .map(|(class, _)| class.into()),
             live,
             age: u64::try_from(idle.as_secs()).unwrap_or(0),
-            ctx: agent
-                .context_fill()
-                .and_then(crate::agents::context::reading::ContextFill::display_percent),
-            tokens: agent
-                .context_fill()
-                .and_then(crate::agents::context::reading::ContextFill::tokens),
+            ctx: agent.context_fill().and_then(ContextFill::display_percent),
+            tokens: agent.context_fill().and_then(ContextFill::tokens),
             cost: card_row
                 .and_then(SidebarRow::as_agent)
                 .and_then(AgentCard::cost_usd),

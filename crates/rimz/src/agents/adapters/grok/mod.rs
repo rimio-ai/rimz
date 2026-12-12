@@ -22,6 +22,7 @@ use serde_json::Value;
 use crate::agents::capabilities::*;
 use crate::agents::payload::decode_or_default;
 
+use super::context::reading::{ChannelReadingShape, ContextReadingShape, OccupancyMeasure};
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
     HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
@@ -106,11 +107,9 @@ static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         observes_compaction: true,
         reads_live_context: true,
-        context_reading: crate::agents::context::reading::ContextReadingShape::Uniform(
-            crate::agents::context::reading::ChannelReadingShape::OccupancyOnly(
-                crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
-            ),
-        ),
+        context_reading: ContextReadingShape::Uniform(ChannelReadingShape::OccupancyOnly(
+            OccupancyMeasure::ProviderFigure,
+        )),
         hook_install: HookInstallSupport::Managed,
         authoritative_account_spend: true,
         realtime_cost_reconciliation: RealtimeCostReconciliation::Replace,

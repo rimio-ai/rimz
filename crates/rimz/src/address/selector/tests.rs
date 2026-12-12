@@ -6,6 +6,7 @@ use jiff::Timestamp;
 
 use super::*;
 use crate::address::ChannelOrigin;
+use crate::agents::context::reading::{ContextReading, Occupancy, OccupancyMeasure};
 use crate::agents::{AgentContext, AgentTurnError, BudgetPark, BudgetScope, BudgetWindow};
 use crate::ids::{AgentSessionId, MuxName, PaneId, WorkspaceId};
 use crate::pane::PaneRef;
@@ -967,9 +968,9 @@ fn selector_ctx_floors_ratio_and_keeps_windowless_percentage_without_tokens() {
     let mut pct_only = agent("pct-only", "%2");
     let mut ctx = crate::agents::AgentContext::new("grok", now());
     ctx.tokens = Some(crate::agents::AgentTokenUsage::from_reading(
-        crate::agents::context::reading::ContextReading::occupancy_only(
-            crate::agents::context::reading::Occupancy::percent(42.9).unwrap(),
-            crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+        ContextReading::occupancy_only(
+            Occupancy::percent(42.9).unwrap(),
+            OccupancyMeasure::ProviderFigure,
             now(),
         ),
     ));

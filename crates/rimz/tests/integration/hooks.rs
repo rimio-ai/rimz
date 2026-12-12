@@ -7,6 +7,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
+use rimz::agents::context::reading::{CallSplit, ContextFill, ContextReading};
 use serde_json::{Value, json};
 
 use crate::common::{
@@ -3995,8 +3996,8 @@ fn mod_feed_writes_one_sidecar_per_listed_child_and_checks_the_session_in() {
             .usage
             .as_ref()
             .and_then(rimz::agents::AgentUsageSummary::reading)
-            .and_then(rimz::agents::context::reading::ContextReading::call)
-            .map(rimz::agents::context::reading::CallSplit::input_tokens),
+            .and_then(ContextReading::call)
+            .map(CallSplit::input_tokens),
         Some(2_000)
     );
 
@@ -4240,7 +4241,7 @@ fn claude_session_without_mod_or_status_line_lands_every_reading_and_marker() {
             agent
                 .context_fill()
                 .filter(|fill| fill.is_measured())
-                .and_then(rimz::agents::context::reading::ContextFill::tokens),
+                .and_then(ContextFill::tokens),
         )
     };
     let mut bumps = 0;

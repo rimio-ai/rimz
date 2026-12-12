@@ -36,6 +36,7 @@ use serde_json::Value;
 
 use super::AgentHookClass;
 use super::answer::{DecisionOffer, DecisionOption, StaticAnswerStep};
+use super::context::reading::{ChannelReadingShape, ContextReadingShape, OccupancyMeasure};
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
     HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
@@ -252,12 +253,9 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         observes_compaction: true,
         reads_live_context: true,
-        context_reading: crate::agents::context::reading::ContextReadingShape::Uniform(
-            crate::agents::context::reading::ChannelReadingShape::ProviderAndCall {
-                occupancy_only_measure:
-                    crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
-            },
-        ),
+        context_reading: ContextReadingShape::Uniform(ChannelReadingShape::ProviderAndCall {
+            occupancy_only_measure: OccupancyMeasure::ProviderFigure,
+        }),
         hook_install: HookInstallSupport::Managed,
         authoritative_account_spend: false,
         realtime_cost_reconciliation: RealtimeCostReconciliation::Supplement,

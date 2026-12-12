@@ -70,6 +70,7 @@ use self::transcript::{
 };
 use super::AskKind;
 use super::context::AgentContext;
+use super::context::reading::{ChannelReadingShape, ContextReadingShape};
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
     HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
@@ -207,9 +208,7 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         observes_compaction: true,
         reads_live_context: true,
-        context_reading: crate::agents::context::reading::ContextReadingShape::Uniform(
-            crate::agents::context::reading::ChannelReadingShape::Call,
-        ),
+        context_reading: ContextReadingShape::Uniform(ChannelReadingShape::Call),
         hook_install: HookInstallSupport::Managed,
         authoritative_account_spend: true,
         realtime_cost_reconciliation: RealtimeCostReconciliation::Supplement,

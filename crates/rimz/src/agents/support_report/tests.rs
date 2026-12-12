@@ -13,6 +13,9 @@ use super::{
     verify_drift, verify_no_losses,
 };
 use crate::agents::action_report::{ActionSupport, ActionVariant, UnsupportedReason};
+use crate::agents::context::reading::{
+    ChannelReadingShape, OccupancyMeasure, ReadingChannel, ReadingShapeMarker,
+};
 use crate::agents::registry::definition_by_kind;
 use crate::agents::samples::{Step, corpus, corpus_from};
 use crate::agents::state::AgentStatus;
@@ -14280,8 +14283,8 @@ enum ContextReadingSource {
 struct ContextReadingCase {
     name: &'static str,
     kind: &'static str,
-    channel: crate::agents::context::reading::ReadingChannel,
-    expected_shape: crate::agents::context::reading::ChannelReadingShape,
+    channel: ReadingChannel,
+    expected_shape: ChannelReadingShape,
     source: ContextReadingSource,
     expected_occupancy: u64,
     expected_split: ExpectedCallSplit,
@@ -14291,10 +14294,9 @@ const CONTEXT_READING_CONFORMANCE_CASES: &[ContextReadingCase] = &[
     ContextReadingCase {
         name: "antigravity 1.5.25 statusline @4334",
         kind: "antigravity",
-        channel: crate::agents::context::reading::ReadingChannel::Push,
-        expected_shape: crate::agents::context::reading::ChannelReadingShape::ProviderAndCall {
-            occupancy_only_measure:
-                crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+        channel: ReadingChannel::Push,
+        expected_shape: ChannelReadingShape::ProviderAndCall {
+            occupancy_only_measure: OccupancyMeasure::ProviderFigure,
         },
         source: ContextReadingSource::Sample {
             path: "antigravity/1.5.25/context_fill.json",
@@ -14311,10 +14313,9 @@ const CONTEXT_READING_CONFORMANCE_CASES: &[ContextReadingCase] = &[
     ContextReadingCase {
         name: "copilot statusline-modern fixture",
         kind: "copilot",
-        channel: crate::agents::context::reading::ReadingChannel::Push,
-        expected_shape: crate::agents::context::reading::ChannelReadingShape::ProviderAndCall {
-            occupancy_only_measure:
-                crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+        channel: ReadingChannel::Push,
+        expected_shape: ChannelReadingShape::ProviderAndCall {
+            occupancy_only_measure: OccupancyMeasure::ProviderFigure,
         },
         source: ContextReadingSource::Fixture {
             files: &[],
@@ -14337,8 +14338,8 @@ const CONTEXT_READING_CONFORMANCE_CASES: &[ContextReadingCase] = &[
     ContextReadingCase {
         name: "claude 2.1.345 statusline @13031",
         kind: "claude",
-        channel: crate::agents::context::reading::ReadingChannel::Push,
-        expected_shape: crate::agents::context::reading::ChannelReadingShape::Call,
+        channel: ReadingChannel::Push,
+        expected_shape: ChannelReadingShape::Call,
         source: ContextReadingSource::Sample {
             path: "claude/2.1.345/context_fill.json",
             checkpoint: 1,
@@ -14354,8 +14355,8 @@ const CONTEXT_READING_CONFORMANCE_CASES: &[ContextReadingCase] = &[
     ContextReadingCase {
         name: "codex 0.163.0 rollout refresh",
         kind: "codex",
-        channel: crate::agents::context::reading::ReadingChannel::Local,
-        expected_shape: crate::agents::context::reading::ChannelReadingShape::Call,
+        channel: ReadingChannel::Local,
+        expected_shape: ChannelReadingShape::Call,
         source: ContextReadingSource::Sample {
             path: "codex/0.163.0/context_fill.json",
             checkpoint: 1,
@@ -14371,8 +14372,8 @@ const CONTEXT_READING_CONFORMANCE_CASES: &[ContextReadingCase] = &[
     ContextReadingCase {
         name: "opencode 2.5.1 tool_after @6639",
         kind: "opencode",
-        channel: crate::agents::context::reading::ReadingChannel::Lifecycle,
-        expected_shape: crate::agents::context::reading::ChannelReadingShape::Call,
+        channel: ReadingChannel::Lifecycle,
+        expected_shape: ChannelReadingShape::Call,
         source: ContextReadingSource::Sample {
             path: "opencode/2.5.1/context_fill.json",
             checkpoint: 0,
@@ -14388,8 +14389,8 @@ const CONTEXT_READING_CONFORMANCE_CASES: &[ContextReadingCase] = &[
     ContextReadingCase {
         name: "qwen rewound-session stop fixture",
         kind: "qwen",
-        channel: crate::agents::context::reading::ReadingChannel::Lifecycle,
-        expected_shape: crate::agents::context::reading::ChannelReadingShape::Call,
+        channel: ReadingChannel::Lifecycle,
+        expected_shape: ChannelReadingShape::Call,
         source: ContextReadingSource::Fixture {
             files: &[(
                 "rewound-session.jsonl",
@@ -14511,11 +14512,9 @@ fn replay_context_reading_case(case: &ContextReadingCase) -> super::collector::C
 
 fn check_context_reading_projection(
     case: &ContextReadingCase,
-    declared: crate::agents::context::reading::ChannelReadingShape,
+    declared: ChannelReadingShape,
     projected: &super::collector::CheckpointProjected,
 ) -> Result<(), String> {
-    use crate::agents::context::reading::{ChannelReadingShape, ReadingShapeMarker};
-
     if case.expected_occupancy == 0 || case.expected_split.input_tokens() == 0 {
         return Err(format!(
             "{}: conformance cases require nonzero occupancy and call input split",

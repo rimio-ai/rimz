@@ -50,6 +50,7 @@ use self::install::MANAGED_SOURCE;
 use self::payloads::{ClaudeCommon, ClaudeHook};
 use super::AskKind;
 use super::RemoteControlStatus;
+use super::context::reading::{ChannelReadingShape, ContextReadingShape, OccupancyMeasure};
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
     HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
@@ -140,15 +141,14 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         observes_compaction: true,
         reads_live_context: true,
-        context_reading: crate::agents::context::reading::ContextReadingShape::PerChannel {
-            push: crate::agents::context::reading::ChannelReadingShape::Call,
-            hook_observed: crate::agents::context::reading::ChannelReadingShape::Call,
-            mod_report: crate::agents::context::reading::ChannelReadingShape::ProviderAndCall {
-                occupancy_only_measure:
-                    crate::agents::context::reading::OccupancyMeasure::CallInput,
+        context_reading: ContextReadingShape::PerChannel {
+            push: ChannelReadingShape::Call,
+            hook_observed: ChannelReadingShape::Call,
+            mod_report: ChannelReadingShape::ProviderAndCall {
+                occupancy_only_measure: OccupancyMeasure::CallInput,
             },
-            local: crate::agents::context::reading::ChannelReadingShape::None,
-            lifecycle: crate::agents::context::reading::ChannelReadingShape::Call,
+            local: ChannelReadingShape::None,
+            lifecycle: ChannelReadingShape::Call,
         },
         hook_install: HookInstallSupport::Managed,
         authoritative_account_spend: true,
