@@ -406,7 +406,7 @@ fn in_pinned_env<T>(root: &std::path::Path, run: impl FnOnce() -> T) -> T {
 
 #[divan::bench(sample_count = 10, sample_size = 1, skip_ext_time)]
 fn idle_cycle_hidden_fanout(bencher: Bencher) {
-    const MAX_ALLOCATIONS: usize = 41_000;
+    const MAX_ALLOCATIONS: usize = 27_000;
     let mut counts = (0, 0);
     bencher
         .with_inputs(|| {
