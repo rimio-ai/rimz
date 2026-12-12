@@ -1162,7 +1162,7 @@ pub fn remove(agents_home: &Path, name: &PackName) -> Result<RemoveOutcome> {
                 let cleanup = problem(
                     &path,
                     format!(
-                        "entry cleanup failed: {error}; this unrecorded entry is ignored by loaders and replaced by the next install of this source"
+                        "entry cleanup failed: {error}; this unrecorded entry is ignored by loaders; remove it by hand if it blocks a later install"
                     ),
                 );
                 if let Some(warning) = &mut cleanup_warning {
