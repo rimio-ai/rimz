@@ -4405,3 +4405,146 @@ fn load_memo_isolates_frames_with_differing_skill_homes_and_paths() {
     });
     assert_eq!(loaded_other_path.sidebar.focus_key, "Alt+b");
 }
+
+#[test]
+fn load_memo_hit_within_ttl_takes_no_env_snapshot() {
+    use crate::testkit::host_pass::{Counter, thread_counters};
+
+    let dir = tempdir().expect("tempdir");
+    let agents_home = tempdir().expect("agents home");
+    let config_path = write(&dir, "[sidebar]\nfocus_key = \"Alt+x\"\n");
+    let loop_path = dir.path().join(LOOP_FILE);
+    std::fs::write(&loop_path, "default-timeout = \"5m\"\n").expect("write loop");
+
+    let first = MachineConfig::load_lenient_with_memo(&config_path, agents_home.path());
+    let counts = thread_counters();
+    counts.reset();
+
+    let second = MachineConfig::load_lenient_with_memo(&config_path, agents_home.path());
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(
+        counts.get(Counter::EnvSnapshot),
+        0,
+        "frameless memo hit within TTL must not snapshot the environment"
+    );
+
+    expire_load_memo();
+    counts.reset();
+    let restamped = MachineConfig::load_lenient_with_memo(&config_path, agents_home.path());
+    assert!(Arc::ptr_eq(&first, &restamped));
+    assert_eq!(
+        counts.get(Counter::EnvSnapshot),
+        0,
+        "frameless memo restamp with unchanged files must not snapshot the environment"
+    );
+
+    let _ = MachineConfig::load_lenient();
+    counts.reset();
+    let _ = MachineConfig::load_stamp_generation();
+    assert_eq!(
+        counts.get(Counter::EnvSnapshot),
+        0,
+        "frameless load_stamp_generation hit must not snapshot the environment"
+    );
+
+    std::fs::write(&config_path, "[sidebar]\nfocus_key = \"Alt+y\"\n").expect("rewrite config");
+    forget_core_memos();
+    let after_core_forget = MachineConfig::load_lenient_with_memo(&config_path, agents_home.path());
+    assert_eq!(after_core_forget.sidebar.focus_key, "Alt+y");
+
+    std::fs::write(&loop_path, "default-timeout = \"10m\"\n").expect("rewrite loop");
+    forget_loop_memos();
+    let after_loop_forget = MachineConfig::load_lenient_with_memo(&config_path, agents_home.path());
+    assert_eq!(
+        after_loop_forget.r#loop.default_timeout.as_deref(),
+        Some("10m")
+    );
+}
+
+#[test]
+fn load_memo_framed_repeats_do_not_grow_memo_or_snapshot_env() {
+    use crate::testkit::host_pass::{Counter, thread_counters};
+
+    let dir = tempdir().expect("tempdir");
+    let agents_home = tempdir().expect("agents home");
+    let config_path = write(&dir, "[sidebar]\nfocus_key = \"Alt+f\"\n");
+    let env_a = BTreeMap::from([
+        (
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            dir.path().join("claude").display().to_string(),
+        ),
+        ("HOME".to_owned(), dir.path().display().to_string()),
+    ]);
+    let cwd = dir.path().to_path_buf();
+
+    forget_core_memos();
+    let first = crate::utils::env::with_frame(env_a.clone(), cwd.clone(), || {
+        MachineConfig::load_lenient_with_memo(&config_path, agents_home.path())
+    });
+    let entries_after_first = LOAD_MEMO.lock().unwrap().len();
+    let counts = thread_counters();
+    counts.reset();
+
+    for _ in 0..5 {
+        let repeat = crate::utils::env::with_frame(env_a.clone(), cwd.clone(), || {
+            MachineConfig::load_lenient_with_memo(&config_path, agents_home.path())
+        });
+        assert!(Arc::ptr_eq(&first, &repeat));
+    }
+    assert_eq!(
+        LOAD_MEMO.lock().unwrap().len(),
+        entries_after_first,
+        "repeated equal frame instances must not grow LOAD_MEMO"
+    );
+    assert_eq!(
+        counts.get(Counter::EnvSnapshot),
+        0,
+        "framed memo hits must not clone the frame env through snapshot()"
+    );
+}
+
+#[test]
+fn load_memo_frameless_key_invalidates_after_cwd_change() {
+    use crate::testkit::host_pass::{Counter, thread_counters};
+
+    struct RestoreCwd(PathBuf);
+    impl Drop for RestoreCwd {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+
+    let _restore = RestoreCwd(std::env::current_dir().expect("current dir"));
+    let dir = tempdir().expect("tempdir");
+    let agents_home = tempdir().expect("agents home");
+    let cwd_a = tempdir().expect("cwd a");
+    let cwd_b = tempdir().expect("cwd b");
+    let config_path = write(&dir, "[sidebar]\nfocus_key = \"Alt+c\"\n");
+
+    std::env::set_current_dir(cwd_a.path()).expect("enter cwd a");
+    forget_core_memos();
+    let first = MachineConfig::load_lenient_with_memo(&config_path, agents_home.path());
+
+    let counts = thread_counters();
+    counts.reset();
+    let second = MachineConfig::load_lenient_with_memo(&config_path, agents_home.path());
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(
+        counts.get(Counter::EnvSnapshot),
+        0,
+        "second frameless load in same cwd must not snapshot the environment"
+    );
+
+    std::env::set_current_dir(cwd_b.path()).expect("enter cwd b");
+    counts.reset();
+    let third = MachineConfig::load_lenient_with_memo(&config_path, agents_home.path());
+    assert!(
+        !Arc::ptr_eq(&first, &third),
+        "frameless load after set_current_dir must not reuse entry from prior cwd"
+    );
+    assert_eq!(
+        counts.get(Counter::EnvSnapshot),
+        1,
+        "frameless load after set_current_dir must take a fresh environment snapshot"
+    );
+}

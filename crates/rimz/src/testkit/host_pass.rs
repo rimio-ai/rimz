@@ -43,9 +43,10 @@ pub enum Counter {
     PixelSlotTake,
     GraphicsBytes,
     HostFold,
+    EnvSnapshot,
 }
 
-const COUNTERS: usize = Counter::HostFold as usize + 1;
+const COUNTERS: usize = Counter::EnvSnapshot as usize + 1;
 
 pub struct Counters([AtomicU64; COUNTERS]);
 

@@ -111,6 +111,8 @@ pub fn vars_os() -> std::vec::IntoIter<(OsString, OsString)> {
 }
 
 pub fn snapshot() -> BTreeMap<String, String> {
+    #[cfg(any(test, feature = "testkit"))]
+    crate::testkit::host_pass::count(crate::testkit::host_pass::Counter::EnvSnapshot);
     FRAME.with(|slot| {
         if let Some(frame) = slot.borrow().as_ref() {
             return frame.env.clone();
