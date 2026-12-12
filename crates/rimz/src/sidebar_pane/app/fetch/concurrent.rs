@@ -5,6 +5,7 @@ use crate::sidebar_pane::app::backend::PaneBackend;
 use crate::sidebar_pane::app::inbox::WakeupInbox;
 use crate::testkit::host_pass::{self, Counter};
 use std::sync::Barrier;
+use std::sync::atomic::AtomicU64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CycleChange {
@@ -25,8 +26,10 @@ pub struct FanoutThread {
 
 pub struct ConcurrentFanout {
     pub publications: usize,
+    pub window: Duration,
     pub hidden: Vec<FanoutThread>,
     pub watched: FanoutThread,
+    pub publisher_cpu_us: u64,
     pub publisher_views_locks: u64,
     pub total_views_locks: u64,
     pub generations: u64,
@@ -34,6 +37,7 @@ pub struct ConcurrentFanout {
     pub last_mirror_latency: Option<Vec<Duration>>,
     pub paint_lateness: Vec<Duration>,
     pub reveal_latency: Duration,
+    pub reveal_publication_wakes: u64,
 }
 
 #[derive(Clone, Default)]
@@ -140,6 +144,7 @@ impl IdleCycleFixture {
         let (ack, acknowledgments) = std::sync::mpsc::channel();
         let (finished, results) = std::sync::mpsc::channel();
         let (backstop, backstops) = std::sync::mpsc::channel();
+        let reveal_wakes = Arc::new(AtomicU64::new(0));
         let views = self.sink.host_data.lock().unwrap().views.clone();
         let _mirrors = views.mirrors.spawn();
         let subscribers = self.sink.cycle.clone();
@@ -181,6 +186,7 @@ impl IdleCycleFixture {
                 let ack = ack.clone();
                 let finished = finished.clone();
                 let backstop = backstop.clone();
+                let reveal_wakes = reveal_wakes.clone();
                 scope.spawn(move || {
                     let mut renderer = fixture_renderer(
                         config,
@@ -233,7 +239,6 @@ impl IdleCycleFixture {
                     }
                     let before = sample(&output);
                     let mut acknowledged = publication.lock().unwrap().0;
-                    let mut acknowledged_wakes = before.publication_wakes;
                     let require_paint = watching || change == CycleChange::Structure;
                     let events = counts.get(Counter::WakeRoomEvent);
                     barrier.wait();
@@ -246,20 +251,17 @@ impl IdleCycleFixture {
                         renderer
                             .step(&mut inbox, &mut terminal)
                             .expect("attachment pass");
-                        let wakes = counts.get(Counter::WakePublication);
                         if !idle_reported && counts.get(Counter::TimeoutIdle) > before.backstops {
                             backstop.send(index).unwrap();
                             idle_reported = true;
                         }
-                        let revision = publication.lock().unwrap().0;
-                        if revision > acknowledged {
-                            let paint = require_paint
-                                .then(|| painted_publication(&renderer, &publication))
-                                .flatten();
-                            if paint.is_some() || (!require_paint && wakes > acknowledged_wakes) {
-                                ack.send((index, paint)).expect("publisher waiting");
+                        if require_paint {
+                            let revision = publication.lock().unwrap().0;
+                            if revision > acknowledged
+                                && let Some(paint) = painted_publication(&renderer, &publication)
+                            {
+                                ack.send((index, Some(paint))).expect("publisher waiting");
                                 acknowledged = revision;
-                                acknowledged_wakes = wakes;
                             }
                         }
                         if counts.get(Counter::WakeRoomEvent) != events {
@@ -270,6 +272,7 @@ impl IdleCycleFixture {
                         }
                     }
                     let before_reveal = publication.lock().unwrap().0;
+                    let before_reveal_wakes = counts.get(Counter::WakePublication);
                     barrier.wait();
                     if !(watching || reveal) {
                         ack.send((index, None)).unwrap();
@@ -283,6 +286,12 @@ impl IdleCycleFixture {
                         if publication_revision > before_reveal
                             && let Some(paint) = painted_publication(&renderer, &publication)
                         {
+                            if reveal {
+                                reveal_wakes.store(
+                                    counts.get(Counter::WakePublication) - before_reveal_wakes,
+                                    Ordering::Release,
+                                );
+                            }
                             ack.send((index, Some(paint))).unwrap();
                             break;
                         }
@@ -308,6 +317,12 @@ impl IdleCycleFixture {
                     let total = host_pass::TOTAL.get(Counter::ViewsLock);
                     let generation = views.generation();
                     barrier.wait();
+                    let window_start = Instant::now();
+                    let before_cpu = thread_cpu_us();
+                    let expected_acks = match change {
+                        CycleChange::Content => 1,
+                        CycleChange::Structure => threads,
+                    };
                     let mut latency = Vec::new();
                     let mut last_mirror_latency = (change == CycleChange::Structure).then(Vec::new);
                     let mut lateness = Vec::new();
@@ -321,7 +336,7 @@ impl IdleCycleFixture {
                             }
                         }
                         std::thread::sleep(FOLD_FLOOR);
-                        let painted = wait_for_paints(&acknowledgments, threads);
+                        let painted = wait_for_paints(&acknowledgments, expected_acks);
                         let (visible, late) = painted[&watched].expect("watched paint");
                         latency.push(visible);
                         lateness.push(late);
@@ -335,6 +350,7 @@ impl IdleCycleFixture {
                             mirrors.push(last);
                         }
                     }
+                    let publisher_cpu_us = thread_cpu_us().saturating_sub(before_cpu);
                     wait_for_passes(&backstops, threads);
                     let event = SidebarEventEnvelope::new(
                         fixture.state.workspace_id.clone(),
@@ -357,6 +373,7 @@ impl IdleCycleFixture {
                             hidden.push(counts);
                         }
                     }
+                    let window = window_start.elapsed();
                     let total_views_locks = host_pass::TOTAL.get(Counter::ViewsLock) - total;
                     let generations = views.generation() - generation;
                     let publisher_views_locks = own.get(Counter::ViewsLock) - before;
@@ -377,8 +394,10 @@ impl IdleCycleFixture {
                     let (reveal_latency, _) = painted[&reveal].expect("revealed paint");
                     ConcurrentFanout {
                         publications,
+                        window,
                         hidden,
                         watched: watched_counts.unwrap(),
+                        publisher_cpu_us,
                         publisher_views_locks,
                         total_views_locks,
                         generations,
@@ -386,6 +405,7 @@ impl IdleCycleFixture {
                         last_mirror_latency,
                         paint_lateness: lateness,
                         reveal_latency,
+                        reveal_publication_wakes: reveal_wakes.load(Ordering::Acquire),
                     }
                 })
                 .join()
