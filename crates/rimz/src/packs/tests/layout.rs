@@ -92,6 +92,15 @@ fn removal_survives_broken_git_maintenance_and_reports_the_warning() {
         } else {
             assert!(outcome.removed_entry.is_none());
             assert!(entry.join("unexpected").is_file());
+            let warning = &outcome.cleanup_warning.as_ref().unwrap().message;
+            assert!(
+                warning.contains("remove it by hand if it blocks a later install"),
+                "{warning}"
+            );
+            assert!(
+                !warning.contains("replaced by the next install"),
+                "{warning}"
+            );
         }
     }
 }
