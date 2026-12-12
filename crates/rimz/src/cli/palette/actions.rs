@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
 
 use rimz::address::TeamCohort;
+use rimz::address::closed::{ClosedBlock, Reopen};
 use rimz::agents::AgentState;
 use rimz::config::{MachineConfig, effective};
 use rimz::harness::spec::resolve_team;
@@ -12,7 +13,10 @@ use rimz::utils::path::normalize_path_lexical;
 use super::launch::{
     ContinuePlan, ContinueSeatStep, PendingLaunch, layout_seat_label, root_checkout_name, same_path,
 };
-use super::model::{Action, Candidate, Effect, FooterCommand, InputMode, RoomGroup, command_line};
+use super::model::{
+    Action, Candidate, ClosedRow, Effect, FooterCommand, InputMode, RoomGroup, command_line,
+    reopen_pending_launch,
+};
 use super::new_draft::LaunchingSummary;
 use crate::cli::agents_cmd::draft::quote_word;
 
@@ -214,6 +218,11 @@ pub(super) enum ContinueStatus {
 pub(super) enum ActionTarget {
     LiveCard(Box<Candidate>),
     RowlessGroup(Box<RoomGroup>),
+    Closed {
+        row: Box<ClosedRow>,
+        place: CardPlace,
+        cohort: Option<CardCohort>,
+    },
 }
 
 impl ActionTarget {
@@ -221,6 +230,7 @@ impl ActionTarget {
         match self {
             Self::LiveCard(card) => card.label.clone(),
             Self::RowlessGroup(group) => format!("#{}", group.label),
+            Self::Closed { row, .. } => row.display_handle(),
         }
     }
 
@@ -229,6 +239,7 @@ impl ActionTarget {
             Self::LiveCard(card) if !card.agent => format!("ACTIONS for {} · process", card.label),
             Self::LiveCard(card) => format!("ACTIONS for {}", card.label),
             Self::RowlessGroup(group) => format!("ACTIONS for #{}", group.label),
+            Self::Closed { row, .. } => format!("ACTIONS for {} · closed", row.display_handle()),
         }
     }
 
@@ -236,6 +247,7 @@ impl ActionTarget {
         match self {
             Self::LiveCard(card) => &card.place,
             Self::RowlessGroup(group) => &group.place,
+            Self::Closed { place, .. } => place,
         }
     }
 
@@ -261,20 +273,28 @@ impl ActionTarget {
                         }
                     })
             }
+            Self::Closed { cohort, .. } => cohort.clone(),
         }
     }
 
     pub(super) fn card(&self) -> Option<&Candidate> {
         match self {
             Self::LiveCard(card) => Some(card),
-            Self::RowlessGroup(_) => None,
+            Self::RowlessGroup(_) | Self::Closed { .. } => None,
         }
     }
 
     pub(super) fn rowless_group(&self) -> Option<&RoomGroup> {
         match self {
             Self::RowlessGroup(group) => Some(group),
-            Self::LiveCard(_) => None,
+            Self::LiveCard(_) | Self::Closed { .. } => None,
+        }
+    }
+
+    pub(super) fn closed_row(&self) -> Option<&ClosedRow> {
+        match self {
+            Self::Closed { row, .. } => Some(row),
+            Self::LiveCard(_) | Self::RowlessGroup(_) => None,
         }
     }
 }
@@ -571,14 +591,12 @@ fn build_continue_action(
                 in_room_checkout,
             } => {
                 let notice = if in_room_checkout {
-                    format!("{instance} runs in the room checkout; Continue needs a worktree lane")
+                    format!("{instance} runs in the room checkout; reopen its seats from CLOSED")
                 } else {
                     format!("{instance}'s lane is not a worktree; Continue needs a worktree lane")
                 };
                 let body = if in_room_checkout {
-                    format!(
-                        "{instance} runs in the room checkout, not a RimZ worktree. Continue needs a worktree lane."
-                    )
+                    format!("{instance} runs in the room checkout; reopen its seats from CLOSED.")
                 } else {
                     format!(
                         "{instance}'s lane is not a RimZ worktree. Continue needs a worktree lane."
@@ -682,12 +700,132 @@ fn command_target_action(
     }
 }
 
+fn build_reopen_action(row: &ClosedRow) -> TargetAction {
+    let mute = row.mute();
+    let action = row.reopen_action();
+    let right = if let Some(mute) = mute {
+        mute.footer_hint().to_owned()
+    } else if row.is_child() {
+        match row.agent.parent.as_deref().filter(|s| !s.is_empty()) {
+            Some(parent) => format!("in {parent}'s zone"),
+            None => "in its parent's zone".to_owned(),
+        }
+    } else if let (Some(team), Some(role)) = (
+        row.agent.team.as_deref().filter(|s| !s.is_empty()),
+        row.agent.role.as_deref().filter(|s| !s.is_empty()),
+    ) {
+        match row.agent.worktree.as_deref().filter(|s| !s.is_empty()) {
+            Some(wt) => format!("{team}.{role} in {wt}"),
+            None => format!("{team}.{role}"),
+        }
+    } else {
+        "in a background tab".to_owned()
+    };
+    let for_label = if mute.is_some() {
+        None
+    } else {
+        match &row.agent.reopen {
+            Reopen::Session { .. } => Some("agents resume".to_owned()),
+            Reopen::TeamSeat { .. } => {
+                let cmd = command_line(&action.args);
+                Some(cmd.strip_prefix("rimz ").unwrap_or(&cmd).to_owned())
+            }
+        }
+    };
+    let footer_command = FooterCommand::from_action(&action, mute.is_none());
+    let footer_hint = mute.is_none().then_some("reopen");
+    let invoke = match mute {
+        Some(mute) => CardActionInvoke::Muted(mute.notice(&row.agent.handle)),
+        None => CardActionInvoke::ContinueTeam(reopen_pending_launch(row)),
+    };
+    let display = row.display_handle();
+    let details_body = match mute {
+        Some(mute) => mute.details_body(row),
+        None if row.is_child() => match row.agent.parent.as_deref().filter(|s| !s.is_empty()) {
+            Some(parent) => {
+                format!("Reopens {display} in {parent}'s subagent zone and focuses it.")
+            }
+            None => format!("Reopens {display} in its parent's subagent zone and focuses it."),
+        },
+        None => format!(
+            "Reopens {display}'s saved session in a background tab, focuses it, and closes the palette."
+        ),
+    };
+    TargetAction {
+        kind: TargetActionKind::Reopen,
+        in_actions: true,
+        label: "Reopen".to_owned(),
+        right,
+        muted: mute.is_some(),
+        footer_hint,
+        for_label,
+        for_muted_suffix: None,
+        invoke,
+        footer_command,
+        details_title: "Reopen".to_owned(),
+        details_body,
+        details_warn: None,
+    }
+}
+
 pub(super) fn target_actions(
     target: &ActionTarget,
     team_load: &TeamSeatLoadState,
 ) -> Vec<TargetAction> {
     let mut actions = Vec::new();
     match target {
+        ActionTarget::Closed { row, place, cohort } => {
+            actions.push(build_reopen_action(row));
+            if let Some(cohort) = cohort {
+                actions.push(build_continue_action(
+                    &row.display_handle(),
+                    cohort,
+                    place,
+                    team_load,
+                ));
+            }
+            if !row.is_child() && !matches!(row.agent.blocked, Some(ClosedBlock::WorktreeGone)) {
+                actions.push(build_new_here_action(target));
+            }
+            let session_ref = format!("@{}", row.agent.session);
+            let display = row.display_handle();
+            actions.push(command_target_action(
+                TargetActionKind::Show,
+                true,
+                "Show",
+                "report in this terminal".to_owned(),
+                Some("print it"),
+                "agents show",
+                Action {
+                    args: vec!["agents".into(), "show".into(), session_ref.clone()],
+                    effect: Effect::Show,
+                },
+                format!(
+                    "Prints {display}'s status, asks and its last six turns in this terminal. A key closes it."
+                ),
+                None,
+            ));
+            actions.push(command_target_action(
+                TargetActionKind::Logs,
+                true,
+                "Logs",
+                "last 40 entries".to_owned(),
+                Some("print it"),
+                "agents logs -n 40",
+                Action {
+                    args: vec![
+                        "agents".into(),
+                        "logs".into(),
+                        session_ref,
+                        "-n".into(),
+                        "40".into(),
+                    ],
+                    effect: Effect::Show,
+                },
+                format!("Prints {display}'s last 40 transcript entries in this terminal."),
+                None,
+            ));
+        }
         ActionTarget::RowlessGroup(_) => {
             actions.push(build_new_here_action(target));
             if let Some(cohort) = target.cohort() {

@@ -1366,6 +1366,14 @@ impl ContinuePlan {
         }
     }
 
+    pub(super) fn is_reopen(&self) -> bool {
+        matches!(self.kind, ContinueRunKind::Reopen { .. })
+    }
+
+    pub(super) fn is_reopen_child(&self) -> bool {
+        matches!(self.kind, ContinueRunKind::Reopen { is_child: true, .. })
+    }
+
     #[cfg(test)]
     pub(super) fn from_steps(steps: Vec<ContinueSeatStep>) -> Self {
         let (team, lane) = steps
@@ -1913,6 +1921,13 @@ impl PendingLaunch {
         match &self.plan {
             LaunchPlan::Single(args) => Some(args.as_slice()),
             LaunchPlan::ContinueSeats(_) => None,
+        }
+    }
+
+    pub(super) fn continue_plan(&self) -> Option<&ContinuePlan> {
+        match &self.plan {
+            LaunchPlan::ContinueSeats(plan) => Some(plan),
+            LaunchPlan::Single(_) => None,
         }
     }
 
