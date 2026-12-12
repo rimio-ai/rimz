@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use super::*;
 use crate::address::{ChannelOrigin, resolve_many};
 use crate::agents::{AgentContext, AgentStatus};
-use crate::ids::{AgentKind, MuxName, PaneId, WorkspaceId};
+use crate::ids::{AgentKind, Lane, LaneHome, MuxName, PaneId, WorkspaceId};
 use crate::pane::PaneRef;
 use crate::store::snapshot::PaneAgent;
 
@@ -391,7 +391,7 @@ fn filter_clock_choice_window_edge_and_newest_first_order() {
 }
 
 #[test]
-fn filter_drops_live_again_team_seats_and_reopens_room_checkout_by_session() {
+fn filter_drops_live_again_team_seats_and_reopens_every_seat_by_session() {
     let mut live_seat = agent("live-reviewer", "%1");
     live_seat.team = Some("forge".to_owned());
     live_seat.role = Some("reviewer".to_owned());
@@ -411,6 +411,14 @@ fn filter_drops_live_again_team_seats_and_reopens_room_checkout_by_session() {
     closed_other_role.worktree_path = Some("/repo/wt".to_owned());
     closed_other_role.ended_at = Some(ago(110));
     crate::testkit::set_own_lane(&mut closed_other_role);
+
+    let mut closed_named_lane_wt = agent("closed-review-coder", "%6");
+    closed_named_lane_wt.team = Some("forge".to_owned());
+    closed_named_lane_wt.role = Some("coder".to_owned());
+    closed_named_lane_wt.worktree_path = Some("/repo/wt".to_owned());
+    closed_named_lane_wt.lane =
+        Some(Lane::own(LaneHome::Worktree, "/repo/wt").adopt(Some("review")));
+    closed_named_lane_wt.ended_at = Some(ago(115));
 
     let mut closed_other_team = agent("closed-other-team", "%4");
     closed_other_team.team = Some("audit".to_owned());
@@ -432,6 +440,7 @@ fn filter_drops_live_again_team_seats_and_reopens_room_checkout_by_session() {
             live_seat,
             closed_same_seat,
             closed_other_role,
+            closed_named_lane_wt,
             closed_other_team,
             closed_other_lane,
         ],
@@ -451,31 +460,134 @@ fn filter_drops_live_again_team_seats_and_reopens_room_checkout_by_session() {
     let ids: Vec<&str> = rows.iter().map(|row| row.session.as_str()).collect();
     assert_eq!(
         ids,
-        vec!["closed-coder", "closed-other-team", "closed-room-seat"]
+        vec![
+            "closed-coder",
+            "closed-review-coder",
+            "closed-other-team",
+            "closed-room-seat",
+        ]
     );
+    assert_eq!(rows[0].worktree.as_deref(), Some("wt"));
     assert_eq!(
         rows[0].reopen,
-        Reopen::TeamSeat {
-            team: "forge".to_owned(),
-            role: "coder".to_owned(),
-            worktree: "wt".to_owned(),
+        Reopen::Session {
+            reference: "@closed-coder".to_owned(),
         }
     );
     assert_eq!(
         rows[0].reopen.argv(),
-        vec!["agents", "forge.coder", "--continue", "-w", "wt"]
+        vec!["agents", "resume", "@closed-coder"]
+    );
+    assert_eq!(rows[1].worktree.as_deref(), Some("wt"));
+    assert_eq!(
+        rows[1].reopen,
+        Reopen::Session {
+            reference: "@closed-review-coder".to_owned(),
+        }
     );
     assert_eq!(
-        rows[2].reopen,
+        rows[1].reopen.argv(),
+        vec!["agents", "resume", "@closed-review-coder"]
+    );
+    assert_eq!(
+        rows[3].reopen,
         Reopen::Session {
             reference: "@closed-room-seat".to_owned(),
         }
     );
     assert_eq!(
-        rows[2].reopen.argv(),
+        rows[3].reopen.argv(),
         vec!["agents", "resume", "@closed-room-seat"]
     );
-    assert_eq!(rows[2].worktree, None);
+    assert_eq!(rows[3].worktree, None);
+}
+
+#[test]
+fn filter_drops_live_again_team_seats_by_team_instance() {
+    let mut live_alpha = agent("live-alpha", "%1");
+    live_alpha.team = Some("forge".to_owned());
+    live_alpha.role = Some("coder".to_owned());
+    live_alpha.worktree_path = Some("/repo/wt".to_owned());
+    live_alpha.lane = Some(Lane::own(LaneHome::Worktree, "/repo/wt").adopt(Some("alpha")));
+
+    let mut closed_beta = agent("closed-beta", "%2");
+    closed_beta.team = Some("forge".to_owned());
+    closed_beta.role = Some("coder".to_owned());
+    closed_beta.worktree_path = Some("/repo/wt".to_owned());
+    closed_beta.lane = Some(Lane::own(LaneHome::Worktree, "/repo/wt").adopt(Some("beta")));
+    closed_beta.ended_at = Some(ago(100));
+
+    let mut live_shared = agent("live-shared", "%3");
+    live_shared.team = Some("forge".to_owned());
+    live_shared.role = Some("reviewer".to_owned());
+    live_shared.worktree_path = Some("/repo/wt-a".to_owned());
+    live_shared.lane = Some(Lane::own(LaneHome::Worktree, "/repo/wt-a").adopt(Some("shared")));
+
+    let mut closed_shared_other_path = agent("closed-shared-other-path", "%4");
+    closed_shared_other_path.team = Some("forge".to_owned());
+    closed_shared_other_path.role = Some("reviewer".to_owned());
+    closed_shared_other_path.worktree_path = Some("/repo/wt-b".to_owned());
+    closed_shared_other_path.lane =
+        Some(Lane::own(LaneHome::Worktree, "/repo/wt-b").adopt(Some("shared")));
+    closed_shared_other_path.ended_at = Some(ago(110));
+
+    let live = snapshot(
+        vec![live_alpha.clone(), live_shared.clone()],
+        &["live-alpha", "live-shared"],
+    );
+    let audit = snapshot(
+        vec![
+            live_alpha,
+            closed_beta,
+            live_shared,
+            closed_shared_other_path,
+        ],
+        &[],
+    );
+
+    let rows = filter(
+        &audit,
+        &live,
+        &reader(),
+        now(),
+        seven_days(),
+        |_| None,
+        |_| true,
+    );
+    let ids: Vec<&str> = rows.iter().map(|row| row.session.as_str()).collect();
+    assert_eq!(ids, vec!["closed-beta"]);
+}
+
+#[test]
+fn filter_keeps_distinct_providers_sharing_session_id() {
+    let mut claude = agent("shared-sess", "%1");
+    claude.kind = AgentKind::new_unchecked("claude");
+    claude.ended_at = Some(ago(100));
+
+    let mut codex = agent("shared-sess", "%2");
+    codex.kind = AgentKind::new_unchecked("codex");
+    codex.ended_at = Some(ago(200));
+
+    let live = snapshot(vec![], &[]);
+    let audit = snapshot(vec![claude, codex], &[]);
+
+    let rows = filter(
+        &audit,
+        &live,
+        &reader(),
+        now(),
+        seven_days(),
+        |_| None,
+        |_| true,
+    );
+    let keys: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|row| (row.kind.as_str(), row.session.as_str()))
+        .collect();
+    assert_eq!(
+        keys,
+        vec![("claude", "shared-sess"), ("codex", "shared-sess")]
+    );
 }
 
 #[test]
@@ -484,12 +596,17 @@ fn filter_marks_worktree_gone_when_saved_directory_is_missing() {
     present.worktree_path = Some("/repo/present".to_owned());
     present.ended_at = Some(ago(100));
 
+    let mut checkout_backed = agent("empty-dir-sess", "%3");
+    checkout_backed.checkout = Some("/repo/present".to_owned());
+    checkout_backed.worktree_path = Some("/tmp/empty-dir-gone".to_owned());
+    checkout_backed.ended_at = Some(ago(150));
+
     let mut gone = agent("gone-sess", "%2");
     gone.worktree_path = Some("/repo/gone".to_owned());
     gone.ended_at = Some(ago(200));
 
     let live = snapshot(vec![], &[]);
-    let audit = snapshot(vec![present, gone], &[]);
+    let audit = snapshot(vec![present, checkout_backed, gone], &[]);
 
     let rows = filter(
         &audit,
@@ -501,19 +618,21 @@ fn filter_marks_worktree_gone_when_saved_directory_is_missing() {
         |path| path == Path::new("/repo/present"),
     );
 
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].session.as_str(), "present-sess");
     assert_eq!(rows[0].blocked, None);
-    assert_eq!(rows[1].session.as_str(), "gone-sess");
-    assert_eq!(rows[1].blocked, Some(ClosedBlock::WorktreeGone));
+    assert_eq!(rows[1].session.as_str(), "empty-dir-sess");
+    assert_eq!(rows[1].blocked, None);
+    assert_eq!(rows[2].session.as_str(), "gone-sess");
+    assert_eq!(rows[2].blocked, Some(ClosedBlock::WorktreeGone));
     assert_eq!(
-        rows[1].reopen,
+        rows[2].reopen,
         Reopen::Session {
             reference: "@gone-sess".to_owned(),
         }
     );
     assert_eq!(
-        rows[1].reopen.argv(),
+        rows[2].reopen.argv(),
         vec!["agents", "resume", "@gone-sess"]
     );
 }
