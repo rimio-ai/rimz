@@ -10,7 +10,7 @@ Each pass asks of its scope: re-implemented from scratch, knowing what the code 
 
 Two tests decide most candidates. Deletion test: remove the module in your head; if the complexity vanishes it was a pass-through, if it reappears across callers it earns its keep. Call-site test: write the ideal call in a line or two; the delta to the real call site is what the interface failed to hide. A candidate must leave fewer files, flags, abstractions or options, or it is dropped; a [rehome out of an edge layer](#edge-layers) is the one exception, since the entry stays and its owner may be new. Finding nothing is a real outcome, recorded as `holds`; never inflate a ranking.
 
-Every pass is behaviour-preserving: wire formats and stored data keep their shape, and a bug found on the way is reported in the PR, not fixed.
+Every pass is behaviour-preserving: wire formats and stored data keep their shape, and a bug found on the way is reported in the PR, not fixed. A log line at `warn` or above is user-visible output, because the default filter (`DEFAULT_LOG_FILTER` in `crates/rimz/src/main.rs`) prints it on stderr for every command outside the rendered panes; a pass that puts one on a path that lacked it names it in the PR.
 
 ## Pass kinds
 
