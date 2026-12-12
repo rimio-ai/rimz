@@ -1,26 +1,32 @@
-use std::collections::{BTreeMap, BTreeSet};
+mod bridge;
+mod diff;
+mod item;
+mod scan;
+mod store;
+
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use sha2::{Digest, Sha256};
+use serde::Serialize;
 
 use crate::config::ConfigFileDiagnosis;
-use crate::disk::atomic::{self, write_bytes_atomically};
+use crate::disk::atomic;
 use crate::disk::paths::rimz_home;
-use crate::ids::{RoomLogins, WorkspaceId};
+use crate::ids::WorkspaceId;
+
+pub(crate) use bridge::{
+    AgentEnv, ProjectLogins, blocked_project_logins, repo_workflows_with_roots,
+};
+pub use bridge::{BirthPromptOffer, RepoWorkflows, SurfaceSummary, room_trust_state_bridge};
+pub use diff::{
+    BINARY_OR_LARGE_CHANGED, ItemDiff, SurfaceDiffEntry, SurfaceDiffKind, WorkflowFileDiff,
+};
+pub use item::{ItemId, ItemKind, ItemReport, ItemSelectorErr, ItemState};
+pub use store::LEGACY_TRUST_NOTICE;
 
 const CONFIG_REL: &str = ".rimz/config.toml";
 const WORKFLOWS_REL: &str = ".rimz/workflows";
 const WORKFLOW_SCRIPT: &str = "workflow.js";
-const TRUST_SUBDIR: &str = "trust";
-const TRUST_FILE: &str = "trust.toml";
-const BIRTH_PROMPT_FILE: &str = "birth-prompt.toml";
-const FOLDER_TRUST_PROMPT_FILE: &str = "folder-trust-prompt.toml";
-const HASH_PREFIX: &str = "sha256:";
-const SPECIAL_PREFIX: &str = "special:";
-const UNREADABLE_MARKER: &str = "unreadable";
 
 fn display_path(path: &Path) -> String {
     crate::packs::one_line(&path.display().to_string())
@@ -35,13 +41,25 @@ pub enum TrustErr {
         source: std::io::Error,
     },
     #[error("cannot load {} — the file has a TOML error", display_path(path))]
-    Parse {
+    ConfigParse {
+        path: PathBuf,
+        #[source]
+        diagnosis: Box<ConfigFileDiagnosis>,
+    },
+    #[error("cannot load {} — the file has a TOML error", display_path(path))]
+    RecordParse {
+        path: PathBuf,
+        #[source]
+        diagnosis: Box<ConfigFileDiagnosis>,
+    },
+    #[error("cannot load {} — the file has a TOML error", display_path(path))]
+    BirthPromptParse {
         path: PathBuf,
         #[source]
         diagnosis: Box<ConfigFileDiagnosis>,
     },
     #[error(
-        "parsing stored surface json in trust record at {}: {source}",
+        "parsing stored content json in trust record at {}: {source}",
         display_path(path)
     )]
     RecordSurfaceJson {
@@ -57,12 +75,28 @@ pub enum TrustErr {
     FolderTrustSerialize(#[source] toml::ser::Error),
     #[error(transparent)]
     Atomic(#[from] atomic::AtomicErr),
+    #[error("unknown trust item `{}`", item.display_escaped())]
+    UnknownItem { item: ItemId },
+    #[error(
+        "item `{}` was removed from the repository; run `rimz trust revoke {}` or `rimz trust grant` to clear its record",
+        item.display_escaped(),
+        item.display_escaped()
+    )]
+    RemovedItem { item: ItemId },
+    #[error(
+        "item `{}` is unreadable and cannot be granted until readable: {}",
+        item.display_escaped(),
+        crate::packs::one_line(reason)
+    )]
+    UnreadableItem { item: ItemId, reason: String },
 }
 
 impl TrustErr {
     pub fn diagnosis(&self) -> Option<&ConfigFileDiagnosis> {
         match self {
-            Self::Parse { diagnosis, .. } => Some(diagnosis),
+            Self::ConfigParse { diagnosis, .. }
+            | Self::RecordParse { diagnosis, .. }
+            | Self::BirthPromptParse { diagnosis, .. } => Some(diagnosis),
             _ => None,
         }
     }
@@ -142,145 +176,14 @@ pub struct TrustReport {
     pub workspace_id: WorkspaceId,
     pub project_root: PathBuf,
     pub config_path: PathBuf,
-    pub record_path: PathBuf,
-    pub current_hash: Option<String>,
-    pub granted_hash: Option<String>,
+    pub record_dir: PathBuf,
+    pub items: Vec<ItemReport>,
     pub granted_at: Option<Timestamp>,
-    pub surface_diff: Option<Vec<SurfaceDiffEntry>>,
     pub definitions: Vec<String>,
     pub workflows: Vec<String>,
     pub unreadable_files: Vec<UnreadableRepoFile>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BirthPromptOffer {
-    pub current_hash: String,
-    pub has_config: bool,
-    pub summary: SurfaceSummary,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SurfaceSummary {
-    pub lsp_servers: Vec<String>,
-    pub task_names: Vec<String>,
-    pub env_agents: Vec<String>,
-    pub accounts: Vec<String>,
-    pub definitions: Vec<String>,
-    pub workflows: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RepoWorkflows {
-    pub state: TrustState,
-    pub folders: BTreeMap<String, PathBuf>,
-    pub(crate) surface_hash: Option<String>,
-    pub(crate) config_hash: Option<[u8; 32]>,
-    pub(crate) refused: BTreeMap<String, String>,
-    pub(crate) refused_dir: Option<String>,
-    pub(crate) unreadable_files: Vec<UnreadableRepoFile>,
-}
-
-pub fn repo_workflows(project_root: &Path) -> Result<RepoWorkflows> {
-    repo_workflows_with_roots(project_root, &rimz_home())
-}
-
-pub(crate) fn repo_workflows_with_roots(
-    project_root: &Path,
-    config_root: &Path,
-) -> Result<RepoWorkflows> {
-    let loaded = load_project_surface(project_root, config_root)?;
-    let workspace_id = WorkspaceId::from_project_root(project_root);
-    let record: Option<TrustRecord> = read_toml(&trust_record_path(config_root, &workspace_id))?;
-    let state = trust_state(
-        loaded
-            .surface
-            .as_ref()
-            .map(|surface| surface.snapshot.hash.as_str()),
-        record.as_ref(),
-    );
-    let (folders, surface_hash, config_hash) = match loaded.surface {
-        Some(surface) => (
-            surface.folders,
-            Some(surface.snapshot.hash),
-            surface.config_hash,
-        ),
-        None => (BTreeMap::new(), None, None),
-    };
-    Ok(RepoWorkflows {
-        state,
-        folders,
-        surface_hash,
-        config_hash,
-        refused: loaded.refused_workflows,
-        refused_dir: loaded.refused_workflows_dir,
-        unreadable_files: loaded.unreadable_files,
-    })
-}
-
-impl SurfaceSummary {
-    fn from_surface(
-        config: Option<&ProjectConfig>,
-        definitions: &[String],
-        workflows: &BTreeMap<String, PathBuf>,
-    ) -> Self {
-        let mut summary = config.map_or_else(Self::default, Self::from_config);
-        summary.definitions = definitions.to_vec();
-        summary.workflows = workflows.keys().cloned().collect();
-        summary
-    }
-
-    fn from_config(config: &ProjectConfig) -> Self {
-        Self {
-            lsp_servers: config
-                .lsp
-                .servers
-                .iter()
-                .map(|(name, server)| {
-                    format!(
-                        "{name}: {}",
-                        shlex::try_join(server.command.iter().map(String::as_str))
-                            .unwrap_or_else(|_| format!("{:?}", server.command))
-                    )
-                })
-                .collect(),
-            task_names: config.tasks.keys().cloned().collect(),
-            env_agents: config
-                .agent_entries()
-                .iter()
-                .filter(|agent| !agent.env.is_empty() && !agent.name.is_empty())
-                .map(|agent| agent.name.clone())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect(),
-            accounts: config
-                .accounts
-                .iter()
-                .map(|(kind, name)| {
-                    crate::ids::LoginKey::new(kind.clone(), name.clone()).to_string()
-                })
-                .collect(),
-            definitions: Vec::new(),
-            workflows: Vec::new(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct SurfaceDiffEntry {
-    pub kind: SurfaceDiffKind,
-    pub path: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub granted: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub current: Option<Value>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SurfaceDiffKind {
-    Added,
-    Removed,
-    Changed,
+    pub warnings: Vec<String>,
+    pub legacy_notice_due: bool,
 }
 
 pub fn status(project_root: &Path) -> Result<TrustReport> {
@@ -291,1352 +194,245 @@ pub fn grant(project_root: &Path) -> Result<TrustReport> {
     grant_with_roots(project_root, &rimz_home())
 }
 
+pub fn grant_item(project_root: &Path, id: &ItemId) -> Result<TrustReport> {
+    grant_item_with_roots(project_root, &rimz_home(), id)
+}
+
 pub fn revoke(project_root: &Path) -> Result<TrustReport> {
     revoke_with_roots(project_root, &rimz_home())
 }
 
-pub fn birth_prompt(project_root: &Path) -> Result<Option<BirthPromptOffer>> {
-    birth_prompt_with_roots(project_root, &rimz_home())
+pub fn revoke_item(project_root: &Path, id: &ItemId) -> Result<TrustReport> {
+    revoke_item_with_roots(project_root, &rimz_home(), id)
 }
 
-pub fn dismiss_birth_prompt_offer(project_root: &Path, offer: &BirthPromptOffer) -> Result<()> {
-    dismiss_birth_prompt_offer_with_roots(project_root, &rimz_home(), offer)
+pub fn is_item_granted(project_root: &Path, id: &ItemId) -> Result<bool> {
+    is_item_granted_with_roots(project_root, &rimz_home(), id)
 }
 
-#[derive(Serialize, Deserialize)]
-struct FolderTrustDismissal {
-    dismissed_kinds: Vec<String>,
-    dismissed_at: Timestamp,
+pub fn consume_legacy_notice(project_root: &Path) -> Result<bool> {
+    consume_legacy_notice_with_roots(project_root, &rimz_home())
 }
 
-pub fn dismissed_folder_trust_kinds(project_root: &Path) -> Vec<String> {
-    read_folder_trust_dismissal(project_root, &rimz_home())
-}
-
-fn read_folder_trust_dismissal(project_root: &Path, config_root: &Path) -> Vec<String> {
-    let path = project_record_path(
-        config_root,
-        &WorkspaceId::from_project_root(project_root),
-        FOLDER_TRUST_PROMPT_FILE,
-    );
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| toml::from_str::<FolderTrustDismissal>(&text).ok())
-        .map_or_else(Vec::new, |record| record.dismissed_kinds)
-}
-
-pub fn dismiss_folder_trust_prompt(project_root: &Path, kinds: &[String]) -> Result<()> {
-    write_folder_trust_dismissal(project_root, &rimz_home(), kinds)
-}
-
-fn write_folder_trust_dismissal(
-    project_root: &Path,
-    config_root: &Path,
-    kinds: &[String],
-) -> Result<()> {
-    let mut dismissed_kinds = read_folder_trust_dismissal(project_root, config_root);
-    dismissed_kinds.extend_from_slice(kinds);
-    dismissed_kinds.sort();
-    dismissed_kinds.dedup();
-    let record = FolderTrustDismissal {
-        dismissed_kinds,
-        dismissed_at: Timestamp::now(),
-    };
-    let path = project_record_path(
-        config_root,
-        &WorkspaceId::from_project_root(project_root),
-        FOLDER_TRUST_PROMPT_FILE,
-    );
-    let text = toml::to_string_pretty(&record).map_err(TrustErr::FolderTrustSerialize)?;
-    write_bytes_atomically(&path, text.as_bytes())?;
-    Ok(())
-}
-
-pub fn clear_folder_trust_dismissal(project_root: &Path) -> Result<()> {
-    remove_folder_trust_dismissal(project_root, &rimz_home())
-}
-
-fn remove_folder_trust_dismissal(project_root: &Path, config_root: &Path) -> Result<()> {
-    let path = project_record_path(
-        config_root,
-        &WorkspaceId::from_project_root(project_root),
-        FOLDER_TRUST_PROMPT_FILE,
-    );
-    remove_if_present(&path).map_err(|source| TrustErr::Io { path, source })
-}
-
-pub fn granted_roots() -> Result<Vec<PathBuf>> {
-    granted_roots_with_config(&rimz_home())
-}
-
-fn granted_roots_with_config(config_root: &Path) -> Result<Vec<PathBuf>> {
-    let trust_root = config_root.join(TRUST_SUBDIR);
-    let entries = match std::fs::read_dir(&trust_root) {
-        Ok(entries) => entries,
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => {
-            return Err(TrustErr::Io {
-                path: trust_root,
-                source,
-            });
-        }
-    };
-    let mut roots = BTreeSet::new();
-    for entry in entries {
-        let path = match entry {
-            Ok(entry) => entry.path().join(TRUST_FILE),
-            Err(err) => {
-                tracing::debug!(error = %err, "skipping unreadable project trust entry");
-                continue;
-            }
-        };
-        match read_toml::<TrustRecord>(&path) {
-            Ok(Some(record)) => {
-                roots.insert(record.project_root);
-            }
-            Ok(None) => {}
-            Err(err) => {
-                tracing::debug!(path = %path.display(), error = %err, "skipping unreadable project trust record");
-            }
-        }
-    }
-    Ok(roots.into_iter().collect())
+pub fn consume_legacy_notice_with_roots(project_root: &Path, config_root: &Path) -> Result<bool> {
+    let workspace_id = WorkspaceId::from_project_root(project_root);
+    store::remove_legacy_trust_file(config_root, &workspace_id)
 }
 
 pub fn status_with_roots(project_root: &Path, config_root: &Path) -> Result<TrustReport> {
     let workspace_id = WorkspaceId::from_project_root(project_root);
-    let config_path = project_root.join(CONFIG_REL);
-    let record_path = trust_record_path(config_root, &workspace_id);
+    let scanned = scan::scan_project(project_root, config_root);
+    let records = store::read_all_item_records(config_root, &workspace_id)?;
+    assemble_report(project_root, config_root, workspace_id, scanned, &records)
+}
 
-    let loaded = load_project_surface(project_root, config_root)?;
-    let surface = loaded.surface;
-    let current_hash = surface
-        .as_ref()
-        .map(|surface| surface.snapshot.hash.clone());
-    let record: Option<TrustRecord> = read_toml(&record_path)?;
-    let state = trust_state(current_hash.as_deref(), record.as_ref());
+pub fn grant_with_roots(project_root: &Path, config_root: &Path) -> Result<TrustReport> {
+    let workspace_id = WorkspaceId::from_project_root(project_root);
+    let scanned = scan::scan_project(project_root, config_root);
+    let mut records = store::read_all_item_records(config_root, &workspace_id)?;
+    let now = Timestamp::now();
 
-    let surface_diff = match (&surface, &record, state) {
-        (Some(current), Some(record), TrustState::Stale) => Some(surface_diff_for_record(
-            &record_path,
-            record,
-            &current.snapshot.json,
-        )?),
-        _ => None,
+    for (id, item) in &scanned.items {
+        let scan::ScannedItem::Ready {
+            digest, content, ..
+        } = item
+        else {
+            continue;
+        };
+        let unchanged = records
+            .get(id)
+            .is_some_and(|(_, existing)| existing.digest == *digest);
+        if unchanged {
+            continue;
+        }
+        let record = store::ItemGrantRecord {
+            project_root: project_root.to_path_buf(),
+            item: id.clone(),
+            digest: digest.clone(),
+            granted_at: now,
+            content: content.clone(),
+        };
+        let path = store::write_item_record(config_root, &workspace_id, &record)?;
+        records.insert(id.clone(), (path, record));
+    }
+
+    let removed_ids: Vec<ItemId> = records
+        .keys()
+        .filter(|id| {
+            !scanned.items.contains_key(*id) && !scanned.unreadable_scopes.contains_key(&id.kind)
+        })
+        .cloned()
+        .collect();
+    for id in removed_ids {
+        if let Some((path, _)) = records.remove(&id) {
+            store::remove_item_record(&path)?;
+        }
+    }
+
+    let _ = store::remove_legacy_trust_file(config_root, &workspace_id)?;
+    store::remove_birth_prompt_dismissal(&store::birth_prompt_path(config_root, &workspace_id));
+
+    assemble_report(project_root, config_root, workspace_id, scanned, &records)
+}
+
+pub fn grant_item_with_roots(
+    project_root: &Path,
+    config_root: &Path,
+    id: &ItemId,
+) -> Result<TrustReport> {
+    let workspace_id = WorkspaceId::from_project_root(project_root);
+    let scanned = scan::scan_project(project_root, config_root);
+    let mut records = store::read_all_item_records(config_root, &workspace_id)?;
+
+    match scanned.items.get(id) {
+        Some(scan::ScannedItem::Ready {
+            digest, content, ..
+        }) => {
+            let record = store::ItemGrantRecord {
+                project_root: project_root.to_path_buf(),
+                item: id.clone(),
+                digest: digest.clone(),
+                granted_at: Timestamp::now(),
+                content: content.clone(),
+            };
+            let path = store::write_item_record(config_root, &workspace_id, &record)?;
+            records.insert(id.clone(), (path, record));
+            let _ = store::remove_legacy_trust_file(config_root, &workspace_id)?;
+            store::remove_birth_prompt_dismissal(&store::birth_prompt_path(
+                config_root,
+                &workspace_id,
+            ));
+            assemble_report(project_root, config_root, workspace_id, scanned, &records)
+        }
+        Some(scan::ScannedItem::Unreadable { reason, .. }) => Err(TrustErr::UnreadableItem {
+            item: id.clone(),
+            reason: reason.clone(),
+        }),
+        None => {
+            if let Some(reason) = scanned.unreadable_scopes.get(&id.kind) {
+                Err(TrustErr::UnreadableItem {
+                    item: id.clone(),
+                    reason: reason.clone(),
+                })
+            } else if records.contains_key(id) {
+                Err(TrustErr::RemovedItem { item: id.clone() })
+            } else {
+                Err(TrustErr::UnknownItem { item: id.clone() })
+            }
+        }
+    }
+}
+
+pub fn revoke_with_roots(project_root: &Path, config_root: &Path) -> Result<TrustReport> {
+    let workspace_id = WorkspaceId::from_project_root(project_root);
+    store::remove_all_item_records(config_root, &workspace_id)?;
+    let _ = store::remove_legacy_trust_file(config_root, &workspace_id)?;
+    status_with_roots(project_root, config_root)
+}
+
+pub fn revoke_item_with_roots(
+    project_root: &Path,
+    config_root: &Path,
+    id: &ItemId,
+) -> Result<TrustReport> {
+    let workspace_id = WorkspaceId::from_project_root(project_root);
+    let scanned = scan::scan_project(project_root, config_root);
+    let mut records = store::read_all_item_records(config_root, &workspace_id)?;
+    if !scanned.items.contains_key(id) && !records.contains_key(id) {
+        return Err(TrustErr::UnknownItem { item: id.clone() });
+    }
+    if let Some((path, _)) = records.remove(id) {
+        store::remove_item_record(&path)?;
+    }
+    let _ = store::remove_legacy_trust_file(config_root, &workspace_id)?;
+    assemble_report(project_root, config_root, workspace_id, scanned, &records)
+}
+
+pub fn is_item_granted_with_roots(
+    project_root: &Path,
+    config_root: &Path,
+    id: &ItemId,
+) -> Result<bool> {
+    let workspace_id = WorkspaceId::from_project_root(project_root);
+    let path = store::item_record_path(config_root, &workspace_id, id);
+    let Some(record) = store::read_item_record(&path)? else {
+        return Ok(false);
     };
+    Ok(scan::scan_single_item_digest(project_root, config_root, id)
+        .is_some_and(|digest| digest == record.digest))
+}
 
+fn assemble_report(
+    project_root: &Path,
+    config_root: &Path,
+    workspace_id: WorkspaceId,
+    scanned: scan::ScannedProject,
+    records: &std::collections::BTreeMap<ItemId, (PathBuf, store::ItemGrantRecord)>,
+) -> Result<TrustReport> {
+    let items = scan::build_item_reports(&scanned, records)?;
+    let state = room_trust_state_bridge(&items, scanned.has_unreadable_scope());
+    let granted_at = items.iter().filter_map(|item| item.granted_at).max();
+    let record_dir = store::items_dir(config_root, &workspace_id);
+    let legacy_notice_due = store::legacy_notice_due(config_root, &workspace_id);
     Ok(TrustReport {
         state,
         workspace_id,
         project_root: project_root.to_path_buf(),
-        config_path,
-        record_path,
-        current_hash,
-        granted_hash: record.as_ref().map(|r| r.surface_hash.clone()),
-        granted_at: record.as_ref().map(|r| r.granted_at),
-        surface_diff,
-        definitions: surface
-            .as_ref()
-            .map_or_else(Vec::new, |surface| surface.definitions.clone()),
-        workflows: surface.map_or_else(Vec::new, |surface| surface.folders.into_keys().collect()),
-        unreadable_files: loaded.unreadable_files,
-    })
-}
-
-pub(crate) fn grant_with_roots(project_root: &Path, config_root: &Path) -> Result<TrustReport> {
-    let workspace_id = WorkspaceId::from_project_root(project_root);
-    let config_path = project_root.join(CONFIG_REL);
-    let record_path = trust_record_path(config_root, &workspace_id);
-
-    let loaded = load_project_surface(project_root, config_root)?;
-    let Some(surface) = loaded.surface else {
-        return Ok(TrustReport {
-            state: TrustState::NoConfig,
-            workspace_id,
-            project_root: project_root.to_path_buf(),
-            config_path,
-            record_path,
-            current_hash: None,
-            granted_hash: None,
-            granted_at: None,
-            surface_diff: None,
-            definitions: Vec::new(),
-            workflows: Vec::new(),
-            unreadable_files: loaded.unreadable_files,
-        });
-    };
-
-    let current_surface = surface.snapshot;
-    let previous_record: Option<TrustRecord> = read_toml(&record_path)?;
-    let surface_diff = match previous_record.as_ref() {
-        Some(record) if record.surface_hash != current_surface.hash => Some(
-            surface_diff_for_record(&record_path, record, &current_surface.json)?,
-        ),
-        _ => None,
-    };
-    let granted_at = Timestamp::now();
-    let record = TrustRecord {
-        project_root: project_root.to_path_buf(),
-        surface_hash: current_surface.hash.clone(),
-        surface_json: current_surface.json.clone(),
+        config_path: project_root.join(CONFIG_REL),
+        record_dir,
+        items,
         granted_at,
-    };
-    let text = toml::to_string_pretty(&record).map_err(TrustErr::RecordSerialize)?;
-    write_bytes_atomically(&record_path, text.as_bytes())?;
-    remove_birth_prompt_dismissal(&birth_prompt_path(config_root, &workspace_id));
-
-    Ok(TrustReport {
-        state: TrustState::Trusted,
-        workspace_id,
-        project_root: project_root.to_path_buf(),
-        config_path,
-        record_path,
-        current_hash: Some(current_surface.hash.clone()),
-        granted_hash: Some(current_surface.hash),
-        granted_at: Some(granted_at),
-        surface_diff,
-        definitions: surface.definitions,
-        workflows: surface.folders.into_keys().collect(),
-        unreadable_files: loaded.unreadable_files,
+        definitions: scanned.definitions,
+        workflows: scanned.workflow_folders.into_keys().collect(),
+        unreadable_files: scanned.unreadable_files,
+        warnings: scanned.warnings,
+        legacy_notice_due,
     })
 }
 
-fn revoke_with_roots(project_root: &Path, config_root: &Path) -> Result<TrustReport> {
-    let workspace_id = WorkspaceId::from_project_root(project_root);
-    let record_path = trust_record_path(config_root, &workspace_id);
-    remove_if_present(&record_path).map_err(|source| TrustErr::Io {
-        path: record_path,
-        source,
-    })?;
-    status_with_roots(project_root, config_root)
+pub fn repo_workflows(project_root: &Path) -> Result<RepoWorkflows> {
+    repo_workflows_with_roots(project_root, &rimz_home())
 }
 
-fn birth_prompt_with_roots(
-    project_root: &Path,
-    config_root: &Path,
-) -> Result<Option<BirthPromptOffer>> {
-    let workspace_id = WorkspaceId::from_project_root(project_root);
-    let Some(loaded) = load_project_surface(project_root, config_root)?.surface else {
-        return Ok(None);
-    };
-    if loaded.config.is_none() && loaded.definitions.is_empty() && loaded.folders.is_empty() {
-        return Ok(None);
-    }
-    if read_toml::<TrustRecord>(&trust_record_path(config_root, &workspace_id))?.is_some() {
-        return Ok(None);
-    }
-    if read_toml::<BirthPromptDismissal>(&birth_prompt_path(config_root, &workspace_id))?
-        .is_some_and(|record| record.dismissed_hash == loaded.snapshot.hash)
-    {
-        return Ok(None);
-    }
-    Ok(Some(BirthPromptOffer {
-        current_hash: loaded.snapshot.hash,
-        has_config: loaded.config.is_some(),
-        summary: SurfaceSummary::from_surface(
-            loaded.config.as_ref(),
-            &loaded.definitions,
-            &loaded.folders,
-        ),
-    }))
+pub fn birth_prompt(project_root: &Path) -> Result<Option<BirthPromptOffer>> {
+    bridge::birth_prompt_with_roots(project_root, &rimz_home())
 }
 
-fn dismiss_birth_prompt_offer_with_roots(
-    project_root: &Path,
-    config_root: &Path,
-    offer: &BirthPromptOffer,
-) -> Result<()> {
-    let workspace_id = WorkspaceId::from_project_root(project_root);
-    let record = BirthPromptDismissal {
-        dismissed_hash: offer.current_hash.clone(),
-        dismissed_at: Timestamp::now(),
-    };
-    let text = toml::to_string_pretty(&record).map_err(TrustErr::BirthPromptSerialize)?;
-    write_bytes_atomically(
-        &birth_prompt_path(config_root, &workspace_id),
-        text.as_bytes(),
-    )?;
-    Ok(())
+pub fn dismiss_birth_prompt_offer(project_root: &Path, offer: &BirthPromptOffer) -> Result<()> {
+    bridge::dismiss_birth_prompt_offer_with_roots(project_root, &rimz_home(), offer)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum AgentEnv {
-    Unconfigured,
-    Apply(BTreeMap<String, String>),
-    Blocked(TrustState),
+pub fn dismissed_folder_trust_kinds(project_root: &Path) -> Vec<String> {
+    store::read_folder_trust_dismissal(project_root, &rimz_home())
+}
+
+pub fn dismiss_folder_trust_prompt(project_root: &Path, kinds: &[String]) -> Result<()> {
+    store::write_folder_trust_dismissal(project_root, &rimz_home(), kinds)
+}
+
+pub fn clear_folder_trust_dismissal(project_root: &Path) -> Result<()> {
+    store::remove_folder_trust_dismissal(project_root, &rimz_home())
+}
+
+pub fn granted_roots() -> Result<Vec<PathBuf>> {
+    store::granted_roots_with_config(&rimz_home())
 }
 
 pub(crate) fn agent_env(project_root: &Path, kind: &str) -> Result<AgentEnv> {
-    agent_env_with_roots(project_root, &rimz_home(), kind)
-}
-
-fn agent_env_with_roots(project_root: &Path, config_root: &Path, kind: &str) -> Result<AgentEnv> {
-    let Some(config) = read_project_config_at(project_root, config_root)? else {
-        return Ok(AgentEnv::Unconfigured);
-    };
-    let mut env = BTreeMap::new();
-    for agent in config
-        .agent_entries()
-        .iter()
-        .filter(|agent| agent.name == kind)
-    {
-        env.extend(
-            agent
-                .env
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone())),
-        );
-    }
-    if env.is_empty() {
-        return Ok(AgentEnv::Unconfigured);
-    }
-    match status_with_roots(project_root, config_root)?.state {
-        TrustState::Trusted => Ok(AgentEnv::Apply(env)),
-        TrustState::NoConfig => Ok(AgentEnv::Unconfigured),
-        state => Ok(AgentEnv::Blocked(state)),
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ProjectLogins {
-    Unconfigured,
-    Apply(RoomLogins),
-    Blocked(TrustState),
+    bridge::agent_env_with_roots(project_root, &rimz_home(), kind)
 }
 
 pub(crate) fn project_logins(project_root: &Path) -> Result<ProjectLogins> {
-    project_logins_with_roots(project_root, &rimz_home())
-}
-
-pub(crate) fn blocked_project_logins(state: TrustState) -> String {
-    format!(
-        "project account selections in .rimz/config.toml are {}; {}",
-        state.as_str(),
-        blocked_fix(state)
-    )
-}
-
-fn project_logins_with_roots(project_root: &Path, config_root: &Path) -> Result<ProjectLogins> {
-    let Some(config) = read_project_config_at(project_root, config_root)? else {
-        return Ok(ProjectLogins::Unconfigured);
-    };
-    if config.accounts.is_empty() {
-        return Ok(ProjectLogins::Unconfigured);
-    }
-    match status_with_roots(project_root, config_root)?.state {
-        TrustState::Trusted => Ok(ProjectLogins::Apply(config.accounts)),
-        TrustState::NoConfig => Ok(ProjectLogins::Unconfigured),
-        state => Ok(ProjectLogins::Blocked(state)),
-    }
-}
-
-fn trust_record_path(config_root: &Path, workspace_id: &WorkspaceId) -> PathBuf {
-    project_record_path(config_root, workspace_id, TRUST_FILE)
-}
-
-fn birth_prompt_path(config_root: &Path, workspace_id: &WorkspaceId) -> PathBuf {
-    project_record_path(config_root, workspace_id, BIRTH_PROMPT_FILE)
-}
-
-fn project_record_path(config_root: &Path, workspace_id: &WorkspaceId, file: &str) -> PathBuf {
-    config_root
-        .join(TRUST_SUBDIR)
-        .join(workspace_id.as_str())
-        .join(file)
-}
-
-fn read_project_config_at(
-    project_root: &Path,
-    config_root: &Path,
-) -> Result<Option<ProjectConfig>> {
-    Ok(read_project_file_at(project_root, config_root)?.map(|(_, config)| config))
-}
-
-fn read_project_file_at(
-    project_root: &Path,
-    config_root: &Path,
-) -> Result<Option<(String, ProjectConfig)>> {
-    if crate::disk::paths::holds_rimz_home(project_root, config_root) {
-        return Ok(None);
-    }
-    read_toml_with_text(&project_root.join(CONFIG_REL))
+    bridge::project_logins_with_roots(project_root, &rimz_home())
 }
 
 pub(crate) fn project_packs(project_root: &Path) -> Result<Option<toml::Value>> {
-    Ok(read_project_config_at(project_root, &rimz_home())?.and_then(|config| config.packs))
+    Ok(scan::read_repo_config_value(project_root, &rimz_home())?
+        .and_then(|value| value.get("packs").cloned()))
 }
 
 pub(crate) fn project_config_text(project_root: &Path) -> Result<Option<String>> {
-    Ok(read_project_file_at(project_root, &rimz_home())?.map(|(text, _)| text))
-}
-
-#[cfg(test)]
-fn read_project_config(path: &Path) -> Result<Option<ProjectConfig>> {
-    read_toml(path)
-}
-
-fn read_toml_with_text<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<(String, T)>> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => {
-            let value = toml::from_str::<T>(&text).map_err(|source| TrustErr::Parse {
-                path: path.to_path_buf(),
-                diagnosis: Box::new(ConfigFileDiagnosis::from_toml_de(path, &text, &source)),
-            })?;
-            Ok(Some((text, value)))
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(TrustErr::Io {
-            path: path.to_path_buf(),
-            source,
-        }),
-    }
-}
-
-fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-    Ok(read_toml_with_text(path)?.map(|(_, value)| value))
-}
-
-fn remove_if_present(path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err),
-    }
-}
-
-fn remove_birth_prompt_dismissal(path: &Path) {
-    if let Err(err) = remove_if_present(path) {
-        tracing::warn!(
-            path = %path.display(),
-            error = %err,
-            "failed to remove birth prompt dismissal after trust grant"
-        );
-    }
-}
-
-pub fn executable_surface_hash(config: &ProjectConfig) -> String {
-    surface_snapshot(config, &BTreeMap::new(), &BTreeMap::new()).hash
-}
-
-struct SurfaceSnapshot {
-    hash: String,
-    json: String,
-}
-
-struct LoadedSurface {
-    config: Option<ProjectConfig>,
-    config_hash: Option<[u8; 32]>,
-    definitions: Vec<String>,
-    folders: BTreeMap<String, PathBuf>,
-    snapshot: SurfaceSnapshot,
-}
-
-struct ProjectSurfaceLoad {
-    surface: Option<LoadedSurface>,
-    refused_workflows: BTreeMap<String, String>,
-    refused_workflows_dir: Option<String>,
-    unreadable_files: Vec<UnreadableRepoFile>,
-}
-
-#[derive(Default)]
-struct DiscoveredWorkflows {
-    folders: BTreeMap<String, PathBuf>,
-    refused: BTreeMap<String, String>,
-    refused_dir: Option<String>,
-    unreadable: Vec<UnreadableRepoFile>,
-}
-
-enum WorkflowClaim {
-    Claims,
-    NoClaim,
-    Unreadable(std::io::Error),
-}
-
-fn probe_workflow_claim(dir: &Path) -> WorkflowClaim {
-    let mut unreadable = None;
-    for path in [
-        crate::disk::paths::workflow_spec_file(dir),
-        dir.join(WORKFLOW_SCRIPT),
-    ] {
-        match std::fs::metadata(&path) {
-            Ok(meta) if meta.is_file() => return WorkflowClaim::Claims,
-            Ok(_) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => {
-                unreadable.get_or_insert(err);
-            }
-        }
-    }
-    match unreadable {
-        Some(err) => WorkflowClaim::Unreadable(err),
-        None => WorkflowClaim::NoClaim,
-    }
-}
-
-fn record_unreadable_workflow(
-    name: String,
-    path: PathBuf,
-    source: &std::io::Error,
-    refused: &mut BTreeMap<String, String>,
-    unreadable: &mut Vec<UnreadableRepoFile>,
-) {
-    refused.insert(
-        name.clone(),
-        format!("cannot read {}: {source}", display_path(&path)),
-    );
-    unreadable.push(UnreadableRepoFile {
-        path,
-        workflow: Some(name),
-        reason: source.to_string(),
-    });
-}
-
-fn trust_state(current_hash: Option<&str>, record: Option<&TrustRecord>) -> TrustState {
-    match (current_hash, record) {
-        (None, _) => TrustState::NoConfig,
-        (Some(_), None) => TrustState::Untrusted,
-        (Some(now), Some(rec)) if rec.surface_hash == now => TrustState::Trusted,
-        (Some(_), Some(_)) => TrustState::Stale,
-    }
-}
-
-fn same_path(a: &Path, b: &Path) -> bool {
-    a == b
-        || matches!(
-            (a.canonicalize(), b.canonicalize()),
-            (Ok(left), Ok(right)) if left == right
-        )
-}
-
-fn format_refused_workflow_link(path: &Path, link_target: &Path, reason: &str) -> String {
-    format!(
-        "repository workflow at {} links to {} ({reason})",
-        display_path(path),
-        display_path(link_target),
-    )
-}
-
-fn load_project_surface(project_root: &Path, config_root: &Path) -> Result<ProjectSurfaceLoad> {
-    let (config, config_hash) = match read_project_file_at(project_root, config_root)? {
-        Some((text, config)) => (Some(config), Some(Sha256::digest(text.as_bytes()).into())),
-        None => (None, None),
-    };
-    let definition_entries =
-        crate::config::definitions::repo_definition_files(project_root, config_root)
-            .map_err(|(path, source)| TrustErr::Io { path, source })?;
-    let mut discovered = discover_repo_workflows(project_root, config_root)?;
-    if config.is_none()
-        && definition_entries.is_empty()
-        && discovered.folders.is_empty()
-        && discovered.unreadable.is_empty()
-    {
-        return Ok(ProjectSurfaceLoad {
-            surface: None,
-            refused_workflows: discovered.refused,
-            refused_workflows_dir: discovered.refused_dir,
-            unreadable_files: Vec::new(),
-        });
-    }
-    let (definitions, mut unreadable_files) = hash_definition_files(&definition_entries);
-    unreadable_files.extend(discovered.unreadable);
-    let workflows = hash_workflow_folders(
-        &mut discovered.folders,
-        &mut discovered.refused,
-        &mut unreadable_files,
-    );
-    unreadable_files
-        .sort_by(|left, right| (&left.path, &left.workflow).cmp(&(&right.path, &right.workflow)));
-    let snapshot = match config.as_ref() {
-        Some(config) => surface_snapshot(config, &definitions, &workflows),
-        None => surface_snapshot(&ProjectConfig::default(), &definitions, &workflows),
-    };
-    Ok(ProjectSurfaceLoad {
-        surface: Some(LoadedSurface {
-            config,
-            config_hash,
-            definitions: definitions.into_keys().collect(),
-            folders: discovered.folders,
-            snapshot,
-        }),
-        refused_workflows: discovered.refused,
-        refused_workflows_dir: discovered.refused_dir,
-        unreadable_files,
-    })
-}
-
-fn hash_definition_files(
-    entries: &[crate::config::definitions::RepoDefinitionEntry],
-) -> (BTreeMap<String, String>, Vec<UnreadableRepoFile>) {
-    use crate::config::definitions::RepoDefinitionEntry;
-
-    let mut hashed = BTreeMap::new();
-    let mut unreadable = Vec::new();
-    for entry in entries {
-        match entry {
-            RepoDefinitionEntry::File {
-                path,
-                resolved,
-                relative,
-                symlink_target,
-                ..
-            } => {
-                let content =
-                    match std::fs::metadata(resolved).and_then(|meta| hash_file(resolved, &meta)) {
-                        Ok(digest) => digest,
-                        Err(source) => {
-                            unreadable.push(UnreadableRepoFile {
-                                path: path.clone(),
-                                workflow: None,
-                                reason: source.to_string(),
-                            });
-                            UNREADABLE_MARKER.to_owned()
-                        }
-                    };
-                let value = match symlink_target {
-                    Some(link_target) => {
-                        format_symlink("symlink-file", Some(&content), link_target)
-                    }
-                    None => content,
-                };
-                hashed.insert(relative.clone(), value);
-            }
-            RepoDefinitionEntry::Refused {
-                relative,
-                symlink_target,
-                ..
-            } => {
-                hashed.insert(
-                    relative.clone(),
-                    format_symlink("symlink", None, symlink_target),
-                );
-            }
-            RepoDefinitionEntry::Unreadable {
-                path,
-                relative,
-                reason,
-                ..
-            } => {
-                hashed.insert(relative.clone(), UNREADABLE_MARKER.to_owned());
-                unreadable.push(UnreadableRepoFile {
-                    path: path.clone(),
-                    workflow: None,
-                    reason: reason.clone(),
-                });
-            }
-        }
-    }
-    (hashed, unreadable)
-}
-
-fn discover_repo_workflows(project_root: &Path, config_root: &Path) -> Result<DiscoveredWorkflows> {
-    let Some((_, canon_rimz)) =
-        crate::config::definitions::repo_dot_rimz(project_root, config_root)
-            .map_err(|(path, source)| TrustErr::Io { path, source })?
-    else {
-        return Ok(DiscoveredWorkflows::default());
-    };
-
-    let dir = project_root.join(WORKFLOWS_REL);
-    let dir_meta = match std::fs::symlink_metadata(&dir) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(DiscoveredWorkflows::default());
-        }
-        Err(source) => return Err(TrustErr::Io { path: dir, source }),
-    };
-    let read_target = if dir_meta.file_type().is_symlink() {
-        match crate::config::definitions::contained_symlink(
-            &dir,
-            &canon_rimz,
-            crate::config::definitions::SymlinkTarget::Dir,
-            ".rimz/",
-            "repository workflows",
-        )
-        .map_err(|(path, source)| TrustErr::Io { path, source })?
-        {
-            crate::config::definitions::ContainedSymlink::Contained { target, .. } => target,
-            crate::config::definitions::ContainedSymlink::Refused {
-                link_target,
-                reason,
-            } => {
-                return Ok(DiscoveredWorkflows {
-                    refused_dir: Some(format_refused_workflow_link(&dir, &link_target, &reason)),
-                    ..DiscoveredWorkflows::default()
-                });
-            }
-        }
-    } else {
-        dir.clone()
-    };
-
-    if same_path(
-        &read_target,
-        &crate::disk::paths::workflows_dir_under(&crate::disk::paths::agents_home()),
-    ) {
-        return Ok(DiscoveredWorkflows::default());
-    }
-    let entries = match std::fs::read_dir(&read_target) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(DiscoveredWorkflows::default());
-        }
-        Err(source) => return Err(TrustErr::Io { path: dir, source }),
-    };
-    let mut folders = BTreeMap::new();
-    let mut refused = BTreeMap::new();
-    let mut unreadable = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|source| TrustErr::Io {
-            path: dir.clone(),
-            source,
-        })?;
-        let path = dir.join(entry.file_name());
-        let Some(name) = repo_workflow_name(&path) else {
-            continue;
-        };
-        let file_type = match entry.file_type() {
-            Ok(file_type) => file_type,
-            Err(source) => {
-                record_unreadable_workflow(name, path, &source, &mut refused, &mut unreadable);
-                continue;
-            }
-        };
-        let probe_dir =
-            if file_type.is_symlink() {
-                match crate::config::definitions::contained_symlink(
-                    &path,
-                    &canon_rimz,
-                    crate::config::definitions::SymlinkTarget::Any,
-                    ".rimz/",
-                    "repository workflows",
-                ) {
-                    Ok(crate::config::definitions::ContainedSymlink::Contained {
-                        target, ..
-                    }) if target.is_dir() => target,
-                    Ok(crate::config::definitions::ContainedSymlink::Contained { .. }) => continue,
-                    Ok(crate::config::definitions::ContainedSymlink::Refused {
-                        link_target,
-                        reason,
-                    }) => {
-                        refused.insert(
-                            name,
-                            format_refused_workflow_link(&path, &link_target, &reason),
-                        );
-                        continue;
-                    }
-                    Err((err_path, source)) => {
-                        record_unreadable_workflow(
-                            name,
-                            err_path,
-                            &source,
-                            &mut refused,
-                            &mut unreadable,
-                        );
-                        continue;
-                    }
-                }
-            } else if file_type.is_dir() {
-                path.clone()
-            } else {
-                continue;
-            };
-        match probe_workflow_claim(&probe_dir) {
-            WorkflowClaim::Claims => {
-                folders.insert(name, path);
-            }
-            WorkflowClaim::NoClaim => {}
-            WorkflowClaim::Unreadable(source) => {
-                record_unreadable_workflow(name, path, &source, &mut refused, &mut unreadable);
-            }
-        }
-    }
-    Ok(DiscoveredWorkflows {
-        folders,
-        refused,
-        refused_dir: None,
-        unreadable,
-    })
-}
-
-fn repo_workflow_name(path: &Path) -> Option<String> {
-    let name = path.file_name()?.to_str()?;
-    (!name.starts_with('.')).then(|| name.to_owned())
-}
-
-fn hash_workflow_folders(
-    folders: &mut BTreeMap<String, PathBuf>,
-    refused: &mut BTreeMap<String, String>,
-    unreadable: &mut Vec<UnreadableRepoFile>,
-) -> BTreeMap<String, WorkflowSurface> {
-    let candidates = std::mem::take(folders);
-    let mut hashed = BTreeMap::new();
-    for (name, dir) in candidates {
-        let root = match dir.canonicalize() {
-            Ok(root) => root,
-            Err(source) => {
-                record_unreadable_workflow(name, dir, &source, refused, unreadable);
-                continue;
-            }
-        };
-        let mut files = BTreeMap::new();
-        if let Err((err_path, source)) =
-            hash_workflow_tree(&root, &root, "", &mut Vec::new(), &mut files)
-        {
-            let reported = match err_path.strip_prefix(&root) {
-                Ok(rel) => dir.join(rel),
-                Err(_) => err_path,
-            };
-            record_unreadable_workflow(name, reported, &source, refused, unreadable);
-            continue;
-        }
-        folders.insert(name.clone(), dir);
-        hashed.insert(name, WorkflowSurface::Files(files));
-    }
-    for file in unreadable.iter() {
-        if let Some(name) = &file.workflow {
-            hashed.insert(name.clone(), WorkflowSurface::Unreadable(UNREADABLE_MARKER));
-        }
-    }
-    hashed
-}
-
-fn hash_workflow_tree(
-    root: &Path,
-    from: &Path,
-    rel_prefix: &str,
-    seen: &mut Vec<PathBuf>,
-    files: &mut BTreeMap<String, String>,
-) -> std::result::Result<(), (PathBuf, std::io::Error)> {
-    seen.push(from.to_path_buf());
-    let read_dir = std::fs::read_dir(from).map_err(|source| (from.to_path_buf(), source))?;
-    let mut entries = Vec::new();
-    for entry in read_dir {
-        entries.push(entry.map_err(|source| (from.to_path_buf(), source))?);
-    }
-    entries.sort_by_key(std::fs::DirEntry::file_name);
-    for entry in entries {
-        let path = entry.path();
-        let component = crate::config::definitions::encode_path_component(&entry.file_name());
-        let rel = if rel_prefix.is_empty() {
-            component
-        } else {
-            format!("{rel_prefix}/{component}")
-        };
-        let link_meta =
-            std::fs::symlink_metadata(&path).map_err(|source| (path.clone(), source))?;
-        let file_type = link_meta.file_type();
-        if file_type.is_symlink() {
-            let link_target = std::fs::read_link(&path).map_err(|source| (path.clone(), source))?;
-            match path.canonicalize() {
-                Ok(target) if target.starts_with(root) => {
-                    let target_meta =
-                        std::fs::metadata(&target).map_err(|source| (target.clone(), source))?;
-                    let target_type = target_meta.file_type();
-                    if target_type.is_dir() {
-                        files.insert(
-                            rel.clone(),
-                            format_symlink("symlink-dir", None, &link_target),
-                        );
-                        if !seen.contains(&target) {
-                            hash_workflow_tree(root, &target, &rel, seen, files)?;
-                        }
-                    } else if target_type.is_file() {
-                        let digest = hash_file(&target, &target_meta)
-                            .map_err(|source| (target.clone(), source))?;
-                        files.insert(
-                            rel,
-                            format_symlink("symlink-file", Some(&digest), &link_target),
-                        );
-                    } else {
-                        let kind = special_file_kind(&target_type);
-                        files.insert(
-                            rel,
-                            format_symlink("symlink-special", Some(kind), &link_target),
-                        );
-                    }
-                }
-                Ok(_) | Err(_) => {
-                    files.insert(rel, format_symlink("symlink", None, &link_target));
-                }
-            }
-        } else if file_type.is_dir() {
-            hash_workflow_tree(root, &path, &rel, seen, files)?;
-        } else if file_type.is_file() {
-            let digest = hash_file(&path, &link_meta).map_err(|source| (path.clone(), source))?;
-            files.insert(rel, digest);
-        } else {
-            files.insert(
-                rel,
-                format!("{SPECIAL_PREFIX}{}", special_file_kind(&file_type)),
-            );
-        }
-    }
-    seen.pop();
-    Ok(())
-}
-
-fn format_symlink(prefix: &str, value: Option<&str>, target: &Path) -> String {
-    match (value, target.to_str()) {
-        (None, Some(utf8)) => format!("{prefix}:{utf8}"),
-        (None, None) => format!(
-            "{prefix}-raw:{}",
-            hex::encode(target.as_os_str().as_encoded_bytes())
-        ),
-        (Some(val), Some(utf8)) => format!("{prefix}:{val}:{utf8}"),
-        (Some(val), None) => format!(
-            "{prefix}-raw:{val}:{}",
-            hex::encode(target.as_os_str().as_encoded_bytes())
-        ),
-    }
-}
-
-fn special_file_kind(file_type: &std::fs::FileType) -> &'static str {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileTypeExt;
-        if file_type.is_fifo() {
-            return "fifo";
-        }
-        if file_type.is_socket() {
-            return "socket";
-        }
-        if file_type.is_char_device() {
-            return "char-device";
-        }
-        if file_type.is_block_device() {
-            return "block-device";
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = file_type;
-    "other"
-}
-
-fn hash_file(path: &Path, metadata: &std::fs::Metadata) -> std::io::Result<String> {
-    use std::io::Read;
-
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 8192];
-    loop {
-        let read = file.read(&mut buf)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buf[..read]);
-    }
-    #[cfg(unix)]
-    let executable = {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o111 != 0
-    };
-    #[cfg(not(unix))]
-    let executable = {
-        let _ = metadata;
-        false
-    };
-    let mode_suffix = if executable { "+x" } else { "" };
-    Ok(format!(
-        "{HASH_PREFIX}{}{mode_suffix}",
-        hex::encode(hasher.finalize())
-    ))
-}
-
-fn surface_snapshot(
-    config: &ProjectConfig,
-    definitions: &BTreeMap<String, String>,
-    workflows: &BTreeMap<String, WorkflowSurface>,
-) -> SurfaceSnapshot {
-    let surface = ExecutableSurface::from_parts(config, definitions, workflows);
-    // ExecutableSurface has only string-keyed or empty maps and infallibly serializable values.
-    let json = serde_json::to_string(&surface).expect("ExecutableSurface serializes");
-    let digest = Sha256::digest(json.as_bytes());
-    SurfaceSnapshot {
-        hash: format!("{HASH_PREFIX}{}", hex::encode(digest)),
-        json,
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct TrustRecord {
-    project_root: PathBuf,
-    surface_hash: String,
-    surface_json: String,
-    granted_at: Timestamp,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct BirthPromptDismissal {
-    dismissed_hash: String,
-    dismissed_at: Timestamp,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct ProjectConfig {
-    lsp: ProjectLsp,
-    packs: Option<toml::Value>,
-    agents: ProjectAgents,
-    tasks: BTreeMap<String, ProjectTask>,
-    #[serde(deserialize_with = "deserialize_room_logins_ignoring_tables")]
-    accounts: RoomLogins,
-}
-
-fn deserialize_room_logins_ignoring_tables<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<RoomLogins, D::Error> {
-    struct AccountsVisitor;
-
-    impl<'de> serde::de::Visitor<'de> for AccountsVisitor {
-        type Value = RoomLogins;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str("an [accounts] table")
-        }
-
-        fn visit_map<A: serde::de::MapAccess<'de>>(
-            self,
-            mut map: A,
-        ) -> std::result::Result<Self::Value, A::Error> {
-            let mut logins = RoomLogins::new();
-            while let Some((key, value)) = map.next_entry::<String, toml::Value>()? {
-                if value.is_table() {
-                    continue;
-                }
-                let Some(name) = value.as_str() else {
-                    return Err(serde::de::Error::invalid_type(
-                        serde::de::Unexpected::Other("non-string"),
-                        &"a login name string",
-                    ));
-                };
-                let login = name
-                    .parse::<crate::ids::LoginName>()
-                    .map_err(serde::de::Error::custom)?;
-                logins.insert(crate::ids::AgentKind::new_unchecked(key), login);
-            }
-            Ok(logins)
-        }
-    }
-
-    deserializer.deserialize_map(AccountsVisitor)
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
-struct ProjectLsp {
-    servers: BTreeMap<String, ProjectLspServer>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default, rename_all = "kebab-case")]
-struct ProjectLspServer {
-    command: Vec<String>,
-    init_options: Option<Value>,
-    editor_check_on_save: Option<bool>,
-}
-
-impl ProjectConfig {
-    fn agent_entries(&self) -> &[AgentConfig] {
-        match &self.agents {
-            ProjectAgents::Entries(entries) => entries,
-            ProjectAgents::Table(_) | ProjectAgents::Empty => &[],
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(untagged)]
-enum ProjectAgents {
-    Entries(Vec<AgentConfig>),
-    Table(ProjectAgentsTable),
-    #[default]
-    Empty,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
-struct ProjectAgentsTable {}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
-pub(crate) struct AgentConfig {
-    name: String,
-    env: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug, Default)]
-struct ProjectTask {
-    command: Option<toml::Value>,
-    kind: Option<toml::Value>,
-    target: Option<toml::Value>,
-    args: Option<toml::Value>,
-    worktree: Option<toml::Value>,
-    each_worktree: Option<toml::Value>,
-    timeout: Option<toml::Value>,
-    at: Option<toml::Value>,
-    every: Option<toml::Value>,
-    cron: Option<toml::Value>,
-    when: Option<toml::Value>,
-    hold: Option<toml::Value>,
-    signal: Option<toml::Value>,
-    matches: Option<toml::Value>,
-    repeat: Option<toml::Value>,
-}
-
-impl<'de> Deserialize<'de> for ProjectTask {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Self, D::Error> {
-        let value = toml::Value::deserialize(deserializer)?;
-        let toml::Value::Table(mut table) = value else {
-            return Ok(Self::default());
-        };
-        Ok(Self {
-            command: table.remove("command"),
-            kind: table.remove("kind"),
-            target: table.remove("target"),
-            args: table.remove("args"),
-            worktree: table.remove("worktree"),
-            each_worktree: table.remove("each-worktree"),
-            timeout: table.remove("timeout"),
-            at: table.remove("at"),
-            every: table.remove("every"),
-            cron: table.remove("cron"),
-            when: table.remove("when"),
-            hold: table.remove("for"),
-            signal: table.remove("signal"),
-            matches: table.remove("match"),
-            repeat: table.remove("repeat"),
-        })
-    }
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum WorkflowSurface {
-    Files(BTreeMap<String, String>),
-    Unreadable(&'static str),
-}
-
-#[derive(Serialize)]
-struct ExecutableSurface<'a> {
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    lsp_servers: Vec<ExecutableLspServer<'a>>,
-    agents: Vec<ExecutableAgent<'a>>,
-    profiles: [(); 0],
-    teams: [(); 0],
-    tasks: Vec<ExecutableTask<'a>>,
-    hooks: [(); 0],
-    env: BTreeMap<(), ()>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    accounts: &'a RoomLogins,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    definitions: &'a BTreeMap<String, String>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    workflows: &'a BTreeMap<String, WorkflowSurface>,
-}
-
-#[derive(Serialize)]
-struct ExecutableLspServer<'a> {
-    name: &'a str,
-    command: &'a [String],
-    init_options: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    editor_check_on_save: Option<bool>,
-}
-
-#[derive(Serialize)]
-struct ExecutableAgent<'a> {
-    name: &'a str,
-    launch_command: Option<()>,
-    env: &'a BTreeMap<String, String>,
-}
-
-#[derive(Serialize)]
-struct ExecutableTask<'a> {
-    name: &'a str,
-    command: Option<&'a toml::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    kind: Option<&'a toml::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    target: Option<&'a toml::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    args: Option<&'a toml::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    worktree: Option<&'a toml::Value>,
-    #[serde(rename = "each-worktree", skip_serializing_if = "Option::is_none")]
-    each_worktree: Option<&'a toml::Value>,
-    timeout: Option<&'a toml::Value>,
-    at: Option<&'a toml::Value>,
-    every: Option<&'a toml::Value>,
-    cron: Option<&'a toml::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    when: Option<&'a toml::Value>,
-    #[serde(rename = "for", skip_serializing_if = "Option::is_none")]
-    hold: Option<&'a toml::Value>,
-    signal: Option<&'a toml::Value>,
-    #[serde(rename = "match")]
-    matches: Option<&'a toml::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    repeat: Option<&'a toml::Value>,
-}
-
-impl<'a> ExecutableSurface<'a> {
-    fn from_parts(
-        config: &'a ProjectConfig,
-        definitions: &'a BTreeMap<String, String>,
-        workflows: &'a BTreeMap<String, WorkflowSurface>,
-    ) -> Self {
-        Self {
-            lsp_servers: config
-                .lsp
-                .servers
-                .iter()
-                .map(|(name, server)| ExecutableLspServer {
-                    name,
-                    command: &server.command,
-                    editor_check_on_save: server.editor_check_on_save,
-                    init_options: server.init_options.as_ref().map(|value| {
-                        let mut value = value.clone();
-                        value.sort_all_objects();
-                        value.to_string()
-                    }),
-                })
-                .collect(),
-            agents: config
-                .agent_entries()
-                .iter()
-                .map(|a| ExecutableAgent {
-                    name: a.name.as_str(),
-                    launch_command: None,
-                    env: &a.env,
-                })
-                .collect(),
-            profiles: [],
-            teams: [],
-            tasks: config
-                .tasks
-                .iter()
-                .map(|(name, task)| ExecutableTask {
-                    name: name.as_str(),
-                    command: task.command.as_ref(),
-                    kind: task.kind.as_ref(),
-                    target: task.target.as_ref(),
-                    args: task.args.as_ref(),
-                    worktree: task.worktree.as_ref(),
-                    each_worktree: task.each_worktree.as_ref(),
-                    timeout: task.timeout.as_ref(),
-                    at: task.at.as_ref(),
-                    every: task.every.as_ref(),
-                    cron: task.cron.as_ref(),
-                    when: task.when.as_ref(),
-                    hold: task.hold.as_ref(),
-                    signal: task.signal.as_ref(),
-                    matches: task.matches.as_ref(),
-                    repeat: task.repeat.as_ref(),
-                })
-                .collect(),
-            hooks: [],
-            env: BTreeMap::new(),
-            accounts: &config.accounts,
-            definitions,
-            workflows,
-        }
-    }
-}
-
-fn surface_diff_for_record(
-    record_path: &Path,
-    record: &TrustRecord,
-    current_json: &str,
-) -> Result<Vec<SurfaceDiffEntry>> {
-    let granted =
-        parse_surface_json(&record.surface_json).map_err(|source| TrustErr::RecordSurfaceJson {
-            path: record_path.to_path_buf(),
-            source,
-        })?;
-    // surface_snapshot wrote current_json by serializing ExecutableSurface.
-    let current = parse_surface_json(current_json).expect("surface_snapshot JSON parses");
-    Ok(executable_surface_diff(&granted, &current))
-}
-
-fn parse_surface_json(json: &str) -> serde_json::Result<Value> {
-    let mut de = serde_json::Deserializer::from_str(json);
-    de.disable_recursion_limit();
-    let value = Value::deserialize(&mut de)?;
-    de.end()?;
-    Ok(value)
-}
-
-fn executable_surface_diff(granted: &Value, current: &Value) -> Vec<SurfaceDiffEntry> {
-    let mut entries = Vec::new();
-    diff_value(&mut Vec::new(), Some(granted), Some(current), &mut entries);
-    entries
-}
-
-fn diff_value(
-    path: &mut Vec<String>,
-    granted: Option<&Value>,
-    current: Option<&Value>,
-    entries: &mut Vec<SurfaceDiffEntry>,
-) {
-    match (granted, current) {
-        (Some(Value::Object(left)), Some(Value::Object(right))) => {
-            let keys: BTreeSet<_> = left.keys().chain(right.keys()).collect();
-            for key in keys {
-                path.push(key.to_owned());
-                diff_value(path, left.get(key), right.get(key), entries);
-                path.pop();
-            }
-        }
-        (Some(Value::Array(left)), Some(Value::Array(right))) => {
-            for index in 0..left.len().max(right.len()) {
-                path.push(format!("[{index}]"));
-                diff_value(path, left.get(index), right.get(index), entries);
-                path.pop();
-            }
-        }
-        (Some(left), Some(right)) if left == right => {}
-        (Some(left), Some(right)) => entries.push(SurfaceDiffEntry {
-            kind: SurfaceDiffKind::Changed,
-            path: path.clone(),
-            granted: Some(left.clone()),
-            current: Some(right.clone()),
-        }),
-        (None, Some(right)) => push_missing(path, right, SurfaceDiffKind::Added, entries),
-        (Some(left), None) => push_missing(path, left, SurfaceDiffKind::Removed, entries),
-        (None, None) => {}
-    }
-}
-
-fn push_missing(
-    path: &mut Vec<String>,
-    value: &Value,
-    kind: SurfaceDiffKind,
-    entries: &mut Vec<SurfaceDiffEntry>,
-) {
-    match value {
-        Value::Object(map) if !map.is_empty() => {
-            for (key, child) in map {
-                path.push(key.clone());
-                push_missing(path, child, kind, entries);
-                path.pop();
-            }
-        }
-        Value::Array(values) if !values.is_empty() => {
-            for (index, child) in values.iter().enumerate() {
-                path.push(format!("[{index}]"));
-                push_missing(path, child, kind, entries);
-                path.pop();
-            }
-        }
-        _ => entries.push(SurfaceDiffEntry {
-            kind,
-            path: path.clone(),
-            granted: (kind != SurfaceDiffKind::Added).then(|| value.clone()),
-            current: (kind == SurfaceDiffKind::Added).then(|| value.clone()),
-        }),
-    }
+    scan::read_repo_config_text(project_root, &rimz_home())
 }
 
 #[cfg(test)]

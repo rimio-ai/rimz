@@ -1950,7 +1950,7 @@ fn setup_config_only_writes_default_config_without_hook_or_trust_side_effects() 
     write_machine_file(&opencode_plugin.join("tui.ts"), STALE_MANAGED_SOURCE);
     write_machine_file(
         &env.project_root.join(".rimz/config.toml"),
-        "[harness]\nauto_continue = true\n",
+        "[harness]\nauto_continue = true\n\n[tasks.noop]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['true']\n",
     );
 
     let output = env

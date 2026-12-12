@@ -1141,6 +1141,11 @@ fn prompt_project_trust(project_root: &Path) {
             return;
         }
     };
+    if matches!(rimz::trust::consume_legacy_notice(project_root), Ok(true))
+        && let Err(err) = write_project_trust_notice(&[rimz::trust::LEGACY_TRUST_NOTICE])
+    {
+        tracing::warn!(error = %err, "legacy trust notice failed");
+    }
     if let Err(err) = write_project_trust_offer(&offer) {
         tracing::warn!(error = %err, "trust birth prompt render failed");
         return;

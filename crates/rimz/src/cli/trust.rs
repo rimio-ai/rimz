@@ -1,11 +1,3 @@
-//! `rimz trust` — manage project and provider folder-trust grants.
-//!
-//! Three subcommands: `status` (default), `grant`, `revoke`. Status re-hashes
-//! the live `.rimz/config.toml`, repository Markdown definitions under
-//! `.rimz/{agents,subagents,teams,traits}/*.md`, and claiming
-//! `.rimz/workflows/<name>/` folders every call, so a drifted hash surfaces as
-//! `stale` automatically — no separate sweep needed.
-
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use serde::Serialize;
@@ -14,10 +6,14 @@ use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use super::usage::UsageError;
 use super::{GlobalFlags, folder_trust};
 use crate::cli::render;
 use rimz::agents::FolderTrust;
-use rimz::trust::{self, SurfaceDiffEntry, SurfaceDiffKind, TrustReport, TrustState};
+use rimz::trust::{
+    self, ItemDiff, ItemId, ItemKind, ItemReport, ItemState, SurfaceDiffEntry, SurfaceDiffKind,
+    TrustReport, TrustState, WorkflowFileDiff,
+};
 use rimz::workspace::WorkspaceResolver;
 
 #[derive(Debug, Args)]
@@ -29,7 +25,18 @@ pub struct TrustArgs {
     json: bool,
 }
 
-/// Typed parse failure for the retired `rimz trust grant --agents` flag.
+#[cfg(test)]
+impl TrustArgs {
+    pub(super) fn grant_selector_and_harness(&self) -> Option<(Option<&str>, Option<&[String]>)> {
+        match self.command.as_ref()? {
+            TrustSubcmd::Grant {
+                selector, agents, ..
+            } => Some((selector.as_deref(), agents.as_deref())),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct RetiredAgentsFlagErr;
 
@@ -41,17 +48,19 @@ impl std::fmt::Display for RetiredAgentsFlagErr {
 
 impl std::error::Error for RetiredAgentsFlagErr {}
 
-/// Clap value parser for the hidden retired `--agents` flag on `rimz trust grant`.
 fn parse_retired_agents_flag(_raw: &str) -> std::result::Result<String, RetiredAgentsFlagErr> {
     Err(RetiredAgentsFlagErr)
 }
 
 #[derive(Debug, Subcommand)]
 enum TrustSubcmd {
-    /// Show the trust state for the current workspace.
+    /// Show the trust state for the current workspace and its items.
     Status,
-    /// Pin the current executable-surface hash as trusted.
+    /// Grant trust for all pending project items, or for one item.
     Grant {
+        /// Optional item selector (`<kind>:<name>`) to grant by itself.
+        #[arg(value_name = "ITEM", conflicts_with = "empty_dir")]
+        selector: Option<String>,
         /// Grant only machine-wide empty-directory folder trust, not project trust.
         #[arg(long)]
         empty_dir: bool,
@@ -60,7 +69,7 @@ enum TrustSubcmd {
             id = "harness",
             long = "harness",
             value_name = "HARNESS",
-            num_args = 0..,
+            num_args = 0..=1,
             value_delimiter = ',',
             action = clap::ArgAction::Append
         )]
@@ -78,8 +87,22 @@ enum TrustSubcmd {
         )]
         _retired_agents: Option<Vec<String>>,
     },
-    /// Drop the trust grant; the next read of the project executable surface is untrusted.
-    Revoke,
+    /// Revoke trust for all project items, or for one item.
+    Revoke {
+        /// Optional item selector (`<kind>:<name>`) to revoke by itself.
+        #[arg(value_name = "ITEM")]
+        selector: Option<String>,
+    },
+}
+
+fn parse_selector(raw: Option<&str>) -> Result<Option<ItemId>> {
+    match raw {
+        Some(text) => text
+            .parse::<ItemId>()
+            .map(Some)
+            .map_err(|err| UsageError::new(err.to_string()).into()),
+        None => Ok(None),
+    }
 }
 
 pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
@@ -92,26 +115,48 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
     {
         return grant_empty_dir(agents.as_deref(), args.json);
     }
+    let parsed_selector = match &command {
+        TrustSubcmd::Status => None,
+        TrustSubcmd::Grant { selector, .. } | TrustSubcmd::Revoke { selector } => {
+            parse_selector(selector.as_deref())?
+        }
+    };
     let workspace = WorkspaceResolver::resolve(".", globals.root.clone())
         .context("resolving current workspace")?;
-    let report = match &command {
-        TrustSubcmd::Status => {
-            trust::status(&workspace.project_root).context("reading trust state")?
+    let mut legacy_notice = false;
+    let report = match (&command, parsed_selector.as_ref()) {
+        (TrustSubcmd::Status, _) => {
+            let report = trust::status(&workspace.project_root).context("reading trust state")?;
+            if report.legacy_notice_due {
+                legacy_notice = trust::consume_legacy_notice(&workspace.project_root)
+                    .context("clearing legacy trust record")?;
+            }
+            report
         }
-        TrustSubcmd::Grant { .. } => {
+        (TrustSubcmd::Grant { .. }, Some(item_id)) => {
+            trust::clear_folder_trust_dismissal(&workspace.project_root)
+                .context("clearing folder-trust decline")?;
+            trust::grant_item(&workspace.project_root, item_id).context("granting item trust")?
+        }
+        (TrustSubcmd::Grant { .. }, None) => {
             trust::clear_folder_trust_dismissal(&workspace.project_root)
                 .context("clearing folder-trust decline")?;
             trust::grant(&workspace.project_root).context("granting trust")?
         }
-        TrustSubcmd::Revoke => trust::revoke(&workspace.project_root).context("revoking trust")?,
+        (TrustSubcmd::Revoke { .. }, Some(item_id)) => {
+            trust::revoke_item(&workspace.project_root, item_id).context("revoking item trust")?
+        }
+        (TrustSubcmd::Revoke { .. }, None) => {
+            trust::revoke(&workspace.project_root).context("revoking trust")?
+        }
     };
     let warnings = if matches!(command, TrustSubcmd::Status | TrustSubcmd::Grant { .. }) {
-        collect_project_warnings(&report)
+        collect_project_warnings(&report, legacy_notice)
     } else {
         Vec::new()
     };
     let mut stopped_lsp = Vec::new();
-    if matches!(command, TrustSubcmd::Revoke) {
+    if matches!(command, TrustSubcmd::Revoke { .. }) {
         match reconcile_revoked_lsp(&workspace) {
             Ok(reconciled) => {
                 for warning in reconciled.warnings {
@@ -224,7 +269,7 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
         for warning in &warnings {
             writeln!(render::err(), "warning: {warning}")?;
         }
-        print_json_report(&report, &rows, &empty_dir, &stopped_lsp)?;
+        print_json_report(&report, &rows, &empty_dir, &stopped_lsp, &warnings)?;
     } else {
         print_agent_report(&rows)?;
         print_empty_dir_report(&empty_dir, &rimz::disk::paths::empty_dir_root())?;
@@ -268,7 +313,6 @@ fn grant_empty_dir(kinds: Option<&[String]>, json: bool) -> Result<()> {
         .collect();
     folder_trust::preview_empty_dir(&selected, "rimz trust grant --empty-dir")?;
     succeeded &= folder_trust::grant_empty_dir(&selected, "trust", "rimz trust grant --empty-dir")?;
-    // The bulk form skips an account it cannot grant; a kind named in `--harness` must be granted.
     succeeded &= kinds.is_empty() || !selected.iter().any(|entry| entry.exact_key);
     let rows = collect_empty_dir()?;
     if json {
@@ -293,6 +337,21 @@ struct StoppedLspJson {
 }
 
 #[derive(Serialize)]
+struct ItemReportJson<'a> {
+    id: String,
+    kind: ItemKind,
+    name: &'a str,
+    state: ItemState,
+    current_digest: Option<&'a str>,
+    granted_digest: Option<&'a str>,
+    granted_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diff: Option<&'a ItemDiff>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
+}
+
+#[derive(Serialize)]
 struct ReportJson<'a> {
     agents: Vec<folder_trust::Row>,
     empty_dir: Vec<folder_trust::Row>,
@@ -300,15 +359,14 @@ struct ReportJson<'a> {
     workspace_id: &'a str,
     project_root: String,
     config_path: String,
-    record_path: String,
+    record_dir: String,
     definitions: &'a [String],
     workflows: &'a [String],
+    items: Vec<ItemReportJson<'a>>,
+    warnings: &'a [String],
     #[serde(skip_serializing_if = "Vec::is_empty")]
     stopped_lsp_servers: Vec<StoppedLspJson>,
-    current_hash: Option<&'a str>,
-    granted_hash: Option<&'a str>,
     granted_at: Option<String>,
-    surface_diff: Option<&'a [SurfaceDiffEntry]>,
 }
 
 fn reconcile_revoked_lsp(
@@ -333,7 +391,23 @@ fn print_json_report(
     rows: &[rimz::agents::FolderTrustRow],
     empty_dir: &[rimz::agents::empty_dir::AccountRow],
     stopped_lsp: &[rimz::lsp::reconcile::ReconciledBroker],
+    warnings: &[String],
 ) -> Result<()> {
+    let items = report
+        .items
+        .iter()
+        .map(|item| ItemReportJson {
+            id: item.id.selector(),
+            kind: item.id.kind,
+            name: item.id.name.as_str(),
+            state: item.state,
+            current_digest: item.current_digest.as_deref(),
+            granted_digest: item.granted_digest.as_deref(),
+            granted_at: item.granted_at.map(|t| t.to_string()),
+            diff: item.diff.as_ref(),
+            reason: item.reason.as_deref(),
+        })
+        .collect();
     render::json_pretty(&ReportJson {
         agents: rows.iter().map(folder_trust::Row::from).collect(),
         empty_dir: empty_dir
@@ -344,9 +418,11 @@ fn print_json_report(
         workspace_id: report.workspace_id.as_str(),
         project_root: report.project_root.display().to_string(),
         config_path: report.config_path.display().to_string(),
-        record_path: report.record_path.display().to_string(),
+        record_dir: report.record_dir.display().to_string(),
         definitions: &report.definitions,
         workflows: &report.workflows,
+        items,
+        warnings,
         stopped_lsp_servers: stopped_lsp
             .iter()
             .map(|broker| StoppedLspJson {
@@ -354,10 +430,7 @@ fn print_json_report(
                 root: broker.root.display().to_string(),
             })
             .collect(),
-        current_hash: report.current_hash.as_deref(),
-        granted_hash: report.granted_hash.as_deref(),
         granted_at: report.granted_at.map(|t| t.to_string()),
-        surface_diff: report.surface_diff.as_deref(),
     })
 }
 
@@ -392,8 +465,8 @@ fn print_project_report(
         );
     }
     kv.push(
-        "record path",
-        render::cell(report.record_path.display().to_string()),
+        "record dir",
+        render::cell(report.record_dir.display().to_string()),
     );
     if !report.definitions.is_empty() {
         kv.push(
@@ -427,27 +500,12 @@ fn print_project_report(
             .join(", ");
         kv.push("stopped lsp", render::cell(names));
     }
-    if let Some(hash) = &report.current_hash {
-        kv.push(
-            "current hash",
-            render::cell(hash.as_str()).fg(render::palette::body()),
-        );
-    }
-    if let Some(hash) = &report.granted_hash {
-        kv.push(
-            "granted hash",
-            render::cell(hash.as_str()).fg(render::palette::body()),
-        );
-    }
     if let Some(at) = report.granted_at {
         kv.push("granted at", render::cell(at.to_string()));
     }
     kv.render(&mut out)?;
-    render_surface_diff(
-        &mut out,
-        report.surface_diff.as_deref(),
-        render::terminal_columns(100),
-    )?;
+    let width = render::terminal_columns(100);
+    render_items(&mut out, &report.items, width)?;
     if !warnings.is_empty() {
         writeln!(out, "  warnings:")?;
         for warning in warnings {
@@ -461,26 +519,155 @@ fn print_project_report(
     Ok(())
 }
 
-fn collect_project_warnings(report: &TrustReport) -> Vec<String> {
+fn render_items(out: &mut impl Write, items: &[ItemReport], width: usize) -> io::Result<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    writeln!(
+        out,
+        "  {}:",
+        render::paint(render::palette::muted(), "items")
+    )?;
+    for item in items {
+        let selector = item.id.display_escaped();
+        let state = render::paint(render::status::trust_item(item.state), item.state.as_str());
+        if let Some(reason) = &item.reason {
+            writeln!(
+                out,
+                "    {selector}  {state} — {}",
+                rimz::packs::one_line(reason),
+            )?;
+        } else {
+            writeln!(out, "    {selector}  {state}")?;
+        }
+        if let Some(diff) = &item.diff {
+            render_item_diff(out, diff, width)?;
+        }
+    }
+    Ok(())
+}
+
+fn render_item_diff(out: &mut impl Write, diff: &ItemDiff, width: usize) -> io::Result<()> {
+    match diff {
+        ItemDiff::Config { entries } => render_surface_diff_entries(out, entries, width),
+        ItemDiff::Text { granted, current } => render_text_diff(out, granted, current),
+        ItemDiff::Workflow { files } => render_workflow_diff(out, files),
+        ItemDiff::Message { detail } => {
+            writeln!(out, "      {}", rimz::packs::one_line(detail))
+        }
+    }
+}
+
+fn render_text_diff(out: &mut impl Write, granted: &str, current: &str) -> io::Result<()> {
+    let diff = TextDiff::from_lines(granted, current);
+    for change in diff.iter_all_changes() {
+        let text = rimz::packs::one_line(change.value().trim_end_matches(['\r', '\n']));
+        match change.tag() {
+            ChangeTag::Delete => {
+                writeln!(
+                    out,
+                    "      {}",
+                    render::paint(render::palette::alarm(), &format!("- {text}")),
+                )?;
+            }
+            ChangeTag::Insert => {
+                writeln!(
+                    out,
+                    "      {}",
+                    render::paint(render::palette::good(), &format!("+ {text}")),
+                )?;
+            }
+            ChangeTag::Equal => {}
+        }
+    }
+    Ok(())
+}
+
+fn render_workflow_diff(out: &mut impl Write, files: &[WorkflowFileDiff]) -> io::Result<()> {
+    for file in files {
+        let path = rimz::packs::one_line(&file.path);
+        let suffix = file
+            .note
+            .as_deref()
+            .map(|note| format!(" ({})", rimz::packs::one_line(note)))
+            .unwrap_or_default();
+        match file.change {
+            SurfaceDiffKind::Added => {
+                writeln!(
+                    out,
+                    "      {}",
+                    render::paint(render::palette::good(), &format!("+ {path}{suffix}")),
+                )?;
+            }
+            SurfaceDiffKind::Removed => {
+                writeln!(
+                    out,
+                    "      {}",
+                    render::paint(render::palette::alarm(), &format!("- {path}{suffix}")),
+                )?;
+            }
+            SurfaceDiffKind::Changed => {
+                writeln!(
+                    out,
+                    "      {} {}{suffix}",
+                    render::paint(render::palette::warn(), "~"),
+                    render::paint(render::palette::body().bold(), &path),
+                )?;
+                if let (Some(granted), Some(current)) =
+                    (file.granted.as_deref(), file.current.as_deref())
+                {
+                    render_text_diff(out, granted, current)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn push_unique_warning(warnings: &mut Vec<String>, warning: String) {
+    if !warnings.iter().any(|existing| existing == &warning) {
+        warnings.push(warning);
+    }
+}
+
+fn collect_project_warnings(report: &TrustReport, legacy_notice: bool) -> Vec<String> {
     let mut warnings = Vec::new();
+    if legacy_notice {
+        push_unique_warning(&mut warnings, trust::LEGACY_TRUST_NOTICE.to_owned());
+    }
+    for warning in &report.warnings {
+        push_unique_warning(&mut warnings, warning.clone());
+    }
     for notice in rimz::config::project_key_notices(&report.project_root) {
-        warnings.push(notice.to_string());
+        push_unique_warning(&mut warnings, notice.to_string());
     }
-    let task_failures = rimz::config::effective::project_task_failures(
-        &report.project_root,
-        &rimz::disk::paths::rimz_home(),
-    );
-    if let Some(detail) = task_failures.load_error {
-        warnings.push(format!("tasks: {detail}"));
-    }
-    for (name, reason) in task_failures.refused_rows {
-        warnings.push(format!(
-            "task `{}` refused: {reason}",
-            rimz::packs::one_line(&name),
-        ));
+    let config_unreadable = report
+        .unreadable_files
+        .iter()
+        .any(|file| file.path == report.config_path);
+    if !config_unreadable {
+        let task_failures = rimz::config::effective::project_task_failures(
+            &report.project_root,
+            &rimz::disk::paths::rimz_home(),
+        );
+        if let Some(detail) = task_failures.load_error {
+            push_unique_warning(&mut warnings, format!("tasks: {detail}"));
+        }
+        for (name, reason) in task_failures.refused_rows {
+            push_unique_warning(
+                &mut warnings,
+                format!("task `{}` refused: {reason}", rimz::packs::one_line(&name)),
+            );
+        }
     }
     for file in &report.unreadable_files {
-        warnings.push(file.to_string());
+        if file.path == report.config_path {
+            continue;
+        }
+        let rendered = file.to_string();
+        if !warnings.iter().any(|existing| existing.contains(&rendered)) {
+            push_unique_warning(&mut warnings, rendered);
+        }
     }
     warnings
 }
@@ -490,7 +677,7 @@ fn trust_banner(state: TrustState) -> &'static str {
         TrustState::NoConfig => "no project config",
         TrustState::Untrusted => "untrusted",
         TrustState::Trusted => "trusted",
-        TrustState::Stale => "stale — executable surface changed since last grant",
+        TrustState::Stale => "stale — project items changed since last grant",
     }
 }
 
@@ -537,9 +724,6 @@ fn print_folder_trust_row(
     )
 }
 
-/// Re-pin trust after a project mutation this command performed itself.
-/// Returns true when the pre-mutation state proves the delta is the user's own
-/// edit and the grant was re-pinned; false leaves review to the caller.
 pub(crate) fn regrant_own_mutation(project_root: &Path, pre_state: TrustState) -> Result<bool> {
     if !matches!(pre_state, TrustState::Trusted | TrustState::NoConfig) {
         return Ok(false);
@@ -548,11 +732,14 @@ pub(crate) fn regrant_own_mutation(project_root: &Path, pre_state: TrustState) -
     Ok(granted.state == TrustState::Trusted)
 }
 
-/// Show the executable-surface change on stderr and offer to grant it inline.
-/// Returns whether the project is trusted when the offer finishes.
 pub(crate) fn offer_inline_grant(project_root: &Path, question: &str) -> Result<bool> {
     let report = trust::status(project_root).context("reading trust state")?;
+    let legacy_notice = report.legacy_notice_due
+        && trust::consume_legacy_notice(project_root).context("clearing legacy trust record")?;
     let mut out = render::err();
+    if legacy_notice {
+        writeln!(out, "{}", trust::LEGACY_TRUST_NOTICE)?;
+    }
     writeln!(
         out,
         "{} {}",
@@ -569,25 +756,13 @@ pub(crate) fn offer_inline_grant(project_root: &Path, question: &str) -> Result<
             render::home_relative(&report.config_path.display().to_string())
         )?;
     }
-    if !report.definitions.is_empty() {
-        writeln!(
-            out,
-            "  definitions: {}",
-            render::one_line_list(&report.definitions)
-        )?;
-    }
-    if !report.workflows.is_empty() {
-        writeln!(
-            out,
-            "  workflows: {}",
-            render::one_line_list(&report.workflows)
-        )?;
-    }
-    render_surface_diff(
-        &mut out,
-        report.surface_diff.as_deref(),
-        render::terminal_columns(100),
-    )?;
+    let pending: Vec<ItemReport> = report
+        .items
+        .iter()
+        .filter(|item| item.state != ItemState::Granted)
+        .cloned()
+        .collect();
+    render_items(&mut out, &pending, render::terminal_columns(100))?;
     drop(out);
 
     if report.state == TrustState::Trusted {
@@ -610,21 +785,13 @@ pub(crate) fn offer_inline_grant(project_root: &Path, question: &str) -> Result<
     Ok(true)
 }
 
-fn render_surface_diff(
+fn render_surface_diff_entries(
     out: &mut impl Write,
-    entries: Option<&[SurfaceDiffEntry]>,
+    entries: &[SurfaceDiffEntry],
     width: usize,
 ) -> io::Result<()> {
-    let Some(entries) = entries else {
-        return Ok(());
-    };
-    writeln!(
-        out,
-        "  {}",
-        render::paint(render::palette::muted(), "surface diff:")
-    )?;
     if entries.is_empty() {
-        writeln!(out, "    no field changes")
+        writeln!(out, "      no field changes")
     } else {
         for entry in entries {
             let path = rimz::packs::one_line(&format_diff_path(&entry.path));
@@ -632,7 +799,7 @@ fn render_surface_diff(
                 SurfaceDiffKind::Added => {
                     writeln!(
                         out,
-                        "    {}",
+                        "      {}",
                         render::paint(render::palette::good(), &format!("+ {path}"))
                     )?;
                     write_block(
@@ -646,7 +813,7 @@ fn render_surface_diff(
                 SurfaceDiffKind::Removed => {
                     writeln!(
                         out,
-                        "    {}",
+                        "      {}",
                         render::paint(render::palette::alarm(), &format!("- {path}"))
                     )?;
                     write_block(
@@ -660,7 +827,7 @@ fn render_surface_diff(
                 SurfaceDiffKind::Changed => {
                     writeln!(
                         out,
-                        "    {} {}",
+                        "      {} {}",
                         render::paint(render::palette::warn(), "~"),
                         render::paint(render::palette::body().bold(), &path)
                     )?;
@@ -763,8 +930,6 @@ fn block_tokens(spans: &[Span]) -> Vec<BlockToken> {
                     tokens.push(BlockToken::Word(std::mem::take(&mut word)));
                 }
             } else {
-                // Diff values are repository text, so no character but a line break reaches
-                // the terminal raw.
                 let shown = rimz::packs::one_line(ch.encode_utf8(&mut [0; 4]));
                 if let Some(last) = word.last_mut()
                     && last.emphasized == span.emphasized
@@ -854,12 +1019,16 @@ fn write_block(
     spans: &[Span],
     width: usize,
 ) -> io::Result<()> {
-    const FIRST_PREFIX: &str = "      - ";
-    const CONTINUATION_PREFIX: &str = "        ";
+    const FIRST_PREFIX: &str = "        - ";
+    const CONTINUATION_PREFIX: &str = "          ";
     let content_width = width.saturating_sub(FIRST_PREFIX.width()).max(1);
     for (index, line) in wrap_block(spans, content_width).into_iter().enumerate() {
         if index == 0 {
-            write!(out, "      {}", render::paint(style, &format!("{sigil} ")))?;
+            write!(
+                out,
+                "        {}",
+                render::paint(style, &format!("{sigil} "))
+            )?;
         } else {
             write!(out, "{CONTINUATION_PREFIX}")?;
         }
@@ -885,7 +1054,7 @@ fn format_diff_path(path: &[String]) -> String {
         }
     }
     if rendered.is_empty() {
-        "(root)".to_owned()
+        "(value)".to_owned()
     } else {
         rendered
     }
@@ -894,6 +1063,7 @@ fn format_diff_path(path: &[String]) -> String {
 fn format_diff_value(value: Option<&serde_json::Value>) -> String {
     match value {
         Some(serde_json::Value::String(value)) => value.clone(),
+        // Valid serde_json::Value instances always serialize to JSON.
         Some(value) => serde_json::to_string(value).expect("diff value serializes"),
         None => "null".to_owned(),
     }
@@ -905,14 +1075,14 @@ mod tests {
 
     fn render_stripped(entries: &[SurfaceDiffEntry], width: usize) -> String {
         let mut out = anstream::StripStream::new(Vec::new());
-        render_surface_diff(&mut out, Some(entries), width).expect("render surface diff");
+        render_surface_diff_entries(&mut out, entries, width).expect("render surface diff");
         String::from_utf8(out.into_inner()).expect("utf-8")
     }
 
     fn changed_string(old: &str, new: &str) -> SurfaceDiffEntry {
         SurfaceDiffEntry {
             kind: SurfaceDiffKind::Changed,
-            path: vec!["tasks".to_owned(), "[2]".to_owned(), "prompt".to_owned()],
+            path: vec!["prompt".to_owned()],
             granted: Some(serde_json::json!(old)),
             current: Some(serde_json::json!(new)),
         }
@@ -923,9 +1093,9 @@ mod tests {
         let entry = changed_string("Repair the old prompt.", "Repair the new prompt.");
         let rendered = render_stripped(&[entry], 100);
 
-        assert!(rendered.contains("    ~ tasks[2].prompt\n"));
-        assert!(rendered.contains("      - Repair the old prompt.\n"));
-        assert!(rendered.contains("      + Repair the new prompt.\n"));
+        assert!(rendered.contains("      ~ prompt\n"));
+        assert!(rendered.contains("        - Repair the old prompt.\n"));
+        assert!(rendered.contains("        + Repair the new prompt.\n"));
     }
 
     #[test]
@@ -934,14 +1104,14 @@ mod tests {
             "Repair the scheduled repository sync and rerun every required check.",
             "Repair the scheduled repository sync, preserve intent, and rerun every required check.",
         );
-        let rendered = render_stripped(&[entry], 32);
+        let rendered = render_stripped(&[entry], 34);
 
         assert!(
-            rendered.lines().all(|line| line.width() <= 32),
+            rendered.lines().all(|line| line.width() <= 34),
             "rendered lines stay within the requested width:\n{rendered}"
         );
         assert!(
-            rendered.lines().any(|line| line.starts_with("        ")),
+            rendered.lines().any(|line| line.starts_with("          ")),
             "wrapped lines carry the hanging indent:\n{rendered}"
         );
 
@@ -951,18 +1121,18 @@ mod tests {
             '-',
             render::palette::alarm(),
             &[Span::plain("first line\nsecond line".to_owned())],
-            32,
+            34,
         )
         .expect("render multiline block");
         let multiline = String::from_utf8(out.into_inner()).expect("utf-8");
-        assert_eq!(multiline, "      - first line\n        second line\n");
+        assert_eq!(multiline, "        - first line\n          second line\n");
     }
 
     #[test]
     fn word_changes_are_bold_without_emphasizing_the_shared_prefix() {
         let entry = changed_string("shared old tail", "shared new tail");
         let mut out = Vec::new();
-        render_surface_diff(&mut out, Some(&[entry]), 100).expect("render styled diff");
+        render_surface_diff_entries(&mut out, &[entry], 100).expect("render styled diff");
         let rendered = String::from_utf8(out).expect("utf-8");
 
         assert!(rendered.contains(&render::paint(render::palette::alarm(), "shared ")));
@@ -976,29 +1146,29 @@ mod tests {
         let entries = [
             SurfaceDiffEntry {
                 kind: SurfaceDiffKind::Added,
-                path: vec!["tasks".to_owned(), "[1]".to_owned(), "prompt".to_owned()],
+                path: vec!["prompt".to_owned()],
                 granted: None,
                 current: Some(serde_json::json!("new task")),
             },
             SurfaceDiffEntry {
                 kind: SurfaceDiffKind::Removed,
-                path: vec!["env".to_owned(), "OLD".to_owned()],
+                path: vec!["OLD".to_owned()],
                 granted: Some(serde_json::json!({"enabled": false})),
                 current: None,
             },
             SurfaceDiffEntry {
                 kind: SurfaceDiffKind::Changed,
-                path: vec!["hooks".to_owned(), "[0]".to_owned(), "args".to_owned()],
+                path: vec!["args".to_owned()],
                 granted: Some(serde_json::json!(["old", 1])),
                 current: Some(serde_json::json!(["new", 2])),
             },
         ];
         let rendered = render_stripped(&entries, 100);
 
-        assert!(rendered.contains("    + tasks[1].prompt\n      + new task\n"));
-        assert!(rendered.contains("    - env.OLD\n      - {\"enabled\":false}\n"));
-        assert!(rendered.contains("    ~ hooks[0].args\n      - [\"old\",1]\n"));
-        assert!(rendered.contains("      + [\"new\",2]\n"));
+        assert!(rendered.contains("      + prompt\n        + new task\n"));
+        assert!(rendered.contains("      - OLD\n        - {\"enabled\":false}\n"));
+        assert!(rendered.contains("      ~ args\n        - [\"old\",1]\n"));
+        assert!(rendered.contains("        + [\"new\",2]\n"));
     }
 
     #[test]
@@ -1006,17 +1176,13 @@ mod tests {
         let entries = [
             SurfaceDiffEntry {
                 kind: SurfaceDiffKind::Changed,
-                path: vec![
-                    "lsp_servers".to_owned(),
-                    "[0]".to_owned(),
-                    "name".to_owned(),
-                ],
+                path: vec!["command".to_owned(), "[0]".to_owned()],
                 granted: Some(serde_json::json!("rust")),
                 current: Some(serde_json::json!("\u{1b}]0;pwned\u{7}x")),
             },
             SurfaceDiffEntry {
                 kind: SurfaceDiffKind::Added,
-                path: vec!["env".to_owned(), "K\u{1b}[2J".to_owned()],
+                path: vec!["K\u{1b}[2J".to_owned()],
                 granted: None,
                 current: Some(serde_json::json!("first\u{9b}line\nsecond line")),
             },
@@ -1024,25 +1190,49 @@ mod tests {
         assert_eq!(
             render_stripped(&entries, 100),
             concat!(
-                "  surface diff:\n",
-                "    ~ lsp_servers[0].name\n",
-                "      - rust\n",
-                r"      + \u{1b}]0;pwned\u{7}x",
+                "      ~ command[0]\n",
+                "        - rust\n",
+                r"        + \u{1b}]0;pwned\u{7}x",
                 "\n",
-                r"    + env.K\u{1b}[2J",
+                r"      + K\u{1b}[2J",
                 "\n",
-                r"      + first\u{9b}line",
+                r"        + first\u{9b}line",
                 "\n",
-                "        second line\n",
+                "          second line\n",
             )
         );
     }
 
     #[test]
     fn empty_surface_diff_reports_no_field_changes() {
-        assert_eq!(
-            render_stripped(&[], 100),
-            "  surface diff:\n    no field changes\n"
+        assert_eq!(render_stripped(&[], 100), "      no field changes\n");
+    }
+
+    #[test]
+    fn item_rendering_escapes_hostile_names_and_text_diff_lines() {
+        let item = ItemReport {
+            id: ItemId::new(ItemKind::Agent, "bad\x1b[31m\nname"),
+            state: ItemState::Changed,
+            current_digest: Some("sha256:new".to_owned()),
+            granted_digest: Some("sha256:old".to_owned()),
+            granted_at: None,
+            diff: Some(ItemDiff::Text {
+                granted: "old\x1b[2Jline\n".to_owned(),
+                current: "new\x07line\n".to_owned(),
+            }),
+            reason: None,
+            source_path: None,
+        };
+        let mut out = anstream::StripStream::new(Vec::new());
+        render_items(&mut out, &[item], 100).expect("render items");
+        let rendered = String::from_utf8(out.into_inner()).expect("utf-8");
+        assert!(!rendered.contains('\x1b'), "{rendered:?}");
+        assert!(!rendered.contains('\x07'), "{rendered:?}");
+        assert!(
+            rendered.contains(r"agent:bad\u{1b}[31m\nname"),
+            "{rendered}"
         );
+        assert!(rendered.contains(r"- old\u{1b}[2Jline"), "{rendered}");
+        assert!(rendered.contains(r"+ new\u{7}line"), "{rendered}");
     }
 }
