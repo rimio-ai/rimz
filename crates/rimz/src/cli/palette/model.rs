@@ -1779,24 +1779,27 @@ impl PaletteState {
         key: &PreviewKey,
         seats: &[String],
     ) -> HashMap<String, Vec<crate::cli::agents_cmd::draft::PreviewWarning>> {
-        if self.preview.active_key.as_ref() != Some(key) {
+        if seats.is_empty() || self.preview.active_key.as_ref() != Some(key) {
             return HashMap::new();
         }
-        seats
-            .iter()
-            .filter_map(|role| {
-                let res = self.preview.seat_results.get(role)?;
-                if res.key != *key {
-                    return None;
+        let mut shown = HashMap::with_capacity(seats.len());
+        for role in seats {
+            let Some(res) = self.preview.seat_results.get(role) else {
+                return HashMap::new();
+            };
+            if res.key != *key {
+                return HashMap::new();
+            }
+            match &res.outcome {
+                PreviewOutcome::Resolved(preview) => {
+                    shown.insert(role.clone(), preview.warnings.clone());
                 }
-                match &res.outcome {
-                    PreviewOutcome::Resolved(preview) => {
-                        Some((role.clone(), preview.warnings.clone()))
-                    }
-                    PreviewOutcome::Refused(_) | PreviewOutcome::Failed { .. } => None,
+                PreviewOutcome::Refused(_) | PreviewOutcome::Failed { .. } => {
+                    return HashMap::new();
                 }
-            })
-            .collect()
+            }
+        }
+        shown
     }
 
     pub(super) fn request_launch(&mut self, now: Instant) -> RevalidationDecision {
@@ -1932,15 +1935,23 @@ impl PaletteState {
         };
         let elapsed = now.saturating_duration_since(check.started_at);
         if elapsed >= REVALIDATION_TIMEOUT {
-            let launch = self
+            let check = self
                 .revalidation
                 .take()
-                .expect("revalidation present right after check")
-                .launch;
+                .expect("revalidation present right after check");
             self.close_takeover();
             self.field = None;
             self.new_warning_ack = None;
-            return RevalidationTick::TimedOut(launch);
+            let any_refused = check.expected_seats.iter().any(|seat| {
+                matches!(
+                    check.collected_seats.get(seat),
+                    Some(PreviewOutcome::Refused(_))
+                )
+            });
+            if any_refused {
+                return RevalidationTick::Redraw;
+            }
+            return RevalidationTick::TimedOut(check.launch);
         }
         let tick_nanos = crate::cli::spinner::SPINNER_TICK.as_nanos().max(1);
         let spinner_len = crate::cli::spinner::SPINNER_FRAMES.len();

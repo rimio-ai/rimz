@@ -19473,6 +19473,191 @@ fn team_enter_revalidation_checks_all_seats_as_one_and_stops_once_on_new_warning
 }
 
 #[test]
+fn team_revalidation_does_not_treat_unshown_partial_seat_warnings_as_already_shown() {
+    use std::time::{Duration, Instant};
+
+    use rimz::agents::TierSkipReason;
+    use rimz::ids::LoginKey;
+
+    use super::model::{PreviewApplyOutcome, RevalidationDecision};
+    use crate::cli::agents_cmd::draft::PreviewWarning;
+
+    let mut s = setup();
+    s.teams = vec![forge_team_spec()];
+    let mut state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(s);
+    press_text(&mut state, "forge");
+
+    let t0 = Instant::now();
+    let reqs = state.preview_requests_needed();
+    assert_eq!(reqs.len(), 3);
+    state.sync_preview_key(Some(reqs[0].key.clone()), t0);
+
+    let mut warned_scout =
+        fixtures::minimal_resolution_preview("codex", Some("astra"), Some("high"));
+    warned_scout
+        .warnings
+        .push(PreviewWarning::AccountUnavailable {
+            login: "codex@rimio".parse::<LoginKey>().unwrap(),
+            reason: TierSkipReason::LoggedOut,
+            checked_at: None,
+        });
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: reqs[1].key.clone(),
+        seat: reqs[1].seat.clone(),
+        outcome: PreviewOutcome::resolved(warned_scout.clone()),
+        resolved_at: t0,
+    });
+
+    let before_enter =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        !before_enter.contains("logged out"),
+        "partial team preview must not render seat warnings:\n{before_enter}"
+    );
+
+    let check_reqs = match state.request_launch(t0 + Duration::from_secs(1)) {
+        RevalidationDecision::Check(reqs) => reqs,
+        other => panic!("partial team preview must recheck all seats, got {other:?}"),
+    };
+    for req in [&check_reqs[0], &check_reqs[2]] {
+        assert_eq!(
+            state.apply_preview_result_checked(super::new_draft::PreviewResult {
+                key: req.key.clone(),
+                seat: req.seat.clone(),
+                outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+                    "claude",
+                    Some("opus"),
+                    Some("high"),
+                )),
+                resolved_at: t0 + Duration::from_secs(2),
+            }),
+            PreviewApplyOutcome::Updated
+        );
+    }
+    let last = state.apply_preview_result_checked(super::new_draft::PreviewResult {
+        key: check_reqs[1].key.clone(),
+        seat: check_reqs[1].seat.clone(),
+        outcome: PreviewOutcome::resolved(warned_scout.clone()),
+        resolved_at: t0 + Duration::from_secs(2),
+    });
+    assert_eq!(
+        last,
+        PreviewApplyOutcome::Updated,
+        "warning never shown on the form must stop launch as new since you looked"
+    );
+    let notice = state.active_notice().expect("new team warning notice");
+    assert_eq!(notice.tone, NoticeTone::Warn);
+    assert_eq!(
+        notice.text,
+        "new since you looked: @scout: codex@rimio is logged out"
+    );
+
+    let mut failed_sibling = PaletteState::new(Mode::New, None, "rimz-7552").with_launch({
+        let mut s2 = setup();
+        s2.teams = vec![forge_team_spec()];
+        s2
+    });
+    press_text(&mut failed_sibling, "forge");
+    let reqs2 = failed_sibling.preview_requests_needed();
+    failed_sibling.sync_preview_key(Some(reqs2[0].key.clone()), t0);
+    failed_sibling.apply_preview_result(super::new_draft::PreviewResult {
+        key: reqs2[0].key.clone(),
+        seat: reqs2[0].seat.clone(),
+        outcome: PreviewOutcome::Failed {
+            reason: "accounts cache unreadable".to_owned(),
+            detail: None,
+        },
+        resolved_at: t0,
+    });
+    failed_sibling.apply_preview_result(super::new_draft::PreviewResult {
+        key: reqs2[1].key.clone(),
+        seat: reqs2[1].seat.clone(),
+        outcome: PreviewOutcome::resolved(warned_scout.clone()),
+        resolved_at: t0,
+    });
+    failed_sibling.apply_preview_result(super::new_draft::PreviewResult {
+        key: reqs2[2].key.clone(),
+        seat: reqs2[2].seat.clone(),
+        outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "claude",
+            Some("opus"),
+            Some("high"),
+        )),
+        resolved_at: t0,
+    });
+    let check_reqs2 = match failed_sibling.request_launch(t0 + Duration::from_secs(1)) {
+        RevalidationDecision::Check(reqs) => reqs,
+        other => panic!("errored team preview must recheck, got {other:?}"),
+    };
+    for req in [&check_reqs2[0], &check_reqs2[2]] {
+        let _ = failed_sibling.apply_preview_result_checked(super::new_draft::PreviewResult {
+            key: req.key.clone(),
+            seat: req.seat.clone(),
+            outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+                "claude",
+                Some("opus"),
+                Some("high"),
+            )),
+            resolved_at: t0 + Duration::from_secs(2),
+        });
+    }
+    let last2 = failed_sibling.apply_preview_result_checked(super::new_draft::PreviewResult {
+        key: check_reqs2[1].key.clone(),
+        seat: check_reqs2[1].seat.clone(),
+        outcome: PreviewOutcome::resolved(warned_scout),
+        resolved_at: t0 + Duration::from_secs(2),
+    });
+    assert_eq!(
+        last2,
+        PreviewApplyOutcome::Updated,
+        "warnings hidden by sibling preview error must still stop launch as unseen"
+    );
+}
+
+#[test]
+fn team_revalidation_timeout_blocks_when_any_seat_already_refused() {
+    use std::time::{Duration, Instant};
+
+    use super::model::{PreviewApplyOutcome, RevalidationDecision, RevalidationTick};
+
+    let mut s = setup();
+    s.teams = vec![forge_team_spec()];
+    let mut state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(s);
+    press_text(&mut state, "forge");
+
+    let t0 = Instant::now();
+    let check_reqs = match state.request_launch(t0) {
+        RevalidationDecision::Check(reqs) => reqs,
+        other => panic!("unresolved team must check seats, got {other:?}"),
+    };
+    assert_eq!(
+        state.apply_preview_result_checked(super::new_draft::PreviewResult {
+            key: check_reqs[1].key.clone(),
+            seat: check_reqs[1].seat.clone(),
+            outcome: PreviewOutcome::Refused("scout seat refused".to_owned()),
+            resolved_at: t0 + Duration::from_secs(1),
+        }),
+        PreviewApplyOutcome::Updated
+    );
+    assert!(state.is_checking());
+
+    let tick = state.tick_revalidation(t0 + Duration::from_secs(3));
+    assert_eq!(
+        tick,
+        RevalidationTick::Redraw,
+        "timeout after a seat refusal must stay refused instead of launching"
+    );
+    assert!(!state.is_checking());
+    assert!(
+        state.selected_action().is_none(),
+        "refused seat must keep Enter blocked after timeout"
+    );
+    let notice = state.active_notice().expect("refused notice");
+    assert_eq!(notice.tone, NoticeTone::Alarm);
+    assert_eq!(notice.text, "scout seat refused");
+}
+
+#[test]
 fn team_plan_view_explains_every_seat_renders_blocks_and_launches() {
     use std::process::Command;
     use std::time::{Duration, Instant};
