@@ -36,11 +36,28 @@ pub enum Reopen {
     TeamSeat {
         team: String,
         role: String,
-        worktree: Option<String>,
+        worktree: String,
     },
 }
 
 impl Reopen {
+    pub fn for_row(
+        reference: &str,
+        team_role: Option<(&str, &str)>,
+        worktree: Option<&str>,
+    ) -> Self {
+        match team_role.zip(worktree) {
+            Some(((team, role), worktree)) => Self::TeamSeat {
+                team: team.to_owned(),
+                role: role.to_owned(),
+                worktree: worktree.to_owned(),
+            },
+            None => Self::Session {
+                reference: reference.to_owned(),
+            },
+        }
+    }
+
     pub fn argv(&self) -> Vec<String> {
         match self {
             Self::Session { reference } => {
@@ -50,17 +67,13 @@ impl Reopen {
                 team,
                 role,
                 worktree,
-            } => {
-                let mut args = vec![
-                    "agents".to_owned(),
-                    format!("{team}.{role}"),
-                    "--continue".to_owned(),
-                ];
-                if let Some(worktree) = worktree {
-                    args.extend(["-w".to_owned(), worktree.clone()]);
-                }
-                args
-            }
+            } => vec![
+                "agents".to_owned(),
+                format!("{team}.{role}"),
+                "--continue".to_owned(),
+                "-w".to_owned(),
+                worktree.clone(),
+            ],
         }
     }
 }
@@ -242,19 +255,14 @@ fn build_closed_agent(
     let worktree = agent
         .lane_path()
         .and_then(|path| worktree_name(Path::new(path)));
-    let reopen = match (!agent.is_launched_child())
+    let team_role = (!agent.is_launched_child())
         .then(|| agent.team.as_deref().zip(agent.role.as_deref()))
-        .flatten()
-    {
-        Some((team, role)) => Reopen::TeamSeat {
-            team: team.to_owned(),
-            role: role.to_owned(),
-            worktree: worktree.clone(),
-        },
-        None => Reopen::Session {
-            reference: format!("@{}", agent.agent_id),
-        },
-    };
+        .flatten();
+    let reopen = Reopen::for_row(
+        &format!("@{}", agent.agent_id),
+        team_role,
+        worktree.as_deref(),
+    );
     let blocked = agent
         .worktree_path
         .as_deref()

@@ -7019,7 +7019,7 @@ fn stop_and_focus_print_paste_ready_receipts() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        "stopped @coder (@team-pet) (claude); resume: rimz agents forge.coder --continue"
+        "stopped @coder (@team-pet) (claude); resume: rimz agents resume @team-pet"
     );
     // A seat in a RimZ worktree resumes by the name `-w` maps back to its path.
     let repo = env.project_root.file_name().unwrap().to_str().unwrap();

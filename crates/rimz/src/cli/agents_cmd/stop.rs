@@ -94,20 +94,7 @@ pub(in crate::cli) fn offers_resume(agent: &AgentState) -> bool {
         && rimz::agents::registry::session_resumable(agent.kind.as_str(), &agent.agent_id)
 }
 
-pub(super) fn team_seat_command(
-    team: &str,
-    role: &str,
-    continue_session: bool,
-    worktree: Option<&str>,
-) -> Vec<String> {
-    if continue_session {
-        return rimz::address::closed::Reopen::TeamSeat {
-            team: team.to_owned(),
-            role: role.to_owned(),
-            worktree: worktree.map(ToOwned::to_owned),
-        }
-        .argv();
-    }
+pub(super) fn team_seat_command(team: &str, role: &str, worktree: Option<&str>) -> Vec<String> {
     let mut args = vec!["agents".to_owned(), format!("{team}.{role}")];
     if let Some(worktree) = worktree {
         args.extend([
@@ -124,17 +111,7 @@ pub(in crate::cli) fn resume_command(
     team_role: Option<(&str, &str)>,
     worktree: Option<&str>,
 ) -> Vec<String> {
-    let reopen = match team_role {
-        Some((team, role)) => rimz::address::closed::Reopen::TeamSeat {
-            team: team.to_owned(),
-            role: role.to_owned(),
-            worktree: worktree.map(ToOwned::to_owned),
-        },
-        None => rimz::address::closed::Reopen::Session {
-            reference: reference.to_owned(),
-        },
-    };
-    reopen.argv()
+    rimz::address::closed::Reopen::for_row(reference, team_role, worktree).argv()
 }
 
 pub(super) fn stop_agent(

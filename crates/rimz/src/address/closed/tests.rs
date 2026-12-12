@@ -99,7 +99,7 @@ fn reopen_argv_shapes_match_resume_command_contract() {
         Reopen::TeamSeat {
             team: "forge".to_owned(),
             role: "reviewer".to_owned(),
-            worktree: Some("palette-seams".to_owned()),
+            worktree: "palette-seams".to_owned(),
         }
         .argv(),
         vec![
@@ -111,13 +111,34 @@ fn reopen_argv_shapes_match_resume_command_contract() {
         ]
     );
     assert_eq!(
+        Reopen::for_row("@sess-1", None, None),
+        Reopen::Session {
+            reference: "@sess-1".to_owned(),
+        }
+    );
+    assert_eq!(
+        Reopen::for_row("@sess-1", None, Some("palette-seams")),
+        Reopen::Session {
+            reference: "@sess-1".to_owned(),
+        }
+    );
+    assert_eq!(
+        Reopen::for_row("@sess-1", Some(("forge", "reviewer")), None),
+        Reopen::Session {
+            reference: "@sess-1".to_owned(),
+        }
+    );
+    assert_eq!(
+        Reopen::for_row(
+            "@sess-1",
+            Some(("forge", "reviewer")),
+            Some("palette-seams")
+        ),
         Reopen::TeamSeat {
             team: "forge".to_owned(),
             role: "reviewer".to_owned(),
-            worktree: None,
+            worktree: "palette-seams".to_owned(),
         }
-        .argv(),
-        vec!["agents", "forge.reviewer", "--continue"]
     );
 }
 
@@ -370,7 +391,7 @@ fn filter_clock_choice_window_edge_and_newest_first_order() {
 }
 
 #[test]
-fn filter_drops_live_again_team_seats_and_preserves_room_checkout_continue() {
+fn filter_drops_live_again_team_seats_and_reopens_room_checkout_by_session() {
     let mut live_seat = agent("live-reviewer", "%1");
     live_seat.team = Some("forge".to_owned());
     live_seat.role = Some("reviewer".to_owned());
@@ -437,7 +458,7 @@ fn filter_drops_live_again_team_seats_and_preserves_room_checkout_continue() {
         Reopen::TeamSeat {
             team: "forge".to_owned(),
             role: "coder".to_owned(),
-            worktree: Some("wt".to_owned()),
+            worktree: "wt".to_owned(),
         }
     );
     assert_eq!(
@@ -446,15 +467,13 @@ fn filter_drops_live_again_team_seats_and_preserves_room_checkout_continue() {
     );
     assert_eq!(
         rows[2].reopen,
-        Reopen::TeamSeat {
-            team: "forge".to_owned(),
-            role: "reviewer".to_owned(),
-            worktree: None,
+        Reopen::Session {
+            reference: "@closed-room-seat".to_owned(),
         }
     );
     assert_eq!(
         rows[2].reopen.argv(),
-        vec!["agents", "forge.reviewer", "--continue"]
+        vec!["agents", "resume", "@closed-room-seat"]
     );
     assert_eq!(rows[2].worktree, None);
 }

@@ -1466,14 +1466,13 @@ fn exit_hint(
                 .as_deref()
                 .filter(|value| !value.is_empty()),
         );
-    let format_team_seat = |team: &str, role: &str, continue_session: bool| {
-        let args = super::stop::team_seat_command(team, role, continue_session, worktree);
-        crate::cli::usage::shell_command(
-            std::iter::once("rimz").chain(args.iter().map(String::as_str)),
-        )
-    };
     let fresh = match team_role {
-        Some((team, role)) => format_team_seat(team, role, false),
+        Some((team, role)) => {
+            let args = super::stop::team_seat_command(team, role, worktree);
+            crate::cli::usage::shell_command(
+                std::iter::once("rimz").chain(args.iter().map(String::as_str)),
+            )
+        }
         None => relaunch_command(request),
     };
     let relaunch_advice = match request
@@ -1488,18 +1487,28 @@ fn exit_hint(
         }
         None => format!("relaunch with `{fresh}`"),
     };
-    let resume_advice = || match team_role {
-        Some((team, role)) => {
-            let resume = format_team_seat(team, role, true);
-            format!("resume with `{resume}`, or start fresh with `{fresh}`")
-        }
-        None => {
+    let resume_advice = || {
+        let reference = ended_name
+            .or(request.identity.name.as_deref())
+            .or(session_id.map(AgentSessionId::as_str))
+            .map(|name| format!("@{name}"));
+        let reopen = rimz::address::closed::Reopen::for_row(
+            reference.as_deref().unwrap_or(""),
+            team_role,
+            worktree,
+        );
+        if matches!(reopen, rimz::address::closed::Reopen::Session { .. }) {
             // Resumability requires an ended provider session id.
-            let name = ended_name
-                .or(request.identity.name.as_deref())
-                .or(session_id.map(AgentSessionId::as_str))
-                .expect("a resumable session has a provider session id");
-            format!("resume with `rimz agents resume @{name}`")
+            let _ = reference.expect("a resumable session has a provider session id");
+        }
+        let args = reopen.argv();
+        let resume = crate::cli::usage::shell_command(
+            std::iter::once("rimz").chain(args.iter().map(String::as_str)),
+        );
+        if team_role.is_some() {
+            format!("resume with `{resume}`, or start fresh with `{fresh}`")
+        } else {
+            format!("resume with `{resume}`")
         }
     };
     if status.code() == Some(rimz::agents::capabilities::SESSION_STEP_REFUSED) {
