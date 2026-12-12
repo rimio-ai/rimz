@@ -1238,10 +1238,29 @@ fn live_session_shares_pid_namespace_with(
     let ws = workspace_id.as_str();
     procs.iter().any(|proc| {
         proc.real_uid == own_uid
-            && proc.cmdline.contains("sidebar")
-            && (proc.cmdline.contains(ws) || proc.cmdline.contains(session_name))
+            && is_sidebar_process_for_room(&proc.cmdline, ws, session_name)
             && pid_in_current_ns(proc.pid)
     })
+}
+
+fn is_sidebar_process_for_room(cmdline: &str, ws: &str, session_name: &str) -> bool {
+    let mut words = cmdline.split_whitespace().peekable();
+    let mut sidebar_command = false;
+    let mut has_workspace = false;
+    let mut has_session = false;
+    while let Some(word) = words.next() {
+        sidebar_command |=
+            word == "sidebar" && matches!(words.peek().copied(), Some("serve" | "host"));
+        has_workspace |= matches!(word, "--workspace-id" | "--workspace")
+            && words.peek().copied() == Some(ws)
+            || word.strip_prefix("--workspace-id=") == Some(ws)
+            || word.strip_prefix("--workspace=") == Some(ws);
+        has_session |= matches!(word, "--session-name" | "--session")
+            && words.peek().copied() == Some(session_name)
+            || word.strip_prefix("--session-name=") == Some(session_name)
+            || word.strip_prefix("--session=") == Some(session_name);
+    }
+    sidebar_command && has_workspace && has_session
 }
 
 #[cfg(test)]
