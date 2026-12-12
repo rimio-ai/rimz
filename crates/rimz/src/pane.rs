@@ -181,7 +181,7 @@ pub(crate) fn pane_is_host(pane: &PaneRef) -> bool {
 
 pub(crate) fn command_is_sidebar_chrome(command: &str) -> bool {
     command.contains(SIDEBAR_CHROME_TITLE)
-        && crate::proc::program_label(command) == SIDEBAR_CHROME_TITLE
+        && crate::proc::command::program_label(command) == SIDEBAR_CHROME_TITLE
 }
 
 pub fn command_is_launch_chrome(command: &str) -> bool {

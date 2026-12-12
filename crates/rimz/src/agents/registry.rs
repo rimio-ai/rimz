@@ -598,7 +598,7 @@ pub(crate) fn resumed_session_id_from_cmdline(cmdline: &str) -> Option<AgentSess
 }
 
 /// Find a resumed session in the pane root's shallow process chain, following
-/// [`crate::proc::sole_agent_child`] at each step so sibling agents cannot donate
+/// [`crate::proc::command::sole_agent_child`] at each step so sibling agents cannot donate
 /// an unrelated session identity. Pass exec wrappers and wrapper prefixes, but
 /// stop at the provider's own process without listing its children. A no-id
 /// answer settles only when no other agent-classified wrapper was passed.
@@ -644,7 +644,8 @@ fn resume_probe_for_root_with(
                 Some(ResumeHop::ExecWrapper) | None => {}
             }
         }
-        let Some((child, child_command)) = crate::proc::sole_agent_child(children(pid), cmdline)
+        let Some((child, child_command)) =
+            crate::proc::command::sole_agent_child(children(pid), cmdline)
         else {
             return ResumeProbe::Unsettled;
         };
