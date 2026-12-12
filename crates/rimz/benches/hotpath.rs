@@ -1843,20 +1843,19 @@ impl BenchWorkspace {
 }
 
 struct SnapshotFixture {
-    _workspace: BenchWorkspace,
+    workspace: BenchWorkspace,
     snapshot: rimz::store::snapshot::SidebarSnapshot,
 }
 
 struct FuseFixture {
-    _workspace: BenchWorkspace,
+    workspace: BenchWorkspace,
     snapshot: rimz::store::snapshot::SidebarSnapshot,
     events: rimz::sidebar::event_store::EventStore,
     now_ms: u64,
 }
 
 struct EnrichFixture {
-    _workspace: BenchWorkspace,
-    runtime: rimz::RuntimePaths,
+    workspace: BenchWorkspace,
     snapshot: rimz::store::snapshot::SidebarSnapshot,
     frame: rimz::sidebar::frame::PaneFrame,
 }
@@ -1909,14 +1908,14 @@ fn snapshot_fixture() -> SnapshotFixture {
     )
     .expect("produce snapshot");
     SnapshotFixture {
-        _workspace: workspace,
+        workspace,
         snapshot,
     }
 }
 
 fn owned_fuse_fixture() -> FuseFixture {
     let SnapshotFixture {
-        _workspace,
+        workspace,
         snapshot,
     } = snapshot_fixture();
     let now_ms = snapshot
@@ -1924,7 +1923,7 @@ fn owned_fuse_fixture() -> FuseFixture {
         .unwrap_or_else(rimz::utils::time::unix_now_ms)
         .saturating_add(1);
     FuseFixture {
-        _workspace,
+        workspace,
         snapshot,
         events: rimz::sidebar::event_store::EventStore::default(),
         now_ms,
@@ -2033,8 +2032,7 @@ fn enrich_fixture() -> EnrichFixture {
         rimz::testkit::fleet::SESSION_NAME,
     );
     EnrichFixture {
-        runtime: workspace.runtime.clone(),
-        _workspace: workspace,
+        workspace,
         snapshot,
         frame,
     }
@@ -2396,12 +2394,16 @@ fn fuse_owned_no_overlay(bencher: Bencher) {
     bencher
         .with_inputs(owned_fuse_fixture)
         .bench_local_values(|fixture| {
-            divan::black_box(rimz::sidebar::fuse::fuse_owned(
-                fixture.snapshot,
-                fixture.events,
-                None,
-                fixture.now_ms,
+            let FuseFixture {
+                workspace,
+                snapshot,
+                events,
+                now_ms,
+            } = fixture;
+            let fused = divan::black_box(rimz::sidebar::fuse::fuse_owned(
+                snapshot, events, None, now_ms,
             ));
+            (fused, workspace)
         });
 }
 
@@ -2757,11 +2759,16 @@ fn enrich_cached(bencher: Bencher) {
     bencher
         .with_inputs(enrich_fixture)
         .bench_local_values(|fixture| {
-            divan::black_box(rimz::sidebar::enrich::enrich(
-                fixture.snapshot,
-                Some(&fixture.frame),
-                &fixture._workspace.paths,
-                &fixture.runtime,
+            let EnrichFixture {
+                workspace,
+                snapshot,
+                frame,
+            } = fixture;
+            let enriched = divan::black_box(rimz::sidebar::enrich::enrich(
+                snapshot,
+                Some(&frame),
+                &workspace.paths,
+                &workspace.runtime,
                 None,
                 None,
                 rimz::sidebar::enrich::FoldOpts {
@@ -2773,6 +2780,7 @@ fn enrich_cached(bencher: Bencher) {
                 },
                 &rimz::diag::DiagSink::disabled(),
             ));
+            (enriched, workspace, frame)
         });
 }
 
@@ -2824,21 +2832,21 @@ fn price_book_cold_open(bencher: Bencher, rows: usize) {
 fn kimi_changed_session_refresh(bencher: Bencher) {
     bencher
         .with_inputs(|| changed_session_fixture(rimz::testkit::changed_kimi_session_fixture))
-        .bench_local_values(|fixture| divan::black_box(fixture.refresh.refresh()));
+        .bench_local_refs(|fixture| divan::black_box(fixture.refresh.refresh()));
 }
 
 #[divan::bench(sample_count = 20, sample_size = 1, skip_ext_time)]
 fn grok_changed_session_refresh(bencher: Bencher) {
     bencher
         .with_inputs(|| changed_session_fixture(rimz::testkit::changed_grok_session_fixture))
-        .bench_local_values(|fixture| divan::black_box(fixture.refresh.refresh()));
+        .bench_local_refs(|fixture| divan::black_box(fixture.refresh.refresh()));
 }
 
 #[divan::bench(sample_count = 20, sample_size = 1, skip_ext_time)]
 fn droid_changed_session_refresh(bencher: Bencher) {
     bencher
         .with_inputs(|| changed_session_fixture(rimz::testkit::changed_droid_session_fixture))
-        .bench_local_values(|fixture| divan::black_box(fixture.refresh.refresh()));
+        .bench_local_refs(|fixture| divan::black_box(fixture.refresh.refresh()));
 }
 
 fn warm_antigravity_host_projection() -> (TempDir, rimz::testkit::AntigravityHostProjectionFixture)
@@ -2881,7 +2889,7 @@ fn antigravity_host_projection_changed(bencher: Bencher) {
 fn render_fixed(bencher: Bencher) {
     bencher
         .with_inputs(snapshot_fixture)
-        .bench_local_values(|fixture| {
+        .bench_local_refs(|fixture| {
             rimz::sidebar_pane::render::render_fixed(io::sink(), &fixture.snapshot, 54, 200)
                 .expect("render");
         });
