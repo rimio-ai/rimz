@@ -194,3 +194,34 @@ fn try_read_evicts_on_parse_error_without_caching_it_and_clear_resets() {
     assert!(cache.entries.borrow().is_empty());
     assert!(cache.order.borrow().is_empty());
 }
+
+#[test]
+fn parse_cache_rejects_zero_stamp_and_does_not_serve_deleted_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("absent.json");
+    let stamped = StampedPath::of(&missing);
+    let cache = ParseCache::<u64>::new();
+    cache.store_stamped(&stamped, Arc::new(7));
+    assert!(
+        cache.get_stamped(&stamped).is_none(),
+        "an all-zero error stamp must never hit the cache"
+    );
+
+    let race_path = dir.path().join("race.json");
+    let writer_path = race_path.clone();
+    let writer = std::thread::spawn(move || {
+        for _ in 0..500 {
+            let _ = std::fs::write(&writer_path, b"42");
+            let _ = std::fs::remove_file(&writer_path);
+        }
+    });
+    for _ in 0..500 {
+        let _ = cache.read_stamped_json(&race_path);
+    }
+    writer.join().unwrap();
+    let _ = std::fs::remove_file(&race_path);
+    assert!(
+        cache.read_stamped_json(&race_path).is_none(),
+        "deleted file must not be served from a cached zero stamp"
+    );
+}
