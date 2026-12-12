@@ -5108,3 +5108,158 @@ fn paused_timeout_elapsed_agrees_across_run_row_step_title_and_duration_column()
         );
     }
 }
+
+#[test]
+fn open_step_activity_lookup_does_not_evict_unrelated_parse_cache_entries() {
+    use rimz::agent_activity::{ToolRun, read_for_keys, touch};
+    use rimz::agents::LaunchParams;
+    use rimz::ids::Lane;
+    use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+
+    let (_dir, state, root) = setup_room();
+    let runtime = rimz::RuntimePaths::for_state(&state).unwrap();
+    let store = rimz::Store::open(state.clone(), runtime.clone()).unwrap();
+    let id = sample_run_id();
+    let mut record = base_record(id.clone(), root.clone());
+    let t_launch = ts("2026-11-30T05:30:00Z");
+    let t1 = ts("2026-11-30T05:31:00Z");
+    let t2 = ts("2026-11-30T05:40:00Z");
+    let now = ts("2026-11-30T06:00:00Z");
+
+    touch(&runtime, "codex", "sess-cached", ToolRun::Reset, false, t1).unwrap();
+    let cached_path = fs::read_dir(&runtime.agent_activity_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+        .expect("cached touch file");
+
+    let lead_sid = AgentSessionId::from("11111111-1111-4111-8111-111111111111");
+    touch(
+        &runtime,
+        "claude",
+        lead_sid.as_str(),
+        ToolRun::Reset,
+        false,
+        t2,
+    )
+    .unwrap();
+
+    let warmed = read_for_keys(&runtime, [("codex", "sess-cached")]);
+    assert_eq!(warmed.len(), 1);
+    assert_eq!(warmed[0].at, t1);
+
+    let bytes = fs::read(&cached_path).unwrap();
+    let mtime = fs::metadata(&cached_path).unwrap().modified().unwrap();
+    let swapped = String::from_utf8(bytes)
+        .unwrap()
+        .replace(&t1.to_string(), &t2.to_string());
+    fs::write(&cached_path, swapped).unwrap();
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(&cached_path)
+        .unwrap();
+    file.set_modified(mtime).unwrap();
+    drop(file);
+
+    let lead_run_id = RunId::parse("run_0190b8172c0070008000000000000299").unwrap();
+    let mut lead_run = RunRecord::new(
+        state.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        PermissionMode::Ask,
+        "Check activity".into(),
+        root.clone(),
+    );
+    lead_run.run_id = lead_run_id.clone();
+    lead_run.agent_name = Some("glad-hazel".into());
+    lead_run.agent_id = Some(lead_sid.clone());
+    lead_run.launch_id = Some(lead_sid.clone());
+    lead_run.workflow_step = Some(Pin {
+        run: id.clone(),
+        step: 1,
+        attempt: 1,
+    });
+    rimz::harness::run::create(&state, &lead_run).unwrap();
+
+    let lane: Lane =
+        serde_json::from_value(json!({ "home": "trunk", "path": root, "name": "build" })).unwrap();
+    let mut launch = EventEnvelope::agent_launched(
+        state.workspace_id.clone(),
+        "test-session",
+        &AgentKind::new_unchecked("claude"),
+        AgentLaunchPayload {
+            agent_id: lead_sid.clone(),
+            launch_id: Some(lead_sid.clone()),
+            system_prompt_digest: None,
+            agent_name: "glad-hazel".into(),
+            agent_name_explicit: false,
+            launch: LaunchParams {
+                lane: Some(lane),
+                ..Default::default()
+            },
+            state: AgentLaunchState::Bound,
+            run_id: Some(lead_run_id.clone()),
+            pane_id: Some(PaneId::parse("tmux:%21").unwrap()),
+            runtime_owner: Some(rimz::pane::RuntimeOwner::new(
+                rimz::pane::RuntimeOwnerKind::Agent,
+                lead_sid.as_str(),
+                std::process::id(),
+                None,
+            )),
+            worktree_path: Some(root.display().to_string()),
+            worktree_branch: None,
+            prompt: None,
+            description: None,
+        },
+    );
+    launch.timestamp = t_launch;
+    store.append_event(&launch).unwrap();
+
+    record.open.insert(
+        1,
+        OpenStep {
+            number: 1,
+            parent: None,
+            block: "agent".into(),
+            object: json!({ "profile": "claude", "prompt": "Check activity" }),
+            digest: "d1".into(),
+            phase: Some("build".into()),
+            summary: "claude".into(),
+            opened: t_launch,
+            attempt: 1,
+            expires: None,
+            paused: None,
+            work: Work::Launch {
+                launches: vec![lead_run_id.to_string()],
+                handle: Some("@glad-hazel".into()),
+            },
+            last_look: None,
+        },
+    );
+    commit_fixture(&state, &mut record, &[], &[]);
+
+    let ctx = BuildContext {
+        state: &state,
+        record: &record,
+        foreign_root: None,
+        reader: &unscoped(),
+        now,
+    };
+    let step_view = build_step_view(&ctx, 1).unwrap();
+    assert_eq!(
+        step_view
+            .step
+            .live
+            .as_ref()
+            .and_then(|live| live.last_activity),
+        Some(t2),
+        "open step must incorporate the holder's newer activity touch"
+    );
+
+    let after = read_for_keys(&runtime, [("codex", "sess-cached")]);
+    let _ = fs::remove_dir_all(&runtime.root);
+    assert_eq!(after.len(), 1);
+    assert_eq!(
+        after[0].at, t1,
+        "one-shot open-step lookup must not prune unrelated entries from the parse cache"
+    );
+}

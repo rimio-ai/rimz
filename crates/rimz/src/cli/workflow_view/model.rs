@@ -959,15 +959,14 @@ fn read_open_launch(
     if let Some(holder) = state_holder.as_mut()
         && !holder.agent_id.is_provisional()
         && let Ok(runtime) = rimz::RuntimePaths::for_state(state)
-    {
-        for touch in rimz::agent_activity::read_for_keys(
+        && let Some(touch) = rimz::agent_activity::read_direct(
             &runtime,
-            [(holder.kind.as_str(), holder.agent_id.as_str())],
-        ) {
-            if touch.at > holder.last_activity {
-                holder.last_activity = touch.at;
-            }
-        }
+            holder.kind.as_str(),
+            holder.agent_id.as_str(),
+        )
+        && touch.at > holder.last_activity
+    {
+        holder.last_activity = touch.at;
     }
 
     let classified = TimeoutAgent::from_agent(state, state_holder.as_ref());
