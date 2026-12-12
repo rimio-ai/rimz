@@ -4548,3 +4548,182 @@ fn load_memo_frameless_key_invalidates_after_cwd_change() {
         "frameless load after set_current_dir must take a fresh environment snapshot"
     );
 }
+
+#[test]
+fn middleware_launch_parses_valid_and_refuses_malformed_with_key_and_file() {
+    let dir = tempdir().unwrap();
+    let valid_cases = [
+        ("absent table", "", Vec::new()),
+        ("absent key", "[middleware]\n", Vec::new()),
+        ("empty list", "[middleware]\nlaunch = []\n", Vec::new()),
+        (
+            "ordered stems",
+            "[middleware]\nlaunch = [\"first\", \"second\"]\n",
+            vec!["first".to_owned(), "second".to_owned()],
+        ),
+    ];
+    let valid_actual: Vec<_> = valid_cases
+        .iter()
+        .map(|(name, text, _)| {
+            let path = write(&dir, text);
+            let result = load_no_fragments(&path).map(|cfg| {
+                (
+                    cfg.middleware.launch,
+                    cfg.notices
+                        .unknown_keys
+                        .into_iter()
+                        .map(|item| item.key)
+                        .collect::<Vec<_>>(),
+                )
+            });
+            (*name, result.map_err(|err| err.to_string()))
+        })
+        .collect();
+    let valid_expected: Vec<_> = valid_cases
+        .iter()
+        .map(|(name, _, stems)| (*name, Ok((stems.clone(), Vec::new()))))
+        .collect();
+    assert_eq!(valid_actual, valid_expected);
+
+    let invalid_cases = [
+        ("non-table", "middleware = \"audit\"\n", "middleware"),
+        (
+            "not a list",
+            "[middleware]\nlaunch = \"audit\"\n",
+            "middleware.launch",
+        ),
+        (
+            "non-string entry",
+            "[middleware]\nlaunch = [1]\n",
+            "middleware.launch",
+        ),
+        (
+            "empty entry",
+            "[middleware]\nlaunch = [\"\"]\n",
+            "middleware.launch",
+        ),
+        (
+            "blank entry",
+            "[middleware]\nlaunch = [\"   \"]\n",
+            "middleware.launch",
+        ),
+        (
+            "forward slash",
+            "[middleware]\nlaunch = [\"dir/audit\"]\n",
+            "middleware.launch",
+        ),
+        (
+            "backslash",
+            "[middleware]\nlaunch = [\"dir\\\\audit\"]\n",
+            "middleware.launch",
+        ),
+        (
+            "unknown key",
+            "[middleware]\nrun = [\"audit\"]\n",
+            "middleware.run",
+        ),
+    ];
+    let invalid_actual: Vec<_> = invalid_cases
+        .iter()
+        .map(|(name, text, expected_key)| {
+            let path = write(&dir, text);
+            let path_str = path.display().to_string();
+            let err = load_no_fragments(&path).err().map(|err| {
+                let top = err.to_string();
+                let summary = err
+                    .diagnosis()
+                    .map(|diagnosis| diagnosis.summary())
+                    .unwrap_or_default();
+                let full = format!("{:#}", anyhow::Error::from(err));
+                (top, summary, full)
+            });
+            let ok = err.as_ref().is_some_and(|(top, summary, full)| {
+                top.contains(&path_str)
+                    && summary.contains(expected_key)
+                    && full.contains(&path_str)
+                    && full.contains(expected_key)
+            });
+            (*name, ok, err)
+        })
+        .collect();
+    let failed: Vec<_> = invalid_actual.iter().filter(|(_, ok, _)| !ok).collect();
+    assert!(
+        failed.is_empty(),
+        "expected every malformed case to fail naming key and file:\nfailed: {failed:#?}\nall: {invalid_actual:#?}"
+    );
+}
+
+#[test]
+fn lenient_load_records_malformed_middleware_as_unreadable_core_only() {
+    if std::env::var_os("RIMZ_TEST_MIDDLEWARE_CORE_HOME").is_none() {
+        let home = tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "config::tests::lenient_load_records_malformed_middleware_as_unreadable_core_only",
+                "--nocapture",
+            ])
+            .env("RIMZ_UNIT_TEST_RIMZ_HOME", home.path())
+            .env("RIMZ_TEST_MIDDLEWARE_CORE_HOME", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let core_path = MachineConfig::config_path();
+    let theme_path = MachineConfig::theme_path();
+    let loop_path = MachineConfig::loop_path();
+    std::fs::create_dir_all(core_path.parent().unwrap()).unwrap();
+
+    std::fs::write(&core_path, "[middleware]\nlaunch = [\"dir/audit\"]\n").unwrap();
+    let loaded = load_lenient_no_fragments(&core_path);
+    let err = loaded
+        .require_readable_core_for_launch()
+        .expect_err("malformed middleware must fail require_readable_core_for_launch")
+        .to_string();
+    assert!(
+        err.contains("cannot launch:")
+            && err.contains(&core_path.display().to_string())
+            && err.contains("rimz config get"),
+        "{err}"
+    );
+
+    std::fs::write(&core_path, "[middleware]\nlaunch = [\"audit\"]\n").unwrap();
+    std::fs::write(&theme_path, "[theme\n").unwrap();
+    std::fs::write(&loop_path, "[tasks\n").unwrap();
+    let with_broken_siblings = load_lenient_no_fragments(&core_path);
+    assert!(
+        with_broken_siblings
+            .require_readable_core_for_launch()
+            .is_ok(),
+        "broken theme.toml and loop.toml must not mark core unreadable: {:?}",
+        with_broken_siblings.notices.unreadable_files
+    );
+    assert_eq!(with_broken_siblings.middleware.launch, vec!["audit"]);
+
+    let _ = std::fs::remove_file(&theme_path);
+    let _ = std::fs::remove_file(&loop_path);
+    std::fs::write(
+        &core_path,
+        "[middleware]\nlaunch = [\"audit\"]\n[accounts.budget]\nantigravity = \"50/day\"\n",
+    )
+    .unwrap();
+    assert_config_err(
+        load_no_fragments(&core_path).expect_err("strict load must refuse semantic error"),
+        ExpectedErr::AccountBudget,
+    );
+    let with_semantic_only = load_lenient_no_fragments(&core_path);
+    assert!(
+        with_semantic_only
+            .require_readable_core_for_launch()
+            .is_ok(),
+        "semantic-only account budget error must not mark core unreadable: {:?}",
+        with_semantic_only.notices.unreadable_files
+    );
+    assert_eq!(with_semantic_only.middleware.launch, vec!["audit"]);
+}

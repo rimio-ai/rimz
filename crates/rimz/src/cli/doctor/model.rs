@@ -154,6 +154,8 @@ pub(super) struct MachineConfigHealth {
     /// Each loaded definition or harness base whose named native tool outranks a blanket RimZ
     /// grant, with each warning it carries.
     pub(super) definition_warnings: Vec<DefinitionWarning>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) launch_middleware: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -176,6 +178,7 @@ pub(super) struct MachineConfigProblem {
 pub(super) enum MachineConfigProblemKind {
     Definition,
     Parse,
+    Unreadable,
     Semantic,
 }
 

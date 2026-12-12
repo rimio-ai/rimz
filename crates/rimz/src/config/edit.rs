@@ -2113,8 +2113,13 @@ fn clear_account_use(
     Ok(removed)
 }
 
+fn is_unknown_middleware_path(path: &[String]) -> bool {
+    matches!(path, [root, field, ..] if root == "middleware" && (field != "launch" || path.len() > 2))
+}
+
 fn is_unknown_get_shape(path: &[String]) -> bool {
-    matches!(path, [root, child, _, ..] if root == "palette" && child == "pins")
+    is_unknown_middleware_path(path)
+        || matches!(path, [root, child, _, ..] if root == "palette" && child == "pins")
         || matches!(path, [root, child, ..] if (root == "agents" && matches!(child.as_str(), "profiles" | "teams")) || (root == "subagents" && child == "profiles"))
         || matches!(path, [root, child, _, ..] if root == "accounts" && child == "usage_limit_usd" && path.len() > 3)
         || matches!(path, [root, child, _, ..] if root == "accounts" && child == "budget" && path.len() > 3)
@@ -2179,7 +2184,8 @@ fn is_named_account_kind(segment: &str) -> bool {
 }
 
 fn is_disallowed_set_container(path: &[String]) -> bool {
-    matches!(path, [root] if root == "loop")
+    is_unknown_middleware_path(path)
+        || matches!(path, [root] if root == "loop")
         || matches!(path, [root, child, ..] if root == "keys" && matches!(child.as_str(), "bind" | "sidebar"))
         || matches!(path, [root, child] if root == "accounts" && child == "usage_limit_usd")
         || matches!(path, [root, child, _, ..] if root == "accounts" && child == "usage_limit_usd" && path.len() > 3)

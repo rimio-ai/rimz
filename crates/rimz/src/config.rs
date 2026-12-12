@@ -15,12 +15,16 @@
 //! repo and outside the trust hash — a clone never inherits them.
 //!
 //! A missing file is the default config, and unknown keys are ignored with a
-//! visible warning so an older binary tolerates a newer file. Runtime entry
+//! visible warning so an older binary tolerates a newer file, except inside
+//! `[middleware]`, where an unknown key is a core parse error. Runtime entry
 //! points use [`MachineConfig::load_lenient`], which degrades a broken machine
-//! file to built-in defaults. A broken Markdown definition drops only that definition from
-//! read-only views and blocks launches with its source error. Strict [`MachineConfig::load`] backs
-//! config inspection and reports precise errors. Room judgment checks [`broken_machine_files`] and
-//! records warnings; commands that consume a broken launch setting still refuse it.
+//! file to built-in defaults for read-only views and room entry. A broken
+//! Markdown definition drops only that definition from read-only views and
+//! blocks launches with its source error. Strict [`MachineConfig::load`] backs
+//! config inspection and reports precise errors. Room judgment checks
+//! [`broken_machine_files`] and records warnings; launches and worktree
+//! creation refuse an unreadable core config before creating a store event or
+//! worktree.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, hash_map::DefaultHasher};
 use std::ffi::OsString;
@@ -61,6 +65,7 @@ mod logo;
 mod loop_;
 mod lsp;
 mod mcps;
+mod middleware;
 mod mux;
 mod notifications;
 mod palette;
@@ -137,6 +142,7 @@ pub use loop_::{
 pub use lsp::{LspConfig, LspPolicy, LspServerConfig, LspServerKind};
 pub(crate) use mcps::unlisted_refusal;
 pub use mcps::{McpListErr, McpName, mcp_capabilities, mcps_limit, served_marks, server_mark};
+pub use middleware::MiddlewareConfig;
 pub use mux::{MultiplexerConfig, MuxStatusBar, RoomStyle};
 pub(crate) use mux::{MuxConfig, RoomConfig};
 pub(crate) use mux::{TmuxConfig, TmuxExtendedKeysFormat, TmuxPaneBorderStatus, ZellijConfig};
@@ -741,6 +747,7 @@ impl ConfigNotices {
 pub struct MachineConfig {
     #[serde(skip_serializing_if = "ThrottleConfig::is_empty")]
     pub throttle: ThrottleConfig,
+    pub middleware: MiddlewareConfig,
     pub tiers: tiers::TierConfig,
     #[serde(deserialize_with = "deserialize_model_aliases")]
     pub models: BTreeMap<crate::ids::AgentKind, BTreeMap<String, String>>,
@@ -790,6 +797,10 @@ impl MachineConfig {
             });
         }
         Ok(())
+    }
+
+    pub fn require_readable_core_for_launch(&self) -> Result<()> {
+        self.require_readable_core("launch")
     }
 
     /// The generated loop per-machine config reference.
@@ -1098,6 +1109,7 @@ impl MachineConfig {
     fn assemble(core: CoreConfig, theme: ThemeConfig, loop_: LoopConfig) -> Self {
         Self {
             throttle: core.throttle,
+            middleware: core.middleware,
             tiers: core.tiers,
             models: core.models,
             lsp: core.lsp,
@@ -1619,6 +1631,7 @@ pub(crate) fn resolve_time_zone(name: Option<&str>) -> jiff::tz::TimeZone {
 #[serde(default)]
 struct CoreConfig {
     throttle: ThrottleConfig,
+    middleware: MiddlewareConfig,
     tiers: tiers::TierConfig,
     #[serde(deserialize_with = "deserialize_model_aliases")]
     models: BTreeMap<crate::ids::AgentKind, BTreeMap<String, String>>,

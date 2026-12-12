@@ -6,7 +6,7 @@ fn judgment_warns_and_ignores_project_machine_only_tables() {
     std::fs::create_dir(root.path().join(".rimz")).unwrap();
     std::fs::write(
         root.path().join(".rimz/config.toml"),
-        "[throttle]\nmax-parallel-agents=1\n[keys.bind.normal]\n'Alt+x'={run='rimz pane zoom'}\n",
+        "[throttle]\nmax-parallel-agents=1\n[middleware]\nlaunch=['audit']\n[keys.bind.normal]\n'Alt+x'={run='rimz pane zoom'}\n",
     )
     .unwrap();
     let workspace = crate::WorkspaceResolver::resolve(root.path(), None).unwrap();
@@ -14,7 +14,7 @@ fn judgment_warns_and_ignores_project_machine_only_tables() {
     let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
     let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
     let setting = root.path().join(".rimz/config.toml").display().to_string();
-    for key in ["keys", "throttle"] {
+    for key in ["keys", "middleware", "throttle"] {
         let message = format!(
             "project config ignores machine-only key `{key}`; set it in ~/.rimz/config.toml"
         );

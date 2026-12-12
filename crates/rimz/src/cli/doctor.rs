@@ -377,12 +377,17 @@ fn collect_machine_config() -> model::MachineConfigHealth {
     let broken_files = rimz::config::broken_machine_files()
         .into_iter()
         .map(|err| {
-            let kind = if matches!(err, rimz::config::ConfigErr::Definition(_)) {
-                model::MachineConfigProblemKind::Definition
-            } else if err.diagnosis().is_some() {
-                model::MachineConfigProblemKind::Parse
-            } else {
-                model::MachineConfigProblemKind::Semantic
+            let kind = match &err {
+                rimz::config::ConfigErr::Definition(_) => {
+                    model::MachineConfigProblemKind::Definition
+                }
+                rimz::config::ConfigErr::Parse { .. } => model::MachineConfigProblemKind::Parse,
+                rimz::config::ConfigErr::Io { .. }
+                | rimz::config::ConfigErr::RemovedTable { .. }
+                | rimz::config::ConfigErr::RemovedKey { .. } => {
+                    model::MachineConfigProblemKind::Unreadable
+                }
+                _ => model::MachineConfigProblemKind::Semantic,
             };
             model::MachineConfigProblem {
                 diagnosis: err.diagnosis().cloned(),
@@ -411,9 +416,14 @@ fn collect_machine_config() -> model::MachineConfigHealth {
             });
         }
     }
+    let launch_middleware = machine
+        .require_readable_core_for_launch()
+        .ok()
+        .map(|()| machine.middleware.launch.clone());
     model::MachineConfigHealth {
         broken_files,
         definition_warnings,
+        launch_middleware,
     }
 }
 

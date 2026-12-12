@@ -13,6 +13,9 @@
 # stagger = "30s"
 # min-memory = "1GB"
 
+# [middleware]
+# launch = []                          # ordered list of launch middleware file stems
+
 [remote_control]
 # claude = false                       # auto-launch `claude remote-control` in the managed daemon tab
 # codex = false                        # ensure the per-user Codex remote-control daemon when installed

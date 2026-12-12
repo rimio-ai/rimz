@@ -4933,3 +4933,74 @@ command = \"ntfy publish rimz\"
         .expect("notifications.handler array");
     assert_eq!(handlers.len(), 1, "{got:?}");
 }
+
+#[test]
+fn middleware_launch_set_get_unset_and_validation_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        &path,
+        dir.path().join("agents-home"),
+    ));
+
+    editor
+        .set("middleware.launch", r#"["audit", "gate"]"#)
+        .expect("set middleware.launch list");
+    assert_eq!(
+        editor.get(Some("middleware.launch")).unwrap(),
+        toml::Value::Array(vec![
+            toml::Value::String("audit".into()),
+            toml::Value::String("gate".into()),
+        ])
+    );
+    let whole = editor.get(None).expect("get whole config");
+    assert_eq!(
+        whole["middleware"]["launch"],
+        toml::Value::Array(vec![
+            toml::Value::String("audit".into()),
+            toml::Value::String("gate".into()),
+        ])
+    );
+
+    editor
+        .set("middleware.launch", "[]")
+        .expect("set middleware.launch empty");
+    assert_eq!(
+        editor.get(Some("middleware.launch")).unwrap(),
+        toml::Value::Array(Vec::new())
+    );
+
+    let err = editor
+        .set("middleware.launch", r#"["bad/name"]"#)
+        .expect_err("path separator must refuse");
+    let msg = err.to_string();
+    assert!(msg.contains("middleware.launch"), "{msg}");
+
+    for (verb, result) in [
+        ("get", editor.get(Some("middleware.bogus")).map(|_| ())),
+        ("set", editor.set("middleware.bogus", "[]").map(|_| ())),
+        ("unset", editor.unset("middleware.bogus").map(|_| ())),
+    ] {
+        let err = result.expect_err(&format!("{verb} middleware.bogus must refuse"));
+        assert!(
+            matches!(err, ConfigEditErr::UnknownKey { .. }),
+            "{verb} middleware.bogus: expected UnknownKey, got {err:?}"
+        );
+    }
+
+    editor
+        .set("middleware.launch", r#"["audit"]"#)
+        .expect("set non-empty middleware.launch before unset");
+    assert_eq!(
+        editor.get(Some("middleware.launch")).unwrap(),
+        toml::Value::Array(vec![toml::Value::String("audit".into())])
+    );
+
+    editor
+        .unset("middleware.launch")
+        .expect("unset middleware.launch");
+    assert_eq!(
+        editor.get(Some("middleware.launch")).unwrap(),
+        toml::Value::Array(Vec::new())
+    );
+}
