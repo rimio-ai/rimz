@@ -1167,7 +1167,7 @@ impl MuxBackend for TmuxBackend {
             };
             if has_live_work {
                 if opts.view.lead {
-                    self.lead_window(session, &opts.view.name);
+                    self.lead_window(session, window);
                 }
                 return Ok(BackgroundViewLaunch::AlreadyRunning);
             }
@@ -1229,7 +1229,7 @@ impl MuxBackend for TmuxBackend {
             );
         }
         if opts.view.lead {
-            self.lead_window(session, &opts.view.name);
+            self.lead_window(session, &opened.window_id);
         }
         Ok(BackgroundViewLaunch::Launched)
     }
