@@ -86,7 +86,7 @@ impl InstalledWorkflows {
         }
         shipped.sort_by(|a, b| (&a.1, &a.2).cmp(&(&b.1, &b.2)));
         let resolved = super::resolve_claims(
-            home_claims.clone(),
+            home_claims,
             shipped.iter().map(|(pack, name, path)| PackClaim {
                 name: name.clone(),
                 kind: ItemType::Workflows,
