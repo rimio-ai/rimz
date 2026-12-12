@@ -112,19 +112,37 @@ pub(crate) fn assert_isolated_test_home() {
 }
 
 pub(crate) fn run_isolated_test_case(test_name: &str, case_env: &str, case: &str) {
+    run_isolated_test_case_with_env(test_name, case_env, case, &[]);
+}
+
+pub(crate) fn run_isolated_test_case_with_env(
+    test_name: &str,
+    case_env: &str,
+    case: &str,
+    extra_env: &[(&str, Option<&str>)],
+) {
     let tmp = tempfile::tempdir().expect("isolated home tempdir");
     let rimz_home = tmp.path().join(".rimz");
     std::fs::create_dir_all(&rimz_home).expect("create isolated .rimz dir");
     let exe = std::env::current_exe().expect("test executable path");
-    let output = Command::new(exe)
-        .args(["--exact", test_name, "--nocapture"])
+    let mut cmd = Command::new(exe);
+    cmd.args(["--exact", test_name, "--nocapture"])
         .env("HOME", tmp.path())
         .env("RIMZ_HOME", &rimz_home)
         .env_remove("RIMZ_UNIT_TEST_RIMZ_HOME")
         .env(ISOLATED_HOME_MARKER_ENV, "1")
-        .env(case_env, case)
-        .output()
-        .expect("spawn isolated test case");
+        .env(case_env, case);
+    for (key, value) in extra_env {
+        match value {
+            Some(value) => {
+                cmd.env(key, value);
+            }
+            None => {
+                cmd.env_remove(key);
+            }
+        }
+    }
+    let output = cmd.output().expect("spawn isolated test case");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(

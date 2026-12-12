@@ -357,6 +357,22 @@ pub(super) fn cached_worktree_class(
     })
 }
 
+fn preview_default_lane(snapshot: Option<&SidebarSnapshot>) -> Option<rimz::ids::LaneName> {
+    if let Ok(channel) = rimz::utils::env::var(rimz::workspace::ENV_CHANNEL)
+        && !channel.is_empty()
+    {
+        let lane = rimz::address::LaneSelector::parse(Some(&channel));
+        return Some(
+            lane.name()
+                .cloned()
+                .unwrap_or_else(rimz::ids::LaneName::trunk),
+        );
+    }
+    snapshot
+        .and_then(|snapshot| rimz::harness::ancestry::resolve_calling_agent(&snapshot.agents).ok())
+        .and_then(rimz::agents::AgentState::lane_name)
+}
+
 fn split_anyhow_error(err: impl Into<anyhow::Error>) -> (String, Option<String>) {
     let err = err.into();
     let mut chain = err.chain();
@@ -475,12 +491,7 @@ impl PreviewWorker {
                     detail: None,
                 };
             };
-            let lane = match draft.slots().place {
-                Some(DraftPlace::Worktree { name, .. }) if !name.is_empty() => {
-                    Some(rimz::ids::LaneName::dashed(name))
-                }
-                _ => None,
-            };
+            let lane = preview_default_lane(snapshot);
             let ctx = PreviewContext {
                 snapshot,
                 machine: &machine_cache,

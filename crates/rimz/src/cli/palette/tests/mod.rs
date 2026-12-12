@@ -22079,3 +22079,214 @@ fn apply_text_field_to_query_team_drops_agents_launch_prefix() {
         "rimz teams launch forge hello"
     );
 }
+
+#[test]
+fn preview_worker_qualifies_by_channel_not_worktree_flag() {
+    use rimz::ids::WorkspaceId;
+    use rimz::{RuntimePaths, StatePaths};
+
+    const CASE_ENV: &str = "RIMZ_TEST_PREVIEW_QUALIFIES_BY_CHANNEL";
+    let test_name =
+        std::any::type_name_of_val(&preview_worker_qualifies_by_channel_not_worktree_flag)
+            .split_once("::")
+            .expect("crate prefix")
+            .1;
+
+    let Some(case) = std::env::var(CASE_ENV).ok() else {
+        for (case, channel_env) in [("root", None), ("channel", Some("feat"))] {
+            fixtures::run_isolated_test_case_with_env(
+                test_name,
+                CASE_ENV,
+                case,
+                &[
+                    (rimz::workspace::ENV_CHANNEL, channel_env),
+                    (rimz::harness::launch::ENV_AGENT_KIND, None),
+                    (rimz::harness::launch::ENV_AGENT_ID, None),
+                    (rimz::harness::launch::ENV_AGENT_NAME, None),
+                ],
+            );
+        }
+        return;
+    };
+
+    fixtures::assert_isolated_test_home();
+    let home = rimz::disk::paths::rimz_home();
+    std::fs::create_dir_all(home.join("agents")).unwrap();
+    std::fs::create_dir_all(home.join("teams")).unwrap();
+    std::fs::write(
+        home.join("agents/coder.md"),
+        "---\ndescription: Standalone coder.\nharness: claude\nmodel: opus\n---\nStandalone coder.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("agents/forge-coder.md"),
+        "---\ndescription: Forge coder.\nharness: claude\nmodel: sonnet\n---\nForge coder.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("teams/forge.md"),
+        "---\ndescription: Forge team.\nlayout: 'coder,reviewer'\nleader: coder\nstages: [Build]\nroles:\n  - role: coder\n    profile: forge-coder\n    owns: [Build]\n  - role: reviewer\n    profile: forge-coder\n---\nForge team.\n",
+    )
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let (machine, sources) = MachineConfig::load_with_agent_spec_sources().expect("config");
+    let effective = rimz::config::effective::load(&machine, dir.path()).expect("effective");
+    assert!(
+        effective.teams.0.contains_key("forge"),
+        "forge team must load cleanly: {:?}",
+        effective.definition_failure_for("forge")
+    );
+    let ws = WorkspaceId::from_project_root(dir.path());
+    let runtime_paths = RuntimePaths::under(ws.clone(), dir.path()).unwrap();
+    let state_paths = StatePaths::under(ws.clone(), dir.path()).unwrap();
+    runtime_paths.ensure_dirs().unwrap();
+
+    let mut team_agent =
+        rimz::testkit::agent_state("claude", "forge-coder-1", jiff::Timestamp::UNIX_EPOCH);
+    team_agent.team = Some("forge".to_owned());
+    team_agent.role = Some("coder".to_owned());
+    team_agent.profile = Some("forge-coder".to_owned());
+    rimz::testkit::set_lane(&mut team_agent, "feat");
+    let snap =
+        SidebarSnapshot::build_with_agents(ws, vec![team_agent], jiff::Timestamp::UNIX_EPOCH);
+
+    let root_resolved = rimz::launcher::resolve::resolve_finalized_layout(
+        Some(&snap),
+        &machine,
+        &effective,
+        rimz::config::effective::ProfileScope::Agents,
+        Some("coder"),
+        None,
+        &rimz::launcher::LaunchOverrides::default(),
+        None,
+        None,
+        None,
+        false,
+        Some((&runtime_paths, &state_paths)),
+        rimz::harness::plan::EmbeddedAdmission::None,
+        jiff::Timestamp::now(),
+    )
+    .expect("launcher with no channel must resolve standalone coder");
+    assert_eq!(root_resolved.qualified_spec, None);
+    let root_cell = root_resolved
+        .resolved
+        .layout
+        .agent_cells()
+        .next()
+        .expect("single cell");
+    assert_eq!(root_cell.launch.model.as_deref(), Some("opus"));
+
+    let feat_lane = rimz::ids::LaneName::dashed("feat");
+    let feat_err = rimz::launcher::resolve::resolve_finalized_layout(
+        Some(&snap),
+        &machine,
+        &effective,
+        rimz::config::effective::ProfileScope::Agents,
+        Some("coder"),
+        None,
+        &rimz::launcher::LaunchOverrides::default(),
+        None,
+        None,
+        Some(&feat_lane),
+        false,
+        Some((&runtime_paths, &state_paths)),
+        rimz::harness::plan::EmbeddedAdmission::None,
+        jiff::Timestamp::now(),
+    )
+    .expect_err("launcher in #feat must refuse ambiguous bare coder");
+    assert!(
+        feat_err.to_string().contains("#feat"),
+        "expected #feat ambiguity, got: {feat_err}"
+    );
+
+    let (launch_state_data, preview_env) = build_launch_data(
+        Arc::new(machine),
+        &sources,
+        dir.path(),
+        &runtime_paths,
+        &state_paths,
+        rimz::MuxName::Tmux,
+    );
+    let setup_data = match launch_state_data {
+        LaunchDataState::Ready(setup) => setup,
+        other => panic!("expected Ready launch data, got {other:?}"),
+    };
+    let preview_env = preview_env.expect("production preview env");
+
+    let run_query = |query: &str| -> PreviewOutcome {
+        let mut worker = PreviewWorker::new();
+        worker.set_env(Arc::clone(&preview_env));
+        worker.set_snapshot(Some(Arc::new(snap.clone())));
+        let mut state = PaletteState::new(Mode::New, None, "room").with_launch(*setup_data.clone());
+        press_text(&mut state, query);
+        let req = state.preview_request_needed().expect("preview request");
+        state.sync_preview_key(Some(req.key.clone()), Instant::now());
+        worker.request(req);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while worker.is_busy() || state.current_preview().is_none() {
+            worker.poll(&mut state);
+            assert!(Instant::now() < deadline, "preview timed out for {query:?}");
+            std::thread::yield_now();
+        }
+        state
+            .current_preview()
+            .expect("preview result")
+            .outcome
+            .clone()
+    };
+
+    match case.as_str() {
+        "root" => {
+            match run_query("coder -w feat") {
+                PreviewOutcome::Resolved(preview) => {
+                    assert_eq!(
+                        preview.model.as_deref(),
+                        Some("opus"),
+                        "preview of `coder -w feat` in room-root channel must match launcher and resolve standalone coder"
+                    );
+                }
+                other => panic!(
+                    "preview of `coder -w feat` in room-root channel must resolve standalone coder, not qualify by -w feat: {other:?}"
+                ),
+            }
+            match run_query("coder --channel feat") {
+                PreviewOutcome::Refused(msg) => {
+                    assert!(
+                        msg.contains("#feat") && msg.contains("forge.coder"),
+                        "explicit `--channel feat` must still qualify against #feat: {msg:?}"
+                    );
+                }
+                other => panic!(
+                    "preview of `coder --channel feat` must refuse as ambiguous in #feat, got: {other:?}"
+                ),
+            }
+        }
+        "channel" => {
+            match run_query("coder -w other") {
+                PreviewOutcome::Refused(msg) => {
+                    assert!(
+                        msg.contains("#feat") && msg.contains("forge.coder"),
+                        "ambient RIMZ_CHANNEL=feat must qualify `coder -w other` against #feat: {msg:?}"
+                    );
+                }
+                other => panic!(
+                    "preview of `coder -w other` under RIMZ_CHANNEL=feat must refuse as ambiguous in #feat, got: {other:?}"
+                ),
+            }
+            match run_query("coder --channel root") {
+                PreviewOutcome::Resolved(preview) => {
+                    assert_eq!(
+                        preview.model.as_deref(),
+                        Some("opus"),
+                        "explicit `--channel root` must override ambient RIMZ_CHANNEL=feat"
+                    );
+                }
+                other => panic!(
+                    "preview of `coder --channel root` under RIMZ_CHANNEL=feat must resolve standalone coder, got: {other:?}"
+                ),
+            }
+        }
+        other => panic!("unexpected case {other:?}"),
+    }
+}
