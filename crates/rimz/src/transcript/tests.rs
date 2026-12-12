@@ -819,3 +819,38 @@ fn latest_early_exit_scans_order_same_bucket_entries_by_timestamp() {
         None,
     );
 }
+
+#[test]
+fn answers_text_keeps_note_only_answers_as_trimmed_note() {
+    let answers = vec![
+        AskAnswer {
+            question: Some("Q1".to_owned()),
+            chosen: Vec::new(),
+            note: Some("  use prod window  ".to_owned()),
+        },
+        AskAnswer {
+            question: Some("Q2".to_owned()),
+            chosen: vec!["   ".to_owned()],
+            note: Some("defer to Tuesday".to_owned()),
+        },
+        AskAnswer {
+            question: Some("Q3".to_owned()),
+            chosen: vec!["   ".to_owned()],
+            note: Some("   ".to_owned()),
+        },
+        AskAnswer {
+            question: Some("Q4".to_owned()),
+            chosen: vec!["safe".to_owned()],
+            note: Some("roll out slowly".to_owned()),
+        },
+        AskAnswer {
+            question: Some("Q5".to_owned()),
+            chosen: vec!["fast".to_owned()],
+            note: None,
+        },
+    ];
+    assert_eq!(
+        answers_text(&answers),
+        "use prod window\ndefer to Tuesday\nsafe (note: roll out slowly)\nfast"
+    );
+}
