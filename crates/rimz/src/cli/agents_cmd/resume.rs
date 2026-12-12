@@ -22,18 +22,11 @@ use rimz::mux::{ResumeTab, SplitPaneOptions, SplitPlacement, SplitTarget};
 use super::placement::{self, Placement, PlacementErrors, PlacementRequest};
 use super::{GlobalFlags, RoomContext, RoomSizing};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RecordedResumeMode {
-    Agent,
-    Provider,
-}
-
 fn validate_recorded_resume(
     agent: &rimz::agents::AgentState,
     audit_rows: &[rimz::agents::AgentState],
     kind: &rimz::ids::AgentKind,
     profile: Option<&str>,
-    mode: RecordedResumeMode,
 ) -> Result<()> {
     let name = agent.name.as_deref().unwrap_or(agent.agent_id.as_str());
     if &agent.kind != kind
@@ -50,6 +43,7 @@ fn validate_recorded_resume(
                 .unwrap_or("none")
         );
     }
+    let holders = rimz::agents::state::LaunchHolders::new(audit_rows);
     if agent.ended_at.is_none() {
         match rimz::store::runtime::agent_liveness(agent) {
             rimz::store::runtime::AgentLiveness::Live { .. } => {
@@ -70,7 +64,6 @@ fn validate_recorded_resume(
             | rimz::store::runtime::AgentLiveness::Unknown => {}
         }
     } else {
-        let holders = rimz::agents::state::LaunchHolders::new(audit_rows);
         match rimz::store::runtime::straggler_liveness(audit_rows, &holders, agent) {
             rimz::store::runtime::StragglerLiveness::Live { .. } => {
                 bail!(
@@ -89,74 +82,80 @@ fn validate_recorded_resume(
             rimz::store::runtime::StragglerLiveness::None => {}
         }
     }
-    if let (Some(team), Some(role)) = (&agent.team, &agent.role) {
-        if mode == RecordedResumeMode::Provider {
-            bail!(
-                "@{name} is a member of team `{team}`; reopen it with `rimz agents resume @{name}`"
-            );
-        }
-        if let Some(instance) = agent.team_instance() {
-            let holders = rimz::agents::state::LaunchHolders::new(audit_rows);
-            for other in audit_rows {
-                if (other.kind == agent.kind && other.agent_id == agent.agent_id)
-                    || other.is_child_session()
-                    || other.replaced
-                    || other.role.as_deref() != Some(role.as_str())
-                    || other.team_instance().as_ref() != Some(&instance)
-                {
-                    continue;
-                }
-                let other_name = other.name.as_deref().unwrap_or(other.agent_id.as_str());
-                if other.ended_at.is_none() {
-                    match rimz::store::runtime::agent_liveness(other) {
-                        rimz::store::runtime::AgentLiveness::Live { .. } => {
-                            bail!(
-                                "team `{team}` role `{role}` is already live as `{}:{other_name}`; \
-                                 `rimz agents focus @{other_name}` reaches it, \
-                                 or stop it with `rimz agents stop @{other_name}`",
-                                other.kind
-                            );
-                        }
-                        rimz::store::runtime::AgentLiveness::ForeignNamespace => {
-                            bail!(
-                                "cannot verify whether team `{team}` role `{role}` (`{}:{other_name}`) \
-                                 is stopped from a private PID namespace; \
-                                 run `rimz agents resume @{name}` from the host room",
-                                other.kind
-                            );
-                        }
-                        rimz::store::runtime::AgentLiveness::Dead
-                        | rimz::store::runtime::AgentLiveness::Unknown => {}
-                    }
-                } else {
-                    match rimz::store::runtime::straggler_liveness(audit_rows, &holders, other) {
-                        rimz::store::runtime::StragglerLiveness::Live { .. } => {
-                            bail!(
-                                "team `{team}` role `{role}` (`{}:{other_name}`) ended, \
-                                 but its process is still running; \
-                                 stop it with `rimz agents stop @{other_name}` before resuming",
-                                other.kind
-                            );
-                        }
-                        rimz::store::runtime::StragglerLiveness::ForeignNamespace => {
-                            bail!(
-                                "cannot verify whether team `{team}` role `{role}` (`{}:{other_name}`) \
-                                 is stopped from a private PID namespace; \
-                                 run `rimz agents resume @{name}` from the host room",
-                                other.kind
-                            );
-                        }
-                        rimz::store::runtime::StragglerLiveness::None => {}
-                    }
-                }
-            }
-        }
-    }
+    refuse_live_same_role_seat(agent, audit_rows, &holders)?;
     if agent.is_provider_subagent() {
         bail!("@{name} is a provider-native subagent and cannot be reopened");
     }
     if agent.is_launched_child() {
         bail!("@{name} is a child session; reopen it with `rimz agents resume @{name}`");
+    }
+    Ok(())
+}
+
+fn refuse_live_same_role_seat(
+    agent: &rimz::agents::AgentState,
+    audit_rows: &[rimz::agents::AgentState],
+    holders: &rimz::agents::state::LaunchHolders<'_>,
+) -> Result<()> {
+    let (Some(team), Some(role)) = (&agent.team, &agent.role) else {
+        return Ok(());
+    };
+    let Some(instance) = agent.team_instance() else {
+        return Ok(());
+    };
+    let name = agent.name.as_deref().unwrap_or(agent.agent_id.as_str());
+    for other in audit_rows {
+        if (other.kind == agent.kind && other.agent_id == agent.agent_id)
+            || other.is_child_session()
+            || other.replaced
+            || other.role.as_deref() != Some(role.as_str())
+            || other.team_instance().as_ref() != Some(&instance)
+        {
+            continue;
+        }
+        let other_name = other.name.as_deref().unwrap_or(other.agent_id.as_str());
+        if other.ended_at.is_none() {
+            match rimz::store::runtime::agent_liveness(other) {
+                rimz::store::runtime::AgentLiveness::Live { .. } => {
+                    bail!(
+                        "team `{team}` role `{role}` is already live as `{}:{other_name}`; \
+                         `rimz agents focus @{other_name}` reaches it, \
+                         or stop it with `rimz agents stop @{other_name}`",
+                        other.kind
+                    );
+                }
+                rimz::store::runtime::AgentLiveness::ForeignNamespace => {
+                    bail!(
+                        "cannot verify whether team `{team}` role `{role}` (`{}:{other_name}`) \
+                         is stopped from a private PID namespace; \
+                         run `rimz agents resume @{name}` from the host room",
+                        other.kind
+                    );
+                }
+                rimz::store::runtime::AgentLiveness::Dead
+                | rimz::store::runtime::AgentLiveness::Unknown => {}
+            }
+        } else {
+            match rimz::store::runtime::straggler_liveness(audit_rows, holders, other) {
+                rimz::store::runtime::StragglerLiveness::Live { .. } => {
+                    bail!(
+                        "team `{team}` role `{role}` (`{}:{other_name}`) ended, \
+                         but its process is still running; \
+                         stop it with `rimz agents stop @{other_name}` before resuming",
+                        other.kind
+                    );
+                }
+                rimz::store::runtime::StragglerLiveness::ForeignNamespace => {
+                    bail!(
+                        "cannot verify whether team `{team}` role `{role}` (`{}:{other_name}`) \
+                         is stopped from a private PID namespace; \
+                         run `rimz agents resume @{name}` from the host room",
+                        other.kind
+                    );
+                }
+                rimz::store::runtime::StragglerLiveness::None => {}
+            }
+        }
     }
     Ok(())
 }
@@ -204,13 +203,13 @@ pub(super) fn resume_provider(
         .find(|agent| agent.agent_id.as_str() == session_id)
     {
         super::refuse_held_step(&ctx.store, agent)?;
-        validate_recorded_resume(
-            agent,
-            &projection.agents,
-            &cell.kind,
-            profile,
-            RecordedResumeMode::Provider,
-        )?;
+        validate_recorded_resume(agent, &projection.agents, &cell.kind, profile)?;
+        if let (Some(team), Some(_)) = (&agent.team, &agent.role) {
+            let name = agent.name.as_deref().unwrap_or(agent.agent_id.as_str());
+            bail!(
+                "@{name} is a member of team `{team}`; reopen it with `rimz agents resume @{name}`"
+            );
+        }
         return resume_selected(
             ResumeSource::Recorded(agent, &projection.agents),
             args,
@@ -314,13 +313,7 @@ pub(super) fn resume_agent(
         );
     }
     super::refuse_held_step(store, &agent)?;
-    validate_recorded_resume(
-        &agent,
-        &audit.agents,
-        &agent.kind,
-        None,
-        RecordedResumeMode::Agent,
-    )?;
+    validate_recorded_resume(&agent, &audit.agents, &agent.kind, None)?;
     let mut launch_overrides = overrides.into_launch_overrides();
     launch_overrides.account = account;
     let args = super::AgentLaunchArgs {
@@ -1444,27 +1437,15 @@ mod tests {
             kind: rimz::ids::AgentKind::new_unchecked("codex"),
             agent_id: "launcher".into(),
         });
-        validate_recorded_resume(
-            &agent,
-            std::slice::from_ref(&agent),
-            &agent.kind,
-            None,
-            RecordedResumeMode::Agent,
-        )
-        .unwrap();
+        validate_recorded_resume(&agent, std::slice::from_ref(&agent), &agent.kind, None).unwrap();
 
         agent.parent_agent_id = Some("parent".into());
         agent.launched_by = None;
         agent.launch_depth = Some(1);
-        let error = validate_recorded_resume(
-            &agent,
-            std::slice::from_ref(&agent),
-            &agent.kind,
-            None,
-            RecordedResumeMode::Provider,
-        )
-        .unwrap_err()
-        .to_string();
+        let error =
+            validate_recorded_resume(&agent, std::slice::from_ref(&agent), &agent.kind, None)
+                .unwrap_err()
+                .to_string();
         assert_eq!(
             error,
             "@peer is a child session; reopen it with `rimz agents resume @peer`"
@@ -1472,15 +1453,10 @@ mod tests {
         assert!(!error.contains("rimz subagents"), "{error}");
 
         agent.launch_depth = None;
-        let error = validate_recorded_resume(
-            &agent,
-            std::slice::from_ref(&agent),
-            &agent.kind,
-            None,
-            RecordedResumeMode::Agent,
-        )
-        .unwrap_err()
-        .to_string();
+        let error =
+            validate_recorded_resume(&agent, std::slice::from_ref(&agent), &agent.kind, None)
+                .unwrap_err()
+                .to_string();
         assert_eq!(
             error,
             "@peer is a provider-native subagent and cannot be reopened"
@@ -1499,7 +1475,6 @@ mod tests {
                 std::slice::from_ref(&agent),
                 &rimz::ids::AgentKind::new_unchecked(kind),
                 profile,
-                RecordedResumeMode::Provider,
             )
             .unwrap_err()
             .to_string();
@@ -1511,7 +1486,6 @@ mod tests {
             std::slice::from_ref(&agent),
             &rimz::ids::AgentKind::new_unchecked("claude"),
             Some("different"),
-            RecordedResumeMode::Provider,
         )
         .unwrap_err()
         .to_string();
@@ -1647,14 +1621,9 @@ mod tests {
             rimz::testkit::agent_state("claude", "sess-live", Timestamp::UNIX_EPOCH);
         live_solo.name = Some("bright-otter".into());
         live_solo.runtime_owner = Some(current_owner.clone());
-        let err = validate_recorded_resume(
-            &live_solo,
-            std::slice::from_ref(&live_solo),
-            &kind,
-            None,
-            RecordedResumeMode::Agent,
-        )
-        .expect_err("unended live solo must refuse");
+        let err =
+            validate_recorded_resume(&live_solo, std::slice::from_ref(&live_solo), &kind, None)
+                .expect_err("unended live solo must refuse");
         let text = err.to_string();
         assert!(
             text.contains("rimz agents focus @bright-otter")
@@ -1666,14 +1635,9 @@ mod tests {
         let mut straggler = live_solo.clone();
         straggler.agent_id = "sess-straggler".into();
         straggler.ended_at = Some(Timestamp::UNIX_EPOCH);
-        let err = validate_recorded_resume(
-            &straggler,
-            std::slice::from_ref(&straggler),
-            &kind,
-            None,
-            RecordedResumeMode::Agent,
-        )
-        .expect_err("ended live straggler must refuse");
+        let err =
+            validate_recorded_resume(&straggler, std::slice::from_ref(&straggler), &kind, None)
+                .expect_err("ended live straggler must refuse");
         let text = err.to_string();
         assert!(
             text.contains("ended, but its process is still running")
@@ -1697,7 +1661,6 @@ mod tests {
             &[bare_predecessor.clone(), unended_successor],
             &kind,
             None,
-            RecordedResumeMode::Agent,
         )
         .expect("same-PID /clear predecessor must not block resume");
 
@@ -1713,14 +1676,9 @@ mod tests {
                 std::process::id(),
                 Some(format!("ns:{foreign_ns}:12345")),
             ));
-            let err = validate_recorded_resume(
-                &foreign,
-                std::slice::from_ref(&foreign),
-                &kind,
-                None,
-                RecordedResumeMode::Agent,
-            )
-            .expect_err("foreign-ns straggler must fail closed");
+            let err =
+                validate_recorded_resume(&foreign, std::slice::from_ref(&foreign), &kind, None)
+                    .expect_err("foreign-ns straggler must fail closed");
             assert!(err.to_string().contains("private PID namespace"), "{err}");
         }
     }
@@ -1759,23 +1717,8 @@ mod tests {
             std::slice::from_ref(&closed_seat),
             &kind,
             None,
-            RecordedResumeMode::Agent,
         )
         .expect("closed team seat must pass on single-agent resume");
-
-        let provider_err = validate_recorded_resume(
-            &closed_seat,
-            std::slice::from_ref(&closed_seat),
-            &kind,
-            None,
-            RecordedResumeMode::Provider,
-        )
-        .expect_err("provider --resume=<id> must refuse recorded team seat")
-        .to_string();
-        assert_eq!(
-            provider_err,
-            "@coder-pet is a member of team `forge`; reopen it with `rimz agents resume @coder-pet`"
-        );
 
         let mut live_same_role =
             rimz::testkit::agent_state("claude", "sess-live-coder", Timestamp::UNIX_EPOCH);
@@ -1789,7 +1732,6 @@ mod tests {
             &[closed_seat.clone(), live_same_role.clone()],
             &kind,
             None,
-            RecordedResumeMode::Agent,
         )
         .expect_err("live same-role seat in same team instance must refuse")
         .to_string();
@@ -1806,7 +1748,6 @@ mod tests {
             &[closed_seat.clone(), straggler_same_role],
             &kind,
             None,
-            RecordedResumeMode::Agent,
         )
         .expect_err("ended straggler same-role seat must refuse")
         .to_string();
@@ -1828,7 +1769,6 @@ mod tests {
             &[closed_seat.clone(), live_other_role, live_other_lane],
             &kind,
             None,
-            RecordedResumeMode::Agent,
         )
         .expect("different role or different lane must not block closed seat");
 
@@ -1848,7 +1788,6 @@ mod tests {
                 &[closed_seat.clone(), foreign_same_role],
                 &kind,
                 None,
-                RecordedResumeMode::Agent,
             )
             .expect_err("foreign-ns same-role seat must fail closed");
             assert!(err.to_string().contains("private PID namespace"), "{err}");
