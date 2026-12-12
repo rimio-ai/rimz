@@ -80,7 +80,6 @@ fn a_call_that_panics_answers_a_failure_and_the_next_call_succeeds() {
 
 /// Once the server holds the protocol, a write to descriptor 1 reaches
 /// stderr and only protocol lines reach the client.
-#[cfg(unix)]
 #[test]
 fn a_stray_stdout_write_lands_on_stderr_not_the_protocol() {
     use std::io::Read;
