@@ -927,3 +927,80 @@ fn lifecycle_awaiting_input_encodes_diff_review_for_three_kind_downgrade() {
         assert!(other_json["params"]["signal"].get("diff_review").is_none());
     }
 }
+
+#[test]
+fn compaction_evidence_event_key_decodes_both_directions() {
+    use crate::agents::context::reading::{CallSplit, ContextReading, Occupancy, RetiredReading};
+
+    let call = CallSplit::new(Some(2_052), Some(0), Some(8_075), Some(14)).unwrap();
+    let evidence = RetiredReading::from_reading(ContextReading::provider_and_call(
+        Occupancy::tokens(14_383),
+        call,
+        Timestamp::from_second(1_000).unwrap(),
+    ))
+    .unwrap();
+    let mut obs = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("sess-1")),
+        LifecycleSignal::Compacting,
+    );
+    obs.retired_context_tokens = Some(14_383);
+    obs.compaction_evidence = Some(evidence);
+
+    let event = EventEnvelope::agent_lifecycle(
+        workspace(),
+        "session",
+        "antigravity",
+        "PreInvocation",
+        &obs,
+    );
+    let encoded = serde_json::to_value(&event).unwrap();
+    assert_eq!(
+        encoded["params"]["compaction_evidence"]["occupancy_tokens"],
+        json!(14_383)
+    );
+    assert_eq!(
+        encoded["params"]["compaction_evidence"]["call"]["input_tokens"],
+        json!(2_052)
+    );
+    assert_eq!(encoded["params"]["retired_context_tokens"], json!(14_383));
+
+    #[derive(serde::Deserialize)]
+    struct LegacyLifecycleParams {
+        event_name: Option<String>,
+        agent_id: Option<AgentSessionId>,
+        retired_context_tokens: Option<u64>,
+    }
+    let old_decoded: LegacyLifecycleParams =
+        serde_json::from_value(encoded["params"].clone()).unwrap();
+    assert_eq!(old_decoded.event_name.as_deref(), Some("PreInvocation"));
+    assert_eq!(old_decoded.agent_id, Some(AgentSessionId::from("sess-1")));
+    assert_eq!(old_decoded.retired_context_tokens, Some(14_383));
+
+    let decoded_new: EventEnvelope = serde_json::from_value(encoded).unwrap();
+    let EventKind::AgentLifecycle(payload) = decoded_new.kind() else {
+        panic!("expected AgentLifecycle");
+    };
+    assert_eq!(payload.observation.compaction_evidence, Some(evidence));
+
+    let legacy_event = EventEnvelope::new(
+        workspace(),
+        "session",
+        "antigravity",
+        "agent",
+        AGENT_LIFECYCLE_METHOD,
+        json!({
+            "event_name": "Stop",
+            "agent_id": "sess-1",
+            "signal": { "signal": "compaction_ended", "auto": false, "failed": false, "echo": false },
+            "retired_context_tokens": 26_700
+        }),
+    );
+    let EventKind::AgentLifecycle(legacy_payload) = legacy_event.kind() else {
+        panic!("expected AgentLifecycle");
+    };
+    assert_eq!(
+        legacy_payload.observation.retired_context_tokens,
+        Some(26_700)
+    );
+    assert_eq!(legacy_payload.observation.compaction_evidence, None);
+}

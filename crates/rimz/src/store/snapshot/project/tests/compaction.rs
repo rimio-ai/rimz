@@ -1314,7 +1314,7 @@ fn stamped_retired_context_tokens_retires_sidecar_reading_and_hook_usage_still_w
 }
 
 #[test]
-fn antigravity_split_sum_stamp_retires_percent_derived_sidecar_reading() {
+fn antigravity_split_sum_stamp_no_longer_retires_distinct_provider_occupancy() {
     let sample = crate::agents::samples::load_sample(
         &crate::agents::samples::corpus_dir().join("antigravity/1.5.25/context_fill.json"),
     )
@@ -1345,7 +1345,7 @@ fn antigravity_split_sum_stamp_retires_percent_derived_sidecar_reading() {
         .expect("offset 23005 projects context")
         .context;
 
-    let mut agent = reduce_agent_states(&[
+    let mut scalar_only = reduce_agent_states(&[
         lifecycle("antigravity", "PreInvocation", signal("turn_started")),
         lifecycle("antigravity", "PreInvocation", signal("compacting")),
         raw_lifecycle(
@@ -1359,19 +1359,47 @@ fn antigravity_split_sum_stamp_retires_percent_derived_sidecar_reading() {
         ),
     ])
     .remove(0);
-    assert_eq!(agent.retired_context_tokens, Some(split_sum));
+    assert_eq!(scalar_only.retired_context_tokens, Some(split_sum));
+    scalar_only.attach_context(Some(stale_context.clone()));
+    assert_eq!(scalar_only.context_used_tokens(), Some(14_383));
+    assert_eq!(scalar_only.resolved_context_window(), Some(window_size));
 
-    agent.attach_context(Some(stale_context));
-    assert_eq!(agent.context_used_tokens(), None);
-    assert_eq!(agent.occupied_context_tokens(), None);
-    assert_eq!(agent.context_fill_pct(), None);
-    assert_eq!(agent.resolved_context_window(), Some(window_size));
+    let evidence = crate::agents::context::reading::RetiredReading::from_decoded(
+        stale_context
+            .tokens
+            .as_ref()
+            .unwrap()
+            .decode_reading(stale_context.observed_at),
+    )
+    .expect("offset 4334 yields two-fact retirement evidence");
+    let mut two_fact = reduce_agent_states(&[
+        lifecycle("antigravity", "PreInvocation", signal("turn_started")),
+        raw_lifecycle(
+            "antigravity",
+            serde_json::json!({
+                "event_name": "PreInvocation",
+                "agent_id": "sess-1",
+                "signal": signal("compacting"),
+                "compaction_evidence": evidence,
+            }),
+        ),
+        lifecycle("antigravity", "Stop", compaction_ended(Some(false))),
+    ])
+    .remove(0);
+    assert_eq!(two_fact.retired_context_tokens, Some(14_383));
+    assert_eq!(two_fact.retired_reading, Some(evidence));
 
-    agent.attach_context(Some(later_context));
-    assert_eq!(agent.context_used_tokens(), Some(14_458));
-    assert_eq!(agent.occupied_context_tokens(), Some(14_458));
-    assert!(agent.context_fill_pct().is_some());
-    assert_eq!(agent.resolved_context_window(), Some(window_size));
+    two_fact.attach_context(Some(stale_context));
+    assert_eq!(two_fact.context_used_tokens(), None);
+    assert_eq!(two_fact.occupied_context_tokens(), None);
+    assert_eq!(two_fact.context_fill_pct(), None);
+    assert_eq!(two_fact.resolved_context_window(), Some(window_size));
+
+    two_fact.attach_context(Some(later_context));
+    assert_eq!(two_fact.context_used_tokens(), Some(14_458));
+    assert_eq!(two_fact.occupied_context_tokens(), Some(14_458));
+    assert!(two_fact.context_fill_pct().is_some());
+    assert_eq!(two_fact.resolved_context_window(), Some(window_size));
 }
 
 #[test]
@@ -2359,5 +2387,199 @@ fn compaction_retires_usage_pins_every_builtin_and_unknown_kind() {
             turn_end_retires,
             "plugin {kind}: TurnEnded retirement"
         );
+    }
+}
+
+#[test]
+fn durable_reading_order_rejects_strictly_older_and_allows_equal_timestamp() {
+    let reading_at = |secs: i64, fresh: u64, cache_read: u64| {
+        raw_lifecycle_at(
+            "claude",
+            secs,
+            serde_json::json!({
+                "event_name": "Stop",
+                "agent_id": "sess-1",
+                "signal": { "signal": "turn_ended", "errored": false, "parked_on_background": false },
+                "fresh_input_tokens": fresh,
+                "cache_read_input_tokens": cache_read,
+                "total_tokens": fresh + cache_read,
+                "context_window": 200_000,
+            }),
+        )
+    };
+
+    let first = reading_at(200, 10_000, 40_000);
+    let expected_ts = first.timestamp;
+    let agents = reduce_agent_states(&[first.clone(), reading_at(150, 1_000, 2_000)]);
+    assert_eq!(agents[0].usage.input_context_tokens(), Some(50_000));
+    assert_eq!(agents[0].usage_reading_at, Some(expected_ts));
+
+    let agents_tied = reduce_agent_states(&[first, reading_at(200, 12_000, 60_000)]);
+    assert_eq!(agents_tied[0].usage.input_context_tokens(), Some(72_000));
+    assert_eq!(agents_tied[0].usage_reading_at, Some(expected_ts));
+}
+
+#[test]
+fn opener_evidence_activates_on_close_clears_on_lower_and_matches_two_facts() {
+    use crate::agents::context::reading::{CallSplit, ContextReading, Occupancy, RetiredReading};
+    use crate::agents::context::{AgentContext, AgentTokenUsage};
+
+    let now = Timestamp::from_second(1_000).unwrap();
+    let stale_call = CallSplit::new(Some(2_052), Some(0), Some(8_075), Some(14)).unwrap();
+    let fresh_call = CallSplit::new(Some(3_000), Some(0), Some(7_127), Some(99)).unwrap();
+    assert_eq!(stale_call.input_tokens(), fresh_call.input_tokens());
+    let evidence = RetiredReading::from_reading(ContextReading::provider_and_call(
+        Occupancy::tokens(14_383),
+        stale_call,
+        now,
+    ))
+    .unwrap();
+
+    let opener = raw_lifecycle_at(
+        "antigravity",
+        10,
+        serde_json::json!({
+            "event_name": "PreInvocation",
+            "agent_id": "sess-1",
+            "signal": signal("compacting"),
+            "compaction_evidence": evidence,
+        }),
+    );
+
+    let lowered = reduce_agent_states(&[
+        lifecycle_at("antigravity", 5, "PreInvocation", signal("turn_started")),
+        opener.clone(),
+        lifecycle_at("antigravity", 15, "PreInvocation", signal("turn_started")),
+    ])
+    .remove(0);
+    assert_eq!(lowered.pending_compaction_evidence, None);
+    assert_eq!(lowered.retired_reading, None);
+    assert_eq!(lowered.retired_context_tokens, None);
+
+    let mut closed = reduce_agent_states(&[
+        lifecycle_at("antigravity", 5, "PreInvocation", signal("turn_started")),
+        opener,
+        lifecycle_at("antigravity", 15, "Stop", compaction_ended(Some(false))),
+    ])
+    .remove(0);
+    assert_eq!(closed.pending_compaction_evidence, None);
+    assert_eq!(closed.retired_reading, Some(evidence));
+    assert_eq!(closed.retired_context_tokens, Some(14_383));
+
+    let make_sidecar = |reading: ContextReading| {
+        let mut tokens = AgentTokenUsage {
+            context_window_size: Some(1_048_576),
+            ..AgentTokenUsage::default()
+        };
+        tokens.write_reading(reading);
+        AgentContext {
+            tokens: Some(tokens),
+            ..AgentContext::new("antigravity", now)
+        }
+    };
+
+    closed.attach_context(Some(make_sidecar(ContextReading::provider_and_call(
+        Occupancy::tokens(14_383),
+        stale_call,
+        now,
+    ))));
+    assert_eq!(closed.context_used_tokens(), None);
+
+    closed.attach_context(Some(make_sidecar(ContextReading::provider_and_call(
+        Occupancy::tokens(14_458),
+        stale_call,
+        now,
+    ))));
+    assert_eq!(closed.context_used_tokens(), Some(14_458));
+    assert_eq!(
+        closed
+            .context
+            .as_ref()
+            .and_then(|c| c.tokens.as_ref())
+            .and_then(|t| t.current_usage),
+        None
+    );
+
+    closed.attach_context(Some(make_sidecar(ContextReading::from_call(
+        fresh_call, now,
+    ))));
+    assert_eq!(
+        closed.context_used_tokens(),
+        Some(fresh_call.input_tokens())
+    );
+}
+
+#[test]
+fn zero_reading_and_antigravity_turn_error_samples_never_end_unmeasured_gap() {
+    use crate::agents::context::reading::{Occupancy, OccupancyMeasure, ReadingBody};
+    use crate::agents::context::record::AgentContextRecord;
+
+    let codex_zero = raw_lifecycle_at(
+        "codex",
+        20,
+        serde_json::json!({
+            "event_name": "Stop",
+            "agent_id": "sess-1",
+            "signal": { "signal": "turn_ended", "errored": false, "parked_on_background": false },
+            "total_tokens": 0,
+            "fresh_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "output_tokens": 0,
+            "context_window": 258_400,
+        }),
+    );
+    let mut codex = reduce_agent_states(&[
+        lifecycle_at("codex", 5, "UserPromptSubmit", signal("turn_started")),
+        lifecycle_at("codex", 10, "PreCompact", signal("compacting")),
+        lifecycle_at("codex", 15, "PostCompact", compaction_ended(Some(false))),
+        codex_zero,
+    ])
+    .remove(0);
+    assert!(codex.compacted_unmeasured);
+
+    let def = crate::agents::definition_by_kind("antigravity").unwrap();
+    for (sample_path, zero_offset, error_offset, expected_error_tokens) in [
+        ("antigravity/1.5.29/turn_error.json", 963, 5579, 16_999),
+        (
+            "antigravity/1.5.29/denial_vs_interrupt.json",
+            281,
+            7141,
+            17_199,
+        ),
+    ] {
+        let sample = crate::agents::samples::load_sample(
+            &crate::agents::samples::corpus_dir().join(sample_path),
+        )
+        .unwrap();
+        let zero_obs = def
+            .observe_context("antigravity", sample.statusline_at(zero_offset).unwrap())
+            .unwrap();
+        let mut zero_record =
+            AgentContextRecord::new("antigravity", "sess-1", zero_obs.context.clone());
+        zero_record.apply_observation(false, "antigravity", &zero_obs, None, |_| false);
+        codex.attach_context(Some(zero_record.context));
+        assert_eq!(codex.context_used_tokens(), None, "{sample_path}");
+
+        let err_obs = def
+            .observe_context("antigravity", sample.statusline_at(error_offset).unwrap())
+            .unwrap();
+        let mut err_record =
+            AgentContextRecord::new("antigravity", "sess-1", err_obs.context.clone());
+        err_record.apply_observation(false, "antigravity", &err_obs, None, |_| false);
+        let decoded = err_record
+            .context
+            .tokens
+            .as_ref()
+            .unwrap()
+            .decode_reading(err_record.context.observed_at);
+        assert_eq!(
+            decoded.reading.unwrap().body(),
+            ReadingBody::OccupancyOnly {
+                occupancy: Occupancy::tokens(expected_error_tokens),
+                measure: OccupancyMeasure::ProviderFigure,
+            },
+            "{sample_path}"
+        );
+        assert_eq!(decoded.unpaired_call, None, "{sample_path}");
     }
 }

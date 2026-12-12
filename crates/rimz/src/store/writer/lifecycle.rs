@@ -252,8 +252,13 @@ impl Store {
                         intent.agent_kind.as_str(),
                         agent_id.as_str(),
                     )
-                    .and_then(|record| record.context.tokens)
-                    .and_then(|tokens| tokens.used_tokens())
+                    .and_then(|record| {
+                        record
+                            .context
+                            .tokens
+                            .as_ref()
+                            .map(|tokens| tokens.decode_reading(record.context.observed_at))
+                    })
                 },
                 &mut staged,
             );
@@ -358,7 +363,9 @@ pub(crate) fn plan_lifecycle_events(
     intent: &AgentLifecycleIntent<'_>,
     agents: &AgentRollup,
     known_side: bool,
-    read_sidecar_tokens: impl FnOnce(&AgentSessionId) -> Option<u64>,
+    read_sidecar_reading: impl FnOnce(
+        &AgentSessionId,
+    ) -> Option<crate::agents::context::reading::DecodedReading>,
 ) -> PlannedLifecycleEvents {
     let mut staged = Vec::new();
     let mut receipt = stage_lifecycle_events(
@@ -368,7 +375,7 @@ pub(crate) fn plan_lifecycle_events(
         known_side,
         |_| false,
         || None,
-        read_sidecar_tokens,
+        read_sidecar_reading,
         &mut staged,
     );
     close_lifecycle_receipt(&mut receipt, &mut staged);
@@ -435,7 +442,9 @@ fn stage_lifecycle_events(
     known_side: bool,
     is_fenced: impl FnOnce(&AgentSessionId) -> bool,
     resolve_login: impl FnOnce() -> Option<LoginName>,
-    read_sidecar_tokens: impl FnOnce(&AgentSessionId) -> Option<u64>,
+    read_sidecar_reading: impl FnOnce(
+        &AgentSessionId,
+    ) -> Option<crate::agents::context::reading::DecodedReading>,
     staged: &mut Vec<StagedLifecycleEvent>,
 ) -> AgentLifecycleReceipt {
     if known_side || intent.observation.origin == Some(SessionOrigin::SideConversation) {
@@ -517,19 +526,13 @@ fn stage_lifecycle_events(
             jiff::Timestamp::UNIX_EPOCH,
         );
         if !stale {
-            // Stated weak spot: a close applied late carries whatever the
-            // sidecar holds at append time, with no timestamp check dating
-            // the reading. A replayed frame reuses its appended event and
-            // never reads the sidecar again.
-            if let Some(retired) = retired_context_tokens_for_compaction(
+            stamp_compaction_evidence(
                 &intent.agent_kind,
                 row,
-                intent.observation,
+                &mut observation,
                 transition,
-                read_sidecar_tokens,
-            ) {
-                observation.retired_context_tokens = Some(retired);
-            }
+                read_sidecar_reading,
+            );
         }
         if prior_status.is_none() {
             // The event that creates a row carries its lane, whatever the signal,
@@ -605,26 +608,28 @@ fn primary_lifecycle_decision(
     (transition, append_primary)
 }
 
-/// Sidecar occupancy retired by a lagging-compaction close, if `observation` triggers one.
-fn retired_context_tokens_for_compaction(
+fn stamp_compaction_evidence(
     kind: &AgentKind,
     row: Option<&AgentState>,
-    observation: &AgentLifecycleObservation,
+    observation: &mut AgentLifecycleObservation,
     transition: Option<Transition>,
-    read_sidecar_tokens: impl FnOnce(&AgentSessionId) -> Option<u64>,
-) -> Option<u64> {
-    if observation.retired_context_tokens.is_some()
-        || matches!(
-            observation.signal,
-            LifecycleSignal::CompactionEnded {
-                auto: Some(true),
-                ..
-            }
-        )
-        || !crate::agents::spec_by_kind(kind.as_str())
-            .is_some_and(|spec| spec.capabilities.context_lags_compaction)
-    {
-        return None;
+    read_sidecar_reading: impl FnOnce(
+        &AgentSessionId,
+    ) -> Option<crate::agents::context::reading::DecodedReading>,
+) {
+    if observation.is_state_snapshot() {
+        return;
+    }
+    if matches!(observation.signal, LifecycleSignal::Compacting) {
+        if row.is_some()
+            && observation.compaction_evidence.is_none()
+            && let Some(agent_id) = observation.agent_id.as_ref()
+            && let Some(evidence) = read_sidecar_reading(agent_id)
+                .and_then(crate::agents::context::reading::RetiredReading::from_decoded)
+        {
+            observation.compaction_evidence = Some(evidence);
+        }
+        return;
     }
     let mode = crate::store::message::transition_mode(observation);
     if !transition.is_some_and(|transition| {
@@ -636,10 +641,41 @@ fn retired_context_tokens_for_compaction(
             transition,
         )
     }) {
-        return None;
+        return;
     }
-    let agent_id = observation.agent_id.as_ref()?;
-    read_sidecar_tokens(agent_id).filter(|used| *used > 0)
+    if row.is_some_and(|agent| agent.compacting_since.is_some()) {
+        if observation.retired_context_tokens.is_none()
+            && let Some(pending) = row
+                .and_then(|agent| agent.pending_compaction_evidence)
+                .filter(|evidence| !evidence.is_empty())
+        {
+            observation.retired_context_tokens = pending.occupancy_tokens;
+        }
+        return;
+    }
+    if observation.compaction_evidence.is_some()
+        || observation.retired_context_tokens.is_some()
+        || matches!(
+            observation.signal,
+            LifecycleSignal::CompactionEnded {
+                auto: Some(true),
+                ..
+            }
+        )
+        || !crate::agents::spec_by_kind(kind.as_str())
+            .is_some_and(|spec| spec.capabilities.context_lags_compaction)
+    {
+        return;
+    }
+    let Some(agent_id) = observation.agent_id.as_ref() else {
+        return;
+    };
+    if let Some(evidence) = read_sidecar_reading(agent_id)
+        .and_then(crate::agents::context::reading::RetiredReading::from_decoded)
+    {
+        observation.compaction_evidence = Some(evidence);
+        observation.retired_context_tokens = evidence.occupancy_tokens;
+    }
 }
 
 fn lifecycle_transition(

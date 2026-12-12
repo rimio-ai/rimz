@@ -567,6 +567,7 @@ fn lifecycle_observation(signal: LifecycleSignal, branch: &str) -> AgentLifecycl
         origin: None,
         compacted_from: None,
         retired_context_tokens: None,
+        compaction_evidence: None,
         usage: rimz::agents::AgentUsageSummary::default(),
         pane_id: None,
         pane_stamp: None,

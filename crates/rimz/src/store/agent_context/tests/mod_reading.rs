@@ -277,7 +277,7 @@ fn mod_readings(context: &AgentContext) -> ModOwned {
         context.model_id.clone(),
         context.model_display_name.clone(),
         context.agent_version.clone(),
-        tokens.and_then(|tokens| tokens.current_usage.clone()),
+        tokens.and_then(|tokens| tokens.current_usage),
         tokens.and_then(|tokens| tokens.current_context_tokens),
     )
 }

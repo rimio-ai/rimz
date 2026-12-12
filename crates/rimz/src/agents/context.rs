@@ -1406,7 +1406,7 @@ impl AgentTokenUsage {
             || self.reading_is_estimate
     }
 
-    fn write_reading(&mut self, reading: reading::ContextReading) {
+    pub(crate) fn write_reading(&mut self, reading: reading::ContextReading) {
         self.clear_reading();
         self.reading_shape = Some(reading.shape_marker());
         self.reading_observed_at = Some(reading.observed_at());
@@ -1425,7 +1425,7 @@ impl AgentTokenUsage {
         }
     }
 
-    pub(super) fn write_reading_with_legacy_percentages(
+    pub(in crate::agents) fn write_reading_with_legacy_percentages(
         &mut self,
         reading: reading::ContextReading,
         legacy_pct: Option<u8>,
@@ -1557,7 +1557,7 @@ impl AgentSessionUsage {
 /// The token breakdown of the most-recent API response. Cache reads dominate a
 /// long session; cache writes spike on fresh file reads; `input_tokens` is the
 /// live, uncached turn.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AgentCurrentUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<u64>,

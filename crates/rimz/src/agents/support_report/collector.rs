@@ -1769,8 +1769,13 @@ fn append_lifecycle_observation(
     let planned = plan_lifecycle_events(workspace_id, &intent, &rollup, known_side, |agent_id| {
         context_records
             .get(&(kind_id.clone(), agent_id.clone()))
-            .and_then(|record| record.context.tokens.as_ref())
-            .and_then(|tokens| tokens.used_tokens())
+            .and_then(|record| {
+                record
+                    .context
+                    .tokens
+                    .as_ref()
+                    .map(|tokens| tokens.decode_reading(record.context.observed_at))
+            })
     });
     for item in &planned.events {
         let mut envelope = item.envelope.clone();

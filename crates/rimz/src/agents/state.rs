@@ -2044,16 +2044,14 @@ pub struct AgentState {
     /// old message events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_compact_command_tokens: Option<u64>,
-    /// Occupancy the latest completed compaction retired (from carried
-    /// lifecycle usage, else the close event's store-stamped
-    /// `retired_context_tokens`). A later reading with this occupancy is the
-    /// pre-compaction measurement read again, so the fold and the sidecar join
-    /// withhold it (on a kind declaring `Capabilities::context_lags_compaction`,
-    /// the sidecar join also withholds a reading whose `current_usage` input
-    /// sum equals it); the next completed compaction that retires a known
-    /// reading replaces it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retired_context_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_reading_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_compaction_evidence: Option<super::context::reading::RetiredReading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_reading: Option<super::context::reading::RetiredReading>,
     /// A compaction retired the carried usage and only compaction ends have
     /// arrived since, so a further end is that compaction reported again and
     /// retires nothing.
@@ -2621,6 +2619,9 @@ impl AgentState {
             tool_repeat: None,
             last_compact_command_tokens: None,
             retired_context_tokens: None,
+            usage_reading_at: None,
+            pending_compaction_evidence: None,
+            retired_reading: None,
             compaction_retired: false,
             compacted_unmeasured: false,
             compacted_awaiting_prompt: None,
@@ -3979,31 +3980,55 @@ impl AgentState {
         })
     }
 
-    /// Join a stored context sidecar onto this row; every sidecar attach goes
-    /// through here. A sidecar whose occupancy (`used_tokens()`) is the reading
-    /// the latest completed compaction retired (or, on a kind declaring
-    /// `Capabilities::context_lags_compaction`, whose `current_usage` input sum
-    /// matches it) was measured before the close, so the attached copy drops
-    /// its current-window fields and keeps the window size and session
-    /// counters. While awaiting a real post-compaction reading, it also
-    /// withholds bare percentages and zero token readings. The sidecar file and
-    /// fold-owned measurement flag are not rewritten.
+    pub(crate) fn effective_retired_reading(
+        &self,
+    ) -> Option<super::context::reading::RetiredReading> {
+        self.retired_reading
+            .filter(|retired| !retired.is_empty())
+            .or_else(|| {
+                self.retired_context_tokens
+                    .and_then(super::context::reading::RetiredReading::from_occupancy_tokens)
+            })
+    }
+
     pub(crate) fn attach_context(&mut self, context: Option<AgentContext>) {
         self.context = context;
-        let Some(tokens) = self.context.as_mut().and_then(|c| c.tokens.as_mut()) else {
+        let retired = self.effective_retired_reading();
+        let compacted_unmeasured = self.compacted_unmeasured;
+        let Some(context) = self.context.as_mut() else {
             return;
         };
-        let used = tokens.used_tokens();
-        let retired = self.retired_context_tokens.is_some()
-            && (used == self.retired_context_tokens
-                || (tokens.current_usage_input_tokens() == self.retired_context_tokens
-                    && super::spec_by_kind(self.kind.as_str())
-                        .is_some_and(|spec| spec.capabilities.context_lags_compaction)));
-        if retired || (self.compacted_unmeasured && used.is_none_or(|used| used == 0)) {
-            tokens.used_percentage = None;
-            tokens.remaining_percentage = None;
-            tokens.current_context_tokens = None;
-            tokens.current_usage = None;
+        let observed_at = context.observed_at;
+        let Some(tokens) = context.tokens.as_mut() else {
+            return;
+        };
+        let decoded = tokens.decode_reading(observed_at);
+        let filtered_reading = decoded.reading.and_then(|reading| {
+            let reading = match retired {
+                Some(retired) => retired.filter_reading(reading)?,
+                None => reading,
+            };
+            if compacted_unmeasured && reading.occupancy_tokens().is_none_or(|n| n == 0) {
+                return None;
+            }
+            Some(reading)
+        });
+        let filtered_unpaired = decoded
+            .unpaired_call
+            .filter(|call| !retired.is_some_and(|r| r.retires_call(*call)));
+        match filtered_reading {
+            None => {
+                tokens.clear_reading();
+            }
+            Some(filtered) => {
+                if Some(filtered) != decoded.reading {
+                    let legacy_pct = tokens.used_percentage;
+                    let legacy_rem = tokens.remaining_percentage;
+                    tokens.write_reading_with_legacy_percentages(filtered, legacy_pct, legacy_rem);
+                } else if decoded.unpaired_call.is_some() && filtered_unpaired.is_none() {
+                    tokens.current_usage = None;
+                }
+            }
         }
     }
 
