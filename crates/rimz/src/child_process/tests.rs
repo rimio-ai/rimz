@@ -38,6 +38,24 @@ fn stderr_tail_re_trims_to_budget_when_lossy_utf8_expands() {
 }
 
 #[test]
+fn stderr_tail_keeps_line_starting_at_exact_lossy_trim_boundary() {
+    let mut tail = StderrTail::default();
+    let mut raw = vec![0xff; 10];
+    raw.extend_from_slice(b"\nkept\n");
+    raw.extend(std::iter::repeat_n(0xff, 2728));
+    raw.extend_from_slice(b"ab\n");
+    assert!(raw.len() <= TAIL_BYTES, "raw len {}", raw.len());
+    tail.append(&raw);
+    let text = tail.text();
+    assert_eq!(text.len(), TAIL_BYTES);
+    assert!(
+        text.starts_with("kept\n"),
+        "expected line starting at trim boundary to survive, got {:?}",
+        &text[..text.len().min(32)]
+    );
+}
+
+#[test]
 fn user_temp_env_follows_the_saved_tmpdir() {
     assert_eq!(user_temp_env(None, Some("CLAUDE_CODE_TMPDIR")), None);
     assert_eq!(
