@@ -72,9 +72,8 @@ pub(super) fn animation_cadence(
         .flat_map(|group| group.rows.iter())
     {
         if row.is_agent() {
-            let head = row.status_head();
             if matches!(
-                head,
+                row.status_head(),
                 AnimationRole::Thinking
                     | AnimationRole::Working
                     | AnimationRole::Delegating
@@ -86,8 +85,10 @@ pub(super) fn animation_cadence(
             // frames or effect move. The unread treatment is reserved to the
             // single lead row (checked once below); every other unread row
             // settles to the static `bright` crest.
-            if matches!(head, AnimationRole::Waiting | AnimationRole::Failed) {
-                breath |= animations.role(head).has_motion();
+            if let Some(status) = row.status()
+                && status.is_actionable()
+            {
+                breath |= animations.status(status).has_motion();
             }
         } else if row.process_is_busy() {
             return AnimationCadence::Fast;
