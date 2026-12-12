@@ -455,6 +455,9 @@ pub(crate) fn rimz_exec_worktree_path(command: &str) -> Option<&str> {
     rimz_exec_kind(&parsed)?;
     let mut tokens = parsed.args.iter().map(|word| word.text).skip(3);
     while let Some(token) = tokens.next() {
+        if token == "--" {
+            break;
+        }
         if let Some(path) = token.strip_prefix("--worktree-path=") {
             return (!path.is_empty()).then_some(path);
         }
@@ -784,6 +787,15 @@ mod tests {
             (
                 "sh -c 'rimz agents exec codex; echo --worktree-path /wrong'",
                 None,
+            ),
+            ("rimz agents exec codex -- --worktree-path /wrong", None),
+            (
+                "sh -c 'rimz agents exec codex -- --worktree-path=/wrong'",
+                None,
+            ),
+            (
+                "rimz agents exec codex --worktree-path /right -- --worktree-path /wrong",
+                Some("/right"),
             ),
         ] {
             assert_eq!(rimz_exec_worktree_path(command), path, "{command}");
