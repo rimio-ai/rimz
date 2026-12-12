@@ -781,3 +781,17 @@ fn spawn_detached_allows_configure_to_override_restored_temp_env() {
         "default detached spawn must restore user temp env"
     );
 }
+
+#[test]
+fn spawn_detached_reaped_as_agent_counts_spawn() {
+    let before = crate::proc::testkit::spawn_count();
+    let mut cmd = command("sh");
+    cmd.args(["-c", "exit 0"]);
+    let pid = spawn_detached_reaped_as_agent(&mut cmd, "test-as-agent-spawn-count").unwrap();
+    wait_until_reaped(pid);
+    let delta = crate::proc::testkit::spawn_count() - before;
+    assert_eq!(
+        delta, 1,
+        "spawn_detached_reaped_as_agent must record one spawn (got {delta})"
+    );
+}
