@@ -544,7 +544,6 @@ fn service_request(
     spec: &HeadlineSpec,
 ) -> crate::agents::spending::service::SpendingServiceRequest {
     crate::agents::spending::service::SpendingServiceRequest::workspace(
-        runtime,
         runtime.workspace_id.clone(),
         project_root.map(std::path::Path::to_path_buf),
         Vec::new(),

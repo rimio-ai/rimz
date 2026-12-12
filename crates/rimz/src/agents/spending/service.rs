@@ -105,7 +105,7 @@ pub struct SpendingServiceRequest {
     cache_version: u32,
     provider_version: u32,
     workspace_version: u32,
-    namespace: SpendingServiceNamespace,
+    namespace: Option<SpendingServiceNamespace>,
     pub(super) workspace_id: Option<WorkspaceId>,
     pub(super) project_root: Option<PathBuf>,
     pub(super) worktree_roots: Vec<PathBuf>,
@@ -115,13 +115,13 @@ pub struct SpendingServiceRequest {
 }
 
 impl SpendingServiceRequest {
-    pub fn global(runtime: &RuntimePaths, headline: HeadlineSpec) -> Self {
+    pub fn global(headline: HeadlineSpec) -> Self {
         Self {
             protocol_version: SPENDING_SERVICE_PROTOCOL_VERSION,
             cache_version: SPENDING_CACHE_VERSION,
             provider_version: PROVIDER_SPENDING_VERSION,
             workspace_version: WORKSPACE_SPENDING_VERSION,
-            namespace: SpendingServiceNamespace::for_runtime(runtime),
+            namespace: None,
             workspace_id: None,
             project_root: None,
             worktree_roots: Vec::new(),
@@ -133,7 +133,6 @@ impl SpendingServiceRequest {
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn workspace(
-        runtime: &RuntimePaths,
         workspace_id: WorkspaceId,
         project_root: Option<PathBuf>,
         worktree_roots: Vec<PathBuf>,
@@ -146,7 +145,7 @@ impl SpendingServiceRequest {
             cache_version: SPENDING_CACHE_VERSION,
             provider_version: PROVIDER_SPENDING_VERSION,
             workspace_version: WORKSPACE_SPENDING_VERSION,
-            namespace: SpendingServiceNamespace::for_runtime(runtime),
+            namespace: None,
             workspace_id: Some(workspace_id),
             project_root,
             worktree_roots,
@@ -156,10 +155,13 @@ impl SpendingServiceRequest {
         }
     }
 
-    fn validate(
-        mut self,
-        namespace: &SpendingServiceNamespace,
-    ) -> std::result::Result<Self, SpendingServiceFailure> {
+    #[cfg(test)]
+    fn with_namespace(mut self, namespace: SpendingServiceNamespace) -> Self {
+        self.namespace = Some(namespace);
+        self
+    }
+
+    fn validate_versions(&self) -> std::result::Result<(), SpendingServiceFailure> {
         if self.protocol_version != SPENDING_SERVICE_PROTOCOL_VERSION {
             return Err(SpendingServiceFailure::new(
                 SpendingServiceErrorCode::VersionMismatch,
@@ -192,12 +194,10 @@ impl SpendingServiceRequest {
                 ),
             ));
         }
-        if &self.namespace != namespace {
-            return Err(SpendingServiceFailure::new(
-                SpendingServiceErrorCode::NamespaceMismatch,
-                "spending service persistent/discovery namespace does not match its owner",
-            ));
-        }
+        Ok(())
+    }
+
+    fn normalize_inputs(mut self) -> std::result::Result<Self, SpendingServiceFailure> {
         if self.workspace_id.is_none()
             && (self.project_root.is_some()
                 || !self.worktree_roots.is_empty()
@@ -222,6 +222,20 @@ impl SpendingServiceRequest {
         }
         self.origin_overrides = origins;
         Ok(self)
+    }
+
+    fn validate(
+        self,
+        namespace: &SpendingServiceNamespace,
+    ) -> std::result::Result<Self, SpendingServiceFailure> {
+        self.validate_versions()?;
+        if self.namespace.as_ref() != Some(namespace) {
+            return Err(SpendingServiceFailure::new(
+                SpendingServiceErrorCode::NamespaceMismatch,
+                "spending service persistent/discovery namespace does not match its owner",
+            ));
+        }
+        self.normalize_inputs()
     }
 }
 
@@ -332,17 +346,22 @@ pub enum SpendingServiceStartup {
     OneShot,
 }
 
-/// Connect to the current owner. Host-eligible callers elect an in-process
-/// service on absence and retry failover once; without an owner, one-shot
-/// callers serve any current-version publication regardless of age and walk
-/// only when none exists.
 pub fn request(
     runtime: &RuntimePaths,
     request: SpendingServiceRequest,
     startup: SpendingServiceStartup,
 ) -> Result<SpendingCaches> {
+    request.validate_versions()?;
+    let mut request = request.normalize_inputs()?;
+    let own_workspace = request
+        .workspace_id
+        .as_ref()
+        .is_none_or(|id| *id == runtime.workspace_id);
+    if own_workspace && let Some(caches) = super::engine::fresh_publication(runtime, &request) {
+        return Ok(caches);
+    }
     let namespace = SpendingServiceNamespace::for_runtime(runtime);
-    let request = request.validate(&namespace)?;
+    request.namespace = Some(namespace.clone());
     let mut last_error = None;
     let attempts = if startup == SpendingServiceStartup::HostEligible {
         2

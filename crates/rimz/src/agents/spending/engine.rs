@@ -705,10 +705,9 @@ fn fresh_workspace_cache(
     let Some(scope_hash) = scope_hash else {
         return Some(Default::default());
     };
-    let cache = crate::agents::spending::read_workspace_spending_cache(
-        &runtime.workspace_spending_path(scope_hash),
-    );
-    cache.is_fresh(now_ms, scope_hash).then_some(cache)
+    let cache =
+        super::publish::cached_workspace_spending(&runtime.workspace_spending_path(scope_hash));
+    cache.is_fresh(now_ms, scope_hash).then(|| (*cache).clone())
 }
 
 fn matching_workspace_cache(

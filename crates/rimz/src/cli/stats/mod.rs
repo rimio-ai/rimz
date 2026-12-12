@@ -616,7 +616,6 @@ fn load_or_refresh_stats(
 
 fn load_or_refresh_stats_via_service(paths: &RuntimePaths) -> Result<Stats> {
     let request = rimz::agents::spending::service::SpendingServiceRequest::global(
-        paths,
         MachineConfig::load_lenient().headline_spec(),
     );
     let caches = rimz::agents::spending::service::request(

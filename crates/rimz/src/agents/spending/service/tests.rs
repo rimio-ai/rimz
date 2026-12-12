@@ -14,21 +14,20 @@ fn request_rejects_relative_paths_and_normalizes_absolute_roots() {
     let namespace = SpendingServiceNamespace::for_runtime(&runtime);
     let workspace_id = WorkspaceId::from_project_root(Path::new("/tmp/project"));
     let invalid = SpendingServiceRequest::workspace(
-        &runtime,
         workspace_id.clone(),
         Some(PathBuf::from("relative")),
         Vec::new(),
         None,
         HashMap::new(),
         HeadlineSpec::default(),
-    );
+    )
+    .with_namespace(namespace.clone());
     assert_eq!(
         invalid.validate(&namespace).unwrap_err().code,
         SpendingServiceErrorCode::InvalidPath
     );
 
     let valid = SpendingServiceRequest::workspace(
-        &runtime,
         workspace_id,
         Some(PathBuf::from("/tmp/a/../project")),
         vec![PathBuf::from("/tmp/project/./worktree")],
@@ -36,6 +35,7 @@ fn request_rejects_relative_paths_and_normalizes_absolute_roots() {
         HashMap::new(),
         HeadlineSpec::default(),
     )
+    .with_namespace(namespace.clone())
     .validate(&namespace)
     .unwrap();
     assert_eq!(valid.project_root, Some(PathBuf::from("/tmp/project")));
@@ -44,25 +44,29 @@ fn request_rejects_relative_paths_and_normalizes_absolute_roots() {
         vec![PathBuf::from("/tmp/project/worktree")]
     );
 
-    let mut wrong_protocol = SpendingServiceRequest::global(&runtime, HeadlineSpec::default());
+    let mut wrong_protocol =
+        SpendingServiceRequest::global(HeadlineSpec::default()).with_namespace(namespace.clone());
     wrong_protocol.protocol_version += 1;
     assert_eq!(
         wrong_protocol.validate(&namespace).unwrap_err().code,
         SpendingServiceErrorCode::VersionMismatch
     );
-    let mut wrong_cache = SpendingServiceRequest::global(&runtime, HeadlineSpec::default());
+    let mut wrong_cache =
+        SpendingServiceRequest::global(HeadlineSpec::default()).with_namespace(namespace.clone());
     wrong_cache.cache_version += 1;
     assert_eq!(
         wrong_cache.validate(&namespace).unwrap_err().code,
         SpendingServiceErrorCode::VersionMismatch
     );
-    let mut wrong_provider = SpendingServiceRequest::global(&runtime, HeadlineSpec::default());
+    let mut wrong_provider =
+        SpendingServiceRequest::global(HeadlineSpec::default()).with_namespace(namespace.clone());
     wrong_provider.provider_version += 1;
     assert_eq!(
         wrong_provider.validate(&namespace).unwrap_err().code,
         SpendingServiceErrorCode::VersionMismatch
     );
-    let mut wrong_workspace = SpendingServiceRequest::global(&runtime, HeadlineSpec::default());
+    let mut wrong_workspace =
+        SpendingServiceRequest::global(HeadlineSpec::default()).with_namespace(namespace.clone());
     wrong_workspace.workspace_version += 1;
     assert_eq!(
         wrong_workspace.validate(&namespace).unwrap_err().code,
@@ -73,8 +77,16 @@ fn request_rejects_relative_paths_and_normalizes_absolute_roots() {
         Vec::new(),
     );
     assert_eq!(
-        SpendingServiceRequest::global(&runtime, HeadlineSpec::default())
+        SpendingServiceRequest::global(HeadlineSpec::default())
+            .with_namespace(namespace.clone())
             .validate(&other_namespace)
+            .unwrap_err()
+            .code,
+        SpendingServiceErrorCode::NamespaceMismatch
+    );
+    assert_eq!(
+        SpendingServiceRequest::global(HeadlineSpec::default())
+            .validate(&namespace)
             .unwrap_err()
             .code,
         SpendingServiceErrorCode::NamespaceMismatch
@@ -267,7 +279,6 @@ fn spending_fixture() -> (
         },
     ]);
     let request = SpendingServiceRequest::workspace(
-        &runtime,
         workspace_id,
         Some(project.clone()),
         Vec::new(),
@@ -298,9 +309,10 @@ fn framed_service_matches_direct_global_and_workspace_aggregation() {
     let busy = Arc::new(AtomicBool::new(false));
     let mut service_walker = SpendingWalker::new();
     let namespace = SpendingServiceNamespace::for_runtime(&runtime);
+    let wire_request = request.clone().with_namespace(namespace.clone());
     let (client, server) = UnixStream::pair().unwrap();
     let actual = std::thread::scope(|scope| {
-        let client = scope.spawn(|| transact(client, &request));
+        let client = scope.spawn(|| transact(client, &wire_request));
         admit_connection(server, &runtime, &namespace, &sender, &busy).unwrap();
         let admitted = receiver.try_recv();
         assert!(admitted.is_ok(), "idle walker must receive stale work");
@@ -472,25 +484,7 @@ fn concurrent_clients_elect_one_private_socket_owner() {
     let workspace_id = WorkspaceId::from_project_root(dir.path());
     let runtime = RuntimePaths::under(workspace_id, dir.path()).unwrap();
     runtime.ensure_dirs().unwrap();
-    super::super::write_provider_spending_cache(
-        &runtime.shared_provider_spending_path(),
-        &super::super::ProviderSpendingCache {
-            refreshed_at_ms: crate::utils::time::unix_now_ms(),
-            day_cutoff_secs: super::super::local_day_start_secs(
-                super::super::unix_secs_now(),
-                None,
-            )
-            .unwrap(),
-            month_cutoff_secs: super::super::utc_month_start_secs(super::super::unix_secs_now())
-                .unwrap(),
-            timezone: "UTC".into(),
-            chart: super::super::ChartSpend {
-                today: (super::super::unix_secs_now() / 86_400) as i64,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    );
+    let _discovery = super::super::override_discovered_spending_files_for_test(Vec::new());
 
     let clients = 6;
     let barrier = Arc::new(Barrier::new(clients));
@@ -502,15 +496,27 @@ fn concurrent_clients_elect_one_private_socket_owner() {
                 barrier.wait();
                 request(
                     &runtime,
-                    SpendingServiceRequest::global(&runtime, HeadlineSpec::default()),
+                    SpendingServiceRequest::global(HeadlineSpec::default()),
                     SpendingServiceStartup::HostEligible,
                 )
             })
         })
         .collect::<Vec<_>>();
+    let mut completed = 0;
     for handle in handles {
-        handle.join().unwrap().unwrap();
+        match handle.join().unwrap() {
+            Ok(_) => completed += 1,
+            Err(SpendingServiceClientError::Service(SpendingServiceFailure {
+                code: SpendingServiceErrorCode::Busy,
+                ..
+            })) => {}
+            Err(error) => panic!("unexpected spending service error during election: {error:?}"),
+        }
     }
+    assert!(
+        completed >= 1,
+        "at least one electing client must complete its request"
+    );
 
     let namespace = SpendingServiceNamespace::for_runtime(&runtime);
     let socket = runtime.shared_spending_service_socket_path(
@@ -583,7 +589,8 @@ fn busy_walker_returns_immediately_instead_of_queueing() {
     let runtime =
         RuntimePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
     let namespace = SpendingServiceNamespace::for_runtime(&runtime);
-    let request = SpendingServiceRequest::global(&runtime, HeadlineSpec::default());
+    let request =
+        SpendingServiceRequest::global(HeadlineSpec::default()).with_namespace(namespace.clone());
     let (sender, receiver) = mpsc::sync_channel(1);
     let busy = Arc::new(AtomicBool::new(true));
     let (client, server) = UnixStream::pair().unwrap();
@@ -650,7 +657,8 @@ fn fresh_publication_bypasses_busy_walker() {
         },
     );
     let namespace = SpendingServiceNamespace::for_runtime(&runtime);
-    let request = SpendingServiceRequest::global(&runtime, HeadlineSpec::default());
+    let request =
+        SpendingServiceRequest::global(HeadlineSpec::default()).with_namespace(namespace.clone());
     let (sender, receiver) = mpsc::sync_channel(1);
     let busy = Arc::new(AtomicBool::new(true));
     let (client, server) = UnixStream::pair().unwrap();
@@ -694,4 +702,332 @@ fn one_shot_client_does_not_start_a_service_or_create_directories() {
     assert!(connect_or_start(&runtime, &namespace, SpendingServiceStartup::OneShot).is_err());
     assert!(!runtime.shared_root.exists());
     assert!(!runtime.root.exists());
+}
+
+const PINNED_MIDDAY_UTC: &str = "2026-06-15T12:00:00Z";
+
+fn pin_midday_clock() -> crate::utils::time::ReplayClockGuard {
+    crate::utils::time::pin_clock(PINNED_MIDDAY_UTC.parse().unwrap())
+}
+
+fn write_fresh_provider(runtime: &RuntimePaths, total_year_usd: f64) {
+    assert!(
+        crate::utils::time::pinned_clock().is_some(),
+        "pin the clock before writing a fresh provider fixture"
+    );
+    let now_ms = crate::utils::time::unix_now_ms();
+    let now_secs = now_ms / 1_000;
+    let mut cache = super::super::ProviderSpendingCache {
+        refreshed_at_ms: now_ms,
+        day_cutoff_secs: super::super::local_day_start_secs(now_secs, Some("UTC")).unwrap(),
+        month_cutoff_secs: super::super::utc_month_start_secs(now_secs).unwrap(),
+        timezone: "UTC".into(),
+        chart: super::super::ChartSpend {
+            today: super::super::local_day_index(now_secs, Some("UTC")).unwrap(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    cache.spending.total.year.usd = total_year_usd;
+    super::super::write_provider_spending_cache(&runtime.shared_provider_spending_path(), &cache);
+}
+
+fn write_fresh_workspace(runtime: &RuntimePaths, scope_hash: &str, year_usd: f64) {
+    let mut cache = super::super::WorkspaceSpendingCache {
+        refreshed_at_ms: crate::utils::time::unix_now_ms(),
+        scope_hash: scope_hash.to_owned(),
+        ..Default::default()
+    };
+    cache.tally.year.usd = year_usd;
+    super::super::write_workspace_spending_cache(
+        &runtime.workspace_spending_path(scope_hash),
+        &cache,
+    );
+}
+
+#[test]
+fn fresh_publication_answers_without_listener_or_service_election() {
+    let _clock = pin_midday_clock();
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let workspace_id = WorkspaceId::from_project_root(&project);
+    let runtime = RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+
+    let scope = super::super::SpendScope::for_workspace(Some(&project), &[], None);
+    let scope_hash = scope.hash();
+    write_fresh_provider(&runtime, 42.5);
+    write_fresh_workspace(&runtime, &scope_hash, 13.25);
+
+    let unnormalized = project.join("sub").join("..").join(".");
+    for startup in [
+        SpendingServiceStartup::HostEligible,
+        SpendingServiceStartup::OneShot,
+    ] {
+        let global = request(
+            &runtime,
+            SpendingServiceRequest::global(HeadlineSpec::default()),
+            startup,
+        )
+        .unwrap();
+        assert!((global.provider.spending.total.year.usd - 42.5).abs() < 1e-9);
+        assert!(global.workspace.tally.is_zero());
+
+        let workspace = request(
+            &runtime,
+            SpendingServiceRequest::workspace(
+                workspace_id.clone(),
+                Some(unnormalized.clone()),
+                Vec::new(),
+                None,
+                HashMap::new(),
+                HeadlineSpec::default(),
+            ),
+            startup,
+        )
+        .unwrap();
+        assert!((workspace.provider.spending.total.year.usd - 42.5).abs() < 1e-9);
+        assert!((workspace.workspace.tally.year.usd - 13.25).abs() < 1e-9);
+    }
+
+    let parses_before = crate::disk::parse_cache::testkit::read_counts().1;
+    let warm = request(
+        &runtime,
+        SpendingServiceRequest::workspace(
+            workspace_id.clone(),
+            Some(unnormalized),
+            Vec::new(),
+            None,
+            HashMap::new(),
+            HeadlineSpec::default(),
+        ),
+        SpendingServiceStartup::HostEligible,
+    )
+    .unwrap();
+    assert!((warm.workspace.tally.year.usd - 13.25).abs() < 1e-9);
+    assert_eq!(
+        crate::disk::parse_cache::testkit::read_counts().1 - parses_before,
+        0,
+        "repeat fresh workspace request must not reparse unchanged publications"
+    );
+
+    let invalid = request(
+        &runtime,
+        SpendingServiceRequest::workspace(
+            workspace_id,
+            Some(PathBuf::from("relative")),
+            Vec::new(),
+            None,
+            HashMap::new(),
+            HeadlineSpec::default(),
+        ),
+        SpendingServiceStartup::HostEligible,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        invalid,
+        SpendingServiceClientError::Service(SpendingServiceFailure {
+            code: SpendingServiceErrorCode::InvalidPath,
+            ..
+        })
+    ));
+
+    let shared_entries: Vec<_> = std::fs::read_dir(&runtime.shared_root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !shared_entries
+            .iter()
+            .any(|name| name.starts_with("spending.v")),
+        "fresh publication must not create a spending service socket or lock: {shared_entries:?}"
+    );
+}
+
+#[test]
+fn stale_publication_reaches_service_and_refreshes() {
+    let (_dir, runtime, service_request, _discovery) = spending_fixture();
+    let now_ms = crate::utils::time::unix_now_ms();
+    let stale_ms = now_ms.saturating_sub(super::super::SPENDING_TTL.as_millis() as u64 + 1_000);
+    let now_secs = now_ms / 1_000;
+    super::super::write_provider_spending_cache(
+        &runtime.shared_provider_spending_path(),
+        &super::super::ProviderSpendingCache {
+            refreshed_at_ms: stale_ms,
+            day_cutoff_secs: super::super::local_day_start_secs(now_secs, None).unwrap(),
+            month_cutoff_secs: super::super::utc_month_start_secs(now_secs).unwrap(),
+            timezone: "UTC".into(),
+            chart: super::super::ChartSpend {
+                today: (now_secs / 86_400) as i64,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+
+    let refreshed = request(
+        &runtime,
+        service_request.clone(),
+        SpendingServiceStartup::HostEligible,
+    )
+    .unwrap();
+    assert!((refreshed.workspace.tally.year.usd - 2.5).abs() < 1e-9);
+
+    let namespace = SpendingServiceNamespace::for_runtime(&runtime);
+    let socket = runtime.shared_spending_service_socket_path(
+        SPENDING_SERVICE_PROTOCOL_VERSION,
+        SPENDING_CACHE_VERSION,
+        PROVIDER_SPENDING_VERSION,
+        WORKSPACE_SPENDING_VERSION,
+        namespace.as_str(),
+    );
+    assert!(
+        socket.exists(),
+        "stale publication must reach and elect the spending service"
+    );
+
+    let scope = super::super::SpendScope::for_workspace(
+        service_request.project_root.as_deref(),
+        &service_request.worktree_roots,
+        service_request.worktree_home.as_deref(),
+    );
+    let sidecar = runtime.workspace_spending_path(&scope.hash());
+    std::fs::remove_file(&sidecar).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let rebuilt = loop {
+        match request(
+            &runtime,
+            service_request.clone(),
+            SpendingServiceStartup::HostEligible,
+        ) {
+            Err(SpendingServiceClientError::Service(SpendingServiceFailure {
+                code: SpendingServiceErrorCode::Busy,
+                ..
+            })) if std::time::Instant::now() < deadline => std::thread::yield_now(),
+            reply => break reply.unwrap(),
+        }
+    };
+    assert!((rebuilt.workspace.tally.year.usd - 2.5).abs() < 1e-9);
+    assert!(
+        sidecar.exists(),
+        "fresh provider with missing workspace sidecar must still reach the service"
+    );
+}
+
+#[test]
+fn sibling_workspace_request_skips_client_fresh_gate() {
+    let _clock = pin_midday_clock();
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let own_project = dir.path().join("own");
+    let sibling_project = dir.path().join("sibling");
+    std::fs::create_dir_all(&own_project).unwrap();
+    std::fs::create_dir_all(&sibling_project).unwrap();
+    let own_id = WorkspaceId::from_project_root(&own_project);
+    let sibling_id = WorkspaceId::from_project_root(&sibling_project);
+    let own_runtime = RuntimePaths::under(own_id, dir.path()).unwrap();
+    own_runtime.ensure_dirs().unwrap();
+    let sibling_runtime = own_runtime
+        .for_sibling_workspace(sibling_id.clone())
+        .unwrap();
+    sibling_runtime.ensure_dirs().unwrap();
+
+    let scope = super::super::SpendScope::for_workspace(Some(&own_project), &[], None);
+    let scope_hash = scope.hash();
+    write_fresh_provider(&own_runtime, 42.5);
+    write_fresh_workspace(&own_runtime, &scope_hash, 11.0);
+    write_fresh_workspace(&sibling_runtime, &scope_hash, 77.0);
+
+    let scoped_sibling = SpendingServiceRequest::workspace(
+        sibling_id.clone(),
+        Some(own_project),
+        Vec::new(),
+        None,
+        HashMap::new(),
+        HeadlineSpec::default(),
+    );
+    let unscoped_sibling = SpendingServiceRequest::workspace(
+        sibling_id,
+        None,
+        Vec::new(),
+        None,
+        HashMap::new(),
+        HeadlineSpec::default(),
+    );
+    assert!(
+        super::super::engine::fresh_publication(&own_runtime, &scoped_sibling).is_some(),
+        "own runtime holds fresh publications matching the scoped sibling request"
+    );
+    assert!(
+        super::super::engine::fresh_publication(&own_runtime, &unscoped_sibling).is_some(),
+        "own runtime holds a fresh provider publication matching the unscoped sibling request"
+    );
+
+    let namespace = SpendingServiceNamespace::for_runtime(&own_runtime);
+    let socket = own_runtime.shared_spending_service_socket_path(
+        SPENDING_SERVICE_PROTOCOL_VERSION,
+        SPENDING_CACHE_VERSION,
+        PROVIDER_SPENDING_VERSION,
+        WORKSPACE_SPENDING_VERSION,
+        namespace.as_str(),
+    );
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let done = AtomicBool::new(false);
+    let accepted = std::sync::atomic::AtomicUsize::new(0);
+
+    let (scoped_reply, unscoped_reply) = std::thread::scope(|scope| {
+        let server = scope.spawn(|| {
+            let _clock = pin_midday_clock();
+            let (sender, receiver) = mpsc::sync_channel(1);
+            let busy = Arc::new(AtomicBool::new(true));
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !done.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        accepted.fetch_add(1, Ordering::AcqRel);
+                        admit_connection(stream, &own_runtime, &namespace, &sender, &busy).unwrap();
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("sibling listener accept failed: {error}"),
+                }
+            }
+            assert!(
+                matches!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty)),
+                "fresh sibling publications must not enqueue walker work"
+            );
+        });
+        let scoped_reply = request(
+            &own_runtime,
+            scoped_sibling,
+            SpendingServiceStartup::HostEligible,
+        );
+        let unscoped_reply = request(
+            &own_runtime,
+            unscoped_sibling,
+            SpendingServiceStartup::OneShot,
+        );
+        done.store(true, Ordering::Release);
+        server.join().unwrap();
+        (scoped_reply, unscoped_reply)
+    });
+
+    let scoped_reply = scoped_reply.expect("scoped sibling request must reach the service");
+    let unscoped_reply = unscoped_reply.expect("unscoped sibling request must reach the service");
+    assert_eq!(
+        accepted.load(Ordering::Acquire),
+        2,
+        "both sibling workspace requests must bypass the client-side fresh gate and hit the service"
+    );
+    assert!((scoped_reply.provider.spending.total.year.usd - 42.5).abs() < 1e-9);
+    assert!(
+        (scoped_reply.workspace.tally.year.usd - 77.0).abs() < 1e-9,
+        "scoped sibling request must serve the sibling sidecar (77.0), not the caller's (11.0): {}",
+        scoped_reply.workspace.tally.year.usd
+    );
+    assert!((unscoped_reply.provider.spending.total.year.usd - 42.5).abs() < 1e-9);
+    assert!(unscoped_reply.workspace.tally.is_zero());
 }

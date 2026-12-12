@@ -138,7 +138,6 @@ fn compute_fleet_spending_via_service(
     startup: crate::agents::spending::service::SpendingServiceStartup,
 ) -> SpendingCaches {
     let request = crate::agents::spending::service::SpendingServiceRequest::workspace(
-        runtime,
         runtime.workspace_id.clone(),
         snapshot.project_root.clone(),
         snapshot.worktree_roots.clone(),
