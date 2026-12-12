@@ -74,11 +74,11 @@ pub fn touch(
                 repeat.tool = tool.to_owned();
                 Some(repeat)
             }
-            _ => Some(ToolRepeat {
+            prior_repeat => Some(ToolRepeat {
                 digest: digest.to_owned(),
                 tool: tool.to_owned(),
                 count: 1,
-                since: observed_at,
+                since: prior_repeat.map_or(at, |repeat| at.max(repeat.since)),
             }),
         },
         ToolRun::Reset => None,
