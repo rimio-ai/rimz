@@ -974,7 +974,7 @@ fn statusline_context_window_outranks_the_lifecycle_window() {
         }),
         ..AgentContext::new("claude", Timestamp::from_second(1_000).unwrap())
     });
-    assert_eq!(agent.resolved_context_window(), Some(1_000_000));
+    assert_eq!(agent.context_window(), Some(1_000_000));
 }
 
 #[test]
@@ -990,16 +990,23 @@ fn post_compaction_sidecar_estimate_feeds_thresholds_only_during_the_fold_gap() 
     agent.compacted_unmeasured = true;
     agent.attach_context(Some(context));
     for (unmeasured, fold_total, fold_pct, expected_tokens, expected_pct) in [
-        (true, None, None, Some(14_786), Some(1.0)),
-        (true, Some(25_000), Some(2), Some(25_000), Some(2.0)),
+        (true, None, None, Some(14_786), Some(1)),
+        (true, Some(25_000), Some(2), Some(25_000), Some(2)),
         (false, None, None, None, None),
     ] {
         agent.compacted_unmeasured = unmeasured;
         agent.usage.total_tokens = fold_total;
         agent.usage.context_pct = fold_pct;
-        assert_eq!(agent.occupied_context_tokens(), expected_tokens);
-        assert_eq!(agent.context_fill_pct(), expected_pct);
-        assert_eq!(agent.context_used_tokens(), None);
+        let fill = agent.context_fill();
+        assert_eq!(
+            fill.and_then(crate::agents::context::reading::ContextFill::tokens),
+            expected_tokens
+        );
+        assert_eq!(
+            fill.and_then(crate::agents::context::reading::ContextFill::display_percent),
+            expected_pct
+        );
+        assert_eq!(fill.filter(|fill| fill.is_measured()), None);
         assert_eq!(
             agent.usage.total_tokens, fold_total,
             "projection never rewrites the fold"
@@ -1025,7 +1032,7 @@ fn context_join_withholds_placeholder_percents_until_a_sidecar_token_reading() {
             let tokens = agent.context.as_ref().unwrap().tokens.as_ref().unwrap();
             assert_eq!(tokens.used_percentage, None);
             assert_eq!(tokens.remaining_percentage, None);
-            assert_eq!(agent.context_fill_pct(), None);
+            assert_eq!(agent.context_fill(), None);
             assert!(
                 agent.compacted_unmeasured,
                 "the join never changes fold-owned state"
@@ -1038,14 +1045,24 @@ fn context_join_withholds_placeholder_percents_until_a_sidecar_token_reading() {
         context.tokens.as_mut().unwrap().current_context_tokens = None;
         agent.attach_context(Some(context.clone()));
         assert_eq!(agent.context, Some(context.clone()));
-        assert_eq!(agent.context_fill_pct(), Some(3.0));
+        assert_eq!(
+            agent
+                .context_fill()
+                .and_then(crate::agents::context::reading::ContextFill::exact_percent),
+            Some(3.0)
+        );
         assert!(agent.compacted_unmeasured);
 
         agent.compacted_unmeasured = false;
         context.tokens.as_mut().unwrap().current_usage = None;
         agent.attach_context(Some(context.clone()));
         assert_eq!(agent.context, Some(context));
-        assert_eq!(agent.context_fill_pct(), Some(f64::from(percent)));
+        assert_eq!(
+            agent
+                .context_fill()
+                .and_then(crate::agents::context::reading::ContextFill::exact_percent),
+            Some(f64::from(percent))
+        );
         agent.compacted_unmeasured = true;
     }
 }
@@ -1086,7 +1103,12 @@ fn context_join_withholds_the_window_a_compaction_retired() {
             ..Default::default()
         })
     );
-    assert_eq!(agent.occupied_context_tokens(), None);
+    assert_eq!(
+        agent
+            .context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::tokens),
+        None
+    );
 
     agent.attach_context(Some(sidecar(6_000)));
     assert_eq!(agent.context, Some(sidecar(6_000)));
@@ -1108,8 +1130,9 @@ fn context_join_withholds_the_window_a_compaction_retired() {
         let fresh = split_with_fresh_scalar(kind);
         row.attach_context(Some(fresh.clone()));
         assert_eq!(row.context, Some(fresh), "{kind}");
-        assert_eq!(row.context_used_tokens(), Some(18_000), "{kind}");
-        assert_eq!(row.occupied_context_tokens(), Some(18_000), "{kind}");
+        let fill = row.context_fill().expect("measured fill");
+        assert!(fill.is_measured(), "{kind}");
+        assert_eq!(fill.tokens(), Some(18_000), "{kind}");
     }
     let mut two_fact = test_agent(AgentStatus::Idle, 1_000);
     two_fact.kind = AgentKind::new_unchecked("antigravity");
@@ -1124,7 +1147,13 @@ fn context_join_withholds_the_window_a_compaction_retired() {
         }),
     });
     two_fact.attach_context(Some(split_with_fresh_scalar("antigravity")));
-    assert_eq!(two_fact.context_used_tokens(), Some(18_000));
+    assert_eq!(
+        two_fact
+            .context_fill()
+            .filter(|fill| fill.is_measured())
+            .and_then(crate::agents::context::reading::ContextFill::tokens),
+        Some(18_000)
+    );
     assert_eq!(
         two_fact
             .context
@@ -1133,7 +1162,7 @@ fn context_join_withholds_the_window_a_compaction_retired() {
             .and_then(|t| t.current_usage),
         None
     );
-    assert_eq!(two_fact.resolved_context_window(), Some(258_400));
+    assert_eq!(two_fact.context_window(), Some(258_400));
 }
 
 #[test]
@@ -1158,7 +1187,13 @@ fn context_join_split_sum_saturates_past_u64_max() {
     agent.retired_context_tokens = Some(5);
     agent.attach_context(Some(reading.clone()));
     assert_eq!(agent.context, Some(reading));
-    assert_eq!(agent.context_used_tokens(), Some(1));
+    assert_eq!(
+        agent
+            .context_fill()
+            .filter(|fill| fill.is_measured())
+            .and_then(crate::agents::context::reading::ContextFill::tokens),
+        Some(1)
+    );
 }
 
 #[test]

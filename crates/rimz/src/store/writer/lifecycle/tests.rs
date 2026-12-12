@@ -2162,17 +2162,16 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
         let snap = store.snapshot_cached().unwrap();
         let row = find_agent(&snap.agents, "antigravity", &sess).expect("row");
         assert_eq!(row.retired_context_tokens, Some(26_700));
-        assert_eq!(row.context_used_tokens(), None);
-        assert_eq!(row.occupied_context_tokens(), None);
-        assert_eq!(row.context_fill_pct(), None);
-        assert_eq!(row.resolved_context_window(), Some(1_000_000));
+        assert_eq!(row.context_fill(), None);
+        assert_eq!(row.context_window(), Some(1_000_000));
 
         write_sidecar(&store, "antigravity", "sess-1", Some(14_038));
         let snap = store.snapshot_cached().unwrap();
         let row = find_agent(&snap.agents, "antigravity", &sess).expect("row");
-        assert_eq!(row.context_used_tokens(), Some(14_038));
-        assert_eq!(row.occupied_context_tokens(), Some(14_038));
-        assert!(row.context_fill_pct().is_some());
+        let fill = row.context_fill().expect("measured fill");
+        assert!(fill.is_measured());
+        assert_eq!(fill.tokens(), Some(14_038));
+        assert!(fill.exact_percent().is_some());
     }
 
     // 2. Unbracketed close stamps once; an echo close right after stamps nothing.
@@ -2248,7 +2247,12 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
         assert_eq!(row.compaction_count, 0);
         assert_eq!(row.compacted_at, None);
         assert!(row.compacting_since.is_none());
-        assert_eq!(row.context_used_tokens(), Some(26_700));
+        assert_eq!(
+            row.context_fill()
+                .filter(|fill| fill.is_measured())
+                .and_then(crate::agents::context::reading::ContextFill::tokens),
+            Some(26_700)
+        );
     }
 
     // 4. Failed compaction stamps and retires nothing.
@@ -2284,7 +2288,12 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
         let snap = store.snapshot_cached().unwrap();
         let row = find_agent(&snap.agents, "antigravity", &sess).expect("row");
         assert_eq!(row.retired_context_tokens, None);
-        assert_eq!(row.context_used_tokens(), Some(26_700));
+        assert_eq!(
+            row.context_fill()
+                .filter(|fill| fill.is_measured())
+                .and_then(crate::agents::context::reading::ContextFill::tokens),
+            Some(26_700)
+        );
     }
 
     // 5. Missing, corrupt, tokenless, and zero-token sidecars stamp nothing and proceed cleanly.
@@ -2360,8 +2369,9 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
         let snap = store.snapshot_cached().unwrap();
         let row = find_agent(&snap.agents, "antigravity", &sess).expect("row");
         assert_eq!(row.retired_context_tokens, None);
-        assert_eq!(row.context_used_tokens(), Some(10_539));
-        assert_eq!(row.occupied_context_tokens(), Some(10_539));
+        let fill = row.context_fill().expect("measured fill");
+        assert!(fill.is_measured());
+        assert_eq!(fill.tokens(), Some(10_539));
     }
 
     for kind in ["claude", "kimi", "copilot"] {
@@ -2405,7 +2415,13 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
         let row = find_agent(&snap.agents, kind, &sess).expect("row");
         assert_eq!(row.retired_context_tokens, None, "{kind}");
         assert_eq!(row.retired_reading, None, "{kind}");
-        assert_eq!(row.context_used_tokens(), Some(26_700), "{kind}");
+        assert_eq!(
+            row.context_fill()
+                .filter(|fill| fill.is_measured())
+                .and_then(crate::agents::context::reading::ContextFill::tokens),
+            Some(26_700),
+            "{kind}"
+        );
     }
 
     // 7. A replayed close frame reuses the appended event and never re-reads a changed sidecar.
@@ -2463,7 +2479,12 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
         let snap = cold.snapshot_cached().unwrap();
         let row = find_agent(&snap.agents, "antigravity", &sess).expect("row");
         assert_eq!(row.retired_context_tokens, Some(26_700));
-        assert_eq!(row.context_used_tokens(), Some(99_000));
+        assert_eq!(
+            row.context_fill()
+                .filter(|fill| fill.is_measured())
+                .and_then(crate::agents::context::reading::ContextFill::tokens),
+            Some(99_000)
+        );
     }
 }
 
@@ -3815,7 +3836,9 @@ fn opener_captures_two_fact_evidence_for_all_kinds_and_close_activates_without_r
             "{kind}"
         );
         assert_eq!(
-            row.context_used_tokens(),
+            row.context_fill()
+                .filter(|fill| fill.is_measured())
+                .and_then(crate::agents::context::reading::ContextFill::tokens),
             Some(4_500),
             "{kind}: close must not resample the fresh post-compaction sidecar"
         );

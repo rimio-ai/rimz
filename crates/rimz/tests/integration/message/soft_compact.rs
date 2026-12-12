@@ -162,7 +162,9 @@ impl Fixture {
             rung,
             threshold,
             label: Some(self.request.label.clone()),
-            occupied_tokens: agent.occupied_context_tokens(),
+            occupied_tokens: agent
+                .context_fill()
+                .and_then(rimz::agents::context::reading::ContextFill::tokens),
         };
         assert!(arm(
             &self.env.runtime_paths(),

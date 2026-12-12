@@ -124,21 +124,48 @@ fn zero_split_with_a_nonzero_total_is_an_estimate_not_a_call() {
         output_tokens: Some(0),
         ..Default::default()
     };
-    assert_eq!(usage.input_context_tokens(), None);
-    assert_eq!(usage.context_used_tokens(), Some(19_359));
+    assert_eq!(
+        usage
+            .reading()
+            .and_then(crate::agents::context::reading::ContextReading::call),
+        None
+    );
+    assert_eq!(
+        usage
+            .reading()
+            .and_then(crate::agents::context::reading::ContextReading::occupancy_tokens),
+        Some(19_359)
+    );
     assert_eq!(usage.merge(None, None).context_pct, Some(5));
 
     for total in [Some(0), None] {
         usage.total_tokens = total;
-        assert_eq!(usage.input_context_tokens(), Some(0));
-        assert_eq!(usage.context_used_tokens(), Some(0));
+        assert_eq!(
+            usage
+                .reading()
+                .and_then(crate::agents::context::reading::ContextReading::call)
+                .map(crate::agents::context::reading::CallSplit::input_tokens),
+            Some(0)
+        );
+        assert_eq!(
+            usage
+                .reading()
+                .and_then(crate::agents::context::reading::ContextReading::occupancy_tokens),
+            Some(0)
+        );
     }
     usage.total_tokens = Some(19_359);
     for (fresh, read, write) in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
         usage.fresh_input_tokens = Some(fresh);
         usage.cache_read_input_tokens = Some(read);
         usage.cache_write_input_tokens = Some(write);
-        assert_eq!(usage.input_context_tokens(), Some(1));
+        assert_eq!(
+            usage
+                .reading()
+                .and_then(crate::agents::context::reading::ContextReading::call)
+                .map(crate::agents::context::reading::CallSplit::input_tokens),
+            Some(1)
+        );
     }
 }
 
@@ -165,7 +192,12 @@ fn usage_merge_replaces_prior_reading_whole_and_resolves_percentage_once() {
     let merged = incoming.merge(Some(&prior), Some(1_000_000));
 
     assert_eq!(merged.context_window, Some(200_000));
-    assert_eq!(merged.context_used_tokens(), Some(35_000));
+    assert_eq!(
+        merged
+            .reading()
+            .and_then(crate::agents::context::reading::ContextReading::occupancy_tokens),
+        Some(35_000)
+    );
     assert_eq!(merged.context_pct, Some(17));
     assert_eq!(merged.total_tokens, Some(100_000));
     assert_eq!(merged.cache_read_input_tokens, None);
@@ -1028,19 +1060,35 @@ fn usage_input_context_tokens_uses_checked_sum_and_r1() {
         cache_read_input_tokens: Some(1),
         ..AgentUsageSummary::default()
     };
-    assert_eq!(overflow.input_context_tokens(), None);
+    assert_eq!(
+        overflow
+            .reading()
+            .and_then(crate::agents::context::reading::ContextReading::call),
+        None
+    );
 
     let output_only = AgentUsageSummary {
         output_tokens: Some(500),
         ..AgentUsageSummary::default()
     };
-    assert_eq!(output_only.input_context_tokens(), None);
+    assert_eq!(
+        output_only
+            .reading()
+            .and_then(crate::agents::context::reading::ContextReading::call),
+        None
+    );
 
     let cache_only = AgentUsageSummary {
         cache_read_input_tokens: Some(42_000),
         ..AgentUsageSummary::default()
     };
-    assert_eq!(cache_only.input_context_tokens(), Some(42_000));
+    assert_eq!(
+        cache_only
+            .reading()
+            .and_then(crate::agents::context::reading::ContextReading::call)
+            .map(crate::agents::context::reading::CallSplit::input_tokens),
+        Some(42_000)
+    );
 }
 
 #[test]
@@ -1070,7 +1118,12 @@ fn usage_merge_replaces_reading_whole_and_preserves_orthogonal_fields() {
     assert_eq!(merged.cache_write_input_tokens, None);
     assert_eq!(merged.output_tokens, None);
     assert_eq!(merged.total_tokens, None);
-    assert_eq!(merged.context_used_tokens(), Some(35_000));
+    assert_eq!(
+        merged
+            .reading()
+            .and_then(crate::agents::context::reading::ContextReading::occupancy_tokens),
+        Some(35_000)
+    );
     assert_eq!(merged.context_pct, Some(17));
 
     let output_only = AgentUsageSummary {

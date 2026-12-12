@@ -575,7 +575,7 @@ impl AgentUsageSummary {
         usage
     }
 
-    pub fn call_split(&self) -> Option<super::context::reading::CallSplit> {
+    pub(in crate::agents) fn raw_call_split(&self) -> Option<super::context::reading::CallSplit> {
         super::context::reading::CallSplit::new(
             self.fresh_input_tokens,
             self.cache_write_input_tokens,
@@ -589,11 +589,6 @@ impl AgentUsageSummary {
             && self.total_tokens.is_some_and(|total| total > 0)
     }
 
-    pub fn input_context_tokens(&self) -> Option<u64> {
-        let call = self.call_split()?;
-        (!self.has_r8_zero_split(Some(call))).then_some(call.input_tokens())
-    }
-
     pub fn decode_reading(
         &self,
         observed_at: jiff::Timestamp,
@@ -603,7 +598,7 @@ impl AgentUsageSummary {
             ReadingShapeMarker,
         };
 
-        let raw_call = self.call_split();
+        let raw_call = self.raw_call_split();
         let r8_estimate = self.has_r8_zero_split(raw_call);
         let call = (!r8_estimate).then_some(raw_call).flatten();
         let basis = if self.reading_is_estimate || r8_estimate {
@@ -758,28 +753,11 @@ impl AgentUsageSummary {
         }
     }
 
-    pub(crate) fn context_used_tokens(&self) -> Option<u64> {
-        self.reading()
-            .and_then(super::context::reading::ContextReading::occupancy_tokens)
-    }
-
     pub(crate) fn same_provider_facts(&self, other: &Self) -> bool {
         self.reading() == other.reading()
             && self.context_window == other.context_window
             && self.context_capacity == other.context_capacity
             && self.run_total_tokens == other.run_total_tokens
-    }
-
-    fn resolved_context_window(&self, default_window: Option<u64>) -> Option<u64> {
-        self.context_window.or(default_window)
-    }
-
-    fn resolved_context_pct(&self, default_window: Option<u64>) -> Option<u8> {
-        self.context_pct.or_else(|| {
-            let used = self.context_used_tokens()?;
-            let window = self.resolved_context_window(default_window)?;
-            (window > 0).then(|| (used.saturating_mul(100) / window).min(100) as u8)
-        })
     }
 
     pub(crate) fn merge(&self, prior: Option<&Self>, default_window: Option<u64>) -> Self {
@@ -822,17 +800,21 @@ impl AgentUsageSummary {
                 reading_is_estimate: prior.reading_is_estimate,
             }
         };
+        let derived_pct = |usage: &Self| {
+            let reading = usage.reading()?;
+            let window = if reading.occupancy_tokens().is_some() {
+                usage.context_window.or(default_window)
+            } else {
+                usage.context_window
+            };
+            super::context::reading::ContextFill::from_reading(reading, window).display_percent()
+        };
         merged.context_pct = if incoming_has_reading {
-            self.context_pct
-                .or_else(|| merged.resolved_context_pct(default_window))
+            self.context_pct.or_else(|| derived_pct(&merged))
         } else if self.context_window.is_some() {
-            merged
-                .resolved_context_pct(default_window)
-                .or(prior.context_pct)
+            derived_pct(&merged).or(prior.context_pct)
         } else {
-            prior
-                .context_pct
-                .or_else(|| merged.resolved_context_pct(default_window))
+            prior.context_pct.or_else(|| derived_pct(&merged))
         };
         merged
     }

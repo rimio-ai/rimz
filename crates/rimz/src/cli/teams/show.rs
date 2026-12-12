@@ -580,8 +580,8 @@ fn member_cells(member: &LiveMember, now: jiff::Timestamp) -> [render::Cell; 7] 
         render::cell(member.activity.as_deref().unwrap_or("-")).dash(),
         render::cell(
             member
-                .context_fill_pct
-                .map(|pct| format!("{pct:.0}%"))
+                .context_display_pct
+                .map(|pct| format!("{pct}%"))
                 .unwrap_or_else(|| "-".to_owned()),
         )
         .dash(),
@@ -715,6 +715,7 @@ mod tests {
                 last_activity_at: jiff::Timestamp::UNIX_EPOCH,
                 idle_since: jiff::Timestamp::UNIX_EPOCH,
                 context_fill_pct: Some(42.0),
+                context_display_pct: Some(42),
                 cost_usd: Some(0.25),
             }],
         }
@@ -1065,6 +1066,19 @@ mod tests {
                 .unwrap_err()
                 .to_string(),
             "orphan failed"
+        );
+    }
+
+    #[test]
+    fn human_show_prints_the_display_percent_beside_a_fractional_fill() {
+        let mut instance = live_instance();
+        instance.members[0].context_fill_pct = Some(58_000.0 / 200_000.0 * 100.0);
+        instance.members[0].context_display_pct = Some(29);
+        let text = rendered(&report(vec![instance]), Some("feat-x"));
+        assert_eq!(
+            crate::cli::render::cell_under(&text, "CTX", "@planner"),
+            "29%",
+            "{text}"
         );
     }
 }

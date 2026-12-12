@@ -401,7 +401,7 @@ pub(super) fn collect_agent_rollup(
         .map(|record| ((record.kind, record.agent_id), record.context))
         .collect::<std::collections::BTreeMap<_, _>>();
     for agent in &mut projection.agents {
-        agent.context = contexts.remove(&(agent.kind.clone(), agent.agent_id.clone()));
+        agent.attach_context(contexts.remove(&(agent.kind.clone(), agent.agent_id.clone())));
     }
     let config = rimz::config::MachineConfig::load_lenient();
     let demotion = rimz::harness::park_demotion(

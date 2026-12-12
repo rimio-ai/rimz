@@ -3346,7 +3346,11 @@ fn antigravity_card_follows_reported_context_fill_over_current_usage_sum() {
         Some("check context"),
     );
     agy.attach_context(Some(record.context));
-    assert_eq!(agy.context_fill_pct(), Some(captured_pct));
+    assert_eq!(
+        agy.context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::exact_percent),
+        Some(captured_pct)
+    );
 
     let snapshot = snapshot_with(vec![agy]);
     let row = snapshot.rows().next().expect("antigravity card row");

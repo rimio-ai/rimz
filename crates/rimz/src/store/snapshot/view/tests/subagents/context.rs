@@ -100,7 +100,12 @@ fn with_subagent_context_enriches_matching_children_and_preserves_lifecycle_type
         child.subagent_description.as_deref(),
         Some("locate the render path")
     );
-    assert_eq!(child.context_used_tokens(), Some(12_400));
+    assert_eq!(
+        child
+            .context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::tokens),
+        Some(12_400)
+    );
     assert_eq!(
         sub_agent_from_state(child, epoch(), false, 1_800).tokens,
         Some(crate::store::snapshot::SubAgentTokens::Window(12_400))
@@ -133,7 +138,12 @@ fn with_subagent_context_enriches_matching_children_and_preserves_lifecycle_type
     );
 
     let typed = rollup_agent(&folded, "typed-1");
-    assert_eq!(typed.context_used_tokens(), Some(42));
+    assert_eq!(
+        typed
+            .context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::tokens),
+        Some(42)
+    );
     assert_eq!(
         sub_agent_from_state(typed, epoch(), false, 1_800).tokens,
         Some(crate::store::snapshot::SubAgentTokens::Window(42))

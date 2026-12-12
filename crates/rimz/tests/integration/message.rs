@@ -18922,7 +18922,9 @@ fn queue_compact_command(idle_tagged: bool) -> (Env, PathBuf, MessageRecord) {
     .with_sender(MessageSender::System)
     .with_body(MessageBody::Command)
     .with_automated(true);
-    command.compacted_context_tokens = receiver.occupied_context_tokens();
+    command.compacted_context_tokens = receiver
+        .context_fill()
+        .and_then(rimz::agents::context::reading::ContextFill::tokens);
     if idle_tagged {
         command.idle_since = receiver.turn_started_at.max(receiver.turn_ended_at);
     }

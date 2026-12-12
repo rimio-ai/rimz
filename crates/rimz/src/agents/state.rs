@@ -16,8 +16,7 @@ use crate::pane::{PaneRef, RuntimeOwner};
 use super::background_script::BackgroundScript;
 use super::background_shell::{BackgroundShell, BackgroundShellReport};
 use super::context::{
-    AgentContext, AgentTokenUsage, AgentTurnError, SignIn, TurnErrorClass, TurnSettle,
-    TurnSettleOutcome,
+    AgentContext, AgentTurnError, SignIn, TurnErrorClass, TurnSettle, TurnSettleOutcome,
 };
 use super::hook_types::HookOutput;
 use super::lifecycle::{
@@ -3991,7 +3990,7 @@ impl AgentState {
             })
     }
 
-    pub(crate) fn attach_context(&mut self, context: Option<AgentContext>) {
+    pub fn attach_context(&mut self, context: Option<AgentContext>) {
         self.context = context;
         let retired = self.effective_retired_reading();
         let compacted_unmeasured = self.compacted_unmeasured;
@@ -4034,29 +4033,35 @@ impl AgentState {
         )
     }
 
-    /// Tokens currently occupying the window: the folded statusline breakdown,
-    /// else the per-call split (`cache_read + cache_write + fresh_input`) the lifecycle rail
-    /// reduces. `None` when nothing has reported occupancy yet.
-    pub fn context_used_tokens(&self) -> Option<u64> {
+    pub fn context_window(&self) -> Option<u64> {
         self.context
             .as_ref()
             .and_then(|context| context.tokens.as_ref())
-            .and_then(AgentTokenUsage::used_tokens)
-            .or_else(|| self.usage.input_context_tokens())
+            .and_then(|tokens| tokens.context_window_size)
+            .filter(|window| *window > 0)
+            .or_else(|| self.usage.context_window.filter(|window| *window > 0))
+            .or_else(|| {
+                crate::agents::spec_by_kind(self.kind.as_str())
+                    .and_then(|definition| definition.default_context_window)
+                    .filter(|window| *window > 0)
+            })
     }
 
-    /// Tokens occupying the window for a `--smart-compact <tokens>` threshold: the
-    /// precise composition when known, else the carried turn total or joined
-    /// post-compaction estimate. The gauge's `context_used_tokens` withholds a
-    /// bare total so it never legends a partial composition; a threshold instead
-    /// scales against the same numerator the percent gauge derives from, so
-    /// `--smart-compact 100000` fires for a transcript-derived session that
-    /// reports only a running total, matching `--smart-compact 70%`, which
-    /// already reads that total through the gauge.
-    pub fn occupied_context_tokens(&self) -> Option<u64> {
-        self.context_used_tokens()
-            .or(self.usage.total_tokens)
-            .or_else(|| self.post_compaction_usage()?.total_tokens)
+    pub fn context_fill(&self) -> Option<super::context::reading::ContextFill> {
+        let reading = self.joined_context_reading()?;
+        let sidecar_window = self
+            .context
+            .as_ref()
+            .and_then(|context| context.tokens.as_ref())
+            .and_then(|tokens| tokens.context_window_size);
+        let default_window = crate::agents::spec_by_kind(self.kind.as_str())
+            .and_then(|definition| definition.default_context_window);
+        super::context::reading::ContextFill::from_joined(
+            reading,
+            sidecar_window,
+            self.usage.context_window,
+            default_window,
+        )
     }
 
     pub(crate) fn post_compaction_usage(&self) -> Option<AgentUsageSummary> {
@@ -4065,7 +4070,7 @@ impl AgentState {
         }
         let estimate = self.context.as_ref()?.post_compaction_estimate_reading()?;
         let mut usage = self.usage.clone();
-        usage.context_window = self.resolved_context_window();
+        usage.context_window = self.context_window();
         usage.write_reading(estimate);
         Some(usage.merge(None, None))
     }
@@ -4081,48 +4086,10 @@ impl AgentState {
         super::registry::native_compaction(
             self.kind.as_str(),
             self.record.as_ref().and_then(|record| record.auto_compact),
-            self.resolved_context_window()?,
+            self.context_window()?,
             self.usage.context_capacity,
             limits,
         )
-    }
-
-    /// The window denominator: the folded statusline's `context_window_size`,
-    /// else the adapter-resolved `context_window`, else the model definition's
-    /// default.
-    pub fn resolved_context_window(&self) -> Option<u64> {
-        self.context
-            .as_ref()
-            .and_then(|context| context.tokens.as_ref())
-            .and_then(|tokens| tokens.context_window_size)
-            .or(self.usage.context_window)
-            .or_else(|| {
-                crate::agents::spec_by_kind(self.kind.as_str())
-                    .and_then(|definition| definition.default_context_window)
-            })
-    }
-
-    /// The real context-window fill: the live token composition over
-    /// the model's window. Prefers the precise used/window fraction, then the
-    /// folded statusline's `used_percentage`, then a post-compaction estimate
-    /// or the carried `context_pct`, so a session with no rich context still
-    /// reads its last gauge. Only the used/window fraction is clamped to
-    /// `0..=100`; a fallback passes through as its source reported it. `None`
-    /// when no source has reported a fill.
-    pub fn context_fill_pct(&self) -> Option<f64> {
-        match (self.context_used_tokens(), self.resolved_context_window()) {
-            (Some(used), Some(window)) if window > 0 => {
-                Some((used as f64 / window as f64 * 100.0).clamp(0.0, 100.0))
-            }
-            _ => self
-                .context
-                .as_ref()
-                .and_then(|context| context.tokens.as_ref())
-                .and_then(|tokens| tokens.used_percentage)
-                .or_else(|| self.post_compaction_usage()?.context_pct)
-                .or(self.usage.context_pct)
-                .map(f64::from),
-        }
     }
 }
 

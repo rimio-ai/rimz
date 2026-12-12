@@ -34,7 +34,7 @@ expression: entry
     "label": "GPT 5.5@high"
   },
   "context": {
-    "fill_pct": 20,
+    "fill_pct": 19,
     "used_tokens": 53700,
     "window": 272000,
     "capacity": 286315,

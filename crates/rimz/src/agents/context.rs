@@ -1460,13 +1460,6 @@ impl AgentTokenUsage {
         self.reading_is_estimate = source.reading_is_estimate;
     }
 
-    pub(in crate::agents) fn current_usage_input_tokens(&self) -> Option<u64> {
-        self.current_usage
-            .as_ref()
-            .and_then(reading::CallSplit::from_current_usage)
-            .map(reading::CallSplit::input_tokens)
-    }
-
     pub(crate) fn used_tokens(&self) -> Option<u64> {
         self.reading()
             .filter(|reading| reading.is_measured())

@@ -76,19 +76,19 @@ impl CallSplit {
         }
     }
 
-    pub const fn raw_fresh_input(self) -> Option<u64> {
+    pub(in crate::agents) const fn raw_fresh_input(self) -> Option<u64> {
         self.fresh_input
     }
 
-    pub const fn raw_cache_write(self) -> Option<u64> {
+    pub(in crate::agents) const fn raw_cache_write(self) -> Option<u64> {
         self.cache_write
     }
 
-    pub const fn raw_cache_read(self) -> Option<u64> {
+    pub(in crate::agents) const fn raw_cache_read(self) -> Option<u64> {
         self.cache_read
     }
 
-    pub const fn raw_output(self) -> Option<u64> {
+    pub(in crate::agents) const fn raw_output(self) -> Option<u64> {
         self.output
     }
 
@@ -96,7 +96,8 @@ impl CallSplit {
         self.input_sum == 0
     }
 
-    pub const fn normalized_parts(self) -> (u64, u64, u64, u64) {
+    #[cfg(test)]
+    pub(in crate::agents) const fn normalized_parts(self) -> (u64, u64, u64, u64) {
         (
             self.fresh_input(),
             self.cache_write(),
@@ -105,7 +106,7 @@ impl CallSplit {
         )
     }
 
-    pub const fn same_call(self, other: Self) -> bool {
+    pub(in crate::agents) const fn same_call(self, other: Self) -> bool {
         self.fresh_input() == other.fresh_input()
             && self.cache_write() == other.cache_write()
             && self.cache_read() == other.cache_read()
@@ -164,7 +165,7 @@ impl Occupancy {
         }
     }
 
-    pub fn rounded_percent(self) -> Option<u8> {
+    pub(in crate::agents) fn rounded_percent(self) -> Option<u8> {
         self.as_percent()
             .map(|percent| percent.round().clamp(0.0, 100.0) as u8)
     }
@@ -278,7 +279,7 @@ impl ContextReading {
         }
     }
 
-    pub(crate) const fn occupancy_only_with_basis(
+    pub(in crate::agents) const fn occupancy_only_with_basis(
         occupancy: Occupancy,
         measure: OccupancyMeasure,
         observed_at: Timestamp,
@@ -288,13 +289,6 @@ impl ContextReading {
             body: ReadingBody::OccupancyOnly { occupancy, measure },
             observed_at,
             basis,
-        }
-    }
-
-    pub const fn with_observed_at(self, observed_at: Timestamp) -> Self {
-        Self {
-            observed_at,
-            ..self
         }
     }
 
@@ -333,7 +327,7 @@ impl ContextReading {
         }
     }
 
-    pub const fn can_join_call(self) -> bool {
+    pub(in crate::agents) const fn can_join_call(self) -> bool {
         matches!(
             self.body,
             ReadingBody::OccupancyOnly {
@@ -359,7 +353,7 @@ impl ContextReading {
         self.basis.is_estimate()
     }
 
-    pub fn is_older_than(self, other: Self) -> bool {
+    pub(in crate::agents) fn is_older_than(self, other: Self) -> bool {
         self.observed_at < other.observed_at
     }
 
@@ -367,7 +361,7 @@ impl ContextReading {
         self.occupancy().is_nonzero()
     }
 
-    pub const fn shape_marker(self) -> ReadingShapeMarker {
+    pub(in crate::agents) const fn shape_marker(self) -> ReadingShapeMarker {
         match self.body {
             ReadingBody::Call(_) => ReadingShapeMarker::Call,
             ReadingBody::ProviderAndCall { .. } => ReadingShapeMarker::ProviderAndCall,
@@ -469,7 +463,7 @@ impl RetiredReading {
         self.call.as_ref().and_then(CallSplit::from_current_usage)
     }
 
-    pub(crate) fn retires_occupancy(&self, occupancy: Occupancy) -> bool {
+    fn retires_occupancy(&self, occupancy: Occupancy) -> bool {
         occupancy
             .as_tokens()
             .zip(self.occupancy_tokens)
@@ -480,7 +474,7 @@ impl RetiredReading {
                 .is_some_and(|(actual, retired)| actual == retired)
     }
 
-    pub(crate) fn retires_call(&self, call: CallSplit) -> bool {
+    fn retires_call(&self, call: CallSplit) -> bool {
         self.call_split()
             .is_some_and(|retired| retired.same_call(call))
     }
@@ -518,7 +512,14 @@ impl RetiredReading {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ReadingRail {
+    Sidecar,
+    #[default]
+    Durable,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct JoinedContextReading {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     occupancy_tokens: Option<u64>,
@@ -528,16 +529,36 @@ pub struct JoinedContextReading {
     call: Option<AgentCurrentUsage>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     is_estimate: bool,
+    #[serde(skip)]
+    rail: ReadingRail,
+}
+
+impl PartialEq for JoinedContextReading {
+    fn eq(&self, other: &Self) -> bool {
+        self.occupancy_tokens == other.occupancy_tokens
+            && self.occupancy_pct == other.occupancy_pct
+            && self.call == other.call
+            && self.is_estimate == other.is_estimate
+    }
 }
 
 impl JoinedContextReading {
-    fn from_reading(reading: ContextReading, call: Option<CallSplit>) -> Self {
+    fn from_reading(reading: ContextReading, call: Option<CallSplit>, rail: ReadingRail) -> Self {
         Self {
             occupancy_tokens: reading.occupancy_tokens(),
             occupancy_pct: reading.occupancy_percent(),
             call: call.map(CallSplit::to_current_usage),
             is_estimate: reading.is_estimate(),
+            rail,
         }
+    }
+
+    const fn rail(self) -> ReadingRail {
+        self.rail
+    }
+
+    pub(crate) const fn is_sidecar(self) -> bool {
+        matches!(self.rail, ReadingRail::Sidecar)
     }
 
     pub fn occupancy(self) -> Option<Occupancy> {
@@ -575,7 +596,153 @@ impl JoinedContextReading {
     }
 }
 
-pub(crate) fn filter_sidecar_decoded(
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContextFill {
+    basis: ReadingBasis,
+    tokens: Option<u64>,
+    window: Option<u64>,
+    exact_percent: Option<f64>,
+    display_percent: Option<u8>,
+    call: Option<CallSplit>,
+}
+
+fn positive_window(window: Option<u64>) -> Option<u64> {
+    window.filter(|window| *window > 0)
+}
+
+fn tokens_percent(tokens: u64, window: u64) -> (f64, u8) {
+    let exact = (tokens as f64 / window as f64 * 100.0).clamp(0.0, 100.0);
+    let display = ((u128::from(tokens) * 100) / u128::from(window)).min(100) as u8;
+    (exact, display)
+}
+
+fn floor_percent(percent: f64) -> u8 {
+    percent.clamp(0.0, 100.0).floor() as u8
+}
+
+impl ContextFill {
+    pub(crate) fn from_joined(
+        reading: JoinedContextReading,
+        sidecar_window: Option<u64>,
+        durable_window: Option<u64>,
+        default_window: Option<u64>,
+    ) -> Option<Self> {
+        let basis = reading.basis();
+        let call = reading.call();
+        if let Some(tokens) = reading.occupancy_tokens() {
+            let window = positive_window(sidecar_window)
+                .or_else(|| positive_window(durable_window))
+                .or_else(|| positive_window(default_window));
+            let (exact_percent, display_percent) = match window {
+                Some(window) => {
+                    let (exact, display) = tokens_percent(tokens, window);
+                    (Some(exact), Some(display))
+                }
+                None => (None, None),
+            };
+            return Some(Self {
+                basis,
+                tokens: Some(tokens),
+                window,
+                exact_percent,
+                display_percent,
+                call,
+            });
+        }
+        let pct = reading.occupancy_percent().filter(|pct| pct.is_finite())?;
+        let clamped = pct.clamp(0.0, 100.0);
+        let exact = if clamped == 0.0 { 0.0 } else { clamped };
+        let window = match reading.rail() {
+            ReadingRail::Sidecar => positive_window(sidecar_window),
+            ReadingRail::Durable => positive_window(durable_window),
+        };
+        Some(Self {
+            basis,
+            tokens: None,
+            window,
+            exact_percent: Some(exact),
+            display_percent: Some(floor_percent(exact)),
+            call,
+        })
+    }
+
+    pub(crate) fn from_reading(reading: ContextReading, window: Option<u64>) -> Self {
+        let basis = reading.basis();
+        let call = reading.call();
+        let window = positive_window(window);
+        if let Some(tokens) = reading.occupancy_tokens() {
+            let (exact_percent, display_percent) = match window {
+                Some(window) => {
+                    let (exact, display) = tokens_percent(tokens, window);
+                    (Some(exact), Some(display))
+                }
+                None => (None, None),
+            };
+            return Self {
+                basis,
+                tokens: Some(tokens),
+                window,
+                exact_percent,
+                display_percent,
+                call,
+            };
+        }
+        let exact = reading
+            .occupancy_percent()
+            .filter(|pct| pct.is_finite())
+            .map(|pct| {
+                let clamped = pct.clamp(0.0, 100.0);
+                if clamped == 0.0 { 0.0 } else { clamped }
+            });
+        Self {
+            basis,
+            tokens: None,
+            window,
+            exact_percent: exact,
+            display_percent: exact.map(floor_percent),
+            call,
+        }
+    }
+
+    pub const fn basis(self) -> ReadingBasis {
+        self.basis
+    }
+
+    pub const fn is_measured(self) -> bool {
+        self.basis.is_measured()
+    }
+
+    pub const fn is_estimate(self) -> bool {
+        self.basis.is_estimate()
+    }
+
+    pub const fn tokens(self) -> Option<u64> {
+        self.tokens
+    }
+
+    pub const fn window(self) -> Option<u64> {
+        self.window
+    }
+
+    pub const fn exact_percent(self) -> Option<f64> {
+        self.exact_percent
+    }
+
+    pub const fn display_percent(self) -> Option<u8> {
+        self.display_percent
+    }
+
+    pub const fn call(self) -> Option<CallSplit> {
+        self.call
+    }
+
+    pub fn is_nonzero(self) -> bool {
+        self.tokens.is_some_and(|tokens| tokens > 0)
+            || self.exact_percent.is_some_and(|percent| percent > 0.0)
+    }
+}
+
+pub(in crate::agents) fn filter_sidecar_decoded(
     decoded: DecodedReading,
     retired: Option<RetiredReading>,
     compacted_unmeasured: bool,
@@ -676,15 +843,27 @@ pub(crate) fn join_context_readings(
         } else {
             s.call()
         };
-        return Some(JoinedContextReading::from_reading(s, call));
+        return Some(JoinedContextReading::from_reading(
+            s,
+            call,
+            ReadingRail::Sidecar,
+        ));
     }
     if let Some(d) = d_measured {
-        return Some(JoinedContextReading::from_reading(d, d.call()));
+        return Some(JoinedContextReading::from_reading(
+            d,
+            d.call(),
+            ReadingRail::Durable,
+        ));
     }
     if let Some(d) = d_estimate {
-        return Some(JoinedContextReading::from_reading(d, None));
+        return Some(JoinedContextReading::from_reading(
+            d,
+            None,
+            ReadingRail::Durable,
+        ));
     }
-    s_estimate.map(|s| JoinedContextReading::from_reading(s, None))
+    s_estimate.map(|s| JoinedContextReading::from_reading(s, None, ReadingRail::Sidecar))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -888,7 +1067,7 @@ pub fn legacy_usage_shim(
         return usage.decode_reading(observed_at).reading;
     };
     let shape = spec.capabilities.context_reading.for_channel(channel);
-    let raw_call = usage.call_split();
+    let raw_call = usage.raw_call_split();
     let r8_estimate =
         raw_call.is_some_and(CallSplit::is_zero_input) && usage.total_tokens.is_some_and(|t| t > 0);
     let call = (!r8_estimate).then_some(raw_call).flatten();

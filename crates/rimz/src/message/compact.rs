@@ -463,7 +463,10 @@ pub fn send_compact(
     .with_automated(request.automated)
     .with_body(MessageBody::Command);
     message.message_id = request.message_id;
-    message.compacted_context_tokens = request.agent.occupied_context_tokens();
+    message.compacted_context_tokens = request
+        .agent
+        .context_fill()
+        .and_then(crate::agents::context::reading::ContextFill::tokens);
     if request.idle {
         message.idle_since = idle_compaction_edge(request.agent);
     }

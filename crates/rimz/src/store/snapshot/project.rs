@@ -1549,11 +1549,21 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
     if let Some(mark) = &mut state.soft_compact
         && mark.compactions.is_some()
     {
-        if let Some(tokens) = observed_usage.context_used_tokens() {
+        let reading = observed_usage.reading();
+        let fill = reading.map(|reading| {
+            crate::agents::context::reading::ContextFill::from_reading(reading, None)
+        });
+        if let Some(tokens) = fill.and_then(crate::agents::context::reading::ContextFill::tokens) {
             mark.low_water_tokens =
                 Some(mark.low_water_tokens.map_or(tokens, |low| low.min(tokens)));
         }
-        if let Some(pct) = observed_usage.context_pct {
+        if let Some(pct) = reading
+            .filter(|reading| reading.occupancy_percent().is_some())
+            .and_then(|_| {
+                fill.and_then(crate::agents::context::reading::ContextFill::display_percent)
+            })
+            .or(observed_usage.context_pct)
+        {
             mark.low_water_pct = Some(mark.low_water_pct.map_or(pct, |low| low.min(pct)));
         }
     }

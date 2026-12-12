@@ -756,7 +756,9 @@ fn read_published_snapshot_folds_subagent_context() {
             .iter()
             .find(|agent| agent.agent_id == "child-1")
             .unwrap()
-            .context_used_tokens(),
+            .context_fill()
+            .filter(|fill| fill.is_measured())
+            .and_then(crate::agents::context::reading::ContextFill::tokens),
         Some(12_400)
     );
     assert_eq!(parent.sub_agents()[0].cost_usd, Some(0.42));

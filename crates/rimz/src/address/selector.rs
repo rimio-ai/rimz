@@ -393,9 +393,11 @@ impl<'a> AgentRow<'a> {
             live,
             age: u64::try_from(idle.as_secs()).unwrap_or(0),
             ctx: agent
-                .context_fill_pct()
-                .map(|pct| pct.round().clamp(0.0, 100.0) as u8),
-            tokens: agent.context_used_tokens(),
+                .context_fill()
+                .and_then(crate::agents::context::reading::ContextFill::display_percent),
+            tokens: agent
+                .context_fill()
+                .and_then(crate::agents::context::reading::ContextFill::tokens),
             cost: card_row
                 .and_then(SidebarRow::as_agent)
                 .and_then(AgentCard::cost_usd),

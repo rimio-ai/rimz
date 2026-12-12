@@ -466,19 +466,22 @@ pub(super) fn build_entry(
         attention_score: row.map_or(0, |row| row.attention_score),
         description,
         model,
-        context: ContextReport {
-            fill_pct: agent
-                .context_fill_pct()
-                .map(|pct| pct.round().clamp(0.0, 100.0) as u8),
-            used_tokens: agent.context_used_tokens(),
-            window: agent.resolved_context_window(),
-            capacity: agent
-                .native_compaction()
-                .map(|limits| limits.capacity)
-                .or_else(|| agent.resolved_context_window()),
-            severity: card.and_then(|card| card.context_severity),
-            compactions: agent.compaction_count,
-            compacting: agent.is_compacting(now),
+        context: {
+            let fill = agent.context_fill();
+            let window = agent.context_window();
+            ContextReport {
+                fill_pct: fill
+                    .and_then(rimz::agents::context::reading::ContextFill::display_percent),
+                used_tokens: fill.and_then(rimz::agents::context::reading::ContextFill::tokens),
+                window,
+                capacity: agent
+                    .native_compaction()
+                    .map(|limits| limits.capacity)
+                    .or(window),
+                severity: card.and_then(|card| card.context_severity),
+                compactions: agent.compaction_count,
+                compacting: agent.is_compacting(now),
+            }
         },
         stats: StatsReport {
             total_tokens: effort_tokens

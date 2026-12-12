@@ -2579,23 +2579,12 @@ pub fn live_status(record: &RunRecord, snapshot: &SidebarSnapshot) -> Option<Run
             .as_ref()
             .map(|pane| pane.pane_id.clone())
             .or_else(|| record.pane_id.clone()),
-        context_pct: agent_context_pct(agent),
+        context_pct: agent
+            .context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::display_percent),
         parked_at: record.parked_at,
         permission_review_until: agent.permission_review_until(),
     })
-}
-
-fn agent_context_pct(agent: &AgentState) -> Option<u8> {
-    agent
-        .context
-        .as_ref()
-        .and_then(|context| context.tokens.as_ref())
-        // Trust a statusline percentage only alongside its own window; without
-        // one, the fold-derived scalar (tied to the resolved window) is the
-        // consistent reading.
-        .filter(|tokens| tokens.context_window_size.is_some())
-        .and_then(|tokens| tokens.used_percentage)
-        .or(agent.usage.context_pct)
 }
 
 #[cfg(test)]

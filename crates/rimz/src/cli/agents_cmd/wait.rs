@@ -1080,8 +1080,8 @@ fn interactive_live_status(agent: &AgentState) -> rimz::harness::run::RunLiveSta
         phase: agent.phase,
         pane_id: agent.pane.as_ref().map(|pane| pane.pane_id.clone()),
         context_pct: agent
-            .context_fill_pct()
-            .map(|pct| pct.round().clamp(0.0, 100.0) as u8),
+            .context_fill()
+            .and_then(rimz::agents::context::reading::ContextFill::display_percent),
         // An interactive agent has no supervised run to be parked.
         parked_at: None,
         permission_review_until: agent.permission_review_until(),

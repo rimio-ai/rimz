@@ -161,7 +161,9 @@ fn cursor_retains_and_replaces_latest_split_even_without_prices() {
         first
             .last_call
             .as_ref()
-            .and_then(|usage| usage.input_context_tokens()),
+            .and_then(crate::agents::AgentUsageSummary::reading)
+            .and_then(crate::agents::context::reading::ContextReading::call)
+            .map(crate::agents::context::reading::CallSplit::input_tokens),
         Some(2)
     );
     let unchanged = advance(&parent, Some(&first));
