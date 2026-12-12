@@ -2873,6 +2873,66 @@ fn zellij_pane_target_precedence_checks_backend_session_and_width_before_parsing
 
 #[cfg(unix)]
 #[test]
+fn zellij_close_and_rename_check_pane_backend_before_running() {
+    let room = TestRoom::new();
+    let (temp, shim) = support::logging_shim();
+    let backend = room.backend(&shim);
+    let tmux_pane = PaneId::from_parts(crate::MuxName::Tmux, "%1");
+
+    let cases: [(&str, Result<()>); 4] = [
+        ("close_pane", backend.close_pane("rimz-test", &tmux_pane)),
+        (
+            "close_tab_of_pane",
+            backend.close_tab_of_pane("rimz-test", &tmux_pane),
+        ),
+        (
+            "rename_tab(status)",
+            backend.rename_tab(
+                "rimz-test",
+                &tmux_pane,
+                "title",
+                crate::mux::tab_name::TabNameIntent::Status {
+                    observed: "title".to_owned(),
+                },
+            ),
+        ),
+        (
+            "rename_tab(claim)",
+            backend.rename_tab(
+                "rimz-test",
+                &tmux_pane,
+                "title",
+                crate::mux::tab_name::TabNameIntent::Claim {
+                    pane_name: "agent".into(),
+                },
+            ),
+        ),
+    ];
+
+    let mismatched: Vec<&str> = cases
+        .iter()
+        .filter_map(|(label, outcome)| match outcome {
+            Err(MuxErr::PaneBackendMismatch {
+                pane_id,
+                expected: crate::MuxName::Zellij,
+                actual: crate::MuxName::Tmux,
+            }) if pane_id == &tmux_pane => None,
+            _ => Some(*label),
+        })
+        .collect();
+    assert!(
+        mismatched.is_empty(),
+        "expected PaneBackendMismatch for {mismatched:?}, got: {cases:?}"
+    );
+    assert_eq!(
+        shim_log(&temp),
+        "",
+        "backend mismatch must run no zellij command"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn split_pane_emits_close_on_exit_only_when_requested() {
     let (temp, shim) = zellij_shim(
         r#"#!/bin/sh
