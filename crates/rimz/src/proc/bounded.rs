@@ -1,5 +1,3 @@
-//! Calling-thread I/O and deadlines for bounded subprocesses.
-
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt as _;
@@ -12,20 +10,15 @@ use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
 
-/// How the deadline kill reaches the child.
 pub(crate) enum KillScope {
     Process,
     Group,
 }
 
-/// Reads per stream after the deadline kill, a default 64 KiB pipe's worth: a
-/// writer the kill did not reach cannot hold the return past the bound.
-const DRAIN_READS: usize = 8;
+const PIPE_READ_BUFFER_BYTES: usize = 8192;
+const DEFAULT_PIPE_CAPACITY_BYTES: usize = 64 * 1024;
+const MAX_TIMEOUT_DRAIN_READS: usize = DEFAULT_PIPE_CAPACITY_BYTES / PIPE_READ_BUFFER_BYTES;
 
-/// The reap wait after both outputs close starts here and doubles to
-/// [`REAP_STEP_MAX`]. An exiting child closes its pipes just before it becomes
-/// reapable, so the first `try_wait` usually misses and a fixed 1 ms step
-/// would land on most successful runs.
 const REAP_STEP_MIN: Duration = Duration::from_micros(40);
 const REAP_STEP_MAX: Duration = Duration::from_millis(1);
 
@@ -34,17 +27,10 @@ pub(crate) struct BoundedOutput {
     pub(crate) status: ExitStatus,
     pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: Vec<u8>,
-    /// `None` without input; `Some(Ok(()))` when every byte reached the child.
-    /// `Some(Err(_))` if stdin closed or the run ended with bytes unwritten.
     pub(crate) stdin: Option<io::Result<()>>,
     pub(crate) timed_out: bool,
 }
 
-/// Drive an already-spawned child to completion on the calling thread.
-///
-/// The child stays unreaped until both output pipes close or the deadline
-/// fires, so its pid cannot be recycled before the deadline signal lands.
-/// On timeout, only bytes available without waiting for pipe EOF are drained.
 pub(crate) fn pump_child(
     mut child: Child,
     input: Option<&[u8]>,
@@ -84,7 +70,7 @@ pub(crate) fn pump_child(
                 KillScope::Group => killpg(pid, Signal::SIGKILL),
             };
             let status = child.wait()?;
-            for _ in 0..DRAIN_READS {
+            for _ in 0..MAX_TIMEOUT_DRAIN_READS {
                 let more_stdout = read_pipe(&mut stdout, &mut stdout_bytes);
                 let more_stderr = read_pipe(&mut stderr, &mut stderr_bytes);
                 if !more_stdout && !more_stderr {
@@ -130,7 +116,6 @@ pub(crate) fn pump_child(
                     })
                 }
                 Err(Errno::EINTR) => continue,
-                // Pipe failures are best-effort capture, just like read errors.
                 Err(_) => [true; 3],
             }
         };
@@ -187,7 +172,7 @@ fn read_pipe(pipe: &mut Option<impl Read>, bytes: &mut Vec<u8>) -> bool {
     let Some(reader) = pipe.as_mut() else {
         return false;
     };
-    let mut buffer = [0; 8192];
+    let mut buffer = [0; PIPE_READ_BUFFER_BYTES];
     match reader.read(&mut buffer) {
         Ok(0) => {
             pipe.take();
@@ -206,10 +191,6 @@ fn read_pipe(pipe: &mut Option<impl Read>, bytes: &mut Vec<u8>) -> bool {
     }
 }
 
-/// Capture both output streams on the calling thread within a wall-clock bound.
-///
-/// Timeout kills the process group, reaps the child, and drains only bytes
-/// already available, even if a descendant outside the group holds a pipe.
 pub(crate) fn run_bounded_output(
     command: &mut Command,
     timeout: Duration,
@@ -275,8 +256,6 @@ mod tests {
     fn bounded_output_creates_no_threads() {
         #[cfg(target_os = "linux")]
         let threads = thread_count();
-        // Nextest runs each test in its own process, so only our calls can
-        // advance std's thread-id counter between the two probe threads.
         let before = probe_thread_id();
         for _ in 0..4 {
             let output = run_bounded_output(

@@ -128,9 +128,6 @@ pub(crate) fn exe_path(pid: u32) -> Option<(PathBuf, bool)> {
     )
 }
 
-/// Executable paths of live non-zombie processes, resolved with
-/// `std::fs::canonicalize` (falling back to the raw path when resolution
-/// fails), or `None` when the `sysinfo` refresh fails.
 pub(super) fn running_exe_paths() -> Option<Vec<PathBuf>> {
     let system = refreshed_system(
         ProcessesToUpdate::All,
@@ -154,8 +151,6 @@ fn stat_metrics_of(process: &sysinfo::Process) -> StatMetrics {
         state: status_state(process.status()),
         num_threads: 0,
         cpu_ticks: process.accumulated_cpu_time() / 10,
-        // macOS/sysinfo exposes no waited-child CPU counter; short-lived
-        // children between samples are invisible there.
         child_cpu_ticks: 0,
         rss_kb: process.memory() / 1024,
         start_ticks: process.start_time(),
@@ -168,8 +163,6 @@ pub(crate) fn stat_metrics(pid: u32) -> Option<StatMetrics> {
     })
 }
 
-/// Sample command subtrees for all `root_pids` with one full process-table
-/// refresh and a targeted cmdline refresh for each winning deepest pid.
 pub(super) fn sample_subtrees(
     root_pids: &[u32],
 ) -> Option<std::collections::BTreeMap<u32, super::ProcessSubtreeSample>> {
@@ -224,8 +217,6 @@ pub fn children(pid: u32) -> Vec<u32> {
         .collect()
 }
 
-/// Combined disk I/O bytes for `pid`. macOS reports disk read/write counters;
-/// tty, pipe, and cached-VFS traffic are outside this narrower source.
 pub(crate) fn io_bytes(pid: u32) -> Option<u64> {
     process_with(
         pid,
