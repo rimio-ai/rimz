@@ -422,27 +422,25 @@ pub struct ProcInfo {
     pub cmdline: String,
 }
 
+#[cfg(target_os = "linux")]
+fn proc_pids() -> Option<impl Iterator<Item = u32>> {
+    let entries = std::fs::read_dir("/proc").ok()?;
+    Some(entries.flatten().filter_map(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+    }))
+}
+
 /// Every process visible to this user, best-effort. An entry that vanishes
 /// mid-scan, or one whose `/proc` files this user cannot read, is skipped.
 #[cfg(target_os = "linux")]
 pub fn list_processes() -> Vec<ProcInfo> {
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return out;
+    let Some(pids) = proc_pids() else {
+        return Vec::new();
     };
-    for entry in entries.flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<u32>().ok())
-        else {
-            continue;
-        };
-        if let Some(info) = read_proc(pid) {
-            out.push(info);
-        }
-    }
-    out
+    pids.filter_map(read_proc).collect()
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -463,16 +461,8 @@ pub(crate) fn process_group_has_env(pgid: u32, key: &str, value: &str) -> bool {
     }
     let group = Pid::from_raw(pgid);
     #[cfg(target_os = "linux")]
-    let mut pids = {
-        let Ok(entries) = std::fs::read_dir("/proc") else {
-            return false;
-        };
-        entries.flatten().filter_map(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.parse::<u32>().ok())
-        })
+    let Some(mut pids) = proc_pids() else {
+        return false;
     };
     #[cfg(not(target_os = "linux"))]
     let mut pids = list_processes().into_iter().map(|process| process.pid);
@@ -1014,18 +1004,11 @@ fn scan_foreign_ns_processes(current_ns_ino: u64) -> HashMap<(u64, u32, u64), u3
     use std::os::unix::fs::MetadataExt as _;
 
     let mut entries = HashMap::new();
-    let Ok(proc_dir) = std::fs::read_dir("/proc") else {
+    let Some(pids) = proc_pids() else {
         return entries;
     };
     let page_kb = page_size_kb();
-    for entry in proc_dir.flatten() {
-        let Some(host_pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<u32>().ok())
-        else {
-            continue;
-        };
+    for host_pid in pids {
         let Ok(ns_meta) = std::fs::metadata(format!("/proc/{host_pid}/ns/pid")) else {
             continue;
         };
@@ -1255,20 +1238,11 @@ pub(crate) fn root_path_identity(_pid: u32, _path: &Path) -> Option<(u64, u64)> 
 /// yields `None`.
 #[cfg(target_os = "linux")]
 pub(crate) fn exe_path(pid: u32) -> Option<(std::path::PathBuf, bool)> {
-    use std::ffi::OsString;
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
-
-    const DELETED: &[u8] = b" (deleted)";
-
     let path = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
-    let bytes = path.as_os_str().as_bytes();
-    let Some(stripped) = bytes.strip_suffix(DELETED) else {
-        return Some((path, false));
-    };
-    Some((
-        std::path::PathBuf::from(OsString::from_vec(stripped.to_vec())),
-        true,
-    ))
+    match strip_deleted_suffix(&path) {
+        Some(stripped) => Some((stripped, true)),
+        None => Some((path, false)),
+    }
 }
 
 /// The real uid this process runs as. The sidebar's pane-pid backfill matches a
@@ -1309,16 +1283,8 @@ pub(crate) fn exe_path(_pid: u32) -> Option<(std::path::PathBuf, bool)> {
 pub(crate) fn running_exe_paths() -> Option<Vec<PathBuf>> {
     #[cfg(target_os = "linux")]
     {
-        let entries = std::fs::read_dir("/proc").ok()?;
         Some(
-            entries
-                .flatten()
-                .filter_map(|entry| {
-                    entry
-                        .file_name()
-                        .to_str()
-                        .and_then(|name| name.parse::<u32>().ok())
-                })
+            proc_pids()?
                 .filter_map(|pid| exe_path(pid).map(|(path, _)| path))
                 .collect(),
         )
@@ -1404,17 +1370,22 @@ pub(crate) mod replay {
         TimeoutGuard { previous }
     }
 
-    pub(crate) fn try_timeout(command: &Command) -> Option<BoundedOutput> {
+    fn command_key(command: &Command) -> (String, Vec<String>) {
         let raw_program = command.get_program();
         let program = Path::new(raw_program)
             .file_name()
             .unwrap_or(raw_program)
             .to_string_lossy()
             .into_owned();
-        let args: Vec<String> = command
+        let args = command
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
+        (program, args)
+    }
+
+    pub(crate) fn try_timeout(command: &Command) -> Option<BoundedOutput> {
+        let (program, args) = command_key(command);
         let matched = TIMEOUT_MATCHER
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1454,17 +1425,8 @@ pub(crate) mod replay {
         CAPTURE.with(|cell| {
             let borrow = cell.borrow();
             let table = borrow.as_ref()?;
-            let raw_program = command.get_program();
-            let program = Path::new(raw_program)
-                .file_name()
-                .unwrap_or(raw_program)
-                .to_string_lossy()
-                .into_owned();
-            let args: Vec<String> = command
-                .get_args()
-                .map(|arg| arg.to_string_lossy().into_owned())
-                .collect();
-            Some(match table.get(&(program.clone(), args.clone())) {
+            let key = command_key(command);
+            Some(match table.get(&key) {
                 Some(captured) => Ok(BoundedOutput {
                     status: ExitStatus::from_raw((captured.exit_code & 0xff) << 8),
                     stdout: captured.stdout.clone(),
@@ -1475,8 +1437,9 @@ pub(crate) mod replay {
                 None => Err(io::Error::new(
                     io::ErrorKind::NotFound,
                     format!(
-                        "replay subprocess not captured: {program} {}",
-                        args.join(" ")
+                        "replay subprocess not captured: {} {}",
+                        key.0,
+                        key.1.join(" ")
                     ),
                 )),
             })
