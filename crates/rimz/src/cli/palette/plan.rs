@@ -166,14 +166,14 @@ fn append_json_flag(argv: &[String]) -> Vec<String> {
 }
 
 impl PlanTarget {
-    pub(super) fn explain_command_line(&self) -> String {
+    pub(super) fn explain_command(&self) -> String {
         match &self.spec {
-            PlanSpec::Agent { explain_argv } => format!("$ {}", command_line(explain_argv)),
+            PlanSpec::Agent { explain_argv } => command_line(explain_argv),
             PlanSpec::Team { team, seats } => {
                 if seats.len() == 1 {
-                    return format!("$ {}", command_line(&seats[0].explain_argv));
+                    return command_line(&seats[0].explain_argv);
                 }
-                let mut text = format!("$ rimz agents explain {team}.<role>");
+                let mut text = format!("rimz agents explain {team}.<role>");
                 if let Some(first) = seats.first() {
                     for arg in first.explain_argv.iter().skip(3) {
                         text.push(' ');
@@ -279,7 +279,7 @@ impl PlanViewState {
     }
 
     pub(super) fn can_launch(&self) -> bool {
-        matches!(self.load, PlanLoadState::Loaded { .. })
+        !self.is_loading()
     }
 
     pub(super) fn loaded_fresh_at(&self, now: Instant) -> bool {
@@ -732,7 +732,7 @@ fn sandbox_summary_line(plan: &ExplainPlan) -> String {
 
 fn build_plan_lines(
     plan: &ExplainPlan,
-    prompt_bytes: Option<usize>,
+    target: &PlanTarget,
     content_w: usize,
     wide: bool,
     theme: &PaletteTheme,
@@ -743,7 +743,8 @@ fn build_plan_lines(
         None => plan.target.clone(),
     };
     let header_tail = if wide {
-        format!("{header_subject}, as rimz agents explain resolves it now")
+        let explain_cmd = target.explain_command();
+        format!("{header_subject} · as `{explain_cmd}` resolves it now")
     } else {
         header_subject
     };
@@ -754,24 +755,39 @@ fn build_plan_lines(
         ],
         right_align: false,
     });
-    push_plan_body_lines(&mut lines, plan, prompt_bytes, content_w, wide, true, theme);
+    push_plan_body_lines(
+        &mut lines,
+        plan,
+        target.prompt_bytes,
+        content_w,
+        wide,
+        true,
+        theme,
+    );
     lines
 }
 
 fn build_team_plan_lines(
-    team: &str,
-    seats: &[PlanSeatTarget],
+    target: &PlanTarget,
     plans: &[ExplainPlan],
-    prompt_bytes: Option<usize>,
     content_w: usize,
     wide: bool,
     theme: &PaletteTheme,
 ) -> Vec<PlanLine> {
+    let (team, seats) = match &target.spec {
+        PlanSpec::Team { team, seats } => (team.as_str(), seats.as_slice()),
+        PlanSpec::Agent { .. } => (target.launch.summary.profile.as_str(), &[][..]),
+    };
+    let prompt_bytes = target.prompt_bytes;
     let mut lines = Vec::new();
     let seat_count = plans.len();
     let seat_noun = if seat_count == 1 { "seat" } else { "seats" };
+    let resolves_target = if seat_count == 1 { "it" } else { "each seat" };
     let header_tail = if wide {
-        format!("{team} ({seat_count} {seat_noun}), as rimz agents explain resolves them now")
+        let explain_cmd = target.explain_command();
+        format!(
+            "{team} ({seat_count} {seat_noun}) · as `{explain_cmd}` resolves {resolves_target} now"
+        )
     } else {
         format!("{team} · {seat_count} {seat_noun}")
     };
@@ -1216,29 +1232,13 @@ pub(super) fn render_plan_view(
             let content_w = usize::from(area.width.saturating_sub(3)).max(1);
             let (mut lines, closing_text) = match content {
                 PlanContent::Agent(plan) => (
-                    build_plan_lines(plan, plan_state.target.prompt_bytes, content_w, wide, theme),
+                    build_plan_lines(plan, &plan_state.target, content_w, wide, theme),
                     CLOSING_LINE,
                 ),
-                PlanContent::Team(plans) => {
-                    let (team_name, seats) = match &plan_state.target.spec {
-                        PlanSpec::Team { team, seats } => (team.as_str(), seats.as_slice()),
-                        PlanSpec::Agent { .. } => {
-                            (plan_state.target.launch.summary.profile.as_str(), &[][..])
-                        }
-                    };
-                    (
-                        build_team_plan_lines(
-                            team_name,
-                            seats,
-                            plans,
-                            plan_state.target.prompt_bytes,
-                            content_w,
-                            wide,
-                            theme,
-                        ),
-                        TEAM_CLOSING_LINE,
-                    )
-                }
+                PlanContent::Team(plans) => (
+                    build_team_plan_lines(&plan_state.target, plans, content_w, wide, theme),
+                    TEAM_CLOSING_LINE,
+                ),
             };
             let closing = PlanLine::right_aligned(closing_text.to_owned(), theme.muted());
             if lines.len() + 1 < viewport {

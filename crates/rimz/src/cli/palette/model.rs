@@ -38,7 +38,8 @@ use super::new_draft::{
     DefaultPlace, DraftBlock, DraftParser, DraftSummary, LaunchingSummary, LaunchingVerb,
     NewDraftView, OwnedPlace, PreviewKey, PreviewOutcome, PreviewRequest, PreviewResult,
     PreviewState, PreviewTrigger, PreviewViewState, REVALIDATION_TIMEOUT, ResolveInput,
-    canonical_worktree_key, first_unseen_warning, format_revalidation_warning, resolve_new_draft,
+    canonical_worktree_key, collect_live_team_lanes, first_unseen_warning,
+    format_revalidation_warning, resolve_new_draft,
 };
 use super::picker::{
     ActiveField, FormField, PickerChoice, PickerContext, PickerView, apply_choice_to_query,
@@ -2599,7 +2600,7 @@ impl PaletteState {
         omit_opener_place: bool,
     ) -> NewDraftView {
         let live_team_lanes = match selected {
-            SelectedNewRow::Team(team) => self.live_team_lanes(&team.name),
+            SelectedNewRow::Team(team) => collect_live_team_lanes(&self.cards, team),
             SelectedNewRow::Recent { .. } | SelectedNewRow::Profile(_) => Vec::new(),
         };
         resolve_new_draft(&ResolveInput {
@@ -5423,14 +5424,21 @@ impl PaletteState {
         if let Some(actions) = self.card_actions() {
             return actions.footer_command();
         }
-        if let Some(plan) = self.plan_view()
-            && !plan.is_loading()
-        {
-            return FooterCommand {
-                text: plan.target.explain_command_line(),
-                prompt: None,
-                muted_suffix: None,
-                enabled: !plan.is_error(),
+        if let Some(plan) = self.plan_view() {
+            return match plan.target.launch.single_args() {
+                Some(args) => FooterCommand::from_action(
+                    &Action {
+                        args: args.to_vec(),
+                        effect: Effect::Launch,
+                    },
+                    plan.can_launch(),
+                ),
+                None => FooterCommand {
+                    text: "nothing to run".to_owned(),
+                    prompt: None,
+                    muted_suffix: None,
+                    enabled: false,
+                },
             };
         }
         if self.prompt_history().is_some() && self.selected_prompt_history_entry().is_none() {

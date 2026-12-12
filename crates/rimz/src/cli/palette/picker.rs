@@ -10,7 +10,6 @@ use rimz::worktree::WorktreeClass;
 
 use crate::cli::agents_cmd::draft::{Slot, TeamSlot, quote_word, set_flag, set_team_flag};
 
-use super::actions::CardPlace;
 use super::launch::{
     LaunchSetup, Place, PlaceOption, Profile, Team, fast_flag, fold_model_name, mode_display,
     open_tab_label, place_flag_text, provider_brand_key, resolve_cwd_path,
@@ -19,8 +18,9 @@ use super::launch::{
 };
 use super::model::{Candidate, InputMode, Notice, NoticeTone, SelectedNewRow, strip_existing_flag};
 use super::new_draft::{
-    DefaultPlace, DraftSummary, OwnedPlace, cached_worktree_class, nearest_catalog_model,
-    open_picker_no_pane_info, strip_long_flag_value,
+    DefaultPlace, DraftSummary, LiveTeamLane, OwnedPlace, cached_worktree_class,
+    collect_live_team_lanes, nearest_catalog_model, open_picker_no_pane_info,
+    strip_long_flag_value,
 };
 use super::score::{
     ModelField, OptionField, WhereField, fuzzy_match, score_model, score_option, score_where,
@@ -1203,19 +1203,19 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
     }
 }
 
-fn find_live_lane<'a>(live_lanes: &'a [(String, String)], name: &str) -> Option<&'a str> {
+fn find_live_lane<'a>(live_lanes: &'a [(LiveTeamLane, String)], name: &str) -> Option<&'a str> {
     let canonical = rimz::worktree::parse_requested_name(name)
         .ok()
         .map(|req| req.name);
     live_lanes
         .iter()
-        .find(|(lane, _)| lane == name || canonical.as_deref() == Some(lane.as_str()))
-        .map(|(lane, _)| lane.as_str())
+        .find(|(lane, _)| lane.name == name || canonical.as_deref() == Some(lane.name.as_str()))
+        .map(|(lane, _)| lane.name.as_str())
 }
 
 fn is_checked_team_where(
     ctx: &PickerContext<'_>,
-    live_lanes: &[(String, String)],
+    live_lanes: &[(LiveTeamLane, String)],
     choice: &PickerChoice,
 ) -> bool {
     match &ctx.summary.place {
@@ -1253,33 +1253,20 @@ fn build_team_where_picker(
     let root_name = root_checkout_name(&ctx.setup.root);
     let root_note = format!("room checkout, lane #{}", team.name);
 
-    let mut live_lanes: Vec<(String, String)> = Vec::new();
-    for card in ctx.cards {
-        if card.pane.is_none() || matches!(card.place, CardPlace::RoomCheckout { .. }) {
-            continue;
-        }
-        let Some(cohort) = &card.cohort else {
-            continue;
-        };
-        if cohort.team != team.name || cohort.live_count == 0 {
-            continue;
-        }
-        let Some(lane) = cohort.lane.as_deref() else {
-            continue;
-        };
-        if live_lanes.iter().any(|(existing, _)| existing == lane) {
-            continue;
-        }
-        let branch = ctx
-            .setup
-            .tree_for(lane)
-            .map_or_else(|| card.branch.clone(), |tree| tree.branch.clone());
-        live_lanes.push((lane.to_owned(), branch));
-    }
+    let live_lanes: Vec<(LiveTeamLane, String)> = collect_live_team_lanes(ctx.cards, team)
+        .into_iter()
+        .map(|lane| {
+            let branch = ctx
+                .setup
+                .tree_for(&lane.name)
+                .map_or_else(|| lane.branch.clone(), |tree| tree.branch.clone());
+            (lane, branch)
+        })
+        .collect();
 
     let mut other_trees: Vec<&super::launch::Tree> = trees
         .iter()
-        .filter(|tree| !live_lanes.iter().any(|(lane, _)| lane == &tree.name))
+        .filter(|tree| !live_lanes.iter().any(|(lane, _)| lane.name == tree.name))
         .collect();
     other_trees.sort_by(|a, b| a.name.cmp(&b.name));
 
@@ -1370,7 +1357,7 @@ fn build_team_where_picker(
             });
             for (lane, _) in &live_lanes {
                 let idx = choices.len();
-                let choice = PickerChoice::WhereTree(lane.clone());
+                let choice = PickerChoice::WhereTree(lane.name.clone());
                 let checked = is_checked_team_where(ctx, &live_lanes, &choice);
                 if checked && checked_index.is_none() {
                     checked_index = Some(idx);
@@ -1379,9 +1366,13 @@ fn build_team_where_picker(
                 rows.push(PickerDisplayRow::Where {
                     selectable_idx: idx,
                     checked,
-                    label: lane.clone(),
+                    label: lane.name.clone(),
                     label_indices: Vec::new(),
-                    note: "live · continues it".to_owned(),
+                    note: lane.picker_note(
+                        team.leader_role(),
+                        ctx.summary.prompt.as_deref(),
+                        ctx.summary.bg,
+                    ),
                     note_indices: Vec::new(),
                 });
             }
@@ -1503,8 +1494,8 @@ fn build_team_where_picker(
 
         let mut matched_live = Vec::new();
         for (lane, branch) in &live_lanes {
-            if let Some(m) = score_place(lane, branch) {
-                let exact = lane == filter || canonical_filter == Some(lane.as_str());
+            if let Some(m) = score_place(&lane.name, branch) {
+                let exact = lane.name == filter || canonical_filter == Some(lane.name.as_str());
                 matched_live.push((Reverse((exact, m.rank())), lane, branch, m));
             }
         }
@@ -1543,7 +1534,7 @@ fn build_team_where_picker(
             });
             for (_, lane, branch, m) in matched_live {
                 let idx = choices.len();
-                let choice = PickerChoice::WhereTree(lane.clone());
+                let choice = PickerChoice::WhereTree(lane.name.clone());
                 let checked = is_checked_team_where(ctx, &live_lanes, &choice);
                 if checked && checked_index.is_none() {
                     checked_index = Some(idx);
@@ -1551,15 +1542,18 @@ fn build_team_where_picker(
                 let (label_indices, note, note_indices) = match m.field {
                     WhereField::Name => (
                         m.matched.indices,
-                        "live · continues it".to_owned(),
+                        lane.picker_note(
+                            team.leader_role(),
+                            ctx.summary.prompt.as_deref(),
+                            ctx.summary.bg,
+                        ),
                         Vec::new(),
                     ),
                     WhereField::Branch => {
-                        let prefix = "live · branch ";
-                        let shift = prefix.chars().count();
+                        let (note, shift) = lane.branch_note(branch);
                         (
                             Vec::new(),
-                            format!("{prefix}{branch}"),
+                            note,
                             m.matched.indices.iter().map(|&i| i + shift).collect(),
                         )
                     }
@@ -1568,7 +1562,7 @@ fn build_team_where_picker(
                 rows.push(PickerDisplayRow::Where {
                     selectable_idx: idx,
                     checked,
-                    label: lane.clone(),
+                    label: lane.name.clone(),
                     label_indices,
                     note,
                     note_indices,

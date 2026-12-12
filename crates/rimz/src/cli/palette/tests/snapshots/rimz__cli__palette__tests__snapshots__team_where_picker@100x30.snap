@@ -8,11 +8,11 @@ expression: buffer_text(&buffer)
 ▶  + new worktree     name generated · from trunk         │ forge · team
  ✓ main               room checkout, lane #forge          │ ~/.rimz/teams/forge.md
  FORGE RUNS HERE                                          │ ───────────────────────────────────────
-   palette-seams      live · continues it                 │   seats   coder ★   fable · high
-   palette-launch     live · continues it                 │           scout     opus · high
-   engine-dedup       live · continues it                 │           reviewer  opus · high
-   ask-checks         live · continues it                 │   account claude@hooloovoo     room pin
-   figure-checks      live · continues it                 │ › where   new worktree, name generated
+   palette-seams      live · focuses it                   │   seats   coder ★   fable · high
+   palette-launch     2 of 3 live · focuses it            │           scout     opus · high
+   engine-dedup       live · focuses it                   │           reviewer  opus · high
+   ask-checks         live · focuses it                   │   account claude@hooloovoo     room pin
+   figure-checks      live · focuses it                   │ › where   new worktree, name generated
  OTHER WORKTREES                                          │   open    new tab
    account-facts                                          │   prompt  none · goes to coder
    accounts-flake                                         │
