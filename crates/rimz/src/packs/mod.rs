@@ -166,6 +166,15 @@ pub struct PackItem {
 }
 
 impl ItemType {
+    pub const ALL: [Self; 6] = [
+        Self::Agents,
+        Self::Subagents,
+        Self::Teams,
+        Self::Traits,
+        Self::Skills,
+        Self::Workflows,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Agents => "agents",

@@ -24,15 +24,6 @@ use rimz::tui::editor::{EditorCommand, EditorErr};
 use super::render::{self, palette, status::StateRole};
 use super::usage::{UsageError, shell_command};
 
-const TYPES: [ItemType; 6] = [
-    ItemType::Agents,
-    ItemType::Subagents,
-    ItemType::Teams,
-    ItemType::Traits,
-    ItemType::Skills,
-    ItemType::Workflows,
-];
-
 #[derive(Debug, Default, Args)]
 struct ListArgs {
     /// Emit installed packs, counts, exclusions, and problems as JSON.
@@ -138,7 +129,7 @@ struct Selection {
 }
 
 fn parse_type(value: &str) -> std::result::Result<ItemType, String> {
-    TYPES
+    ItemType::ALL
         .into_iter()
         .find(|kind| kind.as_str() == value)
         .ok_or_else(|| "use agents, subagents, teams, traits, skills, or workflows".to_owned())
@@ -614,7 +605,7 @@ fn summary(
             writeln!(out, "  All packs in this source share its ref and commit.")?;
         }
         let pack = preview.inventory.pack(change.name)?;
-        for kind in TYPES {
+        for kind in ItemType::ALL {
             for item in pack.items.iter().filter(|item| item.kind == kind) {
                 writeln!(
                     out,
@@ -1294,7 +1285,7 @@ fn show(pack: &PackView) -> Result<()> {
             pack.pinned
         )
     )?;
-    for kind in TYPES {
+    for kind in ItemType::ALL {
         let items: Vec<_> = pack.items.iter().filter(|item| item.kind == kind).collect();
         if items.is_empty() {
             continue;
