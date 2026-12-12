@@ -1,9 +1,3 @@
-//! The one table of RimZ MCP tools: each tool's capability, argument schema,
-//! answer schema, and the `rimz` command it stands for; `super::wording` holds
-//! what each tool and the server's instructions say. `rimz mcp serve`, `rimz mcp tools`,
-//! their `--only` values, the profile capability names (`Capability::LISTED`), the reference
-//! page's tool table, and the routine-command check all read this table.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -19,12 +13,8 @@ use crate::harness::block::{
     Shell, Stay, Team, Watch, flag_refusal, nul_refusal, schema,
 };
 
-/// The name a provider registers RimZ's server under; Claude spells a tool
-/// `mcp__rimz__<tool>`.
 pub const SERVER_NAME: &str = "rimz";
 
-/// Call timeout (seconds) adapters whose default MCP call limit is shorter set on RimZ's server
-/// registration so `join`'s longest wait answers before the provider cuts the call off.
 pub(crate) const SERVER_CALL_TIMEOUT_SECS: u32 = 600;
 
 macro_rules! with_join_wait_reminder {
@@ -37,15 +27,11 @@ macro_rules! with_join_wait_reminder {
     };
 }
 
-/// Wait-instead reminder attached to `join` errors so callers learn reporting starts wake them
-/// without calling `join`.
 pub(crate) const JOIN_WAIT_REMINDER: &str = with_join_wait_reminder!("");
 
-/// Parse-error hint for `join` argument failures (e.g. missing `id`).
 const JOIN_PARSE_HINT: &str =
     with_join_wait_reminder!("pass `id` from `tasks` to block on one item; ");
 
-/// One group of tools `--only` names; a profile's lists name those of [`Self::LISTED`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Capability {
     Lsp,
@@ -82,10 +68,6 @@ impl Capability {
         Self::Submit,
     ];
 
-    /// The groups a profile's `capabilities` or `mcps` entry may name, and what `rimz`, `*`,
-    /// and an absent `mcps` stand for there: every group but `rimz-blackboard` (a staged team's
-    /// role seat alone, `LaunchReminders::board_seat`) and `rimz-submit` (a launch whose call
-    /// record carries `answer_type` alone), whatever its lists say.
     pub const LISTED: [Capability; 12] = [
         Self::Lsp,
         Self::Shell,
@@ -101,8 +83,6 @@ impl Capability {
         Self::Notes,
     ];
 
-    /// Whether the group's tools start things, which `tasks`, `join`, and `stop` list, await,
-    /// and end.
     pub(super) fn starts_things(self) -> bool {
         matches!(
             self,
@@ -116,13 +96,10 @@ impl Capability {
         )
     }
 
-    /// Whether the group's tools launch agents themselves, which a launch that cannot delegate
-    /// is denied, tools and skill alike.
     pub fn launches_agents(self) -> bool {
         matches!(self, Self::Subagents | Self::Agents | Self::Teams)
     }
 
-    /// The capability's name, which is also the name of the skill it matches.
     pub fn name(self) -> &'static str {
         match self {
             Self::Lsp => "rimz-lsp",
@@ -142,15 +119,12 @@ impl Capability {
         }
     }
 
-    /// The group of [`Self::ALL`] named `name`, `rimz-blackboard` and `rimz-submit` included,
-    /// which no profile list may name.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
             .find(|capability| capability.name() == name)
     }
 
-    /// The group of [`Self::LISTED`] named `name`.
     pub fn from_listed_name(name: &str) -> Option<Self> {
         Self::LISTED
             .into_iter()
@@ -158,8 +132,6 @@ impl Capability {
     }
 }
 
-/// How a provider loads a capability's tools: in the agent's context from the
-/// start, or deferred until its tool search finds them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LoadMode {
     Always,
@@ -167,7 +139,6 @@ pub enum LoadMode {
 }
 
 impl LoadMode {
-    /// The mark's name in an `mcps` entry and the `serve` flag it becomes.
     pub fn name(self) -> &'static str {
         match self {
             Self::Always => "always",
@@ -182,8 +153,6 @@ impl LoadMode {
     }
 }
 
-/// The arguments after the program that start `rimz mcp serve` with `only`'s
-/// tools; an empty `only` serves every capability.
 pub fn serve_args(only: &[Capability]) -> Vec<String> {
     let mut args = vec!["mcp".to_owned(), "serve".to_owned()];
     for capability in only {
@@ -192,8 +161,6 @@ pub fn serve_args(only: &[Capability]) -> Vec<String> {
     args
 }
 
-/// A tool call whose arguments fit its tool's schema, as the runner `serve`
-/// is handed receives it.
 #[derive(Debug)]
 pub enum Call {
     Lsp(LspArgs),
@@ -221,25 +188,16 @@ pub enum Call {
 
 pub struct Tool {
     pub name: &'static str,
-    /// The group the tool belongs to; `None` for a tool of no group: `guide`,
-    /// served beside any group that has a guide, `tasks` and `join`, served
-    /// beside any group that starts things, and `stop`, served beside any
-    /// group that starts things or `rimz-ask`.
     pub capability: Option<Capability>,
-    /// What the tool is for, which the instructions' first line groups the
-    /// served tools by.
     pub(super) purpose: Purpose,
     read_only: bool,
     schema: fn() -> Value,
-    /// The schema of a data answer; `None` for a tool that answers text.
     output: Option<fn() -> Value>,
-    /// Hint attached when `Tool::call` rejects invalid arguments, when the tool has one.
     parse_error_hint: Option<&'static str>,
     parse: fn(Value) -> Result<Call, serde_json::Error>,
 }
 
 impl Tool {
-    /// The tool's `tools/list` entry, with its description as `wording` resolves it.
     fn listing(&self, wording: &Wording) -> Value {
         let mut entry = serde_json::json!({
             "name": self.name,
@@ -255,25 +213,18 @@ impl Tool {
         entry
     }
 
-    /// The schema every data answer of the tool fits; `None` for `lsp`,
-    /// `blackboard_record`, and `guide`, which answer text.
     pub fn output_schema(&self) -> Option<Value> {
         self.output.map(|output| output())
     }
 
-    /// The listing entry's estimated size in tokens, as `rimz mcp tools` and
-    /// `rimz agents explain --mcps` print it.
     pub fn tokens(&self, wording: &Wording) -> u64 {
         crate::utils::tokens::estimate(&self.listing(wording).to_string())
     }
 
-    /// The name of the tool's group, or `-` for a tool of no group.
     pub fn group_name(&self) -> &'static str {
         self.capability.map_or("-", Capability::name)
     }
 
-    /// The path of the wording file holding the tool's description, relative to
-    /// the wording root.
     pub(super) fn wording_path(&self) -> String {
         match self.capability {
             Some(capability) => format!("{}/{}.md", capability.name(), self.name),
@@ -281,15 +232,10 @@ impl Tool {
         }
     }
 
-    /// The characters of every description the tool's input schema carries,
-    /// top-level and nested, which a provider may count with the tool's own
-    /// description.
     pub(super) fn argument_text_len(&self) -> usize {
         schema_description_len(&(self.schema)())
     }
 
-    /// The call the arguments make, or the error naming the argument that
-    /// does not fit the schema's shape.
     pub fn call(&self, arguments: Value) -> Result<Call, Failure> {
         (self.parse)(arguments).map_err(|err| {
             let failure = Failure::new(format!("invalid arguments: {err}"));
@@ -300,10 +246,6 @@ impl Tool {
         })
     }
 
-    /// Every `rimz ...` command the tool stands for, without flags or values,
-    /// so an agent may do through the tool only what it may run unasked: a
-    /// tool of no group declares its commands, `guide`, which the server
-    /// answers itself, declares none, and `schedule` is the named exception.
     #[cfg(test)]
     pub(crate) fn commands(&self) -> Vec<String> {
         let commands: &[&str] = match self.name {
@@ -438,7 +380,6 @@ pub static TOOLS: [Tool; 21] = [
     tool!(GUIDE, None, Guides, GuideArgs => Guide, None, read_only: true),
 ];
 
-/// What a tool is for, in the order the instructions' first line names them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Purpose {
     Code,
@@ -457,7 +398,6 @@ pub(super) enum Purpose {
 }
 
 impl Purpose {
-    /// What the tools of this purpose let an agent do, as the first line lists it.
     pub(super) fn phrase(self) -> &'static str {
         match self {
             Self::Code => "read code",
@@ -477,18 +417,12 @@ impl Purpose {
     }
 }
 
-/// The tool that loads a guide, answered by the server from the wording it
-/// resolved at its start.
 pub(super) const GUIDE: &str = "guide";
 
-/// Look up any catalog tool by its wire name.
 pub fn find_tool(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|tool| tool.name == name)
 }
 
-/// The tools of `only`'s capabilities, in table order, with `guide` when one
-/// of them has a guide, `tasks` and `join` when one of them starts things, and
-/// `stop` when one of them starts things or is `rimz-ask`; empty means all.
 pub fn tools_for(only: &[Capability]) -> impl Iterator<Item = &'static Tool> {
     let groups = served_groups(only);
     let guided = groups
@@ -504,7 +438,6 @@ pub fn tools_for(only: &[Capability]) -> impl Iterator<Item = &'static Tool> {
     })
 }
 
-/// The capabilities `only` serves, in group order; empty means all.
 pub(super) fn served_groups(only: &[Capability]) -> Vec<Capability> {
     Capability::ALL
         .into_iter()
@@ -512,9 +445,6 @@ pub(super) fn served_groups(only: &[Capability]) -> Vec<Capability> {
         .collect()
 }
 
-/// The `tools/list` result the server answers with for `tools`; a tool whose
-/// capability `modes` names carries its load mode in its `_meta`, under Claude's key
-/// and Antigravity's.
 pub fn tools_list(tools: &[&Tool], modes: &[(Capability, LoadMode)], wording: &Wording) -> Value {
     let listing: Vec<Value> = tools
         .iter()
@@ -536,12 +466,6 @@ pub fn tools_list(tools: &[&Tool], modes: &[(Capability, LoadMode)], wording: &W
     serde_json::json!({ "tools": listing })
 }
 
-/// The instructions, then each tool's description and input schema under a
-/// `## <tool>` heading with its size, capability, and the load `load` names
-/// for it: what the server sends for `tools` of `groups` when `modes` gives
-/// their load modes.
-/// The instructions' heading and a tool's line end with `text <path>` for each
-/// part whose text is the user's file.
 pub fn render_listing(
     tools: &[&Tool],
     groups: &[Capability],
@@ -588,7 +512,6 @@ pub fn render_listing(
 }
 
 trait ToolArgs: DeserializeOwned + JsonSchema {
-    /// Why arguments that fit the schema's shape still cannot run.
     fn refusal(&self) -> Option<String> {
         None
     }
@@ -607,11 +530,6 @@ fn parse<T: ToolArgs>(arguments: Value) -> Result<T, serde_json::Error> {
     }
 }
 
-/// The JSON Schema served in `tools/list`: strips schemars boilerplate that adds tokens without
-/// changing what a model passes (`additionalProperties: false|true`, `default: false`,
-/// `default: {}`, `format: "uint32"`, `minimum: 0`, root `description`) and folds multiline
-/// property descriptions to one line. Keeps `"additionalProperties": { ... }` (typed maps such as
-/// `notes.meta`), non-trivial defaults (`stay: true`), and `minItems`/`minimum: 1`.
 fn mcp_schema<T: JsonSchema>() -> Value {
     let mut value = schema::<T>();
     if let Some(root) = value.as_object_mut() {
@@ -744,8 +662,6 @@ pub struct LspArgs {
 }
 
 impl ToolArgs for LspArgs {
-    /// The rules `rimz lsp` holds in its flags: a target, and each field only on the verbs whose
-    /// command takes its flag.
     fn refusal(&self) -> Option<String> {
         if self.targets.is_empty() {
             return Some("give at least one target".to_owned());
@@ -1049,7 +965,6 @@ pub struct WorkflowArgs {
     pub detach: bool,
 }
 
-/// A field that is present, `null` included, so a script's `args` keeps a `null` apart from none.
 fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(deserializer).map(Some)
 }
@@ -1080,8 +995,6 @@ impl ToolArgs for WorkflowArgs {
     }
 }
 
-/// A scheduled workflow launch: populated from MCP [`WorkflowArgs`] or from a workflow script's
-/// `schedule` block (which also carries `give_up` and `skip_capacity`).
 #[derive(Debug)]
 pub struct BookedWorkflow {
     pub name: String,
@@ -1176,7 +1089,6 @@ impl From<ScheduleArgs> for Schedule {
     }
 }
 
-/// What a fire launches: the booked agent, team, workflow, or shell target.
 #[derive(Debug)]
 pub enum ScheduleTarget {
     Agent(Agent),
@@ -1185,7 +1097,6 @@ pub enum ScheduleTarget {
     Shell(Shell),
 }
 
-/// A `schedule` call: the booking, and its `arguments` parsed as the launch each fire stores.
 #[derive(Debug)]
 pub struct Booking {
     pub schedule: Schedule,
@@ -1195,9 +1106,6 @@ pub struct Booking {
 fn parse_schedule(arguments: Value) -> Result<Call, serde_json::Error> {
     let args = serde_json::from_value::<ScheduleArgs>(arguments)?;
     let mut schedule = Schedule::from(args);
-    // Validate top-level fields through `Schedule::refusal` while bypassing its carried-block
-    // check (since `Caller::Tool` defers `Workflow` arguments to this catalog), then parse the
-    // carried arguments with the MCP schemas below.
     let real_tool = std::mem::replace(&mut schedule.tool, ScheduleTool::Workflow);
     let top_level = schedule.refusal(Caller::Tool);
     schedule.tool = real_tool;
@@ -1222,8 +1130,6 @@ fn parse_schedule(arguments: Value) -> Result<Call, serde_json::Error> {
     Ok(Call::Schedule(Box::new(Booking { schedule, target })))
 }
 
-/// How a message reaches its receiver, as `rimz message` sends it bare, with `--steer`, or
-/// with `--interrupt`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum MessageMode {
@@ -1408,8 +1314,6 @@ pub enum RecordSection {
     Result,
 }
 
-// Match `BoardSection::from_str` by accepting any ASCII casing while keeping
-// the advertised schema enum lowercase.
 impl<'de> Deserialize<'de> for RecordSection {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct RecordSectionVisitor;
@@ -1470,7 +1374,6 @@ pub struct GuideArgs {
 
 impl ToolArgs for GuideArgs {}
 
-/// An object schema holding `properties`, of which `required` must be present.
 fn object(properties: Value, required: &[&str]) -> Value {
     serde_json::json!({ "type": "object", "properties": properties, "required": required })
 }
@@ -1487,9 +1390,6 @@ fn any_object() -> Value {
     serde_json::json!({ "type": "object" })
 }
 
-/// The answer of a tool that starts something: its `id`, `status`, the
-/// exact call that stops it, how its result reaches the caller, and any
-/// `warnings` from the start.
 fn start_schema() -> Value {
     object(
         serde_json::json!({
@@ -1500,8 +1400,6 @@ fn start_schema() -> Value {
     )
 }
 
-/// One row per message `message` recorded, with the agents compacted first and the warnings
-/// of the send.
 fn message_schema() -> Value {
     let row = object(
         serde_json::json!({
@@ -1522,7 +1420,6 @@ fn message_schema() -> Value {
     )
 }
 
-/// One row per thing the caller started, by `tasks`.
 fn tasks_schema() -> Value {
     let open_step = object(
         serde_json::json!({
@@ -1562,8 +1459,6 @@ fn tasks_schema() -> Value {
     object(serde_json::json!({ "tasks": array_of(row) }), &["tasks"])
 }
 
-/// What `join` answers: the result of a thing that is done, that one still
-/// runs, or for a schedule or a watch how its outcome comes.
 fn join_schema() -> Value {
     object(
         serde_json::json!({
@@ -1578,8 +1473,6 @@ fn join_schema() -> Value {
     )
 }
 
-/// What `stop` answers: that the thing stopped, or had already ended, and
-/// what it left running.
 fn stop_schema() -> Value {
     object(
         serde_json::json!({
@@ -1656,7 +1549,6 @@ fn notes_schema() -> Value {
     )
 }
 
-/// The stage a flip opened and, short of `Done`, its owner: `@role`, or `you`.
 fn blackboard_flip_schema() -> Value {
     object(
         serde_json::json!({ "stage": string(), "owner": string() }),
@@ -1664,8 +1556,6 @@ fn blackboard_flip_schema() -> Value {
     )
 }
 
-/// What `submit` answers: that the answer is stored as this task's result once the turn ends,
-/// and whether it replaced an earlier answer.
 fn submit_schema() -> Value {
     object(
         serde_json::json!({

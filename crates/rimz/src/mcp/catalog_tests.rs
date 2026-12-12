@@ -100,7 +100,6 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
     let team_args = json!({"team": "forge", "prompt": "go"});
     let workflow_args = json!({"name": "held"});
 
-    // Valid flat calls across triggers and all four targets.
     for valid in [
         json!({
             "name": "n",
@@ -188,7 +187,6 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
         assert!(schedule.call(valid.clone()).is_ok(), "{valid}");
     }
 
-    // Trigger-option refusals: each option given to a trigger that cannot take it.
     let mut trigger_failures = Vec::new();
     for (label, arguments, expected) in [
         (
@@ -272,7 +270,6 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
     }
     assert_eq!(trigger_failures, Vec::<String>::new());
 
-    // Target, worktree, and fire-only refusals.
     let mut target_failures = Vec::new();
     for (label, arguments, expected) in [
         (
@@ -506,7 +503,6 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
     }
     assert_eq!(target_failures, Vec::<String>::new());
 
-    // An unknown field inside `arguments` never lists `worktree` among expected keys.
     for unknown in [
         json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "worktree": "fix", "tool": "team", "arguments": {"team": "forge", "goal": "go"}}),
         json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "agent", "arguments": {"profile": "worker", "prompt": "go", "bogus": "opus"}}),
@@ -515,7 +511,7 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
         let err = schedule.call(unknown.clone()).expect_err("refused").error;
         assert!(
             err.starts_with("invalid arguments: `arguments`: ") && !err.contains("`worktree`"),
-            "{unknown}: {err}"
+            "unknown field inside `arguments` must not list `worktree` among expected keys ({unknown}): {err}"
         );
     }
 }
@@ -627,8 +623,6 @@ fn capability_names_round_trip_and_become_only_arguments() {
     );
 }
 
-/// Arguments reach the runner as typed values, so a value that looks like a
-/// flag or shell text stays data.
 #[test]
 fn calls_carry_their_arguments_as_data() {
     let Call::Lsp(lsp) = call(
@@ -844,8 +838,6 @@ fn calls_carry_their_arguments_as_data() {
     }
 }
 
-/// Every tool but `lsp`, `blackboard_record`, and `guide` answers data and lists the object
-/// schema it fits; those three answer text and list none.
 #[test]
 fn data_tools_list_an_object_output_schema() {
     for tool in &TOOLS {
@@ -882,7 +874,6 @@ fn data_tools_list_an_object_output_schema() {
     );
 }
 
-/// The blackboard tools list the approved definitions as written.
 #[test]
 fn the_blackboard_tools_list_their_approved_definitions() {
     let wording = Wording::built_in();
@@ -942,7 +933,6 @@ fn the_blackboard_tools_list_their_approved_definitions() {
     );
 }
 
-/// `self_compact` answers every receipt status its schema lists, a join included.
 #[test]
 fn self_compact_schema_admits_every_receipt_status() {
     use crate::message::compact::{CompactReceipt, ReceiptOutcome};
@@ -1218,8 +1208,6 @@ fn schemas_are_inline_objects_without_null_types() {
     assert_eq!(guide["inputSchema"]["required"], json!(["name"]));
 }
 
-/// Codex compacts an input schema over 5,000 bytes; the text limits are
-/// `Wording::breaches`'.
 #[test]
 fn the_text_fits_what_providers_keep() {
     let wording = Wording::built_in();
@@ -1295,8 +1283,6 @@ fn the_full_listing_is_the_served_text() {
     assert!(!text.contains("## wait"), "{text}");
 }
 
-/// Without a trigger, `rimz shell` and `rimz watch` list their rows and exit 0, which would
-/// read as a wake armed; modifiers alone are no trigger.
 #[test]
 fn a_shell_needs_its_command_and_a_watch_its_expression() {
     for (name, arguments, missing) in [
@@ -1427,7 +1413,6 @@ fn mcp_schemas_expose_harness_model_effort_and_no_agent_input_and_self_molt_refu
     check_has(&mut problems, "subagent", &["model", "effort", "harness"]);
     check_has(&mut problems, "self_molt", &["model", "effort", "harness"]);
 
-    // D8: self_molt output keeps `agent` and `successor_kind`.
     let molt_out = (tool("self_molt").output.unwrap())();
     let out_props = molt_out["properties"].as_object().unwrap();
     for key in ["agent", "successor_kind"] {
@@ -1436,8 +1421,6 @@ fn mcp_schemas_expose_harness_model_effort_and_no_agent_input_and_self_molt_refu
         }
     }
 
-    // Passing `agent` (string, null, or non-string) to `self_molt` refuses naming `harness` and
-    // `model`.
     for (label, val) in [
         ("string", json!("codex")),
         ("null", json!(null)),
@@ -1459,7 +1442,6 @@ fn mcp_schemas_expose_harness_model_effort_and_no_agent_input_and_self_molt_refu
         }
     }
 
-    // `schedule` books `agent`'s `model`, `effort`, and `harness` fields.
     match tool("schedule").call(json!({
         "name": "sched-harness",
         "trigger": "cron",

@@ -125,7 +125,6 @@ fn the_instructions_name_only_the_served_groups_in_group_order() {
     assert!(all.contains(started), "{all}");
     assert!(all.contains(guide), "{all}");
     assert_eq!(wording.instruction_paths(&Capability::ALL).count(), 0);
-    // `instructions_breach` counts both shared-tool sentences against `TEXT_LIMIT`.
     let fixed_len = all.chars().count() - shared.chars().count();
     for (extra, overflows) in [(0, false), (1, true)] {
         let dir = tempfile::tempdir().unwrap();
@@ -138,14 +137,12 @@ fn the_instructions_name_only_the_served_groups_in_group_order() {
         assert_eq!(
             !messages(&loaded).is_empty(),
             overflows,
-            "extra={extra} warnings={:?}",
+            "instructions_breach counts both shared-tool sentences against TEXT_LIMIT (extra={extra}, warnings={:?})",
             messages(&loaded)
         );
     }
 }
 
-/// Each reason a replacement cannot serve: the built-in text is served in its
-/// place, so no wording file switches a tool, a group, or `guide` off.
 #[test]
 fn an_unusable_replacement_warns_and_the_built_in_text_is_served() {
     let built_in = Wording::built_in();
@@ -204,14 +201,13 @@ fn an_unusable_replacement_warns_and_the_built_in_text_is_served() {
     for group in Capability::ALL {
         put(dir.path(), &group_sentence(group), &long_sentence);
     }
-    // Each group's sentence has a line of its own, so a long one leaves the generated first
-    // line as it is.
     let wording = Wording::read(dir.path());
     assert_eq!(messages(&wording), Vec::<String>::new());
     let all = wording.instructions(&Capability::ALL);
     assert_eq!(
         all.lines().next(),
-        built_in.instructions(&Capability::ALL).lines().next()
+        built_in.instructions(&Capability::ALL).lines().next(),
+        "each group's sentence has a line of its own, so a long one leaves the generated first line as it is"
     );
     assert!(all.contains(&long_sentence), "{all}");
 
@@ -270,8 +266,6 @@ fn a_file_at_no_wording_path_is_ignored_and_named_where_it_belongs() {
     assert_eq!(wording.warnings_for(&[Capability::Notes]).count(), 3);
 }
 
-/// A symlinked group folder is walked like a folder, and the walk stops at the
-/// deepest wording path, so a symlink loop below it ends.
 #[cfg(unix)]
 #[test]
 fn a_symlinked_group_folder_is_served_and_a_loop_in_it_ends() {
@@ -303,8 +297,6 @@ fn a_symlinked_group_folder_is_served_and_a_loop_in_it_ends() {
     assert_eq!(messages(&wording), Vec::<String>::new());
 }
 
-/// A folder below the root that cannot be read warns by its own path, and
-/// the replacements beside it are still served.
 #[cfg(unix)]
 #[test]
 fn an_unreadable_folder_warns_by_its_path_and_its_siblings_are_served() {
@@ -318,8 +310,8 @@ fn an_unreadable_folder_warns_by_its_path_and_its_siblings_are_served() {
     put(dir.path(), "rimz-lsp/lsp.md", "Unreadable.");
     let locked = dir.path().join("rimz-lsp");
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-    // Root reads a folder whatever its mode, so the case cannot be built.
-    if std::fs::read_dir(&locked).is_ok() {
+    let chmod_000_still_readable_by_root = std::fs::read_dir(&locked).is_ok();
+    if chmod_000_still_readable_by_root {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         return;
     }
