@@ -107,7 +107,7 @@ The client remembers step usage, model and agent selections without an envelope,
 | `session.deleted`, root | `session_ended`, reason `deleted` | `Ended` |
 | activation cleanup | `session_ended` per root, reason `dispose` | `Ended` |
 
-`decode_hook` in `mod.rs` maps the wire event to the signal. The tool tables in `OPENCODE_DESCRIPTOR` count `bash`, `edit`, `write`, `apply_patch`, and `patch` as mutating, and all of them except `bash` as editing. On `session_idle` and `session_error`, `decode_hook` reads the session's last assistant message from the database as the final message (`crates/rimz/src/agents/adapters/opencode/transcript.rs::last_assistant_message`). The plugin sends no transcript path, so the observation names the newest database (`database::newest_file`).
+`decode_hook` in `mod.rs` maps the wire event to the signal. The tool tables in `OPENCODE_DESCRIPTOR` count `shell`, `bash`, `edit`, `write`, `apply_patch`, and `patch` as mutating, and all of them except `shell` and `bash` as editing. On `session_idle` and `session_error`, `decode_hook` reads the session's last assistant message from the database as the final message (`crates/rimz/src/agents/adapters/opencode/transcript.rs::last_assistant_message`). The plugin sends no transcript path, so the observation names the newest database (`database::newest_file`).
 
 ### Hook context
 

@@ -83,7 +83,7 @@ static OPENCODE_DESCRIPTOR: AgentSpec = AgentSpec {
     expected_windows: &[],
     tools: ToolClassification {
         input_key: None,
-        mutating: &["bash", "edit", "write", "apply_patch", "patch"],
+        mutating: &["shell", "bash", "edit", "write", "apply_patch", "patch"],
         editing: &["edit", "write", "apply_patch", "patch"],
         blocking: &[],
     },
