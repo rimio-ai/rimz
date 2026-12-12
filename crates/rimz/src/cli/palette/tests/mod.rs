@@ -11903,6 +11903,267 @@ fn preview_where_unmanaged_worktree_shows_not_managed_and_drops_mark_at_100x30()
 }
 
 #[test]
+fn unmanaged_worktree_classified_off_key_path_for_peer_from_trunk_and_where_picker() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    use rimz::worktree::WorktreeClass;
+
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let calls_worker = std::sync::Arc::clone(&calls);
+    let mut worker = PreviewWorker::with_worktree_classifier(move |name| {
+        calls_worker.fetch_add(1, Ordering::SeqCst);
+        Some(if name == "old-spike" {
+            WorktreeClass::Unmanaged
+        } else {
+            WorktreeClass::New
+        })
+    });
+
+    let wait_worktrees = |worker: &mut PreviewWorker, state: &mut PaletteState| {
+        let names = state.worktree_names_to_classify();
+        assert!(
+            !names.is_empty(),
+            "expected worktree classification request"
+        );
+        worker.request_worktrees(names);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !worker.poll(state, Instant::now()) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for worktree classification"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    let mut s = setup();
+    s.root = PathBuf::from("/workspace/main");
+    s.teams = vec![super::launch::Team {
+        name: "peer".to_owned(),
+        layout: "agent,agent".to_owned(),
+        leader: None,
+        seats: vec![
+            super::launch::TeamSeatSpec {
+                role: "agent".to_owned(),
+                is_leader: false,
+                kind: String::new(),
+                model: String::new(),
+                tier: None,
+                effort: String::new(),
+                previewable: false,
+            },
+            super::launch::TeamSeatSpec {
+                role: "agent".to_owned(),
+                is_leader: false,
+                kind: String::new(),
+                model: String::new(),
+                tier: None,
+                effort: String::new(),
+                previewable: false,
+            },
+        ],
+        source: None,
+    }];
+    let mut peer_state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(s.clone());
+    press_text(&mut peer_state, "peer -w old-spike");
+    assert!(
+        peer_state.preview_requests_needed().is_empty(),
+        "peer must stay layout-only with no seat preview requests"
+    );
+    wait_worktrees(&mut worker, &mut peer_state);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(
+        peer_state.worktree_names_to_classify().is_empty(),
+        "classified worktree name must be cached"
+    );
+    assert_eq!(
+        form_field_text(&peer_state, FormField::Where),
+        "old-spike  not managed"
+    );
+    let peer_100 = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut peer_state,
+        100,
+        30,
+        true,
+    ));
+    let peer_60 = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut peer_state,
+        60,
+        16,
+        true,
+    ));
+    assert!(
+        peer_100.contains("old-spike  not managed") && !peer_100.contains("new, from trunk"),
+        "peer 100x30 must render not managed:\n{peer_100}"
+    );
+    assert!(
+        peer_60.contains("old-spike, not managed") && !peer_60.contains("old-spike, new"),
+        "peer 60x16 strip must render not managed:\n{peer_60}"
+    );
+
+    peer_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let peer_empty_picker = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut peer_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        peer_empty_picker.contains("✓ old-spike")
+            && peer_empty_picker.contains("not managed")
+            && !peer_empty_picker.contains("+ new worktree old-spike"),
+        "peer empty where picker must show checked unmanaged tree:\n{peer_empty_picker}"
+    );
+    peer_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    peer_state.set_query("+peer".to_owned());
+    peer_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut peer_state, "old-spike");
+    assert!(
+        peer_state.worktree_names_to_classify().is_empty(),
+        "typing already-cached unmanaged name in team picker must reuse cache"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let peer_filtered_picker = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut peer_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        !peer_filtered_picker.contains("+ new worktree old-spike")
+            && peer_filtered_picker.contains("old-spike")
+            && peer_filtered_picker.contains("not managed"),
+        "peer filtered where picker must offer existing unmanaged tree, not + new worktree:\n{peer_filtered_picker}"
+    );
+
+    let mut trunk_state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut trunk_state, "brain -w old-spike --from-trunk");
+    wait_worktrees(&mut worker, &mut trunk_state);
+    assert_eq!(
+        form_field_text(&trunk_state, FormField::Where),
+        "old-spike  not managed"
+    );
+    let trunk_100 = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut trunk_state,
+        100,
+        30,
+        true,
+    ));
+    let trunk_60 = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut trunk_state,
+        60,
+        16,
+        true,
+    ));
+    assert!(
+        trunk_100.contains("old-spike  not managed") && !trunk_100.contains("new, from trunk"),
+        "from-trunk 100x30 must render not managed:\n{trunk_100}"
+    );
+    assert!(
+        trunk_60.contains("old-spike, not managed") && !trunk_60.contains("old-spike, new"),
+        "from-trunk 60x16 strip must render not managed:\n{trunk_60}"
+    );
+
+    trunk_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    trunk_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    trunk_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let agent_empty_picker = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut trunk_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        agent_empty_picker.contains("✓ old-spike")
+            && agent_empty_picker.contains("not managed")
+            && !agent_empty_picker.contains("+ new worktree old-spike"),
+        "agent empty where picker with --from-trunk must show checked unmanaged tree:\n{agent_empty_picker}"
+    );
+    trunk_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        trunk_state.query, "+brain -w old-spike",
+        "picking the unmanaged tree must drop --from-trunk"
+    );
+
+    let mut picker_state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut picker_state, "brain");
+    picker_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    picker_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    picker_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut picker_state, "old-spike");
+    wait_worktrees(&mut worker, &mut picker_state);
+    let agent_filtered_picker = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut picker_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        !agent_filtered_picker.contains("+ new worktree old-spike")
+            && agent_filtered_picker.contains("old-spike")
+            && agent_filtered_picker.contains("not managed"),
+        "agent filtered where picker must offer unmanaged tree, not + new worktree:\n{agent_filtered_picker}"
+    );
+    picker_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        picker_state.query, "+brain -w old-spike",
+        "committing unmanaged tree from filtered picker must write -w without --from-trunk"
+    );
+
+    let git_dir = tempfile::tempdir().unwrap();
+    let project = git_dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let run_git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&project)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    run_git(&["init", "-q", "-b", "main"]);
+    std::fs::write(project.join("README.md"), "hello\n").unwrap();
+    run_git(&["add", "README.md"]);
+    run_git(&["commit", "-q", "-m", "init"]);
+    let machine = Arc::new(rimz::config::MachineConfig::default());
+    let wt_path = rimz::worktree::worktree_path(&project, &machine.agents.worktree, "old-spike")
+        .expect("worktree path");
+    std::fs::create_dir_all(wt_path.parent().unwrap()).unwrap();
+    run_git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "old-spike",
+        wt_path.to_str().unwrap(),
+    ]);
+    let ws = rimz::ids::WorkspaceId::from_project_root(&project);
+    let mut env_worker = PreviewWorker::new();
+    env_worker.set_env(Arc::new(super::new_draft::PreviewEnv {
+        machine,
+        project_root: project.clone(),
+        repo_root: Some(project),
+        runtime_paths: rimz::disk::paths::RuntimePaths::under(ws.clone(), git_dir.path()).unwrap(),
+        state_paths: rimz::disk::paths::StatePaths::under(ws, git_dir.path()).unwrap(),
+        now: Some(fixtures::fixture_now()),
+    }));
+    let mut env_peer = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(s);
+    press_text(&mut env_peer, "peer -w old-spike");
+    wait_worktrees(&mut env_worker, &mut env_peer);
+    assert_eq!(
+        form_field_text(&env_peer, FormField::Where),
+        "old-spike  not managed"
+    );
+}
+
+#[test]
 fn preview_refused_blocks_enter_while_preview_error_allows_launch() {
     use std::time::Instant;
 

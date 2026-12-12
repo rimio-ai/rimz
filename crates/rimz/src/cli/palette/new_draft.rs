@@ -326,15 +326,35 @@ pub(super) struct PreviewEnv {
 struct PreviewShared {
     pending: VecDeque<PreviewRequest>,
     pin_queue: VecDeque<PreviewRequest>,
+    pending_worktrees: VecDeque<String>,
     in_flight_key: Option<PreviewKey>,
     in_flight_seat: Option<String>,
+    in_flight_worktree: Option<String>,
     completed: Vec<(PreviewKey, Option<String>, PreviewOutcome)>,
+    completed_worktrees: Vec<(String, Option<WorktreeClass>)>,
     snapshot: Option<Arc<SidebarSnapshot>>,
     shutdown: bool,
 }
 
 type PreviewRunner =
     Box<dyn FnMut(&PreviewRequest, Option<&SidebarSnapshot>) -> PreviewOutcome + Send>;
+type WorktreeClassifier = Box<dyn FnMut(&str) -> Option<WorktreeClass> + Send>;
+
+pub(super) fn canonical_worktree_key(name: &str) -> String {
+    rimz::worktree::parse_requested_name(name).map_or_else(|_| name.to_owned(), |req| req.name)
+}
+
+pub(super) fn cached_worktree_class(
+    classes: &HashMap<String, Option<WorktreeClass>>,
+    name: &str,
+) -> Option<WorktreeClass> {
+    classes.get(name).copied().flatten().or_else(|| {
+        let key = canonical_worktree_key(name);
+        (key != name)
+            .then(|| classes.get(&key).copied().flatten())
+            .flatten()
+    })
+}
 
 fn split_anyhow_error(err: impl Into<anyhow::Error>) -> (String, Option<String>) {
     let err = err.into();
@@ -351,6 +371,7 @@ fn split_anyhow_error(err: impl Into<anyhow::Error>) -> (String, Option<String>)
 pub(super) struct PreviewWorker {
     shared: Arc<(Mutex<PreviewShared>, Condvar)>,
     runner: Option<PreviewRunner>,
+    worktree_classifier: Option<WorktreeClassifier>,
     scheduled: Option<ScheduledPreview>,
     last_dispatched: Option<PreviewKey>,
     handle: Option<std::thread::JoinHandle<()>>,
@@ -358,13 +379,19 @@ pub(super) struct PreviewWorker {
 
 impl PreviewWorker {
     pub(super) fn new() -> Self {
-        Self::from_runner(None)
+        Self::from_runners(None, None)
     }
 
     pub(super) fn set_env(&mut self, env: Arc<PreviewEnv>) {
-        if self.handle.is_some() || self.runner.is_some() {
+        if self.handle.is_some() || self.runner.is_some() || self.worktree_classifier.is_some() {
             return;
         }
+        let worktree_env = Arc::clone(&env);
+        self.worktree_classifier = Some(Box::new(move |name| {
+            let repo_root = worktree_env.repo_root.as_deref()?;
+            rimz::worktree::classify_named(repo_root, &worktree_env.machine.agents.worktree, name)
+                .ok()
+        }));
         let mut effective_cache: Option<
             Result<rimz::config::effective::LaunchAgents, (String, Option<String>)>,
         > = None;
@@ -449,17 +476,54 @@ impl PreviewWorker {
     pub(super) fn with_runner(
         runner: impl Fn(&PreviewRequest) -> PreviewOutcome + Send + 'static,
     ) -> Self {
-        Self::from_runner(Some(Box::new(move |req, _| runner(req))))
+        Self::from_runners(Some(Box::new(move |req, _| runner(req))), None)
     }
 
-    fn from_runner(runner: Option<PreviewRunner>) -> Self {
+    #[cfg(test)]
+    pub(super) fn with_worktree_classifier(
+        classifier: impl Fn(&str) -> Option<WorktreeClass> + Send + 'static,
+    ) -> Self {
+        Self::from_runners(None, Some(Box::new(classifier)))
+    }
+
+    pub(super) fn request_worktrees(&mut self, names: Vec<String>) {
+        if names.is_empty() || !self.ensure_started() {
+            return;
+        }
+        let (lock, cvar) = &*self.shared;
+        let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+        let mut pushed = false;
+        for name in names {
+            let tracked = guard.in_flight_worktree.as_deref() == Some(name.as_str())
+                || guard.pending_worktrees.iter().any(|queued| queued == &name)
+                || guard
+                    .completed_worktrees
+                    .iter()
+                    .any(|(done, _)| done == &name);
+            if !tracked {
+                guard.pending_worktrees.push_back(name);
+                pushed = true;
+            }
+        }
+        if pushed {
+            cvar.notify_one();
+        }
+    }
+
+    fn from_runners(
+        runner: Option<PreviewRunner>,
+        worktree_classifier: Option<WorktreeClassifier>,
+    ) -> Self {
         let shared = Arc::new((
             Mutex::new(PreviewShared {
                 pending: VecDeque::new(),
                 pin_queue: VecDeque::new(),
+                pending_worktrees: VecDeque::new(),
                 in_flight_key: None,
                 in_flight_seat: None,
+                in_flight_worktree: None,
                 completed: Vec::new(),
+                completed_worktrees: Vec::new(),
                 snapshot: None,
                 shutdown: false,
             }),
@@ -468,6 +532,7 @@ impl PreviewWorker {
         Self {
             shared,
             runner,
+            worktree_classifier,
             scheduled: None,
             last_dispatched: None,
             handle: None,
@@ -484,20 +549,30 @@ impl PreviewWorker {
         if self.handle.is_some() {
             return true;
         }
-        let Some(mut runner) = self.runner.take() else {
+        if self.runner.is_none() && self.worktree_classifier.is_none() {
             return false;
-        };
+        }
+        let mut runner = self.runner.take();
+        let mut worktree_classifier = self.worktree_classifier.take();
         let shared = Arc::clone(&self.shared);
+        enum WorkerJob {
+            Worktree(String),
+            Preview(PreviewRequest, Option<Arc<SidebarSnapshot>>),
+        }
         match std::thread::Builder::new()
             .name("rimz-palette-preview".to_owned())
             .spawn(move || {
                 let (lock, cvar) = &*shared;
                 loop {
-                    let (req, snapshot) = {
+                    let job = {
                         let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
                         loop {
                             if guard.shutdown {
                                 return;
+                            }
+                            if let Some(name) = guard.pending_worktrees.pop_front() {
+                                guard.in_flight_worktree = Some(name.clone());
+                                break WorkerJob::Worktree(name);
                             }
                             if let Some(req) = guard
                                 .pending
@@ -506,16 +581,32 @@ impl PreviewWorker {
                             {
                                 guard.in_flight_key = Some(req.key.clone());
                                 guard.in_flight_seat = req.seat.clone();
-                                break (req, guard.snapshot.clone());
+                                break WorkerJob::Preview(req, guard.snapshot.clone());
                             }
                             guard = cvar.wait(guard).unwrap_or_else(|err| err.into_inner());
                         }
                     };
-                    let outcome = runner(&req, snapshot.as_deref());
-                    let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-                    guard.in_flight_key = None;
-                    guard.in_flight_seat = None;
-                    guard.completed.push((req.key, req.seat, outcome));
+                    match job {
+                        WorkerJob::Worktree(name) => {
+                            let class = worktree_classifier.as_mut().and_then(|f| f(&name));
+                            let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+                            guard.in_flight_worktree = None;
+                            guard.completed_worktrees.push((name, class));
+                        }
+                        WorkerJob::Preview(req, snapshot) => {
+                            let outcome = match runner.as_mut() {
+                                Some(run) => run(&req, snapshot.as_deref()),
+                                None => PreviewOutcome::Failed {
+                                    reason: "preview worker unavailable".to_owned(),
+                                    detail: None,
+                                },
+                            };
+                            let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+                            guard.in_flight_key = None;
+                            guard.in_flight_seat = None;
+                            guard.completed.push((req.key, req.seat, outcome));
+                        }
+                    }
                 }
             }) {
             Ok(handle) => {
@@ -694,13 +785,21 @@ impl PreviewWorker {
         state: &mut PaletteState,
         now: Instant,
     ) -> (bool, Option<super::launch::PendingLaunch>) {
-        let completed = {
+        let (completed, completed_worktrees) = {
             let (lock, _) = &*self.shared;
             let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-            std::mem::take(&mut guard.completed)
+            (
+                std::mem::take(&mut guard.completed),
+                std::mem::take(&mut guard.completed_worktrees),
+            )
         };
         let mut changed = false;
         let mut launch = None;
+        for (name, class) in completed_worktrees {
+            if state.apply_worktree_class(name, class) {
+                changed = true;
+            }
+        }
         for (key, seat, outcome) in completed {
             if let Some(scheduled) = self
                 .scheduled
@@ -799,9 +898,12 @@ impl PreviewWorker {
         let (lock, _) = &*self.shared;
         let guard = lock.lock().unwrap_or_else(|err| err.into_inner());
         guard.in_flight_key.is_some()
+            || guard.in_flight_worktree.is_some()
             || !guard.pending.is_empty()
             || !guard.pin_queue.is_empty()
+            || !guard.pending_worktrees.is_empty()
             || !guard.completed.is_empty()
+            || !guard.completed_worktrees.is_empty()
     }
 }
 
@@ -813,6 +915,7 @@ impl Drop for PreviewWorker {
             guard.shutdown = true;
             guard.pending.clear();
             guard.pin_queue.clear();
+            guard.pending_worktrees.clear();
             cvar.notify_all();
         }
         if let Some(handle) = self.handle.take() {
@@ -1237,6 +1340,7 @@ pub(super) struct ResolveInput<'a> {
     pub(super) rest: &'a str,
     pub(super) live_team_lanes: &'a [String],
     pub(super) preview: &'a PreviewState,
+    pub(super) worktree_classes: &'a HashMap<String, Option<WorktreeClass>>,
     pub(super) parser: Option<&'a DraftParser>,
     pub(super) active_field: Option<FormField>,
 }
@@ -2124,6 +2228,7 @@ fn project_team_where(
     team: &Team,
     fields: &TeamResolvedFields,
     live_lanes: &[String],
+    worktree_classes: &HashMap<String, Option<WorktreeClass>>,
     preview_place: Option<WorktreeClass>,
 ) -> (Vec<FormSegment>, Option<String>, String, String, String) {
     let root_name = root_checkout_name(&setup.root);
@@ -2174,6 +2279,7 @@ fn project_team_where(
             let is_live = live_lanes
                 .iter()
                 .any(|lane| lane == name || canonical.as_deref() == Some(lane.as_str()));
+            let resolved_class = cached_worktree_class(worktree_classes, name).or(preview_place);
             if is_live {
                 let (place, short_place) = worktree_launch_place_labels(name, false);
                 (
@@ -2187,7 +2293,7 @@ fn project_team_where(
                     place,
                     short_place,
                 )
-            } else if preview_place == Some(WorktreeClass::Unmanaged) {
+            } else if resolved_class == Some(WorktreeClass::Unmanaged) {
                 let (place, short_place) = worktree_launch_place_labels(name, false);
                 (
                     vec![
@@ -2201,7 +2307,7 @@ fn project_team_where(
                     short_place,
                 )
             } else if setup.tree_for(name).is_some()
-                || preview_place == Some(WorktreeClass::Managed)
+                || resolved_class == Some(WorktreeClass::Managed)
             {
                 let (place, short_place) = worktree_launch_place_labels(name, false);
                 (
@@ -2301,6 +2407,7 @@ fn project_team_form_and_strip(
             team,
             fields,
             input.live_team_lanes,
+            input.worktree_classes,
             preview_place,
         );
     let open_text = team_open_label(fields.bg);
@@ -4347,6 +4454,7 @@ fn project_form_and_strip(
         baseline_where,
         fields.place.as_ref(),
         &fields.extras,
+        input.worktree_classes,
         preview_place,
     );
 
@@ -4581,6 +4689,7 @@ fn project_where(
     baseline_where: &str,
     explicit: Option<&OwnedPlace>,
     extras: &[String],
+    worktree_classes: &HashMap<String, Option<WorktreeClass>>,
     preview_place: Option<WorktreeClass>,
 ) -> (Vec<FormSegment>, Option<String>, String, String, String) {
     let mark_if_differs = || Some(format!("← {baseline_where}"));
@@ -4635,6 +4744,7 @@ fn project_where(
             )
         }
         Some(OwnedPlace::Worktree { name, from_trunk }) => {
+            let resolved_class = cached_worktree_class(worktree_classes, name).or(preview_place);
             if name.is_empty() {
                 let (place, short_place) = worktree_launch_place_labels("", true);
                 (
@@ -4644,20 +4754,7 @@ fn project_where(
                     place,
                     short_place,
                 )
-            } else if *from_trunk {
-                let (place, short_place) = worktree_launch_place_labels(name, true);
-                (
-                    vec![
-                        FormSegment::body(name),
-                        FormSegment::muted("  "),
-                        FormSegment::muted("new, from trunk"),
-                    ],
-                    mark_if_differs(),
-                    format!("{name}, new"),
-                    place,
-                    short_place,
-                )
-            } else if preview_place == Some(WorktreeClass::Unmanaged) {
+            } else if resolved_class == Some(WorktreeClass::Unmanaged) {
                 let (place, short_place) = worktree_launch_place_labels(name, false);
                 (
                     vec![
@@ -4690,7 +4787,7 @@ fn project_where(
                     place,
                     short_place,
                 )
-            } else if preview_place == Some(WorktreeClass::Managed) {
+            } else if resolved_class == Some(WorktreeClass::Managed) {
                 let same_as_opener =
                     matches!(&opener_place.place, Place::Tree(open) if open == name);
                 let detail = if same_as_opener {
@@ -4707,6 +4804,19 @@ fn project_where(
                     ],
                     (!same_as_opener).then(|| format!("← {baseline_where}")),
                     name.clone(),
+                    place,
+                    short_place,
+                )
+            } else if *from_trunk {
+                let (place, short_place) = worktree_launch_place_labels(name, true);
+                (
+                    vec![
+                        FormSegment::body(name),
+                        FormSegment::muted("  "),
+                        FormSegment::muted("new, from trunk"),
+                    ],
+                    mark_if_differs(),
+                    format!("{name}, new"),
                     place,
                     short_place,
                 )

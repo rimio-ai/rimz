@@ -1,10 +1,12 @@
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use rimz::agents::definition::PermissionMode;
 use rimz::agents::{DisplayTierSource, EffortAuthority, ModelCatalog, ModelEntry};
 use rimz::config::tiers::ModelTier;
 use rimz::launcher::placement::Placement;
+use rimz::worktree::WorktreeClass;
 
 use crate::cli::agents_cmd::draft::{Slot, TeamSlot, quote_word, set_flag, set_team_flag};
 
@@ -17,8 +19,8 @@ use super::launch::{
 };
 use super::model::{Candidate, InputMode, Notice, NoticeTone, SelectedNewRow, strip_existing_flag};
 use super::new_draft::{
-    DefaultPlace, DraftSummary, OwnedPlace, nearest_catalog_model, open_picker_no_pane_info,
-    strip_long_flag_value,
+    DefaultPlace, DraftSummary, OwnedPlace, cached_worktree_class, nearest_catalog_model,
+    open_picker_no_pane_info, strip_long_flag_value,
 };
 use super::score::{
     ModelField, OptionField, WhereField, fuzzy_match, score_model, score_option, score_where,
@@ -236,6 +238,7 @@ pub(super) struct PickerContext<'a> {
     pub(super) summary: &'a DraftSummary,
     pub(super) opener_place: &'a PlaceOption,
     pub(super) cards: &'a [Candidate],
+    pub(super) worktree_classes: &'a HashMap<String, Option<WorktreeClass>>,
 }
 
 pub(super) fn build_picker_view(ctx: &PickerContext<'_>, active: &ActiveField) -> PickerView {
@@ -734,14 +737,20 @@ fn is_checked_where(ctx: &PickerContext<'_>, choice: &PickerChoice) -> bool {
         Some(OwnedPlace::Worktree { name, from_trunk }) => {
             if name.is_empty() {
                 matches!(choice, PickerChoice::WhereNewUnnamed)
+            } else if cached_worktree_class(ctx.worktree_classes, name)
+                == Some(WorktreeClass::Unmanaged)
+            {
+                matches!(choice, PickerChoice::WhereTree(t) if t == name)
+            } else if let Some(tree) = ctx.setup.tree_for(name) {
+                matches!(choice, PickerChoice::WhereTree(t) if t == &tree.name)
+            } else if cached_worktree_class(ctx.worktree_classes, name)
+                == Some(WorktreeClass::Managed)
+            {
+                matches!(choice, PickerChoice::WhereTree(t) if t == name)
             } else if *from_trunk {
                 matches!(choice, PickerChoice::WhereNewNamed(n) if n == name)
             } else {
-                let matched = ctx
-                    .setup
-                    .tree_for(name)
-                    .map_or(name.as_str(), |tree| tree.name.as_str());
-                matches!(choice, PickerChoice::WhereTree(t) if t == matched)
+                matches!(choice, PickerChoice::WhereTree(t) if t == name)
             }
         }
         Some(OwnedPlace::Cwd(path)) => {
@@ -842,27 +851,46 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
                 note: "from trunk · type to name it".to_owned(),
                 note_indices: Vec::new(),
             });
-            if let Some(OwnedPlace::Worktree {
-                name,
-                from_trunk: true,
-            }) = &ctx.summary.place
+            if let Some(OwnedPlace::Worktree { name, from_trunk }) = &ctx.summary.place
                 && !name.is_empty()
             {
-                let idx = choices.len();
-                let choice = PickerChoice::WhereNewNamed(name.clone());
-                let checked = is_checked_where(ctx, &choice);
-                if checked && checked_index.is_none() {
-                    checked_index = Some(idx);
+                let class = cached_worktree_class(ctx.worktree_classes, name);
+                if class == Some(WorktreeClass::Unmanaged) {
+                    let idx = choices.len();
+                    let choice = PickerChoice::WhereTree(name.clone());
+                    let checked = is_checked_where(ctx, &choice);
+                    if checked && checked_index.is_none() {
+                        checked_index = Some(idx);
+                    }
+                    choices.push(choice);
+                    rows.push(PickerDisplayRow::Where {
+                        selectable_idx: idx,
+                        checked,
+                        label: name.clone(),
+                        label_indices: Vec::new(),
+                        note: "not managed".to_owned(),
+                        note_indices: Vec::new(),
+                    });
+                } else if *from_trunk
+                    && ctx.setup.tree_for(name).is_none()
+                    && class != Some(WorktreeClass::Managed)
+                {
+                    let idx = choices.len();
+                    let choice = PickerChoice::WhereNewNamed(name.clone());
+                    let checked = is_checked_where(ctx, &choice);
+                    if checked && checked_index.is_none() {
+                        checked_index = Some(idx);
+                    }
+                    choices.push(choice);
+                    rows.push(PickerDisplayRow::Where {
+                        selectable_idx: idx,
+                        checked,
+                        label: format!("+ new worktree {name}"),
+                        label_indices: Vec::new(),
+                        note: "from trunk".to_owned(),
+                        note_indices: Vec::new(),
+                    });
                 }
-                choices.push(choice);
-                rows.push(PickerDisplayRow::Where {
-                    selectable_idx: idx,
-                    checked,
-                    label: format!("+ new worktree {name}"),
-                    label_indices: Vec::new(),
-                    note: "from trunk".to_owned(),
-                    note_indices: Vec::new(),
-                });
             }
         }
         if opener.place != Place::Root {
@@ -954,17 +982,51 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
         }
         let mut where_group: Vec<WhereGroupItem> = Vec::new();
         if !is_exact_existing && ctx.setup.trees.is_some() {
-            match &parsed_new {
-                Ok(req) => match rimz::worktree::admit_fresh_name(&req.name) {
-                    Ok(()) => {
-                        where_group.push(WhereGroupItem {
-                            choice: PickerChoice::WhereNewNamed(filter.to_owned()),
-                            label: format!("+ new worktree {filter}"),
-                            label_indices: Vec::new(),
-                            note: "from trunk".to_owned(),
-                            note_indices: Vec::new(),
-                        });
-                    }
+            let filter_class = cached_worktree_class(ctx.worktree_classes, filter);
+            if filter_class == Some(WorktreeClass::Unmanaged) {
+                let target = parsed_new
+                    .as_ref()
+                    .map_or(filter, |req| req.name.as_str())
+                    .to_owned();
+                where_group.push(WhereGroupItem {
+                    choice: PickerChoice::WhereTree(target.clone()),
+                    label: target,
+                    label_indices: Vec::new(),
+                    note: "not managed".to_owned(),
+                    note_indices: Vec::new(),
+                });
+            } else if filter_class == Some(WorktreeClass::Managed) {
+                let target = parsed_new
+                    .as_ref()
+                    .map_or(filter, |req| req.name.as_str())
+                    .to_owned();
+                where_group.push(WhereGroupItem {
+                    choice: PickerChoice::WhereTree(target.clone()),
+                    label: target,
+                    label_indices: Vec::new(),
+                    note: String::new(),
+                    note_indices: Vec::new(),
+                });
+            } else {
+                match &parsed_new {
+                    Ok(req) => match rimz::worktree::admit_fresh_name(&req.name) {
+                        Ok(()) => {
+                            where_group.push(WhereGroupItem {
+                                choice: PickerChoice::WhereNewNamed(filter.to_owned()),
+                                label: format!("+ new worktree {filter}"),
+                                label_indices: Vec::new(),
+                                note: "from trunk".to_owned(),
+                                note_indices: Vec::new(),
+                            });
+                        }
+                        Err(err) => {
+                            invalid_where_name = true;
+                            notice = Some(Notice {
+                                tone: NoticeTone::Alarm,
+                                text: err.to_string(),
+                            });
+                        }
+                    },
                     Err(err) => {
                         invalid_where_name = true;
                         notice = Some(Notice {
@@ -972,13 +1034,6 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
                             text: err.to_string(),
                         });
                     }
-                },
-                Err(err) => {
-                    invalid_where_name = true;
-                    notice = Some(Notice {
-                        tone: NoticeTone::Alarm,
-                        text: err.to_string(),
-                    });
                 }
             }
         }
@@ -1175,6 +1230,11 @@ fn is_checked_team_where(
                 matches!(choice, PickerChoice::WhereTree(t) if t == lane)
             } else if let Some(tree) = ctx.setup.tree_for(name) {
                 matches!(choice, PickerChoice::WhereTree(t) if t == &tree.name)
+            } else if matches!(
+                cached_worktree_class(ctx.worktree_classes, name),
+                Some(WorktreeClass::Unmanaged | WorktreeClass::Managed)
+            ) {
+                matches!(choice, PickerChoice::WhereTree(t) if t == name)
             } else {
                 matches!(choice, PickerChoice::WhereNewNamed(n) if n == name)
             }
@@ -1271,7 +1331,23 @@ fn build_team_where_picker(
             && find_live_lane(&live_lanes, name).is_none()
         {
             let idx = choices.len();
-            let choice = PickerChoice::WhereNewNamed(name.clone());
+            let (choice, label, note) = match cached_worktree_class(ctx.worktree_classes, name) {
+                Some(WorktreeClass::Unmanaged) => (
+                    PickerChoice::WhereTree(name.clone()),
+                    name.clone(),
+                    "not managed".to_owned(),
+                ),
+                Some(WorktreeClass::Managed) => (
+                    PickerChoice::WhereTree(name.clone()),
+                    name.clone(),
+                    String::new(),
+                ),
+                Some(WorktreeClass::New) | None => (
+                    PickerChoice::WhereNewNamed(name.clone()),
+                    format!("+ new worktree {name}"),
+                    "from trunk".to_owned(),
+                ),
+            };
             let checked = is_checked_team_where(ctx, &live_lanes, &choice);
             if checked && checked_index.is_none() {
                 checked_index = Some(idx);
@@ -1280,9 +1356,9 @@ fn build_team_where_picker(
             rows.push(PickerDisplayRow::Where {
                 selectable_idx: idx,
                 checked,
-                label: format!("+ new worktree {name}"),
+                label,
                 label_indices: Vec::new(),
-                note: "from trunk".to_owned(),
+                note,
                 note_indices: Vec::new(),
             });
         }
@@ -1354,17 +1430,51 @@ fn build_team_where_picker(
         }
         let mut top_items: Vec<TeamWhereItem> = Vec::new();
         if !is_exact_existing && ctx.setup.trees.is_some() {
-            match &parsed_new {
-                Ok(req) => match rimz::worktree::admit_fresh_name(&req.name) {
-                    Ok(()) => {
-                        top_items.push(TeamWhereItem {
-                            choice: PickerChoice::WhereNewNamed(filter.to_owned()),
-                            label: format!("+ new worktree {filter}"),
-                            label_indices: Vec::new(),
-                            note: "from trunk".to_owned(),
-                            note_indices: Vec::new(),
-                        });
-                    }
+            let filter_class = cached_worktree_class(ctx.worktree_classes, filter);
+            if filter_class == Some(WorktreeClass::Unmanaged) {
+                let target = parsed_new
+                    .as_ref()
+                    .map_or(filter, |req| req.name.as_str())
+                    .to_owned();
+                top_items.push(TeamWhereItem {
+                    choice: PickerChoice::WhereTree(target.clone()),
+                    label: target,
+                    label_indices: Vec::new(),
+                    note: "not managed".to_owned(),
+                    note_indices: Vec::new(),
+                });
+            } else if filter_class == Some(WorktreeClass::Managed) {
+                let target = parsed_new
+                    .as_ref()
+                    .map_or(filter, |req| req.name.as_str())
+                    .to_owned();
+                top_items.push(TeamWhereItem {
+                    choice: PickerChoice::WhereTree(target.clone()),
+                    label: target,
+                    label_indices: Vec::new(),
+                    note: String::new(),
+                    note_indices: Vec::new(),
+                });
+            } else {
+                match &parsed_new {
+                    Ok(req) => match rimz::worktree::admit_fresh_name(&req.name) {
+                        Ok(()) => {
+                            top_items.push(TeamWhereItem {
+                                choice: PickerChoice::WhereNewNamed(filter.to_owned()),
+                                label: format!("+ new worktree {filter}"),
+                                label_indices: Vec::new(),
+                                note: "from trunk".to_owned(),
+                                note_indices: Vec::new(),
+                            });
+                        }
+                        Err(err) => {
+                            invalid_where_name = true;
+                            notice = Some(Notice {
+                                tone: NoticeTone::Alarm,
+                                text: err.to_string(),
+                            });
+                        }
+                    },
                     Err(err) => {
                         invalid_where_name = true;
                         notice = Some(Notice {
@@ -1372,13 +1482,6 @@ fn build_team_where_picker(
                             text: err.to_string(),
                         });
                     }
-                },
-                Err(err) => {
-                    invalid_where_name = true;
-                    notice = Some(Notice {
-                        tone: NoticeTone::Alarm,
-                        text: err.to_string(),
-                    });
                 }
             }
         }

@@ -753,6 +753,12 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_new_where_not_managed,
     },
     PaletteFixture {
+        name: "new.where-not-managed-from-trunk",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: true,
+        build: build_new_where_not_managed_from_trunk,
+    },
+    PaletteFixture {
         name: "enter_checking",
         sizes: &[FixtureSize::S],
         isolated_home: true,
@@ -805,6 +811,12 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::L],
         isolated_home: true,
         build: build_team_where_picker,
+    },
+    PaletteFixture {
+        name: "team_peer_where_not_managed",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: true,
+        build: build_team_peer_where_not_managed,
     },
     PaletteFixture {
         name: "team_per_agent_flag",
@@ -2935,6 +2947,17 @@ impl FixturePreviewEnv {
             }
         }
     }
+
+    fn classify_worktree(&self, name: &str) -> Option<rimz::worktree::WorktreeClass> {
+        rimz::worktree::classify_named(&self.project, &self.config.agents.worktree, name).ok()
+    }
+}
+
+fn run_fixture_worktree_classifications(state: &mut PaletteState, env: &FixturePreviewEnv) {
+    for name in state.worktree_names_to_classify() {
+        let class = env.classify_worktree(&name);
+        state.apply_worktree_class(name, class);
+    }
 }
 
 fn run_fixture_preview(state: &mut PaletteState, env: &FixturePreviewEnv) {
@@ -3081,6 +3104,24 @@ fn build_new_where_not_managed() -> PaletteState {
     );
     env.write_accounts_cache(&[("claude@hooloovoo", RecordedLogin::LoggedIn, None)]);
     env.create_unmanaged_worktree("old-spike");
+    run_fixture_worktree_classifications(&mut state, &env);
+    run_fixture_preview(&mut state, &env);
+    state
+}
+
+fn build_new_where_not_managed_from_trunk() -> PaletteState {
+    let mut state = ready_new_with(FoldedHistory::default());
+    type_chars(&mut state, "brain -w old-spike --from-trunk");
+    let env = FixturePreviewEnv::new(
+        "auto",
+        &[("claude", "hooloovoo")],
+        &[],
+        &[("claude", "hooloovoo")],
+        None,
+    );
+    env.write_accounts_cache(&[("claude@hooloovoo", RecordedLogin::LoggedIn, None)]);
+    env.create_unmanaged_worktree("old-spike");
+    run_fixture_worktree_classifications(&mut state, &env);
     run_fixture_preview(&mut state, &env);
     state
 }
@@ -3965,6 +4006,14 @@ fn build_team_where_picker() -> PaletteState {
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Up, KeyModifiers::NONE);
     run_fixture_team_preview(&mut state, &env);
+    state
+}
+
+fn build_team_peer_where_not_managed() -> PaletteState {
+    let (mut state, env) = build_forge_team_state(false);
+    type_chars(&mut state, "peer -w old-spike");
+    env.create_unmanaged_worktree("old-spike");
+    run_fixture_worktree_classifications(&mut state, &env);
     state
 }
 

@@ -16,6 +16,7 @@ use rimz::store::snapshot::{
     ProcessState, SidebarRow, SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup,
 };
 use rimz::tui::text_area::{TextAreaOutcome, sanitize_paste};
+use rimz::worktree::WorktreeClass;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::cli::agents_cmd::draft::{
@@ -37,7 +38,7 @@ use super::new_draft::{
     DefaultPlace, DraftBlock, DraftParser, DraftSummary, LaunchingSummary, LaunchingVerb,
     NewDraftView, OwnedPlace, PreviewKey, PreviewOutcome, PreviewRequest, PreviewResult,
     PreviewState, PreviewTrigger, PreviewViewState, REVALIDATION_TIMEOUT, ResolveInput,
-    first_unseen_warning, format_revalidation_warning, resolve_new_draft,
+    canonical_worktree_key, first_unseen_warning, format_revalidation_warning, resolve_new_draft,
 };
 use super::picker::{
     ActiveField, FormField, PickerChoice, PickerContext, PickerView, apply_choice_to_query,
@@ -1375,6 +1376,7 @@ pub(super) struct PaletteState {
     preview: PreviewState,
     preview_trigger: PreviewTrigger,
     last_drawn_preview: Option<(PreviewKey, usize)>,
+    worktree_classes: HashMap<String, Option<WorktreeClass>>,
     pending_pin_efforts: HashMap<rimz::config::CombinationKey, PreviewRequest>,
     last_key_at: Option<Instant>,
     burst_anchor: Option<BurstAnchor>,
@@ -1414,6 +1416,7 @@ impl PaletteState {
             preview: PreviewState::default(),
             preview_trigger: PreviewTrigger::ListSelection,
             last_drawn_preview: None,
+            worktree_classes: HashMap::new(),
             pending_pin_efforts: HashMap::new(),
             last_key_at: None,
             burst_anchor: None,
@@ -2460,6 +2463,56 @@ impl PaletteState {
         changed
     }
 
+    pub(super) fn worktree_names_to_classify(&self) -> Vec<String> {
+        if self.mode() != Mode::New {
+            return Vec::new();
+        }
+        let Some(setup) = self.launch.ready() else {
+            return Vec::new();
+        };
+        if setup.trees.is_none() {
+            return Vec::new();
+        }
+        let mut names = Vec::new();
+        let mut consider = |raw: &str| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let Ok(req) = rimz::worktree::parse_requested_name(trimmed) else {
+                return;
+            };
+            if setup.tree_for(&req.name).is_none()
+                && !self.worktree_classes.contains_key(&req.name)
+                && !names.contains(&req.name)
+            {
+                names.push(req.name);
+            }
+        };
+        let entries = self.entries();
+        if let Some(draft) = self.resolve_committed_new_draft(&entries)
+            && let Some(OwnedPlace::Worktree { name, .. }) = &draft.summary.place
+        {
+            consider(name);
+        }
+        if let Some(active) = self.field.as_ref()
+            && active.kind == FormField::Where
+        {
+            consider(&active.text);
+        }
+        names
+    }
+
+    pub(super) fn apply_worktree_class(
+        &mut self,
+        name: String,
+        class: Option<WorktreeClass>,
+    ) -> bool {
+        let key = canonical_worktree_key(&name);
+        let prev = self.worktree_classes.insert(key, class);
+        prev.flatten() != class
+    }
+
     pub(super) fn set_launch_state(&mut self, launch: LaunchDataState) {
         let load_notice = launch
             .ready()
@@ -2519,6 +2572,7 @@ impl PaletteState {
             rest,
             live_team_lanes: &live_team_lanes,
             preview: &self.preview,
+            worktree_classes: &self.worktree_classes,
             parser: self.draft_parser.as_ref(),
             active_field,
         })
@@ -2664,6 +2718,7 @@ impl PaletteState {
             summary,
             opener_place: &opener_place,
             cards: &self.cards,
+            worktree_classes: &self.worktree_classes,
         };
         Some(f(&ctx))
     }
@@ -2763,6 +2818,7 @@ impl PaletteState {
             summary: &base.summary,
             opener_place: &opener_place,
             cards: &self.cards,
+            worktree_classes: &self.worktree_classes,
         };
         let picker = build_picker_view(&ctx, active);
         let preview_raw = if active.kind.is_text() {

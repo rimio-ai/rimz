@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                                                             rimz-7552
+ + peer -w old-spike█                                                                             1
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ BEST MATCH                                               │ peer · team
+▶  peer            team · claude,codex                    │ built-in
+                                                          │ ───────────────────────────────────────
+                                                          │   seats   claude ★  claude
+                                                          │           codex     codex
+                                                          │   account —
+                                                          │   where   old-spike  not managed
+                                                          │   open    new tab
+                                                          │   prompt  none · goes to claude
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz teams launch peer -w old-spike                  ⏎ launch  ⇥ options  ⇧⇥ prompt  esc for j/k
