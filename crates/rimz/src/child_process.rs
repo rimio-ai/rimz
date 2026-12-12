@@ -742,6 +742,7 @@ pub(crate) fn spawn_detached_reaped_as_agent(
     label: &'static str,
 ) -> io::Result<u32> {
     let sender = reaper_sender()?;
+    crate::proc::testkit::count_spawn();
     let child = cmd.spawn()?;
     Ok(reap_child(child, sender, label))
 }
