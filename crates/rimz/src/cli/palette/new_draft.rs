@@ -4448,13 +4448,11 @@ fn project_form_and_strip(
         DefaultPlace::Opener
     };
     let (where_segs, where_mark, where_strip, launch_place, launch_short_place) = project_where(
-        input.setup,
-        input.opener_place,
+        input,
         default_place,
         baseline_where,
         fields.place.as_ref(),
         &fields.extras,
-        input.worktree_classes,
         preview_place,
     );
 
@@ -4683,15 +4681,16 @@ fn project_form_and_strip(
 }
 
 fn project_where(
-    setup: &LaunchSetup,
-    opener_place: &PlaceOption,
+    input: &ResolveInput<'_>,
     default_place: DefaultPlace,
     baseline_where: &str,
     explicit: Option<&OwnedPlace>,
     extras: &[String],
-    worktree_classes: &HashMap<String, Option<WorktreeClass>>,
     preview_place: Option<WorktreeClass>,
 ) -> (Vec<FormSegment>, Option<String>, String, String, String) {
+    let setup = input.setup;
+    let opener_place = input.opener_place;
+    let worktree_classes = input.worktree_classes;
     let mark_if_differs = || Some(format!("← {baseline_where}"));
 
     match explicit {
