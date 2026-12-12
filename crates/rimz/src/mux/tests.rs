@@ -345,6 +345,50 @@ fn live_session_shares_pid_namespace_verifies_pane_and_server_processes() {
     ));
 }
 
+#[test]
+fn live_session_shares_pid_namespace_rejects_prefix_and_unrelated_sidebar_matches() {
+    let ws = crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/ns-check"));
+    let session = "rimz-ns-check";
+    let check = |cmdline: String| {
+        let proc = crate::proc::ProcInfo {
+            pid: 600,
+            ppid: 1,
+            real_uid: 1000,
+            cmdline,
+        };
+        live_session_shares_pid_namespace_with(
+            true,
+            false,
+            Some("4026531836"),
+            &[],
+            std::slice::from_ref(&proc),
+            session,
+            None,
+            &ws,
+            Some(1000),
+            |pid| pid == 600,
+        )
+    };
+
+    for matching in [
+        format!("rimz sidebar serve --workspace-id {ws} --session-name {session}"),
+        format!("rimz sidebar host --workspace-id={ws} --session-name={session}"),
+        format!("/usr/local/bin/rimz sidebar host --workspace {ws} --session {session}"),
+    ] {
+        assert!(check(matching.clone()), "{matching}");
+    }
+    for non_matching in [
+        format!("rimz sidebar serve --workspace-id {ws}extra --session-name {session}"),
+        format!("rimz sidebar serve --workspace-id {ws} --session-name {session}-2"),
+        format!("rimz sidebar serve --workspace-id ws_other --session-name {session}"),
+        format!("rimz sidebar serve --workspace-id {ws} --session-name other-room"),
+        format!("cat /tmp/sidebar/{session} {ws}"),
+        format!("rg sidebar {session} {ws}"),
+    ] {
+        assert!(!check(non_matching.clone()), "{non_matching}");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn bwrap_private_pid_namespace_cannot_prove_host_session_and_preserves_host_pid_ns() {
