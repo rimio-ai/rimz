@@ -83,7 +83,11 @@ impl Failure {
         if let Some(hint) = self.hint {
             map.insert("hint".to_owned(), Value::String(hint));
         }
-        map.extend(self.extra);
+        map.extend(
+            self.extra
+                .into_iter()
+                .filter(|(key, _)| key != "error" && key != "hint"),
+        );
         Value::Object(map)
     }
 }
@@ -124,6 +128,37 @@ mod tests {
         assert_eq!(
             (absent.hint.as_deref(), existing.hint.as_deref()),
             (Some("try later"), Some("pass an id; try later"))
+        );
+    }
+
+    #[test]
+    fn failure_extra_cannot_overwrite_error_or_hint() {
+        let mut with_hint = Failure::new("outer").with_hint("keep me");
+        with_hint
+            .extra
+            .insert("error".to_owned(), serde_json::json!("clobbered"));
+        with_hint
+            .extra
+            .insert("hint".to_owned(), serde_json::json!("clobbered"));
+        with_hint
+            .extra
+            .insert("warnings".to_owned(), serde_json::json!(["kept"]));
+        assert_eq!(
+            with_hint.into_value(),
+            serde_json::json!({
+                "error": "outer",
+                "hint": "keep me",
+                "warnings": ["kept"],
+            })
+        );
+
+        let mut without_hint = Failure::new("outer");
+        without_hint
+            .extra
+            .insert("hint".to_owned(), serde_json::json!("injected"));
+        assert_eq!(
+            without_hint.into_value(),
+            serde_json::json!({ "error": "outer" })
         );
     }
 }
