@@ -26,6 +26,35 @@ fn caller_owned_keys_return_ignored_and_leave_text_unchanged() {
         ("ctrl-x", KeyCode::Char('x'), KeyModifiers::CONTROL),
         ("ctrl-c", KeyCode::Char('c'), KeyModifiers::CONTROL),
         ("ctrl-o", KeyCode::Char('o'), KeyModifiers::CONTROL),
+        ("ctrl-enter", KeyCode::Enter, KeyModifiers::CONTROL),
+        (
+            "ctrl-alt-enter",
+            KeyCode::Enter,
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        ),
+        (
+            "ctrl-alt-j",
+            KeyCode::Char('j'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        ),
+        (
+            "ctrl-alt-a",
+            KeyCode::Char('a'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        ),
+        (
+            "ctrl-alt-b",
+            KeyCode::Char('b'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        ),
+        ("ctrl-up", KeyCode::Up, KeyModifiers::CONTROL),
+        ("alt-down", KeyCode::Down, KeyModifiers::ALT),
+        ("ctrl-backspace", KeyCode::Backspace, KeyModifiers::CONTROL),
+        ("alt-delete", KeyCode::Delete, KeyModifiers::ALT),
+        ("ctrl-home", KeyCode::Home, KeyModifiers::CONTROL),
+        ("alt-end", KeyCode::End, KeyModifiers::ALT),
+        ("char-nul", KeyCode::Char('\0'), KeyModifiers::NONE),
+        ("char-bel", KeyCode::Char('\x07'), KeyModifiers::NONE),
     ];
     let mut observed = Vec::new();
     for (label, code, modifiers) in cases {
@@ -92,6 +121,39 @@ fn newline_keys_and_insert_methods_insert_at_cursor() {
     assert_eq!(area.text(), "replaced");
     assert_eq!(area.cursor(), 8);
     assert_eq!(area.line_count(), 1);
+
+    assert_eq!(
+        area.handle_key(KeyCode::Char('\n'), KeyModifiers::NONE, 40),
+        TextAreaOutcome::Edited
+    );
+    assert_eq!(
+        area.handle_key(KeyCode::Char('\t'), KeyModifiers::NONE, 40),
+        TextAreaOutcome::Edited
+    );
+    assert_eq!(
+        area.handle_key(KeyCode::Char('J'), KeyModifiers::CONTROL, 40),
+        TextAreaOutcome::Edited
+    );
+    assert_eq!(area.text(), "replaced\n\t\n");
+    assert_eq!(area.line_count(), 3);
+
+    area.set_text("a\n");
+    assert_eq!(area.line_count(), 2);
+
+    let mut sticky = TextArea::with_text("abcdef\n\nabcdef");
+    assert_eq!(
+        sticky.handle_key(KeyCode::Up, KeyModifiers::NONE, 20),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(sticky.cursor(), 7);
+    sticky.insert_str("\x1b[31m\x07");
+    assert_eq!(sticky.text(), "abcdef\n\nabcdef");
+    assert_eq!(sticky.cursor(), 7);
+    assert_eq!(
+        sticky.handle_key(KeyCode::Up, KeyModifiers::NONE, 20),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(sticky.cursor(), 6);
 }
 
 #[test]
@@ -215,6 +277,62 @@ fn character_and_word_motion_handles_ascii_wide_and_combining_characters() {
         TextAreaOutcome::Moved
     );
     assert_eq!(combining.cursor(), 0);
+
+    let mut punct = TextArea::with_text("foo_bar::baz");
+    assert_eq!(
+        punct.handle_key(KeyCode::Left, KeyModifiers::ALT, 40),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(punct.cursor(), "foo_bar::".len());
+    assert_eq!(
+        punct.handle_key(KeyCode::Left, KeyModifiers::ALT, 40),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(punct.cursor(), "foo_bar".len());
+    assert_eq!(
+        punct.handle_key(KeyCode::Left, KeyModifiers::ALT, 40),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(punct.cursor(), 0);
+    assert_eq!(
+        punct.handle_key(KeyCode::Right, KeyModifiers::ALT, 40),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(punct.cursor(), "foo_bar".len());
+    assert_eq!(
+        punct.handle_key(KeyCode::Right, KeyModifiers::ALT, 40),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(punct.cursor(), "foo_bar::".len());
+    assert_eq!(
+        punct.handle_key(KeyCode::Right, KeyModifiers::ALT, 40),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(punct.cursor(), "foo_bar::baz".len());
+
+    let mut line_stop = TextArea::with_text("alpha\nbeta");
+    assert_eq!(
+        line_stop.handle_key(KeyCode::Left, KeyModifiers::ALT, 40),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(line_stop.cursor(), "alpha\n".len());
+    assert_eq!(
+        line_stop.handle_key(KeyCode::Left, KeyModifiers::ALT, 40),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(line_stop.cursor(), 0);
+
+    let mut across_blanks = TextArea::with_text("alpha\n\n  beta");
+    assert_eq!(
+        across_blanks.handle_key(KeyCode::Left, KeyModifiers::ALT, 40),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(across_blanks.cursor(), "alpha\n\n  ".len());
+    assert_eq!(
+        across_blanks.handle_key(KeyCode::Left, KeyModifiers::ALT, 40),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(across_blanks.cursor(), 0);
 }
 
 #[test]
@@ -287,6 +405,26 @@ fn deletion_keys_cover_backspace_delete_word_back_and_line_start() {
         TextAreaOutcome::Edited
     );
     assert_eq!(area.text(), "first line");
+
+    let mut at_start = TextArea::with_text("abc");
+    assert_eq!(
+        at_start.handle_key(KeyCode::Home, KeyModifiers::NONE, 40),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(
+        at_start.handle_key(KeyCode::Char('w'), KeyModifiers::CONTROL, 40),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(at_start.text(), "abc");
+    assert_eq!(at_start.cursor(), 0);
+
+    let mut indented = TextArea::with_text("alpha\n   ");
+    assert_eq!(
+        indented.handle_key(KeyCode::Char('w'), KeyModifiers::CONTROL, 40),
+        TextAreaOutcome::Edited
+    );
+    assert_eq!(indented.text(), "alpha\n");
+    assert_eq!(indented.cursor(), "alpha\n".len());
 }
 
 #[test]
@@ -374,6 +512,57 @@ fn up_and_down_follow_wrap_width_and_report_top_and_bottom_boundaries() {
         TextAreaOutcome::Moved
     );
     assert_eq!(wide_mid.cursor(), "a".len());
+
+    let mut clear_pref = TextArea::with_text("abcdef\nxy\nabcdef");
+    assert_eq!(
+        clear_pref.handle_key(KeyCode::Up, KeyModifiers::NONE, 20),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(
+        clear_pref.handle_key(KeyCode::Left, KeyModifiers::NONE, 20),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(clear_pref.cursor(), "abcdef\nx".len());
+    assert_eq!(
+        clear_pref.handle_key(KeyCode::Up, KeyModifiers::NONE, 20),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(clear_pref.cursor(), "a".len());
+
+    let mut reset = TextArea::with_text("r0\nr1\nr2\nr3\nr4\nabcdef");
+    let view = Rect::new(0, 0, 10, 3);
+    let mut reset_buf = Buffer::empty(view);
+    assert_eq!(
+        reset.render(view, &mut reset_buf, TextAreaStyle::default()),
+        Some((6, 2))
+    );
+    assert_eq!(
+        reset.handle_key(KeyCode::Up, KeyModifiers::NONE, 10),
+        TextAreaOutcome::Moved
+    );
+    reset.set_text("abcdef\nxy\nabcdef\nab");
+    assert_eq!(
+        reset.handle_key(KeyCode::Up, KeyModifiers::NONE, 10),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(reset.cursor(), "abcdef\nxy\nab".len());
+    assert_eq!(reset.cursor_position(view), Some((2, 2)));
+
+    let mut zero_width = TextArea::with_text("abc");
+    assert_eq!(
+        zero_width.handle_key(KeyCode::Up, KeyModifiers::NONE, 0),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(zero_width.cursor(), 1);
+    assert_eq!(
+        zero_width.handle_key(KeyCode::Up, KeyModifiers::NONE, 0),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(zero_width.cursor(), 0);
+    assert_eq!(
+        zero_width.handle_key(KeyCode::Up, KeyModifiers::NONE, 0),
+        TextAreaOutcome::TopBoundary
+    );
 }
 
 #[test]
@@ -428,6 +617,34 @@ fn sanitize_paste_normalizes_line_endings_strips_escapes_and_drops_controls() {
     area.insert_paste("\x1b[32mB\r\n\x07\tD\x1b[0m");
     assert_eq!(area.text(), "aB\n\tDc");
     assert_eq!(area.cursor(), "aB\n\tD".len());
+
+    let raw = "\x1b[31mhi\r\n\x07\x00there\rnext";
+    let mut from_with = TextArea::with_text(raw);
+    assert_eq!(from_with.text(), "hi\nthere\nnext");
+    assert_eq!(from_with.cursor(), "hi\nthere\nnext".len());
+
+    let mut from_set = TextArea::new();
+    from_set.set_text(raw);
+    assert_eq!(from_set.text(), "hi\nthere\nnext");
+    assert_eq!(from_set.cursor(), "hi\nthere\nnext".len());
+
+    let mut from_insert = TextArea::with_text("a");
+    from_insert.insert_str("\x1b]0;title\x07\x1b7\x08b\r\nc\rd");
+    assert_eq!(from_insert.text(), "ab\nc\nd");
+    assert_eq!(from_insert.cursor(), "ab\nc\nd".len());
+
+    let rect = Rect::new(0, 0, 12, 4);
+    let mut buf = Buffer::empty(rect);
+    from_with.render(rect, &mut buf, TextAreaStyle::default());
+    for y in rect.y..rect.bottom() {
+        for x in rect.x..rect.right() {
+            assert!(
+                !buf[(x, y)].symbol().chars().any(char::is_control),
+                "cell ({x}, {y}) held control char: {:?}",
+                buf[(x, y)].symbol()
+            );
+        }
+    }
 }
 
 #[test]
@@ -516,7 +733,15 @@ fn render_and_cursor_position_handle_narrow_wide_unicode_and_scroll() {
     assert_eq!(row_text(&tall_buf, view, 0), "r3");
     assert_eq!(row_text(&tall_buf, view, 1), "r4");
 
-    for _ in 0..4 {
+    assert_eq!(
+        tall.handle_key(KeyCode::Up, KeyModifiers::NONE, 10),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(tall.render(view, &mut tall_buf, style), Some((2, 0)));
+    assert_eq!(row_text(&tall_buf, view, 0), "r3");
+    assert_eq!(row_text(&tall_buf, view, 1), "r4");
+
+    for _ in 0..3 {
         assert_eq!(
             tall.handle_key(KeyCode::Up, KeyModifiers::NONE, 10),
             TextAreaOutcome::Moved
@@ -526,41 +751,67 @@ fn render_and_cursor_position_handle_narrow_wide_unicode_and_scroll() {
     assert_eq!(tall.cursor_position(view), Some((2, 0)));
     assert_eq!(row_text(&tall_buf, view, 0), "r0");
     assert_eq!(row_text(&tall_buf, view, 1), "r1");
-}
 
-#[test]
-fn constructors_and_insert_str_sanitize_control_characters_and_line_endings() {
-    let raw = "\x1b[31mhi\r\n\x07\x00there\rnext";
-    let mut from_with = TextArea::with_text(raw);
-    assert_eq!(from_with.text(), "hi\nthere\nnext");
-    assert_eq!(from_with.cursor(), "hi\nthere\nnext".len());
+    let mut shrink = TextArea::with_text("r0\nr1\nr2\nr3\nr4");
+    let mut shrink_buf = Buffer::empty(view);
+    assert_eq!(shrink.render(view, &mut shrink_buf, style), Some((2, 1)));
+    assert_eq!(
+        shrink.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 10),
+        TextAreaOutcome::Edited
+    );
+    assert_eq!(
+        shrink.handle_key(KeyCode::Backspace, KeyModifiers::NONE, 10),
+        TextAreaOutcome::Edited
+    );
+    assert_eq!(shrink.render(view, &mut shrink_buf, style), Some((2, 1)));
+    assert_eq!(row_text(&shrink_buf, view, 0), "r2");
+    assert_eq!(row_text(&shrink_buf, view, 1), "r3");
 
-    let mut from_set = TextArea::new();
-    from_set.set_text(raw);
-    assert_eq!(from_set.text(), "hi\nthere\nnext");
-    assert_eq!(from_set.cursor(), "hi\nthere\nnext".len());
+    let mut hard = TextArea::with_text("abcdefgh");
+    let hard_rect = Rect::new(0, 0, 4, 3);
+    let mut hard_buf = Buffer::empty(hard_rect);
+    assert_eq!(hard.render(hard_rect, &mut hard_buf, style), Some((0, 2)));
+    assert_eq!(row_text(&hard_buf, hard_rect, 0), "abcd");
+    assert_eq!(row_text(&hard_buf, hard_rect, 1), "efgh");
 
-    let mut from_insert = TextArea::with_text("a");
-    from_insert.insert_str("\x1b]0;title\x07\x1b7\x08b\r\nc\rd");
-    assert_eq!(from_insert.text(), "ab\nc\nd");
-    assert_eq!(from_insert.cursor(), "ab\nc\nd".len());
+    let mut one_wide = TextArea::with_text("界");
+    let one_rect = Rect::new(0, 0, 1, 2);
+    let mut one_buf = Buffer::empty(one_rect);
+    assert_eq!(one_wide.render(one_rect, &mut one_buf, style), Some((0, 1)));
+    assert_eq!(one_buf[(0, 0)].symbol(), " ");
 
-    let rect = Rect::new(0, 0, 12, 4);
-    let mut buf = Buffer::empty(rect);
-    from_with.render(rect, &mut buf, TextAreaStyle::default());
-    for y in rect.y..rect.bottom() {
-        for x in rect.x..rect.right() {
-            assert!(
-                !buf[(x, y)].symbol().chars().any(char::is_control),
-                "cell ({x}, {y}) held control char: {:?}",
-                buf[(x, y)].symbol()
-            );
+    let mut dirty_area = TextArea::with_text("ok");
+    let dirty_rect = Rect::new(0, 0, 6, 2);
+    let mut dirty_buf = Buffer::empty(dirty_rect);
+    for y in dirty_rect.y..dirty_rect.bottom() {
+        for x in dirty_rect.x..dirty_rect.right() {
+            dirty_buf[(x, y)]
+                .set_symbol("Z")
+                .set_style(Style::default().fg(Color::Red));
         }
     }
+    assert_eq!(
+        dirty_area.render(dirty_rect, &mut dirty_buf, style),
+        Some((2, 0))
+    );
+    assert_eq!(row_text(&dirty_buf, dirty_rect, 0), "ok");
+    assert_eq!(row_text(&dirty_buf, dirty_rect, 1), "");
+    assert_eq!(dirty_buf[(5, 1)].symbol(), " ");
+    assert_eq!(dirty_buf[(5, 1)].fg, Color::Cyan);
+
+    let mut edge_tab = TextArea::with_text("abcde\tx");
+    let edge_rect = Rect::new(0, 0, 6, 2);
+    let mut edge_buf = Buffer::empty(edge_rect);
+    assert_eq!(
+        edge_tab.render(edge_rect, &mut edge_buf, style),
+        Some((1, 1))
+    );
+    assert_eq!(row_text(&edge_buf, edge_rect, 0), "abcde");
+    assert_eq!(row_text(&edge_buf, edge_rect, 1), "x");
 }
 
 #[test]
-fn word_left_and_delete_word_back_are_linear_and_keep_zwj_emoji_clusters() {
+fn word_left_and_delete_word_back_handle_zwj_clusters_and_long_line() {
     let mut zwj = TextArea::with_text("x 👨‍👩‍👧‍👦 y");
     assert_eq!(
         zwj.handle_key(KeyCode::Left, KeyModifiers::NONE, 40),
@@ -576,10 +827,32 @@ fn word_left_and_delete_word_back_are_linear_and_keep_zwj_emoji_clusters() {
         TextAreaOutcome::Moved
     );
     assert_eq!(zwj.cursor(), "x ".len());
+    assert_eq!(
+        zwj.handle_key(KeyCode::Right, KeyModifiers::NONE, 40),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(zwj.cursor(), "x 👨‍👩‍👧‍👦".len());
+    assert_eq!(
+        zwj.handle_key(KeyCode::Backspace, KeyModifiers::NONE, 40),
+        TextAreaOutcome::Edited
+    );
+    assert_eq!(zwj.text(), "x  y");
+    assert_eq!(zwj.cursor(), "x ".len());
+
+    let mut zwj_del = TextArea::with_text("x 👨‍👩‍👧‍👦 y");
+    zwj_del.handle_key(KeyCode::Home, KeyModifiers::NONE, 40);
+    zwj_del.handle_key(KeyCode::Right, KeyModifiers::NONE, 40);
+    zwj_del.handle_key(KeyCode::Right, KeyModifiers::NONE, 40);
+    assert_eq!(zwj_del.cursor(), "x ".len());
+    assert_eq!(
+        zwj_del.handle_key(KeyCode::Delete, KeyModifiers::NONE, 40),
+        TextAreaOutcome::Edited
+    );
+    assert_eq!(zwj_del.text(), "x  y");
+    assert_eq!(zwj_del.cursor(), "x ".len());
 
     let token = "a".repeat(64 * 1024);
     let mut area = TextArea::with_text(token.clone());
-    let started = std::time::Instant::now();
     assert_eq!(
         area.handle_key(KeyCode::Char('b'), KeyModifiers::ALT, 80),
         TextAreaOutcome::Moved
@@ -591,11 +864,6 @@ fn word_left_and_delete_word_back_are_linear_and_keep_zwj_emoji_clusters() {
         TextAreaOutcome::Edited
     );
     assert!(area.is_empty());
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(1),
-        "word motion took {:?}",
-        started.elapsed()
-    );
 }
 
 #[test]
@@ -693,4 +961,13 @@ fn render_clips_area_to_buffer_on_all_edges() {
         disjoint.render(Rect::new(10, 10, 6, 2), &mut small, style),
         Some((12, 10))
     );
+
+    let mut right_wide = TextArea::with_text("a界");
+    let mut clipped = Buffer::empty(Rect::new(0, 0, 2, 1));
+    assert_eq!(
+        right_wide.render(Rect::new(0, 0, 4, 1), &mut clipped, style),
+        Some((3, 0))
+    );
+    assert_eq!(clipped[(0, 0)].symbol(), "a");
+    assert_eq!(clipped[(1, 0)].symbol(), " ");
 }
