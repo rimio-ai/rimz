@@ -5719,7 +5719,7 @@
           "applicable": 14
         },
         "account": {
-          "supplied": 0,
+          "supplied": 1,
           "applicable": 14
         },
         "asks": {
@@ -6319,7 +6319,9 @@
               "state": "untested"
             },
             "account.signed_out_status": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "signed_out",
+              "provenance": "captured"
             },
             "account.five_hour_window": {
               "state": "untested"
