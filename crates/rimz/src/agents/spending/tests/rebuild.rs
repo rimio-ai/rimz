@@ -427,7 +427,7 @@ fn opencode_spend_distinguishes_an_unread_database_from_an_empty_store() {
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch(
         "CREATE TABLE session_v2 (id TEXT, directory TEXT);
-         CREATE TABLE session_message (session_id TEXT, data TEXT, type TEXT, time_created INTEGER);",
+         CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, data TEXT, type TEXT, time_created INTEGER);",
     ).unwrap();
     drop(conn);
     let adapter = opencode_adapter();

@@ -76,6 +76,38 @@ impl OpenCodeDb {
             .expect("OpenCode fixture message update");
     }
 
+    pub fn part(
+        &self,
+        message_id: &str,
+        session_id: &str,
+        ordinal: i64,
+        kind: &str,
+        at: i64,
+        data: &str,
+    ) {
+        self.connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS session_part (
+                    message_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    ordinal INTEGER NOT NULL,
+                    type TEXT NOT NULL,
+                    call_id TEXT,
+                    time_created INTEGER NOT NULL,
+                    time_updated INTEGER NOT NULL,
+                    data TEXT NOT NULL,
+                    PRIMARY KEY(message_id, ordinal));",
+            )
+            .expect("OpenCode fixture part schema");
+        self.connection
+            .execute(
+                "INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data)
+                 VALUES (?1, ?2, ?3, ?4, CASE WHEN ?4 = 'tool' THEN json_extract(?6, '$.id') END, ?5, ?5, ?6)",
+                params![message_id, session_id, ordinal, kind, at, data],
+            )
+            .expect("OpenCode fixture part");
+    }
+
     pub fn credential(
         &self,
         id: &str,
