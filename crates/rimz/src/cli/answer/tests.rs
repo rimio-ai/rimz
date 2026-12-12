@@ -1,7 +1,8 @@
 use super::*;
 use rimz::agents::AskKind;
-use rimz::launcher::answer::transcript_has_answer;
-use rimz::transcript::{AskOption, AskQuestion, TranscriptEntry, TranscriptKind};
+use rimz::transcript::{
+    AskOption, AskQuestion, TranscriptEntry, TranscriptKind, has_recent_answer,
+};
 
 #[test]
 fn has_answer_never_opens_expired_buckets() {
@@ -22,7 +23,7 @@ fn has_answer_never_opens_expired_buckets() {
     answer.id = Some(id.clone());
     rimz::transcript::append(&paths, &answer).unwrap();
     std::fs::create_dir(paths.transcript_dir.join("1970-01-01.jsonl")).unwrap();
-    assert!(transcript_has_answer(&paths, &id).is_ok_and(|answered| answered));
+    assert!(has_recent_answer(&paths, &id).is_ok_and(|answered| answered));
 }
 
 fn question(multi_select: bool) -> AskQuestion {

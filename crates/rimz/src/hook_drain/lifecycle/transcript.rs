@@ -291,7 +291,7 @@ pub(super) fn record_conversation(
                 let (kind, from) = origin.entry_kind_and_from();
                 let mut entry = entry_base(kind, section.text.clone());
                 entry.from = from;
-                let non_harness = !entry.is_harness();
+                let non_harness = entry.origin() != crate::transcript::EntryOrigin::Harness;
                 has_non_harness |= non_harness;
                 if let Some(message) = section.record {
                     entry.message_id = Some(message.message_id.clone());
