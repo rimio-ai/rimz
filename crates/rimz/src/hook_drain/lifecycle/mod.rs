@@ -1256,6 +1256,7 @@ mod tests {
                 &crate::ids::AgentSessionId::from("sess-1"),
                 jiff::Timestamp::now(),
             )
+            .expect("latest ask id")
             .as_ref()
             .map(crate::ids::AskId::as_str),
             Some("ask_0123456789abcdef")

@@ -384,7 +384,20 @@ impl HookOutput {
                     .and_then(|state| state.open_ask.as_ref())
                     .map(|ask| ask.id.clone())
             })
-            .or_else(|| crate::transcript::latest_ask_id_at(paths, &ctx.kind, agent_id, ctx.at));
+            .or_else(|| {
+                match crate::transcript::latest_ask_id_at(paths, &ctx.kind, agent_id, ctx.at) {
+                    Ok(id) => id,
+                    Err(err) => {
+                        tracing::debug!(
+                            kind = %ctx.kind,
+                            agent_id = %agent_id,
+                            error = %err,
+                            "could not read transcript log for latest ask id"
+                        );
+                        None
+                    }
+                }
+            });
         if ctx.require_ask_id && ask_id.is_none() {
             return None;
         }

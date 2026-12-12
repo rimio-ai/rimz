@@ -489,16 +489,15 @@ pub(crate) fn latest_ask_id_at(
     kind: &AgentKind,
     agent_id: &AgentSessionId,
     now: Timestamp,
-) -> Option<AskId> {
-    read_since(paths, recent_floor_at(now))
-        .ok()?
+) -> Result<Option<AskId>> {
+    Ok(read_since(paths, recent_floor_at(now))?
         .entries
         .into_iter()
         .rev()
         .find(|entry| {
             entry.entry == TranscriptKind::Ask && &entry.kind == kind && &entry.agent_id == agent_id
         })
-        .and_then(|entry| entry.id)
+        .and_then(|entry| entry.id))
 }
 
 pub(crate) fn latest_assistant(
