@@ -324,20 +324,21 @@ pub(super) struct PreviewEnv {
 }
 
 struct PreviewShared {
-    pending: VecDeque<PreviewRequest>,
+    pending: VecDeque<(PreviewRequest, u64)>,
     pin_queue: VecDeque<PreviewRequest>,
     pending_worktrees: VecDeque<String>,
     in_flight_key: Option<PreviewKey>,
     in_flight_seat: Option<String>,
+    in_flight_recheck: bool,
     in_flight_worktree: Option<String>,
-    completed: Vec<(PreviewKey, Option<String>, PreviewOutcome, Instant)>,
+    completed: Vec<(PreviewKey, Option<String>, PreviewOutcome, Instant, bool)>,
     completed_worktrees: Vec<(String, Option<WorktreeClass>)>,
     snapshot: Option<Arc<SidebarSnapshot>>,
     shutdown: bool,
 }
 
 type PreviewRunner =
-    Box<dyn FnMut(&PreviewRequest, Option<&SidebarSnapshot>) -> PreviewOutcome + Send>;
+    Box<dyn FnMut(&PreviewRequest, Option<&SidebarSnapshot>, u64) -> PreviewOutcome + Send>;
 type WorktreeClassifier = Box<dyn FnMut(&str) -> Option<WorktreeClass> + Send>;
 
 pub(super) fn canonical_worktree_key(name: &str) -> String {
@@ -374,6 +375,7 @@ pub(super) struct PreviewWorker {
     worktree_classifier: Option<WorktreeClassifier>,
     scheduled: Option<ScheduledPreview>,
     last_dispatched: Option<PreviewKey>,
+    next_recheck_gen: u64,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -392,21 +394,48 @@ impl PreviewWorker {
             rimz::worktree::classify_named(repo_root, &worktree_env.machine.agents.worktree, name)
                 .ok()
         }));
-        let mut effective_cache: Option<
-            Result<rimz::config::effective::LaunchAgents, (String, Option<String>)>,
-        > = None;
-        self.runner = Some(Box::new(move |req, snapshot| {
-            let effective = effective_cache.get_or_insert_with(|| {
-                rimz::config::effective::load(&env.machine, &env.project_root)
-                    .map_err(split_anyhow_error)
-            });
-            let effective = match effective {
-                Ok(effective) => effective,
-                Err((reason, detail)) => {
+        let mut machine_cache = Arc::clone(&env.machine);
+        let mut effective_cache: Option<rimz::config::effective::LaunchAgents> = None;
+        let mut last_recheck_gen = 0u64;
+        let mut last_recheck_err: Option<(String, Option<String>)> = None;
+        self.runner = Some(Box::new(move |req, snapshot, recheck_gen| {
+            if recheck_gen != 0 {
+                if recheck_gen != last_recheck_gen {
+                    last_recheck_gen = recheck_gen;
+                    last_recheck_err = None;
+                    match rimz::config::MachineConfig::load() {
+                        Ok(machine) => {
+                            machine_cache = Arc::new(machine);
+                            match rimz::config::effective::load(&machine_cache, &env.project_root) {
+                                Ok(effective) => effective_cache = Some(effective),
+                                Err(err) => {
+                                    effective_cache = None;
+                                    last_recheck_err = Some(split_anyhow_error(err));
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            effective_cache = None;
+                            last_recheck_err = Some(split_anyhow_error(err));
+                        }
+                    }
+                }
+                if let Some((reason, detail)) = &last_recheck_err {
                     return PreviewOutcome::Failed {
                         reason: reason.clone(),
                         detail: detail.clone(),
                     };
+                }
+            }
+            let effective = if let Some(effective) = effective_cache.as_ref() {
+                effective
+            } else {
+                match rimz::config::effective::load(&machine_cache, &env.project_root) {
+                    Ok(effective) => effective_cache.insert(effective),
+                    Err(err) => {
+                        let (reason, detail) = split_anyhow_error(err);
+                        return PreviewOutcome::Failed { reason, detail };
+                    }
                 }
             };
             if let Some(role) = req.seat.as_deref() {
@@ -424,7 +453,7 @@ impl PreviewWorker {
                 };
                 let ctx = PreviewContext {
                     snapshot,
-                    machine: &env.machine,
+                    machine: &machine_cache,
                     effective,
                     room: Some((&env.runtime_paths, &env.state_paths)),
                     lane: lane.as_ref(),
@@ -454,7 +483,7 @@ impl PreviewWorker {
             };
             let ctx = PreviewContext {
                 snapshot,
-                machine: &env.machine,
+                machine: &machine_cache,
                 effective,
                 room: Some((&env.runtime_paths, &env.state_paths)),
                 lane: lane.as_ref(),
@@ -476,7 +505,7 @@ impl PreviewWorker {
     pub(super) fn with_runner(
         runner: impl Fn(&PreviewRequest) -> PreviewOutcome + Send + 'static,
     ) -> Self {
-        Self::from_runners(Some(Box::new(move |req, _| runner(req))), None)
+        Self::from_runners(Some(Box::new(move |req, _, _| runner(req))), None)
     }
 
     #[cfg(test)]
@@ -521,6 +550,7 @@ impl PreviewWorker {
                 pending_worktrees: VecDeque::new(),
                 in_flight_key: None,
                 in_flight_seat: None,
+                in_flight_recheck: false,
                 in_flight_worktree: None,
                 completed: Vec::new(),
                 completed_worktrees: Vec::new(),
@@ -535,6 +565,7 @@ impl PreviewWorker {
             worktree_classifier,
             scheduled: None,
             last_dispatched: None,
+            next_recheck_gen: 0,
             handle: None,
         }
     }
@@ -557,7 +588,7 @@ impl PreviewWorker {
         let shared = Arc::clone(&self.shared);
         enum WorkerJob {
             Worktree(String),
-            Preview(PreviewRequest, Option<Arc<SidebarSnapshot>>),
+            Preview(PreviewRequest, Option<Arc<SidebarSnapshot>>, u64),
         }
         match std::thread::Builder::new()
             .name("rimz-palette-preview".to_owned())
@@ -574,14 +605,15 @@ impl PreviewWorker {
                                 guard.in_flight_worktree = Some(name.clone());
                                 break WorkerJob::Worktree(name);
                             }
-                            if let Some(req) = guard
+                            if let Some((req, recheck_gen)) = guard
                                 .pending
                                 .pop_front()
-                                .or_else(|| guard.pin_queue.pop_front())
+                                .or_else(|| guard.pin_queue.pop_front().map(|req| (req, 0)))
                             {
                                 guard.in_flight_key = Some(req.key.clone());
                                 guard.in_flight_seat = req.seat.clone();
-                                break WorkerJob::Preview(req, guard.snapshot.clone());
+                                guard.in_flight_recheck = recheck_gen != 0;
+                                break WorkerJob::Preview(req, guard.snapshot.clone(), recheck_gen);
                             }
                             guard = cvar.wait(guard).unwrap_or_else(|err| err.into_inner());
                         }
@@ -593,9 +625,9 @@ impl PreviewWorker {
                             guard.in_flight_worktree = None;
                             guard.completed_worktrees.push((name, class));
                         }
-                        WorkerJob::Preview(req, snapshot) => {
+                        WorkerJob::Preview(req, snapshot, recheck_gen) => {
                             let outcome = match runner.as_mut() {
-                                Some(run) => run(&req, snapshot.as_deref()),
+                                Some(run) => run(&req, snapshot.as_deref(), recheck_gen),
                                 None => PreviewOutcome::Failed {
                                     reason: "preview worker unavailable".to_owned(),
                                     detail: None,
@@ -605,9 +637,20 @@ impl PreviewWorker {
                             let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
                             guard.in_flight_key = None;
                             guard.in_flight_seat = None;
-                            guard
-                                .completed
-                                .push((req.key, req.seat, outcome, resolved_at));
+                            guard.in_flight_recheck = false;
+                            let superseded_by_recheck = recheck_gen == 0
+                                && guard.pending.iter().any(|(p, pending_gen)| {
+                                    *pending_gen != 0 && p.key == req.key && p.seat == req.seat
+                                });
+                            if !superseded_by_recheck {
+                                guard.completed.push((
+                                    req.key,
+                                    req.seat,
+                                    outcome,
+                                    resolved_at,
+                                    recheck_gen != 0,
+                                ));
+                            }
                         }
                     }
                 }
@@ -644,9 +687,11 @@ impl PreviewWorker {
             let completed = guard
                 .completed
                 .iter()
-                .any(|(done_key, done_seat, _, _)| done_key == &req.key && done_seat == &req.seat);
+                .any(|(done_key, done_seat, _, _, _)| {
+                    done_key == &req.key && done_seat == &req.seat
+                });
             if !in_flight && !completed {
-                guard.pending.push_back(req);
+                guard.pending.push_back((req, 0));
                 pushed = true;
             }
         }
@@ -695,7 +740,7 @@ impl PreviewWorker {
         } else {
             let (lock, _) = &*self.shared;
             let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-            guard.pending.retain(|p| p.key == key);
+            guard.pending.retain(|(p, _)| p.key == key);
             self.scheduled = Some(ScheduledPreview {
                 key,
                 requests,
@@ -706,10 +751,14 @@ impl PreviewWorker {
 
     #[cfg(test)]
     pub(super) fn request_immediate(&mut self, req: PreviewRequest) -> bool {
-        self.request_immediate_batch(vec![req])
+        self.dispatch_immediate_batch(vec![req], false)
     }
 
     pub(super) fn request_immediate_batch(&mut self, requests: Vec<PreviewRequest>) -> bool {
+        self.dispatch_immediate_batch(requests, true)
+    }
+
+    fn dispatch_immediate_batch(&mut self, requests: Vec<PreviewRequest>, recheck: bool) -> bool {
         self.scheduled = None;
         let Some(key) = requests.first().map(|req| req.key.clone()) else {
             return false;
@@ -717,26 +766,46 @@ impl PreviewWorker {
         if !self.ensure_started() {
             return false;
         }
+        let recheck_gen = if recheck {
+            self.next_recheck_gen = self.next_recheck_gen.wrapping_add(1).max(1);
+            self.next_recheck_gen
+        } else {
+            0
+        };
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-        guard.pending.retain(|p| p.key == key);
+        guard
+            .pending
+            .retain(|(p, pending_gen)| p.key == key && (!recheck || *pending_gen != 0));
         let mut pushed = false;
         for req in requests {
             guard
                 .pin_queue
                 .retain(|queued| queued.key != req.key || queued.seat != req.seat);
-            let in_flight =
-                guard.in_flight_key.as_ref() == Some(&req.key) && guard.in_flight_seat == req.seat;
-            let already_pending = guard
-                .pending
-                .iter()
-                .any(|p| p.key == req.key && p.seat == req.seat);
-            let already_completed = guard
-                .completed
-                .iter()
-                .any(|(done_key, done_seat, _, _)| done_key == &req.key && done_seat == &req.seat);
+            if recheck {
+                guard
+                    .completed
+                    .retain(|(done_key, done_seat, _, _, done_rechecked)| {
+                        done_key != &req.key || done_seat != &req.seat || *done_rechecked
+                    });
+            }
+            let in_flight = guard.in_flight_key.as_ref() == Some(&req.key)
+                && guard.in_flight_seat == req.seat
+                && (!recheck || guard.in_flight_recheck);
+            let already_pending = guard.pending.iter().any(|(p, pending_gen)| {
+                p.key == req.key && p.seat == req.seat && (!recheck || *pending_gen != 0)
+            });
+            let already_completed =
+                guard
+                    .completed
+                    .iter()
+                    .any(|(done_key, done_seat, _, _, done_rechecked)| {
+                        done_key == &req.key
+                            && done_seat == &req.seat
+                            && (!recheck || *done_rechecked)
+                    });
             if !in_flight && !already_pending && !already_completed {
-                guard.pending.push_back(req);
+                guard.pending.push_back((req, recheck_gen));
                 pushed = true;
             }
         }
@@ -802,7 +871,7 @@ impl PreviewWorker {
                 changed = true;
             }
         }
-        for (key, seat, outcome, resolved_at) in completed {
+        for (key, seat, outcome, resolved_at, _) in completed {
             if let Some(scheduled) = self
                 .scheduled
                 .as_mut()
@@ -869,14 +938,17 @@ impl PreviewWorker {
                 || guard
                     .pending
                     .iter()
-                    .any(|queued| queued.key == req.key && queued.seat == req.seat)
+                    .any(|(queued, _)| queued.key == req.key && queued.seat == req.seat)
                 || guard
                     .pin_queue
                     .iter()
                     .any(|queued| queued.key == req.key && queued.seat == req.seat)
-                || guard.completed.iter().any(|(done_key, done_seat, _, _)| {
-                    done_key == &req.key && done_seat == &req.seat
-                });
+                || guard
+                    .completed
+                    .iter()
+                    .any(|(done_key, done_seat, _, _, _)| {
+                        done_key == &req.key && done_seat == &req.seat
+                    });
             if !tracked {
                 if self
                     .scheduled
