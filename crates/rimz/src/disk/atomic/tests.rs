@@ -764,3 +764,105 @@ fn create_temp_file_refuses_existing_file_and_symlink() {
         0o644
     );
 }
+
+#[test]
+fn json_flush_io_error_maps_to_atomic_io_not_json() {
+    if std::env::var_os("RIMZ_TEST_JSON_FLUSH_IO").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "disk::atomic::tests::json_flush_io_error_maps_to_atomic_io_not_json",
+                "--nocapture",
+            ])
+            .env("RIMZ_TEST_JSON_FLUSH_IO", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    struct RestoreFsize {
+        soft: nix::libc::rlim_t,
+        hard: nix::libc::rlim_t,
+    }
+
+    impl Drop for RestoreFsize {
+        fn drop(&mut self) {
+            let _ = nix::sys::resource::setrlimit(
+                nix::sys::resource::Resource::RLIMIT_FSIZE,
+                self.soft,
+                self.hard,
+            );
+        }
+    }
+
+    signal_hook::flag::register(
+        signal_hook::consts::SIGXFSZ,
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    )
+    .unwrap();
+    let dir = tempdir().unwrap();
+    let (soft, hard) =
+        nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_FSIZE).unwrap();
+    let restore = RestoreFsize { soft, hard };
+    nix::sys::resource::setrlimit(
+        nix::sys::resource::Resource::RLIMIT_FSIZE,
+        4096.min(hard),
+        hard,
+    )
+    .unwrap();
+
+    let payload = vec!["x".repeat(64); 512];
+
+    let target = dir.path().join("large.json");
+    let err = write_temp_then_rename(&target, &payload).unwrap_err();
+    assert!(
+        matches!(err, AtomicErr::Io { .. }),
+        "expected AtomicErr::Io from write_temp_then_rename, got {err:?}"
+    );
+
+    let checkpoint = dir.path().join("checkpoint.json");
+    let err = write_checkpoint(&checkpoint, &payload).unwrap_err();
+    assert!(
+        matches!(err, AtomicErr::Io { .. }),
+        "expected AtomicErr::Io from write_checkpoint, got {err:?}"
+    );
+
+    drop(restore);
+    dir.close().unwrap();
+}
+
+#[test]
+fn json_serialize_error_stays_atomic_json() {
+    struct FailingJson;
+
+    impl serde::Serialize for FailingJson {
+        fn serialize<S>(&self, _serializer: S) -> std::result::Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            Err(serde::ser::Error::custom("cannot serialize"))
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let target = dir.path().join("broken.json");
+    let err = write_temp_then_rename(&target, &FailingJson).unwrap_err();
+    assert!(
+        matches!(err, AtomicErr::Json(_)),
+        "expected AtomicErr::Json from write_temp_then_rename, got {err:?}"
+    );
+
+    let checkpoint = dir.path().join("checkpoint.json");
+    let err = write_checkpoint(&checkpoint, &FailingJson).unwrap_err();
+    assert!(
+        matches!(err, AtomicErr::Json(_)),
+        "expected AtomicErr::Json from write_checkpoint, got {err:?}"
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}

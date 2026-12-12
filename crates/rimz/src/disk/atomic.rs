@@ -282,7 +282,7 @@ pub fn write_temp_then_rename_cache_compact<T: Serialize>(path: &Path, value: &T
 pub(crate) fn write_checkpoint<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let publish = publish_temp_existing(path, Fsync::Skip, |tmp| {
         write_temp_file(tmp, Fsync::Skip, None, |writer| {
-            serde_json::to_writer(&mut *writer, value)?;
+            serde_json::to_writer(&mut *writer, value).map_err(map_json_err(tmp))?;
             writer.write_all(b"\n").map_err(AtomicErr::io(tmp))
         })
     });
@@ -298,6 +298,16 @@ enum JsonStyle {
     Compact,
 }
 
+fn map_json_err(path: &Path) -> impl FnOnce(serde_json::Error) -> AtomicErr + '_ {
+    move |err| {
+        if err.is_io() {
+            AtomicErr::io(path)(io::Error::from(err))
+        } else {
+            AtomicErr::Json(err)
+        }
+    }
+}
+
 fn write_temp_then_rename_with<T: Serialize>(
     path: &Path,
     value: &T,
@@ -307,9 +317,10 @@ fn write_temp_then_rename_with<T: Serialize>(
 ) -> Result<()> {
     replace_whole_file(path, fsync, mode, |writer, tmp| {
         match style {
-            JsonStyle::Pretty => serde_json::to_writer_pretty(&mut *writer, value)?,
-            JsonStyle::Compact => serde_json::to_writer(&mut *writer, value)?,
+            JsonStyle::Pretty => serde_json::to_writer_pretty(&mut *writer, value),
+            JsonStyle::Compact => serde_json::to_writer(&mut *writer, value),
         }
+        .map_err(map_json_err(tmp))?;
         writer.write_all(b"\n").map_err(AtomicErr::io(tmp))
     })
 }
