@@ -1635,7 +1635,7 @@ impl PaletteState {
         if draft.block.is_some() {
             return None;
         }
-        let mut action = draft.action?;
+        let action = draft.action?;
         if action.effect != Effect::Launch {
             return None;
         }
@@ -1674,7 +1674,6 @@ impl PaletteState {
             }
         };
         let setup = self.launch.ready()?;
-        absolutize_prompt_file_flags(&mut action.args, &setup.root);
         match &mut spec {
             PlanSpec::Agent { explain_argv } => {
                 absolutize_prompt_file_flags(explain_argv, &setup.root);
