@@ -3,6 +3,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 
 use super::*;
+use crate::agents::context::reading::{ContextReading, Occupancy, OccupancyMeasure};
 use crate::agents::{AgentState, AgentStatus};
 use crate::ids::{AgentKind, MessageId, MuxName, PaneId, WorkspaceId};
 
@@ -1190,9 +1191,9 @@ fn auto_compact_triggers_from_supported_context_readings() {
     let mut windowless_pct = agent("s4", None);
     let mut ctx = crate::agents::AgentContext::new("grok", Timestamp::UNIX_EPOCH);
     ctx.tokens = Some(crate::agents::AgentTokenUsage::from_reading(
-        crate::agents::context::reading::ContextReading::occupancy_only(
-            crate::agents::context::reading::Occupancy::percent(69.9).unwrap(),
-            crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+        ContextReading::occupancy_only(
+            Occupancy::percent(69.9).unwrap(),
+            OccupancyMeasure::ProviderFigure,
             Timestamp::UNIX_EPOCH,
         ),
     ));
@@ -1201,9 +1202,9 @@ fn auto_compact_triggers_from_supported_context_readings() {
     assert!(!AutoCompact::Tokens(1).triggered(&windowless_pct));
     let mut ctx_at = crate::agents::AgentContext::new("grok", Timestamp::UNIX_EPOCH);
     ctx_at.tokens = Some(crate::agents::AgentTokenUsage::from_reading(
-        crate::agents::context::reading::ContextReading::occupancy_only(
-            crate::agents::context::reading::Occupancy::percent(70.1).unwrap(),
-            crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+        ContextReading::occupancy_only(
+            Occupancy::percent(70.1).unwrap(),
+            OccupancyMeasure::ProviderFigure,
             Timestamp::UNIX_EPOCH,
         ),
     ));

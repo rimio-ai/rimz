@@ -2110,3 +2110,37 @@ fn apply_observation_marks_provider_and_call_and_preserves_newer_hook_reading() 
     assert_eq!(tokens.current_usage, None);
     assert_eq!(tokens.reading_observed_at, Some(t(50)));
 }
+
+#[test]
+fn rejected_older_observed_frame_leaves_sidecar_window_unchanged() {
+    let (_dir, runtime) = runtime();
+    let t = |secs: i64| Timestamp::from_second(1_700_000_000 + secs).unwrap();
+
+    let mut newer = AgentContext::new("pi", t(20));
+    newer.tokens = Some(AgentTokenUsage {
+        context_window_size: Some(200_000),
+        current_usage: Some(current_usage(20_000, 100, 0, 80_000)),
+        ..AgentTokenUsage::default()
+    });
+    assert!(merge_observed(&runtime, "pi", "sess-a1", newer).unwrap());
+
+    let mut older = AgentContext::new("pi", t(10));
+    older.tokens = Some(AgentTokenUsage {
+        context_window_size: Some(100_000),
+        current_usage: Some(current_usage(2_000, 50, 0, 8_000)),
+        ..AgentTokenUsage::default()
+    });
+    assert!(!merge_observed(&runtime, "pi", "sess-a1", older).unwrap());
+
+    let stored = read_one(&runtime, "pi", "sess-a1").unwrap();
+    let tokens = stored.context.tokens.as_ref().unwrap();
+    assert_eq!(tokens.context_window_size, Some(200_000));
+    assert_eq!(
+        tokens
+            .reading()
+            .and_then(|reading| reading.occupancy_tokens()),
+        Some(100_000)
+    );
+    assert_eq!(tokens.reading_observed_at, Some(t(20)));
+    assert_eq!(stored.context.observed_at, t(20));
+}

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
 use crate::agent_activity::{self, ToolRun};
-use crate::agents::context::reading::{CallSplit, ContextFill, ReadingShapeMarker};
+use crate::agents::context::reading::{ContextFill, ReadingShapeMarker};
 use crate::agents::context::record::AgentContextRecord;
 use crate::agents::context::{AgentContext, AgentTurnError, TurnSettleOutcome};
 use crate::agents::definition::{AgentDefinition, LocalSessionDiscovery, PermissionMode};
@@ -1150,19 +1150,8 @@ fn project_checkpoint(
     let card = row.and_then(SidebarRow::as_agent);
     let compaction_meter = row.map(|row| row.context_meter(ContextMeterScale::Compaction));
     let window_meter = row.map(|row| row.context_meter(ContextMeterScale::Window));
-    let context_fill = card.and_then(AgentCard::context_fill);
+    let context_fill = row.and_then(SidebarRow::context_fill);
     let call_split = card.and_then(AgentCard::call_split);
-    debug_assert_eq!(
-        call_split.map(|split| (
-            split.fresh_input,
-            split.cache_write,
-            split.cache_read,
-            split.output,
-        )),
-        context_fill
-            .and_then(ContextFill::call)
-            .map(CallSplit::normalized_parts),
-    );
     let reading_shape = card.and_then(|card| {
         let joined = card.context_reading()?;
         if joined.is_sidecar() {
@@ -1468,8 +1457,7 @@ fn project_checkpoint(
                 })
             }),
         post_compaction_estimate: card.and_then(|card| {
-            let total_tokens = card
-                .context_fill()
+            let total_tokens = context_fill
                 .filter(|fill| fill.is_estimate())
                 .and_then(crate::agents::context::reading::ContextFill::tokens)?;
             let estimated_percent_bps = compaction_meter
@@ -1506,7 +1494,7 @@ fn project_checkpoint(
         }),
         cost_usd_micros: card.and_then(AgentCard::cost_usd).and_then(usd_to_micros),
         default_context_window: (!agent_reported_window)
-            .then(|| card.and_then(|card| card.usage.context_window))
+            .then(|| row.and_then(SidebarRow::context_window))
             .flatten(),
         prompt_cache_clock: card
             .and_then(|card| card.cache)

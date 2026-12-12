@@ -1,4 +1,5 @@
 use super::*;
+use crate::agents::context::reading::{ContextFill, RetiredReading};
 use crate::agents::{ParkDemotion, TurnSettle};
 
 #[test]
@@ -998,14 +999,8 @@ fn post_compaction_sidecar_estimate_feeds_thresholds_only_during_the_fold_gap() 
         agent.usage.total_tokens = fold_total;
         agent.usage.context_pct = fold_pct;
         let fill = agent.context_fill();
-        assert_eq!(
-            fill.and_then(crate::agents::context::reading::ContextFill::tokens),
-            expected_tokens
-        );
-        assert_eq!(
-            fill.and_then(crate::agents::context::reading::ContextFill::display_percent),
-            expected_pct
-        );
+        assert_eq!(fill.and_then(ContextFill::tokens), expected_tokens);
+        assert_eq!(fill.and_then(ContextFill::display_percent), expected_pct);
         assert_eq!(fill.filter(|fill| fill.is_measured()), None);
         assert_eq!(
             agent.usage.total_tokens, fold_total,
@@ -1046,9 +1041,7 @@ fn context_join_withholds_placeholder_percents_until_a_sidecar_token_reading() {
         agent.attach_context(Some(context.clone()));
         assert_eq!(agent.context, Some(context.clone()));
         assert_eq!(
-            agent
-                .context_fill()
-                .and_then(crate::agents::context::reading::ContextFill::exact_percent),
+            agent.context_fill().and_then(ContextFill::exact_percent),
             Some(3.0)
         );
         assert!(agent.compacted_unmeasured);
@@ -1058,9 +1051,7 @@ fn context_join_withholds_placeholder_percents_until_a_sidecar_token_reading() {
         agent.attach_context(Some(context.clone()));
         assert_eq!(agent.context, Some(context));
         assert_eq!(
-            agent
-                .context_fill()
-                .and_then(crate::agents::context::reading::ContextFill::exact_percent),
+            agent.context_fill().and_then(ContextFill::exact_percent),
             Some(f64::from(percent))
         );
         agent.compacted_unmeasured = true;
@@ -1103,12 +1094,7 @@ fn context_join_withholds_the_window_a_compaction_retired() {
             ..Default::default()
         })
     );
-    assert_eq!(
-        agent
-            .context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::tokens),
-        None
-    );
+    assert_eq!(agent.context_fill().and_then(ContextFill::tokens), None);
 
     agent.attach_context(Some(sidecar(6_000)));
     assert_eq!(agent.context, Some(sidecar(6_000)));
@@ -1136,7 +1122,7 @@ fn context_join_withholds_the_window_a_compaction_retired() {
     }
     let mut two_fact = test_agent(AgentStatus::Idle, 1_000);
     two_fact.kind = AgentKind::new_unchecked("antigravity");
-    two_fact.retired_reading = Some(crate::agents::context::reading::RetiredReading {
+    two_fact.retired_reading = RetiredReadings::from_one(RetiredReading {
         occupancy_tokens: Some(85_000),
         occupancy_pct: None,
         call: Some(crate::agents::AgentCurrentUsage {
@@ -1151,7 +1137,7 @@ fn context_join_withholds_the_window_a_compaction_retired() {
         two_fact
             .context_fill()
             .filter(|fill| fill.is_measured())
-            .and_then(crate::agents::context::reading::ContextFill::tokens),
+            .and_then(ContextFill::tokens),
         Some(18_000)
     );
     assert_eq!(
@@ -1191,7 +1177,7 @@ fn context_join_split_sum_saturates_past_u64_max() {
         agent
             .context_fill()
             .filter(|fill| fill.is_measured())
-            .and_then(crate::agents::context::reading::ContextFill::tokens),
+            .and_then(ContextFill::tokens),
         Some(1)
     );
 }
@@ -1317,11 +1303,14 @@ fn windowless_percent_only_sidecar_keeps_percentage_and_withholds_in_gap_or_reti
     );
 
     let mut retired_agent = AgentState::stub("grok", "s-grok-retired", AgentStatus::Idle);
-    retired_agent.retired_reading = RetiredReading::from_reading(ContextReading::occupancy_only(
-        Occupancy::percent_u8(42),
-        OccupancyMeasure::ProviderFigure,
-        t0,
-    ));
+    retired_agent.retired_reading = RetiredReadings::from_one(
+        RetiredReading::from_reading(ContextReading::occupancy_only(
+            Occupancy::percent_u8(42),
+            OccupancyMeasure::ProviderFigure,
+            t0,
+        ))
+        .unwrap(),
+    );
     retired_agent.context = Some(sidecar.context.clone());
     assert_eq!(retired_agent.joined_context_reading(), None);
     retired_agent.attach_context(Some(sidecar.context.clone()));
@@ -1425,7 +1414,7 @@ fn join_keeps_paired_antigravity_call_rejects_provider_figure_and_withholds_reti
     retired_agent
         .usage
         .write_reading(ContextReading::from_call(d_split, t));
-    retired_agent.retired_reading = Some(RetiredReading {
+    retired_agent.retired_reading = RetiredReadings::from_one(RetiredReading {
         occupancy_tokens: Some(99_000),
         occupancy_pct: None,
         call: Some(d_split.to_current_usage()),

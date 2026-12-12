@@ -1784,22 +1784,55 @@ fn context_reading_constructors_enforce_r1_checked_sum_and_exact_percent() {
     );
 
     let mut slot = None;
-    assert!(!ReadingUpdate::Keep.apply(&mut slot));
-    assert!(!ReadingUpdate::Clear.apply(&mut slot));
-    assert!(ReadingUpdate::Replace(agy).apply(&mut slot));
+    let mut fence = None;
+    assert_eq!(
+        ReadingUpdate::Keep.apply(&mut slot, &mut fence),
+        reading::ReadingUpdateOutcome::Unchanged
+    );
+    assert_eq!(
+        ReadingUpdate::ClearAt(t(10)).apply(&mut slot, &mut fence),
+        reading::ReadingUpdateOutcome::Applied
+    );
+    assert_eq!(fence, Some(t(10)));
+    assert_eq!(
+        ReadingUpdate::ClearAt(t(10)).apply(&mut slot, &mut fence),
+        reading::ReadingUpdateOutcome::Unchanged
+    );
+    assert_eq!(
+        ReadingUpdate::Replace(agy).apply(&mut slot, &mut fence),
+        reading::ReadingUpdateOutcome::Applied
+    );
     assert_eq!(slot, Some(agy));
-    assert!(!ReadingUpdate::Replace(zero_reading).apply(&mut slot));
+    assert_eq!(
+        ReadingUpdate::Replace(zero_reading).apply(&mut slot, &mut fence),
+        reading::ReadingUpdateOutcome::Rejected
+    );
     assert_eq!(slot, Some(agy));
     let tie = ContextReading::occupancy_only(
         Occupancy::tokens(9_000),
         OccupancyMeasure::ProviderFigure,
         t(10),
     );
-    assert!(ReadingUpdate::Replace(tie).apply(&mut slot));
+    assert_eq!(
+        ReadingUpdate::Replace(tie).apply(&mut slot, &mut fence),
+        reading::ReadingUpdateOutcome::Applied
+    );
     assert_eq!(slot, Some(tie));
-    assert!(!ReadingUpdate::Replace(tie).apply(&mut slot));
-    assert!(ReadingUpdate::Clear.apply(&mut slot));
+    assert_eq!(
+        ReadingUpdate::Replace(tie).apply(&mut slot, &mut fence),
+        reading::ReadingUpdateOutcome::Unchanged
+    );
+    assert_eq!(
+        ReadingUpdate::ClearAt(t(9)).apply(&mut slot, &mut fence),
+        reading::ReadingUpdateOutcome::Rejected
+    );
+    assert_eq!(slot, Some(tie));
+    assert_eq!(
+        ReadingUpdate::ClearAt(t(10)).apply(&mut slot, &mut fence),
+        reading::ReadingUpdateOutcome::Applied
+    );
     assert_eq!(slot, None);
+    assert_eq!(fence, Some(t(10)));
 }
 
 #[test]
@@ -2024,29 +2057,37 @@ fn agent_token_usage_reading_round_trip_and_older_binary_compat() {
     assert_eq!(output_only.decode_reading(t(45)), DecodedReading::default());
 
     let mut slot = agy.clone();
-    assert!(!slot.apply_reading_update(ReadingUpdate::Keep));
-    assert!(
-        !slot.apply_reading_update(ReadingUpdate::Replace(ContextReading::occupancy_only(
+    assert_eq!(
+        slot.apply_reading_update(ReadingUpdate::Keep),
+        reading::ReadingUpdateOutcome::Unchanged
+    );
+    assert_eq!(
+        slot.apply_reading_update(ReadingUpdate::Replace(ContextReading::occupancy_only(
             Occupancy::tokens(1),
             OccupancyMeasure::ProviderFigure,
             t(5),
-        )))
+        ))),
+        reading::ReadingUpdateOutcome::Rejected
     );
     assert_eq!(
         slot.reading_shape,
         Some(ReadingShapeMarker::ProviderAndCall)
     );
-    assert!(
+    assert_eq!(
         slot.apply_reading_update(ReadingUpdate::Replace(ContextReading::occupancy_only(
             Occupancy::tokens(9_000),
             OccupancyMeasure::ProviderFigure,
             t(10),
-        )))
+        ))),
+        reading::ReadingUpdateOutcome::Applied
     );
     assert_eq!(slot.current_usage, None);
     assert_eq!(slot.current_context_tokens, Some(9_000));
     assert_eq!(slot.context_window_size, Some(1_048_576));
-    assert!(slot.apply_reading_update(ReadingUpdate::Clear));
+    assert_eq!(
+        slot.apply_reading_update(ReadingUpdate::ClearAt(t(10))),
+        reading::ReadingUpdateOutcome::Applied
+    );
     assert_eq!(slot.reading(), None);
     assert_eq!(slot.context_window_size, Some(1_048_576));
 }
@@ -2336,7 +2377,7 @@ fn legacy_usage_shim_maps_lifecycle_mod_and_local_channels() {
         ..Default::default()
     };
     let claude_reading =
-        normalize_usage_with_shim("claude", ReadingChannel::Lifecycle, &mut claude, t);
+        normalize_usage_with_shim("claude", ReadingChannel::Lifecycle, &mut claude);
     assert_eq!(claude_reading, Some(ContextReading::from_call(call, t)));
     assert_eq!(claude.reading_shape, Some(ReadingShapeMarker::Call));
     assert_eq!(claude.total_tokens, Some(5_700));
@@ -2351,8 +2392,9 @@ fn legacy_usage_shim_maps_lifecycle_mod_and_local_channels() {
     };
     assert_eq!(
         legacy_usage_shim("codex", ReadingChannel::Lifecycle, &codex_estimate, t),
-        Some(ContextReading::post_compaction_estimate(
+        Some(ContextReading::occupancy_only(
             Occupancy::tokens(19_359),
+            OccupancyMeasure::ProviderFigure,
             t,
         ))
     );
@@ -2379,7 +2421,7 @@ fn legacy_usage_shim_maps_lifecycle_mod_and_local_channels() {
         ..Default::default()
     };
     assert_eq!(
-        normalize_usage_with_shim("kiro", ReadingChannel::Local, &mut kiro_local, t),
+        normalize_usage_with_shim("kiro", ReadingChannel::Local, &mut kiro_local),
         Some(ContextReading::occupancy_only(
             Occupancy::percent_u8(18),
             OccupancyMeasure::ProviderFigure,
@@ -2397,7 +2439,7 @@ fn legacy_usage_shim_maps_lifecycle_mod_and_local_channels() {
         ..Default::default()
     };
     assert_eq!(
-        normalize_usage_with_shim("copilot", ReadingChannel::Lifecycle, &mut copilot_child, t),
+        normalize_usage_with_shim("copilot", ReadingChannel::Lifecycle, &mut copilot_child),
         None
     );
     assert_eq!(copilot_child.run_total_tokens, Some(22_116));
@@ -2408,7 +2450,7 @@ fn legacy_usage_shim_maps_lifecycle_mod_and_local_channels() {
 fn context_fill_floors_ratio_and_scopes_percentage_windows() {
     use reading::{
         CallSplit, ContextFill, ContextReading, Occupancy, OccupancyMeasure, ReadingBasis,
-        join_context_readings,
+        RetiredReadings, join_context_readings,
     };
 
     let t = Timestamp::from_second(1_700_000_000).unwrap();
@@ -2418,7 +2460,8 @@ fn context_fill_floors_ratio_and_scopes_percentage_windows() {
         call, t,
     )));
     let usage = crate::agents::AgentUsageSummary::default();
-    let joined = join_context_readings(Some(&ctx), &usage, None, false).unwrap();
+    let joined =
+        join_context_readings(Some(&ctx), &usage, RetiredReadings::default(), false).unwrap();
 
     let fill = ContextFill::from_joined(joined, Some(272_000), None, None).unwrap();
     assert_eq!(fill.basis(), ReadingBasis::Measured);
@@ -2453,7 +2496,8 @@ fn context_fill_floors_ratio_and_scopes_percentage_windows() {
     );
     let mut pct_ctx = AgentContext::new("grok", t);
     pct_ctx.tokens = Some(AgentTokenUsage::from_reading(pct_only));
-    let pct_joined = join_context_readings(Some(&pct_ctx), &usage, None, false).unwrap();
+    let pct_joined =
+        join_context_readings(Some(&pct_ctx), &usage, RetiredReadings::default(), false).unwrap();
     let windowless_pct =
         ContextFill::from_joined(pct_joined, None, Some(500_000), Some(200_000)).unwrap();
     assert_eq!(windowless_pct.tokens(), None);
@@ -2477,7 +2521,8 @@ fn context_fill_floors_ratio_and_scopes_percentage_windows() {
         context_window: Some(500_000),
         ..Default::default()
     };
-    let durable_joined = join_context_readings(None, &durable_int_pct, None, false).unwrap();
+    let durable_joined =
+        join_context_readings(None, &durable_int_pct, RetiredReadings::default(), false).unwrap();
     let durable_fill =
         ContextFill::from_joined(durable_joined, Some(1_000_000), Some(500_000), None).unwrap();
     assert_eq!(durable_fill.window(), Some(500_000));
@@ -2522,5 +2567,278 @@ fn context_fill_floors_ratio_and_scopes_percentage_windows() {
             Some(200_000),
         )
         .is_nonzero()
+    );
+}
+
+#[test]
+fn reading_update_clear_at_respects_reading_order_and_equal_time_rule() {
+    use reading::{ContextReading, Occupancy, OccupancyMeasure, ReadingUpdate};
+
+    let t1 = Timestamp::from_second(1_700_000_010).unwrap();
+    let t2 = Timestamp::from_second(1_700_000_020).unwrap();
+    let t3 = Timestamp::from_second(1_700_000_030).unwrap();
+    let reading = ContextReading::occupancy_only(
+        Occupancy::tokens(42_000),
+        OccupancyMeasure::ProviderFigure,
+        t2,
+    );
+
+    let mut older = Some(reading);
+    let mut older_fence = Some(t2);
+    assert_eq!(
+        ReadingUpdate::ClearAt(t1).apply(&mut older, &mut older_fence),
+        reading::ReadingUpdateOutcome::Rejected
+    );
+    assert_eq!(older, Some(reading));
+    assert_eq!(older_fence, Some(t2));
+
+    let mut equal = Some(reading);
+    let mut equal_fence = Some(t2);
+    assert_eq!(
+        ReadingUpdate::ClearAt(t2).apply(&mut equal, &mut equal_fence),
+        reading::ReadingUpdateOutcome::Applied
+    );
+    assert_eq!(equal, None);
+    assert_eq!(equal_fence, Some(t2));
+
+    let mut newer = Some(reading);
+    let mut newer_fence = Some(t2);
+    assert_eq!(
+        ReadingUpdate::ClearAt(t3).apply(&mut newer, &mut newer_fence),
+        reading::ReadingUpdateOutcome::Applied
+    );
+    assert_eq!(newer, None);
+    assert_eq!(newer_fence, Some(t3));
+}
+
+#[test]
+fn companion_percent_round_trips_additively_on_sidecar_rail() {
+    use reading::{ContextReading, Occupancy, OccupancyMeasure};
+
+    #[derive(serde::Deserialize)]
+    struct LegacyTokenUsage {
+        #[serde(default)]
+        context_window_size: Option<u64>,
+        #[serde(default)]
+        used_percentage: Option<u8>,
+        #[serde(default)]
+        current_context_tokens: Option<u64>,
+    }
+
+    let t = Timestamp::from_second(1_700_000_000).unwrap();
+    let reading = ContextReading::occupancy_only(
+        Occupancy::tokens(70_000),
+        OccupancyMeasure::ProviderFigure,
+        t,
+    )
+    .with_companion_percent(70.5);
+    let marked = AgentTokenUsage::from_reading(reading);
+    let wire = serde_json::to_value(&marked).unwrap();
+    assert_eq!(wire["reading_shape"], "occupancy_provider_figure");
+    assert_eq!(wire["current_context_tokens"], 70_000);
+    assert_eq!(wire["used_percentage"], 71);
+    assert_eq!(wire["used_percentage_exact"], 70.5);
+    assert!(wire.get("context_window_size").is_none());
+
+    let legacy: LegacyTokenUsage = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(legacy.current_context_tokens, Some(70_000));
+    assert_eq!(legacy.used_percentage, Some(71));
+    assert_eq!(legacy.context_window_size, None);
+
+    let decoded: AgentTokenUsage = serde_json::from_value(wire).unwrap();
+    assert_eq!(decoded, marked);
+    assert_eq!(decoded.decode_reading(t).reading, Some(reading));
+
+    let trunk_windowless: AgentTokenUsage = serde_json::from_value(serde_json::json!({
+        "current_context_tokens": 70_000,
+        "used_percentage": 70,
+    }))
+    .unwrap();
+    let trunk_reading = trunk_windowless.decode_reading(t).reading.unwrap();
+    assert_eq!(trunk_reading.occupancy_tokens(), Some(70_000));
+    assert_eq!(trunk_reading.companion_percent(), Some(70.0));
+
+    let trunk_windowed: AgentTokenUsage = serde_json::from_value(serde_json::json!({
+        "current_context_tokens": 70_000,
+        "used_percentage": 70,
+        "context_window_size": 200_000,
+    }))
+    .unwrap();
+    assert_eq!(
+        trunk_windowed
+            .decode_reading(t)
+            .reading
+            .unwrap()
+            .companion_percent(),
+        None
+    );
+}
+
+#[test]
+fn sidecar_clear_keeps_time_fence_and_decodes_as_no_reading() {
+    use reading::{ContextReading, DecodedReading, Occupancy, OccupancyMeasure, ReadingUpdate};
+    use record::AgentContextRecord;
+
+    let t = |secs: i64| Timestamp::from_second(1_700_000_000 + secs).unwrap();
+    let reading_10 = ContextReading::occupancy_only(
+        Occupancy::tokens(40_000),
+        OccupancyMeasure::ProviderFigure,
+        t(10),
+    );
+    let reading_20 = ContextReading::occupancy_only(
+        Occupancy::tokens(25_000),
+        OccupancyMeasure::ProviderFigure,
+        t(20),
+    );
+
+    let mut usage = AgentTokenUsage::from_reading(reading_10);
+    assert_eq!(
+        usage.apply_reading_update(ReadingUpdate::ClearAt(t(30))),
+        reading::ReadingUpdateOutcome::Applied
+    );
+    assert_eq!(usage.reading(), None);
+    assert_eq!(usage.decode_reading(t(30)), DecodedReading::default());
+    assert_eq!(usage.reading_observed_at, Some(t(30)));
+    assert_eq!(
+        usage.apply_reading_update(ReadingUpdate::Replace(reading_20)),
+        reading::ReadingUpdateOutcome::Rejected
+    );
+    assert_eq!(usage.reading(), None);
+    assert_eq!(usage.reading_observed_at, Some(t(30)));
+
+    let mut rec =
+        AgentContextRecord::new("claude", "sess-fence", AgentContext::new("claude", t(10)));
+    let mut push_10 = AgentContext::new("claude", t(10));
+    push_10.tokens = Some(AgentTokenUsage {
+        context_window_size: Some(200_000),
+        current_context_tokens: Some(40_000),
+        ..AgentTokenUsage::default()
+    });
+    assert!(rec.apply_context_refresh("claude", "sess-fence", push_10, None, false));
+
+    let mut mod_clear_30 = AgentContext::new("claude", t(30));
+    mod_clear_30.tokens = Some(AgentTokenUsage {
+        context_window_size: Some(200_000),
+        ..AgentTokenUsage::default()
+    });
+    assert!(rec.merge_mod_reading("claude", mod_clear_30, None));
+    assert_eq!(
+        rec.context
+            .tokens
+            .as_ref()
+            .and_then(AgentTokenUsage::reading),
+        None
+    );
+
+    let mut delayed_20 = AgentContext::new("claude", t(20));
+    delayed_20.tokens = Some(AgentTokenUsage {
+        context_window_size: Some(200_000),
+        current_context_tokens: Some(25_000),
+        ..AgentTokenUsage::default()
+    });
+    assert!(!rec.merge_observed("claude", delayed_20, t(20)));
+    assert_eq!(
+        rec.context
+            .tokens
+            .as_ref()
+            .and_then(AgentTokenUsage::reading),
+        None
+    );
+    assert_eq!(
+        rec.context
+            .tokens
+            .as_ref()
+            .and_then(|tokens| tokens.reading_observed_at),
+        Some(t(30))
+    );
+}
+
+#[test]
+fn equal_timestamp_marked_push_over_unmarked_record_keeps_marked_reading() {
+    use reading::ReadingShapeMarker;
+    use record::AgentContextRecord;
+
+    let t = Timestamp::from_second(1_700_000_020).unwrap();
+    let split = AgentCurrentUsage {
+        input_tokens: Some(5_000),
+        output_tokens: Some(120),
+        cache_creation_input_tokens: Some(0),
+        cache_read_input_tokens: Some(15_000),
+    };
+    let mut stored_ctx = AgentContext::new("claude", t);
+    stored_ctx.tokens = Some(AgentTokenUsage {
+        context_window_size: Some(200_000),
+        used_percentage: Some(10),
+        current_usage: Some(split),
+        reading_shape: None,
+        reading_observed_at: Some(t),
+        ..AgentTokenUsage::default()
+    });
+    let mut record = AgentContextRecord::new("claude", "sess-a3", stored_ctx);
+    record.rich_observed_at = Some(t);
+
+    let mut incoming = AgentContext::new("claude", t);
+    incoming.tokens = Some(AgentTokenUsage {
+        context_window_size: Some(200_000),
+        current_usage: Some(split),
+        ..AgentTokenUsage::default()
+    });
+    assert!(record.apply_context_refresh("claude", "sess-a3", incoming, None, false));
+    let tokens = record.context.tokens.as_ref().unwrap();
+    assert_eq!(tokens.reading_shape, Some(ReadingShapeMarker::Call));
+    assert_eq!(tokens.used_percentage, None);
+    assert_eq!(tokens.reading_observed_at, Some(t));
+}
+
+#[test]
+fn all_zero_split_with_positive_total_is_measured_outside_compaction_on_both_rails() {
+    use reading::{
+        CallSplit, ContextReading, Occupancy, OccupancyMeasure, ReadingChannel, RetiredReadings,
+        join_context_readings, legacy_usage_shim,
+    };
+
+    let t = Timestamp::UNIX_EPOCH;
+    let zero_call = CallSplit::new(Some(0), Some(0), Some(0), Some(0)).unwrap();
+    let sidecar_reading =
+        ContextReading::provider_and_call(Occupancy::tokens(19_359), zero_call, t);
+    assert_eq!(
+        sidecar_reading,
+        ContextReading::occupancy_only(
+            Occupancy::tokens(19_359),
+            OccupancyMeasure::ProviderFigure,
+            t
+        )
+    );
+    assert!(sidecar_reading.is_measured());
+
+    let usage = crate::agents::AgentUsageSummary {
+        total_tokens: Some(19_359),
+        fresh_input_tokens: Some(0),
+        cache_read_input_tokens: Some(0),
+        cache_write_input_tokens: Some(0),
+        output_tokens: Some(0),
+        ..Default::default()
+    };
+    assert_eq!(usage.decode_reading(t).reading, Some(sidecar_reading));
+    assert_eq!(
+        legacy_usage_shim("codex", ReadingChannel::Lifecycle, &usage, t),
+        Some(sidecar_reading)
+    );
+
+    let joined_gap = join_context_readings(None, &usage, RetiredReadings::default(), true)
+        .expect("gap estimate");
+    assert!(!joined_gap.is_measured());
+    assert_eq!(joined_gap.occupancy_tokens(), Some(19_359));
+
+    let explicit_estimate = crate::agents::AgentUsageSummary {
+        reading_is_estimate: true,
+        ..usage
+    };
+    assert_eq!(
+        explicit_estimate.decode_reading(t).reading,
+        Some(ContextReading::post_compaction_estimate(
+            Occupancy::tokens(19_359),
+            t,
+        ))
     );
 }

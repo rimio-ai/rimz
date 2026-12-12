@@ -946,3 +946,220 @@ fn plugin_auto_approve_joins_yolo_group_only_when_yolo_argv_is_declared() {
         ]
     );
 }
+
+#[test]
+fn plugin_tokens_with_provider_percent_and_no_window_drive_gauge_and_thresholds() {
+    use std::sync::Arc;
+
+    use crate::agents::context::reading::{ContextFill, ReadingChannel, normalize_usage_with_shim};
+    use crate::agents::context::record::AgentContextRecord;
+    use crate::agents::{AgentState, AgentStatus};
+    use crate::config::ContextMeterScale;
+    use crate::store::message::AutoCompact;
+    use crate::store::snapshot::{AgentCard, RowCard, SidebarRow};
+
+    let _guard = crate::agents::registry::overlay_standard_test_plugins();
+    let plugin = crate::agents::definition_by_kind("testbot").unwrap();
+    assert_eq!(plugin.spec().default_context_window, None);
+
+    let durable_payload = json!({
+        "protocol": 1,
+        "hook_event_name": "turn_end",
+        "session_id": "root",
+        "total_tokens": 70_000,
+        "context_pct": 70
+    });
+    let mut obs = plugin
+        .decode_hook("turn_end", &durable_payload, &BTreeMap::new())
+        .unwrap()
+        .lifecycle()
+        .cloned()
+        .unwrap();
+    normalize_usage_with_shim("testbot", ReadingChannel::Lifecycle, &mut obs.usage);
+    let mut agent = AgentState::stub("testbot", "root", AgentStatus::Idle);
+    agent.usage = obs.usage.merge(None, None);
+
+    let fill = agent.context_fill().expect("plugin fill");
+    assert_eq!(fill.tokens(), Some(70_000));
+    assert_eq!(fill.window(), None);
+    assert_eq!(fill.exact_percent(), Some(70.0));
+    assert_eq!(fill.display_percent(), Some(70));
+    assert!(AutoCompact::Percent(70).triggered(&agent));
+    assert!(!AutoCompact::Percent(71).triggered(&agent));
+    assert!(AutoCompact::Tokens(70_000).triggered(&agent));
+    assert_eq!(
+        fill.rebased(200_000).and_then(ContextFill::display_percent),
+        Some(35)
+    );
+
+    let row = SidebarRow {
+        id: "root".to_owned(),
+        name: "testbot".to_owned(),
+        pane: None,
+        worktree_path: None,
+        checkout: None,
+        worktree_branch: None,
+        channel: None,
+        lane: None,
+        unread: false,
+        inactive: false,
+        archived: false,
+        attention_score: 0,
+        attention_at_ms: None,
+        last_activity: jiff::Timestamp::UNIX_EPOCH,
+        card: RowCard::Agent(Arc::new(AgentCard::from_agent(
+            &agent,
+            jiff::Timestamp::UNIX_EPOCH,
+        ))),
+    };
+    assert_eq!(
+        row.context_meter(ContextMeterScale::Window).percent,
+        Some(70)
+    );
+    assert_eq!(row.context_meter(ContextMeterScale::Window).window, None);
+
+    let with_window_payload = json!({
+        "protocol": 1,
+        "hook_event_name": "turn_end",
+        "session_id": "root",
+        "total_tokens": 70_000,
+        "context_pct": 70,
+        "context_window": 200_000
+    });
+    let mut with_window_obs = plugin
+        .decode_hook("turn_end", &with_window_payload, &BTreeMap::new())
+        .unwrap()
+        .lifecycle()
+        .cloned()
+        .unwrap();
+    normalize_usage_with_shim(
+        "testbot",
+        ReadingChannel::Lifecycle,
+        &mut with_window_obs.usage,
+    );
+    let mut windowed_agent = AgentState::stub("testbot", "root", AgentStatus::Idle);
+    windowed_agent.usage = with_window_obs.usage.merge(None, None);
+    let windowed_fill = windowed_agent.context_fill().expect("windowed plugin fill");
+    assert_eq!(windowed_fill.tokens(), Some(70_000));
+    assert_eq!(windowed_fill.window(), Some(200_000));
+    assert_eq!(windowed_fill.display_percent(), Some(35));
+    assert!(!AutoCompact::Percent(70).triggered(&windowed_agent));
+
+    let sidecar_payload = json!({
+        "protocol": 1,
+        "hook_event_name": "context",
+        "session_id": "root",
+        "total_tokens": 70_000,
+        "context_pct": 70
+    });
+    let ctx_obs = plugin
+        .observe_context("testbot", &sidecar_payload)
+        .expect("context event");
+    let mut record = AgentContextRecord::new(
+        "testbot",
+        "root",
+        AgentContext::new("testbot", jiff::Timestamp::UNIX_EPOCH),
+    );
+    record.apply_context_refresh("testbot", "root", ctx_obs.context, None, false);
+    let mut sidecar_agent = AgentState::stub("testbot", "root", AgentStatus::Idle);
+    sidecar_agent.attach_context(Some(record.context));
+    let sidecar_fill = sidecar_agent.context_fill().expect("sidecar plugin fill");
+    assert_eq!(sidecar_fill.tokens(), Some(70_000));
+    assert_eq!(sidecar_fill.window(), None);
+    assert_eq!(sidecar_fill.display_percent(), Some(70));
+    assert!(AutoCompact::Percent(70).triggered(&sidecar_agent));
+    assert!(AutoCompact::Tokens(70_000).triggered(&sidecar_agent));
+
+    let sidecar_windowed_payload = json!({
+        "protocol": 1,
+        "hook_event_name": "context",
+        "session_id": "root",
+        "total_tokens": 70_000,
+        "context_pct": 70,
+        "context_window": 200_000
+    });
+    let windowed_ctx_obs = plugin
+        .observe_context("testbot", &sidecar_windowed_payload)
+        .expect("windowed context event");
+    let mut windowed_record = AgentContextRecord::new(
+        "testbot",
+        "root",
+        AgentContext::new("testbot", jiff::Timestamp::UNIX_EPOCH),
+    );
+    windowed_record.apply_context_refresh("testbot", "root", windowed_ctx_obs.context, None, false);
+    let mut sidecar_windowed_agent = AgentState::stub("testbot", "root", AgentStatus::Idle);
+    sidecar_windowed_agent.attach_context(Some(windowed_record.context));
+    let sidecar_windowed_fill = sidecar_windowed_agent
+        .context_fill()
+        .expect("windowed sidecar fill");
+    assert_eq!(sidecar_windowed_fill.tokens(), Some(70_000));
+    assert_eq!(sidecar_windowed_fill.window(), Some(200_000));
+    assert_eq!(sidecar_windowed_fill.display_percent(), Some(35));
+    assert!(!AutoCompact::Percent(70).triggered(&sidecar_windowed_agent));
+}
+
+#[test]
+fn minimal_plugin_without_context_claim_keeps_turn_end_gauge_and_thresholds() {
+    use crate::agents::context::reading::{ContextFill, ReadingChannel, normalize_usage_with_shim};
+    use crate::agents::registry::overlay_standard_test_plugins;
+    use crate::agents::{AgentState, AgentStatus};
+    use crate::store::message::AutoCompact;
+    use crate::store::snapshot::{AgentCard, RowCard, SidebarRow};
+
+    let _plugins = overlay_standard_test_plugins();
+    let plugin = minimal_adapter();
+    assert!(!plugin.spec().capabilities.reads_live_context);
+
+    let payload = json!({
+        "protocol": 1,
+        "hook_event_name": "turn_end",
+        "session_id": "root",
+        "total_tokens": 70_000,
+        "context_window": 100_000
+    });
+    let mut obs = plugin
+        .decode_hook("turn_end", &payload, &BTreeMap::new())
+        .expect("minimalbot turn_end decodes")
+        .lifecycle()
+        .cloned()
+        .expect("lifecycle observation");
+    normalize_usage_with_shim("minimalbot", ReadingChannel::Lifecycle, &mut obs.usage);
+
+    let mut state = AgentState::stub("minimalbot", "root", AgentStatus::Idle);
+    state.usage = obs.usage;
+
+    let cli_fill = state.context_fill().expect("CLI context fill");
+    assert_eq!(cli_fill.tokens(), Some(70_000));
+    assert_eq!(cli_fill.window(), Some(100_000));
+    assert_eq!(cli_fill.display_percent(), Some(70));
+
+    let now = jiff::Timestamp::UNIX_EPOCH;
+    let card = AgentCard::from_agent(&state, now);
+    assert_eq!(
+        card.context_fill().and_then(ContextFill::display_percent),
+        Some(70)
+    );
+    let row = SidebarRow {
+        id: "root".to_owned(),
+        name: "minimalbot".to_owned(),
+        pane: None,
+        worktree_path: None,
+        checkout: None,
+        worktree_branch: None,
+        channel: None,
+        lane: None,
+        unread: false,
+        inactive: false,
+        archived: false,
+        attention_score: 0,
+        attention_at_ms: None,
+        last_activity: now,
+        card: RowCard::Agent(std::sync::Arc::new(card)),
+    };
+    assert_eq!(
+        row.context_fill().and_then(ContextFill::display_percent),
+        Some(70)
+    );
+    assert!(AutoCompact::Percent(70).triggered(&state));
+    assert!(AutoCompact::Tokens(70_000).triggered(&state));
+}

@@ -2,6 +2,10 @@
 
 use std::time::Duration;
 
+use crate::agents::context::reading::{
+    DecodedReading, ReadingChannel, RetiredReading, normalize_child_usage_with_shim,
+    normalize_usage_with_shim,
+};
 use crate::agents::lifecycle::{
     self, LifecycleEvent, LifecycleSignal, Transition, TransitionKind, TurnPhase,
 };
@@ -363,9 +367,7 @@ pub(crate) fn plan_lifecycle_events(
     intent: &AgentLifecycleIntent<'_>,
     agents: &AgentRollup,
     known_side: bool,
-    read_sidecar_reading: impl FnOnce(
-        &AgentSessionId,
-    ) -> Option<crate::agents::context::reading::DecodedReading>,
+    read_sidecar_reading: impl FnOnce(&AgentSessionId) -> Option<DecodedReading>,
 ) -> PlannedLifecycleEvents {
     let mut staged = Vec::new();
     let mut receipt = stage_lifecycle_events(
@@ -442,9 +444,7 @@ fn stage_lifecycle_events(
     known_side: bool,
     is_fenced: impl FnOnce(&AgentSessionId) -> bool,
     resolve_login: impl FnOnce() -> Option<LoginName>,
-    read_sidecar_reading: impl FnOnce(
-        &AgentSessionId,
-    ) -> Option<crate::agents::context::reading::DecodedReading>,
+    read_sidecar_reading: impl FnOnce(&AgentSessionId) -> Option<DecodedReading>,
     staged: &mut Vec<StagedLifecycleEvent>,
 ) -> AgentLifecycleReceipt {
     if known_side || intent.observation.origin == Some(SessionOrigin::SideConversation) {
@@ -519,12 +519,25 @@ fn stage_lifecycle_events(
     };
     let primary_event_id = if append_primary {
         let mut observation = event::observation_for_event(intent.observation);
-        crate::agents::context::reading::normalize_usage_with_shim(
-            intent.agent_kind.as_str(),
-            crate::agents::context::reading::ReadingChannel::Lifecycle,
-            &mut observation.usage,
-            jiff::Timestamp::UNIX_EPOCH,
-        );
+        let is_child = observation.parent_agent_id.is_some()
+            || row.is_some_and(|state| state.parent_agent_id.is_some())
+            || matches!(
+                observation.signal,
+                LifecycleSignal::SubagentStarted | LifecycleSignal::SubagentStopped { .. }
+            );
+        if is_child {
+            normalize_child_usage_with_shim(
+                intent.agent_kind.as_str(),
+                ReadingChannel::Lifecycle,
+                &mut observation.usage,
+            );
+        } else {
+            normalize_usage_with_shim(
+                intent.agent_kind.as_str(),
+                ReadingChannel::Lifecycle,
+                &mut observation.usage,
+            );
+        }
         if !stale {
             stamp_compaction_evidence(
                 &intent.agent_kind,
@@ -613,19 +626,17 @@ fn stamp_compaction_evidence(
     row: Option<&AgentState>,
     observation: &mut AgentLifecycleObservation,
     transition: Option<Transition>,
-    read_sidecar_reading: impl FnOnce(
-        &AgentSessionId,
-    ) -> Option<crate::agents::context::reading::DecodedReading>,
+    read_sidecar_reading: impl FnOnce(&AgentSessionId) -> Option<DecodedReading>,
 ) {
     if observation.is_state_snapshot() {
         return;
     }
     if matches!(observation.signal, LifecycleSignal::Compacting) {
-        if row.is_some()
+        if row.is_none_or(|agent| agent.compacting_since.is_none())
             && observation.compaction_evidence.is_none()
             && let Some(agent_id) = observation.agent_id.as_ref()
-            && let Some(evidence) = read_sidecar_reading(agent_id)
-                .and_then(crate::agents::context::reading::RetiredReading::from_decoded)
+            && let Some(evidence) =
+                read_sidecar_reading(agent_id).and_then(RetiredReading::from_decoded)
         {
             observation.compaction_evidence = Some(evidence);
         }
@@ -643,11 +654,12 @@ fn stamp_compaction_evidence(
     }) {
         return;
     }
-    if row.is_some_and(|agent| agent.compacting_since.is_some()) {
+    let pending = row
+        .and_then(|agent| agent.pending_compaction_evidence)
+        .filter(|evidence| *evidence != RetiredReading::default());
+    if row.is_some_and(|agent| agent.compacting_since.is_some()) || pending.is_some() {
         if observation.retired_context_tokens.is_none()
-            && let Some(pending) = row
-                .and_then(|agent| agent.pending_compaction_evidence)
-                .filter(|evidence| !evidence.is_empty())
+            && let Some(pending) = pending
         {
             observation.retired_context_tokens = pending.occupancy_tokens;
         }
@@ -670,9 +682,7 @@ fn stamp_compaction_evidence(
     let Some(agent_id) = observation.agent_id.as_ref() else {
         return;
     };
-    if let Some(evidence) = read_sidecar_reading(agent_id)
-        .and_then(crate::agents::context::reading::RetiredReading::from_decoded)
-    {
+    if let Some(evidence) = read_sidecar_reading(agent_id).and_then(RetiredReading::from_decoded) {
         observation.compaction_evidence = Some(evidence);
         observation.retired_context_tokens = evidence.occupancy_tokens;
     }
@@ -806,11 +816,10 @@ fn derive_lifecycle_events(
             observation.task = child.role.clone().or_else(|| child.prompt.clone());
             observation.prompt = crate::agents::SanitizedPrompt::new(child.prompt.as_deref());
             observation.usage = child.usage.clone();
-            crate::agents::context::reading::normalize_usage_with_shim(
+            normalize_child_usage_with_shim(
                 intent.agent_kind.as_str(),
-                crate::agents::context::reading::ReadingChannel::Lifecycle,
+                ReadingChannel::Lifecycle,
                 &mut observation.usage,
-                jiff::Timestamp::UNIX_EPOCH,
             );
             observation.pane_id = parent_pane.clone();
             #[cfg(test)]
@@ -1044,11 +1053,10 @@ fn append_adoption(
         return;
     }
     observation.signal = signal;
-    crate::agents::context::reading::normalize_usage_with_shim(
+    normalize_child_usage_with_shim(
         intent.agent_kind.as_str(),
-        crate::agents::context::reading::ReadingChannel::Lifecycle,
+        ReadingChannel::Lifecycle,
         &mut observation.usage,
-        jiff::Timestamp::UNIX_EPOCH,
     );
     let parent = agents.find(&intent.agent_kind, parent_id);
     observation.launch.login = parent.map_or_else(|| login.cloned(), |parent| parent.login.clone());

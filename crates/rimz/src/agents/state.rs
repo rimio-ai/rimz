@@ -15,6 +15,10 @@ use crate::pane::{PaneRef, RuntimeOwner};
 
 use super::background_script::BackgroundScript;
 use super::background_shell::{BackgroundShell, BackgroundShellReport};
+use super::context::reading::{
+    ContextFill, JoinedContextReading, RetiredReading, RetiredReadings, filter_sidecar_decoded,
+    join_context_readings,
+};
 use super::context::{
     AgentContext, AgentTokenUsage, AgentTurnError, SignIn, TurnErrorClass, TurnSettle,
     TurnSettleOutcome,
@@ -2049,9 +2053,9 @@ pub struct AgentState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_reading_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_compaction_evidence: Option<super::context::reading::RetiredReading>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retired_reading: Option<super::context::reading::RetiredReading>,
+    pub pending_compaction_evidence: Option<RetiredReading>,
+    #[serde(default, skip_serializing_if = "RetiredReadings::is_empty")]
+    pub retired_reading: RetiredReadings,
     /// A compaction retired the carried usage and only compaction ends have
     /// arrived since, so a further end is that compaction reported again and
     /// retires nothing.
@@ -2621,7 +2625,7 @@ impl AgentState {
             retired_context_tokens: None,
             usage_reading_at: None,
             pending_compaction_evidence: None,
-            retired_reading: None,
+            retired_reading: RetiredReadings::default(),
             compaction_retired: false,
             compacted_unmeasured: false,
             compacted_awaiting_prompt: None,
@@ -3980,15 +3984,14 @@ impl AgentState {
         })
     }
 
-    pub(crate) fn effective_retired_reading(
-        &self,
-    ) -> Option<super::context::reading::RetiredReading> {
-        self.retired_reading
-            .filter(|retired| !retired.is_empty())
-            .or_else(|| {
-                self.retired_context_tokens
-                    .and_then(super::context::reading::RetiredReading::from_occupancy_tokens)
-            })
+    pub(crate) fn effective_retired_reading(&self) -> RetiredReadings {
+        if !self.retired_reading.is_empty() {
+            return self.retired_reading;
+        }
+        self.retired_context_tokens
+            .and_then(RetiredReading::from_occupancy_tokens)
+            .map(RetiredReadings::from_one)
+            .unwrap_or_default()
     }
 
     pub fn attach_context(&mut self, context: Option<AgentContext>) {
@@ -4005,8 +4008,8 @@ impl AgentState {
         strip_sidecar_tokens(tokens, observed_at, retired, compacted_unmeasured);
     }
 
-    pub fn joined_context_reading(&self) -> Option<super::context::reading::JoinedContextReading> {
-        super::context::reading::join_context_readings(
+    pub(crate) fn joined_context_reading(&self) -> Option<JoinedContextReading> {
+        join_context_readings(
             self.context.as_ref(),
             &self.usage,
             self.effective_retired_reading(),
@@ -4028,7 +4031,7 @@ impl AgentState {
             })
     }
 
-    pub fn context_fill(&self) -> Option<super::context::reading::ContextFill> {
+    pub fn context_fill(&self) -> Option<ContextFill> {
         let reading = self.joined_context_reading()?;
         let sidecar_window = self
             .context
@@ -4037,7 +4040,7 @@ impl AgentState {
             .and_then(|tokens| tokens.context_window_size);
         let default_window = crate::agents::spec_by_kind(self.kind.as_str())
             .and_then(|definition| definition.default_context_window);
-        super::context::reading::ContextFill::from_joined(
+        ContextFill::from_joined(
             reading,
             sidecar_window,
             self.usage.context_window,
@@ -4047,14 +4050,8 @@ impl AgentState {
 
     pub(crate) fn projected_context_and_usage(&self) -> (Option<AgentContext>, AgentUsageSummary) {
         let retired = self.effective_retired_reading();
-        let mut usage = AgentUsageSummary {
-            context_window: self.usage.context_window.or_else(|| {
-                super::spec_by_kind(self.kind.as_str())
-                    .and_then(|definition| definition.default_context_window)
-            }),
-            ..self.usage.clone()
-        };
-        if let Some(retired) = retired
+        let mut usage = self.usage.clone();
+        if !retired.is_empty()
             && let Some(reading) = usage.reading()
         {
             match retired.filter_reading(reading) {
@@ -4068,17 +4065,12 @@ impl AgentState {
             }
         }
         let mut context = self.context.clone();
-        if let Some(retired) = retired
+        if !retired.is_empty()
             && let Some(ctx) = context.as_mut()
         {
             let observed_at = ctx.observed_at;
             if let Some(tokens) = ctx.tokens.as_mut() {
-                strip_sidecar_tokens(
-                    tokens,
-                    observed_at,
-                    Some(retired),
-                    self.compacted_unmeasured,
-                );
+                strip_sidecar_tokens(tokens, observed_at, retired, self.compacted_unmeasured);
             }
         }
         (context, usage)
@@ -4105,12 +4097,11 @@ impl AgentState {
 fn strip_sidecar_tokens(
     tokens: &mut AgentTokenUsage,
     observed_at: Timestamp,
-    retired: Option<super::context::reading::RetiredReading>,
+    retired: RetiredReadings,
     compacted_unmeasured: bool,
 ) {
     let decoded = tokens.decode_reading(observed_at);
-    let filtered =
-        super::context::reading::filter_sidecar_decoded(decoded, retired, compacted_unmeasured);
+    let filtered = filter_sidecar_decoded(decoded, retired, compacted_unmeasured);
     match filtered.reading {
         None => {
             tokens.clear_reading();

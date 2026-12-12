@@ -3,6 +3,7 @@ use std::time::SystemTime;
 
 use super::*;
 use crate::agents::AgentStatus;
+use crate::agents::context::reading::{ContextFill, RetiredReadings};
 use crate::agents::lifecycle::{LifecycleState, PingEdge, TurnPhase};
 use crate::disk::paths::{RuntimePaths, StatePaths};
 use crate::ids::{AgentSessionId, MuxName, PaneId, WorkspaceId};
@@ -2250,7 +2251,7 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
         assert_eq!(
             row.context_fill()
                 .filter(|fill| fill.is_measured())
-                .and_then(crate::agents::context::reading::ContextFill::tokens),
+                .and_then(ContextFill::tokens),
             Some(26_700)
         );
     }
@@ -2291,7 +2292,7 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
         assert_eq!(
             row.context_fill()
                 .filter(|fill| fill.is_measured())
-                .and_then(crate::agents::context::reading::ContextFill::tokens),
+                .and_then(ContextFill::tokens),
             Some(26_700)
         );
     }
@@ -2414,11 +2415,11 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
         let snap = store.snapshot_cached().unwrap();
         let row = find_agent(&snap.agents, kind, &sess).expect("row");
         assert_eq!(row.retired_context_tokens, None, "{kind}");
-        assert_eq!(row.retired_reading, None, "{kind}");
+        assert_eq!(row.retired_reading, RetiredReadings::default(), "{kind}");
         assert_eq!(
             row.context_fill()
                 .filter(|fill| fill.is_measured())
-                .and_then(crate::agents::context::reading::ContextFill::tokens),
+                .and_then(ContextFill::tokens),
             Some(26_700),
             "{kind}"
         );
@@ -2482,7 +2483,7 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
         assert_eq!(
             row.context_fill()
                 .filter(|fill| fill.is_measured())
-                .and_then(crate::agents::context::reading::ContextFill::tokens),
+                .and_then(ContextFill::tokens),
             Some(99_000)
         );
     }
@@ -3755,15 +3756,14 @@ fn opener_captures_two_fact_evidence_for_all_kinds_and_close_activates_without_r
 
     for kind in ["antigravity", "claude", "kimi", "copilot"] {
         let (_dir, store) = test_store();
-        let write_reading = |reading: ContextReading| {
-            let mut tokens = AgentTokenUsage {
+        let write_reading = |reading: ContextReading, observed_at: jiff::Timestamp| {
+            let tokens = AgentTokenUsage {
                 context_window_size: Some(1_000_000),
-                ..AgentTokenUsage::default()
+                ..AgentTokenUsage::from_reading(reading)
             };
-            tokens.write_reading(reading);
             let ctx = AgentContext {
                 tokens: Some(tokens),
-                ..AgentContext::new(kind, reading.observed_at())
+                ..AgentContext::new(kind, observed_at)
             };
             agent_context::write(store.runtime_paths(), kind, "sess-1", &ctx, None, false).unwrap();
         };
@@ -3782,11 +3782,10 @@ fn opener_captures_two_fact_evidence_for_all_kinds_and_close_activates_without_r
         };
 
         let t1 = jiff::Timestamp::from_second(1_000).unwrap();
-        write_reading(ContextReading::provider_and_call(
-            Occupancy::tokens(14_383),
-            pre_call,
+        write_reading(
+            ContextReading::provider_and_call(Occupancy::tokens(14_383), pre_call, t1),
             t1,
-        ));
+        );
         append(
             "TurnStarted",
             LifecycleSignal::TurnStarted { turn_id: None },
@@ -3807,11 +3806,10 @@ fn opener_captures_two_fact_evidence_for_all_kinds_and_close_activates_without_r
         assert_eq!(opener_params.get("retired_context_tokens"), None, "{kind}");
 
         let t2 = jiff::Timestamp::from_second(1_010).unwrap();
-        write_reading(ContextReading::provider_and_call(
-            Occupancy::tokens(4_500),
-            post_call,
+        write_reading(
+            ContextReading::provider_and_call(Occupancy::tokens(4_500), post_call, t2),
             t2,
-        ));
+        );
         append(
             "PostCompact",
             LifecycleSignal::CompactionEnded {
@@ -3831,16 +3829,315 @@ fn opener_captures_two_fact_evidence_for_all_kinds_and_close_activates_without_r
         let row = find_agent(&snap.agents, kind, &sess).expect("row");
         assert_eq!(row.retired_context_tokens, Some(14_383), "{kind}");
         assert_eq!(
-            row.retired_reading.and_then(|r| r.call_split()),
-            Some(pre_call),
+            row.retired_reading,
+            RetiredReadings::from_pair(
+                RetiredReading::from_reading(ContextReading::provider_and_call(
+                    Occupancy::tokens(14_383),
+                    pre_call,
+                    t1,
+                )),
+                None,
+            ),
             "{kind}"
         );
         assert_eq!(
             row.context_fill()
                 .filter(|fill| fill.is_measured())
-                .and_then(crate::agents::context::reading::ContextFill::tokens),
+                .and_then(ContextFill::tokens),
             Some(4_500),
             "{kind}: close must not resample the fresh post-compaction sidecar"
         );
     }
+}
+
+#[test]
+fn claude_echo_lowering_bracket_still_activates_opener_evidence_at_post_compact() {
+    use crate::agents::context::reading::{CallSplit, ContextFill, ContextReading};
+    use crate::agents::context::{AgentContext, AgentTokenUsage};
+    use crate::store::agent_context;
+
+    let (_dir, store) = test_store();
+    let sess = AgentSessionId::from("sess-claude-order");
+    let stale_call = CallSplit::new(Some(4_000), Some(0), Some(60_000), Some(90)).unwrap();
+    let t1 = jiff::Timestamp::from_second(1_000).unwrap();
+    let tokens = AgentTokenUsage {
+        context_window_size: Some(200_000),
+        ..AgentTokenUsage::from_reading(ContextReading::from_call(stale_call, t1))
+    };
+    let ctx = AgentContext {
+        tokens: Some(tokens),
+        ..AgentContext::new("claude", t1)
+    };
+    agent_context::write(
+        store.runtime_paths(),
+        "claude",
+        sess.as_str(),
+        &ctx,
+        None,
+        false,
+    )
+    .unwrap();
+
+    let append = |event_name: &str, signal: LifecycleSignal| {
+        let mut obs = AgentLifecycleObservation::new(Some(sess.clone()), signal);
+        obs.worktree_path = Some("/repo".to_owned());
+        store
+            .append_agent_lifecycle(AgentLifecycleIntent {
+                session_name: "room",
+                agent_kind: AgentKind::new_unchecked("claude"),
+                event_name,
+                observation: &obs,
+                spawned_subagents: &[],
+            })
+            .unwrap();
+    };
+
+    append(
+        "UserPromptSubmit",
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    append("PreCompact", LifecycleSignal::Compacting);
+    append(
+        "SessionStart",
+        LifecycleSignal::CompactionEnded {
+            auto: None,
+            failed: false,
+            echo: true,
+        },
+    );
+    append(
+        "PostCompact",
+        LifecycleSignal::CompactionEnded {
+            auto: Some(false),
+            failed: false,
+            echo: false,
+        },
+    );
+
+    let close_params = store.read_events().unwrap().last().unwrap().params_value();
+    assert_eq!(
+        close_params.get("retired_context_tokens"),
+        Some(&serde_json::json!(64_000))
+    );
+    let snap = store.snapshot_cached().unwrap();
+    let row = find_agent(&snap.agents, "claude", &sess).expect("row");
+    assert_eq!(row.retired_context_tokens, Some(64_000));
+    assert_eq!(row.context_fill(), None);
+
+    let fresh_call = CallSplit::new(Some(2_000), Some(0), Some(10_000), Some(30)).unwrap();
+    let t2 = jiff::Timestamp::from_second(1_010).unwrap();
+    let fresh_ctx = AgentContext {
+        tokens: Some(AgentTokenUsage {
+            context_window_size: Some(200_000),
+            ..AgentTokenUsage::from_reading(ContextReading::from_call(fresh_call, t2))
+        }),
+        ..AgentContext::new("claude", t2)
+    };
+    agent_context::write(
+        store.runtime_paths(),
+        "claude",
+        sess.as_str(),
+        &fresh_ctx,
+        None,
+        false,
+    )
+    .unwrap();
+    let snap = store.snapshot_cached().unwrap();
+    let row = find_agent(&snap.agents, "claude", &sess).expect("row");
+    assert_eq!(
+        row.context_fill()
+            .filter(|fill| fill.is_measured())
+            .and_then(ContextFill::tokens),
+        Some(12_000)
+    );
+}
+
+#[test]
+fn second_compacting_inside_open_bracket_does_not_resample_sidecar() {
+    use crate::agents::context::reading::{
+        ContextFill, ContextReading, Occupancy, OccupancyMeasure,
+    };
+    use crate::agents::context::{AgentContext, AgentTokenUsage};
+    use crate::store::agent_context;
+
+    let (_dir, store) = test_store();
+    let sess = AgentSessionId::from("sess-nested-opener");
+    let write_tokens = |tokens: u64, secs: i64| {
+        let at = jiff::Timestamp::from_second(secs).unwrap();
+        let ctx = AgentContext {
+            tokens: Some(AgentTokenUsage {
+                context_window_size: Some(200_000),
+                ..AgentTokenUsage::from_reading(ContextReading::occupancy_only(
+                    Occupancy::tokens(tokens),
+                    OccupancyMeasure::ProviderFigure,
+                    at,
+                ))
+            }),
+            ..AgentContext::new("antigravity", at)
+        };
+        agent_context::write(
+            store.runtime_paths(),
+            "antigravity",
+            sess.as_str(),
+            &ctx,
+            None,
+            false,
+        )
+        .unwrap();
+    };
+    let append = |event_name: &str, signal: LifecycleSignal| {
+        let mut obs = AgentLifecycleObservation::new(Some(sess.clone()), signal);
+        obs.worktree_path = Some("/repo".to_owned());
+        store
+            .append_agent_lifecycle(AgentLifecycleIntent {
+                session_name: "room",
+                agent_kind: AgentKind::new_unchecked("antigravity"),
+                event_name,
+                observation: &obs,
+                spawned_subagents: &[],
+            })
+            .unwrap();
+    };
+
+    write_tokens(40_000, 1_000);
+    append(
+        "PreInvocation",
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    append("PreInvocation", LifecycleSignal::Compacting);
+
+    write_tokens(12_000, 1_005);
+    append("PreInvocation", LifecycleSignal::Compacting);
+    let second_opener = store.read_events().unwrap().last().unwrap().params_value();
+    assert_eq!(second_opener.get("compaction_evidence"), None);
+
+    append(
+        "Stop",
+        LifecycleSignal::CompactionEnded {
+            auto: Some(false),
+            failed: false,
+            echo: false,
+        },
+    );
+    let snap = store.snapshot_cached().unwrap();
+    let row = find_agent(&snap.agents, "antigravity", &sess).expect("row");
+    assert_eq!(row.retired_context_tokens, Some(40_000));
+    assert_eq!(
+        row.context_fill()
+            .filter(|fill| fill.is_measured())
+            .and_then(ContextFill::tokens),
+        Some(12_000)
+    );
+}
+
+#[test]
+fn call_kind_child_bare_total_on_ingress_never_becomes_window_occupancy() {
+    use crate::sidebar::test_support::pane;
+    use crate::store::snapshot::SubAgentTokens;
+
+    let (dir, store) = test_store();
+    let cwd = dir.path().to_string_lossy().into_owned();
+    let pi_stop = crate::agents::definition_by_kind("pi")
+        .expect("pi definition")
+        .decode_hook(
+            "subagent_stopped",
+            &serde_json::json!({
+                "session_id": "pi-parent",
+                "cwd": cwd,
+                "subagent_id": "run-1#0",
+                "subagent_label": "scout",
+                "subagent_source": "pi-session",
+                "errored": false,
+                "total_tokens": 1_234
+            }),
+            &std::collections::BTreeMap::new(),
+        )
+        .expect("pi subagent_stopped decodes")
+        .lifecycle()
+        .cloned()
+        .expect("pi lifecycle observation");
+    let mut pi_parent = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("pi-parent")),
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    pi_parent.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "p1"));
+    pi_parent.worktree_path = Some(cwd.clone());
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: AgentKind::new_unchecked("pi"),
+            event_name: "before_agent_start",
+            observation: &pi_parent,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: AgentKind::new_unchecked("pi"),
+            event_name: "subagent_stopped",
+            observation: &pi_stop,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let mut codex_parent = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("codex-parent")),
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    codex_parent.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "p2"));
+    codex_parent.worktree_path = Some(cwd.clone());
+    let mut codex_child = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("codex-child")),
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+    codex_child.parent_agent_id = Some(AgentSessionId::from("codex-parent"));
+    codex_child.usage.total_tokens = Some(12_000);
+    codex_child.usage.run_total_tokens = Some(22_116);
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: AgentKind::new_unchecked("codex"),
+            event_name: "UserPromptSubmit",
+            observation: &codex_parent,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: AgentKind::new_unchecked("codex"),
+            event_name: "Stop",
+            observation: &codex_child,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let snap = store.snapshot_cached().unwrap().with_live_panes(
+        vec![pane("p1", "pi", &cwd), pane("p2", "codex", &cwd)],
+        None,
+    );
+    let pi_child = snap
+        .rows()
+        .find(|row| row.id == "pi-parent")
+        .expect("pi parent row")
+        .sub_agents()
+        .iter()
+        .find(|child| child.id == "run-1#0")
+        .expect("pi child");
+    assert_eq!(pi_child.tokens, None);
+
+    let codex_child = snap
+        .rows()
+        .find(|row| row.id == "codex-parent")
+        .expect("codex parent row")
+        .sub_agents()
+        .iter()
+        .find(|child| child.id == "codex-child")
+        .expect("codex child");
+    assert_eq!(codex_child.tokens, Some(SubAgentTokens::Total(22_116)));
 }

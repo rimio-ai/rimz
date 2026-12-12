@@ -1500,11 +1500,11 @@ impl AgentDefinition {
         if !spec.capabilities.context_reading.is_valid() {
             return Err(invalid("context_reading shape is invalid".to_owned()));
         }
-        if spec.capabilities.context_reading.reports_tokens()
-            != spec.capabilities.reads_live_context
+        if spec.capabilities.reads_live_context
+            && !spec.capabilities.context_reading.reports_tokens()
         {
             return Err(invalid(
-                "context_reading disagrees with reads_live_context".to_owned(),
+                "reads_live_context requires a token-reporting context_reading shape".to_owned(),
             ));
         }
         Ok(())
@@ -2259,7 +2259,7 @@ pub struct Capabilities {
     /// RimZ reads the agent's live context fill (from hooks, statuslines,
     /// transcripts, or plugin context declarations).
     pub reads_live_context: bool,
-    pub context_reading: super::context::reading::ContextReadingShape,
+    pub(in crate::agents) context_reading: super::context::reading::ContextReadingShape,
     /// Whether RimZ installs and manages the adapter's hooks, or hook wiring is
     /// self-managed with a user-facing reason.
     pub hook_install: HookInstallSupport,

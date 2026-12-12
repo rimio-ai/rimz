@@ -1,4 +1,5 @@
 use super::*;
+use crate::agents::context::reading::ContextFill;
 use crate::config::GlyphRole;
 use crate::sidebar_pane::pixel::meter::MeterRaster;
 use crate::sidebar_pane::render::PresentationToggles;
@@ -3334,8 +3335,7 @@ fn antigravity_card_follows_reported_context_fill_over_current_usage_sum() {
     );
     agy.attach_context(Some(record.context));
     assert_eq!(
-        agy.context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::exact_percent),
+        agy.context_fill().and_then(ContextFill::exact_percent),
         Some(captured_pct)
     );
 
@@ -3344,8 +3344,7 @@ fn antigravity_card_follows_reported_context_fill_over_current_usage_sum() {
     let meter = row.context_meter(crate::config::ContextMeterScale::Window);
     assert_eq!(meter.precise_percent, Some(captured_pct));
     assert_eq!(
-        row.context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::tokens),
+        row.context_fill().and_then(ContextFill::tokens),
         Some(14_383)
     );
     assert_eq!(
@@ -3479,4 +3478,51 @@ fn occupancy_only_and_provider_and_call_cards_follow_ac10_bar_and_legend() {
         "{paired_rendered}"
     );
     assert!(paired_rendered.contains('╺'), "{paired_rendered}");
+}
+
+#[test]
+fn plugin_tokens_with_provider_percent_and_no_window_renders_count_and_gauge() {
+    let theme = Theme::fixed(false);
+    let mut row = agent(
+        "plugin-1",
+        "custom-plugin",
+        AgentStatus::Success,
+        Some("/repo/main"),
+        Some("main"),
+        Some("check"),
+    );
+    row.usage = crate::agents::AgentUsageSummary {
+        total_tokens: Some(70_000),
+        context_pct: Some(70),
+        ..Default::default()
+    };
+
+    let mut snapshot = snapshot_with(vec![row]);
+    snapshot.theme.display.card_density = crate::config::CardDensityMode::Expanded;
+    snapshot.theme.display.context_meter.scale = crate::config::ContextMeterScale::Window;
+    let rendered = line_texts(&group_lines_at_width(&snapshot, &theme, 0, 58)).join("\n");
+    assert!(rendered.contains("70.0%"), "{rendered}");
+    assert!(rendered.contains("▤ 70k"), "{rendered}");
+
+    let mut windowed = agent(
+        "plugin-2",
+        "custom-plugin",
+        AgentStatus::Success,
+        Some("/repo/main"),
+        Some("main"),
+        Some("check"),
+    );
+    windowed.usage = crate::agents::AgentUsageSummary {
+        total_tokens: Some(70_000),
+        context_pct: Some(70),
+        context_window: Some(200_000),
+        ..Default::default()
+    };
+    let mut windowed_snapshot = snapshot_with(vec![windowed]);
+    windowed_snapshot.theme.display.card_density = crate::config::CardDensityMode::Expanded;
+    windowed_snapshot.theme.display.context_meter.scale = crate::config::ContextMeterScale::Window;
+    let windowed_rendered =
+        line_texts(&group_lines_at_width(&windowed_snapshot, &theme, 0, 58)).join("\n");
+    assert!(windowed_rendered.contains("35.0%"), "{windowed_rendered}");
+    assert!(windowed_rendered.contains("▤ 70k"), "{windowed_rendered}");
 }

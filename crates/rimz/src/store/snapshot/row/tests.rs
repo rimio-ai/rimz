@@ -1456,9 +1456,15 @@ fn zero_split_with_a_nonzero_total_has_no_call_composition() {
         ..Default::default()
     };
     assert_eq!(card.call_split(), None);
-    let fill = card.context_fill().expect("r8 estimate");
-    assert!(fill.is_estimate());
+    let fill = card.context_fill().expect("r8 occupancy-only reading");
+    assert!(fill.is_measured());
+    assert!(!fill.is_estimate());
     assert_eq!(fill.tokens(), Some(19_359));
+    card.compacted_unmeasured = true;
+    let gap_fill = card.context_fill().expect("r8 estimate in compaction gap");
+    assert!(gap_fill.is_estimate());
+    assert_eq!(gap_fill.tokens(), Some(19_359));
+    card.compacted_unmeasured = false;
     for total in [Some(0), None] {
         card.usage.total_tokens = total;
         assert_eq!(card.call_split().map(|split| split.filled()), Some(0));
@@ -1850,7 +1856,7 @@ fn agent_card_context_reading_decodes_both_directions() {
 #[test]
 fn agent_card_single_source_reading_tracks_mutations_and_filters_retired() {
     use crate::agents::context::reading::{
-        ContextReading, Occupancy, OccupancyMeasure, RetiredReading,
+        ContextReading, JoinedContextReading, Occupancy, OccupancyMeasure, RetiredReading,
     };
 
     let t = row_time();
@@ -1865,7 +1871,7 @@ fn agent_card_single_source_reading_tracks_mutations_and_filters_retired() {
     )));
     assert_eq!(
         card.context_reading()
-            .and_then(crate::agents::context::reading::JoinedContextReading::occupancy_tokens),
+            .and_then(JoinedContextReading::occupancy_tokens),
         Some(24_000)
     );
 
@@ -1876,7 +1882,10 @@ fn agent_card_single_source_reading_tracks_mutations_and_filters_retired() {
         t,
     ));
     agent.usage.context_window = Some(200_000);
-    agent.retired_reading = RetiredReading::from_occupancy_tokens(20_000);
+    agent.retired_reading = crate::agents::context::reading::RetiredReadings::from_pair(
+        RetiredReading::from_occupancy_tokens(20_000),
+        None,
+    );
     let projected = AgentCard::from_agent(&agent, t);
     assert_eq!(projected.context_reading(), None);
     assert_eq!(projected.usage.reading(), None);
@@ -1911,4 +1920,47 @@ fn windowless_sidecar_percentage_keeps_gauge_without_rebasing_or_fabricating_tok
     assert_eq!(compaction_meter.compact_at, None);
     assert_eq!(compaction_meter.percent, Some(82));
     assert_eq!(compaction_meter.precise_percent, Some(82.4));
+}
+
+#[test]
+fn windowless_durable_percentage_is_never_rebased_and_is_withheld_in_compaction_gap() {
+    use crate::agents::context::reading::{ReadingChannel, normalize_usage_with_shim};
+    use crate::config::ContextMeterScale;
+    use crate::store::message::AutoCompact;
+
+    let t = row_time();
+    let mut agent = AgentState::stub("claude", "s-b5", AgentStatus::Running);
+    agent.usage.context_pct = Some(50);
+    normalize_usage_with_shim("claude", ReadingChannel::Lifecycle, &mut agent.usage);
+
+    let cli_fill = agent.context_fill().expect("CLI durable percentage fill");
+    assert_eq!(cli_fill.display_percent(), Some(50));
+    assert_eq!(cli_fill.window(), None);
+
+    let card = AgentCard::from_agent(&agent, t);
+    assert_eq!(card.usage.context_window, None);
+
+    let mut row = meter_row();
+    row.name = "claude".to_owned();
+    row.card = RowCard::Agent(Arc::new(card));
+    let card_fill = row.context_fill().expect("card durable percentage fill");
+    assert_eq!(card_fill.display_percent(), Some(50));
+    assert_eq!(card_fill.window(), None);
+
+    let compaction_meter = row.context_meter(ContextMeterScale::Compaction);
+    assert_eq!(compaction_meter.compact_at, None);
+    assert_eq!(compaction_meter.percent, Some(50));
+
+    agent.compacted_unmeasured = true;
+    assert_eq!(agent.context_fill(), None);
+    assert!(!AutoCompact::Percent(40).triggered(&agent));
+    row.card = RowCard::Agent(Arc::new(AgentCard::from_agent(&agent, t)));
+    assert_eq!(row.context_fill(), None);
+
+    agent.usage.context_window = Some(200_000);
+    let windowed_gap = agent
+        .context_fill()
+        .expect("windowed durable percentage becomes estimate in gap");
+    assert!(windowed_gap.is_estimate());
+    assert_eq!(windowed_gap.display_percent(), Some(50));
 }

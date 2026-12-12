@@ -8,6 +8,7 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use tracing::debug;
 
+use crate::agents::context::reading::{ContextFill, RetiredReading, RetiredReadings};
 use crate::agents::lifecycle::{self, Transition};
 use crate::agents::petname::valid_agent_name;
 use crate::agents::state::{OwedContinue, SoftCompactMark, StallInterruptMark, TransitionMode};
@@ -1429,6 +1430,8 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
             lifecycle::LifecycleSignal::CompactionEnded { failed: false, .. }
         );
     let is_compacting_signal = matches!(input.signal, lifecycle::LifecycleSignal::Compacting);
+    let is_turn_started_signal =
+        matches!(input.signal, lifecycle::LifecycleSignal::TurnStarted { .. });
     let retires_usage = fold_lifecycle(
         &mut state,
         input.prior,
@@ -1462,14 +1465,19 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
         .and_then(|definition| definition.default_context_window);
     let mut carried_usage = input.prior.map(|prior| prior.usage.clone());
     let mut carried_reading_at = input.prior.and_then(|prior| prior.usage_reading_at);
+    let prior_compacting = input
+        .prior
+        .is_some_and(|prior| prior.compacting_since.is_some());
     let prior_compacted_unmeasured = input.prior.is_some_and(|prior| prior.compacted_unmeasured);
-    if !snapshot {
+    if !snapshot && transition.ping.is_none() {
         if is_compacting_signal && state.compacting_since.is_some() {
-            state.pending_compaction_evidence = input
-                .observation
-                .compaction_evidence
-                .filter(|evidence| !evidence.is_empty());
-        } else if !retires_usage && state.compacting_since.is_none() {
+            if !prior_compacting {
+                state.pending_compaction_evidence = input
+                    .observation
+                    .compaction_evidence
+                    .filter(|evidence| *evidence != RetiredReading::default());
+            }
+        } else if !retires_usage && is_turn_started_signal {
             state.pending_compaction_evidence = None;
         }
     }
@@ -1477,7 +1485,7 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
         let opener_evidence = state
             .pending_compaction_evidence
             .take()
-            .filter(|evidence| !evidence.is_empty());
+            .filter(|evidence| *evidence != RetiredReading::default());
         let mut d_evidence = None;
         let mut prior_unmeasured_estimate = None;
         if let Some(carried) = &mut carried_usage {
@@ -1485,47 +1493,51 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
                 if reading.is_measured()
                     && (reading.call().is_some() || !prior_compacted_unmeasured)
                 {
-                    d_evidence =
-                        crate::agents::context::reading::RetiredReading::from_reading(reading);
+                    d_evidence = RetiredReading::from_reading(reading);
                 } else {
-                    prior_unmeasured_estimate = reading.occupancy_tokens().and_then(
-                        crate::agents::context::reading::RetiredReading::from_occupancy_tokens,
-                    );
+                    prior_unmeasured_estimate = reading
+                        .occupancy_tokens()
+                        .and_then(RetiredReading::from_occupancy_tokens);
                 }
             }
             carried.clear_reading();
-            carried_reading_at = None;
         }
-        let close_evidence = input
+        carried_reading_at = Some(
+            carried_reading_at.map_or(input.event.timestamp, |at| at.max(input.event.timestamp)),
+        );
+        let sidecar_evidence = opener_evidence.or_else(|| {
+            input
+                .observation
+                .compaction_evidence
+                .filter(|evidence| *evidence != RetiredReading::default())
+        });
+        let legacy_close_evidence = input
             .observation
-            .compaction_evidence
-            .filter(|evidence| !evidence.is_empty())
-            .or_else(|| {
-                input.observation.retired_context_tokens.and_then(
-                    crate::agents::context::reading::RetiredReading::from_occupancy_tokens,
-                )
-            });
-        let activated = opener_evidence
-            .map(|opener| d_evidence.map_or(opener, |d| opener.enrich_call_from(d)))
-            .or(d_evidence)
-            .or(close_evidence)
-            .or_else(|| {
-                state
-                    .effective_retired_reading()
-                    .or(prior_unmeasured_estimate)
-            });
+            .retired_context_tokens
+            .and_then(RetiredReading::from_occupancy_tokens);
+        let activated = if d_evidence.is_some() || sidecar_evidence.is_some() {
+            RetiredReadings::from_pair(d_evidence, sidecar_evidence)
+        } else if let Some(legacy) = legacy_close_evidence {
+            RetiredReadings::from_pair(Some(legacy), None)
+        } else {
+            let prior_retired = state.effective_retired_reading();
+            if prior_retired != RetiredReadings::default() {
+                prior_retired
+            } else {
+                RetiredReadings::from_pair(prior_unmeasured_estimate, None)
+            }
+        };
         state.retired_reading = activated;
-        state.retired_context_tokens = activated.and_then(|retired| retired.occupancy_tokens);
+        state.retired_context_tokens = activated.first_occupancy_tokens();
     }
     let mut observed_usage = input.observation.usage.clone();
-    if observed_usage.reading().is_some()
-        && carried_reading_at.is_some_and(|at| input.event.timestamp < at)
-    {
+    if carried_reading_at.is_some_and(|at| input.event.timestamp < at) {
         observed_usage.clear_reading();
+        observed_usage.context_window = None;
+        observed_usage.context_capacity = None;
     }
-    if let Some(retired) = state.effective_retired_reading()
-        && let Some(reading) = observed_usage.reading()
-    {
+    let retired = state.effective_retired_reading();
+    if let Some(reading) = observed_usage.reading() {
         match retired.filter_reading(reading) {
             None => observed_usage.clear_reading(),
             Some(filtered) if filtered != reading => {
@@ -1550,20 +1562,26 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
         && mark.compactions.is_some()
     {
         let reading = observed_usage.reading();
-        let fill = reading.map(|reading| {
-            crate::agents::context::reading::ContextFill::from_reading(reading, None)
+        let window = reading.and_then(|reading| {
+            let positive = |window: Option<u64>| window.filter(|window| *window > 0);
+            if reading.occupancy_tokens().is_some() {
+                positive(observed_usage.context_window)
+                    .or_else(|| {
+                        carried_usage
+                            .as_ref()
+                            .and_then(|usage| positive(usage.context_window))
+                    })
+                    .or_else(|| positive(default_window))
+            } else {
+                positive(observed_usage.context_window)
+            }
         });
-        if let Some(tokens) = fill.and_then(crate::agents::context::reading::ContextFill::tokens) {
+        let fill = reading.map(|reading| ContextFill::from_reading(reading, window));
+        if let Some(tokens) = fill.and_then(ContextFill::tokens) {
             mark.low_water_tokens =
                 Some(mark.low_water_tokens.map_or(tokens, |low| low.min(tokens)));
         }
-        if let Some(pct) = reading
-            .filter(|reading| reading.occupancy_percent().is_some())
-            .and_then(|_| {
-                fill.and_then(crate::agents::context::reading::ContextFill::display_percent)
-            })
-            .or(observed_usage.context_pct)
-        {
+        if let Some(pct) = fill.and_then(ContextFill::display_percent) {
             mark.low_water_pct = Some(mark.low_water_pct.map_or(pct, |low| low.min(pct)));
         }
     }

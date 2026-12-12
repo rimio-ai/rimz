@@ -7,7 +7,9 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::agents::context::reading::{ContextFill, JoinedContextReading, join_context_readings};
+use crate::agents::context::reading::{
+    CallSplit, ContextFill, JoinedContextReading, RetiredReadings, join_context_readings,
+};
 use crate::agents::lifecycle::TurnPhase;
 use crate::agents::state::select_activity_description;
 use crate::agents::{
@@ -289,21 +291,9 @@ impl SidebarRow {
     }
 
     pub fn context_fill(&self) -> Option<ContextFill> {
-        let agent = self.as_agent()?;
-        let reading = agent.context_reading()?;
-        let sidecar_window = agent
-            .context
-            .as_ref()
-            .and_then(|context| context.tokens.as_ref())
-            .and_then(|tokens| tokens.context_window_size);
         let default_window = crate::agents::spec_by_kind(self.name.as_str())
             .and_then(|definition| definition.default_context_window);
-        ContextFill::from_joined(
-            reading,
-            sidecar_window,
-            agent.usage.context_window,
-            default_window,
-        )
+        self.as_agent()?.context_fill_with_default(default_window)
     }
 
     pub(crate) fn context_meter(&self, scale: ContextMeterScale) -> ContextMeterReading {
@@ -350,10 +340,6 @@ impl SidebarRow {
 
     pub fn call_split(&self) -> Option<RowCallSplit> {
         self.as_agent().and_then(AgentCard::call_split)
-    }
-
-    pub fn context_reading(&self) -> Option<JoinedContextReading> {
-        self.as_agent().and_then(AgentCard::context_reading)
     }
 }
 
@@ -1258,11 +1244,11 @@ impl AgentCard {
         )
     }
 
-    pub fn context_reading(&self) -> Option<JoinedContextReading> {
+    pub(crate) fn context_reading(&self) -> Option<JoinedContextReading> {
         join_context_readings(
             self.context.as_ref(),
             &self.usage,
-            None,
+            RetiredReadings::default(),
             self.compacted_unmeasured,
         )
     }
@@ -1276,14 +1262,26 @@ impl AgentCard {
             .or_else(|| self.usage.context_window.filter(|window| *window > 0))
     }
 
-    pub fn context_fill(&self) -> Option<ContextFill> {
+    pub(super) fn context_fill_with_default(
+        &self,
+        default_window: Option<u64>,
+    ) -> Option<ContextFill> {
         let reading = self.context_reading()?;
         let sidecar_window = self
             .context
             .as_ref()
             .and_then(|context| context.tokens.as_ref())
             .and_then(|tokens| tokens.context_window_size);
-        ContextFill::from_joined(reading, sidecar_window, self.usage.context_window, None)
+        ContextFill::from_joined(
+            reading,
+            sidecar_window,
+            self.usage.context_window,
+            default_window,
+        )
+    }
+
+    pub fn context_fill(&self) -> Option<ContextFill> {
+        self.context_fill_with_default(None)
     }
 
     pub fn call_split(&self) -> Option<RowCallSplit> {
@@ -1374,8 +1372,8 @@ pub struct RowCallSplit {
     pub output: u64,
 }
 
-impl From<crate::agents::context::reading::CallSplit> for RowCallSplit {
-    fn from(split: crate::agents::context::reading::CallSplit) -> Self {
+impl From<CallSplit> for RowCallSplit {
+    fn from(split: CallSplit) -> Self {
         Self {
             cache_read: split.cache_read(),
             cache_write: split.cache_write(),

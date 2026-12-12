@@ -1484,8 +1484,9 @@ fn context_reading_declaration_pins_every_builtin_and_plugins() {
             .unwrap()
             .capabilities
             .context_reading,
-        ContextReadingShape::None
+        ContextReadingShape::Uniform(ChannelReadingShape::PluginWire)
     );
+    assert!(definition_by_kind("minimalbot").unwrap().validate().is_ok());
 
     let invalid = pi_with_context_reading(ContextReadingShape::None);
     assert!(invalid.validate().is_err());

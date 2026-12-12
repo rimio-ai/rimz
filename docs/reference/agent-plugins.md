@@ -272,9 +272,9 @@ Any event may carry these optional fields:
 | `cwd` | string | Working directory. RimZ uses it to match the agent to a worktree. |
 | `model` | string | Model in use. |
 | `effort` | string | Effort level in use. |
-| `context_pct` | integer | Percent of the context window used. Values above 100 read as 100. |
+| `context_pct` | integer | Percent of the context window used. Values above 100 read as 100. When sent beside `total_tokens` with no `context_window` (and no `default_context_window`), RimZ uses it for the gauge and percent thresholds while displaying `total_tokens`; once a window is known, tokens over the window win. |
 | `context_window` | integer | Context window size in tokens. |
-| `total_tokens` | integer | Tokens in context. |
+| `total_tokens` | integer | Tokens in context (read on both lifecycle and `context` events). |
 | `input_tokens`, `output_tokens` | integer | Token counts for the latest turn. |
 | `cache_read_input_tokens`, `cache_write_input_tokens` | integer | Cache token counts. |
 | `transcript_path` | string | The session's transcript file. |
