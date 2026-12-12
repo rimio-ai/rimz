@@ -511,3 +511,44 @@ fn keyed_read_rejects_record_whose_identity_does_not_match_key() {
         "deferred keyed read must reject a mismatched kind"
     );
 }
+
+#[test]
+fn touch_tool_clock_skips_rewrite_when_tool_at_does_not_advance() {
+    let (_dir, runtime) = runtime();
+    let newer: Timestamp = "2026-10-15T07:23:04.139Z".parse().unwrap();
+    let older = newer - std::time::Duration::from_secs(1);
+    let later = newer + std::time::Duration::from_secs(1);
+    touch(&runtime, "claude", "sess-1", ToolRun::Reset, true, newer).expect("touch");
+
+    let path = activity_path(&runtime, "claude", "sess-1");
+    let _hold_first_inode = std::fs::File::open(&path).unwrap();
+    let stamp = || FileStamp::from_metadata(&std::fs::metadata(&path).expect("metadata"));
+    let before = stamp();
+
+    touch_tool_clock(&runtime, "claude", "sess-1", newer).expect("equal tool clock");
+    assert_eq!(
+        stamp(),
+        before,
+        "equal observed_at must not rewrite the touch file"
+    );
+
+    touch_tool_clock(&runtime, "claude", "sess-1", older).expect("older tool clock");
+    assert_eq!(
+        stamp(),
+        before,
+        "older observed_at must not rewrite the touch file"
+    );
+
+    touch_tool_clock(&runtime, "claude", "sess-1", later).expect("newer tool clock");
+    assert_ne!(
+        stamp(),
+        before,
+        "newer observed_at must rewrite the touch file"
+    );
+    assert_eq!(
+        read_direct(&runtime, "claude", "sess-1")
+            .expect("updated record")
+            .tool_at,
+        Some(later)
+    );
+}
