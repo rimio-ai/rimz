@@ -51,11 +51,30 @@ impl CommandSpec {
         self
     }
 
+    fn redaction_pair(&self) -> Option<(&str, &'static str)> {
+        let &(index, replacement) = self.error_redaction.as_deref()?;
+        let target = self.args.get(index)?.as_str();
+        (!target.is_empty()).then_some((target, replacement))
+    }
+
     fn error_text(&self, text: String) -> String {
-        match self.error_redaction.as_deref() {
-            Some(&(index, replacement)) => text.replace(&self.args[index], replacement),
+        match self.redaction_pair() {
+            Some((target, replacement)) => text.replace(target, replacement),
             None => text,
         }
+    }
+
+    fn redacted_args(&self) -> Vec<std::borrow::Cow<'_, str>> {
+        let pair = self.redaction_pair();
+        self.args
+            .iter()
+            .map(|arg| match pair {
+                Some((target, replacement)) if arg.contains(target) => {
+                    std::borrow::Cow::Owned(arg.replace(target, replacement))
+                }
+                _ => std::borrow::Cow::Borrowed(arg.as_str()),
+            })
+            .collect()
     }
 
     pub(super) fn command_error(&self, stderr: String) -> MuxErr {
@@ -211,14 +230,17 @@ impl CommandSpec {
     pub fn run_with_timeout(&self, timeout: Duration) -> Result<Output> {
         let output = self.output_raw_with_timeout(timeout)?;
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-            tracing::debug!(
-                program = %self.program,
-                args = ?self.args,
-                stderr = %stderr,
-                "mux command exited unsuccessfully",
-            );
-            return Err(self.command_error(stderr));
+            let err = self.command_error(String::from_utf8_lossy(&output.stderr).into_owned());
+            if let MuxErr::Command { stderr, .. } = &err {
+                let args = self.redacted_args();
+                tracing::debug!(
+                    program = %self.program,
+                    args = ?args,
+                    stderr = %stderr,
+                    "mux command exited unsuccessfully",
+                );
+            }
+            return Err(err);
         }
         Ok(output)
     }
@@ -306,110 +328,4 @@ fn duration_ms(duration: Duration) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::child_process::{TEMP_ROOT_KEYS_ENV, USER_TMPDIR_ENV};
-
-    #[test]
-    fn mux_context_removal_preserves_explicit_env_and_endpoints() {
-        let spec = CommandSpec::new("zellij")
-            .env_remove("ALREADY_REMOVED")
-            .env("ZELLIJ_PANE_ID", "terminal_7")
-            .without_mux_context()
-            .env("TMUX_PANE", "%8");
-        let names = [
-            "TMUX",
-            "TMUX_PANE",
-            "ZELLIJ",
-            "ZELLIJ_PANE_ID",
-            "ZELLIJ_SESSION_NAME",
-            "ZELLIJ_SESSION_ID",
-        ];
-        assert_eq!(crate::mux::AMBIENT_MUX_ENV.as_slice(), names.as_slice());
-        for key in names {
-            assert!(spec.env_remove.contains(key), "{key} remains inherited");
-        }
-        assert_eq!(spec.env_remove.len(), names.len() + 1);
-        assert!(spec.env_remove.contains("ALREADY_REMOVED"));
-        for key in ["TMUX_TMPDIR", "ZELLIJ_SOCKET_DIR"] {
-            assert!(!spec.env_remove.contains(key));
-        }
-        for (key, value) in [("ZELLIJ_PANE_ID", "terminal_7"), ("TMUX_PANE", "%8")] {
-            assert_eq!(spec.env.get(key).map(String::as_str), Some(value));
-            assert_eq!(
-                spec.to_command()
-                    .get_envs()
-                    .find(|(name, _)| *name == key)
-                    .and_then(|(_, value)| value),
-                Some(std::ffi::OsStr::new(value)),
-            );
-        }
-    }
-
-    #[test]
-    fn a_saved_user_tmpdir_replaces_the_inherited_one() {
-        let outside =
-            CommandSpec::new("zellij").restore_user_tmpdir(None, Some("CLAUDE_CODE_TMPDIR"));
-        assert!(outside.env.is_empty() && outside.env_remove.is_empty());
-
-        let saved = CommandSpec::new("zellij").restore_user_tmpdir(
-            Some("/var/folders/t"),
-            Some("CLAUDE_CODE_TMPDIR OTHER_TMPDIR"),
-        );
-        assert_eq!(
-            saved.env.get("TMPDIR").map(String::as_str),
-            Some("/var/folders/t")
-        );
-        assert!(saved.env_remove.contains(USER_TMPDIR_ENV));
-        assert!(!saved.env.contains_key(USER_TMPDIR_ENV));
-        for key in ["CLAUDE_CODE_TMPDIR", "OTHER_TMPDIR", TEMP_ROOT_KEYS_ENV] {
-            assert!(saved.env_remove.contains(key), "{key}");
-        }
-
-        let none = CommandSpec::new("zellij").restore_user_tmpdir(Some(""), None);
-        assert!(none.env.is_empty());
-        assert!(none.env_remove.contains("TMPDIR") && none.env_remove.contains(USER_TMPDIR_ENV));
-
-        let pinned = CommandSpec::new("zellij")
-            .restore_user_tmpdir(Some(""), None)
-            .env("TMPDIR", "/run/test");
-        let command = pinned.to_command();
-        assert_eq!(
-            command
-                .get_envs()
-                .find(|(key, _)| *key == "TMPDIR")
-                .and_then(|(_, value)| value),
-            Some(std::ffi::OsStr::new("/run/test")),
-            "an explicit spec TMPDIR still wins"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn only_tracked_commands_record_mux_wait_ms() {
-        let lane = crate::lane::WorkLane::Other;
-        crate::lane::set(lane);
-
-        let before_untracked = crate::lane::mux_wait_ms(lane);
-        CommandSpec::new("/bin/sh")
-            .args(["-c", "sleep 0.05"])
-            .output_raw_with_timeout(Duration::from_secs(2))
-            .expect("untracked command runs");
-        assert_eq!(
-            crate::lane::mux_wait_ms(lane),
-            before_untracked,
-            "untracked CommandSpec must not record mux_wait_ms"
-        );
-
-        let before_tracked = crate::lane::mux_wait_ms(lane);
-        CommandSpec::new("/bin/sh")
-            .args(["-c", "sleep 0.05"])
-            .track_mux_wait()
-            .output_raw_with_timeout(Duration::from_secs(2))
-            .expect("tracked command runs");
-        assert!(
-            crate::lane::mux_wait_ms(lane) > before_tracked,
-            "tracked CommandSpec must record mux_wait_ms"
-        );
-    }
-}
+mod tests;
