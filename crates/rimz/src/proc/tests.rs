@@ -569,7 +569,14 @@ Uid:\t1000\t1000\t1000\t1000
             ProcessLiveness::Live
         );
         assert_eq!(
-            stat_metrics_liveness(metrics, Some("ns:4026532983:100"), Some("4026531836")),
+            process_liveness_in(
+                Some("4026531836"),
+                false,
+                1,
+                Some("ns:4026532983:100"),
+                || Some(metrics),
+                |_, _, _| false,
+            ),
             ProcessLiveness::ForeignNamespace
         );
         assert_eq!(
@@ -605,7 +612,14 @@ Uid:\t1000\t1000\t1000\t1000
             ProcessLiveness::Dead
         );
         assert_eq!(
-            stat_metrics_liveness(zombie, Some("ns:4026532983:100"), Some("4026531836")),
+            process_liveness_in(
+                Some("4026531836"),
+                false,
+                1,
+                Some("ns:4026532983:100"),
+                || Some(zombie),
+                |_, _, _| false,
+            ),
             ProcessLiveness::ForeignNamespace
         );
     }

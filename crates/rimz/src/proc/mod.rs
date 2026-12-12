@@ -193,14 +193,6 @@ fn token_in_namespace(token: &str, current_ns: Option<&str>) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn token_is_foreign_namespace(token: &str, current_ns: Option<&str>) -> bool {
-    matches!(
-        (split_ns_token(token).0, current_ns),
-        (Some(token_ns), Some(cur)) if token_ns != cur
-    )
-}
-
-#[cfg(target_os = "linux")]
 fn format_start_token(ticks: u64, ns: Option<&str>) -> String {
     match ns {
         Some(ns) => format!("ns:{ns}:{ticks}"),
@@ -1619,9 +1611,6 @@ fn stat_metrics_liveness(
     expected_start: Option<&str>,
     current_ns: Option<&str>,
 ) -> ProcessLiveness {
-    if expected_start.is_some_and(|expected| token_is_foreign_namespace(expected, current_ns)) {
-        return ProcessLiveness::ForeignNamespace;
-    }
     if matches!(metrics.state, 'Z' | 'X') {
         return ProcessLiveness::Dead;
     }
@@ -2027,7 +2016,7 @@ fn tree_totals_with(
             _ => None,
         };
     }
-    (totals.process_count > 0).then_some(totals)
+    Some(totals)
 }
 
 /// Clock ticks per second for `/proc` `starttime` (`SC_CLK_TCK`). Linux reports
