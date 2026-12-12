@@ -1654,11 +1654,6 @@ reason = "Per-surface log family: name, cap and append over disk::rotating, with
 
 [[verdict]]
 kind = "item"
-key = "store::writer::record_room_bin"
-reason = "Room ownership writes the binary target; zellij_health integration tests call this public seam to pin the sweep-safe spawn path (pass 17b)."
-
-[[verdict]]
-kind = "item"
 key = "store::writer::AgentLifecycleReceipt"
 reason = "waiting_cleared hides transition interpretation from the hook caller; deleting it moves that interpretation to two call sites (pass 27b)."
 

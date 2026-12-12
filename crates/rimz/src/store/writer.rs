@@ -438,8 +438,7 @@ impl Store {
         self.commit(|txn| write_workspace_record(txn, workspace, None))
     }
 
-    /// Persist the room-owning RimZ binary for session-local helpers. Generic
-    /// re-records preserve this value; only room owner flows update it.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use = "durability barrier; check the result"]
     pub fn record_room_bin(
         &self,
