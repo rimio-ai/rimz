@@ -13,19 +13,20 @@
 
 ## The log
 
-The transcript is a RimZ-owned conversation log, separate from each provider's native session files. Ended agents, past channels, and their asks and answers stay readable after the native files rotate away. `transcript::append` writes one JSONL line under the workspace lock to a seven-day bucket at `audit/transcript/<bucket-start>.jsonl` in the workspace state directory. `crates/rimz/src/disk/buckets.rs::bucket_file_name` names each bucket by the UTC date that starts its epoch-aligned window (clamped to `jiff::Timestamp::MIN` when the aligned start precedes it), and the width is `disk::retention::TRANSCRIPT_FILE_DAYS`, which message history shares. The files are append-only. Readers sort by the recorded `at`, so a bucket boundary carries no ordering meaning.
+The transcript is a RimZ-owned conversation log, separate from each provider's native session files. Ended agents, past channels, and their asks and answers stay readable after the native files rotate away. `transcript::append` writes one JSONL line under the workspace lock to a seven-day bucket at `audit/transcript/<bucket-start>.jsonl` in the workspace state directory; callers must not already hold the workspace lock. `crates/rimz/src/disk/buckets.rs::bucket_file_name` names each bucket by the UTC date that starts its epoch-aligned window (clamped to `jiff::Timestamp::MIN` when the aligned start precedes it), and the width is `disk::retention::TRANSCRIPT_FILE_DAYS`, which message history shares. The files are append-only. Slice readers (`read_all`, `read_since`, `read_between`) sort entries by the recorded `at`, so a bucket boundary carries no ordering meaning, and transcript views then order lines by arrival: delivery time, falling back to `at` (`ChatLine::arrived_at`). Newest-first early-exit scans (`latest_open_ask_at`, `latest_assistant`) walk buckets and lines in reverse append order.
 
 [`gc.transcript_retention`](../../reference/cli/config.md#set-a-value) governs the transcript and message history together (`crates/rimz/src/store/gc/classes.rs::collect_transcript`). The default is `forever`. A positive duration expires whole files by mtime, so a bucket goes only after its last append ages out, and its entries can outlive the setting by up to seven days. The audit sweep's age rule and size cap skip both directories (`collect_audit`). A hard reset removes the buckets, and so does `rimz uninstall --state` or `--all`. A plain uninstall keeps them.
 
-Routine reads use a 30-day floor, `transcript::recent_floor`. `read_since` selects buckets by file name before it opens any, newest first, so the bucket that overlaps the floor can hold entries up to seven days older than the floor. An ask or answer older than the window takes no part in lookup or duplicate suppression.
+Routine reads use a 30-day floor, `transcript::recent_floor`. `read_since` selects overlapping buckets by file name before opening any and returns entries oldest-first, so the bucket overlapping the floor can hold entries up to seven days older than the floor; early-exit scans (`latest_open_ask_at`, `latest_assistant`) open selected buckets newest-first. An ask or answer in a bucket that ends before the floor takes no part in lookup or duplicate suppression.
 
 | Reader | Window |
 | --- | --- |
 | `rimz transcript`, `rimz agents logs`, the transcript on `rimz agents show`, and the follow polls | 30 days. `--all` reads every bucket (`read_all`) and includes the prior-session archive |
-| Channel discovery (`transcript::channels`, `workspaces_with_channel`) | 30 days |
+| Channel discovery (`transcript::channels`, `workspaces_with_channel`) | 30 days. `workspaces_with_channel` is a best-effort inventory from transcript evidence only, skipping unreadable workspaces and logs |
 | Open-ask lookup, ask materialization, answer deduplication, `rimz answer` confirmation | 30 days |
 | `rimz agents wait`, for a turn's final message (`latest_assistant`) | Buckets from the turn's start |
 | `rimz agents history`, for each turn's sender (`crates/rimz/src/agents/turns.rs::turn_openers`) | Buckets from ten seconds before the first turn's start to five minutes after the last turn's start |
+| Workflow run and step views (`crates/rimz/src/cli/workflow_view/model.rs::RoomCache::transcript`) | Buckets from the earliest step `opened` timestamp (`read_since`), or every bucket (`read_all`) when no step has opened or a legacy step lacks `opened` |
 | Raised attention, for the reply it quotes (`latest_assistant` in `crates/rimz/src/store/raised.rs::prepare_raise` and `observe`) | Buckets from the agent's last prompt (else its registration) when raised, and from the raise time when the ask opens |
 | Hook redo and replay deduplication | Buckets from the ingress frame's timestamp |
 | `rimz agents attribution` | Every bucket |
@@ -34,13 +35,11 @@ A windowed view that skipped older buckets says so. It sets `older_omitted` in n
 
 Hook redo and replay deduplication read from the ingress frame's timestamp (`hook_drain::frame_timestamp`) instead of the floor. An earlier apply attempt stamped its entries at apply time, at or after ingress, so the buckets from the frame's timestamp hold them. A redo matches its earlier copy by entry kind and `ingress` key. This assumes the host clock does not step backward across a bucket boundary between ingress and apply.
 
-`read_bucket` is the one decode point, and it drops legacy paste fragments (`is_legacy_paste_fragment`). A fragment is a `Prompt` with no `from` and no `message_id` whose whole trimmed text is one `<pasted_content id="X">` or `</pasted_content id="X">` tag line. Its doc comment records them as written by RimZ 0.4.3 and earlier, before the prompt sanitizer peeled Claude Code's paste envelope. The test is unconditional and runs on every entry read, so a human prompt whose entire text is one such tag line is dropped too. Matching a whole entry exactly is the only form safe to apply to text RimZ never normalized, and that loss is its accepted cost. A genuine prompt with a wrapper pair mid-text has several lines and never matches. The same decode reads the legacy `from: "you"` as `"user"`. No reader rewrites the files.
+`read_bucket` is the one decode point, and it drops legacy paste fragments (`is_legacy_paste_fragment`). A fragment is a `Prompt` with no `from` and no `message_id` whose whole trimmed text is one `<pasted_content id="X">` or `</pasted_content id="X">` tag line, written by RimZ 0.4.3 and earlier before the prompt sanitizer peeled Claude Code's paste envelope. The predicate is a frozen description of those historical fragments that never needs to grow, and it runs unconditionally on every entry read, so a human prompt whose entire text is one such tag line is dropped too. Matching a whole entry exactly is the only form safe to apply to text RimZ never normalized, and that loss is its accepted cost. A genuine prompt with a wrapper pair mid-text has several lines and never matches. The same decode reads the legacy `from: "you"` as `"user"`. No reader rewrites the files.
 
 Three nearby reads use other sources. Supervised-run streaming tails the provider-native transcript through the adapter-owned source ([scripting.md § Output and input projections](./scripting.md#output-and-input-projections)). The context and spend gauges read the provider's own sources ([model.md § Enrichment](../agents/model.md#enrichment)). The message audit trail in the event log carries no text ([messaging.md § Storage and audit](./messaging.md#storage-and-audit)).
 
 ## Entry kinds
-
-`TranscriptKind` has eight variants.
 
 | Kind | Records | Human rendering |
 | --- | --- | --- |
@@ -50,22 +49,12 @@ Three nearby reads use other sources. Supervised-run streaming tails the provide
 | `Wait` | Any non-report harness notice, including restarted-child, stalled-child, queued, undelivered, and unknown `@rimz` notice headers | Renders with the `rimz` chip in one-agent views; hides with the output of the turn it opens in channel and room views |
 | `Assistant` | A root turn's final assistant message | `@receiver: text` |
 | `Ask` | A blocking question or plan approval with parsed questions, or a Codex async question | The agent's question |
-| `Answer` | The effective answer: from the native prompt UI, from `rimz answer`, or the first direct human prompt submitted while a question is open | `user` to the agent, folded into its ask card. An orphan uses its recorded question as an answer card, or a plain body when no question text was recorded |
+| `Answer` | The effective answer: from the native prompt UI, from `rimz answer`, from the delayed `auto-approve` helper (stamped `from: "rimz"`), or the first direct human prompt submitted while a question is open | `user` to the agent, folded into its ask card. An auto-approved answer renders with the `rimz` chip in one-agent views and hides in channel and room views. An orphan uses its recorded question as an answer card, or a plain body when no question text was recorded |
 | `Error` | A hook-decoded provider turn error newly merged into `AgentContext.turn_error` | `@receiver: error text`, styled as an error |
 
-`rimz transcript --json` includes every hidden entry. [`TranscriptEntry::origin`](../../../crates/rimz/src/transcript.rs) is the one read-side origin decision, shared by rendering, thread assembly, attribution, and the sender of a headerless turn in `rimz agents history`, which pairs the provider's turn with the entry that opened it (`crates/rimz/src/agents/turns.rs::turn_openers`). The pair needs the same agent, the turn's first-section text after the hook's prompt sanitizing equal to one entry or to the in-order run of entries one submission wrote for a pasted batch (whitespace aside), and an entry from ten seconds before the turn's start to five minutes after it, the lag a later Antigravity lifecycle frame can add. Turns take their entries in time order, each entry once, and a batch is labeled by its first member. It derives `EntryOrigin` from `(entry, from)` with no stored origin field, and the first matching row wins:
+`rimz transcript --json` includes every hidden entry. `crates/rimz/src/transcript.rs::TranscriptEntry::origin` is the single read-side origin decision for every transcript consumer. It derives `EntryOrigin` from the entry kind and `from` with no stored origin field so the human is what remains once neither the entry kind nor a sender handle accounts for the entry, ensuring RimZ-introduced text never reads as the user's for lack of a sender. For `rimz agents history`, `crates/rimz/src/agents/turns.rs::turn_openers` pairs each provider turn with the entry that opened it so `TranscriptEntry::origin` can supply a headerless turn's sender: the pair needs the same agent, the turn's first-section text after the hook's prompt sanitizing equal to one entry or to the in-order run of entries one submission wrote for a pasted batch (whitespace aside), and an entry from ten seconds before the turn's start to five minutes after it, the lag a later Antigravity lifecycle frame can add. Turns take their entries in time order, each entry once, and a batch is labeled by its first member.
 
-| Kind | Stored `from` | Origin |
-| --- | --- | --- |
-| `SubagentReport`, `Wait` | Any | `Harness` |
-| `Assistant`, `Ask`, `Error` | Any | `Agent` |
-| Any remaining kind | `"rimz"` (`HARNESS_FROM`) | `Harness` |
-| `Message` | Absent | `Harness` |
-| `Prompt`, `Answer` | Absent | `Human` |
-| Any remaining kind | `"user"` (`HUMAN_FROM`) | `Human` |
-| Any remaining kind | Any other sender | `Agent` |
-
-Answers record `from: "user"`, and typed human prompts carry no `from`. `is_harness()` delegates to the projection, and conversation counts count only human-origin prompts as input from the user. Every human-origin entry renders as the `user` chip, and every harness-origin entry renders in human views as the `rimz` chip (`crates/rimz/src/cli/transcript/chat.rs::human_sender`) while keeping its stored `from` in JSON. Stage lines take their origin from the flip's author instead: a flip by `user` is human, and any other author is an agent.
+Human answers record `from: "user"`, auto-approved answers record `from: "rimz"` (`HARNESS_FROM`, written by `crates/rimz/src/launcher/answer.rs::record_answer_if_missing`, `crates/rimz/src/agents/hook_types.rs::HookOutput::native_answer_entry`, and `crates/rimz/src/agents/observation.rs::ask_queue_transcript_entries`), and typed human prompts carry no `from`. Callers read `TranscriptEntry::origin()` directly, and conversation counts count only human-origin prompts as input from the user. Every human-origin entry renders as the `user` chip, and every harness-origin entry renders in human views as the `rimz` chip (`crates/rimz/src/cli/transcript/chat.rs::human_sender`) while keeping its stored `from` in JSON. Stage lines take their origin from the flip's author instead: a flip by `user` is human, and any other author is an agent.
 
 ## Writing entries
 
@@ -157,7 +146,7 @@ Three optional field groups link entries. Each defaults empty, so older JSONL li
 
 A requeued message keeps `in_reply_to`, so retried text keeps its causal position.
 
-`parent_agent_id` and `parent_agent_kind` name the direct parent of a pane-backed launched child (`stamp_parent`). The reader folds that stamp from any entry into the session identity, which keeps the child's conversation out of channel, `@all`, and parent-focused scopes after the live store row is gone. Targeting the child directly shows it.
+`parent_agent_id` and `parent_agent_kind` name the direct parent of a pane-backed launched child (`stamp_parent`). The reader folds `parent_agent_id` presence from any entry into the session identity, which keeps the child's conversation out of channel, `@all`, and parent-focused scopes after the live store row is gone. Targeting the child directly shows it.
 
 ## Reading it back
 

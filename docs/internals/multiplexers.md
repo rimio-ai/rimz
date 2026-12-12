@@ -63,7 +63,7 @@ A runtime record whose lock other writers acquire with a short bound holds no mu
 
 ### Tab names
 
-Tab-name ownership comes from a per-view record (`crates/rimz/src/mux/tab_name.rs::ViewNaming`, carried into `TabFrame.naming`), never from a resemblance between the tab name and pane titles. `crates/rimz/src/sidebar/produce/tab_status.rs::desired_tab_renames` projects every rename from it, and its tests pin the owner classes, founders, and survivor label.
+Tab-name ownership comes from a per-view record (`crates/rimz/src/mux/tab_name.rs::ViewNaming`, carried into `TabFrame.naming`), never from a resemblance between the tab name and pane titles. `crates/rimz/src/sidebar/produce/tab_status.rs::desired_tab_renames` projects every rename from it, and its tests pin the owner classes, founders, and survivor label. Numbered terminal views use `term-1` through `term-9` (`crates/rimz/src/pane.rs::terminal_view_name`), where the name is the view's whole identity.
 
 Every `crates/rimz/src/mux/tab_name.rs::TabNameIntent` except `Claim` is a projection the room host applies off-thread from a frame it observed earlier, so it applies only while the tab still bears the name it was projected from: otherwise a projection from a frame that predates an in-place launch would overwrite that launch's `Claim`, and nothing would converge back. A miss is a silent `Ok`, because the next frame projects again from the current name. tmux runs the check and the rename as one command list (`crates/rimz/src/mux/tmux/window.rs::TmuxBackend::window_name_guarded_command`). Zellij has no conditional rename, so an external user rename can slip between its check and `rename-tab-by-id`.
 
@@ -255,7 +255,7 @@ Every birth tab is a left `rimz-sidebar` pane and a focused terminal, above a on
 
 These details in [`layout.rs`](../../crates/rimz/src/mux/zellij/layout.rs) are load-bearing:
 
-- The sidebar command names the workspace's stable room-bin path (`crates/rimz/src/disk/paths.rs::StatePaths::room_bin`), not one sweepable build generation, so the immutable `new_tab_template` keeps spawning working sidebars after reloads.
+- The sidebar command names the workspace's stable room-bin path (`crates/rimz/src/disk/paths.rs::StatePaths::room_bin`), not one sweepable build generation, so the immutable `new_tab_template` keeps spawning working sidebars after reloads; `crates/rimz/src/workspace.rs::resolve_recorded_rimz_bin` prefers that stable link, falls back to the recorded `rimz_bin` while it exists for legacy rooms, and then falls back to the current executable.
 - The sidebar pane is borderless, so sidebar hit-testing starts at row 0 while work-pane frames stay styleable, and `close_on_exit`, so the pane disappears when its process exits.
 - Every sidebar percentage is a multiple of 5, because Zellij pins a fixed-size layout pane against resize and moves percentage panes in 5% steps. Accepted gap: an already-running session keeps its old template until rebirth, so its new tabs can sit off-grid within half a step until a native new-tab-key tab corrects once.
 - Each tab and `new_tab_template` in `crates/rimz/src/mux/zellij/layout.rs::render_session_layout` spells an explicit focused terminal pane rather than a nested `children` placeholder, because nested `children` inside a split container leaves the placeholder unfilled beside real sibling nodes and its exact sidebar-focus behaviour on Zellij 0.44.3 remains unpinned.

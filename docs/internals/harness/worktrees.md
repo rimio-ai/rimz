@@ -305,7 +305,7 @@ Git state alone cannot make removal safe: a tree can be clean and landed while s
 
 The CLI gathers pane cwds from the mux and agent rows from the store, and `protection_set_from_runtime` folds them. Task, team, and workflow pins enter through `ProtectionSet::insert_loop_task`, `ProtectionSet::insert_team`, and `ProtectionSet::insert_workflow_run`:
 
-- A pane contributes its cwd, unless it is sidebar chrome or the caller's own pane.
+- A pane contributes its cwd, unless it is sidebar chrome (which inherits its view's cwd without working in that tree) or the caller's own pane.
 - A live agent contributes its recorded worktree path and its process cwd.
 - An agent of unknown liveness contributes its recorded path, under `Occupancy::Unproven` only.
 - A dead agent, or any agent bound to the caller's own pane, contributes nothing.

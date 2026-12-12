@@ -105,7 +105,7 @@ Claude's neutral reply is empty stdout, so every permission, plan, and question 
 
 | Ask | Options | Keys sent |
 | --- | --- | --- |
-| `AskUserQuestion` | the question's own options: single pick, multi-select, and free text | navigation through the native picker |
+| `AskUserQuestion` | the question's own options: single pick, multi-select, and free text | navigation through the native picker. When any option carries a rich preview, digits move focus and Enter selects, so RimZ persists `crates/rimz/src/transcript.rs::AskQuestion::has_option_previews` on the ask record for `rimz answer` rather than guessing from option labels |
 | Permission | `allow` only | digit `1`, the stable first menu action |
 | Plan approval | `approve` only, marked with a caution | Shift-Tab, which also turns on accept-edits mode |
 
