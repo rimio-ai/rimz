@@ -52,26 +52,68 @@ pub fn reap_lineage_clients(
         });
     }
 
+    let mut ops = ReapOps {
+        start_token: &mut proc::process_start_token,
+        pid_matches: &mut |pid| pid_matches(pid, session_name, lineage),
+        send_signal: &mut send_signal,
+        is_alive: &mut same_process_is_alive,
+        query_client_count: &mut |limit| query_client_count(engine, session_name, limit),
+    };
+    reap_victims_with(
+        victims,
+        deadline,
+        ReapTiming {
+            term_grace: TERM_GRACE,
+            process_poll_step: PROCESS_POLL_STEP,
+            client_poll_step: CLIENT_POLL_STEP,
+        },
+        &mut ops,
+    )
+}
+
+struct ReapTiming {
+    term_grace: Duration,
+    process_poll_step: Duration,
+    client_poll_step: Duration,
+}
+
+struct ReapOps<'a> {
+    start_token: &'a mut dyn FnMut(u32) -> Option<String>,
+    pid_matches: &'a mut dyn FnMut(u32) -> bool,
+    send_signal: &'a mut dyn FnMut(u32, ReapSignal) -> Result<(), String>,
+    is_alive: &'a mut dyn FnMut(u32, &str) -> bool,
+    query_client_count: &'a mut dyn FnMut(Instant) -> MuxResult<usize>,
+}
+
+fn reap_victims_with(
+    victims: Vec<u32>,
+    deadline: Instant,
+    timing: ReapTiming,
+    ops: &mut ReapOps<'_>,
+) -> MuxResult<ReapOutcome> {
     let mut outcome = ReapOutcome::default();
-    let pre_clients = query_client_count_until(engine, session_name, deadline)?;
+    let pre_clients = query_client_count_until_with(
+        deadline,
+        timing.client_poll_step,
+        &mut *ops.query_client_count,
+    )?;
     outcome.pre_clients = Some(pre_clients);
-    let expected_drop = victims.len();
 
     let mut signaled = Vec::new();
     for pid in victims {
-        let Some(start_token) = proc::process_start_token(pid) else {
+        let Some(start_token) = (ops.start_token)(pid) else {
             outcome
                 .errors
                 .push(format!("pid {pid} vanished before it could be identified"));
             continue;
         };
-        if !pid_matches(pid, session_name, lineage) {
+        if !(ops.pid_matches)(pid) {
             outcome
                 .errors
                 .push(format!("pid {pid} changed before SIGTERM"));
             continue;
         }
-        match send_signal(pid, ReapSignal::Term) {
+        match (ops.send_signal)(pid, ReapSignal::Term) {
             Ok(()) => {
                 outcome.killed_pids.push(pid);
                 signaled.push((pid, start_token));
@@ -82,19 +124,21 @@ pub fn reap_lineage_clients(
         }
     }
 
-    let grace_deadline = (Instant::now() + TERM_GRACE).min(deadline);
+    let grace_deadline = (Instant::now() + timing.term_grace).min(deadline);
     while Instant::now() < grace_deadline
         && signaled
             .iter()
-            .any(|(pid, token)| same_process_is_alive(*pid, token))
+            .any(|(pid, token)| (ops.is_alive)(*pid, token))
     {
         std::thread::sleep(
-            PROCESS_POLL_STEP.min(grace_deadline.saturating_duration_since(Instant::now())),
+            timing
+                .process_poll_step
+                .min(grace_deadline.saturating_duration_since(Instant::now())),
         );
     }
     for (pid, token) in &signaled {
-        if same_process_is_alive(*pid, token)
-            && let Err(err) = send_signal(*pid, ReapSignal::Kill)
+        if (ops.is_alive)(*pid, token)
+            && let Err(err) = (ops.send_signal)(*pid, ReapSignal::Kill)
         {
             outcome
                 .errors
@@ -102,10 +146,10 @@ pub fn reap_lineage_clients(
         }
     }
 
-    let target = pre_clients.saturating_sub(expected_drop);
+    let target = pre_clients.saturating_sub(signaled.len());
     let mut last_poll_error = None;
     while Instant::now() < deadline {
-        match query_client_count(engine, session_name, deadline) {
+        match (ops.query_client_count)(deadline) {
             Ok(count) => {
                 outcome.post_clients = Some(count);
                 if count <= target {
@@ -117,7 +161,7 @@ pub fn reap_lineage_clients(
         }
         let now = Instant::now();
         if now < deadline {
-            std::thread::sleep(CLIENT_POLL_STEP.min(deadline - now));
+            std::thread::sleep(timing.client_poll_step.min(deadline - now));
         }
     }
     if let Some(err) = last_poll_error {
@@ -148,16 +192,6 @@ fn query_client_count(
             command_timeout: Some(CLIENT_QUERY_TIMEOUT.min(remaining)),
         })
         .map(|view| view.presence.human_clients)
-}
-
-fn query_client_count_until(
-    engine: &dyn MuxBackend,
-    session_name: &str,
-    deadline: Instant,
-) -> MuxResult<usize> {
-    query_client_count_until_with(deadline, CLIENT_POLL_STEP, |deadline| {
-        query_client_count(engine, session_name, deadline)
-    })
 }
 
 fn query_client_count_until_with(
@@ -380,5 +414,83 @@ mod tests {
 
         assert_eq!(count, 1);
         assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn reap_victims_counts_only_signaled_victims_in_client_drop_target() {
+        let timing = || ReapTiming {
+            term_grace: Duration::from_millis(10),
+            process_poll_step: Duration::from_millis(5),
+            client_poll_step: Duration::from_millis(5),
+        };
+
+        let mut skipped_queries = 0;
+        let mut skipped_ops = ReapOps {
+            start_token: &mut |pid| match pid {
+                101 => None,
+                _ => Some(format!("tok-{pid}")),
+            },
+            pid_matches: &mut |pid| pid != 102,
+            send_signal: &mut |_, _| Ok(()),
+            is_alive: &mut |_, _| false,
+            query_client_count: &mut |_| {
+                skipped_queries += 1;
+                Ok(if skipped_queries == 1 { 2 } else { 1 })
+            },
+        };
+        let skipped = reap_victims_with(
+            vec![101, 102, 103],
+            Instant::now() + Duration::from_millis(60),
+            timing(),
+            &mut skipped_ops,
+        )
+        .expect("reap with skipped victims");
+
+        let mut err_ops = ReapOps {
+            start_token: &mut |pid| Some(format!("tok-{pid}")),
+            pid_matches: &mut |_| true,
+            send_signal: &mut |_, _| Err("EPERM".to_owned()),
+            is_alive: &mut |_, _| true,
+            query_client_count: &mut |_| Ok(1),
+        };
+        let term_failed = reap_victims_with(
+            vec![201],
+            Instant::now() + Duration::from_millis(60),
+            timing(),
+            &mut err_ops,
+        )
+        .expect("reap with SIGTERM failure");
+
+        assert_eq!(
+            (
+                skipped.settled,
+                skipped.timed_out,
+                skipped.killed_pids.clone(),
+                skipped.pre_clients,
+                skipped.post_clients,
+                skipped.errors.len(),
+                term_failed.settled,
+                term_failed.timed_out,
+                term_failed.killed_pids.clone(),
+                term_failed.pre_clients,
+                term_failed.post_clients,
+                term_failed.errors.clone(),
+            ),
+            (
+                true,
+                false,
+                vec![103],
+                Some(2),
+                Some(1),
+                2,
+                true,
+                false,
+                Vec::new(),
+                Some(1),
+                Some(1),
+                vec!["sending SIGTERM to pid 201: EPERM".to_owned()],
+            ),
+            "skipped={skipped:?} term_failed={term_failed:?}"
+        );
     }
 }
