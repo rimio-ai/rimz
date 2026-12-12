@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use super::lock::{self, WorkspaceLock};
 
-const GATE_NAME: &str = "lease-gate.lock";
-const GATE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const GATE_NAME: &str = "lease-gate.lock";
+pub(super) const GATE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct Lease {
     file: File,
