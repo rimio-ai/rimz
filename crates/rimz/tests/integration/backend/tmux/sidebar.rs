@@ -1317,6 +1317,63 @@ fn new_window_hook_sidebar_is_chrome_before_title() {
 }
 
 #[test]
+fn after_new_window_hook_launches_sidebar_from_path_with_spaces_and_quotes() {
+    require_tmux!();
+    let session = "rimz-hook-quoted-bin";
+    let server = TmuxServer::new();
+    ensure_rimz_session(&server, session, Some((100, 30)));
+    let stub_dir = TempDir::new().expect("stub dir");
+    let marker = stub_dir.path().join("invoked");
+    let nested = stub_dir.path().join("dir space'q\"d$x#h");
+    std::fs::create_dir_all(&nested).expect("nested stub dir");
+    let stub = nested.join("my'rimz");
+    std::fs::write(
+        &stub,
+        format!(
+            "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$0\" \"$1\" \"$2\" >> '{}'\nsleep 600\n",
+            marker.display()
+        ),
+    )
+    .expect("write stub");
+    chmod_executable(&stub);
+    let opts = sidebar_opts(server._tempdir.path(), session, stub.clone(), Some(100));
+    server
+        .backend
+        .open_sidebar(&opts, &[])
+        .expect("open_sidebar");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !marker.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(25));
+    }
+    std::fs::remove_file(&marker).expect("clear birth marker");
+
+    server.tmux(&["new-window", "-d", "-t", session, "-n", "quoted"]);
+    let target = format!("{session}:quoted");
+    let window = server.display(&target, "#{window_id}");
+    let panes = wait_for_hook_docked_window_panes(&server, session, &window);
+    assert!(
+        panes
+            .iter()
+            .any(|pane| pane.command.as_deref() == Some("rimz-sidebar")),
+        "hook-born sidebar should be recognized from pane_start_command: {panes:?}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let recorded = loop {
+        if let Ok(content) = std::fs::read_to_string(&marker)
+            && !content.is_empty()
+        {
+            break content;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "quoted hook sidebar binary never ran"
+        );
+        thread::sleep(Duration::from_millis(25));
+    };
+    assert_eq!(recorded, format!("{}|sidebar|serve\n", stub.display()));
+}
+
+#[test]
 fn new_window_hook_respawns_plain_shell_at_final_width_only() {
     require_tmux!();
     let session = "rimz-hook-plain-shell";

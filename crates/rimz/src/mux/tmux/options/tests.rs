@@ -271,42 +271,132 @@ fn birth_split_escapes_format_prefix_in_cwd() {
     assert_eq!(commands[1][7], "/tmp/proj##h/work");
 }
 
+fn split_hook_commands(body: &str) -> Vec<Vec<String>> {
+    shlex::split(body)
+        .unwrap_or_else(|| panic!("invalid hook quoting: {body}"))
+        .split(|word| word == ";")
+        .map(|cmd| cmd.to_vec())
+        .collect()
+}
+
 #[test]
 fn after_new_window_hook_threads_refresh_override_width_option_and_options() {
     let mut opts = sidebar_opts(Some(75));
     let command = after_new_window_hook_set_cmd(&opts);
-    let serve = sidebar_serve_argv(MuxName::Tmux, &opts).join(" ");
+    let serve = sidebar_serve_argv(MuxName::Tmux, &opts);
     let shell = crate::proc::user_shell_program();
 
     assert_eq!(
         &command[..4],
         ["set-hook", "-t", "room", "after-new-window"]
     );
-    let body = &command[4];
+    let commands = split_hook_commands(&command[4]);
     assert!(
-        body.contains("set-window-option pane-border-status top"),
-        "{body}"
-    );
-    assert!(body.contains("set-window-option @rimz_borders 1"), "{body}");
-    assert!(body.contains("#{@rimz_title}"), "{body}");
-    assert!(
-        body.contains(&format!("-l '#{{@rimz_sidebar_cols}}' '{serve}'")),
-        "{body}"
+        commands.contains(&vec![
+            "set-window-option".to_owned(),
+            "pane-border-status".to_owned(),
+            "top".to_owned(),
+        ]),
+        "{commands:?}"
     );
     assert!(
-        body.contains(&format!("'respawn-pane -k \"{shell}\"'")),
-        "{body}"
+        commands.contains(&vec![
+            "set-window-option".to_owned(),
+            "@rimz_borders".to_owned(),
+            "1".to_owned(),
+        ]),
+        "{commands:?}"
     );
+    assert!(
+        commands.iter().any(
+            |cmd| cmd.first().map(String::as_str) == Some("set-window-option")
+                && cmd.get(1).map(String::as_str) == Some("pane-border-format")
+                && cmd.get(2).is_some_and(|v| v.contains("#{@rimz_title}"))
+        ),
+        "{commands:?}"
+    );
+    let mut expected_split = vec![
+        "split-window".to_owned(),
+        "-h".to_owned(),
+        "-b".to_owned(),
+        "-d".to_owned(),
+        "-c".to_owned(),
+        "#{session_path}".to_owned(),
+        "-l".to_owned(),
+        "#{@rimz_sidebar_cols}".to_owned(),
+    ];
+    expected_split.extend(serve);
+    assert!(commands.contains(&expected_split), "{commands:?}");
+    let if_shell = commands
+        .iter()
+        .find(|cmd| cmd.first().map(String::as_str) == Some("if-shell"))
+        .expect("if-shell respawn command");
+    assert_eq!(
+        &if_shell[..4],
+        ["if-shell", "-F", "#{pane_start_command}", ""]
+    );
+    let respawn = shlex::split(&if_shell[4]).expect("valid respawn quoting");
+    assert_eq!(&respawn[..2], ["respawn-pane", "-k"]);
+    assert_eq!(shlex::split(&respawn[2]).expect("shell argv"), vec![shell]);
+
     opts.config.tmux =
         toml::from_str("pane_border_status = 'inherit'\npane_border_lines = 'heavy'").unwrap();
-    let body = &after_new_window_hook_set_cmd(&opts)[4];
+    let commands = split_hook_commands(&after_new_window_hook_set_cmd(&opts)[4]);
     assert!(
-        !body.contains("pane-border-status")
-            && !body.contains("pane-border-format")
-            && !body.contains("@rimz_borders"),
-        "{body}"
+        !commands.iter().flatten().any(|word| matches!(
+            word.as_str(),
+            "pane-border-status" | "pane-border-format" | "@rimz_borders"
+        )),
+        "{commands:?}"
     );
-    assert!(body.contains("pane-border-lines heavy"), "{body}");
+    assert!(
+        commands.contains(&vec![
+            "set-window-option".to_owned(),
+            "pane-border-lines".to_owned(),
+            "heavy".to_owned(),
+        ]),
+        "{commands:?}"
+    );
+}
+
+#[test]
+fn after_new_window_hook_quotes_sidebar_argv_and_shell_paths() {
+    let mut opts = sidebar_opts(None);
+    opts.rimz_bin = PathBuf::from("/tmp/dir space'q\"d$x#h;s/my'rimz");
+    let shell = "/tmp/dir space'q\"d$x#h;s/my'sh";
+    let commands = split_hook_commands(&after_new_window_hook_set_cmd_with_shell(&opts, shell)[4]);
+
+    let split = commands
+        .iter()
+        .find(|cmd| cmd.first().map(String::as_str) == Some("split-window"))
+        .expect("split-window command");
+    let mut expected_split = vec![
+        "split-window".to_owned(),
+        "-h".to_owned(),
+        "-b".to_owned(),
+        "-d".to_owned(),
+        "-c".to_owned(),
+        "#{session_path}".to_owned(),
+        "-l".to_owned(),
+        "#{@rimz_sidebar_cols}".to_owned(),
+    ];
+    expected_split.extend(sidebar_serve_argv(MuxName::Tmux, &opts));
+    assert_eq!(split, &expected_split);
+
+    let if_shell = commands
+        .iter()
+        .find(|cmd| cmd.first().map(String::as_str) == Some("if-shell"))
+        .expect("if-shell respawn command");
+    assert_eq!(
+        &if_shell[..4],
+        ["if-shell", "-F", "#{pane_start_command}", ""]
+    );
+    let respawn = shlex::split(&if_shell[4]).expect("valid respawn quoting");
+    assert_eq!(&respawn[..2], ["respawn-pane", "-k"]);
+    assert_eq!(
+        shlex::split(&respawn[2]).expect("shell argv"),
+        vec![shell.to_owned()]
+    );
 }
 
 #[test]

@@ -80,34 +80,48 @@ pub(super) fn birth_split_commands(
 }
 
 pub(super) fn after_new_window_hook_set_cmd(opts: &SidebarPaneOptions) -> Vec<String> {
-    let serve = sidebar_serve_argv(MuxName::Tmux, opts).join(" ");
-    let split = format!(
-        "split-window -h -b -d -c '#{{session_path}}' -l '#{{{SIDEBAR_WIDTH_OPTION}}}' '{serve}'"
-    );
-    let mut hook_commands: Vec<String> = tmux_window_options(&opts.config.tmux, &opts.config.theme)
-        .into_iter()
-        .map(|(key, value)| {
-            window_option_argv(key, value.as_deref(), None)
-                .into_iter()
-                .map(|arg| match arg.contains([' ', '#']) {
-                    true => format!("'{arg}'"),
-                    false => arg,
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .collect();
+    after_new_window_hook_set_cmd_with_shell(opts, &crate::proc::user_shell_program())
+}
+
+fn after_new_window_hook_set_cmd_with_shell(opts: &SidebarPaneOptions, shell: &str) -> Vec<String> {
+    let mut hook_commands: Vec<Vec<String>> =
+        tmux_window_options(&opts.config.tmux, &opts.config.theme)
+            .into_iter()
+            .map(|(key, value)| window_option_argv(key, value.as_deref(), None))
+            .collect();
+    let mut split = vec![
+        "split-window".to_owned(),
+        "-h".to_owned(),
+        "-b".to_owned(),
+        "-d".to_owned(),
+        "-c".to_owned(),
+        "#{session_path}".to_owned(),
+        "-l".to_owned(),
+        format!("#{{{SIDEBAR_WIDTH_OPTION}}}"),
+    ];
+    split.extend(sidebar_serve_argv(MuxName::Tmux, opts));
     hook_commands.push(split);
-    let shell = crate::proc::user_shell_program();
-    hook_commands.push(format!(
-        "if-shell -F '#{{pane_start_command}}' '' 'respawn-pane -k \"{shell}\"'"
-    ));
+    let quoted_shell = shlex::try_quote(shell)
+        .map(std::borrow::Cow::into_owned)
+        .unwrap_or_else(|_| shell.to_owned());
+    let respawn = super::join_commands(&[vec![
+        "respawn-pane".to_owned(),
+        "-k".to_owned(),
+        quoted_shell,
+    ]]);
+    hook_commands.push(vec![
+        "if-shell".to_owned(),
+        "-F".to_owned(),
+        "#{pane_start_command}".to_owned(),
+        String::new(),
+        respawn,
+    ]);
     vec![
         "set-hook".to_owned(),
         "-t".to_owned(),
         opts.session_name.clone(),
         "after-new-window".to_owned(),
-        hook_commands.join(" ; "),
+        super::join_commands(&hook_commands),
     ]
 }
 
