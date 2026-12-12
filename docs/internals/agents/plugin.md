@@ -55,6 +55,7 @@ A plugin's spec must outlive the process like a built-in's `static` spec, becaus
 | `capabilities.native_signals` | each of `turn_started`, `turn_ended`, `tool_used`, `awaiting_input`, and `compaction_ended` is true when its canonical event (`turn_start`, `turn_end`, `tool_use`, `awaiting_input`, `compaction_end`) is in `emits` |
 | `capabilities.observes_compaction` | true when `emits` includes both `compaction_start` and `compaction_end` |
 | `capabilities.reads_live_context` | true when `[capabilities].context-usage` is true or `emits` includes `context` |
+| `capabilities.context_reading` | `ContextReadingShape::Uniform(ChannelReadingShape::PluginWire)` when `reads_live_context` is true, otherwise `ContextReadingShape::None` |
 | `capabilities.hook_install` | `HookInstallSupport::SelfManaged { reason }` naming the bundle's resolved `setup-doc` path |
 | `capabilities.authoritative_account_spend` | true when `[probes].spend` is declared |
 | `capabilities.realtime_cost_reconciliation` | `RealtimeCostReconciliation::Supplement` when `emits` includes `context`, otherwise `None` |

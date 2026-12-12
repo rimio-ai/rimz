@@ -1696,3 +1696,104 @@ fn model_yields_to_rich_lets_statusline_own_the_model_once_pushed() {
         "other providers without model_yields_to_rich keep applying local model patches"
     );
 }
+
+#[test]
+fn context_reading_constructors_enforce_r1_checked_sum_and_exact_percent() {
+    use reading::{
+        CallSplit, ContextReading, Occupancy, OccupancyMeasure, ReadingBasis, ReadingBody,
+        ReadingShapeMarker, ReadingUpdate,
+    };
+
+    let t = |secs: i64| Timestamp::from_second(1_700_000_000 + secs).unwrap();
+
+    assert_eq!(CallSplit::new(None, None, None, None), None);
+    assert_eq!(CallSplit::new(None, None, None, Some(42)), None);
+    assert_eq!(CallSplit::new(Some(u64::MAX), Some(1), None, None), None);
+    assert_eq!(CallSplit::new(Some(u64::MAX), None, Some(1), None), None);
+
+    let zero_call = CallSplit::new(Some(0), Some(0), Some(0), Some(0)).unwrap();
+    assert_eq!(zero_call.input_tokens(), 0);
+    assert!(zero_call.is_zero_input());
+    let zero_reading = ContextReading::from_call(zero_call, t(1));
+    assert_eq!(zero_reading.occupancy_tokens(), Some(0));
+    assert_eq!(zero_reading.call(), Some(zero_call));
+    assert_eq!(zero_reading.measure(), OccupancyMeasure::CallInput);
+    assert!(zero_reading.is_measured());
+    assert!(!zero_reading.can_join_call());
+    assert!(!zero_reading.is_nonzero());
+    assert_eq!(zero_reading.shape_marker(), ReadingShapeMarker::Call);
+
+    let call = CallSplit::new(Some(2_052), Some(0), Some(8_075), Some(14)).unwrap();
+    assert_eq!(call.input_tokens(), 10_127);
+    assert_eq!(call.output(), 14);
+    assert!(call.same_call(CallSplit::new(Some(2_052), None, Some(8_075), Some(14)).unwrap()));
+    assert!(!call.same_call(CallSplit::new(Some(2_052), Some(0), Some(8_075), Some(15)).unwrap()));
+
+    let agy = ContextReading::provider_and_call(Occupancy::tokens(14_383), call, t(10));
+    assert_eq!(agy.occupancy_tokens(), Some(14_383));
+    assert_eq!(agy.occupancy_percent(), None);
+    assert_eq!(agy.call(), Some(call));
+    assert_eq!(agy.measure(), OccupancyMeasure::ProviderFigure);
+    assert!(!agy.can_join_call());
+    assert!(agy.is_measured());
+    assert_eq!(agy.shape_marker(), ReadingShapeMarker::ProviderAndCall);
+
+    assert_eq!(Occupancy::percent(f64::NAN), None);
+    assert_eq!(Occupancy::percent(f64::INFINITY), None);
+    assert_eq!(Occupancy::percent(f64::NEG_INFINITY), None);
+    let pct = Occupancy::percent(12.6).unwrap();
+    assert_eq!(pct.as_percent(), Some(12.6));
+    assert_eq!(pct.as_tokens(), None);
+    assert_eq!(pct.rounded_percent(), Some(13));
+    assert_eq!(Occupancy::percent(-4.0).unwrap().as_percent(), Some(0.0));
+    assert_eq!(Occupancy::percent(140.0).unwrap().as_percent(), Some(100.0));
+
+    let kiro = ContextReading::occupancy_only(pct, OccupancyMeasure::ProviderFigure, t(20));
+    assert_eq!(kiro.occupancy_percent(), Some(12.6));
+    assert_eq!(kiro.occupancy_tokens(), None);
+    assert_eq!(kiro.call(), None);
+    assert!(!kiro.can_join_call());
+    assert_eq!(
+        kiro.shape_marker(),
+        ReadingShapeMarker::OccupancyProviderFigure
+    );
+
+    let qwen = ContextReading::occupancy_only(
+        Occupancy::tokens(38_328),
+        OccupancyMeasure::CallInput,
+        t(25),
+    );
+    assert!(qwen.can_join_call());
+    assert_eq!(qwen.shape_marker(), ReadingShapeMarker::OccupancyCallInput);
+
+    let estimate = ContextReading::post_compaction_estimate(Occupancy::tokens(14_786), t(30));
+    assert_eq!(estimate.basis(), ReadingBasis::PostCompactionEstimate);
+    assert!(estimate.is_estimate());
+    assert!(!estimate.is_measured());
+    assert!(!estimate.can_join_call());
+    assert_eq!(
+        estimate.body(),
+        ReadingBody::OccupancyOnly {
+            occupancy: Occupancy::tokens(14_786),
+            measure: OccupancyMeasure::ProviderFigure,
+        }
+    );
+
+    let mut slot = None;
+    assert!(!ReadingUpdate::Keep.apply(&mut slot));
+    assert!(!ReadingUpdate::Clear.apply(&mut slot));
+    assert!(ReadingUpdate::Replace(agy).apply(&mut slot));
+    assert_eq!(slot, Some(agy));
+    assert!(!ReadingUpdate::Replace(zero_reading).apply(&mut slot));
+    assert_eq!(slot, Some(agy));
+    let tie = ContextReading::occupancy_only(
+        Occupancy::tokens(9_000),
+        OccupancyMeasure::ProviderFigure,
+        t(10),
+    );
+    assert!(ReadingUpdate::Replace(tie).apply(&mut slot));
+    assert_eq!(slot, Some(tie));
+    assert!(!ReadingUpdate::Replace(tie).apply(&mut slot));
+    assert!(ReadingUpdate::Clear.apply(&mut slot));
+    assert_eq!(slot, None);
+}

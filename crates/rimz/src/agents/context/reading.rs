@@ -1,0 +1,490 @@
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use super::AgentCurrentUsage;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallSplit {
+    fresh_input: Option<u64>,
+    cache_write: Option<u64>,
+    cache_read: Option<u64>,
+    output: Option<u64>,
+    input_sum: u64,
+}
+
+impl CallSplit {
+    pub fn new(
+        fresh_input: Option<u64>,
+        cache_write: Option<u64>,
+        cache_read: Option<u64>,
+        output: Option<u64>,
+    ) -> Option<Self> {
+        if fresh_input.is_none() && cache_write.is_none() && cache_read.is_none() {
+            return None;
+        }
+        let input_sum = fresh_input
+            .unwrap_or(0)
+            .checked_add(cache_write.unwrap_or(0))?
+            .checked_add(cache_read.unwrap_or(0))?;
+        Some(Self {
+            fresh_input,
+            cache_write,
+            cache_read,
+            output,
+            input_sum,
+        })
+    }
+
+    pub fn from_current_usage(usage: &AgentCurrentUsage) -> Option<Self> {
+        Self::new(
+            usage.input_tokens,
+            usage.cache_creation_input_tokens,
+            usage.cache_read_input_tokens,
+            usage.output_tokens,
+        )
+    }
+
+    pub const fn input_tokens(self) -> u64 {
+        self.input_sum
+    }
+
+    pub const fn fresh_input(self) -> u64 {
+        match self.fresh_input {
+            Some(value) => value,
+            None => 0,
+        }
+    }
+
+    pub const fn cache_write(self) -> u64 {
+        match self.cache_write {
+            Some(value) => value,
+            None => 0,
+        }
+    }
+
+    pub const fn cache_read(self) -> u64 {
+        match self.cache_read {
+            Some(value) => value,
+            None => 0,
+        }
+    }
+
+    pub const fn output(self) -> u64 {
+        match self.output {
+            Some(value) => value,
+            None => 0,
+        }
+    }
+
+    pub const fn raw_fresh_input(self) -> Option<u64> {
+        self.fresh_input
+    }
+
+    pub const fn raw_cache_write(self) -> Option<u64> {
+        self.cache_write
+    }
+
+    pub const fn raw_cache_read(self) -> Option<u64> {
+        self.cache_read
+    }
+
+    pub const fn raw_output(self) -> Option<u64> {
+        self.output
+    }
+
+    pub const fn is_zero_input(self) -> bool {
+        self.input_sum == 0
+    }
+
+    pub const fn normalized_parts(self) -> (u64, u64, u64, u64) {
+        (
+            self.fresh_input(),
+            self.cache_write(),
+            self.cache_read(),
+            self.output(),
+        )
+    }
+
+    pub const fn same_call(self, other: Self) -> bool {
+        self.fresh_input() == other.fresh_input()
+            && self.cache_write() == other.cache_write()
+            && self.cache_read() == other.cache_read()
+            && self.output() == other.output()
+    }
+
+    pub const fn to_current_usage(self) -> AgentCurrentUsage {
+        AgentCurrentUsage {
+            input_tokens: self.fresh_input,
+            output_tokens: self.output,
+            cache_creation_input_tokens: self.cache_write,
+            cache_read_input_tokens: self.cache_read,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OccupancyInner {
+    Tokens(u64),
+    Percent(f64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Occupancy(OccupancyInner);
+
+impl Occupancy {
+    pub const fn tokens(tokens: u64) -> Self {
+        Self(OccupancyInner::Tokens(tokens))
+    }
+
+    pub fn percent(percent: f64) -> Option<Self> {
+        if !percent.is_finite() {
+            return None;
+        }
+        let clamped = percent.clamp(0.0, 100.0);
+        let normalized = if clamped == 0.0 { 0.0 } else { clamped };
+        Some(Self(OccupancyInner::Percent(normalized)))
+    }
+
+    pub const fn percent_u8(percent: u8) -> Self {
+        let clamped = if percent > 100 { 100 } else { percent };
+        Self(OccupancyInner::Percent(clamped as f64))
+    }
+
+    pub const fn as_tokens(self) -> Option<u64> {
+        match self.0 {
+            OccupancyInner::Tokens(tokens) => Some(tokens),
+            OccupancyInner::Percent(_) => None,
+        }
+    }
+
+    pub const fn as_percent(self) -> Option<f64> {
+        match self.0 {
+            OccupancyInner::Percent(percent) => Some(percent),
+            OccupancyInner::Tokens(_) => None,
+        }
+    }
+
+    pub fn rounded_percent(self) -> Option<u8> {
+        self.as_percent()
+            .map(|percent| percent.round().clamp(0.0, 100.0) as u8)
+    }
+
+    pub fn is_nonzero(self) -> bool {
+        match self.0 {
+            OccupancyInner::Tokens(tokens) => tokens > 0,
+            OccupancyInner::Percent(percent) => percent > 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OccupancyMeasure {
+    CallInput,
+    ProviderFigure,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadingBasis {
+    #[default]
+    Measured,
+    PostCompactionEstimate,
+}
+
+impl ReadingBasis {
+    pub const fn is_measured(self) -> bool {
+        matches!(self, Self::Measured)
+    }
+
+    pub const fn is_estimate(self) -> bool {
+        matches!(self, Self::PostCompactionEstimate)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ReadingBody {
+    Call(CallSplit),
+    ProviderAndCall {
+        occupancy: Occupancy,
+        call: CallSplit,
+    },
+    OccupancyOnly {
+        occupancy: Occupancy,
+        measure: OccupancyMeasure,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadingShapeMarker {
+    Call,
+    ProviderAndCall,
+    OccupancyCallInput,
+    OccupancyProviderFigure,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContextReading {
+    body: ReadingBody,
+    observed_at: Timestamp,
+    basis: ReadingBasis,
+}
+
+impl ContextReading {
+    pub const fn from_call(call: CallSplit, observed_at: Timestamp) -> Self {
+        Self {
+            body: ReadingBody::Call(call),
+            observed_at,
+            basis: ReadingBasis::Measured,
+        }
+    }
+
+    pub const fn provider_and_call(
+        occupancy: Occupancy,
+        call: CallSplit,
+        observed_at: Timestamp,
+    ) -> Self {
+        Self {
+            body: ReadingBody::ProviderAndCall { occupancy, call },
+            observed_at,
+            basis: ReadingBasis::Measured,
+        }
+    }
+
+    pub const fn occupancy_only(
+        occupancy: Occupancy,
+        measure: OccupancyMeasure,
+        observed_at: Timestamp,
+    ) -> Self {
+        Self {
+            body: ReadingBody::OccupancyOnly { occupancy, measure },
+            observed_at,
+            basis: ReadingBasis::Measured,
+        }
+    }
+
+    pub const fn post_compaction_estimate(occupancy: Occupancy, observed_at: Timestamp) -> Self {
+        Self {
+            body: ReadingBody::OccupancyOnly {
+                occupancy,
+                measure: OccupancyMeasure::ProviderFigure,
+            },
+            observed_at,
+            basis: ReadingBasis::PostCompactionEstimate,
+        }
+    }
+
+    pub const fn with_observed_at(self, observed_at: Timestamp) -> Self {
+        Self {
+            observed_at,
+            ..self
+        }
+    }
+
+    pub const fn body(self) -> ReadingBody {
+        self.body
+    }
+
+    pub const fn occupancy(self) -> Occupancy {
+        match self.body {
+            ReadingBody::Call(call) => Occupancy::tokens(call.input_tokens()),
+            ReadingBody::ProviderAndCall { occupancy, .. }
+            | ReadingBody::OccupancyOnly { occupancy, .. } => occupancy,
+        }
+    }
+
+    pub const fn occupancy_tokens(self) -> Option<u64> {
+        self.occupancy().as_tokens()
+    }
+
+    pub const fn occupancy_percent(self) -> Option<f64> {
+        self.occupancy().as_percent()
+    }
+
+    pub const fn call(self) -> Option<CallSplit> {
+        match self.body {
+            ReadingBody::Call(call) | ReadingBody::ProviderAndCall { call, .. } => Some(call),
+            ReadingBody::OccupancyOnly { .. } => None,
+        }
+    }
+
+    pub const fn measure(self) -> OccupancyMeasure {
+        match self.body {
+            ReadingBody::Call(_) => OccupancyMeasure::CallInput,
+            ReadingBody::ProviderAndCall { .. } => OccupancyMeasure::ProviderFigure,
+            ReadingBody::OccupancyOnly { measure, .. } => measure,
+        }
+    }
+
+    pub const fn can_join_call(self) -> bool {
+        matches!(
+            self.body,
+            ReadingBody::OccupancyOnly {
+                measure: OccupancyMeasure::CallInput,
+                ..
+            }
+        ) && self.basis.is_measured()
+    }
+
+    pub const fn observed_at(self) -> Timestamp {
+        self.observed_at
+    }
+
+    pub const fn basis(self) -> ReadingBasis {
+        self.basis
+    }
+
+    pub const fn is_measured(self) -> bool {
+        self.basis.is_measured()
+    }
+
+    pub const fn is_estimate(self) -> bool {
+        self.basis.is_estimate()
+    }
+
+    pub fn is_older_than(self, other: Self) -> bool {
+        self.observed_at < other.observed_at
+    }
+
+    pub fn is_nonzero(self) -> bool {
+        self.occupancy().is_nonzero()
+    }
+
+    pub const fn shape_marker(self) -> ReadingShapeMarker {
+        match self.body {
+            ReadingBody::Call(_) => ReadingShapeMarker::Call,
+            ReadingBody::ProviderAndCall { .. } => ReadingShapeMarker::ProviderAndCall,
+            ReadingBody::OccupancyOnly {
+                measure: OccupancyMeasure::CallInput,
+                ..
+            } => ReadingShapeMarker::OccupancyCallInput,
+            ReadingBody::OccupancyOnly {
+                measure: OccupancyMeasure::ProviderFigure,
+                ..
+            } => ReadingShapeMarker::OccupancyProviderFigure,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum ReadingUpdate {
+    #[default]
+    Keep,
+    Clear,
+    Replace(ContextReading),
+}
+
+impl ReadingUpdate {
+    pub fn apply(self, target: &mut Option<ContextReading>) -> bool {
+        match self {
+            Self::Keep => false,
+            Self::Clear => target.take().is_some(),
+            Self::Replace(incoming) => {
+                if target.is_some_and(|stored| incoming.is_older_than(stored)) {
+                    return false;
+                }
+                if *target == Some(incoming) {
+                    return false;
+                }
+                *target = Some(incoming);
+                true
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DecodedReading {
+    pub reading: Option<ContextReading>,
+    pub unpaired_call: Option<CallSplit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadingChannel {
+    Push,
+    HookObserved,
+    Mod,
+    Local,
+    Lifecycle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelReadingShape {
+    None,
+    Call,
+    ProviderAndCall {
+        occupancy_only_measure: OccupancyMeasure,
+    },
+    OccupancyOnly(OccupancyMeasure),
+    PluginWire,
+}
+
+impl ChannelReadingShape {
+    pub const fn reports_tokens(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextReadingShape {
+    None,
+    Uniform(ChannelReadingShape),
+    PerChannel {
+        push: ChannelReadingShape,
+        hook_observed: ChannelReadingShape,
+        mod_report: ChannelReadingShape,
+        local: ChannelReadingShape,
+        lifecycle: ChannelReadingShape,
+    },
+}
+
+impl ContextReadingShape {
+    pub const fn for_channel(self, channel: ReadingChannel) -> ChannelReadingShape {
+        match self {
+            Self::None => ChannelReadingShape::None,
+            Self::Uniform(shape) => shape,
+            Self::PerChannel {
+                push,
+                hook_observed,
+                mod_report,
+                local,
+                lifecycle,
+            } => match channel {
+                ReadingChannel::Push => push,
+                ReadingChannel::HookObserved => hook_observed,
+                ReadingChannel::Mod => mod_report,
+                ReadingChannel::Local => local,
+                ReadingChannel::Lifecycle => lifecycle,
+            },
+        }
+    }
+
+    pub const fn reports_tokens(self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Uniform(shape) => shape.reports_tokens(),
+            Self::PerChannel {
+                push,
+                hook_observed,
+                mod_report,
+                local,
+                lifecycle,
+            } => {
+                push.reports_tokens()
+                    || hook_observed.reports_tokens()
+                    || mod_report.reports_tokens()
+                    || local.reports_tokens()
+                    || lifecycle.reports_tokens()
+            }
+        }
+    }
+
+    pub const fn is_valid(self) -> bool {
+        match self {
+            Self::None => true,
+            Self::Uniform(shape) => shape.reports_tokens(),
+            Self::PerChannel { .. } => self.reports_tokens(),
+        }
+    }
+}

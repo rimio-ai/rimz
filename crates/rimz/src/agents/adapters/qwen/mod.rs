@@ -90,6 +90,17 @@ static QWEN_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         observes_compaction: true,
         reads_live_context: true,
+        context_reading: crate::agents::context::reading::ContextReadingShape::PerChannel {
+            push: crate::agents::context::reading::ChannelReadingShape::OccupancyOnly(
+                crate::agents::context::reading::OccupancyMeasure::CallInput,
+            ),
+            hook_observed: crate::agents::context::reading::ChannelReadingShape::OccupancyOnly(
+                crate::agents::context::reading::OccupancyMeasure::CallInput,
+            ),
+            mod_report: crate::agents::context::reading::ChannelReadingShape::None,
+            local: crate::agents::context::reading::ChannelReadingShape::None,
+            lifecycle: crate::agents::context::reading::ChannelReadingShape::Call,
+        },
         hook_install: HookInstallSupport::Managed,
         authoritative_account_spend: false,
         realtime_cost_reconciliation: RealtimeCostReconciliation::Replace,

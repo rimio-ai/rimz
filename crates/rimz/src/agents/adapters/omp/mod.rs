@@ -373,6 +373,12 @@ static OMP_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         observes_compaction: true,
         reads_live_context: true,
+        context_reading: crate::agents::context::reading::ContextReadingShape::Uniform(
+            crate::agents::context::reading::ChannelReadingShape::ProviderAndCall {
+                occupancy_only_measure:
+                    crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+            },
+        ),
         hook_install: definition::HookInstallSupport::Managed,
         authoritative_account_spend: false,
         realtime_cost_reconciliation: definition::RealtimeCostReconciliation::Replace,
