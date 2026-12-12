@@ -7,11 +7,11 @@ expression: buffer_text(&buffer)
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  FOR @level-kernel · claude                               │ agents compact
   pane focus                                              │ ───────────────────────────────────────
-  agents restart                                          │   target  @level-kernel · claude
-  agents stop                                             │           running
+  agents show                                             │   target  @level-kernel · claude
+  agents logs -n 40                                       │           running
 ▶ agents compact                                          │   then    closes the palette when it
-  agents show                                             │           succeeds; a failure stays
-  agents logs -n 40                                       │           open and shows why
+  agents restart                                          │           succeeds; a failure stays
+  agents stop                                             │           open and shows why
   pane capture                                            │
  ROOM                                                     │
   agents list                                             │

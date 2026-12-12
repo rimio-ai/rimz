@@ -533,7 +533,7 @@ fn render_input(
             y,
             left_limit,
             "",
-            &actions.card.label,
+            &actions.input_label(),
             "actions",
             1,
             theme,
@@ -1332,27 +1332,34 @@ fn footer_hints(
             }
         }
         Mode::Commands => {
-            let show = entries
+            if entries
                 .get(state.selected)
-                .and_then(|entry| entry.action.as_ref())
-                .is_some_and(|action| action.effect == Effect::Show);
-            if show {
-                hint("⏎", "show output")
+                .is_some_and(|entry| entry.continue_launch.is_some())
+            {
+                hint("⏎", "continue")
             } else {
-                hint("⏎", "run")
+                let show = entries
+                    .get(state.selected)
+                    .and_then(|entry| entry.action.as_ref())
+                    .is_some_and(|action| action.effect == Effect::Show);
+                if show {
+                    hint("⏎", "show output")
+                } else {
+                    hint("⏎", "run")
+                }
             }
         }
         Mode::New => hint("⏎", "launch"),
     };
     if state.input_mode == InputMode::Navigating {
         let mut hints = vec![hint("esc", "close"), enter];
-        if state.mode() == Mode::Cards && !is_rowless_group {
+        if state.mode() == Mode::Cards {
             hints.push(hint("⇥", "actions"));
         }
         hints.push(hint("/", "type"));
         hints.push(hint("j k", "move"));
         hints
-    } else if state.mode() == Mode::Cards && !is_rowless_group {
+    } else if state.mode() == Mode::Cards {
         vec![enter, hint("⇥", "actions"), hint("esc", "for j/k")]
     } else {
         vec![enter, hint("esc", "for j/k")]

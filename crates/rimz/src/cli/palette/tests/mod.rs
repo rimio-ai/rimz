@@ -17062,7 +17062,7 @@ fn actions_tab_opens_for_card_and_esc_preserves_selection() {
     let actions = state
         .card_actions()
         .expect("Tab in Agents mode must open CardActions");
-    assert_eq!(actions.card.label, "@coder");
+    assert_eq!(actions.input_label(), "@coder");
     assert_eq!(actions.selected, 0);
 
     let frame_text =
@@ -17093,8 +17093,7 @@ fn actions_tab_opens_for_card_and_esc_preserves_selection() {
         scoped
             .card_actions()
             .expect("Tab in # worktree scope must open CardActions")
-            .card
-            .label,
+            .input_label(),
         "@coder"
     );
 
@@ -17131,6 +17130,7 @@ fn actions_new_agent_here_seeds_each_checkout_form_with_cursor_before_seed() {
     let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552").with_launch(s.clone());
     state.refresh(vec![worktree_card], true);
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     assert_eq!(
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
         KeyOutcome::Continue
@@ -17158,6 +17158,7 @@ fn actions_new_agent_here_seeds_each_checkout_form_with_cursor_before_seed() {
     let mut other_state = PaletteState::new(Mode::Cards, None, "rimz-7552").with_launch(s.clone());
     other_state.refresh(vec![other_card], true);
     other_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    other_state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     other_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     assert_eq!(other_state.mode(), Mode::New);
     assert_eq!(other_state.query, "+ --cwd '/tmp/other repo'");
@@ -17189,6 +17190,7 @@ fn actions_new_agent_here_seeds_each_checkout_form_with_cursor_before_seed() {
     root_state.refresh(vec![opener_wt, root_card], true);
     root_state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     root_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    root_state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     root_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     assert_eq!(root_state.mode(), Mode::New);
     assert_eq!(root_state.query, "+");
@@ -17206,23 +17208,6 @@ fn actions_new_agent_here_seeds_each_checkout_form_with_cursor_before_seed() {
 #[test]
 fn actions_muted_rows_show_verbatim_notices_and_run_nothing() {
     let cases: Vec<(&str, Candidate, Option<TeamSeatLoadOutcome>, usize, &str)> = vec![
-        (
-            "solo",
-            actions_test_card(
-                "c1",
-                1,
-                "@witty-lens",
-                "root",
-                CardPlace::RoomCheckout {
-                    name: "main".to_owned(),
-                    path: PathBuf::from("/workspace/main"),
-                },
-                None,
-            ),
-            None,
-            1,
-            "@witty-lens is not a team seat; nothing to continue",
-        ),
         (
             "all-live",
             actions_test_card(
@@ -17251,7 +17236,7 @@ fn actions_muted_rows_show_verbatim_notices_and_run_nothing() {
                 "scout".to_owned(),
                 "reviewer".to_owned(),
             ]))),
-            1,
+            2,
             "every forge#palette-seams seat is live; nothing to reopen",
         ),
         (
@@ -17278,7 +17263,7 @@ fn actions_muted_rows_show_verbatim_notices_and_run_nothing() {
                 "scout".to_owned(),
                 "reviewer".to_owned(),
             ]))),
-            1,
+            2,
             "forge#forge runs in the room checkout; Continue needs a worktree lane",
         ),
         (
@@ -17303,7 +17288,7 @@ fn actions_muted_rows_show_verbatim_notices_and_run_nothing() {
                 "coder".to_owned(),
                 "scout".to_owned(),
             ]))),
-            1,
+            2,
             "forge#forge's lane is not a worktree; Continue needs a worktree lane",
         ),
         (
@@ -17329,14 +17314,14 @@ fn actions_muted_rows_show_verbatim_notices_and_run_nothing() {
                 "claude".to_owned(),
                 "codex".to_owned(),
             ]))),
-            1,
+            2,
             "forge#palette-seams has no named roles; Continue reopens seats by role",
         ),
         (
             "checkout-not-published",
             actions_test_card("c4", 4, "@x", "external", CardPlace::Unknown, None),
             None,
-            0,
+            1,
             "@x's checkout is not known; launch from New",
         ),
     ];
@@ -17351,7 +17336,7 @@ fn actions_muted_rows_show_verbatim_notices_and_run_nothing() {
                 "{label}: team seat load must update actions state"
             );
         }
-        if row_idx == 1 {
+        for _ in 0..row_idx {
             state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
         }
         let footer = state.footer_display();
@@ -17405,6 +17390,7 @@ fn actions_continue_builds_exact_argv_and_leaves_repeat_record_untouched() {
     let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
     state.refresh(vec![card], true);
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
 
     assert_eq!(
@@ -17556,6 +17542,7 @@ fn actions_continue_yields_per_seat_steps_in_definition_order_and_plus_more_foot
         let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
         state.refresh(vec![card], true);
         state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
         state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
         assert!(state.apply_team_seat_load(
             "forge",
@@ -18874,6 +18861,7 @@ fn actions_continue_handles_failure_decline_and_refusal_in_cards_mode() {
             "reviewer".to_owned(),
         ])),
     );
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     let KeyOutcome::ResumeLaunch(pending) =
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
@@ -21814,6 +21802,7 @@ fn seeded_room_checkout_survives_prompt_and_non_where_field_edits() {
     state.refresh(vec![wt_card, root_card], true);
     state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     assert_eq!(
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
         KeyOutcome::Continue
@@ -21980,6 +21969,7 @@ fn actions_continue_refusal_retry_fresh_derives_target_with_draft_parser() {
             "reviewer".to_owned(),
         ])),
     );
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     let KeyOutcome::ResumeLaunch(pending) =
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
@@ -26044,5 +26034,838 @@ fn tick_ages_marks_dirty_when_details_active_or_started_changes() {
     assert!(
         state.tick_ages(next_minute),
         "crossing a minute bucket must mark dirty for details active/started even when row age_clock is None"
+    );
+}
+
+#[test]
+fn actions_verb_lists_and_order_per_row_kind_and_compact_gating() {
+    use rimz::store::snapshot::{ProcessState, SidebarWorktreeKind};
+
+    let now = Timestamp::from_second(1_796_824_800).expect("fixed timestamp");
+    let root = PathBuf::from("/workspace/main");
+    let wt_forge = PathBuf::from("/workspace/worktrees/palette-seams");
+    let wt_compact = PathBuf::from("/workspace/worktrees/compact-strand");
+    let wt_channels = std::collections::BTreeMap::from([
+        (wt_forge.clone(), "palette-seams".to_owned()),
+        (wt_compact.clone(), "compact-strand".to_owned()),
+    ]);
+
+    let (mut solo_row, mut solo_agent) = inbox_agent_row(
+        "witty-lens",
+        10,
+        "claude",
+        AgentStatus::Failed,
+        false,
+        inbox_sub_mins(now, 9),
+        AgentCard {
+            turn_error_label: Some("API Error: 529 overloaded".to_owned()),
+            model: Some("claude-opus-5-5".to_owned()),
+            effort: Some("high".to_owned()),
+            usage: rimz::agents::AgentUsageSummary {
+                context_pct: Some(17),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    solo_agent.worktree_path = Some(root.display().to_string());
+    solo_agent.usage.context_pct = Some(17);
+    solo_row.lane = Some(
+        serde_json::from_value(serde_json::json!({
+            "home": "trunk",
+            "path": root.display().to_string(),
+        }))
+        .expect("trunk lane"),
+    );
+
+    let (mut nocompact_row, mut nocompact_agent) = inbox_agent_row(
+        "warm-camp",
+        11,
+        "amp",
+        AgentStatus::Idle,
+        false,
+        inbox_sub_mins(now, 20),
+        AgentCard::default(),
+    );
+    nocompact_agent.agent_id = "launch_warm-camp".to_owned().into();
+    nocompact_row.id = "launch_warm-camp".to_owned();
+    nocompact_row.lane = solo_row.lane.clone();
+
+    let (mut unloaded_row, mut unloaded_agent) = inbox_agent_row(
+        "open-river",
+        12,
+        "claude",
+        AgentStatus::Idle,
+        false,
+        inbox_sub_mins(now, 120),
+        AgentCard {
+            unloaded: true,
+            ..Default::default()
+        },
+    );
+    unloaded_agent.worktree_path = Some(root.display().to_string());
+    unloaded_row.lane = solo_row.lane.clone();
+
+    let proc_pane: rimz::pane::PaneRef = serde_json::from_value(serde_json::json!({
+        "pane_id": pane(16),
+        "session_name": "rimz-7552",
+    }))
+    .unwrap();
+    let proc_row = SidebarRow {
+        id: "proc-sh".to_owned(),
+        name: "sh".to_owned(),
+        pane: Some(proc_pane),
+        worktree_path: Some(root.display().to_string()),
+        checkout: Some(root.display().to_string()),
+        worktree_branch: Some("main".to_owned()),
+        channel: Some("main".to_owned()),
+        lane: solo_row.lane.clone(),
+        unread: false,
+        inactive: false,
+        archived: false,
+        attention_score: 0,
+        attention_at_ms: None,
+        last_activity: inbox_sub_mins(now, 5),
+        card: RowCard::Process(ProcessCard {
+            state: ProcessState::Idle,
+            command_detail: None,
+            ..Default::default()
+        }),
+    };
+
+    let forge_lane: rimz::ids::Lane = serde_json::from_value(serde_json::json!({
+        "home": "worktree",
+        "path": wt_forge.display().to_string(),
+    }))
+    .expect("forge lane");
+    let (mut coder_row, mut coder_agent) = inbox_agent_row(
+        "coder",
+        13,
+        "claude",
+        AgentStatus::Running,
+        false,
+        inbox_sub_mins(now, 1),
+        AgentCard {
+            team: Some("forge".to_owned()),
+            ..Default::default()
+        },
+    );
+    coder_agent.team = Some("forge".to_owned());
+    coder_agent.role = Some("coder".to_owned());
+    coder_agent.worktree_path = Some(wt_forge.display().to_string());
+    coder_agent.lane = Some(forge_lane.clone());
+    coder_row.channel = Some("palette-seams".to_owned());
+    coder_row.lane = Some(forge_lane);
+
+    let g_main = inbox_group(
+        "root",
+        "main",
+        Some("main"),
+        SidebarWorktreeKind::Worktree,
+        true,
+        vec![solo_row, nocompact_row, unloaded_row, proc_row],
+    );
+    let mut g_forge = inbox_group(
+        "channel:palette-seams",
+        "palette-seams",
+        Some("palette-seams"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![coder_row],
+    );
+    g_forge.place = Some(rimz::store::snapshot::SidebarPlace {
+        path: wt_forge.clone(),
+        foreign: false,
+    });
+    g_forge.team = Some("forge".to_owned());
+
+    let mut g_rowless = inbox_group(
+        "wt:compact-strand",
+        "compact-strand",
+        Some("compact-strand"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        Vec::new(),
+    );
+    g_rowless.place = Some(rimz::store::snapshot::SidebarPlace {
+        path: wt_compact,
+        foreign: false,
+    });
+    g_rowless.pr_number = Some(2149);
+    g_rowless.pr_state = Some(rimz::store::snapshot::WorktreePrState::Open);
+
+    let wt_empty_team = PathBuf::from("/workspace/worktrees/forge-empty");
+    let mut g_rowless_team = inbox_group(
+        "wt:forge-empty",
+        "forge-empty",
+        Some("forge-empty"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        Vec::new(),
+    );
+    g_rowless_team.place = Some(rimz::store::snapshot::SidebarPlace {
+        path: wt_empty_team.clone(),
+        foreign: false,
+    });
+    g_rowless_team.team = Some("forge".to_owned());
+    g_rowless_team.pr_number = Some(2250);
+    g_rowless_team.pr_state = Some(rimz::store::snapshot::WorktreePrState::Open);
+
+    let mut wt_channels_all = wt_channels;
+    wt_channels_all.insert(wt_empty_team, "forge-empty".to_owned());
+
+    let snap = inbox_snapshot(
+        root,
+        wt_channels_all,
+        vec![solo_agent, nocompact_agent, unloaded_agent, coder_agent],
+        vec![g_main, g_forge, g_rowless, g_rowless_team],
+        now,
+    );
+
+    let open_actions_for = |label: &str| {
+        let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+        state.refresh_room_at(
+            room_roster_with_root_at(&snap, snap.project_root.as_deref(), now),
+            true,
+            now,
+        );
+        let idx = state
+            .entries()
+            .iter()
+            .position(|entry| entry.label == label || entry.id == label)
+            .unwrap_or_else(|| panic!("missing entry {label}"));
+        state.selected = idx;
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        state
+    };
+
+    let solo = open_actions_for("@witty-lens");
+    let solo_rows: Vec<(String, String)> = solo
+        .card_actions()
+        .expect("solo actions")
+        .rows()
+        .into_iter()
+        .map(|row| (row.label, row.right))
+        .collect();
+    assert_eq!(
+        solo_rows,
+        vec![
+            ("Go to pane".to_owned(), "#main".to_owned()),
+            (
+                "New agent here".to_owned(),
+                "main · room checkout".to_owned()
+            ),
+            ("Show".to_owned(), "report in this terminal".to_owned()),
+            ("Logs".to_owned(), "last 40 entries".to_owned()),
+            ("Compact".to_owned(), "context 17%".to_owned()),
+            ("Restart".to_owned(), "same session, same pane".to_owned()),
+            ("Stop".to_owned(), "closes its pane".to_owned()),
+        ],
+        "solo card ACTIONS must omit Continue and list 7 verbs in exact order"
+    );
+
+    let nocompact = open_actions_for("@warm-camp");
+    let nocompact_labels: Vec<String> = nocompact
+        .card_actions()
+        .expect("nocompact actions")
+        .rows()
+        .into_iter()
+        .map(|row| row.label)
+        .collect();
+    assert_eq!(
+        nocompact_labels,
+        vec![
+            "Go to pane",
+            "New agent here",
+            "Show",
+            "Logs",
+            "Restart",
+            "Stop",
+        ],
+        "non-compactable provider must omit Compact"
+    );
+
+    let unloaded = open_actions_for("@open-river");
+    let unloaded_rows: Vec<(String, String)> = unloaded
+        .card_actions()
+        .expect("unloaded actions")
+        .rows()
+        .into_iter()
+        .map(|row| (row.label, row.right))
+        .collect();
+    assert_eq!(
+        unloaded_rows[4],
+        ("Compact".to_owned(), String::new()),
+        "Compact without published context_pct must have empty right label"
+    );
+    assert_eq!(unloaded_rows.len(), 7);
+
+    let mut seat = open_actions_for("@coder");
+    assert!(seat.apply_team_seat_load(
+        "forge",
+        TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec![
+            "coder".to_owned(),
+            "scout".to_owned(),
+            "reviewer".to_owned(),
+        ]))
+    ));
+    let seat_labels: Vec<String> = seat
+        .card_actions()
+        .expect("team seat actions")
+        .rows()
+        .into_iter()
+        .map(|row| row.label)
+        .collect();
+    assert_eq!(
+        seat_labels,
+        vec![
+            "Go to pane",
+            "New agent here",
+            "Continue forge#palette-seams",
+            "Show",
+            "Logs",
+            "Compact",
+            "Restart",
+            "Stop",
+        ],
+        "team seat ACTIONS must include Continue in position 2"
+    );
+
+    let mut proc_state = open_actions_for("sh");
+    let proc_rows: Vec<(String, String)> = proc_state
+        .card_actions()
+        .expect("process actions")
+        .rows()
+        .into_iter()
+        .map(|row| (row.label, row.right))
+        .collect();
+    assert_eq!(
+        proc_rows,
+        vec![
+            ("Go to pane".to_owned(), "tmux:%16".to_owned()),
+            (
+                "New agent here".to_owned(),
+                "main · room checkout".to_owned()
+            ),
+        ],
+        "process card ACTIONS must list Go to pane (pane id) and New agent here only"
+    );
+    let proc_frame_s = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut proc_state,
+        60,
+        16,
+        true,
+    ));
+    assert!(
+        proc_frame_s.contains("ACTIONS for sh · process")
+            && proc_frame_s.contains("sh › actions")
+            && proc_frame_s.contains("process · #main · idle"),
+        "process ACTIONS frame must show header, breadcrumb, and strip:\n{proc_frame_s}"
+    );
+
+    let mut rowless_list = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    rowless_list.refresh_room_at(
+        room_roster_with_root_at(&snap, snap.project_root.as_deref(), now),
+        true,
+        now,
+    );
+    let rowless_idx = rowless_list
+        .entries()
+        .iter()
+        .position(|entry| entry.rowless_group.as_deref() == Some("wt:compact-strand"))
+        .expect("rowless compact-strand entry");
+    rowless_list.selected = rowless_idx;
+    let rowless_footer = footer_row(&mut rowless_list, 100, 30);
+    assert!(
+        rowless_footer.contains("⇥ actions"),
+        "rowless group row must advertise ⇥ actions in footer: {rowless_footer:?}"
+    );
+    rowless_list.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let rowless_rows: Vec<String> = rowless_list
+        .card_actions()
+        .expect("Tab on rowless group must open ACTIONS")
+        .rows()
+        .into_iter()
+        .map(|row| row.label)
+        .collect();
+    assert_eq!(rowless_rows, vec!["New agent here"]);
+    let rowless_frame = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut rowless_list,
+        60,
+        16,
+        true,
+    ));
+    assert!(
+        rowless_frame.contains("#compact-strand › actions")
+            && rowless_frame.contains("ACTIONS for #compact-strand"),
+        "rowless ACTIONS must name #group:\n{rowless_frame}"
+    );
+    rowless_list.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert!(rowless_list.card_actions().is_none());
+    assert_eq!(rowless_list.selected, rowless_idx);
+
+    let mut rowless_team = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    rowless_team.refresh_room_at(
+        room_roster_with_root_at(&snap, snap.project_root.as_deref(), now),
+        true,
+        now,
+    );
+    let team_idx = rowless_team
+        .entries()
+        .iter()
+        .position(|entry| entry.rowless_group.as_deref() == Some("wt:forge-empty"))
+        .expect("rowless forge-empty entry");
+    rowless_team.selected = team_idx;
+    rowless_team.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(rowless_team.pending_team_seat_load(), Some("forge"));
+    assert!(rowless_team.apply_team_seat_load(
+        "forge",
+        TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec![
+            "coder".to_owned(),
+            "scout".to_owned(),
+        ]))
+    ));
+    let rt_rows: Vec<(String, String)> = rowless_team
+        .card_actions()
+        .expect("rowless team actions")
+        .rows()
+        .into_iter()
+        .map(|row| (row.label, row.right))
+        .collect();
+    assert_eq!(
+        rt_rows,
+        vec![
+            (
+                "New agent here".to_owned(),
+                "forge-empty · worktree".to_owned()
+            ),
+            (
+                "Continue forge#forge-empty".to_owned(),
+                "0 of 2 seats live".to_owned(),
+            ),
+        ]
+    );
+    rowless_team.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let KeyOutcome::ResumeLaunch(pending) =
+        rowless_team.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("Continue on rowless team group must dispatch ResumeLaunch");
+    };
+    let steps = pending.continue_steps().expect("continue steps");
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].seat, "forge.coder");
+    assert_eq!(steps[1].seat, "forge.scout");
+}
+
+#[test]
+fn actions_verbs_exact_argv_effects_hints_and_stop_resumable_warning() {
+    use rimz::store::snapshot::SidebarWorktreeKind;
+
+    let now = Timestamp::from_second(1_796_824_800).expect("fixed timestamp");
+    let root = PathBuf::from("/workspace/main");
+    let trunk_lane: rimz::ids::Lane = serde_json::from_value(serde_json::json!({
+        "home": "trunk",
+        "path": root.display().to_string(),
+    }))
+    .expect("trunk lane");
+
+    let (mut witty_row, mut witty_agent) = inbox_agent_row(
+        "witty-lens",
+        10,
+        "claude",
+        AgentStatus::Failed,
+        false,
+        inbox_sub_mins(now, 9),
+        AgentCard {
+            turn_error_label: Some("API Error: 529 overloaded".to_owned()),
+            model: Some("claude-opus-5-5".to_owned()),
+            effort: Some("high".to_owned()),
+            usage: rimz::agents::AgentUsageSummary {
+                context_pct: Some(17),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    witty_agent.worktree_path = Some(root.display().to_string());
+    witty_agent.usage.context_pct = Some(17);
+    witty_row.lane = Some(trunk_lane.clone());
+
+    let (mut warm_row, mut warm_agent) = inbox_agent_row(
+        "warm-camp",
+        11,
+        "amp",
+        AgentStatus::Idle,
+        false,
+        inbox_sub_mins(now, 20),
+        AgentCard::default(),
+    );
+    warm_agent.agent_id = "launch_warm-camp".to_owned().into();
+    warm_agent.worktree_path = Some(root.display().to_string());
+    warm_row.id = "launch_warm-camp".to_owned();
+    warm_row.lane = Some(trunk_lane);
+
+    let g_main = inbox_group(
+        "root",
+        "main",
+        Some("main"),
+        SidebarWorktreeKind::Worktree,
+        true,
+        vec![witty_row, warm_row],
+    );
+    let snap = inbox_snapshot(
+        root,
+        std::collections::BTreeMap::new(),
+        vec![witty_agent, warm_agent],
+        vec![g_main],
+        now,
+    );
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root_at(&snap, snap.project_root.as_deref(), now),
+        true,
+        now,
+    );
+    let target = state
+        .card_by_id("witty-lens")
+        .expect("witty-lens")
+        .target
+        .clone();
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+
+    let expected: Vec<(usize, Vec<String>, Effect, &str)> = vec![
+        (
+            0,
+            vec!["pane".into(), "focus".into(), target.clone()],
+            Effect::Act,
+            "⏎ go to pane",
+        ),
+        (
+            2,
+            vec!["agents".into(), "show".into(), target.clone()],
+            Effect::Show,
+            "⏎ print it",
+        ),
+        (
+            3,
+            vec![
+                "agents".into(),
+                "logs".into(),
+                target.clone(),
+                "-n".into(),
+                "40".into(),
+            ],
+            Effect::Show,
+            "⏎ print it",
+        ),
+        (
+            4,
+            vec!["agents".into(), "compact".into(), target.clone()],
+            Effect::Act,
+            "⏎ compact",
+        ),
+        (
+            5,
+            vec!["agents".into(), "restart".into(), target.clone()],
+            Effect::Act,
+            "⏎ restart",
+        ),
+        (
+            6,
+            vec!["agents".into(), "stop".into(), target],
+            Effect::Act,
+            "⏎ stop",
+        ),
+    ];
+
+    for (row_idx, args, effect, hint) in expected {
+        let mut copy = state.clone();
+        for _ in 0..row_idx {
+            copy.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+        }
+        let action = copy
+            .selected_action()
+            .unwrap_or_else(|| panic!("row {row_idx} must yield a runnable Action"));
+        assert_eq!(action.args, args, "row {row_idx} argv");
+        assert_eq!(action.effect, effect, "row {row_idx} effect");
+        assert_eq!(
+            copy.footer_display().text,
+            format!("$ {}", action.command_line()),
+            "row {row_idx} footer command"
+        );
+        let footer = footer_row(&mut copy, 100, 30);
+        assert!(
+            footer.contains(hint),
+            "row {row_idx} footer must show {hint:?}: {footer:?}"
+        );
+        assert_eq!(
+            copy.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+            KeyOutcome::Activate,
+            "row {row_idx} Enter must activate"
+        );
+    }
+
+    let mut restart_state = state.clone();
+    for _ in 0..5 {
+        restart_state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    }
+    let restart_l = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut restart_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        restart_l.contains("Replaces @witty-lens's process in its")
+            && restart_l.contains("! failed 9m ago")
+            && restart_l.contains("API Error: 529 overloaded"),
+        "Restart details must show description and card status:\n{restart_l}"
+    );
+    let restart_s = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut restart_state,
+        60,
+        16,
+        true,
+    ));
+    assert!(
+        restart_s.contains("! failed 9m · same session, same pane"),
+        "Restart 60-col strip must show compact status and right label:\n{restart_s}"
+    );
+
+    let mut stop_resumable = state;
+    for _ in 0..6 {
+        stop_resumable.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    }
+    let stop_l = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut stop_resumable,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        stop_l.contains("Its session stays") && stop_l.contains("CLOSED"),
+        "resumable Stop details must mention CLOSED:\n{stop_l}"
+    );
+    assert!(
+        !stop_l.contains("no saved conversation"),
+        "resumable Stop must not warn about missing conversation:\n{stop_l}"
+    );
+
+    let mut non_resumable = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    non_resumable.refresh_room_at(
+        room_roster_with_root_at(&snap, snap.project_root.as_deref(), now),
+        true,
+        now,
+    );
+    let warm_idx = non_resumable
+        .entries()
+        .iter()
+        .position(|entry| entry.label == "@warm-camp")
+        .expect("warm-camp");
+    non_resumable.selected = warm_idx;
+    non_resumable.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    for _ in 0..5 {
+        non_resumable.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    }
+    let config = ThemeConfig::default();
+    let palette = rimz::theme::Palette::resolve(&config, config.effective_theme_mode().depth(true));
+    let warn = crate::cli::render::tui_color(palette.warn());
+
+    let nr_buf_l = fixtures::render_state_buffer(&mut non_resumable, 100, 30, false);
+    let nr_text_l = fixtures::buffer_text(&nr_buf_l);
+    assert!(
+        nr_text_l.contains("⚠ no saved conversation") && nr_text_l.contains("reopened"),
+        "non-resumable Stop details must show warning:\n{nr_text_l}"
+    );
+
+    let nr_buf_s = fixtures::render_state_buffer(&mut non_resumable, 60, 16, false);
+    let strip_row: String = (0..nr_buf_s.area.width)
+        .map(|x| nr_buf_s[(x, 14)].symbol())
+        .collect();
+    assert!(
+        strip_row.contains("⚠ no saved conversation: it cannot be reopened"),
+        "non-resumable Stop 60-col strip must show warn sentence: {strip_row:?}"
+    );
+    let warn_col = strip_row.find('⚠').expect("warn glyph");
+    let warn_x = strip_row[..warn_col].chars().count() as u16;
+    assert_eq!(
+        nr_buf_s[(warn_x, 14)].fg,
+        warn,
+        "strip warning must use theme.warn()"
+    );
+}
+
+#[test]
+fn actions_act_failure_strips_error_prefix_and_stays_open() {
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh(cards(), true);
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    for _ in 0..5 {
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    }
+    assert_eq!(
+        state.selected_action().map(|a| a.args[1].clone()),
+        Some("restart".to_owned())
+    );
+    state.activate(|_| {
+        ChildOutcome::Failure("error: restart refused: provider exited\nextra detail".to_owned())
+    });
+    assert!(!state.closed, "act failure must keep palette open");
+    assert!(
+        state.card_actions().is_some(),
+        "act failure inside ACTIONS must stay in ACTIONS"
+    );
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: "restart refused: provider exited".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn commands_for_rows_share_actions_builder_and_dispatch_continue_runner() {
+    let mut card = actions_test_card(
+        "c2",
+        2,
+        "@coder",
+        "palette-seams",
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+        },
+        Some(CardCohort {
+            team: "forge".to_owned(),
+            lane: Some("palette-seams".to_owned()),
+            live_roles: vec!["coder".to_owned()],
+            live_ordinals: vec![0],
+            live_count: 1,
+        }),
+    );
+    card.compact = true;
+
+    let mut state = PaletteState::new(Mode::Commands, Some(pane(2)), "rimz-7552");
+    state.refresh(vec![card.clone()], true);
+    assert_eq!(
+        state.pending_team_seat_load(),
+        Some("forge"),
+        "> Commands targeting a team seat must request team seat load"
+    );
+    assert!(state.apply_team_seat_load(
+        "forge",
+        TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec![
+            "coder".to_owned(),
+            "scout".to_owned(),
+            "reviewer".to_owned(),
+        ]))
+    ));
+
+    let for_entries: Vec<Entry> = state
+        .entries()
+        .into_iter()
+        .filter(|entry| entry.group == Some(CommandGroup::Target))
+        .collect();
+    let for_labels: Vec<String> = for_entries.iter().map(|e| e.label.clone()).collect();
+    assert_eq!(
+        for_labels,
+        vec![
+            "pane focus",
+            "agents forge.scout --continue -w palette-seams --bg",
+            "agents show",
+            "agents logs -n 40",
+            "agents compact",
+            "agents restart",
+            "agents stop",
+            "pane capture",
+        ],
+        "> FOR rows must mirror the shared ACTIONS verb order and include Continue"
+    );
+
+    let mut actions_state = PaletteState::new(Mode::Cards, Some(pane(2)), "rimz-7552");
+    actions_state.refresh(vec![card.clone()], true);
+    actions_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(actions_state.apply_team_seat_load(
+        "forge",
+        TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec![
+            "coder".to_owned(),
+            "scout".to_owned(),
+            "reviewer".to_owned(),
+        ]))
+    ));
+
+    let mut action_argvs = Vec::new();
+    let row_count = actions_state.card_actions().expect("actions").row_count();
+    for idx in 0..row_count {
+        let mut probe = actions_state.clone();
+        for _ in 0..idx {
+            probe.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+        }
+        if let Some(action) = probe.selected_action() {
+            action_argvs.push((action.args, action.effect));
+        }
+    }
+    let for_non_continue_argvs: Vec<(Vec<String>, Effect)> = for_entries
+        .iter()
+        .filter(|entry| entry.label != "pane capture" && !entry.label.contains("--continue"))
+        .map(|entry| {
+            let action = entry.action.as_ref().expect("FOR action");
+            (action.args.clone(), action.effect)
+        })
+        .collect();
+    assert_eq!(
+        for_non_continue_argvs, action_argvs,
+        "> FOR rows and ACTIONS must produce identical argv and Effect from one builder"
+    );
+
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let footer = state.footer_display();
+    assert_eq!(
+        footer.text,
+        "$ rimz agents forge.scout --continue -w palette-seams --bg"
+    );
+    assert_eq!(footer.muted_suffix.as_deref(), Some("+1 more"));
+    assert!(footer.enabled);
+
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        frame.contains("agents forge.scout --continue -w palette-seams --bg")
+            && frame.contains("+1 more"),
+        "> FOR Continue row must display first closed seat command and +1 more:\n{frame}"
+    );
+
+    let KeyOutcome::ResumeLaunch(pending) =
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("Enter on > FOR Continue row must dispatch per-seat ResumeLaunch");
+    };
+    let steps = pending.continue_steps().expect("continue steps");
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].seat, "forge.scout");
+    assert_eq!(steps[1].seat, "forge.reviewer");
+
+    let mut no_compact = card;
+    no_compact.compact = false;
+    no_compact.cohort = None;
+    let mut solo_cmd = PaletteState::new(Mode::Commands, Some(pane(2)), "rimz-7552");
+    solo_cmd.refresh(vec![no_compact], true);
+    let solo_for: Vec<String> = solo_cmd
+        .entries()
+        .into_iter()
+        .filter(|entry| entry.group == Some(CommandGroup::Target))
+        .map(|entry| entry.label)
+        .collect();
+    assert_eq!(
+        solo_for,
+        vec![
+            "pane focus",
+            "agents show",
+            "agents logs -n 40",
+            "agents restart",
+            "agents stop",
+            "pane capture",
+        ],
+        "solo non-compactable target must omit Continue and Compact from > FOR rows"
     );
 }

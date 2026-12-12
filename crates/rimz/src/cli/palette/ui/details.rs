@@ -15,7 +15,7 @@ use super::{
 };
 use crate::cli::palette::Mode;
 use crate::cli::palette::actions::{
-    CardActionsState, CardPlace, ContinueStatus, TeamSeatLoadState,
+    CardActionsState, CardPlace, ContinueStatus, TargetActionKind, TeamSeatLoadState,
 };
 use crate::cli::palette::launch::{ContinueSeatOutcome, SeatOutcomeKind, root_checkout_name};
 use crate::cli::palette::model::{
@@ -352,7 +352,7 @@ pub(super) fn render_details_pane(
         return;
     };
     if let Some(actions) = state.card_actions() {
-        render_card_actions_details(buf, &mut cur, actions, theme);
+        render_card_actions_details(buf, &mut cur, state, actions, theme);
         return;
     }
     if let Some(outcome) = state.continue_outcome() {
@@ -387,57 +387,106 @@ pub(super) fn render_details_pane(
 fn render_card_actions_details(
     buf: &mut Buffer,
     cur: &mut PaneCursor,
+    state: &PaletteState,
     actions: &CardActionsState,
     theme: &PaletteTheme,
 ) {
-    let (title, body) = actions.details_title_and_body();
-    cur.title(buf, &title, None, theme);
-    cur.wrapped(buf, &body, theme.body(), None);
+    let Some(selected) = actions.selected_action() else {
+        return;
+    };
+    cur.title(buf, &selected.details_title, None, theme);
+    cur.wrapped(buf, &selected.details_body, theme.body(), None);
+    if let Some(warn) = selected.details_warn {
+        cur.warning_item(buf, warn, theme.warn());
+    }
     cur.rule(buf, theme);
 
-    let continue_ready = actions.selected == 1
-        && matches!(actions.continue_status(), ContinueStatus::Available { .. });
+    let continue_ready = selected.kind == TargetActionKind::Continue
+        && matches!(
+            actions.continue_status(),
+            Some(ContinueStatus::Available { .. })
+        );
     if continue_ready {
         render_action_seats(buf, cur, actions, true, theme);
         return;
     }
 
-    match &actions.card.place {
-        CardPlace::Worktree { name, .. } => {
-            let segs = [
-                StyledSeg::plain(name, theme.body()),
-                StyledSeg::plain("  worktree", theme.muted()),
-            ];
-            cur.kv_segments(buf, false, Some("where"), &segs, theme);
+    if matches!(
+        selected.kind,
+        TargetActionKind::NewAgentHere | TargetActionKind::Continue
+    ) {
+        match actions.target.place() {
+            CardPlace::Worktree { name, .. } => {
+                let segs = [
+                    StyledSeg::plain(name, theme.body()),
+                    StyledSeg::plain("  worktree", theme.muted()),
+                ];
+                cur.kv_segments(buf, false, Some("where"), &segs, theme);
+            }
+            CardPlace::RoomCheckout { name, .. } => {
+                let segs = [
+                    StyledSeg::plain(name, theme.body()),
+                    StyledSeg::plain("  room checkout", theme.muted()),
+                ];
+                cur.kv_segments(buf, false, Some("where"), &segs, theme);
+            }
+            CardPlace::OtherCheckout { path } => {
+                let display = rimz::theme::fmt::home_relative(&path.display().to_string());
+                cur.kv_single(buf, false, "where", &display, theme.body(), theme);
+            }
+            CardPlace::Unknown => {
+                cur.kv_single(buf, false, "where", "not published", theme.muted(), theme);
+            }
         }
-        CardPlace::RoomCheckout { name, .. } => {
-            let segs = [
-                StyledSeg::plain(name, theme.body()),
-                StyledSeg::plain("  room checkout", theme.muted()),
-            ];
-            cur.kv_segments(buf, false, Some("where"), &segs, theme);
+
+        if let Some(cohort) = actions.target.cohort() {
+            cur.kv_single(
+                buf,
+                false,
+                "team",
+                &cohort.instance_label(),
+                theme.body(),
+                theme,
+            );
+            render_action_seats(buf, cur, actions, false, theme);
+        } else if let Some(group) = actions.target.rowless_group() {
+            if let Some(owned) = pr_kv_segments(Some(group), None, false, theme) {
+                let segs: Vec<StyledSeg<'_>> = owned
+                    .iter()
+                    .map(|(text, style)| StyledSeg::plain(text.as_str(), *style))
+                    .collect();
+                cur.kv_segments(buf, false, Some("pr"), &segs, theme);
+            }
+            if let Some(ci) = group.ci {
+                let (glyph, style) = theme.worktree_ci_glyph_and_style(ci);
+                let text = format!("{glyph} {}", ci_word(ci));
+                cur.kv_single(buf, false, "ci", &text, style, theme);
+            }
         }
-        CardPlace::OtherCheckout { path } => {
-            let display = rimz::theme::fmt::home_relative(&path.display().to_string());
-            cur.kv_single(buf, false, "where", &display, theme.body(), theme);
-        }
-        CardPlace::Unknown => {
-            cur.kv_single(buf, false, "where", "not published", theme.muted(), theme);
-        }
+        return;
     }
 
-    if let Some(cohort) = actions.card.cohort.as_ref() {
-        cur.kv_single(
-            buf,
-            false,
-            "team",
-            &cohort.instance_label(),
-            theme.body(),
-            theme,
-        );
-        render_action_seats(buf, cur, actions, false, theme);
-    } else {
-        cur.kv_single(buf, false, "team", "none", theme.muted(), theme);
+    if let Some(card) = actions.target.card() {
+        let status_owned = card_status_segments(card, state.now(), theme);
+        let status_segs: Vec<StyledSeg<'_>> = status_owned
+            .iter()
+            .map(|(text, style)| StyledSeg::plain(text.as_str(), *style))
+            .collect();
+        cur.kv_segments(buf, false, Some("status"), &status_segs, theme);
+        match card.status_head {
+            RowStatusHead::Agent(AnimationRole::Failed | AnimationRole::Paused) => {
+                if let Some(reason) = card.error_or_pause_reason.as_deref() {
+                    cur.kv_continuation(buf, reason, theme.body());
+                }
+            }
+            RowStatusHead::Agent(AnimationRole::Waiting) => {
+                if let Some(ask) = card.ask_detail.as_deref() {
+                    cur.kv_continuation(buf, ask, theme.body());
+                }
+            }
+            _ => {}
+        }
+        render_card_kv_fields(buf, cur, card, None, state.now(), None, false, theme);
     }
 }
 
@@ -1079,10 +1128,14 @@ fn render_command_details(
     let Some(entry) = entries.get(state.selected) else {
         return;
     };
-    let Some(action) = entry.action.as_ref() else {
+    if entry.action.is_none() && entry.continue_launch.is_none() {
         return;
-    };
-    cur.title(buf, &entry.label, None, theme);
+    }
+    let suffix_sec = entry
+        .command_muted_suffix
+        .as_deref()
+        .map(|suffix| (suffix, theme.muted()));
+    cur.title(buf, &entry.label, suffix_sec, theme);
     cur.rule(buf, theme);
     if entry.group == Some(CommandGroup::Target)
         && let Some(target) = state.target()
@@ -1098,12 +1151,20 @@ fn render_command_details(
         cur.kv_segments(buf, false, Some("target"), &segments, theme);
         cur.kv_continuation(buf, &target.status, theme.body());
     }
-    let then_text = match action.effect {
-        Effect::Act => "closes the palette when it succeeds; a failure stays open and shows why",
-        Effect::Show => {
-            "leaves the palette and prints its output in this terminal; a key closes it"
+    let then_text = if entry.continue_launch.is_some() {
+        "resumes closed seats in background tabs, focuses the first reopened pane and closes"
+    } else if let Some(action) = entry.action.as_ref() {
+        match action.effect {
+            Effect::Act => {
+                "closes the palette when it succeeds; a failure stays open and shows why"
+            }
+            Effect::Show => {
+                "leaves the palette and prints its output in this terminal; a key closes it"
+            }
+            Effect::Launch => return,
         }
-        Effect::Launch => return,
+    } else {
+        return;
     };
     cur.kv_wrapped(buf, false, "then", then_text, theme.body(), theme);
 }
@@ -1505,14 +1566,51 @@ pub(super) fn render_strip(
     theme: &PaletteTheme,
 ) {
     if let Some(actions) = state.card_actions() {
-        put_truncated(
-            buf,
-            area.x + 1,
-            area.y,
-            usize::from(area.width.saturating_sub(1)),
-            &actions.strip_text(),
-            theme.muted(),
-        );
+        let Some(selected) = actions.selected_action() else {
+            return;
+        };
+        let max_w = usize::from(area.width.saturating_sub(1));
+        if let Some(warn) = selected.details_warn {
+            let text = format!("⚠ {warn}");
+            put_truncated(buf, area.x + 1, area.y, max_w, &text, theme.warn());
+            return;
+        }
+        let text = if let Some(card) = actions.target.card() {
+            if !card.agent {
+                card_strip_text(
+                    card,
+                    state.group_by_key(&card.group_key),
+                    state.now(),
+                    theme,
+                )
+            } else if matches!(
+                selected.kind,
+                TargetActionKind::NewAgentHere | TargetActionKind::Continue
+            ) {
+                actions.cohort_strip_text()
+            } else {
+                let (glyph, _) = theme.row_status_glyph_and_style(card.status_head, false);
+                let mut head = format!("{glyph} {}", status_word(card.status_head));
+                if let Some((age, _)) = format_row_age(card.age_clock, state.now()) {
+                    head.push(' ');
+                    head.push_str(&age);
+                }
+                if selected.right.is_empty() {
+                    head
+                } else {
+                    format!("{head} · {}", selected.right)
+                }
+            }
+        } else if let Some(group) = actions.target.rowless_group() {
+            if selected.kind == TargetActionKind::Continue {
+                actions.cohort_strip_text()
+            } else {
+                rowless_group_strip(group)
+            }
+        } else {
+            return;
+        };
+        put_truncated(buf, area.x + 1, area.y, max_w, &text, theme.muted());
         return;
     }
     if let Some(outcome) = state.continue_outcome() {
@@ -1749,11 +1847,14 @@ fn strip_text(
         }
         Mode::Commands => {
             let entry = entries.get(state.selected)?;
-            let action = entry.action.as_ref()?;
-            let suffix = match action.effect {
-                Effect::Act => "closes the palette when it succeeds",
-                Effect::Show => "prints its output in this terminal",
-                Effect::Launch => return None,
+            let suffix = if entry.continue_launch.is_some() {
+                "resumes closed seats in background tabs"
+            } else {
+                match entry.action.as_ref()?.effect {
+                    Effect::Act => "closes the palette when it succeeds",
+                    Effect::Show => "prints its output in this terminal",
+                    Effect::Launch => return None,
+                }
             };
             if entry.group == Some(CommandGroup::Target)
                 && let Some(target) = state.target()

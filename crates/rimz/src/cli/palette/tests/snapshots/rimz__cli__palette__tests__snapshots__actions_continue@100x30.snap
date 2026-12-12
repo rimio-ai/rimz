@@ -3,17 +3,17 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
  [Agents]  + New   > Commands                                                             rimz-7552
- @coder › actions█                                                                                2
+ @coder › actions█                                                                                8
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  ACTIONS for @coder                                       │ Continue forge#palette-seams
-   New agent here               palette-seams · worktree  │ Resumes forge's closed seats in
-▶  Continue forge#palette-seams        1 of 3 seats live  │ palette-seams from their saved
-                                                          │ sessions, or starts a seat fresh when
-                                                          │ it has nothing to resume, each in its
-                                                          │ own background tab. Live seats stay as
-                                                          │ they are. Sends no prompt.
-                                                          │ ───────────────────────────────────────
-                                                          │   seats   coder     live
+   Go to pane                             #palette-seams  │ Resumes forge's closed seats in
+   New agent here               palette-seams · worktree  │ palette-seams from their saved
+▶  Continue forge#palette-seams        1 of 3 seats live  │ sessions, or starts a seat fresh when
+   Show                          report in this terminal  │ it has nothing to resume, each in its
+   Logs                                  last 40 entries  │ own background tab. Live seats stay as
+   Compact                                                │ they are. Sends no prompt.
+   Restart                       same session, same pane  │ ───────────────────────────────────────
+   Stop                                  closes its pane  │   seats   coder     live
                                                           │           scout     closed · reopens
                                                           │           reviewer  closed · reopens
                                                           │

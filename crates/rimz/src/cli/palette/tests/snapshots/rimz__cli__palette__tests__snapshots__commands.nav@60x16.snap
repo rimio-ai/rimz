@@ -6,11 +6,11 @@ expression: buffer_text(&buffer)
  >                                                  j/k  26
  FOR @level-kernel · claude
   pane focus
-  agents restart
-  agents stop
-  agents compact
   agents show
   agents logs -n 40
+  agents compact
+  agents restart
+  agents stop
 ▶ pane capture
  ROOM
   agents list

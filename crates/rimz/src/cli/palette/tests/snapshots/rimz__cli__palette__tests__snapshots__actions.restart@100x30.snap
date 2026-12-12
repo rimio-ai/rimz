@@ -3,14 +3,17 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
  [Agents]  + New   > Commands                                                             rimz-7552
- @witty-lens › actions█                                                                           2
+ @witty-lens › actions█                                                                           7
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
- ACTIONS for @witty-lens                                  │ Continue its cohort
-   New agent here                   main · room checkout  │ @witty-lens is not a team seat; there
-▶  Continue its cohort                   not a team seat  │ is no team cohort to continue.
-                                                          │ ───────────────────────────────────────
-                                                          │   where   main  room checkout
-                                                          │   team    none
+ ACTIONS for @witty-lens                                  │ Restart
+   Go to pane                                      #main  │ Replaces @witty-lens's process in its
+   New agent here                   main · room checkout  │ pane and resumes the same provider
+   Show                          report in this terminal  │ session when it can, else starts fresh.
+   Logs                                  last 40 entries  │ ───────────────────────────────────────
+   Compact                                   context 17%  │   status  ! failed 9m ago
+▶  Restart                       same session, same pane  │           API Error: 529 overloaded
+   Stop                                  closes its pane  │   where   #main · branch main
+                                                          │   model   Opus 5.5 · high
                                                           │
                                                           │
                                                           │
@@ -27,8 +30,5 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
                                                           │
-                                                          │
-                                                          │
-                                                          │
- ✗ @witty-lens is not a team seat; nothing to continue
- nothing to run                                                                            esc back
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz agents restart @witty-lens                                              ⏎ restart  esc back

@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                     rimz-7552
+ @witty-lens › actions█                                   7
+ ACTIONS for @witty-lens
+   Go to pane                                        #main
+   New agent here                     main · room checkout
+   Show                            report in this terminal
+   Logs                                    last 40 entries
+   Compact                                     context 17%
+▶  Restart                         same session, same pane
+   Stop                                    closes its pane
+
+
+
+
+ ! failed 9m · same session, same pane
+ $ rimz agents restart @witty-lens      ⏎ restart  esc back
