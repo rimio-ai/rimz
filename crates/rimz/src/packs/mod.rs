@@ -620,9 +620,6 @@ fn problem(path: &Path, message: impl Into<String>) -> Problem {
 pub struct ResolvedPack {
     pub name: PackName,
     pub description: String,
-    pub source: String,
-    pub linked: bool,
-    pub entry: String,
     pub root: PathBuf,
     pub excluded: Exclusions,
 }
@@ -746,9 +743,6 @@ fn resolve_record(
             packs.push(ResolvedPack {
                 name: pack.name.clone(),
                 description: pack.description.clone(),
-                source: source.source.clone(),
-                linked: source.linked,
-                entry: source.entry.clone(),
                 root: pack_root,
                 excluded: installed.excluded.clone(),
             });
@@ -920,7 +914,6 @@ pub enum InstallStatus {
 #[derive(Clone, Debug)]
 pub struct InstallOutcome {
     pub status: InstallStatus,
-    pub entry: String,
     pub packs: Vec<PackName>,
     pub added: Vec<PackName>,
     pub dropped: Vec<PackName>,
@@ -1003,7 +996,7 @@ pub fn install(agents_home: &Path, source: &Path) -> Result<InstallOutcome> {
         .map(|pack| pack.name.clone())
         .collect();
     let next = InstalledSource {
-        entry: entry.clone(),
+        entry,
         source: source_text.to_owned(),
         url: None,
         linked: true,
@@ -1012,7 +1005,7 @@ pub fn install(agents_home: &Path, source: &Path) -> Result<InstallOutcome> {
         commit: None,
         packs,
     };
-    let entry_path = root.join(&entry);
+    let entry_path = root.join(&next.entry);
     let unchanged = existing.is_some_and(|index| record.sources[index] == next)
         && fs::read_link(&entry_path).is_ok_and(|target| target == source_path);
     let status = if unchanged {
@@ -1069,7 +1062,6 @@ pub fn install(agents_home: &Path, source: &Path) -> Result<InstallOutcome> {
     }
     Ok(InstallOutcome {
         status,
-        entry,
         packs: next.packs.into_iter().map(|pack| pack.name).collect(),
         added,
         dropped,
@@ -1131,7 +1123,6 @@ fn write_record(root: &Path, record: &Record) -> Result<()> {
 pub struct RemoveOutcome {
     pub pack: PackName,
     pub source: String,
-    pub removed_entry: Option<PathBuf>,
     pub cleanup_warning: Option<Problem>,
 }
 
@@ -1152,34 +1143,27 @@ pub fn remove(agents_home: &Path, name: &PackName) -> Result<RemoveOutcome> {
         .is_empty()
         .then(|| record.sources.remove(index));
     write_record(&root, &record)?;
-    let removed_entry = if let Some(source) = removed {
+    if let Some(source) = removed {
         let path = root.join(source.entry);
-        let result = fs::remove_file(&path);
-        match result {
-            Ok(()) => Some(path),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(path),
-            Err(error) => {
-                let cleanup = problem(
-                    &path,
-                    format!(
-                        "entry cleanup failed: {error}; this unrecorded entry is ignored by loaders; remove it by hand if it blocks a later install"
-                    ),
-                );
-                if let Some(warning) = &mut cleanup_warning {
-                    warning.message.push_str(&format!("; {cleanup}"));
-                } else {
-                    cleanup_warning = Some(cleanup);
-                }
-                None
+        if let Err(error) = fs::remove_file(&path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            let cleanup = problem(
+                &path,
+                format!(
+                    "entry cleanup failed: {error}; this unrecorded entry is ignored by loaders; remove it by hand if it blocks a later install"
+                ),
+            );
+            if let Some(warning) = &mut cleanup_warning {
+                warning.message.push_str(&format!("; {cleanup}"));
+            } else {
+                cleanup_warning = Some(cleanup);
             }
         }
-    } else {
-        None
-    };
+    }
     Ok(RemoveOutcome {
         pack: name.clone(),
         source: source_text,
-        removed_entry,
         cleanup_warning,
     })
 }

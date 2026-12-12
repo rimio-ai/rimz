@@ -12587,14 +12587,14 @@ fn configure_launch_settings_skill_read_rules_include_symlink_hop_folders() {
         "[[pack]]\nname = 'demo'\ndescription = 'Skills'\npath = '.'\n",
     )
     .unwrap();
-    let installed = crate::packs::install(&agents_home, &chain_pack).unwrap();
+    crate::packs::install(&agents_home, &chain_pack).unwrap();
+    let entry = crate::packs::Record::read(&agents_home).unwrap().sources[0]
+        .entry
+        .clone();
     let chain = SkillChain::from_home(&agents_home);
     let skill_home_3 = home.join("case3/.gemini/config/skills");
     std::fs::create_dir_all(&skill_home_3).unwrap();
-    let chain_hop_dir = agents_home
-        .join("packs")
-        .join(&installed.entry)
-        .join("skills");
+    let chain_hop_dir = agents_home.join("packs").join(&entry).join("skills");
 
     let actual_case3_before = read_rules(&skill_home_3, Some(&chain), &env);
     std::os::unix::fs::symlink(
