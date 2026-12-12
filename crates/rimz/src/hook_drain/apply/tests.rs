@@ -6195,3 +6195,67 @@ fn child_frame_absolutizes_relative_payload_paths_against_fallback_and_mapped_sa
         unit.join("other.jsonl").display().to_string()
     );
 }
+
+#[test]
+fn frame_root_requires_verified_workspace_pins() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("room");
+    let other = dir.path().join("other");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let root = root.canonicalize().unwrap();
+    let other = other.canonicalize().unwrap();
+    let root_id = crate::ids::WorkspaceId::from_project_root(&root);
+    let other_id = crate::ids::WorkspaceId::from_project_root(&other);
+
+    let frame =
+        |env: std::collections::BTreeMap<String, String>| crate::store::ingress::HookIngress {
+            soft_compact_claim: None,
+            boot_id: None,
+            schema_version: "1".into(),
+            event_id: crate::EventId::new(),
+            ts: jiff::Timestamp::now(),
+            source: crate::ids::AgentKind::new_unchecked("claude"),
+            event: Some("Stop".into()),
+            payload: "{}".into(),
+            cwd: root.clone(),
+            hook_pid: std::process::id(),
+            env,
+        };
+
+    let absent_err = super::frame_root(&frame(std::collections::BTreeMap::new()))
+        .expect_err("absent pin keys must fail");
+    assert_eq!(
+        absent_err.to_string(),
+        "hook apply requires verified workspace pins"
+    );
+
+    let mismatched_err = super::frame_root(&frame(std::collections::BTreeMap::from([
+        (
+            crate::workspace::ENV_WORKSPACE_ID.to_owned(),
+            other_id.to_string(),
+        ),
+        (
+            crate::workspace::ENV_PROJECT_ROOT.to_owned(),
+            root.display().to_string(),
+        ),
+    ])))
+    .expect_err("mismatched pin must fail");
+    assert_eq!(
+        mismatched_err.to_string(),
+        "hook apply requires verified workspace pins"
+    );
+
+    let verified = super::frame_root(&frame(std::collections::BTreeMap::from([
+        (
+            crate::workspace::ENV_WORKSPACE_ID.to_owned(),
+            root_id.to_string(),
+        ),
+        (
+            crate::workspace::ENV_PROJECT_ROOT.to_owned(),
+            root.display().to_string(),
+        ),
+    ])))
+    .expect("matching pin must verify");
+    assert_eq!(verified, root);
+}

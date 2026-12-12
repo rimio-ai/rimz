@@ -364,4 +364,56 @@ mod tests {
         }
         panic!("every attempt stalled past PUBLISH_INTERVAL after the pin: {stalled:?}");
     }
+
+    #[test]
+    fn wake_sidebars_for_event_delivers_method_and_optional_agent_signal() {
+        use std::os::unix::net::UnixDatagram;
+
+        use crate::wakeup::events::{SidebarEvent, SidebarEventEnvelope};
+
+        let dir = tempfile::Builder::new()
+            .prefix("sw")
+            .tempdir_in("/tmp")
+            .expect("tempdir");
+        let (workspace_id, store) = open_store(dir.path());
+        std::fs::create_dir_all(&store.runtime_paths().sock_dir).expect("sock_dir");
+        let wake_path = store
+            .runtime_paths()
+            .sidebar_host_wake_socket_path(crate::ids::MuxName::Tmux, "rimz-test");
+        let recv = UnixDatagram::bind(&wake_path).expect("bind host wake socket");
+        recv.set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("read timeout");
+
+        let mut buf = [0u8; 4096];
+
+        let lifecycle_event = lifecycle(&workspace_id, "agent-1");
+        store
+            .append_event(&lifecycle_event)
+            .expect("append lifecycle event");
+        let n = recv.recv(&mut buf).expect("receive lifecycle wake");
+        let envelope: SidebarEventEnvelope =
+            serde_json::from_slice(&buf[..n]).expect("decode lifecycle wake");
+        assert_eq!(
+            envelope.event,
+            SidebarEvent::StoreDelta {
+                event_method: Some(lifecycle_event.method),
+                agent_signal: Some(LifecycleSignal::Registered.tag().to_owned()),
+            }
+        );
+
+        let rebirth_event = EventEnvelope::session_rebirth(workspace_id, "rimz-test");
+        store
+            .append_event(&rebirth_event)
+            .expect("append rebirth event");
+        let n = recv.recv(&mut buf).expect("receive rebirth wake");
+        let envelope: SidebarEventEnvelope =
+            serde_json::from_slice(&buf[..n]).expect("decode rebirth wake");
+        assert_eq!(
+            envelope.event,
+            SidebarEvent::StoreDelta {
+                event_method: Some(rebirth_event.method),
+                agent_signal: None,
+            }
+        );
+    }
 }

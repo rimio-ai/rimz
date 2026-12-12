@@ -759,6 +759,49 @@ mod tests {
         assert_eq!(record.workspace_id, stale_id);
     }
 
+    #[test]
+    fn workspace_record_for_session_ignores_stale_heartbeat_for_sorted_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_root = dir.path().join("state");
+        let runtime_root = dir.path().join("run");
+        let fallback_id = WorkspaceId::parse("ws_000000000000000000000001").unwrap();
+        let expired_id = WorkspaceId::parse("ws_ffffffffffffffffffffffff").unwrap();
+        let session = "rimz-room";
+
+        write_workspace_record(&state_root, fallback_id.clone(), session, "/repo/fallback");
+        write_workspace_record(&state_root, expired_id.clone(), session, "/repo/expired");
+
+        let runtime = RuntimePaths::under(expired_id.clone(), &runtime_root).unwrap();
+        runtime.ensure_dirs().unwrap();
+        let instance = crate::SidebarInstanceId::new();
+        let heartbeat = crate::wakeup::heartbeat::SidebarHeartbeat::new(
+            expired_id,
+            instance.clone(),
+            MuxName::Zellij,
+            session,
+            runtime.sock_dir.join("sidebar.sock"),
+            None,
+        );
+        let path = runtime.sidebar_heartbeat_path(&instance);
+        std::fs::write(&path, serde_json::to_vec(&heartbeat).unwrap()).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(
+                SystemTime::now()
+                    - crate::wakeup::heartbeat::SIDEBAR_HEARTBEAT_TTL
+                    - Duration::from_secs(5),
+            )
+            .unwrap();
+
+        let record = workspace_record_for_session_under(session, &state_root, &runtime_root)
+            .unwrap()
+            .expect("session record");
+
+        assert_eq!(record.workspace_id, fallback_id);
+    }
+
     fn write_workspace_record(
         state_root: &Path,
         workspace_id: WorkspaceId,
