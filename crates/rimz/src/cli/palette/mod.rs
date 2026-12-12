@@ -824,6 +824,12 @@ fn run_terminal(
                     );
                 }
             }
+            if !state.is_launching() {
+                let worktrees_needed = state.worktree_names_to_classify();
+                if !worktrees_needed.is_empty() {
+                    preview_worker.request_worktrees(worktrees_needed);
+                }
+            }
         }
         let poll_now = Instant::now();
         let mut timeout = loop_poll_timeout(
