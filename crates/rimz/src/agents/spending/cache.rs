@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::{RawValue, to_raw_value};
 use tracing::{debug, warn};
 
-use super::SpendingFile;
+use super::{FastHashMap, FastHashSet, SpendingFile};
 use crate::agents::TranscriptStat;
 use crate::agents::pricing::TokenSplit;
 
@@ -621,40 +621,56 @@ pub(crate) fn compact_spending_cache(
     files: &[SpendingFile],
     now_secs: u64,
 ) -> bool {
-    let retained_ids = retained_raw_ids(cache, files, now_secs);
-    let mut rolled_by_file = BTreeMap::<String, BTreeMap<RollupKey, CachedEntry>>::new();
-    for source in old_counted_entries_for_compaction(cache, files, now_secs, &retained_ids) {
-        if within_widest_window(source.entry.ts_secs, now_secs) {
-            merge_rollup(
-                rolled_by_file.entry(source.file_key).or_default(),
-                rolled_entry_from(&source.entry),
-            );
+    let mut old_raw_files = Vec::new();
+    let mut rebuild_files = Vec::new();
+    for (file_index, SpendingFile { path: file, .. }) in files.iter().enumerate() {
+        let key = file.to_string_lossy();
+        let Some(cached_file) = cache.files.get(key.as_ref()) else {
+            continue;
+        };
+        let (has_old_raw, needs_rebuild) = scan_file_for_compaction(&cached_file.entries, now_secs);
+        if has_old_raw {
+            old_raw_files.push(file_index);
+        }
+        if needs_rebuild {
+            rebuild_files.push(file_index);
         }
     }
+    if old_raw_files.is_empty() && rebuild_files.is_empty() {
+        return evict_and_shrink_spending_cache(cache, now_secs);
+    }
 
+    let mut plan = if old_raw_files.is_empty() {
+        OldRawCompactionPlan::default()
+    } else {
+        plan_old_raw_compaction(cache, files, &old_raw_files, now_secs)
+    };
+    rebuild_files.extend(plan.ready_entries.iter().map(|&(file_index, _)| file_index));
+    rebuild_files.sort_unstable();
+    rebuild_files.dedup();
     let mut changed = false;
-    for SpendingFile { path: file, .. } in files {
-        let file_key = file.to_string_lossy().into_owned();
-        let Some(cached_file) = cache.files.get_mut(&file_key) else {
+    for file_index in rebuild_files {
+        let file_key = files[file_index].path.to_string_lossy();
+        let Some(cached_file) = cache.files.get_mut(file_key.as_ref()) else {
             continue;
         };
         let before_len = cached_file.entries.len();
-        let mut retained = Vec::with_capacity(cached_file.entries.len());
+        let mut retained = Vec::with_capacity(before_len);
         let mut retained_rollups = BTreeMap::<RollupKey, CachedEntry>::new();
-        for entry in cached_file.entries.drain(..) {
+        for (entry_index, entry) in cached_file.entries.drain(..).enumerate() {
             if entry.rolled {
                 if within_widest_window(entry.ts_secs, now_secs) {
                     merge_rollup(&mut retained_rollups, entry);
                 } else {
                     changed = true;
                 }
-            } else if raw_entry_ready_for_compaction(&entry, now_secs, &retained_ids) {
+            } else if plan.ready_entries.contains(&(file_index, entry_index)) {
                 changed = true;
             } else {
                 retained.push(entry);
             }
         }
-        if let Some(new_rollups) = rolled_by_file.remove(&file_key) {
+        if let Some(new_rollups) = plan.rolled_by_file.remove(&file_index) {
             for rollup in new_rollups.into_values() {
                 merge_rollup(&mut retained_rollups, rollup);
             }
@@ -663,6 +679,11 @@ pub(crate) fn compact_spending_cache(
         changed |= retained.len() != before_len;
         cached_file.entries = retained;
     }
+    changed |= evict_and_shrink_spending_cache(cache, now_secs);
+    changed
+}
+
+fn evict_and_shrink_spending_cache(cache: &mut SpendingDiskCache, now_secs: u64) -> bool {
     let before = cache.files.len();
     // Parsed entry and unknown-model timestamps are not newer than the logical
     // source mtime in real transcript stores; once its newest participant is
@@ -671,95 +692,187 @@ pub(crate) fn compact_spending_cache(
     cache
         .files
         .retain(|_, file| !cold_parse_out_of_window(file.stat.newest_mtime_secs(), now_secs));
-    changed |= cache.files.len() != before;
+    let evicted = cache.files.len() != before;
     for file in cache.files.values_mut() {
         file.entries.shrink_to_fit();
     }
     cache.files.shrink_to_fit();
-    changed
+    evicted
+}
+
+fn scan_file_for_compaction(entries: &[CachedEntry], now_secs: u64) -> (bool, bool) {
+    let mut has_old_raw = false;
+    let mut needs_rebuild = false;
+    let mut prev_rolled: Option<&CachedEntry> = None;
+    for entry in entries {
+        if entry.rolled {
+            if !within_widest_window(entry.ts_secs, now_secs)
+                || prev_rolled
+                    .is_some_and(|prev| rollup_key_cmp(prev, entry) != std::cmp::Ordering::Less)
+            {
+                needs_rebuild = true;
+            }
+            prev_rolled = Some(entry);
+        } else {
+            if prev_rolled.is_some() {
+                needs_rebuild = true;
+            }
+            if !within_raw_retain_window(entry.ts_secs, now_secs) {
+                has_old_raw = true;
+            }
+        }
+        if has_old_raw && needs_rebuild {
+            break;
+        }
+    }
+    (has_old_raw, needs_rebuild)
+}
+
+fn rollup_key_cmp(left: &CachedEntry, right: &CachedEntry) -> std::cmp::Ordering {
+    (left.ts_secs / 86_400)
+        .cmp(&(right.ts_secs / 86_400))
+        .then_with(|| left.model.as_deref().cmp(&right.model.as_deref()))
+        .then_with(|| left.thread_id.as_deref().cmp(&right.thread_id.as_deref()))
 }
 
 #[derive(Default)]
-struct RetainedRawIds {
-    message_ids: BTreeSet<Box<str>>,
-    provider_keys: BTreeSet<Box<str>>,
+struct OldRawCompactionPlan {
+    ready_entries: FastHashSet<(usize, usize)>,
+    rolled_by_file: FastHashMap<usize, BTreeMap<RollupKey, CachedEntry>>,
 }
 
-fn retained_raw_ids(
+fn plan_old_raw_compaction(
     cache: &SpendingDiskCache,
     files: &[SpendingFile],
+    old_raw_files: &[usize],
     now_secs: u64,
-) -> RetainedRawIds {
-    let mut retained = RetainedRawIds::default();
-    let present = files
-        .iter()
-        .map(|file| file.path.as_path())
-        .collect::<HashSet<_>>();
-    for (path, file) in &cache.files {
-        if present.contains(Path::new(path)) {
-            continue;
-        }
-        // Absent cursor rows still participate in closed-day recording. Keep a
-        // present copy raw until both can be deduplicated by their original identity.
-        for entry in file
-            .entries
-            .iter()
-            .filter(|entry| !entry.rolled && within_widest_window(entry.ts_secs, now_secs))
-        {
-            if let Some(message_id) = &entry.message_id {
-                retained.message_ids.insert(message_id.clone());
-            } else if let Some(provider_key) = &entry.dedup_key {
-                retained.provider_keys.insert(provider_key.clone());
-            }
-        }
-    }
-    let mut old_message_sessions = HashMap::<&str, SessionKey<'_>>::new();
-    for SpendingFile {
-        adapter,
-        path: file,
-        ..
-    } in files
-    {
-        let file_key = file.to_string_lossy().into_owned();
-        let Some(cached_file) = cache.files.get(&file_key) else {
+) -> OldRawCompactionPlan {
+    let mut old_messages = FastHashMap::<&str, Option<SessionKey<'_>>>::default();
+    let mut old_provider_keys = FastHashMap::<&str, bool>::default();
+    for &file_index in old_raw_files {
+        let SpendingFile {
+            adapter,
+            path: file,
+            ..
+        } = &files[file_index];
+        let key = file.to_string_lossy();
+        let Some(cached_file) = cache.files.get(key.as_ref()) else {
             continue;
         };
         let file_session = file_session_key(adapter, file);
-        for entry in cached_file.entries.iter().filter(|entry| !entry.rolled) {
-            let Some(message_id) = entry.message_id.as_deref() else {
-                continue;
-            };
-            if within_raw_retain_window(entry.ts_secs, now_secs) {
-                retained.message_ids.insert(message_id.into());
-                continue;
-            }
-            // A row two sessions share (a fork's copied history) stays raw in both: a
-            // rollup of the global winner alone would drop it from the other session's
-            // live baseline.
-            let session = session_key(adapter.spec().kind, file_session, entry);
-            if *old_message_sessions.entry(message_id).or_insert(session) != session {
-                retained.message_ids.insert(message_id.into());
+        for entry in cached_file
+            .entries
+            .iter()
+            .filter(|entry| !entry.rolled && !within_raw_retain_window(entry.ts_secs, now_secs))
+        {
+            if let Some(message_id) = entry.message_id.as_deref() {
+                let session = session_key(adapter.spec().kind, file_session, entry);
+                old_messages
+                    .entry(message_id)
+                    .and_modify(|existing| {
+                        if existing.is_some_and(|prior| prior != session) {
+                            *existing = None;
+                        }
+                    })
+                    .or_insert(Some(session));
+            } else if let Some(provider_key) = entry.dedup_key.as_deref() {
+                old_provider_keys.entry(provider_key).or_insert(false);
             }
         }
     }
-    retained
+
+    if old_messages.values().any(Option::is_some) {
+        for SpendingFile { path: file, .. } in files {
+            let key = file.to_string_lossy();
+            let Some(cached_file) = cache.files.get(key.as_ref()) else {
+                continue;
+            };
+            for entry in cached_file
+                .entries
+                .iter()
+                .filter(|entry| !entry.rolled && within_raw_retain_window(entry.ts_secs, now_secs))
+            {
+                if let Some(message_id) = entry.message_id.as_deref()
+                    && let Some(slot) = old_messages.get_mut(message_id)
+                {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    if old_messages.values().any(Option::is_some) || !old_provider_keys.is_empty() {
+        let present = files
+            .iter()
+            .map(|file| file.path.as_path())
+            .collect::<FastHashSet<_>>();
+        for (path, file) in &cache.files {
+            if present.contains(Path::new(path)) {
+                continue;
+            }
+            for entry in file
+                .entries
+                .iter()
+                .filter(|entry| !entry.rolled && within_widest_window(entry.ts_secs, now_secs))
+            {
+                if let Some(message_id) = entry.message_id.as_deref() {
+                    if let Some(slot) = old_messages.get_mut(message_id) {
+                        *slot = None;
+                    }
+                } else if let Some(provider_key) = entry.dedup_key.as_deref()
+                    && let Some(slot) = old_provider_keys.get_mut(provider_key)
+                {
+                    *slot = true;
+                }
+            }
+        }
+    }
+
+    let mut ready_entries = FastHashSet::default();
+    let mut deduped = SidechainDedup::default();
+    for &file_index in old_raw_files {
+        let key = files[file_index].path.to_string_lossy();
+        let Some(cached_file) = cache.files.get(key.as_ref()) else {
+            continue;
+        };
+        for (entry_index, entry) in cached_file.entries.iter().enumerate() {
+            if old_raw_entry_is_ready(entry, now_secs, &old_messages, &old_provider_keys) {
+                ready_entries.insert((file_index, entry_index));
+                deduped.insert(CompactionSourceEntry { file_index, entry });
+            }
+        }
+    }
+    let mut rolled_by_file = FastHashMap::<usize, BTreeMap<RollupKey, CachedEntry>>::default();
+    for source in deduped.into_counted() {
+        if within_widest_window(source.entry.ts_secs, now_secs) {
+            merge_rollup(
+                rolled_by_file.entry(source.file_index).or_default(),
+                rolled_entry_from(source.entry),
+            );
+        }
+    }
+    OldRawCompactionPlan {
+        ready_entries,
+        rolled_by_file,
+    }
 }
 
-fn raw_entry_ready_for_compaction(
+fn old_raw_entry_is_ready(
     entry: &CachedEntry,
     now_secs: u64,
-    retained: &RetainedRawIds,
+    old_messages: &FastHashMap<&str, Option<SessionKey<'_>>>,
+    old_provider_keys: &FastHashMap<&str, bool>,
 ) -> bool {
     if entry.rolled || within_raw_retain_window(entry.ts_secs, now_secs) {
         return false;
     }
-    if let Some(message_id) = &entry.message_id {
-        return !retained.message_ids.contains(message_id);
+    if let Some(message_id) = entry.message_id.as_deref() {
+        return old_messages.get(message_id).is_none_or(Option::is_some);
     }
     entry
         .dedup_key
-        .as_ref()
-        .is_none_or(|key| !retained.provider_keys.contains(key))
+        .as_deref()
+        .is_none_or(|key| !old_provider_keys.get(key).copied().unwrap_or(false))
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -779,42 +892,15 @@ impl RollupKey {
     }
 }
 
-#[derive(Clone)]
-struct CompactionSourceEntry {
-    file_key: String,
-    entry: CachedEntry,
+struct CompactionSourceEntry<'a> {
+    file_index: usize,
+    entry: &'a CachedEntry,
 }
 
-impl DedupPayload for CompactionSourceEntry {
+impl DedupPayload for CompactionSourceEntry<'_> {
     fn entry(&self) -> &CachedEntry {
-        &self.entry
+        self.entry
     }
-}
-
-fn old_counted_entries_for_compaction(
-    cache: &SpendingDiskCache,
-    files: &[SpendingFile],
-    now_secs: u64,
-    retained: &RetainedRawIds,
-) -> Vec<CompactionSourceEntry> {
-    let mut deduped = SidechainDedup::default();
-    for SpendingFile { path: file, .. } in files {
-        let file_key = file.to_string_lossy().into_owned();
-        let Some(cached_file) = cache.files.get(&file_key) else {
-            continue;
-        };
-        for entry in cached_file
-            .entries
-            .iter()
-            .filter(|entry| raw_entry_ready_for_compaction(entry, now_secs, retained))
-        {
-            deduped.insert(CompactionSourceEntry {
-                file_key: file_key.clone(),
-                entry: entry.clone(),
-            });
-        }
-    }
-    deduped.into_counted()
 }
 
 fn rolled_entry_from(entry: &CachedEntry) -> CachedEntry {

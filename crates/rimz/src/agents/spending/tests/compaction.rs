@@ -437,3 +437,168 @@ fn cache_compaction_preserves_old_native_thread_sessions() {
     assert_eq!(spending.total.year.sessions, 2);
     assert_eq!(spending.by_provider["opencode"].year.sessions, 2);
 }
+
+#[test]
+fn cache_compaction_keeps_old_raw_row_when_another_present_file_holds_in_window_copy() {
+    let project = PathBuf::from("/projects/slug");
+    let id = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    let main = project.join(format!("{id}.jsonl"));
+    let subagent = project.join(id).join("subagents/agent-worker.jsonl");
+    let mut old_retained = cached_entry(NOW_SECS - 40 * 86_400, 1.0, "");
+    old_retained.thread_id = None;
+    old_retained.message_id = Some("msg-shared-recent".into());
+    old_retained.request_id = Some("req-1".into());
+    old_retained.model = Some("claude-opus-4-8".into());
+    let mut old_compactable = cached_entry(NOW_SECS - 40 * 86_400, 2.0, "");
+    old_compactable.thread_id = None;
+    old_compactable.message_id = Some("msg-old-only".into());
+    old_compactable.request_id = Some("req-2".into());
+    old_compactable.model = Some("claude-opus-4-8".into());
+    let mut recent_copy = old_retained.clone();
+    recent_copy.ts_secs = NOW_SECS - RAW_RETAIN_SECS + 86_400;
+    recent_copy.cost_usd = 9.0;
+    recent_copy.input = 9_000;
+    recent_copy.is_sidechain = true;
+    let mut cache = SpendingDiskCache {
+        files: HashMap::from([
+            cached_file(&main, vec![old_retained.clone(), old_compactable]),
+            cached_file(&subagent, vec![recent_copy.clone()]),
+        ]),
+        ..Default::default()
+    };
+    let files = vec![
+        spending_file(claude_adapter(), main.clone()),
+        spending_file(claude_adapter(), subagent.clone()),
+    ];
+
+    assert!(compact_spending_cache(&mut cache, &files, NOW_SECS));
+    let main_entries = &cache.files[&main.to_string_lossy().into_owned()].entries;
+    assert_eq!(main_entries.len(), 2);
+    assert!(!main_entries[0].rolled);
+    assert_eq!(
+        main_entries[0].message_id.as_deref(),
+        Some("msg-shared-recent")
+    );
+    assert!(main_entries[1].rolled);
+    assert_eq!(main_entries[1].cost_usd, 2.0);
+    assert_eq!(
+        cache.files[&subagent.to_string_lossy().into_owned()].entries,
+        vec![recent_copy]
+    );
+    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let spending = aggregate_spending(&files, &cache, &counted, NOW_SECS, &HeadlineSpec::default());
+    assert_eq!(spending.total.year.usd, 3.0);
+
+    let encoded = serde_json::to_value(&cache.files).unwrap();
+    assert!(!compact_spending_cache(&mut cache, &files, NOW_SECS));
+    assert_eq!(serde_json::to_value(&cache.files).unwrap(), encoded);
+}
+
+#[test]
+fn cache_compaction_keeps_old_raw_row_when_absent_file_holds_matching_key() {
+    let present_claude = PathBuf::from("/x/present-claude.jsonl");
+    let absent_claude = PathBuf::from("/x/absent-claude.jsonl");
+    let present_codex = PathBuf::from("/x/present-codex.jsonl");
+    let absent_codex = PathBuf::from("/x/absent-codex.jsonl");
+
+    let mut old_claude = cached_entry(NOW_SECS - 40 * 86_400, 1.0, "sess-c");
+    old_claude.message_id = Some("msg-absent".into());
+    old_claude.request_id = Some("req-absent".into());
+    let mut absent_claude_row = old_claude.clone();
+    absent_claude_row.ts_secs = NOW_SECS - 20 * 86_400;
+
+    let mut old_codex = cached_entry(NOW_SECS - 40 * 86_400, 2.0, "sess-x");
+    old_codex.dedup_key = Some("codex:absent-key".into());
+    let mut absent_codex_row = old_codex.clone();
+    absent_codex_row.ts_secs = NOW_SECS - 20 * 86_400;
+
+    let mut cache = SpendingDiskCache {
+        files: HashMap::from([
+            cached_file(&present_claude, vec![old_claude.clone()]),
+            cached_file(&absent_claude, vec![absent_claude_row]),
+            cached_file(&present_codex, vec![old_codex.clone()]),
+            cached_file(&absent_codex, vec![absent_codex_row]),
+        ]),
+        ..Default::default()
+    };
+    let files = vec![
+        spending_file(claude_adapter(), present_claude.clone()),
+        spending_file(codex_adapter(), present_codex.clone()),
+    ];
+
+    assert!(!compact_spending_cache(&mut cache, &files, NOW_SECS));
+    assert_eq!(
+        cache.files[&present_claude.to_string_lossy().into_owned()].entries,
+        vec![old_claude.clone()]
+    );
+    assert_eq!(
+        cache.files[&present_codex.to_string_lossy().into_owned()].entries,
+        vec![old_codex]
+    );
+
+    let mut expired = cached_entry(NOW_SECS - 400 * 86_400, 9.0, "sess-c");
+    expired.rolled = true;
+    cache
+        .files
+        .get_mut(&present_claude.to_string_lossy().into_owned())
+        .unwrap()
+        .entries
+        .push(expired);
+    assert!(compact_spending_cache(&mut cache, &files, NOW_SECS));
+    assert_eq!(
+        cache.files[&present_claude.to_string_lossy().into_owned()].entries,
+        vec![old_claude]
+    );
+}
+
+#[test]
+fn cache_compaction_reorders_raw_rows_appended_behind_rollups() {
+    let file = PathBuf::from("/x/resumed.jsonl");
+    let mut rolled_day1 = cached_entry(NOW_SECS - 40 * 86_400, 1.0, "sess");
+    rolled_day1.model = Some("claude-opus-4-8".into());
+    rolled_day1.rolled = true;
+    let mut recent_raw = cached_entry(NOW_SECS - 86_400, 2.0, "sess");
+    recent_raw.message_id = Some("msg-recent".into());
+    recent_raw.model = Some("claude-opus-4-8".into());
+
+    let mut cache = SpendingDiskCache {
+        files: HashMap::from([cached_file(
+            &file,
+            vec![rolled_day1.clone(), recent_raw.clone()],
+        )]),
+        ..Default::default()
+    };
+    let files = vec![spending_file(claude_adapter(), file.clone())];
+    let key = file.to_string_lossy().into_owned();
+
+    assert!(!compact_spending_cache(&mut cache, &files, NOW_SECS));
+    assert_eq!(
+        cache.files[&key].entries,
+        vec![recent_raw.clone(), rolled_day1.clone()]
+    );
+    assert!(!compact_spending_cache(&mut cache, &files, NOW_SECS));
+    assert_eq!(
+        cache.files[&key].entries,
+        vec![recent_raw.clone(), rolled_day1.clone()]
+    );
+
+    let mut rolled_day2 = cached_entry(NOW_SECS - 39 * 86_400, 3.0, "sess");
+    rolled_day2.model = Some("claude-opus-4-8".into());
+    rolled_day2.rolled = true;
+    let mut rolled_day1_dup = rolled_day1.clone();
+    rolled_day1_dup.cost_usd = 4.0;
+    cache.files.get_mut(&key).unwrap().entries = vec![
+        recent_raw.clone(),
+        rolled_day2.clone(),
+        rolled_day1.clone(),
+        rolled_day1_dup,
+    ];
+    assert!(compact_spending_cache(&mut cache, &files, NOW_SECS));
+    let entries = &cache.files[&key].entries;
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0], recent_raw);
+    assert!(entries[1].rolled);
+    assert_eq!(entries[1].ts_secs / 86_400, rolled_day1.ts_secs / 86_400);
+    assert_eq!(entries[1].cost_usd, 5.0);
+    assert_eq!(entries[2], rolled_day2);
+}

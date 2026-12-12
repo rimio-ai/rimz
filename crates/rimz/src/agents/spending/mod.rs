@@ -32,7 +32,7 @@ mod time;
 pub mod user_input;
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 #[cfg(any(test, feature = "testkit"))]
 use std::sync::Mutex;
@@ -46,6 +46,9 @@ use aggregate::DedupPayload;
 use aggregate::SidechainDedup;
 #[cfg(test)]
 pub(in crate::agents) use aggregate::SidechainDedup;
+
+type FastHashMap<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
+type FastHashSet<K> = HashSet<K, foldhash::fast::RandomState>;
 
 /// How long a published fleet-spending walk remains fresh.
 const SPENDING_TTL: Duration = Duration::from_secs(15);
