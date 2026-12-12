@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
@@ -10,9 +10,8 @@ use super::selector::{self, AgentRow};
 use crate::agents::{AgentState, ParkDemotion, model_display, single_line_description};
 use crate::config::public_profile_name;
 use crate::disk::paths::{RuntimePaths, StatePaths};
-use crate::ids::{AgentKind, AgentSessionId};
+use crate::ids::{AgentKind, AgentSessionId, TeamInstanceId};
 use crate::store::snapshot::SidebarSnapshot;
-use crate::utils::path::normalize_path_lexical;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClosedClock {
@@ -175,7 +174,6 @@ pub fn filter(
     let live_seats = live_team_seats(&listed);
     let max_age = SignedDuration::try_from(window).unwrap_or(SignedDuration::MAX);
 
-    let mut seen_sessions = BTreeSet::new();
     let mut rows = Vec::new();
     for row in listed
         .iter()
@@ -191,12 +189,9 @@ pub fn filter(
             continue;
         }
         if !agent.is_launched_child()
-            && let (Some(team), Some(role)) = (agent.team.as_deref(), agent.role.as_deref())
-            && live_seats.contains(&(team, role, normalized_lane(agent)))
+            && let (Some(instance), Some(role)) = (agent.team_instance(), agent.role.as_deref())
+            && live_seats.contains(&(instance, role))
         {
-            continue;
-        }
-        if !seen_sessions.insert(agent.agent_id.as_str()) {
             continue;
         }
         rows.push(build_closed_agent(
@@ -217,25 +212,15 @@ pub fn filter(
     rows
 }
 
-fn live_team_seats<'a>(
-    listed: &'a [AgentRow<'a>],
-) -> BTreeSet<(&'a str, &'a str, Option<PathBuf>)> {
+fn live_team_seats<'a>(listed: &'a [AgentRow<'a>]) -> BTreeSet<(TeamInstanceId, &'a str)> {
     listed
         .iter()
-        .filter(|row| row.live() && !row.agent().is_launched_child())
+        .filter(|row| row.live() && !row.agent().is_launched_child() && !row.agent().replaced)
         .filter_map(|row| {
             let agent = row.agent();
-            let team = agent.team.as_deref()?;
-            let role = agent.role.as_deref()?;
-            Some((team, role, normalized_lane(agent)))
+            Some((agent.team_instance()?, agent.role.as_deref()?))
         })
         .collect()
-}
-
-fn normalized_lane(agent: &AgentState) -> Option<PathBuf> {
-    agent
-        .lane_path()
-        .map(|path| normalize_path_lexical(Path::new(path)))
 }
 
 fn closed_clock(agent: &AgentState) -> ClosedClock {
@@ -255,19 +240,15 @@ fn build_closed_agent(
     let worktree = agent
         .lane_path()
         .and_then(|path| worktree_name(Path::new(path)));
-    let team_role = (!agent.is_launched_child())
-        .then(|| agent.team.as_deref().zip(agent.role.as_deref()))
-        .flatten();
-    let reopen = Reopen::for_row(
-        &format!("@{}", agent.agent_id),
-        team_role,
-        worktree.as_deref(),
-    );
-    let blocked = agent
-        .worktree_path
-        .as_deref()
-        .is_some_and(|path| !dir_exists(Path::new(path)))
-        .then_some(ClosedBlock::WorktreeGone);
+    let reopen = Reopen::Session {
+        reference: format!("@{}", agent.agent_id),
+    };
+    let blocked = (agent.checkout.is_none()
+        && agent
+            .worktree_path
+            .as_deref()
+            .is_some_and(|path| !dir_exists(Path::new(path))))
+    .then_some(ClosedBlock::WorktreeGone);
     let context = agent.context.as_ref();
     let description = agent
         .subagent_description
