@@ -145,6 +145,7 @@ cache/auto-rotate.stamp                       rotation debounce
 cache/skills/<sha256>/                        immutable rewritten skills, shared by the room
 cache/ssh-config/<sha256>/                    shared system SSH Include-graph snapshots
 cache/terminal-runs.json                      run records last seen terminal, by file stamp
+cache/loop-project-task-failures.toml         closed-room timer last-reported repo task failure hash
 owned/agents/<handle>/scratch/                per-handle scratch
 owned/runs/<run_id>.json                      supervised-run records
 owned/calls/<launch_id>.json                  agent and team call records: answer_type, answer, deadline
