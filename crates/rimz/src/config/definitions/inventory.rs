@@ -172,25 +172,18 @@ impl PackInventory {
                     .find(|pack| pack.name == installed.name);
                 let mut items = items.remove(&installed.name).unwrap_or_default();
                 items.sort_by(|a, b| (a.kind, &a.name, &a.path).cmp(&(b.kind, &b.name, &b.path)));
-                let counts = [
-                    ItemType::Agents,
-                    ItemType::Subagents,
-                    ItemType::Teams,
-                    ItemType::Traits,
-                    ItemType::Skills,
-                    ItemType::Workflows,
-                ]
-                .into_iter()
-                .map(|kind| {
-                    (
-                        kind,
-                        items
-                            .iter()
-                            .filter(|item| item.kind == kind && item.fate == ItemFate::Loads)
-                            .count(),
-                    )
-                })
-                .collect();
+                let counts = ItemType::ALL
+                    .into_iter()
+                    .map(|kind| {
+                        (
+                            kind,
+                            items
+                                .iter()
+                                .filter(|item| item.kind == kind && item.fate == ItemFate::Loads)
+                                .count(),
+                        )
+                    })
+                    .collect();
                 let mut pack_problems = pack_problems.remove(&installed.name).unwrap_or_default();
                 let conflicts: BTreeSet<_> = items
                     .iter()
