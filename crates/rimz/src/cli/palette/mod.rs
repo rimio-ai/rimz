@@ -56,7 +56,7 @@ use launch::{
 use model::{
     Action, CONTINUE_FOCUS_POLL_INTERVAL, ChildOutcome, ContinueFocusDecision, Effect, KeyOutcome,
     LaunchChildOutcome, Notice, NoticeTone, PaletteState, RevalidationDecision, RevalidationTick,
-    candidates_with_root, command_line,
+    RoomRoster, command_line, room_roster_with_root,
 };
 use new_draft::{LaunchingSummary, PreviewEnv, PreviewRequest, PreviewWorker, has_extra_flag};
 use plan::{ExplainChildOutcome, RunningExplain};
@@ -180,7 +180,7 @@ fn loop_poll_timeout(loader: &LaunchLoader, launching: bool, preview_busy: bool)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
-enum Mode {
+enum SeedMode {
     #[default]
     Cards,
     Commands,
@@ -188,22 +188,12 @@ enum Mode {
     New,
 }
 
-impl Mode {
-    fn from_query(query: &str) -> Self {
-        match query.chars().next() {
-            Some('>') => Self::Commands,
-            Some('#') => Self::Worktrees,
-            Some('+') => Self::New,
-            _ => Self::Cards,
-        }
-    }
-
-    fn prefix(self) -> &'static str {
+impl SeedMode {
+    fn mode(self) -> Mode {
         match self {
-            Self::Cards => "",
-            Self::Commands => ">",
-            Self::Worktrees => "#",
-            Self::New => "+",
+            Self::Cards | Self::Worktrees => Mode::Cards,
+            Self::Commands => Mode::Commands,
+            Self::New => Mode::New,
         }
     }
 
@@ -217,11 +207,37 @@ impl Mode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Mode {
+    #[default]
+    Cards,
+    Commands,
+    New,
+}
+
+impl Mode {
+    fn from_query(query: &str) -> Self {
+        match query.chars().next() {
+            Some('>') => Self::Commands,
+            Some('+') => Self::New,
+            _ => Self::Cards,
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Cards => "",
+            Self::Commands => ">",
+            Self::New => "+",
+        }
+    }
+}
+
 #[derive(Debug, Args)]
 pub(super) struct PaletteArgs {
     /// Seed the query: cards, > commands, # worktrees, or + new agent.
     #[arg(long, value_enum, default_value = "cards")]
-    mode: Mode,
+    mode: SeedMode,
     /// Address this room rather than the current directory's room.
     #[arg(long)]
     session_name: Option<String>,
@@ -268,8 +284,8 @@ fn last_launch_kind(args: &[String]) -> LastLaunchKind {
     }
 }
 
-fn check_new_worktree(mode: Mode, new_worktree: bool) -> Result<()> {
-    if new_worktree && mode != Mode::New {
+fn check_new_worktree(mode: SeedMode, new_worktree: bool) -> Result<()> {
+    if new_worktree && mode != SeedMode::New {
         return Err(UsageError::new("--new-worktree needs --mode new".to_owned()).into());
     }
     Ok(())
@@ -387,7 +403,11 @@ pub(super) fn run(args: PaletteArgs, globals: &GlobalFlags) -> Result<()> {
         .clone()
         .or_else(|| rimz::mux::own_pane_id(mux));
     if !args.popup {
-        let mode = if args.repeat { Mode::New } else { args.mode };
+        let mode = if args.repeat {
+            SeedMode::New
+        } else {
+            args.mode
+        };
         return run_terminal(&ctx, mode, mux, opener, args.new_worktree, args.repeat);
     }
     let backend = rimz::mux::backend_for(mux);
@@ -703,8 +723,16 @@ impl LoopDriver {
     }
 }
 
-fn open_palette_state(mode: Mode, opener: Option<PaneId>, session_name: &str) -> PaletteState {
-    let mut state = PaletteState::new(mode, opener, session_name);
+fn seed_palette_state(mode: SeedMode, opener: Option<PaneId>, session_name: &str) -> PaletteState {
+    let mut state = PaletteState::new(mode.mode(), opener, session_name);
+    if mode == SeedMode::Worktrees {
+        state.set_query("#".to_owned());
+    }
+    state
+}
+
+fn open_palette_state(mode: SeedMode, opener: Option<PaneId>, session_name: &str) -> PaletteState {
+    let mut state = seed_palette_state(mode, opener, session_name);
     if let Some(notice) = purge_prompt_history_if_disabled() {
         state.set_prompt_history_notice(notice);
     }
@@ -713,7 +741,7 @@ fn open_palette_state(mode: Mode, opener: Option<PaneId>, session_name: &str) ->
 
 fn run_terminal(
     ctx: &Ctx,
-    mode: Mode,
+    mode: SeedMode,
     mux: MuxName,
     opener: Option<PaneId>,
     new_worktree: bool,
@@ -774,12 +802,12 @@ fn run_terminal(
             }
             None => state.set_repeat_none_notice(),
         }
-    } else if mode == Mode::New && new_worktree {
+    } else if mode == SeedMode::New && new_worktree {
         state.seed_new_worktree();
     }
     // Opening in `+` draws the empty launch frame before reading the room snapshot or waiting
     // on profiles, overlapping the first snapshot read with the launch worker.
-    let mut driver = LoopDriver::new(mode == Mode::New && !repeat, next_refresh);
+    let mut driver = LoopDriver::new(mode == SeedMode::New && !repeat, next_refresh);
     loop {
         let now = Instant::now();
         driver.poll_launch_at(&mut running_launch, &last_launch, &mut state, Some(now));
@@ -1052,12 +1080,12 @@ fn refresh(
     ctx: &Ctx,
 ) -> (bool, Option<Arc<SidebarSnapshot>>) {
     if !published_frame_exists(ctx.runtime(), &ctx.workspace.session_name) {
-        return (state.refresh(Vec::new(), false), None);
+        return (state.refresh_room(RoomRoster::default(), false), None);
     }
     match reader.read_with_config(ctx.store.paths(), MachineConfig::load_settings_lenient()) {
         Ok(snapshot) => {
-            let changed = state.refresh(
-                candidates_with_root(&snapshot, Some(&ctx.workspace.project_root)),
+            let changed = state.refresh_room(
+                room_roster_with_root(&snapshot, Some(&ctx.workspace.project_root)),
                 true,
             );
             (changed, Some(Arc::new(snapshot)))

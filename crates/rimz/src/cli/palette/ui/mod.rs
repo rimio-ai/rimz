@@ -427,7 +427,7 @@ fn render_too_small(buf: &mut Buffer, area: Rect, theme: &PaletteTheme) {
 
 fn render_tabs(buf: &mut Buffer, area: Rect, state: &PaletteState, theme: &PaletteTheme) {
     let active_idx = match state.mode() {
-        Mode::Cards | Mode::Worktrees => 0,
+        Mode::Cards => 0,
         Mode::New => 1,
         Mode::Commands => 2,
     };
@@ -650,12 +650,7 @@ fn render_input(
         return;
     }
 
-    let mode_sigil = match state.mode() {
-        Mode::Cards => None,
-        Mode::Worktrees => Some("#"),
-        Mode::Commands => Some(">"),
-        Mode::New => Some("+"),
-    };
+    let mode_sigil = state.input_sigil();
     if let Some(sigil) = mode_sigil {
         x = put_str(buf, x, y, left_limit, sigil, theme.accent());
         x = put_str(buf, x, y, left_limit, " ", theme.body());
@@ -1271,7 +1266,6 @@ fn footer_hints(
                 hint("⏎", "go to pane")
             }
         }
-        Mode::Worktrees => hint("⏎", "go to first card"),
         Mode::Commands => {
             let show = entries
                 .get(state.selected)

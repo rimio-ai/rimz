@@ -77,10 +77,10 @@ pub(super) enum RecentField {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum WorktreeField {
+pub(super) enum WorktreeScopeField {
     Label,
-    Meta,
     Branch,
+    Pr,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -458,18 +458,23 @@ pub(super) fn score_recent(
     )
 }
 
-pub(super) fn score_worktree(
+pub(super) fn score_worktree_scope(
     query: &str,
     label: &str,
-    meta: &str,
     branch: &str,
-) -> Option<FieldMatch<WorktreeField>> {
+    pr: Option<u64>,
+) -> Option<FieldMatch<WorktreeScopeField>> {
+    let pr_text = pr.map(|number| format!("#{number}")).unwrap_or_default();
     score_fields(
         query,
         &[
-            (WorktreeField::Label, FieldKind::Identity, label),
-            (WorktreeField::Meta, FieldKind::Identity, meta),
-            (WorktreeField::Branch, FieldKind::Identity, branch),
+            (WorktreeScopeField::Label, FieldKind::Identity, label),
+            (WorktreeScopeField::Branch, FieldKind::Identity, branch),
+            (
+                WorktreeScopeField::Pr,
+                FieldKind::Identity,
+                pr_text.as_str(),
+            ),
         ],
     )
 }

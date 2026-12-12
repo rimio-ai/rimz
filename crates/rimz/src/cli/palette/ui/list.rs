@@ -3,6 +3,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use rimz::agents::ModelCatalog;
+use rimz::store::snapshot::SidebarWorktreeKind;
 use unicode_width::UnicodeWidthStr;
 
 use super::{
@@ -16,11 +17,11 @@ use crate::cli::palette::launch::{
 };
 use crate::cli::palette::model::{
     Candidate, CommandGroup, ContinueOutcomeState, Entry, LaunchAskState, LaunchRefusedState,
-    ListMessageTone, MatchField, MatchHighlight, NewRowRef, NewSection, PaletteState,
+    ListMessageTone, MatchField, MatchHighlight, NewRowRef, NewSection, PaletteState, RoomGroup,
 };
 use crate::cli::palette::picker::{ModelTag, PickerDisplayRow, PickerView};
 use crate::cli::palette::score::{
-    CardField, ProfileField, RecentField, TeamField, WorktreeField, description_excerpt,
+    CardField, ProfileField, RecentField, TeamField, description_excerpt,
 };
 
 enum ListRow<'a> {
@@ -28,16 +29,13 @@ enum ListRow<'a> {
         label: String,
         count: Option<usize>,
     },
+    WorktreeHeader {
+        group: &'a RoomGroup,
+    },
     Agent {
         entry_idx: usize,
         card: &'a Candidate,
         highlight: Option<&'a MatchHighlight>,
-    },
-    Worktree {
-        entry_idx: usize,
-        entry: &'a Entry,
-        card_count: usize,
-        branch: &'a str,
     },
     Command {
         entry_idx: usize,
@@ -67,15 +65,18 @@ enum ListRow<'a> {
 }
 
 impl ListRow<'_> {
+    fn is_header(&self) -> bool {
+        matches!(self, Self::Header { .. } | Self::WorktreeHeader { .. })
+    }
+
     fn is_selected(&self, selected: usize) -> bool {
         match self {
             Self::Agent { entry_idx, .. }
-            | Self::Worktree { entry_idx, .. }
             | Self::Command { entry_idx, .. }
             | Self::Recent { entry_idx, .. }
             | Self::Profile { entry_idx, .. }
             | Self::Team { entry_idx, .. } => *entry_idx == selected,
-            Self::Header { .. } => false,
+            Self::Header { .. } | Self::WorktreeHeader { .. } => false,
         }
     }
 }
@@ -125,28 +126,30 @@ pub(super) fn render_list(
         return;
     }
 
-    let mut rows = build_rows(state, view.entries);
-    let header_count = rows
-        .iter()
-        .filter(|row| matches!(row, ListRow::Header { .. }))
-        .count();
-    if header_count < 2 {
-        for row in &mut rows {
-            if let ListRow::Header { count, .. } = row {
-                *count = None;
+    let mut rows = build_rows(state, view.entries, viewport_h);
+    if state.mode() == Mode::New {
+        let header_count = rows
+            .iter()
+            .filter(|row| matches!(row, ListRow::Header { .. }))
+            .count();
+        if header_count < 2 {
+            for row in &mut rows {
+                if let ListRow::Header { count, .. } = row {
+                    *count = None;
+                }
             }
         }
     }
     let total_rows = rows.len();
     let selected_row = rows.iter().position(|row| row.is_selected(state.selected));
-    let first_is_header = matches!(rows.first(), Some(ListRow::Header { .. }));
     let mut scroll =
         PaletteState::clamped_scroll(state.scroll, total_rows, selected_row, viewport_h);
     if state.selected == 0
-        && selected_row == Some(1)
-        && first_is_header
-        && viewport_h > 1
-        && scroll == 1
+        && let Some(sel_row) = selected_row
+        && sel_row > 0
+        && sel_row < viewport_h
+        && rows[..sel_row].iter().all(ListRow::is_header)
+        && scroll <= sel_row
     {
         scroll = 0;
     }
@@ -223,38 +226,38 @@ fn render_viewport_rows<T>(
     }
 }
 
-fn build_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<ListRow<'a>> {
+fn build_rows<'a>(
+    state: &'a PaletteState,
+    entries: &'a [Entry],
+    viewport_h: usize,
+) -> Vec<ListRow<'a>> {
     match state.mode() {
-        Mode::Cards => entries
-            .iter()
-            .enumerate()
-            .filter_map(|(entry_idx, entry)| {
-                let card = state.card_by_id(&entry.id)?;
-                Some(ListRow::Agent {
+        Mode::Cards => {
+            let show_worktree_headers = state.worktree_scope_query().is_some() && viewport_h >= 6;
+            let mut rows = Vec::with_capacity(entries.len());
+            let mut current_group: Option<&str> = None;
+            let mut in_inactive = false;
+            for (entry_idx, entry) in entries.iter().enumerate() {
+                let Some(card) = state.card_by_id(&entry.id) else {
+                    continue;
+                };
+                if show_worktree_headers && current_group != Some(card.group_key.as_str()) {
+                    current_group = Some(card.group_key.as_str());
+                    if let Some(group) = state.group_by_key(&card.group_key) {
+                        if group.inactive && !in_inactive {
+                            in_inactive = true;
+                            rows.push(ListRow::Header {
+                                label: "INACTIVE".to_owned(),
+                                count: None,
+                            });
+                        }
+                        rows.push(ListRow::WorktreeHeader { group });
+                    }
+                }
+                rows.push(ListRow::Agent {
                     entry_idx,
                     card,
                     highlight: entry.highlight.as_ref(),
-                })
-            })
-            .collect(),
-        Mode::Worktrees => {
-            let mut rows = Vec::with_capacity(entries.len() + 1);
-            rows.push(ListRow::Header {
-                label: "WORKTREES".to_owned(),
-                count: None,
-            });
-            for (entry_idx, entry) in entries.iter().enumerate() {
-                let key = entry.id.strip_prefix("group:").unwrap_or(&entry.id);
-                let group_cards = state.worktree_cards(key);
-                let branch = state
-                    .worktree_focus_card(key)
-                    .map(|card| card.branch.as_str())
-                    .unwrap_or_default();
-                rows.push(ListRow::Worktree {
-                    entry_idx,
-                    entry,
-                    card_count: group_cards.len(),
-                    branch,
                 });
             }
             rows
@@ -438,6 +441,9 @@ fn render_row(
                 theme,
             );
         }
+        ListRow::WorktreeHeader { group } => {
+            render_worktree_header(buf, area, y, group, theme);
+        }
         ListRow::Command { entry, .. } => {
             let indices = indices_for(entry.highlight.as_ref(), MatchField::Command);
             put_highlighted(
@@ -467,26 +473,6 @@ fn render_row(
                 muted_style,
                 match_style,
                 theme,
-            );
-        }
-        ListRow::Worktree {
-            entry,
-            card_count,
-            branch,
-            ..
-        } => {
-            render_worktree_row(
-                buf,
-                content_x,
-                area.right() - 1,
-                y,
-                content_w,
-                entry,
-                *card_count,
-                branch,
-                primary_style,
-                muted_style,
-                match_style,
             );
         }
         ListRow::Recent {
@@ -680,80 +666,28 @@ fn render_agent_row(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "renders one row with pre-resolved styles"
-)]
-fn render_worktree_row(
+fn render_worktree_header(
     buf: &mut Buffer,
-    content_x: u16,
-    gutter_x: u16,
+    area: Rect,
     y: u16,
-    content_w: usize,
-    entry: &Entry,
-    card_count: usize,
-    branch: &str,
-    primary_style: ratatui::style::Style,
-    muted_style: ratatui::style::Style,
-    match_style: ratatui::style::Style,
+    group: &RoomGroup,
+    theme: &PaletteTheme,
 ) {
-    // Leave one blank column between the right-aligned card count and the scroll gutter.
-    let row_w = content_w.saturating_sub(1);
-    let right_x = gutter_x.saturating_sub(1);
-    let count_text = if card_count == 1 {
-        "1 card".to_owned()
+    let prefix = if group.inactive {
+        "↩ "
     } else {
-        format!("{card_count} cards")
-    };
-    let count_w = UnicodeWidthStr::width(count_text.as_str()).min(row_w);
-    let rem = row_w.saturating_sub(count_w + 1);
-    let (name_w, meta_w) = if rem >= 25 { (20, rem - 21) } else { (rem, 0) };
-
-    let name_indices = indices_for(
-        entry.highlight.as_ref(),
-        MatchField::Worktree(WorktreeField::Label),
-    );
-    put_highlighted(
-        buf,
-        content_x,
-        y,
-        name_w,
-        &entry.label,
-        primary_style,
-        match_style,
-        name_indices,
-    );
-
-    if meta_w > 0 {
-        let meta_x = content_x + name_w as u16 + 1;
-        let (meta_text, meta_indices): (String, Vec<usize>) = match entry.highlight.as_ref() {
-            Some(hl) if hl.field == MatchField::Worktree(WorktreeField::Branch) => (
-                format!("branch {branch}"),
-                hl.indices.iter().map(|&idx| idx + 7).collect(),
-            ),
-            Some(hl) if hl.field == MatchField::Worktree(WorktreeField::Meta) => {
-                (entry.meta.clone(), hl.indices.clone())
-            }
-            _ => (entry.meta.clone(), Vec::new()),
-        };
-        if !meta_text.is_empty() {
-            put_highlighted(
-                buf,
-                meta_x,
-                y,
-                meta_w,
-                &meta_text,
-                muted_style,
-                match_style,
-                &meta_indices,
-            );
+        match group.kind {
+            SidebarWorktreeKind::Worktree => "⑂ ",
+            SidebarWorktreeKind::Channel if group.worktree_backed => "⑂ ",
+            SidebarWorktreeKind::Channel => "# ",
+            SidebarWorktreeKind::Root | SidebarWorktreeKind::External => "",
         }
+    };
+    let mut label = format!("{prefix}{}", group.label);
+    if let Some(pr) = group.pr_number {
+        label.push_str(&format!(" #{pr}"));
     }
-
-    if count_w > 0 {
-        let cx = right_x.saturating_sub(count_w as u16);
-        put_truncated(buf, cx, y, count_w, &count_text, muted_style);
-    }
+    paint_header_row(buf, area, y, &label, None, theme);
 }
 
 #[expect(

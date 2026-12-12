@@ -1,7 +1,7 @@
 //! Published candidates, fuzzy ranking, and the palette's selection state.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,7 @@ use rimz::ids::PaneId;
 use rimz::launcher::answer_channel::{LaunchAsk, LaunchRefusal};
 use rimz::store::snapshot::{
     ProcessState, SidebarRow, SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup,
+    SidebarWorktreeKind,
 };
 use rimz::tui::text_area::{TextAreaOutcome, sanitize_paste};
 use rimz::worktree::WorktreeClass;
@@ -54,8 +55,8 @@ use super::prompt_editor::{
 #[cfg(test)]
 pub(super) use super::score::fuzzy_score;
 use super::score::{
-    CardField, ProfileField, RecentField, TeamField, WorktreeField, fuzzy_match, score_card,
-    score_profile, score_recent, score_team, score_worktree,
+    CardField, ProfileField, RecentField, TeamField, fuzzy_match, score_card, score_profile,
+    score_recent, score_team, score_worktree_scope,
 };
 use super::ui::ScrollState;
 
@@ -80,6 +81,57 @@ pub(super) struct Candidate {
     pub(super) place: CardPlace,
     pub(super) cohort: Option<CardCohort>,
     pub(super) role: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RoomGroup {
+    pub(super) key: String,
+    pub(super) label: String,
+    pub(super) branch: String,
+    pub(super) kind: SidebarWorktreeKind,
+    pub(super) worktree_backed: bool,
+    pub(super) inactive: bool,
+    pub(super) pr_number: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct RoomRoster {
+    pub(super) cards: Vec<Candidate>,
+    pub(super) groups: Vec<RoomGroup>,
+}
+
+impl RoomRoster {
+    #[cfg(test)]
+    pub(super) fn from_cards(cards: Vec<Candidate>) -> Self {
+        let mut groups: Vec<RoomGroup> = Vec::new();
+        for card in &cards {
+            if let Some(existing) = groups.iter_mut().find(|g| g.key == card.group_key) {
+                if existing.branch.is_empty() && !card.branch.is_empty() {
+                    existing.branch = card.branch.clone();
+                }
+                if existing.pr_number.is_none() && card.pr.is_some() {
+                    existing.pr_number = card.pr;
+                }
+            } else {
+                let kind = match &card.place {
+                    CardPlace::OtherCheckout { .. } => SidebarWorktreeKind::External,
+                    CardPlace::RoomCheckout { .. }
+                    | CardPlace::Worktree { .. }
+                    | CardPlace::Unknown => SidebarWorktreeKind::Worktree,
+                };
+                groups.push(RoomGroup {
+                    key: card.group_key.clone(),
+                    label: card.worktree.clone(),
+                    branch: card.branch.clone(),
+                    kind,
+                    worktree_backed: false,
+                    inactive: false,
+                    pr_number: card.pr,
+                });
+            }
+        }
+        Self { cards, groups }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,7 +263,6 @@ pub(super) enum MatchField {
     Profile(ProfileField),
     Recent(RecentField),
     Team(TeamField),
-    Worktree(WorktreeField),
     Command,
 }
 
@@ -287,10 +338,10 @@ pub(super) enum NewSection {
 pub(super) struct Entry {
     pub(super) id: String,
     pub(super) label: String,
+    #[cfg(test)]
     pub(super) meta: String,
     #[cfg(test)]
     pub(super) detail: String,
-    pub(super) kind: Option<String>,
     pub(super) group: Option<CommandGroup>,
     pub(super) new_row: Option<NewRowRef>,
     pub(super) new_section: Option<NewSection>,
@@ -744,20 +795,40 @@ impl<'a> Roster<'a> {
 
 #[cfg(test)]
 pub(super) fn candidates(snapshot: &SidebarSnapshot) -> Vec<Candidate> {
-    candidates_with_root(snapshot, None)
+    room_roster_with_root(snapshot, None).cards
 }
 
-pub(super) fn candidates_with_root(
+pub(super) fn room_roster_with_root(
     snapshot: &SidebarSnapshot,
     fallback_root: Option<&Path>,
-) -> Vec<Candidate> {
+) -> RoomRoster {
     let roster = Roster {
         snapshot,
         peers: addressable_agents(snapshot),
     };
     let cohorts = rimz::address::team_cohorts(snapshot.agents.iter());
     let mut cards = Vec::new();
+    let mut groups = Vec::with_capacity(snapshot.worktree_groups.len());
     for group in snapshot.worktree_groups.iter() {
+        let group_branch = group
+            .branch
+            .clone()
+            .or_else(|| {
+                group
+                    .rows
+                    .iter()
+                    .find_map(|row| row.worktree_branch.clone())
+            })
+            .unwrap_or_default();
+        groups.push(RoomGroup {
+            key: group.key.clone(),
+            label: group.label.clone(),
+            branch: group_branch,
+            kind: group.kind,
+            worktree_backed: group.worktree_backed(),
+            inactive: group.inactive.is_some(),
+            pr_number: group.pr_number,
+        });
         for row in group.rows.iter() {
             if let Some(pane) = &row.pane {
                 cards.push(row_card(
@@ -777,7 +848,20 @@ pub(super) fn candidates_with_root(
             }
         }
     }
-    cards
+    for card in &cards {
+        if !groups.iter().any(|g| g.key == card.group_key) {
+            groups.push(RoomGroup {
+                key: card.group_key.clone(),
+                label: card.worktree.clone(),
+                branch: card.branch.clone(),
+                kind: SidebarWorktreeKind::Channel,
+                worktree_backed: false,
+                inactive: false,
+                pr_number: card.pr,
+            });
+        }
+    }
+    RoomRoster { cards, groups }
 }
 
 fn row_card(
@@ -947,10 +1031,10 @@ fn command(
     Entry {
         id,
         label: label.into(),
+        #[cfg(test)]
         meta: String::new(),
         #[cfg(test)]
         detail: String::new(),
-        kind: None,
         group: Some(group),
         new_row: None,
         new_section: None,
@@ -1103,10 +1187,10 @@ fn card_entry(card: &Candidate, highlight: Option<MatchHighlight>) -> Entry {
     Entry {
         id: card.id.clone(),
         label: card.label.clone(),
+        #[cfg(test)]
         meta: format!("{}  {}", card.kind, card.status),
         #[cfg(test)]
         detail,
-        kind: (!card.kind.is_empty()).then(|| card.kind.clone()),
         group: None,
         new_row: None,
         new_section: None,
@@ -1575,6 +1659,7 @@ pub(super) struct PaletteState {
     pub(super) field: Option<ActiveField>,
     takeover: Option<BodyTakeover>,
     cards: Vec<Candidate>,
+    groups: Vec<RoomGroup>,
     opener: Option<PaneId>,
     session: String,
     card_target: Option<String>,
@@ -1615,6 +1700,7 @@ impl PaletteState {
             field: None,
             takeover: None,
             cards: Vec::new(),
+            groups: Vec::new(),
             opener,
             session: session.to_owned(),
             card_target: None,
@@ -3000,7 +3086,7 @@ impl PaletteState {
     }
 
     pub(super) fn set_read_error(&mut self, error: String) -> bool {
-        self.apply_room_update(Vec::new(), RoomState::ReadError(error))
+        self.apply_room_update(RoomRoster::default(), RoomState::ReadError(error))
     }
 
     pub(super) fn session(&self) -> &str {
@@ -3015,18 +3101,23 @@ impl PaletteState {
         self.cards.iter().find(|card| card.id == id)
     }
 
-    pub(super) fn worktree_cards(&self, group_key: &str) -> Vec<&Candidate> {
-        self.cards
-            .iter()
-            .filter(|card| card.group_key == group_key)
-            .collect()
+    pub(super) fn group_by_key(&self, key: &str) -> Option<&RoomGroup> {
+        self.groups.iter().find(|group| group.key == key)
     }
 
-    /// The card Enter focuses for a worktree group: the first card in the group with a live pane.
-    pub(super) fn worktree_focus_card(&self, group_key: &str) -> Option<&Candidate> {
-        self.cards
-            .iter()
-            .find(|card| card.group_key == group_key && card.pane.is_some())
+    pub(super) fn input_sigil(&self) -> Option<&'static str> {
+        match self.mode() {
+            Mode::Cards if self.query.starts_with('#') => Some("#"),
+            Mode::Cards => None,
+            Mode::Commands => Some(">"),
+            Mode::New => Some("+"),
+        }
+    }
+
+    pub(super) fn worktree_scope_query(&self) -> Option<&str> {
+        (self.mode() == Mode::Cards)
+            .then(|| self.query.strip_prefix('#').map(str::trim))
+            .flatten()
     }
 
     pub(super) fn opener_place_option(&self) -> Option<PlaceOption> {
@@ -3331,7 +3422,7 @@ impl PaletteState {
 
     pub(super) fn is_direct_esc_close(&self) -> bool {
         match self.mode() {
-            Mode::Cards | Mode::Worktrees => {
+            Mode::Cards => {
                 !matches!(self.room_state, RoomState::Published) || self.cards.is_empty()
             }
             Mode::Commands => false,
@@ -5571,7 +5662,7 @@ impl PaletteState {
             });
         }
         match self.mode() {
-            Mode::Cards | Mode::Worktrees => match &self.room_state {
+            Mode::Cards => match &self.room_state {
                 RoomState::Unpublished => Some(ListMessage {
                     tone: ListMessageTone::Warn,
                     text: "no sidebar has published this room yet; run `rimz sidebar repair`"
@@ -5590,10 +5681,10 @@ impl PaletteState {
                     } else if entries_empty {
                         Some(ListMessage {
                             tone: ListMessageTone::Muted,
-                            text: if self.mode() == Mode::Cards {
-                                "no matching card"
-                            } else {
+                            text: if self.worktree_scope_query().is_some() {
                                 "no matching worktree"
+                            } else {
+                                "no matching card"
                             }
                             .to_owned(),
                         })
@@ -5958,10 +6049,10 @@ impl PaletteState {
                             highlight: Option<MatchHighlight>| Entry {
             id: recent_entry_id(&row.key),
             label: display.combo_text(&profile.name),
+            #[cfg(test)]
             meta: display.provider.clone(),
             #[cfg(test)]
             detail: profile.description.clone(),
-            kind: display.brand_key.clone(),
             group: None,
             new_row: Some(row_ref),
             new_section: Some(section),
@@ -5975,10 +6066,10 @@ impl PaletteState {
                              highlight: Option<MatchHighlight>| Entry {
             id: format!("profile:{}", profile.name),
             label: profile.name.clone(),
+            #[cfg(test)]
             meta: profile.display_model(&setup.catalog).into_owned(),
             #[cfg(test)]
             detail: profile.description.clone(),
-            kind: (!profile.kind.is_empty()).then(|| profile.kind.clone()),
             group: None,
             new_row: Some(NewRowRef::Profile(idx)),
             new_section: Some(section),
@@ -5993,10 +6084,10 @@ impl PaletteState {
                           highlight: Option<MatchHighlight>| Entry {
             id: format!("team:{}", team.name),
             label: team.name.clone(),
+            #[cfg(test)]
             meta: format!("team · {}", team.layout),
             #[cfg(test)]
             detail: team.source.clone().unwrap_or_default(),
-            kind: None,
             group: None,
             new_row: Some(NewRowRef::Team(idx)),
             new_section: Some(section),
@@ -6173,17 +6264,25 @@ impl PaletteState {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn refresh(&mut self, cards: Vec<Candidate>, published: bool) -> bool {
+        self.refresh_room(RoomRoster::from_cards(cards), published)
+    }
+
+    pub(super) fn refresh_room(&mut self, roster: RoomRoster, published: bool) -> bool {
         let room_state = if published {
             RoomState::Published
         } else {
             RoomState::Unpublished
         };
-        self.apply_room_update(cards, room_state)
+        self.apply_room_update(roster, room_state)
     }
 
-    fn apply_room_update(&mut self, cards: Vec<Candidate>, room_state: RoomState) -> bool {
-        if self.cards == cards && self.room_state == room_state {
+    fn apply_room_update(&mut self, roster: RoomRoster, room_state: RoomState) -> bool {
+        if self.cards == roster.cards
+            && self.groups == roster.groups
+            && self.room_state == room_state
+        {
             return false;
         }
         let holds_a_choice = self.selected > 0 || !self.cards.is_empty();
@@ -6192,7 +6291,8 @@ impl PaletteState {
             .get(self.selected)
             .filter(|_| holds_a_choice)
             .map(|entry| entry.id.clone());
-        let previous = std::mem::replace(&mut self.cards, cards);
+        let previous = std::mem::replace(&mut self.cards, roster.cards);
+        self.groups = roster.groups;
         self.room_state = room_state;
         let selected = selected.map(|id| same_card(&previous, &self.cards, &id).unwrap_or(id));
         // A read error empties the card list without saying the target left, so the chosen
@@ -6240,9 +6340,11 @@ impl PaletteState {
             .unwrap_or(&self.query)
             .trim();
         match mode {
-            Mode::Cards => self.card_entries(query),
+            Mode::Cards => match self.worktree_scope_query() {
+                Some(scope) => self.worktree_scope_entries(scope),
+                None => self.card_entries(query),
+            },
             Mode::Commands => ranked_commands(query, command_entries(self.target(), &self.session)),
-            Mode::Worktrees => self.worktree_entries(query),
             Mode::New => self.launch_entries(query),
         }
     }
@@ -6279,31 +6381,37 @@ impl PaletteState {
             })
     }
 
-    fn worktree_entries(&self, query: &str) -> Vec<Entry> {
-        let mut seen = HashSet::new();
-        let mut scored = self
-            .cards
-            .iter()
-            .filter(|card| card.pane.is_some() && seen.insert(&card.group_key))
-            .filter_map(|card| {
-                let label = format!("#{}", card.worktree);
-                let meta = card.pr.map(|pr| format!("PR #{pr}")).unwrap_or_default();
-                let matched = score_worktree(query, &label, &meta, &card.branch)?;
-                let rank = matched.rank();
-                let highlight = MatchHighlight::from_indices(
-                    MatchField::Worktree(matched.field),
-                    matched.matched.indices,
-                );
-                let mut entry = card_entry(card, highlight);
-                entry.id = format!("group:{}", card.group_key);
-                entry.label = label;
-                entry.meta = meta;
-                entry.kind = None;
-                Some((rank, entry))
-            })
-            .collect::<Vec<_>>();
-        scored.sort_by_key(|(rank, _)| Reverse(*rank));
-        scored.into_iter().map(|(_, entry)| entry).collect()
+    fn worktree_scope_entries(&self, query: &str) -> Vec<Entry> {
+        let mut active = Vec::new();
+        let mut inactive = Vec::new();
+        for group in &self.groups {
+            let has_cards = self.cards.iter().any(|card| card.group_key == group.key);
+            if !has_cards {
+                continue;
+            }
+            let Some(matched) =
+                score_worktree_scope(query, &group.label, &group.branch, group.pr_number)
+            else {
+                continue;
+            };
+            let bucket = if group.inactive {
+                &mut inactive
+            } else {
+                &mut active
+            };
+            bucket.push((matched.rank(), group));
+        }
+        if !query.is_empty() {
+            active.sort_by_key(|(rank, _)| Reverse(*rank));
+            inactive.sort_by_key(|(rank, _)| Reverse(*rank));
+        }
+        let mut entries = Vec::new();
+        for (_, group) in active.into_iter().chain(inactive) {
+            for card in self.cards.iter().filter(|card| card.group_key == group.key) {
+                entries.push(card_entry(card, None));
+            }
+        }
+        entries
     }
 
     pub(super) fn move_selection(&mut self, delta: isize) {

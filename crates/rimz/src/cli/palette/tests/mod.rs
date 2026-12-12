@@ -22,8 +22,8 @@ use super::model::*;
 use super::new_draft::{PreviewOutcome, PreviewResult};
 use super::picker::FormField;
 use super::score::{
-    CardField, MatchClass, ProfileField, RecentField, description_excerpt, fuzzy_match, score_card,
-    score_profile, score_recent, score_worktree,
+    CardField, MatchClass, ProfileField, RecentField, WorktreeScopeField, description_excerpt,
+    fuzzy_match, score_card, score_profile, score_recent, score_worktree_scope,
 };
 use super::*;
 use std::path::PathBuf;
@@ -230,7 +230,7 @@ fn query_prefix_alone_controls_mode_and_erasing_it_returns_to_cards() {
         ("", Mode::Cards),
         ("coder", Mode::Cards),
         (">restart", Mode::Commands),
-        ("#feature", Mode::Worktrees),
+        ("#feature", Mode::Cards),
         ("+coder", Mode::New),
         ("a>b", Mode::Cards),
     ] {
@@ -560,17 +560,23 @@ fn a_child_at_the_root_joins_the_root_group_under_its_branch_label() {
     );
     assert_eq!(at_root.pr, Some(7));
 
-    let mut state = PaletteState::new(Mode::Worktrees, None, "room");
-    state.refresh(source, true);
-    assert_eq!(
-        state.entries().len(),
-        2,
-        "feature and master, no second root"
-    );
+    let mut state = PaletteState::new(Mode::Cards, None, "room");
+    state.refresh_room(room_roster_with_root(&snapshot, None), true);
+    state.set_query("#".to_owned());
+    let group_keys: std::collections::BTreeSet<String> = state
+        .entries()
+        .iter()
+        .filter_map(|entry| {
+            state
+                .card_by_id(&entry.id)
+                .map(|card| card.group_key.clone())
+        })
+        .collect();
+    assert_eq!(group_keys.len(), 2, "feature and master, no second root");
 }
 
 #[test]
-fn root_worktree_entry_without_pr_has_no_meta_and_matches_by_label_or_branch() {
+fn root_worktree_scope_matches_by_label_branch_or_pr() {
     let mut lead_row = row(1, Some("lead"));
     lead_row.channel = None;
     lead_row.worktree_path = Some("/project".to_owned());
@@ -584,42 +590,37 @@ fn root_worktree_entry_without_pr_has_no_meta_and_matches_by_label_or_branch() {
     let mut snap = snapshot(vec![agent(1, Some("lead"), None)], Vec::new());
     snap.worktree_groups = std::sync::Arc::new(vec![root]);
 
-    let mut state = PaletteState::new(Mode::Worktrees, None, "room");
-    state.refresh(candidates(&snap), true);
-    let entries = state.entries();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].label, "#root");
-    assert_eq!(entries[0].meta, "");
+    let mut state = PaletteState::new(Mode::Cards, None, "room");
+    state.refresh_room(room_roster_with_root(&snap, None), true);
 
-    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
-    assert!(
-        !rendered.contains("#root · root"),
-        "root details title must not repeat root meta: {rendered:?}"
-    );
-    assert!(
-        rendered.contains("branch main"),
-        "root details must still show checked-out branch: {rendered:?}"
-    );
-
-    // Filtering matches `#root` by label and `main` by branch without any `root` meta.
     state.set_query("#rt".to_owned());
     assert_eq!(state.entries().len(), 1);
     assert_eq!(
-        state.entries()[0].highlight.as_ref().map(|hl| hl.field),
-        Some(MatchField::Worktree(super::score::WorktreeField::Label))
+        score_worktree_scope("rt", "root", "main", None)
+            .expect("label match")
+            .field,
+        WorktreeScopeField::Label
     );
     state.set_query("#main".to_owned());
     assert_eq!(state.entries().len(), 1);
     assert_eq!(
-        state.entries()[0].highlight.as_ref().map(|hl| hl.field),
-        Some(MatchField::Worktree(super::score::WorktreeField::Branch))
+        score_worktree_scope("main", "root", "main", None)
+            .expect("branch match")
+            .field,
+        WorktreeScopeField::Branch
     );
 
-    // When the root group has a PR, PR meta still renders as `PR #N`.
     std::sync::Arc::make_mut(&mut snap.worktree_groups)[0].pr_number = Some(7);
-    let mut with_pr = PaletteState::new(Mode::Worktrees, None, "room");
-    with_pr.refresh(candidates(&snap), true);
-    assert_eq!(with_pr.entries()[0].meta, "PR #7");
+    let mut with_pr = PaletteState::new(Mode::Cards, None, "room");
+    with_pr.refresh_room(room_roster_with_root(&snap, None), true);
+    with_pr.set_query("#7".to_owned());
+    assert_eq!(with_pr.entries().len(), 1);
+    assert_eq!(
+        score_worktree_scope("7", "root", "main", Some(7))
+            .expect("pr match")
+            .field,
+        WorktreeScopeField::Pr
+    );
 }
 
 #[test]
@@ -866,9 +867,16 @@ fn selection_survives_refresh_by_identity_or_pane_and_falls_to_top() {
 
 #[test]
 fn footer_is_exactly_the_action_passed_to_runner_in_each_mode() {
-    for mode in [Mode::Cards, Mode::Commands, Mode::Worktrees] {
+    for (mode, seed) in [
+        (Mode::Cards, None),
+        (Mode::Cards, Some("#")),
+        (Mode::Commands, None),
+    ] {
         let mut state = PaletteState::new(mode, Some(pane(1)), "room");
         state.refresh(cards(), true);
+        if let Some(query) = seed {
+            state.set_query(query.to_owned());
+        }
         let footer = state.footer();
         assert!(footer.starts_with("$ rimz "), "{mode:?}: {footer}");
         let mut ran = false;
@@ -1335,7 +1343,7 @@ fn tmux_client_refusals_describe_zero_and_multiple_attached_clients() {
 #[test]
 fn launcher_preserves_mode_room_mux_and_opener_without_popup_flag() {
     let mut args = PaletteArgs {
-        mode: Mode::Commands,
+        mode: SeedMode::Commands,
         session_name: Some("room".to_owned()),
         from_pane: Some(pane(1)),
         popup: true,
@@ -1357,7 +1365,22 @@ fn launcher_preserves_mode_room_mux_and_opener_without_popup_flag() {
             "tmux:%1",
         ]
     );
-    args.mode = Mode::New;
+    args.mode = SeedMode::Worktrees;
+    assert_eq!(
+        popup_args(&args, "room", rimz::MuxName::Tmux, Some(&pane(1))),
+        [
+            "palette",
+            "--mode",
+            "worktrees",
+            "--session-name",
+            "room",
+            "--mux",
+            "tmux",
+            "--from-pane",
+            "tmux:%1",
+        ]
+    );
+    args.mode = SeedMode::New;
     args.new_worktree = true;
     assert_eq!(
         popup_args(&args, "room", rimz::MuxName::Tmux, None),
@@ -1372,7 +1395,7 @@ fn launcher_preserves_mode_room_mux_and_opener_without_popup_flag() {
             "tmux"
         ]
     );
-    args.mode = Mode::Cards;
+    args.mode = SeedMode::Cards;
     args.new_worktree = false;
     args.repeat = true;
     assert_eq!(
@@ -1414,8 +1437,8 @@ fn repeat_and_new_worktree_refuse_the_modes_they_cannot_run_with() {
     assert!(parse(&["--repeat", "--popup"]).unwrap().repeat);
     let args = parse(&["--mode", "new", "--new-worktree"]).unwrap();
     assert!(check_new_worktree(args.mode, args.new_worktree).is_ok());
-    assert!(check_new_worktree(Mode::Cards, false).is_ok());
-    for mode in [Mode::Cards, Mode::Commands, Mode::Worktrees] {
+    assert!(check_new_worktree(SeedMode::Cards, false).is_ok());
+    for mode in [SeedMode::Cards, SeedMode::Commands, SeedMode::Worktrees] {
         let error = check_new_worktree(mode, true).unwrap_err();
         assert_eq!(error.to_string(), "--new-worktree needs --mode new");
         assert!(
@@ -1748,8 +1771,6 @@ fn commands_match_displayed_text_without_rimz_room_pin_or_target() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].label, "agents restart");
     assert_eq!(state.footer(), "$ rimz agents restart @coder#feature");
-
-    let _ = score_worktree;
 }
 
 #[test]
@@ -2332,8 +2353,8 @@ fn scattered_matches_are_excluded_in_prose_and_allowed_in_identity_fields() {
         ProfileField::ModelAlias
     );
 
-    assert!(score_worktree("p46", "#stage-file", "PR #2146", "stage-file").is_some());
-    assert!(score_worktree("rt", "#root", "", "main").is_some());
+    assert!(score_worktree_scope("2146", "stage-file", "stage-file", Some(2146)).is_some());
+    assert!(score_worktree_scope("rt", "root", "main", None).is_some());
     let key = rimz::config::CombinationKey::new(rimz::config::CombinationFields {
         profile: "brainstormer".to_owned(),
         model: Some("neon".to_owned()),
@@ -2717,17 +2738,6 @@ fn right_aligned_columns_leave_a_blank_column_before_scroll_gutter() {
         row_line.ends_with("running ↓"),
         "status must sit one column left of scroll gutter: {row_line:?}"
     );
-
-    // Worktrees list also leaves col 58 blank between card count and gutter col 59.
-    let mut wt = PaletteState::new(Mode::Worktrees, None, "room");
-    wt.refresh(cards(), true);
-    let wt_buf = fixtures::render_state_buffer(&mut wt, 60, 16, true);
-    let wt_line: String = (0..60).map(|x| wt_buf[(x, 3)].symbol()).collect();
-    assert_eq!(wt_buf[(58, 3)].symbol(), " ", "worktree row col 58 blank");
-    assert!(
-        wt_line.ends_with("2 cards  "),
-        "worktree card count must leave one blank col before gutter: {wt_line:?}"
-    );
 }
 
 #[test]
@@ -2913,66 +2923,6 @@ fn navigating_returns_to_typing_when_room_update_enters_direct_close() {
         empty_state.input_mode,
         InputMode::Typing,
         "emptying the room in Agents must exit Navigating"
-    );
-}
-
-#[test]
-fn worktree_row_branch_and_strip_match_enter_focus_card_when_paneless_child_is_first() {
-    let mut paneless = cards().remove(0);
-    paneless.id = "child-1".to_owned();
-    paneless.label = "child-1".to_owned();
-    paneless.pane = None;
-    paneless.group_key = "g1".to_owned();
-    paneless.worktree = "feat".to_owned();
-    paneless.branch = "child-branch".to_owned();
-    paneless.status = "done".to_owned();
-
-    let mut live = cards().remove(0);
-    live.id = "live-1".to_owned();
-    live.label = "@live-agent".to_owned();
-    live.target = "@live-agent#feat".to_owned();
-    live.pane = Some(pane(7));
-    live.group_key = "g1".to_owned();
-    live.worktree = "feat".to_owned();
-    live.branch = "live-branch".to_owned();
-    live.status = "running".to_owned();
-
-    let mut state = PaletteState::new(Mode::Worktrees, None, "room");
-    state.refresh(vec![paneless, live], true);
-    assert_eq!(
-        state.selected_action().expect("worktree action").args,
-        vec!["pane", "focus", "@live-agent#feat"]
-    );
-
-    let buf_large = fixtures::render_state_buffer(&mut state, 100, 30, true);
-    let row_text = |buf: &ratatui::buffer::Buffer, y: u16| -> String {
-        (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
-    };
-    let details_text = fixtures::buffer_text(&buf_large);
-    assert!(
-        details_text.contains("branch live-branch")
-            && !details_text.contains("branch child-branch"),
-        "worktree details pane should show the Enter-focused card's branch: {details_text:?}"
-    );
-    assert!(
-        details_text.contains("child-1") && details_text.contains("@live-agent"),
-        "worktree details pane should still list every card in the group: {details_text:?}"
-    );
-
-    let buf_small = fixtures::render_state_buffer(&mut state, 60, 16, true);
-    let strip = row_text(&buf_small, 14);
-    assert!(
-        strip.contains("branch live-branch · @live-agent"),
-        "worktree strip should show the Enter-focused card and branch: {strip:?}"
-    );
-
-    // Matching on the branch shows `branch <branch>` on the worktree list row itself.
-    state.set_query("#live".to_owned());
-    let buf_branch = fixtures::render_state_buffer(&mut state, 100, 30, true);
-    let list_col: String = (0..58).map(|x| buf_branch[(x, 4)].symbol()).collect();
-    assert!(
-        list_col.contains("branch live-branch") && !list_col.contains("branch child-branch"),
-        "worktree list row should show the Enter-focused card's branch: {list_col:?}"
     );
 }
 
@@ -16547,7 +16497,12 @@ fn prompt_history_off_switch_deletes_at_open_in_every_mode_surfaces_errors_and_r
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(&config_path, "[palette]\nprompt_history = false\n").unwrap();
 
-    for mode in [Mode::Cards, Mode::Commands, Mode::Worktrees, Mode::New] {
+    for mode in [
+        SeedMode::Cards,
+        SeedMode::Commands,
+        SeedMode::Worktrees,
+        SeedMode::New,
+    ] {
         std::fs::write(&path, "{\"at\":100,\"text\":\"secret\",\"to\":\"coder\"}\n").unwrap();
         let mut opened = open_palette_state(mode, None, "room");
         assert!(
@@ -16574,7 +16529,7 @@ fn prompt_history_off_switch_deletes_at_open_in_every_mode_surfaces_errors_and_r
     }
 
     std::fs::create_dir(&path).unwrap();
-    let err_state = open_palette_state(Mode::Cards, None, "room");
+    let err_state = open_palette_state(SeedMode::Cards, None, "room");
     let err_notice = err_state
         .active_notice()
         .expect("delete error must surface as a notice at open");
@@ -16946,12 +16901,17 @@ fn actions_tab_opens_for_card_and_esc_preserves_selection() {
     assert_eq!(state.mode(), Mode::Cards);
     assert_eq!(state.selected, 1, "Esc must keep card selection unchanged");
 
-    let mut worktrees = PaletteState::new(Mode::Worktrees, None, "rimz-7552");
-    worktrees.refresh(cards, true);
-    worktrees.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
-    assert!(
-        worktrees.card_actions().is_none(),
-        "Tab in Worktrees mode must not open CardActions"
+    let mut scoped = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    scoped.refresh(cards, true);
+    scoped.set_query("#palette-seams".to_owned());
+    scoped.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        scoped
+            .card_actions()
+            .expect("Tab in # worktree scope must open CardActions")
+            .card
+            .label,
+        "@coder"
     );
 
     let mut empty = PaletteState::new(Mode::Cards, None, "rimz-7552");
@@ -23692,4 +23652,140 @@ fn preview_worker_qualifies_by_channel_not_worktree_flag() {
         }
         other => panic!("unexpected case {other:?}"),
     }
+}
+
+#[test]
+fn hash_scope_stays_in_agents_mode_and_lists_all_cards_under_worktree_headers() {
+    assert_eq!(Mode::from_query("#"), Mode::Cards);
+    assert_eq!(Mode::from_query("#pal"), Mode::Cards);
+
+    let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), "rimz-7552");
+    let mut source = cards();
+    source[0].id = "c1".to_owned();
+    source[0].label = "@coder".to_owned();
+    source[0].worktree = "palette-seams".to_owned();
+    source[0].branch = "palette-seams".to_owned();
+    source[0].pr = Some(2231);
+    source[0].group_key = "channel:palette-seams".to_owned();
+    source[1].id = "c2".to_owned();
+    source[1].label = "@scout".to_owned();
+    source[1].worktree = "palette-seams".to_owned();
+    source[1].branch = "palette-seams".to_owned();
+    source[1].pr = Some(2231);
+    source[1].group_key = "channel:palette-seams".to_owned();
+    let mut main_card = source[0].clone();
+    main_card.id = "c3".to_owned();
+    main_card.pane = Some(pane(3));
+    main_card.label = "@lead".to_owned();
+    main_card.target = "@lead#main".to_owned();
+    main_card.worktree = "main".to_owned();
+    main_card.branch = "main".to_owned();
+    main_card.pr = None;
+    main_card.group_key = "channel:main".to_owned();
+    source.push(main_card);
+
+    state.refresh(source, true);
+    state.set_query("#".to_owned());
+
+    assert_eq!(state.mode(), Mode::Cards);
+    let ids: Vec<String> = state.entries().into_iter().map(|e| e.id).collect();
+    assert_eq!(ids, vec!["c1", "c2", "c3"]);
+
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        frame.contains("[Agents]") && frame.contains("# █"),
+        "hash scope must keep Agents tab and draw `# ` sigil:\n{frame}"
+    );
+    assert!(
+        !frame.contains("WORKTREES"),
+        "old WORKTREES sub-view header must be gone:\n{frame}"
+    );
+    assert!(
+        frame.contains("palette-seams")
+            && frame.contains("@coder")
+            && frame.contains("@scout")
+            && frame.contains("@lead"),
+        "hash scope must draw worktree headers and every card under them:\n{frame}"
+    );
+}
+
+#[test]
+fn hash_scope_filters_groups_by_name_branch_or_pr_whole_and_mode_worktrees_seeds_hash() {
+    #[derive(clap::Parser)]
+    struct Harness {
+        #[command(flatten)]
+        args: PaletteArgs,
+    }
+    let parsed = <Harness as clap::Parser>::try_parse_from(["rimz", "--mode", "worktrees"])
+        .expect("--mode worktrees must be accepted")
+        .args;
+    assert_eq!(parsed.mode, SeedMode::Worktrees);
+    let mut seeded = seed_palette_state(parsed.mode, Some(pane(1)), "rimz-7552");
+    assert_eq!(seeded.mode(), Mode::Cards);
+    assert_eq!(seeded.query, "#");
+    assert_eq!(seeded.cursor, 1);
+    assert_eq!(seeded.worktree_scope_query(), Some(""));
+    seeded.handle_key(KeyCode::Backspace, KeyModifiers::NONE, 10);
+    assert_eq!(seeded.query, "");
+    assert_eq!(seeded.mode(), Mode::Cards);
+    assert_eq!(
+        popup_args(&parsed, "room", rimz::MuxName::Tmux, Some(&pane(1))),
+        [
+            "palette",
+            "--mode",
+            "worktrees",
+            "--session-name",
+            "room",
+            "--mux",
+            "tmux",
+            "--from-pane",
+            "tmux:%1",
+        ]
+    );
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    let mut source = cards();
+    source[0].id = "c1".to_owned();
+    source[0].label = "@coder".to_owned();
+    source[0].worktree = "palette-seams".to_owned();
+    source[0].branch = "feat-seams".to_owned();
+    source[0].pr = Some(2231);
+    source[0].group_key = "channel:palette-seams".to_owned();
+    source[1].id = "c2".to_owned();
+    source[1].label = "@scout".to_owned();
+    source[1].worktree = "palette-seams".to_owned();
+    source[1].branch = "feat-seams".to_owned();
+    source[1].pr = Some(2231);
+    source[1].group_key = "channel:palette-seams".to_owned();
+    let mut other = source[0].clone();
+    other.id = "c3".to_owned();
+    other.pane = Some(pane(3));
+    other.label = "@deft-forge".to_owned();
+    other.target = "@deft-forge#stage-file".to_owned();
+    other.worktree = "stage-file".to_owned();
+    other.branch = "stage-branch".to_owned();
+    other.pr = Some(2146);
+    other.group_key = "channel:stage-file".to_owned();
+    source.push(other);
+
+    state.refresh(source, true);
+
+    state.set_query("#pal".to_owned());
+    let by_name: Vec<String> = state.entries().into_iter().map(|e| e.id).collect();
+    assert_eq!(by_name, vec!["c1", "c2"]);
+
+    state.set_query("#stage-branch".to_owned());
+    let by_branch: Vec<String> = state.entries().into_iter().map(|e| e.id).collect();
+    assert_eq!(by_branch, vec!["c3"]);
+
+    state.set_query("#2231".to_owned());
+    let by_pr: Vec<String> = state.entries().into_iter().map(|e| e.id).collect();
+    assert_eq!(by_pr, vec!["c1", "c2"]);
+
+    state.set_query("#zzq".to_owned());
+    assert!(state.entries().is_empty());
+    assert_eq!(
+        state.list_message().map(|msg| msg.text),
+        Some("no matching worktree".to_owned())
+    );
 }
