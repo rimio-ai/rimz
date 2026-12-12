@@ -436,6 +436,22 @@ fn git_children_force_c_locale_disable_prompts_and_receive_no_stdin() {
 }
 
 #[test]
+fn git_client_counts_each_bounded_invocation_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let client = pack_git::Client::default();
+    let before = crate::proc::testkit::spawn_count();
+    let version = client
+        .run(temp.path(), &["--version"], "fixture", false)
+        .expect("git --version");
+    assert!(!version.is_empty());
+    assert_eq!(
+        crate::proc::testkit::spawn_count() - before,
+        1,
+        "bounded pack git command must increment spawn_count once"
+    );
+}
+
+#[test]
 fn reinstall_spellings_are_short_and_leave_the_ref_separate() {
     let cases = [
         ("https://github.com/rimio-ai/rimz-crew", None, "crew"),

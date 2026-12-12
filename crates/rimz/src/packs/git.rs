@@ -56,7 +56,7 @@ impl Client {
     }
 
     fn command(&self, cwd: &Path) -> Command {
-        let mut command = crate::proc::git_command(cwd);
+        let mut command = crate::proc::git_command_uncounted(cwd);
         command
             .envs(&self.env)
             .env("GIT_TERMINAL_PROMPT", "0")
