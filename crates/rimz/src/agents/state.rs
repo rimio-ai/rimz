@@ -3554,6 +3554,14 @@ impl AgentState {
             .map(|raised_at| (raised_at, no_request_label(no_request_after_secs)))
     }
 
+    pub(crate) fn raised_ask_overlay_at(&self, ask: &RaisedAsk) -> Timestamp {
+        let opened_at = ask.since();
+        let marker = settled_marker(self.status, self.context.as_ref(), self.last_activity)
+            .map(|settle| settle.at);
+        let rested_at = self.turn_ended_at.max(marker);
+        opened_at.max(rested_at.unwrap_or(opened_at))
+    }
+
     /// Displayed status, phase and turn-error label of an agent with no sidebar
     /// row of its own. A displayed fatal or unknown marker reads `failed`, on a
     /// raw-`failed` row too, and so does a displayed pausing marker the card's
@@ -3569,14 +3577,6 @@ impl AgentState {
     /// [`TurnPhase::Idle`]. The label belongs to that status: the refusal's
     /// sentence when the agent is refused, none when the left model rested it,
     /// else the displayed marker's.
-    pub(crate) fn raised_ask_overlay_at(&self, ask: &RaisedAsk) -> Timestamp {
-        let opened_at = ask.since();
-        let marker = settled_marker(self.status, self.context.as_ref(), self.last_activity)
-            .map(|settle| settle.at);
-        let rested_at = self.turn_ended_at.max(marker);
-        opened_at.max(rested_at.unwrap_or(opened_at))
-    }
-
     pub fn rowless_card(
         &self,
         demotion: &super::ParkDemotion,
