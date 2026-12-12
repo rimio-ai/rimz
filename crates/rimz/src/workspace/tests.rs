@@ -1311,3 +1311,143 @@ fn normalize_known_workspace_record_revalidates_locked_reread_before_repair() {
         "NotFound under lock drops the concurrently removed workspace"
     );
 }
+
+#[test]
+fn known_workspaces_in_breaks_equal_timestamp_ties_deterministically() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let home = dir.path().join("home");
+    let workspaces_root = crate::disk::paths::workspaces_dir_under(&home);
+    let updated_at = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+
+    let add_project = |index: usize| {
+        let project = dir.path().join(format!("proj-{index}"));
+        std::fs::create_dir_all(&project).unwrap();
+        let canonical = project.canonicalize().unwrap();
+        let workspace_id = WorkspaceId::from_project_root(&canonical);
+        let paths =
+            crate::disk::paths::StatePaths::for_project_root_under(&canonical, &home).unwrap();
+        let record = WorkspaceRecord {
+            layout: crate::disk::paths::WORKSPACE_LAYOUT,
+            workspace_id: workspace_id.clone(),
+            project_root: canonical,
+            worktree_root: None,
+            session_name: "rimz-tie".to_owned(),
+            root_class: RootClass::Directory,
+            rimz_bin: None,
+            rimz_build: None,
+            host_pid_ns: None,
+            pins: crate::ids::RoomLogins::new(),
+            remote_control_off: std::collections::BTreeSet::new(),
+            agent_shell: None,
+            terminal_path: None,
+            skipped: Vec::new(),
+            updated_at,
+        };
+        record::write(&paths, &record).unwrap();
+        (workspace_id, paths.dir_name)
+    };
+
+    let mut entries: Vec<_> = (0..4).map(&add_project).collect();
+    let mut first_dir = String::new();
+    for next_project in (entries.len()..).take(64) {
+        first_dir = std::fs::read_dir(&workspaces_root)
+            .unwrap()
+            .filter_map(std::result::Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .next()
+            .expect("at least two directories");
+        let max_index = entries
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| {
+                (a.0.as_str(), a.1.as_str()).cmp(&(b.0.as_str(), b.1.as_str()))
+            })
+            .map(|(index, _)| index)
+            .expect("non-empty entries");
+        if entries[max_index].1.as_str() != first_dir {
+            break;
+        }
+        let (_, removed_dir) = entries.remove(max_index);
+        std::fs::remove_dir_all(workspaces_root.join(removed_dir.as_str())).unwrap();
+        entries.push(add_project(next_project));
+    }
+
+    let expected = entries
+        .iter()
+        .max_by(|a, b| (a.0.as_str(), a.1.as_str()).cmp(&(b.0.as_str(), b.1.as_str())))
+        .expect("expected winner");
+    assert_ne!(
+        first_dir,
+        expected.1.as_str(),
+        "winner must not already be first in read_dir"
+    );
+    let found = known_workspaces_in(&workspaces_root, false).expect("scan known workspaces");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].workspace_id, expected.0);
+    assert_eq!(found[0].dir_name, expected.1);
+
+    let same_id_home = dir.path().join("same-id-home");
+    let same_id_root = crate::disk::paths::workspaces_dir_under(&same_id_home);
+    let shared_project = dir.path().join("shared-project");
+    std::fs::create_dir_all(&shared_project).unwrap();
+    let shared_canonical = shared_project.canonicalize().unwrap();
+    let shared_id = WorkspaceId::from_project_root(&shared_canonical);
+    let hex = shared_id.hex();
+    let add_same_id = |index: usize| {
+        let name = crate::ids::WorkspaceDirName::parse(&format!("p{index:03}-{hex}")).unwrap();
+        let paths = crate::disk::paths::StatePaths::under_named(
+            shared_id.clone(),
+            name.clone(),
+            &same_id_home,
+        );
+        let record = WorkspaceRecord {
+            layout: crate::disk::paths::WORKSPACE_LAYOUT,
+            workspace_id: shared_id.clone(),
+            project_root: shared_canonical.clone(),
+            worktree_root: None,
+            session_name: "rimz-same-id".to_owned(),
+            root_class: RootClass::Directory,
+            rimz_bin: None,
+            rimz_build: None,
+            host_pid_ns: None,
+            pins: crate::ids::RoomLogins::new(),
+            remote_control_off: std::collections::BTreeSet::new(),
+            agent_shell: None,
+            terminal_path: None,
+            skipped: Vec::new(),
+            updated_at,
+        };
+        record::write(&paths, &record).unwrap();
+        name
+    };
+    let mut dir_names: Vec<_> = (0..4).map(&add_same_id).collect();
+    let mut same_id_first_dir = String::new();
+    for next_same_id in (dir_names.len()..).take(64) {
+        same_id_first_dir = std::fs::read_dir(&same_id_root)
+            .unwrap()
+            .filter_map(std::result::Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .next()
+            .expect("at least two directories");
+        let max_dir = dir_names
+            .iter()
+            .max_by(|a, b| a.as_str().cmp(b.as_str()))
+            .expect("non-empty dir_names");
+        if max_dir.as_str() != same_id_first_dir {
+            break;
+        }
+        dir_names.push(add_same_id(next_same_id));
+    }
+    let expected_dir = dir_names
+        .iter()
+        .max_by(|a, b| a.as_str().cmp(b.as_str()))
+        .expect("expected dir");
+    assert_ne!(
+        same_id_first_dir,
+        expected_dir.as_str(),
+        "same-id winner must not already be first in read_dir"
+    );
+    let found = known_workspaces_in(&same_id_root, false).expect("scan same-id workspaces");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].dir_name, *expected_dir);
+}

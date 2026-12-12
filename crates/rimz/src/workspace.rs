@@ -179,7 +179,16 @@ fn known_workspaces_in(workspaces_root: &Path, repair: bool) -> io::Result<Vec<K
                         entry.insert(workspace);
                     }
                     std::collections::btree_map::Entry::Occupied(mut entry) => {
-                        if workspace.updated_at > entry.get().updated_at {
+                        let incumbent = entry.get();
+                        if (
+                            workspace.updated_at,
+                            workspace.workspace_id.as_str(),
+                            workspace.dir_name.as_str(),
+                        ) > (
+                            incumbent.updated_at,
+                            incumbent.workspace_id.as_str(),
+                            incumbent.dir_name.as_str(),
+                        ) {
                             entry.insert(workspace);
                         }
                     }
