@@ -151,6 +151,14 @@ pub(crate) fn freeze(scope: &ScopePath) -> Result<()> {
     freeze_with(scope, Duration::from_secs(2))
 }
 fn freeze_with(scope: &ScopePath, timeout: Duration) -> Result<()> {
+    freeze_with_thaw(scope, timeout, thaw)
+}
+
+fn freeze_with_thaw(
+    scope: &ScopePath,
+    timeout: Duration,
+    thaw_scope: impl FnOnce(&ScopePath) -> Result<()>,
+) -> Result<()> {
     supported()?;
     std::fs::write(scope.0.join("cgroup.freeze"), "1")?;
     let deadline = std::time::Instant::now() + timeout;
@@ -165,8 +173,14 @@ fn freeze_with(scope: &ScopePath, timeout: Duration) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    if result.is_err() {
-        thaw(scope)?;
+    if result.is_err()
+        && let Err(error) = thaw_scope(scope)
+    {
+        tracing::warn!(
+            scope = %scope.0.display(),
+            %error,
+            "failed to thaw cgroup after freeze failure",
+        );
     }
     result
 }
