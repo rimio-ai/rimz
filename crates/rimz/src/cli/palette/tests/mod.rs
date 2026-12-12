@@ -187,6 +187,7 @@ fn setup() -> LaunchSetup {
             })
             .into(),
         teams: Vec::new(),
+        teams_load_notice: None,
         root: PathBuf::from("/project"),
         trees: Some(
             ["feature", "docs"]
@@ -5409,6 +5410,7 @@ fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteS
             },
         ],
         teams: Vec::new(),
+        teams_load_notice: None,
         root: PathBuf::from("/workspace/main"),
         trees: Some(vec![
             Tree {
@@ -7721,6 +7723,7 @@ fn exact_profile_filter_ranks_above_fuzzy_recent_and_renders_in_order() {
             },
         ],
         teams: Vec::new(),
+        teams_load_notice: None,
         root: PathBuf::from("/workspace/main"),
         trees: Some(Vec::new()),
         catalog: fixtures::fixture_catalog(),
@@ -8096,6 +8099,7 @@ fn foreign_model_on_keeping_runtime_uses_profile_fast_support() {
             },
         ],
         teams: Vec::new(),
+        teams_load_notice: None,
         root: PathBuf::from("/workspace/main"),
         trees: Some(Vec::new()),
         catalog: fixtures::fixture_catalog(),
@@ -11168,6 +11172,7 @@ fn picker_choices_across_row_kinds_and_draft_states_parse_ready_and_preview_ok()
         let setup = LaunchSetup {
             profiles: profiles.clone(),
             teams: Vec::new(),
+            teams_load_notice: None,
             root: project.clone(),
             trees: Some(vec![
                 Tree {
@@ -12310,7 +12315,7 @@ fn unmanaged_worktree_classified_off_key_path_for_peer_from_trunk_and_where_pick
     let mut env_worker = PreviewWorker::new();
     env_worker.set_env(Arc::new(super::new_draft::PreviewEnv {
         machine,
-        project_root: project.clone(),
+        workspace: test_preview_workspace(&project),
         repo_root: Some(project),
         runtime_paths: rimz::disk::paths::RuntimePaths::under(ws.clone(), git_dir.path()).unwrap(),
         state_paths: rimz::disk::paths::StatePaths::under(ws, git_dir.path()).unwrap(),
@@ -12737,7 +12742,7 @@ fn preview_worker_resolves_effort_baseline_under_explicit_effort() {
     let mut worker = super::new_draft::PreviewWorker::new();
     worker.set_env(Arc::new(super::new_draft::PreviewEnv {
         machine,
-        project_root: dir.path().to_path_buf(),
+        workspace: test_preview_workspace(dir.path()),
         repo_root: Some(dir.path().to_path_buf()),
         runtime_paths,
         state_paths,
@@ -15631,7 +15636,7 @@ fn preview_worker_uses_injected_clock_for_account_ttl_and_rate_limit_reset() {
         let mut worker = super::new_draft::PreviewWorker::new();
         worker.set_env(Arc::new(super::new_draft::PreviewEnv {
             machine: Arc::clone(&machine),
-            project_root: dir.path().to_path_buf(),
+            workspace: test_preview_workspace(dir.path()),
             repo_root: Some(dir.path().to_path_buf()),
             runtime_paths: runtime_paths.clone(),
             state_paths: state_paths.clone(),
@@ -22973,7 +22978,7 @@ fn preview_env_reads_live_wall_clock_in_production_and_fixed_clock_in_tests() {
     let (launch_state_data, preview_env) = build_launch_data(
         Arc::new(machine),
         &sources,
-        dir.path(),
+        &test_preview_workspace(dir.path()),
         &runtime_paths,
         &state_paths,
         rimz::MuxName::Tmux,
@@ -23117,7 +23122,7 @@ fn warning_ages_use_live_clock_in_production_and_override_in_tests() {
     let (launch_state_data, _) = build_launch_data(
         Arc::new(machine),
         &sources,
-        dir.path(),
+        &test_preview_workspace(dir.path()),
         &runtime_paths,
         &state_paths,
         rimz::MuxName::Tmux,
@@ -23259,7 +23264,7 @@ fn enter_recheck_reloads_machine_and_effective_definitions_and_recovers_from_loa
     let (launch_state_data, preview_env) = build_launch_data(
         Arc::new(machine),
         &sources,
-        dir.path(),
+        &test_preview_workspace(dir.path()),
         &runtime_paths,
         &state_paths,
         rimz::MuxName::Tmux,
@@ -24035,7 +24040,7 @@ fn preview_worker_qualifies_by_channel_not_worktree_flag() {
     let (launch_state_data, preview_env) = build_launch_data(
         Arc::new(machine),
         &sources,
-        dir.path(),
+        &test_preview_workspace(dir.path()),
         &runtime_paths,
         &state_paths,
         rimz::MuxName::Tmux,
@@ -29072,4 +29077,216 @@ fn closed_commands_for_rows_share_target_actions_builder() {
         vec!["agents show", "agents logs -n 40"],
         "muted closed row must omit Reopen from > FOR while keeping Show and Logs"
     );
+}
+
+#[test]
+fn strip_long_flag_value_handles_quoted_values_and_edges() {
+    let cases: &[(&str, &str, bool)] = &[
+        (
+            "brain --channel \"my lane\" --model opus",
+            "brain --model opus",
+            true,
+        ),
+        (
+            "brain --channel='a=b' --model opus",
+            "brain --model opus",
+            true,
+        ),
+        (
+            "brain --channel=\"foo bar\" --model opus",
+            "brain --model opus",
+            true,
+        ),
+        (
+            "brain --channel \"--\" --model opus",
+            "brain --model opus",
+            true,
+        ),
+        (
+            "brain --channel '--' --model opus",
+            "brain --model opus",
+            true,
+        ),
+        (
+            "brain --channel -- --model opus",
+            "brain -- --model opus",
+            true,
+        ),
+        ("brain --channel --model opus", "brain --model opus", true),
+        (
+            "brain --channel \"-x\" --model opus",
+            "brain --model opus",
+            true,
+        ),
+        (
+            "brain --channel \"\" --model opus",
+            "brain --model opus",
+            true,
+        ),
+        (
+            "brain --description \"--channel\" --model opus",
+            "brain --description \"--channel\" --model opus",
+            false,
+        ),
+        (
+            "brain --description \"--channel=foo\" --channel real",
+            "brain --description \"--channel=foo\"",
+            true,
+        ),
+        (
+            "brain --prompt \"--channel\" --model opus",
+            "brain --prompt \"--channel\" --model opus",
+            false,
+        ),
+        (
+            "brain --prompt \"hello --channel foo\" --channel bar",
+            "brain --prompt \"hello --channel foo\"",
+            true,
+        ),
+        ("brain -- --channel foo", "brain -- --channel foo", false),
+        ("brain \"--channel=foo\"", "brain \"--channel=foo\"", false),
+        ("brain --channel \"unclosed", "brain", true),
+        (
+            "brain --prompt \"unclosed --channel foo",
+            "brain --prompt \"unclosed --channel foo",
+            false,
+        ),
+    ];
+
+    for &(raw, expected_out, expected_removed) in cases {
+        let (out, removed) = super::new_draft::strip_long_flag_value(raw, "--channel");
+        assert_eq!(
+            (out.as_str(), removed),
+            (expected_out, expected_removed),
+            "strip_long_flag_value({raw:?}, \"--channel\")"
+        );
+    }
+}
+
+#[test]
+fn extract_text_flag_values_handles_quoted_values_and_edges() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "--name \"my agent\" --prompt \"hello world\"",
+            "my agent",
+            "hello world",
+        ),
+        (
+            "--name='a = b' --prompt=\"fix --name bug\"",
+            "a = b",
+            "fix --name bug",
+        ),
+        ("--prompt \"--\" --name alice", "alice", "--"),
+        ("--name \"--\" --prompt \"still here\"", "--", "still here"),
+        ("--prompt -- --name alice", "generated", "none"),
+        ("--description \"--name\" --name real", "real", "none"),
+        (
+            "--description \"--prompt=fake\" --prompt \"real prompt\"",
+            "generated",
+            "real prompt",
+        ),
+        ("--name --prompt \"real\"", "generated", "real"),
+        ("--name \"--prompt\" --prompt \"real\"", "--prompt", "real"),
+        ("\"--name=fake\" \"--prompt=fake\"", "generated", "none"),
+        ("--name \"unclosed", "generated", "none"),
+        ("--prompt=\"unclosed", "generated", "none"),
+        ("--name=\"a b\" -- --prompt \"after\"", "a b", "none"),
+    ];
+
+    for &(tail, expected_name, expected_prompt) in cases {
+        let mut state = picker_test_state(None, FoldedHistory::default());
+        press_text(&mut state, &format!("brain --bogus {tail}"));
+        assert_eq!(
+            form_field_text(&state, FormField::Name),
+            expected_name,
+            "name for tail {tail:?}"
+        );
+        assert_eq!(
+            form_field_text(&state, FormField::Prompt),
+            expected_prompt,
+            "prompt for tail {tail:?}"
+        );
+    }
+}
+
+#[test]
+fn load_teams_lists_no_machine_teams_when_effective_load_failed() {
+    let mut machine = rimz::config::MachineConfig::default();
+    machine.agents.teams.0.insert(
+        "forge".to_owned(),
+        rimz::config::Team {
+            layout: Some("claude".to_owned()),
+            ..Default::default()
+        },
+    );
+    let sources = rimz::config::AgentSpecSources::default();
+    let teams = super::launch::load_teams(&machine, &sources, None, fixtures::fixture_now());
+    assert!(
+        teams.is_empty(),
+        "load_teams must list no machine teams when effective::load failed, got: {:?}",
+        teams.iter().map(|t| &t.name).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn launch_setup_surfaces_teams_error_notice_when_effective_load_failed() {
+    const CASE_ENV: &str = "RIMZ_TEST_TEAMS_LOAD_ERROR_NOTICE";
+    let test_name = concat!(
+        module_path!(),
+        "::launch_setup_surfaces_teams_error_notice_when_effective_load_failed"
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    let home = rimz::disk::paths::rimz_home();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz")).unwrap();
+    rimz::trust::grant(project.path()).unwrap();
+    std::fs::write(
+        project.path().join(".rimz/config.toml"),
+        "this is = [not valid toml\n",
+    )
+    .unwrap();
+
+    let (machine, sources) = rimz::config::MachineConfig::load_with_agent_spec_sources().unwrap();
+    let ws = rimz::ids::WorkspaceId::from_project_root(project.path());
+    let runtime = rimz::RuntimePaths::under(ws.clone(), &home).unwrap();
+    let state_paths = rimz::StatePaths::under(ws, &home).unwrap();
+    let setup = super::launch_setup(
+        &machine,
+        &sources,
+        project.path(),
+        &runtime,
+        &state_paths,
+        rimz::MuxName::Tmux,
+        Some(fixtures::fixture_now()),
+    );
+    assert!(setup.teams.is_empty());
+
+    let mut state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(setup);
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        frame.contains("TEAMS") && frame.contains("teams unavailable"),
+        "New mode must show TEAMS error notice when effective config fails to load:\n{frame}"
+    );
+}
+
+fn test_preview_workspace(project_root: &Path) -> rimz::ResolvedWorkspace {
+    rimz::ResolvedWorkspace {
+        workspace_id: rimz::ids::WorkspaceId::from_project_root(project_root),
+        project_root: project_root.to_path_buf(),
+        cwd_project_root: None,
+        root_class: rimz::workspace::RootClass::Directory,
+        worktree_root: project_root.to_path_buf(),
+        worktree_branch: None,
+        session_name: "rimz-test".to_owned(),
+        mux_hint: None,
+    }
 }

@@ -1975,6 +1975,7 @@ fn places8(history: FoldedHistory) -> LaunchSetup {
     LaunchSetup {
         profiles: profiles39(),
         teams: Vec::new(),
+        teams_load_notice: None,
         root: PathBuf::from("/workspace/main"),
         trees: Some(vec![
             tree("engine-dedup"),
@@ -2061,6 +2062,7 @@ fn places104(history: FoldedHistory) -> LaunchSetup {
     LaunchSetup {
         profiles: profiles39(),
         teams: Vec::new(),
+        teams_load_notice: None,
         root: PathBuf::from("/workspace/main"),
         trees: Some(trees),
         catalog: fixture_catalog(),

@@ -1402,7 +1402,7 @@ fn refresh(
 fn build_launch_data(
     machine: Arc<MachineConfig>,
     sources: &rimz::config::AgentSpecSources,
-    project_root: &Path,
+    workspace: &ResolvedWorkspace,
     runtime_paths: &RuntimePaths,
     state_paths: &StatePaths,
     mux: MuxName,
@@ -1410,16 +1410,19 @@ fn build_launch_data(
     let setup = launch_setup(
         &machine,
         sources,
-        project_root,
+        &workspace.project_root,
         runtime_paths,
         state_paths,
         mux,
         None,
     );
-    let repo_root = setup.trees.is_some().then(|| project_root.to_path_buf());
+    let repo_root = setup
+        .trees
+        .is_some()
+        .then(|| workspace.project_root.clone());
     let preview_env = Arc::new(PreviewEnv {
         machine,
-        project_root: project_root.to_path_buf(),
+        workspace: workspace.clone(),
         repo_root,
         runtime_paths: runtime_paths.clone(),
         state_paths: state_paths.clone(),
@@ -1437,11 +1440,15 @@ fn load_launch(
     if let Err(error) = rimz::room::require_live_mux(Some(mux), workspace) {
         return (LaunchDataState::NoLiveRoom(error.to_string()), None);
     }
+    let child_workspace = ResolvedWorkspace {
+        worktree_root: workspace.project_root.clone(),
+        ..workspace.clone()
+    };
     match MachineConfig::load_with_agent_spec_sources() {
         Ok((machine, sources)) => build_launch_data(
             Arc::new(machine),
             &sources,
-            &workspace.project_root,
+            &child_workspace,
             runtime_paths,
             state_paths,
             mux,
@@ -1501,7 +1508,19 @@ fn launch_setup(
         Ok(view) => FoldedHistory::from_view(view, &profiles, &catalog),
         Err(_) => FoldedHistory::from_unreadable_history(&machine.palette, &profiles, &catalog),
     };
-    let effective = rimz::config::effective::load(machine, project_root).ok();
+    let (effective, teams_load_notice) = match rimz::config::effective::load(machine, project_root)
+    {
+        Ok(effective) => (Some(effective), None),
+        Err(error) => (
+            None,
+            Some(
+                format!("{error:#}")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+        ),
+    };
     let resolved_efforts = launch::resolve_recent_efforts(
         &history,
         machine,
@@ -1533,6 +1552,7 @@ fn launch_setup(
     LaunchSetup {
         profiles,
         teams,
+        teams_load_notice,
         root: project_root.to_owned(),
         trees,
         catalog,
