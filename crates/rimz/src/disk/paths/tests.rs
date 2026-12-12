@@ -189,7 +189,6 @@ impl RuntimePaths {
             self.lock_path("pr-state.lock"),
             self.lock_path("diff-stats.lock"),
             self.lock_path("budget.fleet.lock"),
-            self.lock_path("pane-write"),
             self.heartbeat_dir.clone(),
             self.read_marks_dir.clone(),
             self.agent_context_dir.clone(),
@@ -1261,6 +1260,14 @@ fn production_runtime_paths_persist_shared_data_and_keep_locks_runtime() {
 
     assert_eq!(paths.shared_root, runtime_root.join("rimz").join("shared"));
     assert_eq!(paths.persistent_shared_root, persistent_shared_root);
+    let pane_lock = paths.pane_write_lock(&PaneId::from_parts(MuxName::Tmux, "%1"));
+    assert!(pane_lock.starts_with(paths.shared_root.join("pane-write")));
+    assert!(!pane_lock.starts_with(&paths.locks_dir));
+    assert!(!pane_lock.starts_with(&paths.root));
+    assert_ne!(
+        pane_lock,
+        paths.pane_write_lock(&PaneId::from_parts(MuxName::Tmux, "%2"))
+    );
     let board_lock = paths.board_lock(Path::new("/tmp/team"));
     assert!(board_lock.starts_with(paths.shared_root.join("board-write")));
     assert_ne!(board_lock, paths.board_lock(Path::new("/tmp/other-team")));

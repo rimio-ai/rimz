@@ -372,10 +372,10 @@ fn output_sweep_does_not_hold_the_store_lock() {
     paths.ensure_dirs().unwrap();
     let reader = paths.out_reader_dir(Some("armer"));
     fs::create_dir_all(&reader).unwrap();
-    let pane_lock = paths.lock_path("pane-write/free.lock");
+    let nested_lock = paths.lock_path("nested/free.lock");
     let held_path = paths.lock_path("sidebar-launch.lock");
     let held = crate::disk::lock::WorkspaceLock::acquire(&held_path).unwrap();
-    drop(crate::disk::lock::WorkspaceLock::acquire(&pane_lock).unwrap());
+    drop(crate::disk::lock::WorkspaceLock::acquire(&nested_lock).unwrap());
     let output = reader.join("wait-old.output");
     fs::File::create(&output)
         .unwrap()
@@ -408,7 +408,7 @@ fn output_sweep_does_not_hold_the_store_lock() {
         !paths.workspace_lock.exists(),
         "idle workspace lock has no exemption"
     );
-    assert!(!pane_lock.exists(), "nested room locks are swept too");
+    assert!(!nested_lock.exists(), "nested room locks are swept too");
     assert!(held_path.exists(), "busy state lock survives");
     drop(held);
 }
