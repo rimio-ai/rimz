@@ -1212,7 +1212,7 @@ pub(crate) fn resolve_spec_with_selection(
     resolve_spec_in_scope(arg, profiles, team_profiles, commands, teams, &selection)
 }
 
-pub(super) fn resolve_spec_in_scope(
+pub(crate) fn resolve_spec_in_scope(
     arg: Option<&str>,
     profiles: &ProfilesConfig,
     team_profiles: &ProfilesConfig,
@@ -1973,7 +1973,7 @@ pub(super) fn kind_base_for<'a>(
 
 /// Fold the definition env for a launch: the final kind's harness base env overlaid per key by
 /// the launch profile's chain-merged env (child wins).
-pub(super) fn fold_env_in_launch_chain(
+pub(crate) fn fold_env_in_launch_chain(
     name: Option<&str>,
     own: &ProfilesConfig,
     fallback: Option<&ProfilesConfig>,

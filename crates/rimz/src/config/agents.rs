@@ -724,9 +724,6 @@ pub(crate) fn qualify_profile_spec<'a>(
     launch: &super::effective::LaunchAgents,
     commands: &CommandsConfig,
 ) -> std::borrow::Cow<'a, str> {
-    if matches!(referrer, ProfileReferrer::Machine) || raw.trim().is_empty() {
-        return std::borrow::Cow::Borrowed(raw);
-    }
     let primary = launch.profiles_for(scope);
     let claims = |key: &str| {
         if let Some(bare) = split_repo_profile(key)
@@ -740,6 +737,19 @@ pub(crate) fn qualify_profile_spec<'a>(
             launch.has_profile_failure(name)
         })
     };
+    qualify_profile_spec_with_tables(referrer, primary, commands, claims, raw)
+}
+
+pub(in crate::config) fn qualify_profile_spec_with_tables<'a>(
+    referrer: ProfileReferrer<'_>,
+    primary: &ProfilesConfig,
+    commands: &CommandsConfig,
+    claims: impl Fn(&str) -> bool,
+    raw: &'a str,
+) -> std::borrow::Cow<'a, str> {
+    if matches!(referrer, ProfileReferrer::Machine) || raw.trim().is_empty() {
+        return std::borrow::Cow::Borrowed(raw);
+    }
     let Ok(structure) = crate::harness::spec::parse_layout_structure(raw) else {
         return std::borrow::Cow::Borrowed(raw);
     };
@@ -748,7 +758,7 @@ pub(crate) fn qualify_profile_spec<'a>(
     let mut cursor = 0;
     for cell in structure.cells() {
         let std::borrow::Cow::Owned(qualified) =
-            crate::harness::spec::qualify_cell(referrer, cell, primary, commands, claims)
+            crate::harness::spec::qualify_cell(referrer, cell, primary, commands, &claims)
         else {
             continue;
         };

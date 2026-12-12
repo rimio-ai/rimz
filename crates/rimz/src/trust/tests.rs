@@ -1847,3 +1847,486 @@ fn status_preserves_config_diagnosis_for_malformed_project_toml() {
         .expect("malformed project config should preserve diagnosis");
     assert!(diagnosis.path().ends_with(".rimz/config.toml"));
 }
+
+fn install_test_pack(home: &Path, pack_name: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+    let source = tempdir().expect("pack source");
+    std::fs::write(
+        source.path().join("rimz-packs.toml"),
+        format!(
+            "[[pack]]\nname = '{pack_name}'\ndescription = 'Test pack'\npath = '{pack_name}'\n"
+        ),
+    )
+    .expect("write manifest");
+    for (rel, body) in files {
+        let path = source.path().join(pack_name).join(rel);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&path, body).expect("write pack file");
+    }
+    crate::packs::install(home, source.path()).expect("install pack");
+    source
+}
+
+fn write_home_file(home: &Path, rel: &str, body: &str) {
+    let path = home.join(rel);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&path, body).expect("write home file");
+}
+
+#[test]
+fn privilege_extraction_covers_agents_subagents_teams_traits_and_workflows() {
+    let home = tempdir().expect("home");
+    write_home_file(
+        home.path(),
+        "agents/home_base.md",
+        "---\ndescription: Home base\nharness: claude\nenv:\n  HOME_ENV_VAR: home-private-value\n---\nBase.\n",
+    );
+    write_home_file(
+        home.path(),
+        "subagents/home_helper.md",
+        "---\ndescription: Home helper\nharness: claude\n---\nHelper.\n",
+    );
+    let _pack_guard = install_test_pack(
+        home.path(),
+        "crew",
+        &[(
+            "agents/pack_base.md",
+            "---\ndescription: Pack base\nharness: claude\nmode: auto-approve\nallowed-tools:\n  - Read\n---\nPack.\n",
+        )],
+    );
+
+    let project = project_with("");
+    write_definition_file(
+        project.path(),
+        "agents/coder.md",
+        "---\ndescription: Coder\nextends: home_base\nmode: auto-approve\nallowed-tools:\n  - Bash(cargo test)\n  - Read\nsubagents:\n  - home_helper\n---\nCode.\n",
+    );
+    write_definition_file(
+        project.path(),
+        "agents/opencode_auto.md",
+        "---\ndescription: OpenCode auto\nharness: opencode\nmode: auto-approve\n---\nOpenCode.\n",
+    );
+    write_definition_file(
+        project.path(),
+        "agents/pack_child.md",
+        "---\ndescription: Pack child\nextends: crew:pack_base\n---\nChild.\n",
+    );
+    write_definition_file(
+        project.path(),
+        "subagents/inherit_sub.md",
+        "---\ndescription: Inherit sub\nmodel: inherit\nmode: auto-approve\n---\nSub.\n",
+    );
+    write_definition_file(
+        project.path(),
+        "teams/review.md",
+        "---\nleader: lead\nstages: [Review, Build]\nroles:\n  - role: lead\n    profile: home_base\n    owns: [Review]\n  - role: builder\n    profile: coder\n    owns: [Build]\n---\nReview team.\n",
+    );
+    write_definition_file(project.path(), "traits/concise.md", "Be concise.\n");
+    write_workflow_file(
+        project.path(),
+        "ship",
+        "workflow.js",
+        "export default () => 1;\n",
+    );
+    write_workflow_file(
+        project.path(),
+        "ship",
+        "agents/deployer.md",
+        "---\ndescription: Deployer\nextends: home_base\nmode: yolo\n---\nDeploy.\n",
+    );
+    write_workflow_file(
+        project.path(),
+        "ship",
+        "agents/broken_embedded.md",
+        "---\ndescription: Broken\nextends: no_such_parent\n---\nBroken.\n",
+    );
+
+    let report = status_with_roots(project.path(), home.path()).expect("status");
+
+    let coder = find_item(&report, &ItemId::new(ItemKind::Agent, "coder"));
+    let Some(ItemPrivilege::Profile(coder_priv)) = &coder.privilege else {
+        panic!(
+            "expected Profile privilege for coder, got {:?}",
+            coder.privilege
+        );
+    };
+    assert_eq!(coder_priv.agent_kind, "claude");
+    assert_eq!(coder_priv.mode, "auto-approve");
+    assert_eq!(coder_priv.recorded_mode, None);
+    assert_eq!(coder_priv.allowed_tools, vec!["Bash(cargo test)", "Read"]);
+    assert_eq!(coder_priv.env_keys, vec!["HOME_ENV_VAR"]);
+    assert!(
+        coder_priv.machine_profiles.contains(&MachineProfileRef {
+            name: "home_base".to_owned(),
+            origin: MachineProfileOrigin::Home,
+            pack: None,
+            relation: MachineProfileRelation::Parent,
+            runs_with_profile_powers_and_env: true,
+        }),
+        "{:?}",
+        coder_priv.machine_profiles
+    );
+    assert!(
+        coder_priv.machine_profiles.contains(&MachineProfileRef {
+            name: "home_helper".to_owned(),
+            origin: MachineProfileOrigin::Home,
+            pack: None,
+            relation: MachineProfileRelation::Subagent,
+            runs_with_profile_powers_and_env: true,
+        }),
+        "{:?}",
+        coder_priv.machine_profiles
+    );
+    let coder_json = serde_json::to_string(coder_priv).expect("serialize");
+    assert!(!coder_json.contains("home-private-value"), "{coder_json}");
+
+    let opencode_auto = find_item(&report, &ItemId::new(ItemKind::Agent, "opencode_auto"));
+    let Some(ItemPrivilege::Profile(opencode_priv)) = &opencode_auto.privilege else {
+        panic!(
+            "expected Profile privilege for opencode_auto, got {:?}",
+            opencode_auto.privilege
+        );
+    };
+    assert_eq!(opencode_priv.agent_kind, "opencode");
+    assert_eq!(opencode_priv.mode, "yolo");
+    assert_eq!(opencode_priv.recorded_mode.as_deref(), Some("auto-approve"));
+
+    let pack_child = find_item(&report, &ItemId::new(ItemKind::Agent, "pack_child"));
+    let Some(ItemPrivilege::Profile(pack_priv)) = &pack_child.privilege else {
+        panic!(
+            "expected Profile privilege for pack_child, got {:?}",
+            pack_child.privilege
+        );
+    };
+    assert_eq!(pack_priv.mode, "auto-approve");
+    assert_eq!(pack_priv.allowed_tools, vec!["Read"]);
+    assert!(
+        pack_priv.machine_profiles.contains(&MachineProfileRef {
+            name: "pack_base".to_owned(),
+            origin: MachineProfileOrigin::Pack,
+            pack: Some("crew".to_owned()),
+            relation: MachineProfileRelation::Parent,
+            runs_with_profile_powers_and_env: true,
+        }),
+        "{:?}",
+        pack_priv.machine_profiles
+    );
+
+    let sub = find_item(&report, &ItemId::new(ItemKind::Subagent, "inherit_sub"));
+    let Some(ItemPrivilege::Profile(sub_priv)) = &sub.privilege else {
+        panic!(
+            "expected Profile privilege for inherit_sub, got {:?}",
+            sub.privilege
+        );
+    };
+    assert_eq!(sub_priv.agent_kind, "inherit");
+    assert!(
+        sub_priv.mode == "yolo" || sub_priv.mode == "auto-approve",
+        "{sub_priv:?}"
+    );
+
+    let team = find_item(&report, &ItemId::new(ItemKind::Team, "review"));
+    let Some(ItemPrivilege::Team { seats, .. }) = &team.privilege else {
+        panic!(
+            "expected Team privilege for review, got {:?}",
+            team.privilege
+        );
+    };
+    let lead = seats
+        .iter()
+        .find(|seat| seat.role.as_deref() == Some("lead"))
+        .expect("lead seat");
+    assert_eq!(lead.privilege.agent_kind, "claude");
+    assert_eq!(lead.privilege.env_keys, vec!["HOME_ENV_VAR"]);
+    assert!(
+        lead.privilege
+            .machine_profiles
+            .contains(&MachineProfileRef {
+                name: "home_base".to_owned(),
+                origin: MachineProfileOrigin::Home,
+                pack: None,
+                relation: MachineProfileRelation::TeamSeat,
+                runs_with_profile_powers_and_env: true,
+            }),
+        "{:?}",
+        lead.privilege.machine_profiles
+    );
+
+    let trait_item = find_item(&report, &ItemId::new(ItemKind::Trait, "concise"));
+    assert!(
+        matches!(&trait_item.privilege, Some(ItemPrivilege::Trait { summary }) if !summary.is_empty()),
+        "{:?}",
+        trait_item.privilege
+    );
+
+    let wf = find_item(&report, &ItemId::new(ItemKind::Workflow, "ship"));
+    let Some(ItemPrivilege::Workflow {
+        script,
+        embedded_profiles,
+    }) = &wf.privilege
+    else {
+        panic!(
+            "expected Workflow privilege for ship, got {:?}",
+            wf.privilege
+        );
+    };
+    assert_eq!(script, "workflow.js");
+    let deployer = embedded_profiles
+        .iter()
+        .find(|entry| entry.name == "deployer")
+        .expect("deployer embedded");
+    let deployer_priv = deployer.privilege.as_ref().expect("deployer privilege");
+    assert_eq!(deployer_priv.mode, "yolo");
+    assert_eq!(deployer_priv.env_keys, vec!["HOME_ENV_VAR"]);
+    let broken = embedded_profiles
+        .iter()
+        .find(|entry| entry.name == "broken_embedded")
+        .expect("broken embedded");
+    assert!(broken.privilege.is_none());
+    assert!(broken.uncomputed_reason.is_some());
+
+    let birth = birth_prompt_with_roots(project.path(), home.path())
+        .expect("birth prompt")
+        .expect("offer");
+    let offered_coder = birth
+        .items
+        .iter()
+        .find(|item| item.id == coder.id)
+        .expect("offered coder");
+    assert_eq!(offered_coder.privilege, coder.privilege);
+}
+
+#[test]
+fn privilege_extraction_covers_tasks_lsp_env_account_and_uncomputed_items() {
+    let home = tempdir().expect("home");
+    write_home_file(
+        home.path(),
+        "agents/home_worker.md",
+        "---\ndescription: Home worker\nharness: claude\nenv:\n  WORKER_ENV_VAR: worker-private-value\n---\nWork.\n",
+    );
+    let _pack_guard = install_test_pack(
+        home.path(),
+        "crew",
+        &[(
+            "agents/auditor.md",
+            "---\ndescription: Pack auditor\nharness: claude\nallowed-tools:\n  - Read\n---\nAudit.\n",
+        )],
+    );
+
+    let project = project_with(concat!(
+        "[tasks.shell_check]\n",
+        "cron = '0 * * * *'\n",
+        "timeout = '5m'\n",
+        "args = ['cargo', 'test']\n\n",
+        "[tasks.pack_yolo]\n",
+        "cron = '0 * * * *'\n",
+        "kind = 'agent'\n",
+        "target = 'auditor'\n",
+        "args = ['--yolo', '--account', 'work', '-p', 'audit']\n\n",
+        "[tasks.home_auto]\n",
+        "cron = '0 * * * *'\n",
+        "kind = 'agent'\n",
+        "target = 'home_worker'\n",
+        "args = ['--auto-approve', '--isolation', 'host', '--prompt', '--yolo', '--', '--extra-flag']\n\n",
+        "[tasks.resume_job]\n",
+        "cron = '0 * * * *'\n",
+        "kind = 'agent'\n",
+        "target = 'resume'\n",
+        "args = ['@worker', '--yolo']\n\n",
+        "[tasks.wf_job]\n",
+        "cron = '0 * * * *'\n",
+        "kind = 'workflow'\n",
+        "target = 'ship'\n\n",
+        "[tasks.bad_task]\n",
+        "cron = '0 * * * *'\n",
+        "kind = 'agent'\n",
+        "target = 'no_such_profile'\n\n",
+        "[lsp.servers.rust]\n",
+        "command = ['rust-analyzer', '--stdio']\n\n",
+        "[[agents]]\n",
+        "name = 'claude'\n",
+        "env = { REPO_ENV_VAR = 'never-print-me', LOG_LEVEL = 'debug' }\n\n",
+        "[accounts]\n",
+        "codex = 'work'\n",
+    ));
+    write_workflow_file(
+        project.path(),
+        "ship",
+        "workflow.js",
+        "export default () => 1;\n",
+    );
+    write_definition_file(
+        project.path(),
+        "agents/broken.md",
+        "---\ndescription: Broken\nextends: missing_parent\n---\nBroken.\n",
+    );
+    let unreadable_wf = project.path().join(".rimz/workflows/unreadable");
+    std::fs::create_dir_all(&unreadable_wf).expect("mkdir unreadable wf");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("workflow.js", unreadable_wf.join("workflow.js")).expect("eloop");
+
+    let report = status_with_roots(project.path(), home.path()).expect("status");
+
+    let shell_task = find_item(&report, &ItemId::new(ItemKind::Task, "shell_check"));
+    let Some(ItemPrivilege::Task(shell_priv)) = &shell_task.privilege else {
+        panic!("expected Task privilege, got {:?}", shell_task.privilege);
+    };
+    assert_eq!(shell_priv.launch_kind, "shell");
+    assert_eq!(shell_priv.command, vec!["cargo", "test"]);
+
+    let pack_task = find_item(&report, &ItemId::new(ItemKind::Task, "pack_yolo"));
+    let Some(ItemPrivilege::Task(pack_priv)) = &pack_task.privilege else {
+        panic!("expected Task privilege, got {:?}", pack_task.privilege);
+    };
+    assert_eq!(pack_priv.launch_kind, "agent");
+    assert_eq!(pack_priv.target.as_deref(), Some("auditor"));
+    assert_eq!(pack_priv.tail_flags.mode.as_deref(), Some("yolo"));
+    assert_eq!(pack_priv.tail_flags.account.as_deref(), Some("work"));
+    assert_eq!(pack_priv.seats.len(), 1);
+    assert_eq!(pack_priv.seats[0].privilege.mode, "yolo");
+    assert_eq!(pack_priv.seats[0].privilege.allowed_tools, vec!["Read"]);
+    assert!(
+        pack_priv.seats[0]
+            .privilege
+            .env_keys
+            .contains(&"REPO_ENV_VAR".to_owned()),
+        "{:?}",
+        pack_priv.seats[0].privilege.env_keys
+    );
+    assert!(
+        pack_priv.seats[0]
+            .privilege
+            .machine_profiles
+            .contains(&MachineProfileRef {
+                name: "auditor".to_owned(),
+                origin: MachineProfileOrigin::Pack,
+                pack: Some("crew".to_owned()),
+                relation: MachineProfileRelation::TaskTarget,
+                runs_with_profile_powers_and_env: true,
+            }),
+        "{:?}",
+        pack_priv.seats[0].privilege.machine_profiles
+    );
+
+    let home_task = find_item(&report, &ItemId::new(ItemKind::Task, "home_auto"));
+    let Some(ItemPrivilege::Task(home_priv)) = &home_task.privilege else {
+        panic!("expected Task privilege, got {:?}", home_task.privilege);
+    };
+    assert_eq!(home_priv.tail_flags.mode.as_deref(), Some("auto-approve"));
+    assert_eq!(home_priv.tail_flags.isolation.as_deref(), Some("host"));
+    assert_eq!(home_priv.tail_flags.passthrough, vec!["--extra-flag"]);
+    assert_eq!(home_priv.seats.len(), 1);
+    assert_eq!(home_priv.seats[0].privilege.mode, "auto-approve");
+    assert_eq!(home_priv.seats[0].privilege.isolation, "host");
+    assert!(
+        home_priv.seats[0]
+            .privilege
+            .env_keys
+            .contains(&"WORKER_ENV_VAR".to_owned()),
+        "{:?}",
+        home_priv.seats[0].privilege.env_keys
+    );
+    assert!(
+        home_priv.seats[0]
+            .privilege
+            .machine_profiles
+            .contains(&MachineProfileRef {
+                name: "home_worker".to_owned(),
+                origin: MachineProfileOrigin::Home,
+                pack: None,
+                relation: MachineProfileRelation::TaskTarget,
+                runs_with_profile_powers_and_env: true,
+            }),
+        "{:?}",
+        home_priv.seats[0].privilege.machine_profiles
+    );
+
+    let resume_task = find_item(&report, &ItemId::new(ItemKind::Task, "resume_job"));
+    let Some(ItemPrivilege::Task(resume_priv)) = &resume_task.privilege else {
+        panic!(
+            "expected Task privilege for resume, got {:?}",
+            resume_task.privilege
+        );
+    };
+    assert_eq!(resume_priv.target.as_deref(), Some("resume"));
+    assert_eq!(resume_priv.tail_flags.mode.as_deref(), Some("yolo"));
+
+    let wf_task = find_item(&report, &ItemId::new(ItemKind::Task, "wf_job"));
+    let Some(ItemPrivilege::Task(wf_priv)) = &wf_task.privilege else {
+        panic!(
+            "expected Task privilege for workflow, got {:?}",
+            wf_task.privilege
+        );
+    };
+    assert_eq!(wf_priv.launch_kind, "workflow");
+    assert_eq!(wf_priv.workflow_origin.as_deref(), Some("repo"));
+
+    let bad_task = find_item(&report, &ItemId::new(ItemKind::Task, "bad_task"));
+    assert!(
+        matches!(&bad_task.privilege, Some(ItemPrivilege::Uncomputed { reason }) if !reason.is_empty()),
+        "{:?}",
+        bad_task.privilege
+    );
+
+    let lsp = find_item(&report, &ItemId::new(ItemKind::Lsp, "rust"));
+    assert_eq!(
+        lsp.privilege,
+        Some(ItemPrivilege::Lsp {
+            command: vec!["rust-analyzer".to_owned(), "--stdio".to_owned()],
+        })
+    );
+
+    let env_item = find_item(&report, &ItemId::new(ItemKind::Env, "claude"));
+    assert_eq!(
+        env_item.privilege,
+        Some(ItemPrivilege::Env {
+            agent_kind: "claude".to_owned(),
+            env_keys: vec!["LOG_LEVEL".to_owned(), "REPO_ENV_VAR".to_owned()],
+        })
+    );
+    let all_json = serde_json::to_string(
+        &report
+            .items
+            .iter()
+            .filter_map(|item| item.privilege.as_ref())
+            .collect::<Vec<_>>(),
+    )
+    .expect("serialize privileges");
+    assert!(!all_json.contains("never-print-me"), "{all_json}");
+    assert!(!all_json.contains("worker-private-value"), "{all_json}");
+
+    let account = find_item(&report, &ItemId::new(ItemKind::Account, "codex"));
+    assert_eq!(
+        account.privilege,
+        Some(ItemPrivilege::Account {
+            provider: "codex".to_owned(),
+            account: "work".to_owned(),
+        })
+    );
+
+    let broken = find_item(&report, &ItemId::new(ItemKind::Agent, "broken"));
+    assert!(
+        matches!(&broken.privilege, Some(ItemPrivilege::Uncomputed { reason }) if !reason.is_empty()),
+        "{:?}",
+        broken.privilege
+    );
+
+    #[cfg(unix)]
+    {
+        let unreadable = find_item(&report, &ItemId::new(ItemKind::Workflow, "unreadable"));
+        assert_eq!(unreadable.state, ItemState::Unreadable);
+        assert!(
+            matches!(&unreadable.privilege, Some(ItemPrivilege::Uncomputed { reason }) if !reason.is_empty()),
+            "{:?}",
+            unreadable.privilege
+        );
+    }
+
+    let offer = item_offer_with_roots(
+        project.path(),
+        home.path(),
+        &[ItemId::new(ItemKind::Task, "pack_yolo")],
+    )
+    .expect("offer")
+    .expect("some offer");
+    assert_eq!(offer.items[0].privilege, pack_task.privilege);
+}

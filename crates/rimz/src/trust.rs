@@ -1,5 +1,6 @@
 mod diff;
 mod item;
+mod privilege;
 mod scan;
 mod store;
 
@@ -17,6 +18,10 @@ pub use diff::{
     BINARY_OR_LARGE_CHANGED, ItemDiff, SurfaceDiffEntry, SurfaceDiffKind, WorkflowFileDiff,
 };
 pub use item::{HeldItemRefusal, ItemId, ItemKind, ItemReport, ItemSelectorErr, ItemState};
+pub use privilege::{
+    ItemPrivilege, MachineProfileOrigin, MachineProfileRef, MachineProfileRelation,
+    ProfilePrivilege, TaskPrivilege, TaskTailFlags, TeamSeatPrivilege, WorkflowEmbeddedPrivilege,
+};
 pub(crate) use scan::definition_item_id;
 pub use store::LEGACY_TRUST_NOTICE;
 
@@ -463,7 +468,14 @@ fn assemble_report(
     scanned: scan::ScannedProject,
     records: &std::collections::BTreeMap<ItemId, (PathBuf, store::ItemGrantRecord)>,
 ) -> Result<TrustReport> {
-    let items = scan::build_item_reports(&scanned, records)?;
+    let mut items = scan::build_item_reports(&scanned, records)?;
+    crate::config::trust_review::attach_item_privileges(
+        project_root,
+        config_root,
+        scanned.config_doc.as_ref(),
+        &scanned.workflow_folders,
+        &mut items,
+    );
     let granted_at = items.iter().filter_map(|item| item.granted_at).max();
     let record_dir = store::items_dir(config_root, &workspace_id);
     let legacy_notice_due = store::legacy_notice_due(config_root, &workspace_id);

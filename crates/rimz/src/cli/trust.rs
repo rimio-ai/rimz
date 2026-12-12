@@ -11,8 +11,8 @@ use super::{GlobalFlags, folder_trust};
 use crate::cli::render;
 use rimz::agents::FolderTrust;
 use rimz::trust::{
-    self, ItemDiff, ItemId, ItemKind, ItemReport, ItemState, SurfaceDiffEntry, SurfaceDiffKind,
-    TrustOffer, TrustReport, WorkflowFileDiff,
+    self, ItemDiff, ItemId, ItemKind, ItemPrivilege, ItemReport, ItemState, SurfaceDiffEntry,
+    SurfaceDiffKind, TrustOffer, TrustReport, WorkflowFileDiff,
 };
 use rimz::workspace::WorkspaceResolver;
 
@@ -349,6 +349,8 @@ struct ItemReportJson<'a> {
     diff: Option<&'a ItemDiff>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    privilege: Option<&'a ItemPrivilege>,
 }
 
 #[derive(Serialize)]
@@ -405,6 +407,7 @@ fn print_json_report(
             granted_at: item.granted_at.map(|t| t.to_string()),
             diff: item.diff.as_ref(),
             reason: item.reason.as_deref(),
+            privilege: item.privilege.as_ref(),
         })
         .collect();
     render::json_pretty(&ReportJson {
@@ -540,11 +543,255 @@ pub(crate) fn render_items(
         } else {
             writeln!(out, "    {selector}  {state}")?;
         }
+        if let Some(privilege) = &item.privilege {
+            render_item_privilege(out, privilege)?;
+        }
         if let Some(diff) = &item.diff {
             render_item_diff(out, diff, width)?;
         }
     }
     Ok(())
+}
+
+fn render_item_privilege(out: &mut impl Write, privilege: &ItemPrivilege) -> io::Result<()> {
+    match privilege {
+        ItemPrivilege::Profile(profile) => render_profile_privilege(out, "      ", profile),
+        ItemPrivilege::Team { seats, commands } => {
+            for seat in seats {
+                render_team_seat_privilege(out, "      ", seat)?;
+            }
+            for command in commands {
+                writeln!(out, "      command: {}", format_argv(command))?;
+            }
+            Ok(())
+        }
+        ItemPrivilege::Trait { summary } => {
+            writeln!(out, "      {}", rimz::packs::one_line(summary))
+        }
+        ItemPrivilege::Workflow {
+            script,
+            embedded_profiles,
+        } => {
+            writeln!(out, "      script: {}", rimz::packs::one_line(script))?;
+            for embedded in embedded_profiles {
+                let scope = rimz::packs::one_line(&embedded.scope);
+                let name = rimz::packs::one_line(&embedded.name);
+                if let Some(priv_) = &embedded.privilege {
+                    writeln!(out, "      embedded {scope} {name}:")?;
+                    render_profile_privilege(out, "        ", priv_)?;
+                } else if let Some(reason) = &embedded.uncomputed_reason {
+                    writeln!(
+                        out,
+                        "      embedded {scope} {name}: {} — {}",
+                        render::paint(render::palette::warn(), "cannot compute"),
+                        rimz::packs::one_line(reason),
+                    )?;
+                }
+            }
+            Ok(())
+        }
+        ItemPrivilege::Task(task) => {
+            if !task.command.is_empty() {
+                writeln!(out, "      command: {}", format_argv(&task.command))?;
+            } else if task.launch_kind == "workflow" {
+                let target = task
+                    .target
+                    .as_deref()
+                    .map(rimz::packs::one_line)
+                    .unwrap_or_default();
+                let origin = task
+                    .workflow_origin
+                    .as_deref()
+                    .map(rimz::packs::one_line)
+                    .unwrap_or_else(|| "unknown".to_owned());
+                writeln!(out, "      workflow {target} ({origin})")?;
+            } else if task.launch_kind == "deliver" {
+                let target = task
+                    .target
+                    .as_deref()
+                    .map(rimz::packs::one_line)
+                    .unwrap_or_default();
+                writeln!(out, "      deliver to {target}")?;
+            } else {
+                let kind = rimz::packs::one_line(&task.launch_kind);
+                let target = task
+                    .target
+                    .as_deref()
+                    .map(rimz::packs::one_line)
+                    .unwrap_or_default();
+                let tail = format_tail_flags(&task.tail_flags);
+                if tail.is_empty() {
+                    writeln!(out, "      launch {kind} {target}")?;
+                } else {
+                    writeln!(out, "      launch {kind} {target} ({tail})")?;
+                }
+                for seat in &task.seats {
+                    render_team_seat_privilege(out, "        ", seat)?;
+                }
+                for command in &task.commands {
+                    writeln!(out, "        command: {}", format_argv(command))?;
+                }
+            }
+            Ok(())
+        }
+        ItemPrivilege::Lsp { command } => {
+            writeln!(out, "      command: {}", format_argv(command))
+        }
+        ItemPrivilege::Env {
+            agent_kind,
+            env_keys,
+        } => {
+            let kind = rimz::packs::one_line(agent_kind);
+            let keys = env_keys
+                .iter()
+                .map(|k| rimz::packs::one_line(k))
+                .collect::<Vec<_>>()
+                .join(", ");
+            writeln!(out, "      {kind} env keys: {keys}")
+        }
+        ItemPrivilege::Account { provider, account } => {
+            writeln!(
+                out,
+                "      {} account: {}",
+                rimz::packs::one_line(provider),
+                rimz::packs::one_line(account),
+            )
+        }
+        ItemPrivilege::Uncomputed { reason } => {
+            writeln!(
+                out,
+                "      {} — {}",
+                render::paint(render::palette::warn(), "cannot compute"),
+                rimz::packs::one_line(reason),
+            )
+        }
+    }
+}
+
+fn render_team_seat_privilege(
+    out: &mut impl Write,
+    indent: &str,
+    seat: &rimz::trust::TeamSeatPrivilege,
+) -> io::Result<()> {
+    match (&seat.role, &seat.profile) {
+        (Some(role), Some(profile)) => writeln!(
+            out,
+            "{indent}seat {} ({}):",
+            rimz::packs::one_line(role),
+            rimz::packs::one_line(profile),
+        )?,
+        (Some(role), None) => writeln!(out, "{indent}seat {}:", rimz::packs::one_line(role))?,
+        (None, Some(profile)) => {
+            writeln!(out, "{indent}profile {}:", rimz::packs::one_line(profile))?
+        }
+        (None, None) => writeln!(out, "{indent}agent:")?,
+    }
+    let child_indent = format!("{indent}  ");
+    render_profile_privilege(out, &child_indent, &seat.privilege)
+}
+
+fn render_profile_privilege(
+    out: &mut impl Write,
+    indent: &str,
+    profile: &rimz::trust::ProfilePrivilege,
+) -> io::Result<()> {
+    let mode_text = match &profile.recorded_mode {
+        Some(recorded) => format!(
+            "mode {} (recorded {})",
+            rimz::packs::one_line(&profile.mode),
+            rimz::packs::one_line(recorded),
+        ),
+        None => format!("mode {}", rimz::packs::one_line(&profile.mode)),
+    };
+    writeln!(
+        out,
+        "{indent}{mode_text}, isolation {}, kind {}",
+        rimz::packs::one_line(&profile.isolation),
+        rimz::packs::one_line(&profile.agent_kind),
+    )?;
+    if !profile.allowed_tools.is_empty() {
+        let tools = profile
+            .allowed_tools
+            .iter()
+            .map(|tool| rimz::packs::one_line(tool))
+            .collect::<Vec<_>>()
+            .join(", ");
+        writeln!(out, "{indent}allowed-tools: {tools}")?;
+    }
+    if !profile.env_keys.is_empty() {
+        let keys = profile
+            .env_keys
+            .iter()
+            .map(|key| rimz::packs::one_line(key))
+            .collect::<Vec<_>>()
+            .join(", ");
+        writeln!(out, "{indent}env keys: {keys}")?;
+    }
+    for mref in &profile.machine_profiles {
+        let origin_label = match (&mref.origin, &mref.pack) {
+            (rimz::trust::MachineProfileOrigin::Home, _) => {
+                format!("home profile {}", rimz::packs::one_line(&mref.name))
+            }
+            (rimz::trust::MachineProfileOrigin::Pack, Some(pack)) => format!(
+                "pack profile {}:{}",
+                rimz::packs::one_line(pack),
+                rimz::packs::one_line(&mref.name),
+            ),
+            (rimz::trust::MachineProfileOrigin::Pack, None) => {
+                format!("pack profile {}", rimz::packs::one_line(&mref.name))
+            }
+        };
+        let relation = match mref.relation {
+            rimz::trust::MachineProfileRelation::Parent => "parent",
+            rimz::trust::MachineProfileRelation::TeamSeat => "team seat",
+            rimz::trust::MachineProfileRelation::Subagent => "subagent",
+            rimz::trust::MachineProfileRelation::TaskTarget => "task target",
+        };
+        writeln!(
+            out,
+            "{indent}runs as {origin_label} ({relation}, with that profile's powers and env)",
+        )?;
+    }
+    Ok(())
+}
+
+fn format_argv(argv: &[String]) -> String {
+    argv.iter()
+        .map(|arg| rimz::packs::one_line(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn format_tail_flags(flags: &rimz::trust::TaskTailFlags) -> String {
+    let mut parts = Vec::new();
+    if let Some(mode) = &flags.mode {
+        parts.push(format!("--{}", rimz::packs::one_line(mode)));
+    }
+    if let Some(isolation) = &flags.isolation {
+        parts.push(format!("--isolation {}", rimz::packs::one_line(isolation)));
+    }
+    if let Some(account) = &flags.account {
+        parts.push(format!("--account {}", rimz::packs::one_line(account)));
+    }
+    if let Some(harness) = &flags.harness {
+        parts.push(format!("--harness {}", rimz::packs::one_line(harness)));
+    }
+    if let Some(model) = &flags.model {
+        parts.push(format!("--model {}", rimz::packs::one_line(model)));
+    }
+    if let Some(tier) = &flags.tier {
+        parts.push(format!("--tier {}", rimz::packs::one_line(tier)));
+    }
+    if flags.subagent_profile {
+        parts.push("--subagent-profile".to_owned());
+    }
+    if let Some(verify) = &flags.verify {
+        parts.push(format!("--verify {}", rimz::packs::one_line(verify)));
+    }
+    if !flags.passthrough.is_empty() {
+        parts.push(format!("-- {}", format_argv(&flags.passthrough)));
+    }
+    parts.join(", ")
 }
 
 fn render_item_diff(out: &mut impl Write, diff: &ItemDiff, width: usize) -> io::Result<()> {
@@ -1230,6 +1477,7 @@ mod tests {
                 current: "new\x07line\n".to_owned(),
             }),
             reason: None,
+            privilege: None,
             source_path: None,
         };
         let mut out = anstream::StripStream::new(Vec::new());
@@ -1243,5 +1491,121 @@ mod tests {
         );
         assert!(rendered.contains(r"- old\u{1b}[2Jline"), "{rendered}");
         assert!(rendered.contains(r"+ new\u{7}line"), "{rendered}");
+    }
+
+    #[test]
+    fn item_rendering_displays_privilege_details_and_escapes_hostile_strings() {
+        use rimz::trust::{
+            MachineProfileOrigin, MachineProfileRef, MachineProfileRelation, ProfilePrivilege,
+            TaskPrivilege, TaskTailFlags, TeamSeatPrivilege,
+        };
+
+        let items = vec![
+            ItemReport {
+                id: ItemId::new(ItemKind::Agent, "coder"),
+                state: ItemState::New,
+                current_digest: Some("sha256:a".to_owned()),
+                granted_digest: None,
+                granted_at: None,
+                diff: None,
+                reason: None,
+                privilege: Some(ItemPrivilege::Profile(ProfilePrivilege {
+                    agent_kind: "codex".to_owned(),
+                    mode: "yolo".to_owned(),
+                    recorded_mode: Some("auto-approve".to_owned()),
+                    isolation: "host".to_owned(),
+                    allowed_tools: vec!["Bash(\x1b[31mrm)".to_owned()],
+                    env_keys: vec!["HOME_TOKEN".to_owned()],
+                    machine_profiles: vec![MachineProfileRef {
+                        name: "home\x07base".to_owned(),
+                        origin: MachineProfileOrigin::Home,
+                        pack: None,
+                        relation: MachineProfileRelation::Parent,
+                        runs_with_profile_powers_and_env: true,
+                    }],
+                })),
+                source_path: None,
+            },
+            ItemReport {
+                id: ItemId::new(ItemKind::Task, "audit"),
+                state: ItemState::New,
+                current_digest: Some("sha256:b".to_owned()),
+                granted_digest: None,
+                granted_at: None,
+                diff: None,
+                reason: None,
+                privilege: Some(ItemPrivilege::Task(TaskPrivilege {
+                    launch_kind: "agent".to_owned(),
+                    target: Some("crew:auditor".to_owned()),
+                    command: Vec::new(),
+                    commands: Vec::new(),
+                    tail_flags: TaskTailFlags {
+                        mode: Some("yolo".to_owned()),
+                        ..Default::default()
+                    },
+                    seats: vec![TeamSeatPrivilege {
+                        role: None,
+                        profile: Some("crew:auditor".to_owned()),
+                        privilege: ProfilePrivilege {
+                            agent_kind: "claude".to_owned(),
+                            mode: "yolo".to_owned(),
+                            recorded_mode: None,
+                            isolation: "sandbox".to_owned(),
+                            allowed_tools: Vec::new(),
+                            env_keys: vec!["PACK_KEY".to_owned()],
+                            machine_profiles: vec![MachineProfileRef {
+                                name: "auditor".to_owned(),
+                                origin: MachineProfileOrigin::Pack,
+                                pack: Some("crew".to_owned()),
+                                relation: MachineProfileRelation::TaskTarget,
+                                runs_with_profile_powers_and_env: true,
+                            }],
+                        },
+                    }],
+                    workflow_origin: None,
+                })),
+                source_path: None,
+            },
+            ItemReport {
+                id: ItemId::new(ItemKind::Agent, "broken"),
+                state: ItemState::New,
+                current_digest: Some("sha256:c".to_owned()),
+                granted_digest: None,
+                granted_at: None,
+                diff: None,
+                reason: None,
+                privilege: Some(ItemPrivilege::Uncomputed {
+                    reason: "bad\x1b[2Jparent\nline".to_owned(),
+                }),
+                source_path: None,
+            },
+        ];
+
+        let mut out = anstream::StripStream::new(Vec::new());
+        render_items(&mut out, &items, 100).expect("render items");
+        let rendered = String::from_utf8(out.into_inner()).expect("utf-8");
+
+        assert!(!rendered.contains('\x1b'), "{rendered:?}");
+        assert!(!rendered.contains('\x07'), "{rendered:?}");
+        assert!(rendered.contains("mode yolo"), "{rendered}");
+        assert!(rendered.contains("auto-approve"), "{rendered}");
+        assert!(rendered.contains("isolation host"), "{rendered}");
+        assert!(rendered.contains(r"Bash(\u{1b}[31mrm)"), "{rendered}");
+        assert!(rendered.contains("HOME_TOKEN"), "{rendered}");
+        assert!(
+            rendered.contains(r"home profile home\u{7}base")
+                && rendered.contains("with that profile's powers and env"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("pack profile crew:auditor")
+                && rendered.contains("with that profile's powers and env"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("--yolo"), "{rendered}");
+        assert!(
+            rendered.contains(r"cannot compute") && rendered.contains(r"bad\u{1b}[2Jparent\nline"),
+            "{rendered}"
+        );
     }
 }

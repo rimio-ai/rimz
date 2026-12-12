@@ -9,6 +9,7 @@ use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
 
 use super::diff::ItemDiff;
+use super::privilege::ItemPrivilege;
 
 pub(super) const HASH_PREFIX: &str = "sha256:";
 
@@ -363,6 +364,8 @@ pub struct ItemReport {
     pub granted_at: Option<Timestamp>,
     pub diff: Option<ItemDiff>,
     pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub privilege: Option<ItemPrivilege>,
     #[serde(skip)]
     pub source_path: Option<PathBuf>,
 }

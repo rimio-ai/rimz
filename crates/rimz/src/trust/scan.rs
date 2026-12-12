@@ -1188,6 +1188,7 @@ pub(super) fn build_item_reports(
                 granted_at: None,
                 diff: None,
                 reason: None,
+                privilege: None,
                 source_path: source_path.clone(),
             },
             (
@@ -1205,6 +1206,7 @@ pub(super) fn build_item_reports(
                 granted_at: Some(record.granted_at),
                 diff: None,
                 reason: None,
+                privilege: None,
                 source_path: source_path.clone(),
             },
             (
@@ -1222,6 +1224,7 @@ pub(super) fn build_item_reports(
                 granted_at: Some(record.granted_at),
                 diff: Some(diff_item_content(record_path, &record.content, content)?),
                 reason: None,
+                privilege: None,
                 source_path: source_path.clone(),
             },
             (
@@ -1238,6 +1241,7 @@ pub(super) fn build_item_reports(
                 granted_at: record.map(|(_, rec)| rec.granted_at),
                 diff: None,
                 reason: Some(reason.clone()),
+                privilege: None,
                 source_path: source_path.clone(),
             },
             (None, Some((_, record))) => {
@@ -1250,6 +1254,7 @@ pub(super) fn build_item_reports(
                         granted_at: Some(record.granted_at),
                         diff: None,
                         reason: Some(reason.clone()),
+                        privilege: None,
                         source_path: None,
                     }
                 } else {
@@ -1261,6 +1266,7 @@ pub(super) fn build_item_reports(
                         granted_at: Some(record.granted_at),
                         diff: None,
                         reason: None,
+                        privilege: None,
                         source_path: None,
                     }
                 }
