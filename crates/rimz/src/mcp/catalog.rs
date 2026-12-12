@@ -103,7 +103,7 @@ impl Capability {
 
     /// Whether the group's tools start things, which `tasks`, `join`, and `stop` list, await,
     /// and end.
-    pub fn starts_things(self) -> bool {
+    pub(super) fn starts_things(self) -> bool {
         matches!(
             self,
             Self::Shell
@@ -228,7 +228,7 @@ pub struct Tool {
     pub capability: Option<Capability>,
     /// What the tool is for, which the instructions' first line groups the
     /// served tools by.
-    pub purpose: Purpose,
+    pub(super) purpose: Purpose,
     read_only: bool,
     schema: fn() -> Value,
     /// The schema of a data answer; `None` for a tool that answers text.
@@ -240,7 +240,7 @@ pub struct Tool {
 
 impl Tool {
     /// The tool's `tools/list` entry, with its description as `wording` resolves it.
-    pub fn listing(&self, wording: &Wording) -> Value {
+    fn listing(&self, wording: &Wording) -> Value {
         let mut entry = serde_json::json!({
             "name": self.name,
             "description": wording.description(self).text(),
@@ -440,7 +440,7 @@ pub static TOOLS: [Tool; 21] = [
 
 /// What a tool is for, in the order the instructions' first line names them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Purpose {
+pub(super) enum Purpose {
     Code,
     Start,
     Delegate,
@@ -458,7 +458,7 @@ pub enum Purpose {
 
 impl Purpose {
     /// What the tools of this purpose let an agent do, as the first line lists it.
-    pub fn phrase(self) -> &'static str {
+    pub(super) fn phrase(self) -> &'static str {
         match self {
             Self::Code => "read code",
             Self::Start => "wait outside your turn",
@@ -479,7 +479,7 @@ impl Purpose {
 
 /// The tool that loads a guide, answered by the server from the wording it
 /// resolved at its start.
-pub const GUIDE: &str = "guide";
+pub(super) const GUIDE: &str = "guide";
 
 /// Look up any catalog tool by its wire name.
 pub fn find_tool(name: &str) -> Option<&'static Tool> {
@@ -505,7 +505,7 @@ pub fn tools_for(only: &[Capability]) -> impl Iterator<Item = &'static Tool> {
 }
 
 /// The capabilities `only` serves, in group order; empty means all.
-pub fn served_groups(only: &[Capability]) -> Vec<Capability> {
+pub(super) fn served_groups(only: &[Capability]) -> Vec<Capability> {
     Capability::ALL
         .into_iter()
         .filter(|capability| only.is_empty() || only.contains(capability))

@@ -144,7 +144,7 @@ impl Wording {
 
     /// The built-in text, with each file under `dir` that replaces one and
     /// keeps every limit in its place.
-    pub fn read(dir: &Path) -> Self {
+    fn read(dir: &Path) -> Self {
         let mut wording = Self::built_in();
         let mut found = Vec::new();
         let depth = BUILT_IN
@@ -256,7 +256,7 @@ impl Wording {
     }
 
     /// The user's files among the parts of `groups`' instructions.
-    pub fn instruction_paths<'a>(
+    pub(super) fn instruction_paths<'a>(
         &'a self,
         groups: &'a [Capability],
     ) -> impl Iterator<Item = &'a Path> {
@@ -480,7 +480,7 @@ fn misplaced(dir: &Path, relative: &str, path: &Path) -> WordingWarning {
 
 /// Whether `group` has a guide among the built-in files; a replacement
 /// cannot add one.
-pub fn has_guides(group: Capability) -> bool {
+pub(super) fn has_guides(group: Capability) -> bool {
     !guide_names(&[group]).is_empty()
 }
 
