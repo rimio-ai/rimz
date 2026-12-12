@@ -693,7 +693,7 @@ impl PreviewWorker {
         &mut self,
         state: &mut PaletteState,
         now: Instant,
-    ) -> (bool, Option<super::model::PendingLaunch>) {
+    ) -> (bool, Option<super::launch::PendingLaunch>) {
         let completed = {
             let (lock, _) = &*self.shared;
             let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
@@ -1780,6 +1780,7 @@ fn build_blocked_team_view(
         footer: FooterCommand {
             text: format!("$ rimz teams launch {cmd_tail}"),
             prompt: None,
+            muted_suffix: None,
             enabled: false,
         },
         action: None,
@@ -2844,6 +2845,7 @@ fn build_blocked_parse_view(
                 quote_word(&profile.name)
             ),
             prompt: None,
+            muted_suffix: None,
             enabled: false,
         },
         action: None,

@@ -12161,8 +12161,8 @@ fn enter_revalidation_fresh_preview_launches_without_check() {
     match decision {
         RevalidationDecision::Launch(launch) => {
             assert_eq!(
-                launch.args,
-                vec!["agents", "launch", "brainstormer", "--model", "neon"]
+                launch.single_args().unwrap(),
+                &["agents", "launch", "brainstormer", "--model", "neon"]
             );
             assert!(!state.is_checking());
         }
@@ -12182,8 +12182,8 @@ fn enter_revalidation_fresh_preview_launches_without_check() {
     match state.request_launch(t0 + Duration::from_secs(2)) {
         RevalidationDecision::Launch(launch) => {
             assert_eq!(
-                launch.args,
-                vec![
+                launch.single_args().unwrap(),
+                &[
                     "agents",
                     "launch",
                     "brainstormer",
@@ -13737,8 +13737,8 @@ fn work_in_progress_refusal_vs_plain_exit_one_and_actions() {
     match team_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10) {
         KeyOutcome::ResumeLaunch(pending) => {
             assert_eq!(
-                pending.args,
-                vec![
+                pending.single_args().unwrap(),
+                &[
                     "teams".to_owned(),
                     "resume".to_owned(),
                     "forge#stage-file".to_owned()
@@ -13794,8 +13794,8 @@ fn work_in_progress_refusal_vs_plain_exit_one_and_actions() {
     match agent_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10) {
         KeyOutcome::ResumeLaunch(pending) => {
             assert_eq!(
-                pending.args,
-                vec![
+                pending.single_args().unwrap(),
+                &[
                     "agents".to_owned(),
                     "brainstormer".to_owned(),
                     "-w".to_owned(),
@@ -14627,13 +14627,13 @@ fn prompt_editor_multiline_keys_empty_hints_and_footer_cut() {
     );
     let decision = state.request_launch(Instant::now());
     let args = match decision {
-        RevalidationDecision::Launch(pending) => pending.args,
-        RevalidationDecision::Check(_) => {
-            state
-                .fail_revalidation_to_launch()
-                .expect("pending launch after check")
-                .args
-        }
+        RevalidationDecision::Launch(pending) => pending.single_args().unwrap().to_vec(),
+        RevalidationDecision::Check(_) => state
+            .fail_revalidation_to_launch()
+            .expect("pending launch after check")
+            .single_args()
+            .unwrap()
+            .to_vec(),
         RevalidationDecision::Blocked => panic!("valid multi-line prompt must not block launch"),
     };
     assert!(
@@ -15987,7 +15987,32 @@ fn actions_muted_rows_show_verbatim_notices_and_run_nothing() {
                 "reviewer".to_owned(),
             ]))),
             1,
-            "forge#forge runs in the room checkout; rimz teams resume 'forge#forge' reopens it",
+            "forge#forge runs in the room checkout; Continue needs a worktree lane",
+        ),
+        (
+            "lane-other-checkout",
+            actions_test_card(
+                "c3b",
+                30,
+                "@coder",
+                "forge",
+                CardPlace::OtherCheckout {
+                    path: PathBuf::from("/tmp/other"),
+                },
+                Some(CardCohort {
+                    team: "forge".to_owned(),
+                    lane: Some("forge".to_owned()),
+                    live_roles: vec!["coder".to_owned()],
+                    live_ordinals: vec![0],
+                    live_count: 1,
+                }),
+            ),
+            Some(TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec![
+                "coder".to_owned(),
+                "scout".to_owned(),
+            ]))),
+            1,
+            "forge#forge's lane is not a worktree; Continue needs a worktree lane",
         ),
         (
             "checkout-not-published",
@@ -16031,6 +16056,12 @@ fn actions_muted_rows_show_verbatim_notices_and_run_nothing() {
             .unwrap_or_else(|| panic!("{label}: expected alarm notice"));
         assert_eq!(notice.tone, NoticeTone::Alarm, "{label}: notice tone");
         assert_eq!(notice.text, expected_notice, "{label}: verbatim notice");
+        let frame =
+            fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+        assert!(
+            !frame.contains("teams resume"),
+            "{label}: muted row must not suggest teams resume:\n{frame}"
+        );
     }
 }
 
@@ -16073,16 +16104,39 @@ fn actions_continue_builds_exact_argv_and_leaves_repeat_record_untouched() {
         ]))
     ));
     let footer = state.footer_display();
-    assert_eq!(footer.text, "$ rimz teams launch forge -w palette-seams");
+    assert_eq!(
+        footer.text,
+        "$ rimz agents forge.reviewer --continue -w palette-seams"
+    );
+    assert_eq!(footer.muted_suffix, None);
     assert!(footer.enabled);
 
     let outcome = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     let KeyOutcome::ResumeLaunch(pending) = outcome else {
         panic!("expected ResumeLaunch for Continue, got {outcome:?}");
     };
+    let steps = pending
+        .continue_steps()
+        .expect("Continue must yield ContinueSeats plan");
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].seat, "forge.reviewer");
     assert_eq!(
-        pending.args,
-        vec!["teams", "launch", "forge", "-w", "palette-seams"]
+        steps[0].resume_args,
+        crate::cli::agents_cmd::resume_command(
+            "",
+            Some(("forge", "reviewer")),
+            Some("palette-seams")
+        )
+    );
+    assert_eq!(
+        steps[0].fresh_args,
+        vec![
+            "agents",
+            "forge.reviewer",
+            "-w",
+            "palette-seams",
+            "--existing"
+        ]
     );
 
     let tmp = tempfile::tempdir().unwrap();
@@ -16091,12 +16145,16 @@ fn actions_continue_builds_exact_argv_and_leaves_repeat_record_untouched() {
     record_last_launch_if_succeeded(&last_launch, &prior, &LaunchChildOutcome::Success);
 
     state.begin_launch(pending.summary);
-    let mut cmd = std::process::Command::new("sh");
-    cmd.args(["-c", "exit 0"]);
-    let mut running =
-        Some(RunningLaunch::spawn_command_with_record(cmd, pending.args, false).unwrap());
+    let mut running = Some(
+        RunningLaunch::spawn_plan_with_builder(pending.plan, false, |_| {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.args(["-c", "exit 0"]);
+            cmd
+        })
+        .unwrap(),
+    );
     let mut driver = LoopDriver::new(false, std::time::Instant::now());
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while running.is_some() && std::time::Instant::now() < deadline {
         driver.poll_launch(&mut running, &last_launch, &mut state);
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -16107,6 +16165,850 @@ fn actions_continue_builds_exact_argv_and_leaves_repeat_record_untouched() {
         read_last_launch(&last_launch).unwrap(),
         prior,
         "Continue must leave the repeat record untouched"
+    );
+}
+
+#[test]
+fn actions_continue_yields_per_seat_steps_in_definition_order_and_plus_more_footer() {
+    let make_state = |live_roles: Vec<&str>| {
+        let card = actions_test_card(
+            "c2",
+            2,
+            "@coder",
+            "palette-seams",
+            CardPlace::Worktree {
+                name: "palette-seams".to_owned(),
+                path: PathBuf::from("/workspace/worktrees/palette-seams"),
+            },
+            Some(CardCohort {
+                team: "forge".to_owned(),
+                lane: Some("palette-seams".to_owned()),
+                live_roles: live_roles.into_iter().map(str::to_owned).collect(),
+                live_ordinals: vec![0],
+                live_count: 1,
+            }),
+        );
+        let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+        state.refresh(vec![card], true);
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+        assert!(state.apply_team_seat_load(
+            "forge",
+            TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec![
+                "coder".to_owned(),
+                "scout".to_owned(),
+                "reviewer".to_owned(),
+            ]))
+        ));
+        state
+    };
+
+    let mut state = make_state(vec!["coder"]);
+    let footer = state.footer_display();
+    assert_eq!(
+        footer.text,
+        "$ rimz agents forge.scout --continue -w palette-seams"
+    );
+    assert_eq!(footer.muted_suffix.as_deref(), Some("+1 more"));
+    assert!(footer.enabled);
+
+    let config = ThemeConfig::default();
+    let palette = rimz::theme::Palette::resolve(&config, config.effective_theme_mode().depth(true));
+    let accent = crate::cli::render::tui_color(palette.accent());
+    let muted = crate::cli::render::tui_color(palette.muted());
+    let buf_l = fixtures::render_state_buffer(&mut state, 100, 30, false);
+    let footer_row: String = (0..buf_l.area.width)
+        .map(|x| buf_l[(x, 29)].symbol())
+        .collect();
+    let cmd_col = footer_row
+        .find("$ rimz agents forge.scout --continue -w palette-seams")
+        .expect("large footer must show first seat continue command");
+    let more_col = footer_row
+        .find("  +1 more")
+        .expect("large footer must show +1 more suffix");
+    assert!(
+        footer_row.contains("⏎ continue  esc back"),
+        "large footer must keep hints: {footer_row:?}"
+    );
+    let cmd_x = footer_row[..cmd_col].chars().count() as u16;
+    let more_x = footer_row[..more_col + 2].chars().count() as u16;
+    assert_eq!(buf_l[(cmd_x, 29)].fg, accent);
+    assert_eq!(buf_l[(more_x, 29)].fg, muted);
+
+    let buf_s = fixtures::render_state_buffer(&mut state, 60, 16, true);
+    let narrow_footer: String = (0..buf_s.area.width)
+        .map(|x| buf_s[(x, 15)].symbol())
+        .collect();
+    assert!(
+        narrow_footer.contains("+1 more") && narrow_footer.contains("⏎ continue"),
+        "narrow footer must keep +1 more and ⏎ continue: {narrow_footer:?}"
+    );
+
+    let frame_l = fixtures::buffer_text(&buf_l);
+    assert!(
+        frame_l.contains("saved")
+            && frame_l.contains("fresh")
+            && frame_l.contains("own tab")
+            && frame_l.contains("Live seats")
+            && frame_l.contains("no prompt"),
+        "Continue details must explain resume/fresh/tab/live/no-prompt:\n{frame_l}"
+    );
+
+    let KeyOutcome::ResumeLaunch(pending) =
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("expected ResumeLaunch");
+    };
+    let steps = pending.continue_steps().expect("expected ContinueSeats");
+    assert_eq!(steps.len(), 2);
+    for (step, role) in steps.iter().zip(["scout", "reviewer"]) {
+        assert_eq!(step.seat, format!("forge.{role}"));
+        assert_eq!(
+            step.resume_args,
+            crate::cli::agents_cmd::resume_command(
+                "",
+                Some(("forge", role)),
+                Some("palette-seams")
+            )
+        );
+        assert_eq!(
+            step.fresh_args,
+            vec![
+                "agents".to_owned(),
+                format!("forge.{role}"),
+                "-w".to_owned(),
+                "palette-seams".to_owned(),
+                "--existing".to_owned(),
+            ]
+        );
+    }
+
+    let mut leader_closed = make_state(vec!["reviewer"]);
+    let KeyOutcome::ResumeLaunch(leader_pending) =
+        leader_closed.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("expected ResumeLaunch");
+    };
+    let leader_seats: Vec<&str> = leader_pending
+        .continue_steps()
+        .expect("expected ContinueSeats")
+        .iter()
+        .map(|step| step.seat.as_str())
+        .collect();
+    assert_eq!(leader_seats, vec!["forge.coder", "forge.scout"]);
+}
+
+#[test]
+fn continue_launch_runs_second_seat_only_after_first_exits_zero_and_closes_when_all_resume() {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let log_path = tmp.path().join("invocations.log");
+    let started1 = tmp.path().join("started1");
+    let release1 = tmp.path().join("release1");
+    let last_launch = tmp.path().join("last-launch.json");
+    let prior = vec!["agents".to_owned(), "launch".to_owned(), "coder".to_owned()];
+    record_last_launch_if_succeeded(&last_launch, &prior, &LaunchChildOutcome::Success);
+
+    let card = actions_test_card(
+        "c2",
+        2,
+        "@coder",
+        "palette-seams",
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+        },
+        Some(CardCohort {
+            team: "forge".to_owned(),
+            lane: Some("palette-seams".to_owned()),
+            live_roles: vec!["coder".to_owned()],
+            live_ordinals: vec![0],
+            live_count: 1,
+        }),
+    );
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh(vec![card], true);
+    let steps = vec![
+        ContinueSeatStep::new("forge", "scout", "palette-seams"),
+        ContinueSeatStep::new("forge", "reviewer", "palette-seams"),
+    ];
+    state.begin_launch(
+        crate::cli::palette::new_draft::LaunchingSummary::for_continue(
+            "forge".to_owned(),
+            "palette-seams".to_owned(),
+        ),
+    );
+    let log_for_builder = log_path.clone();
+    let started1_for_builder = started1.clone();
+    let release1_for_builder = release1.clone();
+    let mut running = Some(
+        RunningLaunch::spawn_plan_with_builder(
+            LaunchPlan::ContinueSeats(steps),
+            true,
+            move |args| {
+                let mut cmd = Command::new("/bin/sh");
+                let joined = args.join(" ");
+                cmd.env("LOG_PATH", &log_for_builder)
+                    .env("ARGS_LINE", &joined)
+                    .env("STARTED1", &started1_for_builder)
+                    .env("RELEASE1", &release1_for_builder);
+                if joined.contains("forge.scout") {
+                    cmd.args([
+                        "-c",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; \
+                         : > \"$STARTED1\"; \
+                         while [ ! -f \"$RELEASE1\" ]; do sleep 0.01; done; \
+                         exit 0",
+                    ]);
+                } else {
+                    cmd.args([
+                        "-c",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; exit 0",
+                    ]);
+                }
+                cmd
+            },
+        )
+        .expect("spawn continue sequence"),
+    );
+
+    let mut driver = LoopDriver::new(false, Instant::now());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !started1.exists() {
+        assert!(Instant::now() < deadline, "seat 1 never started");
+        driver.poll_launch(&mut running, &last_launch, &mut state);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..8 {
+        driver.poll_launch(&mut running, &last_launch, &mut state);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(running.is_some(), "must stay running while seat 1 is live");
+    assert!(state.is_launching());
+    assert_eq!(
+        std::fs::read_to_string(&log_path)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        vec!["agents forge.scout --continue -w palette-seams"],
+        "seat 2 must not start before seat 1 exits 0"
+    );
+
+    std::fs::write(&release1, b"go").unwrap();
+    while running.is_some() {
+        assert!(Instant::now() < deadline, "continue sequence timed out");
+        driver.poll_launch(&mut running, &last_launch, &mut state);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(state.closed, "all seats resuming must close palette");
+    assert_eq!(
+        std::fs::read_to_string(&log_path)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        vec![
+            "agents forge.scout --continue -w palette-seams",
+            "agents forge.reviewer --continue -w palette-seams",
+        ]
+    );
+    assert_eq!(
+        read_last_launch(&last_launch).unwrap(),
+        prior,
+        "Continue must never overwrite last-launch.json"
+    );
+}
+
+#[test]
+fn continue_launch_falls_back_to_fresh_after_failed_continue_and_stays_open_with_warning() {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let last_launch = tmp.path().join("last-launch.json");
+    let prior = vec!["agents".to_owned(), "launch".to_owned(), "coder".to_owned()];
+    record_last_launch_if_succeeded(&last_launch, &prior, &LaunchChildOutcome::Success);
+
+    let card = actions_test_card(
+        "c2",
+        2,
+        "@coder",
+        "palette-seams",
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+        },
+        Some(CardCohort {
+            team: "forge".to_owned(),
+            lane: Some("palette-seams".to_owned()),
+            live_roles: vec!["coder".to_owned()],
+            live_ordinals: vec![0],
+            live_count: 1,
+        }),
+    );
+
+    let log_one = tmp.path().join("one.log");
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh(vec![card.clone()], true);
+    state.begin_launch(
+        crate::cli::palette::new_draft::LaunchingSummary::for_continue(
+            "forge".to_owned(),
+            "palette-seams".to_owned(),
+        ),
+    );
+    let log_one_b = log_one.clone();
+    let mut running = Some(
+        RunningLaunch::spawn_plan_with_builder(
+            LaunchPlan::ContinueSeats(vec![ContinueSeatStep::new(
+                "forge",
+                "reviewer",
+                "palette-seams",
+            )]),
+            false,
+            move |args| {
+                let mut cmd = Command::new("/bin/sh");
+                let joined = args.join(" ");
+                cmd.env("LOG_PATH", &log_one_b).env("ARGS_LINE", &joined);
+                if args.iter().any(|a| a == "--continue") {
+                    cmd.args([
+                        "-c",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; \
+                         printf 'rimz: warning: stale index\\n  ignored detail\\nerror: nothing to resume for `forge.reviewer`\\n  launch without --continue\\n' >&2; \
+                         exit 1",
+                    ]);
+                } else {
+                    cmd.args([
+                        "-c",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; exit 0",
+                    ]);
+                }
+                cmd
+            },
+        )
+        .expect("spawn single fresh fallback"),
+    );
+    let mut driver = LoopDriver::new(false, Instant::now());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while running.is_some() {
+        assert!(Instant::now() < deadline, "fresh fallback timed out");
+        driver.poll_launch(&mut running, &last_launch, &mut state);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        !state.closed,
+        "fresh fallback must keep palette open on Agents list"
+    );
+    assert_eq!(state.mode(), Mode::Cards);
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "forge.reviewer started fresh: nothing to resume for `forge.reviewer`".to_owned(),
+        })
+    );
+    assert_eq!(
+        std::fs::read_to_string(&log_one)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        vec![
+            "agents forge.reviewer --continue -w palette-seams",
+            "agents forge.reviewer -w palette-seams --existing",
+        ]
+    );
+    assert_eq!(read_last_launch(&last_launch).unwrap(), prior);
+
+    let log_two = tmp.path().join("two.log");
+    let mut multi = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    multi.refresh(vec![card], true);
+    multi.begin_launch(
+        crate::cli::palette::new_draft::LaunchingSummary::for_continue(
+            "forge".to_owned(),
+            "palette-seams".to_owned(),
+        ),
+    );
+    let log_two_b = log_two.clone();
+    let mut running_multi = Some(
+        RunningLaunch::spawn_plan_with_builder(
+            LaunchPlan::ContinueSeats(vec![
+                ContinueSeatStep::new("forge", "scout", "palette-seams"),
+                ContinueSeatStep::new("forge", "reviewer", "palette-seams"),
+            ]),
+            false,
+            move |args| {
+                let mut cmd = Command::new("/bin/sh");
+                let joined = args.join(" ");
+                cmd.env("LOG_PATH", &log_two_b).env("ARGS_LINE", &joined);
+                if args.iter().any(|a| a == "--continue") {
+                    let msg = if joined.contains("forge.scout") {
+                        "error: nothing to resume for scout"
+                    } else {
+                        "error: transcript missing for reviewer"
+                    };
+                    cmd.env("ERR_LINE", msg).args([
+                        "-c",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; \
+                         printf '%s\\n' \"$ERR_LINE\" >&2; exit 1",
+                    ]);
+                } else {
+                    cmd.args([
+                        "-c",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; exit 0",
+                    ]);
+                }
+                cmd
+            },
+        )
+        .expect("spawn multi fresh fallback"),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while running_multi.is_some() {
+        assert!(Instant::now() < deadline, "multi fresh fallback timed out");
+        driver.poll_launch(&mut running_multi, &last_launch, &mut multi);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!multi.closed);
+    assert_eq!(multi.mode(), Mode::Cards);
+    assert_eq!(
+        multi.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "2 seats started fresh".to_owned(),
+        })
+    );
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut multi, 100, 30, true));
+    let details_flat = frame
+        .lines()
+        .filter_map(|line| line.split_once('│').map(|(_, rhs)| rhs.trim()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        details_flat.contains("STARTED FRESH")
+            && details_flat.contains("forge.scout started fresh: nothing to resume for scout")
+            && details_flat
+                .contains("forge.reviewer started fresh: transcript missing for reviewer"),
+        "multi fresh frame must list every fresh seat:\n{frame}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&log_two)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        vec![
+            "agents forge.scout --continue -w palette-seams",
+            "agents forge.scout -w palette-seams --existing",
+            "agents forge.reviewer --continue -w palette-seams",
+            "agents forge.reviewer -w palette-seams --existing",
+        ]
+    );
+}
+
+#[test]
+fn continue_launch_stops_on_failed_fresh_naming_seat_unattempted_count_and_prior_fresh_seats() {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let last_launch = tmp.path().join("last-launch.json");
+    let card = actions_test_card(
+        "c2",
+        2,
+        "@coder",
+        "palette-seams",
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+        },
+        Some(CardCohort {
+            team: "forge".to_owned(),
+            lane: Some("palette-seams".to_owned()),
+            live_roles: vec!["coder".to_owned()],
+            live_ordinals: vec![0],
+            live_count: 1,
+        }),
+    );
+
+    let log_a = tmp.path().join("stop_a.log");
+    let mut state_a = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state_a.refresh(vec![card.clone()], true);
+    state_a.begin_launch(
+        crate::cli::palette::new_draft::LaunchingSummary::for_continue(
+            "forge".to_owned(),
+            "palette-seams".to_owned(),
+        ),
+    );
+    let log_a_b = log_a.clone();
+    let mut running_a = Some(
+        RunningLaunch::spawn_plan_with_builder(
+            LaunchPlan::ContinueSeats(vec![
+                ContinueSeatStep::new("forge", "scout", "palette-seams"),
+                ContinueSeatStep::new("forge", "reviewer", "palette-seams"),
+            ]),
+            false,
+            move |args| {
+                let mut cmd = Command::new("/bin/sh");
+                let joined = args.join(" ");
+                cmd.env("LOG_PATH", &log_a_b).env("ARGS_LINE", &joined);
+                if args.iter().any(|a| a == "--continue") {
+                    cmd.args([
+                        "-c",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; \
+                         printf 'error: nothing to resume\\n' >&2; exit 1",
+                    ]);
+                } else {
+                    cmd.args([
+                        "-c",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; \
+                         printf 'error: worktree locked\\n  held by pid 9\\n' >&2; exit 1",
+                    ]);
+                }
+                cmd
+            },
+        )
+        .expect("spawn stop-on-fresh-failure"),
+    );
+    let mut driver = LoopDriver::new(false, Instant::now());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while running_a.is_some() {
+        assert!(Instant::now() < deadline, "case A timed out");
+        driver.poll_launch(&mut running_a, &last_launch, &mut state_a);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!state_a.closed);
+    assert_eq!(
+        std::fs::read_to_string(&log_a)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        vec![
+            "agents forge.scout --continue -w palette-seams",
+            "agents forge.scout -w palette-seams --existing",
+        ],
+        "remaining seats must not be attempted after fresh failure"
+    );
+    let notice_a = state_a.active_notice().expect("alarm notice expected");
+    assert_eq!(notice_a.tone, NoticeTone::Alarm);
+    assert!(
+        notice_a.text.contains("forge.scout")
+            && notice_a.text.contains("1 seat not attempted")
+            && notice_a.text.contains("worktree locked"),
+        "failure notice must name seat, unattempted count, and last error: {:?}",
+        notice_a.text
+    );
+    let frame_a =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state_a, 100, 30, true));
+    assert!(
+        frame_a.contains("LAUNCH FAILED · exit 1")
+            && frame_a.contains("forge.scout")
+            && frame_a.contains("1 seat not attempted")
+            && frame_a.contains("worktree locked"),
+        "failure frame must render LAUNCH FAILED details:\n{frame_a}"
+    );
+
+    let log_b = tmp.path().join("stop_b.log");
+    let mut state_b = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state_b.refresh(vec![card], true);
+    state_b.begin_launch(
+        crate::cli::palette::new_draft::LaunchingSummary::for_continue(
+            "forge".to_owned(),
+            "palette-seams".to_owned(),
+        ),
+    );
+    let log_b_b = log_b.clone();
+    let mut running_b = Some(
+        RunningLaunch::spawn_plan_with_builder(
+            LaunchPlan::ContinueSeats(vec![
+                ContinueSeatStep::new("forge", "coder", "palette-seams"),
+                ContinueSeatStep::new("forge", "scout", "palette-seams"),
+                ContinueSeatStep::new("forge", "reviewer", "palette-seams"),
+            ]),
+            false,
+            move |args| {
+                let mut cmd = Command::new("/bin/sh");
+                let joined = args.join(" ");
+                cmd.env("LOG_PATH", &log_b_b).env("ARGS_LINE", &joined);
+                if joined.contains("forge.coder") && args.iter().any(|a| a == "--continue") {
+                    cmd.args([
+                        "-c",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; \
+                         printf 'error: nothing to resume for coder\\n' >&2; exit 1",
+                    ]);
+                } else if joined.contains("forge.coder") {
+                    cmd.args([
+                        "-c",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; exit 0",
+                    ]);
+                } else if args.iter().any(|a| a == "--continue") {
+                    cmd.args([
+                        "-c",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; \
+                         printf 'error: nothing to resume for scout\\n' >&2; exit 1",
+                    ]);
+                } else {
+                    cmd.args([
+                        "-c",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; \
+                         printf 'error: tmux session gone\\n' >&2; exit 1",
+                    ]);
+                }
+                cmd
+            },
+        )
+        .expect("spawn fresh-then-failure"),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while running_b.is_some() {
+        assert!(Instant::now() < deadline, "case B timed out");
+        driver.poll_launch(&mut running_b, &last_launch, &mut state_b);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!state_b.closed);
+    assert_eq!(
+        std::fs::read_to_string(&log_b)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        vec![
+            "agents forge.coder --continue -w palette-seams",
+            "agents forge.coder -w palette-seams --existing",
+            "agents forge.scout --continue -w palette-seams",
+            "agents forge.scout -w palette-seams --existing",
+        ],
+        "reviewer must not be attempted after scout failed"
+    );
+    let notice_b = state_b.active_notice().expect("alarm notice expected");
+    assert_eq!(notice_b.tone, NoticeTone::Alarm);
+    assert!(
+        notice_b.text.contains("forge.scout")
+            && notice_b.text.contains("1 seat not attempted")
+            && notice_b.text.contains("tmux session gone"),
+        "unexpected case B notice: {:?}",
+        notice_b.text
+    );
+    let frame_b =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state_b, 100, 30, true));
+    let details_b_flat = frame_b
+        .lines()
+        .filter_map(|line| line.split_once('│').map(|(_, rhs)| rhs.trim()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        details_b_flat.contains("LAUNCH FAILED · exit 1")
+            && details_b_flat.contains("tmux session gone")
+            && details_b_flat.contains("STARTED FRESH")
+            && details_b_flat.contains("forge.coder started fresh: nothing to resume for coder"),
+        "failure after prior fresh seat must still list the fresh seat:\n{frame_b}"
+    );
+}
+
+#[test]
+fn continue_launch_does_not_run_fresh_or_remaining_seats_after_declined_question() {
+    use rimz::launcher::answer_channel::{ChildMessage, LaunchAsk};
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let last_launch = tmp.path().join("last-launch.json");
+    let ask_json = serde_json::to_string(&ChildMessage::Ask(LaunchAsk::UnmanagedCheckout {
+        name: "palette-seams".to_owned(),
+        path: "/workspace/worktrees/palette-seams".to_owned(),
+        text: "worktree is unmanaged".to_owned(),
+    }))
+    .unwrap();
+    let card = actions_test_card(
+        "c2",
+        2,
+        "@coder",
+        "palette-seams",
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+        },
+        Some(CardCohort {
+            team: "forge".to_owned(),
+            lane: Some("palette-seams".to_owned()),
+            live_roles: vec!["coder".to_owned()],
+            live_ordinals: vec![0],
+            live_count: 1,
+        }),
+    );
+
+    let log_a = tmp.path().join("decline_a.log");
+    let mut state_a = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state_a.refresh(vec![card.clone()], true);
+    state_a.begin_launch(
+        crate::cli::palette::new_draft::LaunchingSummary::for_continue(
+            "forge".to_owned(),
+            "palette-seams".to_owned(),
+        ),
+    );
+    let log_a_b = log_a.clone();
+    let ask_a = ask_json.clone();
+    let mut running_a = Some(
+        RunningLaunch::spawn_plan_with_builder(
+            LaunchPlan::ContinueSeats(vec![
+                ContinueSeatStep::new("forge", "scout", "palette-seams"),
+                ContinueSeatStep::new("forge", "reviewer", "palette-seams"),
+            ]),
+            false,
+            move |args| {
+                let mut cmd = Command::new("/bin/bash");
+                let joined = args.join(" ");
+                cmd.env("LOG_PATH", &log_a_b)
+                    .env("ARGS_LINE", &joined)
+                    .env("ASK_JSON", &ask_a)
+                    .args([
+                        "-c",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; \
+                         fd=$RIMZ_LAUNCH_ANSWERS; \
+                         printf '%s\\n' \"$ASK_JSON\" >&\"$fd\"; \
+                         IFS= read -r reply <&\"$fd\"; \
+                         case \"$reply\" in *true*) exit 0 ;; *) exit 4 ;; esac",
+                    ]);
+                cmd
+            },
+        )
+        .expect("spawn decline A"),
+    );
+    let mut driver = LoopDriver::new(false, Instant::now());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while state_a.launch_ask().is_none() {
+        assert!(
+            running_a.is_some(),
+            "decline A exited before asking: {:?}",
+            state_a.active_notice()
+        );
+        assert!(Instant::now() < deadline, "ask A never arrived");
+        driver.poll_launch(&mut running_a, &last_launch, &mut state_a);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        state_a.handle_key(KeyCode::Char('n'), KeyModifiers::NONE, 10),
+        KeyOutcome::AnswerLaunch(false)
+    );
+    if let Some(child) = running_a.as_mut() {
+        child.mark_declining();
+        child.send_answer(false).expect("send false");
+    }
+    while running_a.is_some() {
+        assert!(Instant::now() < deadline, "decline A child timed out");
+        driver.poll_launch(&mut running_a, &last_launch, &mut state_a);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!state_a.closed);
+    assert_eq!(
+        state_a.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "launch aborted; nothing changed".to_owned(),
+        })
+    );
+    assert_eq!(
+        std::fs::read_to_string(&log_a)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        vec!["agents forge.scout --continue -w palette-seams"],
+        "declining a question must not run fresh fallback or remaining seats"
+    );
+
+    let log_b = tmp.path().join("decline_b.log");
+    let mut state_b = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state_b.refresh(vec![card], true);
+    state_b.begin_launch(
+        crate::cli::palette::new_draft::LaunchingSummary::for_continue(
+            "forge".to_owned(),
+            "palette-seams".to_owned(),
+        ),
+    );
+    let log_b_b = log_b.clone();
+    let ask_b = ask_json;
+    let mut running_b = Some(
+        RunningLaunch::spawn_plan_with_builder(
+            LaunchPlan::ContinueSeats(vec![
+                ContinueSeatStep::new("forge", "scout", "palette-seams"),
+                ContinueSeatStep::new("forge", "reviewer", "palette-seams"),
+            ]),
+            false,
+            move |args| {
+                let mut cmd = Command::new("/bin/bash");
+                let joined = args.join(" ");
+                cmd.env("LOG_PATH", &log_b_b)
+                    .env("ARGS_LINE", &joined)
+                    .env("ASK_JSON", &ask_b);
+                if joined.contains("forge.scout") && args.iter().any(|a| a == "--continue") {
+                    cmd.args([
+                        "-c",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; \
+                         printf 'error: nothing to resume for scout\\n' >&2; exit 1",
+                    ]);
+                } else if joined.contains("forge.scout") {
+                    cmd.args([
+                        "-c",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; exit 0",
+                    ]);
+                } else {
+                    cmd.args([
+                        "-c",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; \
+                         fd=$RIMZ_LAUNCH_ANSWERS; \
+                         printf '%s\\n' \"$ASK_JSON\" >&\"$fd\"; \
+                         IFS= read -r reply <&\"$fd\"; \
+                         case \"$reply\" in *true*) exit 0 ;; *) exit 4 ;; esac",
+                    ]);
+                }
+                cmd
+            },
+        )
+        .expect("spawn decline B"),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while state_b.launch_ask().is_none() {
+        assert!(
+            running_b.is_some(),
+            "decline B exited before asking: {:?}",
+            state_b.active_notice()
+        );
+        assert!(Instant::now() < deadline, "ask B never arrived");
+        driver.poll_launch(&mut running_b, &last_launch, &mut state_b);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        state_b.handle_key(KeyCode::Char('n'), KeyModifiers::NONE, 10),
+        KeyOutcome::AnswerLaunch(false)
+    );
+    if let Some(child) = running_b.as_mut() {
+        child.mark_declining();
+        child.send_answer(false).expect("send false");
+    }
+    while running_b.is_some() {
+        assert!(Instant::now() < deadline, "decline B child timed out");
+        driver.poll_launch(&mut running_b, &last_launch, &mut state_b);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!state_b.closed);
+    assert_eq!(
+        std::fs::read_to_string(&log_b)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        vec![
+            "agents forge.scout --continue -w palette-seams",
+            "agents forge.scout -w palette-seams --existing",
+            "agents forge.reviewer --continue -w palette-seams",
+        ],
+        "declining seat 2 must not run seat 2 fresh fallback"
+    );
+    let notice_b = state_b.active_notice().expect("warn notice expected");
+    assert_eq!(notice_b.tone, NoticeTone::Warn);
+    assert!(
+        notice_b.text.contains("launch aborted")
+            && notice_b
+                .text
+                .contains("forge.scout started fresh: nothing to resume for scout"),
+        "declining after prior fresh seat must keep announcing it: {:?}",
+        notice_b.text
     );
 }
 
@@ -16184,8 +17086,8 @@ fn actions_continue_handles_failure_decline_and_refusal_in_cards_mode() {
         );
     };
     assert_eq!(
-        retry.args,
-        vec![
+        retry.single_args().unwrap(),
+        &[
             "teams",
             "launch",
             "forge",
@@ -18155,10 +19057,10 @@ fn seeded_room_checkout_survives_prompt_and_non_where_field_edits() {
     let plan_target = state
         .open_plan_view(Instant::now())
         .expect("plan target while editing prompt");
+    let plan_args = plan_target.launch.single_args().unwrap();
     assert!(
-        !plan_target.launch.args.iter().any(|arg| arg == "wt-a"),
-        "plan opened during prompt edit must keep seeded room checkout: {:?}",
-        plan_target.launch.args
+        !plan_args.iter().any(|arg| arg == "wt-a"),
+        "plan opened during prompt edit must keep seeded room checkout: {plan_args:?}"
     );
     state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
 
@@ -18253,10 +19155,10 @@ fn refusal_retry_fresh_in_new_mode_launches_without_revalidation_stop() {
     let decision = state.request_launch(t0 + Duration::from_secs(60));
     match decision {
         RevalidationDecision::Launch(pending) => {
+            let args = pending.single_args().unwrap();
             assert!(
-                pending.args.iter().any(|arg| arg == "--existing"),
-                "direct retry launch must carry --existing: {:?}",
-                pending.args
+                args.iter().any(|arg| arg == "--existing"),
+                "direct retry launch must carry --existing: {args:?}"
             );
         }
         other => panic!(

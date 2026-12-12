@@ -29,9 +29,9 @@ use super::actions::{
     classify_card_place, extract_card_cohort,
 };
 use super::launch::{
-    LaunchDataState, LaunchSetup, Place, PlaceOption, Profile, RecentDisplay, RecentRow, Team,
-    canonicalize_pin_key, opener_place, recent_display, recent_entry_id, resolve_cwd_path,
-    split_new_query, worktree_flag_text,
+    FreshSeatStart, LaunchDataState, LaunchSetup, PendingLaunch, Place, PlaceOption, Profile,
+    RecentDisplay, RecentRow, Team, canonicalize_pin_key, opener_place, recent_display,
+    recent_entry_id, resolve_cwd_path, split_new_query, worktree_flag_text,
 };
 use super::new_draft::{
     DefaultPlace, DraftBlock, DraftParser, DraftSummary, LaunchingSummary, LaunchingVerb,
@@ -158,6 +158,7 @@ impl Action {
 pub(super) struct FooterCommand {
     pub(super) text: String,
     pub(super) prompt: Option<(String, String)>,
+    pub(super) muted_suffix: Option<String>,
     pub(super) enabled: bool,
 }
 
@@ -170,18 +171,21 @@ impl FooterCommand {
                 return Self {
                     text: format!("{prefix}{}", quote_word(&preview)),
                     prompt: Some((prefix, first_line.to_owned())),
+                    muted_suffix: None,
                     enabled,
                 };
             }
             return Self {
                 text: format!("$ {}", action.command_line()),
                 prompt: Some((prefix, value)),
+                muted_suffix: None,
                 enabled,
             };
         }
         Self {
             text: format!("$ {}", action.command_line()),
             prompt: None,
+            muted_suffix: None,
             enabled,
         }
     }
@@ -309,6 +313,19 @@ pub(super) enum LaunchChildOutcome {
         stderr: String,
     },
     SpawnError(String),
+    ContinueStartedFresh {
+        fresh_starts: Vec<FreshSeatStart>,
+    },
+    ContinueAbortedAfterFresh {
+        fresh_starts: Vec<FreshSeatStart>,
+    },
+    ContinueSeatFailed {
+        seat: String,
+        exit_code: Option<i32>,
+        stderr: String,
+        unattempted: usize,
+        fresh_starts: Vec<FreshSeatStart>,
+    },
 }
 
 impl LaunchChildOutcome {
@@ -333,12 +350,6 @@ impl LaunchChildOutcome {
             },
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PendingLaunch {
-    pub(super) args: Vec<String>,
-    pub(super) summary: LaunchingSummary,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -391,6 +402,28 @@ pub(super) struct LaunchFailure {
     pub(super) exit_code: Option<i32>,
     pub(super) notice: String,
     pub(super) detail: String,
+    pub(super) fresh_starts: Vec<FreshSeatStart>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ContinueFreshReport {
+    pub(super) fresh_starts: Vec<FreshSeatStart>,
+    pub(super) aborted: bool,
+}
+
+impl ContinueFreshReport {
+    pub(super) fn notice_text(&self) -> String {
+        let body = if self.fresh_starts.len() == 1 {
+            self.fresh_starts[0].notice_line()
+        } else {
+            format!("{} seats started fresh", self.fresh_starts.len())
+        };
+        if self.aborted {
+            format!("launch aborted; {body}")
+        } else {
+            body
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -399,6 +432,7 @@ pub(super) enum LaunchExecState {
     Idle,
     Launching(LaunchingStatus),
     Failed(LaunchFailure),
+    StartedFresh(ContinueFreshReport),
 }
 
 fn extract_error_line(stderr: &str) -> Option<String> {
@@ -1583,10 +1617,7 @@ impl PaletteState {
         let key = first_request.key.clone();
         let target = PlanTarget {
             key,
-            launch: PendingLaunch {
-                args: action.args,
-                summary: draft.launch_summary,
-            },
+            launch: PendingLaunch::single(action.args, draft.launch_summary),
             preview_requests: draft.preview_requests,
             model_label,
             spec,
@@ -1762,10 +1793,7 @@ impl PaletteState {
         if action.effect != Effect::Launch {
             return RevalidationDecision::Blocked;
         }
-        let pending = PendingLaunch {
-            args: action.args,
-            summary: draft.launch_summary,
-        };
+        let pending = PendingLaunch::single(action.args, draft.launch_summary);
         if skip_revalidation || draft.preview_requests.is_empty() {
             self.new_warning_ack = None;
             return RevalidationDecision::Launch(pending);
@@ -2013,8 +2041,18 @@ impl PaletteState {
         }
     }
 
+    pub(super) fn continue_fresh_report(&self) -> Option<&ContinueFreshReport> {
+        match &self.launch_exec {
+            LaunchExecState::StartedFresh(report) => Some(report),
+            _ => None,
+        }
+    }
+
     fn has_launch_result(&self) -> bool {
-        matches!(self.launch_exec, LaunchExecState::Failed(_))
+        matches!(
+            self.launch_exec,
+            LaunchExecState::Failed(_) | LaunchExecState::StartedFresh(_)
+        )
     }
 
     #[cfg(test)]
@@ -2098,26 +2136,15 @@ impl PaletteState {
                 self.takeover = None;
                 let summary = extract_failure_notice(exit_code, &stderr);
                 let notice_text = format!("launch failed: {summary}");
-                if self.mode() == Mode::New {
-                    let detail = reorder_failure_stderr(&stderr);
-                    let detail = if detail.is_empty() {
-                        summary.clone()
-                    } else {
-                        detail
-                    };
-                    self.launch_exec = LaunchExecState::Failed(LaunchFailure {
-                        exit_code,
-                        notice: notice_text,
-                        detail,
-                    });
-                    self.notice = None;
-                } else {
-                    self.launch_exec = LaunchExecState::Idle;
-                    self.notice = Some(Notice {
-                        tone: NoticeTone::Alarm,
-                        text: notice_text,
-                    });
-                }
+                let detail = reorder_failure_stderr(&stderr);
+                let detail = if detail.is_empty() { summary } else { detail };
+                self.launch_exec = LaunchExecState::Failed(LaunchFailure {
+                    exit_code,
+                    notice: notice_text,
+                    detail,
+                    fresh_starts: Vec::new(),
+                });
+                self.notice = None;
                 self.history_load_notice = None;
                 self.prompt_history_deleted_notice = None;
                 self.closed = false;
@@ -2131,20 +2158,88 @@ impl PaletteState {
                     trimmed
                 };
                 let notice_text = format!("launch failed: {msg}");
-                if self.mode() == Mode::New {
-                    self.launch_exec = LaunchExecState::Failed(LaunchFailure {
-                        exit_code: None,
-                        notice: notice_text,
-                        detail: msg.to_owned(),
-                    });
-                    self.notice = None;
-                } else {
-                    self.launch_exec = LaunchExecState::Idle;
-                    self.notice = Some(Notice {
-                        tone: NoticeTone::Alarm,
-                        text: notice_text,
-                    });
+                self.launch_exec = LaunchExecState::Failed(LaunchFailure {
+                    exit_code: None,
+                    notice: notice_text,
+                    detail: msg.to_owned(),
+                    fresh_starts: Vec::new(),
+                });
+                self.notice = None;
+                self.history_load_notice = None;
+                self.prompt_history_deleted_notice = None;
+                self.closed = false;
+            }
+            LaunchChildOutcome::ContinueStartedFresh { fresh_starts } => {
+                self.takeover = None;
+                self.launch_exec = LaunchExecState::StartedFresh(ContinueFreshReport {
+                    fresh_starts,
+                    aborted: false,
+                });
+                self.notice = None;
+                self.history_load_notice = None;
+                self.prompt_history_deleted_notice = None;
+                self.closed = false;
+            }
+            LaunchChildOutcome::ContinueAbortedAfterFresh { fresh_starts } => {
+                self.takeover = None;
+                self.launch_exec = LaunchExecState::StartedFresh(ContinueFreshReport {
+                    fresh_starts,
+                    aborted: true,
+                });
+                self.notice = None;
+                self.history_load_notice = None;
+                self.prompt_history_deleted_notice = None;
+                self.closed = false;
+            }
+            LaunchChildOutcome::ContinueSeatFailed {
+                seat,
+                exit_code,
+                stderr,
+                unattempted,
+                fresh_starts,
+            } => {
+                self.takeover = None;
+                let summary = extract_failure_notice(exit_code, &stderr);
+                let mut qualifiers = Vec::new();
+                if unattempted > 0 {
+                    let noun = if unattempted == 1 { "seat" } else { "seats" };
+                    qualifiers.push(format!("{unattempted} {noun} not attempted"));
                 }
+                if !fresh_starts.is_empty() {
+                    if fresh_starts.len() == 1 {
+                        qualifiers.push(format!("{} started fresh", fresh_starts[0].seat));
+                    } else {
+                        qualifiers.push(format!("{} seats started fresh", fresh_starts.len()));
+                    }
+                }
+                let notice_text = if qualifiers.is_empty() {
+                    format!("launch failed on {seat}: {summary}")
+                } else {
+                    format!(
+                        "launch failed on {seat} ({}): {summary}",
+                        qualifiers.join("; ")
+                    )
+                };
+                let reordered = reorder_failure_stderr(&stderr);
+                let stderr_detail = if reordered.is_empty() {
+                    summary
+                } else {
+                    reordered
+                };
+                let header_line = if unattempted > 0 {
+                    let noun = if unattempted == 1 { "seat" } else { "seats" };
+                    format!("{seat} · {unattempted} {noun} not attempted")
+                } else {
+                    seat
+                };
+                let detail = format!("{header_line}\n{stderr_detail}");
+                self.launch_exec = LaunchExecState::Failed(LaunchFailure {
+                    exit_code,
+                    notice: notice_text,
+                    detail,
+                    fresh_starts,
+                });
+                self.notice = None;
                 self.history_load_notice = None;
                 self.prompt_history_deleted_notice = None;
                 self.closed = false;
@@ -3973,10 +4068,10 @@ impl PaletteState {
                         } else {
                             format!("#{worktree_name}")
                         };
-                        KeyOutcome::ResumeLaunch(Box::new(PendingLaunch {
+                        KeyOutcome::ResumeLaunch(Box::new(PendingLaunch::single(
                             args,
-                            summary: LaunchingSummary::for_resume(target, place),
-                        }))
+                            LaunchingSummary::for_resume(target, place),
+                        )))
                     }
                     RefusalOption::RetryFresh {
                         name,
@@ -3988,10 +4083,10 @@ impl PaletteState {
                             }
                             self.close_takeover();
                             let summary = self.retry_fresh_summary(&fallback_args, &name);
-                            return KeyOutcome::ResumeLaunch(Box::new(PendingLaunch {
-                                args: fallback_args,
+                            return KeyOutcome::ResumeLaunch(Box::new(PendingLaunch::single(
+                                fallback_args,
                                 summary,
-                            }));
+                            )));
                         }
                         if self.launch.is_loading() {
                             return KeyOutcome::Continue;
@@ -4058,6 +4153,9 @@ impl PaletteState {
             return;
         };
         self.notice = None;
+        if self.has_launch_result() {
+            self.launch_exec = LaunchExecState::Idle;
+        }
         self.takeover = Some(BodyTakeover::CardActions(Box::new(CardActionsState::open(
             card,
             self.input_mode,
@@ -4750,12 +4848,16 @@ impl PaletteState {
         if let Some(notice) = &self.notice {
             return Some(notice.clone());
         }
-        if self.mode() == Mode::New
-            && let Some(failure) = self.launch_failure()
-        {
+        if let Some(failure) = self.launch_failure() {
             return Some(Notice {
                 tone: NoticeTone::Alarm,
                 text: failure.notice.clone(),
+            });
+        }
+        if let Some(report) = self.continue_fresh_report() {
+            return Some(Notice {
+                tone: NoticeTone::Warn,
+                text: report.notice_text(),
             });
         }
         if self.mode() == Mode::New
@@ -4950,6 +5052,7 @@ impl PaletteState {
             Some(RefusalOption::Back) | None => FooterCommand {
                 text: "nothing to run".to_owned(),
                 prompt: None,
+                muted_suffix: None,
                 enabled: false,
             },
             Some(RefusalOption::Resume { args, .. }) => {
@@ -4992,6 +5095,7 @@ impl PaletteState {
                 FooterCommand {
                     text: format!("$ {}", command_line(fallback_args)),
                     prompt: None,
+                    muted_suffix: None,
                     enabled: true,
                 }
             }
@@ -5018,6 +5122,7 @@ impl PaletteState {
             return FooterCommand {
                 text: plan.target.explain_command_line(),
                 prompt: None,
+                muted_suffix: None,
                 enabled: !plan.is_error(),
             };
         }
@@ -5025,6 +5130,7 @@ impl PaletteState {
             return FooterCommand {
                 text: "nothing to run".to_owned(),
                 prompt: None,
+                muted_suffix: None,
                 enabled: false,
             };
         }
@@ -5036,6 +5142,7 @@ impl PaletteState {
                     return FooterCommand {
                         text: "nothing to run".to_owned(),
                         prompt: None,
+                        muted_suffix: None,
                         enabled: false,
                     };
                 }
@@ -5044,6 +5151,7 @@ impl PaletteState {
                         || FooterCommand {
                             text: "nothing to run".to_owned(),
                             prompt: None,
+                            muted_suffix: None,
                             enabled: false,
                         },
                         |view| view.footer.clone(),
@@ -5058,6 +5166,7 @@ impl PaletteState {
                 || FooterCommand {
                     text: "nothing to run".to_owned(),
                     prompt: None,
+                    muted_suffix: None,
                     enabled: false,
                 },
                 |action| FooterCommand::from_action(action, true),
@@ -5534,10 +5643,15 @@ impl PaletteState {
 
     pub(super) fn selected_action(&self) -> Option<Action> {
         if let Some(plan) = self.plan_view() {
-            return plan.can_launch().then(|| Action {
-                args: plan.target.launch.args.clone(),
-                effect: Effect::Launch,
-            });
+            return plan
+                .can_launch()
+                .then(|| {
+                    plan.target.launch.single_args().map(|args| Action {
+                        args: args.to_vec(),
+                        effect: Effect::Launch,
+                    })
+                })
+                .flatten();
         }
         let entries = self.entries();
         if self.mode() == Mode::New {

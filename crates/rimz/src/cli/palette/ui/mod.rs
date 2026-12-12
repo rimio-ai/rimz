@@ -871,9 +871,19 @@ fn render_footer(
         .prompt
         .as_ref()
         .map(|(prefix, value)| (prefix.as_str(), value.as_str()));
-    let (fitted, hints, right_pad) =
-        fit_footer(&footer.text, prompt, all_hints, usize::from(width));
-    put_str(buf, x + 1, y, x + width, &fitted, cmd_style);
+    let suffix = footer.muted_suffix.as_deref();
+    let suffix_w = suffix.map_or(0, |text| 2 + UnicodeWidthStr::width(text));
+    let show_suffix = suffix_w > 0 && usize::from(width) > suffix_w + 4;
+    let fit_w = if show_suffix {
+        usize::from(width) - suffix_w
+    } else {
+        usize::from(width)
+    };
+    let (fitted, hints, right_pad) = fit_footer(&footer.text, prompt, all_hints, fit_w);
+    let cmd_end = put_str(buf, x + 1, y, x + width, &fitted, cmd_style);
+    if show_suffix && let Some(suffix) = suffix {
+        put_str(buf, cmd_end + 2, y, x + width, suffix, theme.muted());
+    }
     if !hints.is_empty() {
         let hints_w = hints_display_width(&hints);
         let mut hx = x + width - (hints_w + right_pad) as u16;
