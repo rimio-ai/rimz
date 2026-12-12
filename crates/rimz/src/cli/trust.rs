@@ -105,6 +105,11 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
         }
         TrustSubcmd::Revoke => trust::revoke(&workspace.project_root).context("revoking trust")?,
     };
+    let warnings = if matches!(command, TrustSubcmd::Status | TrustSubcmd::Grant { .. }) {
+        collect_project_warnings(&report)
+    } else {
+        Vec::new()
+    };
     let mut stopped_lsp = Vec::new();
     if matches!(command, TrustSubcmd::Revoke) {
         match reconcile_revoked_lsp(&workspace) {
@@ -149,7 +154,7 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
         Err(error) => return Err(error.context("resolving agent folder trust")),
     };
     if !args.json {
-        print_project_report(&report, &stopped_lsp)?;
+        print_project_report(&report, &stopped_lsp, &warnings)?;
     }
     let mut succeeded = true;
     if let TrustSubcmd::Grant { agents, .. } = command {
@@ -216,6 +221,9 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
         }
     };
     if args.json {
+        for warning in &warnings {
+            writeln!(render::err(), "warning: {warning}")?;
+        }
         print_json_report(&report, &rows, &empty_dir, &stopped_lsp)?;
     } else {
         print_agent_report(&rows)?;
@@ -356,6 +364,7 @@ fn print_json_report(
 fn print_project_report(
     report: &TrustReport,
     stopped_lsp: &[rimz::lsp::reconcile::ReconciledBroker],
+    warnings: &[String],
 ) -> Result<()> {
     let mut out = render::out();
     writeln!(
@@ -439,7 +448,41 @@ fn print_project_report(
         report.surface_diff.as_deref(),
         render::terminal_columns(100),
     )?;
+    if !warnings.is_empty() {
+        writeln!(out, "  warnings:")?;
+        for warning in warnings {
+            writeln!(
+                out,
+                "    {} {warning}",
+                render::paint(render::palette::warn(), "!"),
+            )?;
+        }
+    }
     Ok(())
+}
+
+fn collect_project_warnings(report: &TrustReport) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for notice in rimz::config::project_key_notices(&report.project_root) {
+        warnings.push(notice.to_string());
+    }
+    let task_failures = rimz::config::effective::project_task_failures(
+        &report.project_root,
+        &rimz::disk::paths::rimz_home(),
+    );
+    if let Some(detail) = task_failures.load_error {
+        warnings.push(format!("tasks: {detail}"));
+    }
+    for (name, reason) in task_failures.refused_rows {
+        warnings.push(format!(
+            "task `{}` refused: {reason}",
+            rimz::packs::one_line(&name),
+        ));
+    }
+    for file in &report.unreadable_files {
+        warnings.push(file.to_string());
+    }
+    warnings
 }
 
 fn trust_banner(state: TrustState) -> &'static str {
