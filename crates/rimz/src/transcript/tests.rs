@@ -337,6 +337,23 @@ fn bucket_names_align_to_file_day_windows() {
 }
 
 #[test]
+fn bucket_names_clamp_windows_before_timestamp_min() {
+    let first_aligned = Timestamp::from_second(-4_371_584 * 86_400).unwrap();
+    let last_clamped = first_aligned - jiff::SignedDuration::from_secs(1);
+    assert_eq!(bucket_file_name(Timestamp::MIN, 1), "-9999-01-02.jsonl");
+    assert_eq!(bucket_file_name(Timestamp::MIN, 7), "-9999-01-02.jsonl");
+    assert_eq!(bucket_file_name(last_clamped, 7), "-9999-01-02.jsonl");
+    assert_eq!(bucket_file_name(first_aligned, 7), "-9999-01-04.jsonl");
+    assert_eq!(bucket_file_name(Timestamp::MIN, 30), "-9999-01-02.jsonl");
+    assert_eq!(
+        bucket_file_name(ts("1969-12-31T23:59:59Z"), u32::MAX),
+        "-9999-01-02.jsonl"
+    );
+    assert_eq!(bucket_file_name(Timestamp::MAX, 1), "9999-12-30.jsonl");
+    assert_eq!(bucket_file_name(Timestamp::MAX, 7), "9999-12-30.jsonl");
+}
+
+#[test]
 fn chat_entry_round_trips_and_skips_empty_optionals() {
     for kind in [
         TranscriptKind::Prompt,

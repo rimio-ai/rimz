@@ -6,9 +6,12 @@ pub(crate) fn bucket_file_name(at: Timestamp, file_days: u32) -> String {
     const SECONDS_PER_DAY: i64 = 86_400;
     let days = at.as_second().div_euclid(SECONDS_PER_DAY);
     let window = i64::from(file_days.max(1));
-    let start_days = days.div_euclid(window) * window;
-    let start = Timestamp::from_second(start_days * SECONDS_PER_DAY)
-        .expect("day-aligned unix timestamp is valid");
+    let start = days
+        .div_euclid(window)
+        .checked_mul(window)
+        .and_then(|start_days| start_days.checked_mul(SECONDS_PER_DAY))
+        .and_then(|seconds| Timestamp::from_second(seconds).ok())
+        .unwrap_or(Timestamp::MIN);
     format!("{}.jsonl", start.strftime("%Y-%m-%d"))
 }
 
