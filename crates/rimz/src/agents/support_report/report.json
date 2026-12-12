@@ -10910,15 +10910,15 @@
           "applicable": 39
         },
         "live_figures": {
-          "supplied": 7,
+          "supplied": 8,
           "applicable": 15
         },
         "history": {
-          "supplied": 5,
+          "supplied": 8,
           "applicable": 14
         },
         "account": {
-          "supplied": 0,
+          "supplied": 1,
           "applicable": 14
         },
         "asks": {
@@ -11212,6 +11212,11 @@
               "unmet": []
             },
             {
+              "scenario": "outside_rimz_spend",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "parent_parked_child",
               "provenance": "captured",
               "unmet": []
@@ -11258,6 +11263,16 @@
             },
             {
               "scenario": "session_title",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "signed_out",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "spend_project_origin",
               "provenance": "captured",
               "unmet": []
             },
@@ -11511,7 +11526,9 @@
               "state": "untested"
             },
             "live_figures.live_session_cost": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "captured"
             },
             "live_figures.default_window_fill": {
               "state": "unsupported",
@@ -11533,10 +11550,14 @@
               "provenance": "captured"
             },
             "history.stats_outside_rimz": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "outside_rimz_spend",
+              "provenance": "captured"
             },
             "history.spend_project_origin": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "spend_project_origin",
+              "provenance": "captured"
             },
             "history.historical_input_output": {
               "state": "observed",
@@ -11552,7 +11573,9 @@
               "state": "untested"
             },
             "history.model_spend_dollars": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "captured"
             },
             "history.fast_mode_pricing": {
               "state": "untested"
@@ -11579,7 +11602,9 @@
               "state": "untested"
             },
             "account.signed_out_status": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "signed_out",
+              "provenance": "captured"
             },
             "account.five_hour_window": {
               "state": "untested"

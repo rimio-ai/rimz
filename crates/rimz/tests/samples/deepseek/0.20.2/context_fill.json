@@ -3293,7 +3293,8 @@
       },
       "latest_fresh_input_tokens": 9427,
       "latest_output_tokens": 20,
-      "latest_cache_read_tokens": 7936
+      "latest_cache_read_tokens": 7936,
+      "cost_usd_micros": 3235
     },
     {
       "kind": "input",
@@ -3558,7 +3559,8 @@
         "output": 89,
         "cache_write": 0,
         "cache_read": 32256,
-        "display_total": 42738
+        "display_total": 42738,
+        "cost_usd_micros": 3418
       },
       "history_transcript_path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000005/session.v4.jsonl",
       "history_stats": {
@@ -3568,7 +3570,13 @@
         "cache_write": 0,
         "cache_read": 32256,
         "cache_hit_pct": 76,
-        "usd_micros": 0
+        "usd_micros": 3418
+      },
+      "history_models": {
+        "deepseek-flash": {
+          "tokens": 42738,
+          "usd_micros": 3418
+        }
       }
     }
   ]
