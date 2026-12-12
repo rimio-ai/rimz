@@ -684,6 +684,7 @@ pub(super) fn resolve_recent_efforts(
     machine: &MachineConfig,
     effective: Option<&rimz::config::effective::LaunchAgents>,
     room: Option<(&rimz::RuntimePaths, &rimz::StatePaths)>,
+    now: Timestamp,
 ) -> HashMap<CombinationKey, String> {
     let keys: Vec<&CombinationKey> = history
         .pins
@@ -701,7 +702,6 @@ pub(super) fn resolve_recent_efforts(
     let Some(effective) = effective else {
         return HashMap::new();
     };
-    let now = jiff::Timestamp::now();
     let mut out = HashMap::new();
     for key in keys {
         let harness = key.harness().and_then(find_runtime);
