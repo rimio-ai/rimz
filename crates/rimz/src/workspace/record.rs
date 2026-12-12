@@ -90,7 +90,7 @@ struct WorkspaceRecordRead {
     rimz_build: Option<String>,
     #[serde(default)]
     host_pid_ns: Option<String>,
-    #[serde(default, deserialize_with = "read_pins")]
+    #[serde(default)]
     pins: Option<RoomLogins>,
     #[serde(default)]
     logins: Option<serde_json::Value>,
@@ -138,12 +138,6 @@ impl TryFrom<WorkspaceRecordRead> for WorkspaceRecord {
             updated_at: record.updated_at,
         })
     }
-}
-
-fn read_pins<'de, D: serde::Deserializer<'de>>(
-    reader: D,
-) -> std::result::Result<Option<RoomLogins>, D::Error> {
-    RoomLogins::deserialize(reader).map(Some)
 }
 
 fn default_root_class() -> RootClass {
@@ -362,6 +356,33 @@ mod tests {
         explicit_empty["pins"] = serde_json::json!({});
         let record: WorkspaceRecord = serde_json::from_value(explicit_empty).unwrap();
         assert!(serde_json::to_value(record).unwrap().get("pins").is_none());
+    }
+
+    #[test]
+    fn null_pins_falls_back_to_legacy_logins_or_empty() {
+        let with_null_only = serde_json::json!({
+            "workspace_id": "ws_0123456789abcdef01234567",
+            "project_root": "/repo", "session_name": "rimz-repo",
+            "updated_at": "2024-01-01T00:00:00Z",
+            "pins": null
+        });
+        let record: WorkspaceRecord = serde_json::from_value(with_null_only)
+            .expect("null pins without logins must decode as empty");
+        assert!(record.pins.is_empty());
+
+        let with_null_and_logins = serde_json::json!({
+            "workspace_id": "ws_0123456789abcdef01234567",
+            "project_root": "/repo", "session_name": "rimz-repo",
+            "updated_at": "2024-01-01T00:00:00Z",
+            "pins": null,
+            "logins": {"claude": "default", "codex": "work"}
+        });
+        let record: WorkspaceRecord = serde_json::from_value(with_null_and_logins)
+            .expect("null pins with legacy logins must fall back to logins");
+        assert_eq!(
+            serde_json::to_value(record).unwrap()["pins"],
+            serde_json::json!({"codex": "work"})
+        );
     }
 
     #[test]
