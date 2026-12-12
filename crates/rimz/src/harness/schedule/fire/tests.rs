@@ -2086,6 +2086,56 @@ fn backlog_backstop_read_failure_without_prior_state_is_also_paced() {
     );
 }
 
+#[test]
+fn settle_pace_covers_empty_open_fire_checks() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = StatePaths::for_project_root(root.path()).unwrap();
+    let runtime = RuntimePaths::for_state(&paths).unwrap();
+    let mut checks = 0;
+    let mut spawns = 0;
+    for (seconds, open) in [(100, false), (159, false), (160, true), (219, true)] {
+        spawn_settle_with(
+            &runtime,
+            Timestamp::from_second(seconds).unwrap(),
+            || {
+                checks += 1;
+                open
+            },
+            || {
+                spawns += 1;
+            },
+        );
+    }
+    assert_eq!(
+        (checks, spawns),
+        (2, 1),
+        "empty checks and spawns must both wait WORKFLOW_TICK_SECS"
+    );
+
+    let blocked_root = tempfile::tempdir().unwrap();
+    let blocked_paths = StatePaths::for_project_root(blocked_root.path()).unwrap();
+    let blocked_runtime = RuntimePaths::for_state(&blocked_paths).unwrap();
+    std::fs::create_dir_all(blocked_runtime.lane_path("loop-settle.json")).unwrap();
+    let mut blocked_checks = 0;
+    let mut blocked_spawns = 0;
+    spawn_settle_with(
+        &blocked_runtime,
+        Timestamp::from_second(100).unwrap(),
+        || {
+            blocked_checks += 1;
+            true
+        },
+        || {
+            blocked_spawns += 1;
+        },
+    );
+    assert_eq!(
+        (blocked_checks, blocked_spawns),
+        (0, 0),
+        "pace write failure must skip both open-fire evaluation and spawn"
+    );
+}
+
 fn loaded(entry: TaskEntry) -> LoadedTask {
     LoadedTask::new(NAME, entry, TaskSource::Config)
 }
