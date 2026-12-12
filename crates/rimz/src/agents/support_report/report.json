@@ -5707,7 +5707,7 @@
       ],
       "progress": {
         "state": {
-          "supplied": 16,
+          "supplied": 17,
           "applicable": 39
         },
         "live_figures": {
@@ -5929,7 +5929,32 @@
               "unmet": []
             },
             {
+              "scenario": "background_script",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "background_shells",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "child_compaction",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "child_lifecycle_states",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "child_permission",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "child_question",
               "provenance": "captured",
               "unmet": []
             },
@@ -5949,12 +5974,32 @@
               "unmet": []
             },
             {
+              "scenario": "conversation_rewind",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "denial_vs_interrupt",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "edit_permission",
               "provenance": "captured",
               "unmet": []
             },
             {
               "scenario": "fresh_clear",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "interrupted_subagent",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "lapsed_subscription",
               "provenance": "captured",
               "unmet": []
             },
@@ -5994,12 +6039,27 @@
               "unmet": []
             },
             {
+              "scenario": "parent_parked_child",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "parked_keeps_ask",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "permission_waiting",
               "provenance": "captured",
               "unmet": []
             },
             {
               "scenario": "plan_approval",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "pre_tool_progress",
               "provenance": "captured",
               "unmet": []
             },
@@ -6024,6 +6084,16 @@
               "unmet": []
             },
             {
+              "scenario": "spend_project_origin",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "tool_loop",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "tool_progress",
               "provenance": "captured",
               "unmet": []
@@ -6039,7 +6109,17 @@
               "unmet": []
             },
             {
+              "scenario": "turn_limit",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "turn_starts",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "unrelated_tool_wait",
               "provenance": "captured",
               "unmet": []
             }
@@ -6143,7 +6223,9 @@
               "state": "untested"
             },
             "state.rewind_updates_card": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "conversation_rewind",
+              "provenance": "captured"
             },
             "state.model_live_switches": {
               "state": "observed",
