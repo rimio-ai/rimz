@@ -278,6 +278,7 @@ Paths that signal or close agents thaw before they act:
 
 - The process sweep (`crates/rimz/src/mux/recovery.rs::sweep_orphan_processes`) thaws the workspace's scopes before it selects targets, and thaws each target's own scope before its SIGTERM.
 - A supervised child (`crates/rimz/src/child_process.rs::SupervisedChild::signal_term`) thaws its own scope before SIGTERM.
+- Direct process termination (`crates/rimz/src/child_process.rs::signal_process_term`) thaws a live process's scope before SIGTERM.
 - The exec wrapper's provider child (`crates/rimz/src/cli/agents_cmd/exec/supervisor.rs::ProviderChild::signal_term_unix`) thaws its own scope before SIGTERM.
 - Daemon content child teardown (`crates/rimz/src/daemon_content.rs::stop_child_tree`) thaws a live child's scope before SIGTERM.
 - Pane closes wake through the callers in the [synchronous wake table](#synchronous-wake).

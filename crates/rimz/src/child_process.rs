@@ -293,7 +293,7 @@ fn signal_term_with_scope(
     if let Some(scope) = scope
         && let Err(error) = crate::proc::cgroup::thaw(&scope)
     {
-        tracing::warn!(pid, %error, "could not thaw supervised child before SIGTERM");
+        tracing::warn!(pid, %error, "could not thaw process before SIGTERM");
     }
     signal(pid);
 }
@@ -441,10 +441,24 @@ fn signal_child(pid: u32, signal: ChildSignal) {
 }
 
 pub fn signal_process_term(pid: u32, expected_start: Option<&str>) -> bool {
-    if crate::proc::process_liveness(pid, expected_start) != crate::proc::ProcessLiveness::Live {
+    signal_process_term_with(
+        pid,
+        crate::proc::process_liveness(pid, expected_start),
+        crate::proc::cgroup::scope_of,
+        |pid| signal_child(pid, ChildSignal::Term),
+    )
+}
+
+fn signal_process_term_with(
+    pid: u32,
+    liveness: crate::proc::ProcessLiveness,
+    scope_of: impl FnOnce(u32) -> Option<crate::proc::cgroup::ScopePath>,
+    signal: impl FnOnce(u32),
+) -> bool {
+    if liveness != crate::proc::ProcessLiveness::Live {
         return false;
     }
-    signal_child(pid, ChildSignal::Term);
+    signal_term_with_scope(pid, scope_of(pid), signal);
     true
 }
 
