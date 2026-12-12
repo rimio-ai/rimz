@@ -378,6 +378,25 @@ mod tests {
         assert!(turn_openers(&paths, &kind, &agent_id, &[]).is_ok_and(|o| o.is_empty()));
     }
 
+    #[test]
+    fn turn_openers_handles_timestamp_min_without_panicking() {
+        let (_dir, paths) = paths();
+        let (kind, agent_id) = agent();
+        let entry = TranscriptEntry::new(
+            Timestamp::MIN,
+            kind.clone(),
+            agent_id.clone(),
+            TranscriptKind::Prompt,
+            "earliest".to_owned(),
+        );
+        crate::transcript::append(&paths, &entry).unwrap();
+
+        let openers = turn_openers(&paths, &kind, &agent_id, &[(Timestamp::MIN, "earliest")])
+            .expect("turn openers at Timestamp::MIN");
+
+        assert_eq!(openers, [Some(entry)]);
+    }
+
     fn at(seconds: i64) -> Timestamp {
         Timestamp::from_second(seconds).expect("timestamp")
     }
