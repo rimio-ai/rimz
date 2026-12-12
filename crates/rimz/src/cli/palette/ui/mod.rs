@@ -330,7 +330,7 @@ pub(super) fn render(
     } else if state.prompt_history().is_some() {
         let (entries_hist, now) = state
             .launch_setup()
-            .map(|setup| (setup.prompt_history.clone(), setup.now))
+            .map(|setup| (setup.prompt_history.clone(), setup.now()))
             .unwrap_or_else(|| (Vec::new(), jiff::Timestamp::UNIX_EPOCH));
         if let Some(history) = state.prompt_history_mut() {
             super::prompt_editor::render_prompt_history(

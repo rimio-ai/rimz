@@ -488,7 +488,7 @@ fn render_prompt_history_details(
     let Some(entry) = state.selected_prompt_history_entry() else {
         return;
     };
-    let header = prompt_history_summary(entry, setup.now);
+    let header = prompt_history_summary(entry, setup.now());
     cur.text_line(buf, &header, theme.muted());
     cur.rule(buf, theme);
     if cur.y >= cur.bottom {
@@ -749,7 +749,7 @@ fn render_new_details(
             cur.text_line(buf, &counts, theme.muted());
             let last = format!(
                 "last {}",
-                rimz::theme::fmt::rel_age(stats.last_used, setup.now)
+                rimz::theme::fmt::rel_age(stats.last_used, setup.now())
             );
             cur.text_line(buf, &last, theme.muted());
         } else {
@@ -1042,7 +1042,7 @@ pub(super) fn render_strip(
         if let Some(entry) = state.selected_prompt_history_entry()
             && let Some(setup) = state.launch_setup()
         {
-            let summary = prompt_history_summary(entry, setup.now);
+            let summary = prompt_history_summary(entry, setup.now());
             put_truncated(
                 buf,
                 area.x + 1,

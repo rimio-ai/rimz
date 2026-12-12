@@ -313,7 +313,7 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
                         row,
                         profile,
                         display,
-                        now: setup.now,
+                        now: setup.now(),
                         has_any_stats,
                         highlight: entry.highlight.as_ref(),
                     },

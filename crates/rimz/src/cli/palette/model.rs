@@ -2047,7 +2047,7 @@ impl PaletteState {
             let now_ts = self
                 .launch
                 .ready()
-                .map_or_else(jiff::Timestamp::now, |setup| setup.now);
+                .map_or_else(jiff::Timestamp::now, |setup| setup.now());
             let any_refused = check.expected_seats.iter().any(|seat| {
                 matches!(
                     check.collected_seats.get(seat),
@@ -2091,7 +2091,7 @@ impl PaletteState {
         let now_ts = self
             .launch
             .ready()
-            .map_or_else(jiff::Timestamp::now, |setup| setup.now);
+            .map_or_else(jiff::Timestamp::now, |setup| setup.now());
         match &result.outcome {
             PreviewOutcome::Resolved(preview) => {
                 if let Some(unseen) = first_unseen_warning(&preview.warnings, &check.shown_warnings)
