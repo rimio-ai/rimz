@@ -1,6 +1,6 @@
 //! Window aggregation, scoped tallies, and cross-file deduplication for spending walks.
 
-use std::collections::{BTreeMap, HashMap, HashSet, hash_map::DefaultHasher};
+use std::collections::{BTreeMap, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -14,13 +14,10 @@ use crate::agents::definition::ThreadKey;
 use super::cache::{CachedEntry, FileCacheEntry, SpendingDiskCache, is_zero};
 use super::user_input::UserInputRecord;
 use super::{
-    CachedScopedSpending, ChartSpend, ModelTally, RoleTallies, ScopedSpending, SpendingFile,
-    SpendingWalkResult,
+    CachedScopedSpending, ChartSpend, FastHashMap, FastHashSet, ModelTally, RoleTallies,
+    ScopedSpending, SpendingFile, SpendingWalkResult,
 };
 use crate::ids::LoginKey;
-
-type FastHashMap<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
-type FastHashSet<K> = HashSet<K, foldhash::fast::RandomState>;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SpendWindow {

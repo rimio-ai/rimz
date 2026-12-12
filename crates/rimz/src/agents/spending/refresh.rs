@@ -22,11 +22,10 @@ use super::cache::{
     CachedEntry, FileCacheEntry, SpendCursor, SpendParse, SpendUpdate, SpendingDiskCache,
     compact_spending_cache,
 };
-use super::{SpendProgress, WalkStats};
+use super::{FastHashMap, SpendProgress, WalkStats};
 
 const MAX_SPENDING_PARSE_WORKERS: usize = 8;
 
-type FastHashMap<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
 type BeforeCompact<'a> =
     dyn FnMut(&mut SpendingDiskCache, &[&SpendingFile], &[&SpendingFile], &[(LoginKey, u64)]) + 'a;
 
@@ -79,20 +78,19 @@ pub(crate) fn refresh_spending_cache(
             path: file,
             ..
         } = spending_file;
-        let key = file.to_string_lossy().into_owned();
-        let entry = cache.files.get(&key);
+        let key = file.to_string_lossy();
+        let entry = cache.files.get(key.as_ref());
         if let Some(stat) = adapter.transcript_stat(file) {
-            let override_origin = origin_overrides
-                .get(file)
-                .and_then(|origin| normalized_absolute_path(origin));
-            let prior_origin = entry.and_then(|entry| entry.origin_path.clone());
-            let parse_origin = override_origin.or(prior_origin);
             let heals = entry.is_some_and(|entry| {
                 has_healed_unknown(entry, prices, now_secs)
                     || !pricing_checks.is_current(adapter, &entry.cursor)
             });
             match refresh_decision(entry, stat, heals, now_secs) {
                 RefreshDecision::Parse { resume } => {
+                    let parse_origin = origin_overrides
+                        .get(file)
+                        .and_then(|origin| normalized_absolute_path(origin))
+                        .or_else(|| entry.and_then(|entry| entry.origin_path.clone()));
                     stats.parse_jobs = stats.parse_jobs.saturating_add(1);
                     stats.parse_bytes = stats.parse_bytes.saturating_add(
                         resume
@@ -103,7 +101,7 @@ pub(crate) fn refresh_spending_cache(
                     jobs.push(SpendingParseJob {
                         adapter,
                         file,
-                        key,
+                        key: key.into_owned(),
                         stat,
                         resume,
                         parse_origin,
@@ -112,9 +110,11 @@ pub(crate) fn refresh_spending_cache(
                     continue;
                 }
                 RefreshDecision::Unchanged => {
-                    if let Some(origin) = parse_origin.as_deref()
-                        && let Some(entry) = cache.files.get_mut(&key)
-                        && stamp_file_origin(entry, origin)
+                    if let Some(origin) = origin_overrides
+                        .get(file)
+                        .and_then(|origin| normalized_absolute_path(origin))
+                        && let Some(entry) = cache.files.get_mut(key.as_ref())
+                        && stamp_file_origin(entry, &origin)
                     {
                         cache.mark_changed();
                     }
@@ -492,8 +492,8 @@ pub fn recorded_unknown_models(
 ) -> BTreeSet<String> {
     let mut unknowns = BTreeSet::new();
     for SpendingFile { path: file, .. } in files {
-        let key = file.to_string_lossy().into_owned();
-        if let Some(entry) = cache.files.get(&key) {
+        let key = file.to_string_lossy();
+        if let Some(entry) = cache.files.get(key.as_ref()) {
             unknowns.extend(
                 entry
                     .unknown_models
