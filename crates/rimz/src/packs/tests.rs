@@ -540,9 +540,9 @@ fn installed_set_is_ordered_lexical_and_live() {
     );
     assert!(resolved.problems.is_empty(), "{resolved:?}");
     assert_eq!(resolved.packs[1].root, home.join("packs/linked/inside"));
-    assert_eq!(resolved.packs[1].source, source.to_str().unwrap());
-    assert!(resolved.packs[1].linked);
-    assert_eq!(resolved.packs[1].entry, "linked");
+    assert_eq!(resolved.record.sources[0].source, source.to_str().unwrap());
+    assert!(resolved.record.sources[0].linked);
+    assert_eq!(resolved.record.sources[0].entry, "linked");
     write(
         &source.join("rimz-packs.toml"),
         "[[pack]]\nname = 'crew'\ndescription = 'Edited live'\npath = '.'\n[[pack]]\nname = 'new'\ndescription = 'Not installed'\npath = 'inside'\n",
@@ -706,7 +706,7 @@ fn install_links_canonical_sources_replaces_orphans_and_suffixes_entries() {
     assert!(installed.is_ok(), "{installed:?}");
     let installed = installed.unwrap();
     assert_eq!(installed.status, InstallStatus::Installed);
-    assert_eq!(installed.entry, "crew-repo");
+    assert_eq!(Record::read(&home).unwrap().sources[0].entry, "crew-repo");
     assert_eq!(installed.added, [name("crew")]);
     assert_eq!(
         fs::read_link(home.join("packs/crew-repo")).unwrap(),
@@ -716,8 +716,8 @@ fn install_links_canonical_sources_replaces_orphans_and_suffixes_entries() {
         install(&home, &first).unwrap().status,
         InstallStatus::UpToDate
     );
-    let installed = install(&home, &second).unwrap();
-    assert_eq!(installed.entry, "crew-repo-2");
+    install(&home, &second).unwrap();
+    assert_eq!(Record::read(&home).unwrap().sources[1].entry, "crew-repo-2");
     assert_eq!(resolve(&home).packs.len(), 2);
     fs::remove_file(home.join("packs/crew-repo")).unwrap();
     fs::create_dir(home.join("packs/crew-repo")).unwrap();
@@ -818,10 +818,11 @@ fn remove_drops_only_the_named_pack_then_unlinks_without_touching_the_source() {
     let removed = removed.unwrap();
     assert_eq!(removed.pack, name("crew"));
     assert_eq!(removed.source, source.to_str().unwrap());
-    assert!(removed.removed_entry.is_none());
+    assert_eq!(Record::read(&home).unwrap().sources[0].entry, "source");
     assert!(home.join("packs/source").is_symlink());
     let removed = remove(&home, &name("tools")).unwrap();
-    assert_eq!(removed.removed_entry, Some(home.join("packs/source")));
+    assert!(removed.cleanup_warning.is_none());
+    assert!(fs::symlink_metadata(home.join("packs/source")).is_err());
     assert_eq!(Record::read(&home).unwrap(), Record::default());
     assert!(!home.join("packs/source").is_symlink());
     assert!(source.join("rimz-packs.toml").is_file());
@@ -846,7 +847,7 @@ fn remove_commits_the_record_before_entry_cleanup() {
         "committed removal must return its receipt: {result:?}"
     );
     let result = result.unwrap();
-    assert!(result.removed_entry.is_none());
+    assert!(home.join("packs/source").is_dir());
     let warning = result.cleanup_warning.unwrap();
     assert_eq!(warning.path, home.join("packs/source"));
     assert!(warning.message.contains("ignored"), "{warning}");

@@ -167,7 +167,7 @@ fn start_records_an_unsupported_pack_version_and_keeps_its_profiles() {
     let manifest = env
         .agents_home()
         .join("packs")
-        .join(&packs.packs[0].entry)
+        .join(&packs.record.sources[0].entry)
         .join("rimz-packs.toml");
     assert_skipped(&env, &stderr, &manifest.display().to_string(), "<0.0.1");
     assert!(

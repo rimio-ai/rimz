@@ -88,9 +88,9 @@ fn removal_survives_broken_git_maintenance_and_reports_the_warning() {
         assert_eq!(Record::read(home).unwrap(), Record::default());
         assert!(checkout.is_dir());
         if missing_commit {
-            assert_eq!(outcome.removed_entry, Some(entry));
+            assert!(fs::symlink_metadata(&entry).is_err());
         } else {
-            assert!(outcome.removed_entry.is_none());
+            assert!(entry.is_dir());
             assert!(entry.join("unexpected").is_file());
             let warning = &outcome.cleanup_warning.as_ref().unwrap().message;
             assert!(
