@@ -452,6 +452,27 @@ impl AgentContext {
         }
         self.settle
     }
+
+    pub fn post_compaction_estimate_reading(&self) -> Option<reading::ContextReading> {
+        self.tokens
+            .as_ref()
+            .and_then(AgentTokenUsage::reading)
+            .filter(|reading| reading.is_estimate())
+            .or_else(|| {
+                self.post_compaction_tokens.map(|tokens| {
+                    reading::ContextReading::post_compaction_estimate(
+                        reading::Occupancy::tokens(tokens),
+                        self.observed_at,
+                    )
+                })
+            })
+    }
+
+    pub fn set_reading_observed_at(&mut self, observed_at: Timestamp) {
+        if let Some(tokens) = self.tokens.as_mut() {
+            tokens.set_reading_observed_at(observed_at);
+        }
+    }
 }
 
 /// What an out-of-band context refresh is handed to work from. The caller has
@@ -589,8 +610,22 @@ impl LocalContextPatch {
         }
     }
 
-    /// Apply adapter-owned policy without consulting provider identity.
-    pub(super) fn apply(mut self, context: &mut AgentContext, definition: &AgentSpec) {
+    #[cfg(test)]
+    pub(super) fn apply(self, context: &mut AgentContext, definition: &AgentSpec) {
+        let prior_reading_at = context
+            .tokens
+            .as_ref()
+            .and_then(|tokens| tokens.reading_observed_at);
+        self.apply_at(context, definition, context.observed_at, prior_reading_at);
+    }
+
+    pub(super) fn apply_at(
+        mut self,
+        context: &mut AgentContext,
+        definition: &AgentSpec,
+        observed_at: Timestamp,
+        prior_reading_at: Option<Timestamp>,
+    ) {
         if self.markers_advance {
             if let FieldPatch::Set(error) = &self.turn_error
                 && context
@@ -628,6 +663,9 @@ impl LocalContextPatch {
         self.tokens.apply(
             &mut context.tokens,
             prior_tokens.as_ref(),
+            definition.kind,
+            observed_at,
+            prior_reading_at,
             model_changed,
             definition.default_context_window,
             prior_model_id.as_deref(),
@@ -671,10 +709,14 @@ impl LocalTokenPatch {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply(
         self,
         target: &mut Option<AgentTokenUsage>,
         prior: Option<&AgentTokenUsage>,
+        kind: &str,
+        observed_at: Timestamp,
+        prior_reading_at: Option<Timestamp>,
         model_changed: bool,
         default_context_window: Option<u64>,
         prior_model_id: Option<&str>,
@@ -683,7 +725,23 @@ impl LocalTokenPatch {
         match self {
             Self::Keep => (),
             Self::PreserveEstablished(mut incoming) => {
-                preserve_established_tokens(prior, &mut incoming);
+                let incoming_is_fresh_sentinel =
+                    incoming.as_ref().is_some_and(inferred_fresh_tokens);
+                if let Some(tokens) = incoming.as_mut() {
+                    let reading = reading::normalize_tokens_with_shim(
+                        kind,
+                        reading::ReadingChannel::Local,
+                        tokens,
+                        observed_at,
+                    );
+                    if let (Some(prior_tokens), Some(prior_at), Some(reading)) =
+                        (prior, prior_reading_at, reading)
+                        && reading.observed_at() < prior_at
+                    {
+                        tokens.copy_reading_from(prior_tokens);
+                    }
+                }
+                preserve_established_tokens(prior, &mut incoming, incoming_is_fresh_sentinel);
                 preserve_cached_context_window(
                     prior,
                     default_context_window,
@@ -694,6 +752,20 @@ impl LocalTokenPatch {
                 *target = incoming;
             }
             Self::ReplaceCurrentPreservingSession(mut incoming) => {
+                if let Some(tokens) = incoming.as_mut() {
+                    let reading = reading::normalize_tokens_with_shim(
+                        kind,
+                        reading::ReadingChannel::Local,
+                        tokens,
+                        observed_at,
+                    );
+                    if let (Some(prior_tokens), Some(prior_at), Some(reading)) =
+                        (prior, prior_reading_at, reading)
+                        && reading.observed_at() < prior_at
+                    {
+                        tokens.copy_reading_from(prior_tokens);
+                    }
+                }
                 replace_current_preserving_session(prior, &mut incoming, model_changed);
                 *target = incoming;
             }
@@ -711,10 +783,7 @@ fn replace_current_preserving_session(
     };
     let Some(incoming) = incoming.as_mut() else {
         let mut preserved = prior.clone();
-        preserved.used_percentage = None;
-        preserved.remaining_percentage = None;
-        preserved.current_context_tokens = None;
-        preserved.current_usage = None;
+        preserved.clear_reading();
         if model_changed {
             preserved.context_window_size = None;
         }
@@ -758,6 +827,7 @@ fn monotonic_count(prior: Option<u64>, incoming: Option<u64>) -> Option<u64> {
 fn preserve_established_tokens(
     prior: Option<&AgentTokenUsage>,
     refresh: &mut Option<AgentTokenUsage>,
+    incoming_is_fresh_sentinel: bool,
 ) {
     let Some(prior) =
         prior.filter(|tokens| established_token_usage(tokens) || tokens.session_usage.is_some())
@@ -769,7 +839,7 @@ fn preserve_established_tokens(
         .and_then(|tokens| tokens.session_usage.clone());
     match refresh {
         None => *refresh = Some(prior.clone()),
-        Some(tokens) if inferred_fresh_tokens(tokens) => *tokens = prior.clone(),
+        Some(tokens) if incoming_is_fresh_sentinel => *tokens = prior.clone(),
         Some(tokens)
             if no_occupancy(tokens)
                 && (established_token_usage(prior) || tokens.context_window_size.is_none()) =>
@@ -789,21 +859,14 @@ fn preserve_established_tokens(
 }
 
 fn no_occupancy(tokens: &AgentTokenUsage) -> bool {
-    tokens.used_percentage.is_none()
-        && tokens.remaining_percentage.is_none()
-        && tokens.current_context_tokens.is_none()
-        && tokens.current_usage.is_none()
+    !tokens.has_reading() && tokens.remaining_percentage.is_none()
 }
 
 fn established_token_usage(tokens: &AgentTokenUsage) -> bool {
-    tokens.used_percentage.is_some_and(|pct| pct > 0)
-        || tokens
-            .current_context_tokens
-            .is_some_and(|tokens| tokens > 0)
-        || tokens
-            .current_usage
-            .as_ref()
-            .is_some_and(|usage| !usage.is_zero())
+    tokens.reading().is_some_and(|reading| {
+        reading.is_measured()
+            && (reading.is_nonzero() || reading.call().is_some_and(|call| call.output() > 0))
+    })
 }
 
 fn inferred_fresh_tokens(tokens: &AgentTokenUsage) -> bool {
@@ -1171,31 +1234,243 @@ pub struct AgentTokenUsage {
     /// occupancy and stay out of `Self::used_tokens`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_usage: Option<AgentSessionUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_shape: Option<reading::ReadingShapeMarker>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_percentage_exact: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_observed_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reading_is_estimate: bool,
 }
 
 impl AgentTokenUsage {
-    /// Input-side token sum (`input + cache_creation + cache_read`) of
-    /// [`Self::current_usage`], or `None` when no per-call breakdown is
-    /// present.
-    pub(in crate::agents) fn current_usage_input_tokens(&self) -> Option<u64> {
-        let usage = self.current_usage.as_ref()?;
-        Some(
-            usage
-                .input_tokens
-                .unwrap_or(0)
-                .saturating_add(usage.cache_creation_input_tokens.unwrap_or(0))
-                .saturating_add(usage.cache_read_input_tokens.unwrap_or(0)),
-        )
+    pub fn from_reading(reading: reading::ContextReading) -> Self {
+        let mut usage = Self::default();
+        usage.write_reading(reading);
+        usage
     }
 
-    /// Tokens currently occupying the context window — the provider-reported
-    /// scalar when available, else the latest API response's
-    /// `input + cache_creation + cache_read`. This is the numerator
-    /// [`AgentTokenUsage::used_percentage`] scales (output joins the window only
-    /// next turn). `None` before the first measurement clears the breakdown.
+    pub fn decode_reading(&self, fallback_observed_at: Timestamp) -> reading::DecodedReading {
+        let observed_at = self.reading_observed_at.unwrap_or(fallback_observed_at);
+        let basis = if self.reading_is_estimate {
+            reading::ReadingBasis::PostCompactionEstimate
+        } else {
+            reading::ReadingBasis::Measured
+        };
+        let call = self
+            .current_usage
+            .as_ref()
+            .and_then(reading::CallSplit::from_current_usage);
+        let pct = self
+            .used_percentage_exact
+            .and_then(reading::Occupancy::percent)
+            .or_else(|| self.used_percentage.map(reading::Occupancy::percent_u8));
+        let occ = self
+            .current_context_tokens
+            .map(reading::Occupancy::tokens)
+            .or(pct);
+        match self.reading_shape {
+            Some(reading::ReadingShapeMarker::Call) => reading::DecodedReading {
+                reading: call.map(|call| reading::ContextReading::from_call(call, observed_at)),
+                unpaired_call: None,
+            },
+            Some(reading::ReadingShapeMarker::ProviderAndCall) => {
+                let reading = match (occ, call) {
+                    (Some(occ), Some(call)) => Some(reading::ContextReading::provider_and_call(
+                        occ,
+                        call,
+                        observed_at,
+                    )),
+                    (Some(occ), None) => Some(reading::ContextReading::occupancy_only_with_basis(
+                        occ,
+                        reading::OccupancyMeasure::ProviderFigure,
+                        observed_at,
+                        basis,
+                    )),
+                    (None, Some(call)) => {
+                        Some(reading::ContextReading::from_call(call, observed_at))
+                    }
+                    (None, None) => None,
+                };
+                reading::DecodedReading {
+                    reading,
+                    unpaired_call: None,
+                }
+            }
+            Some(reading::ReadingShapeMarker::OccupancyCallInput) => reading::DecodedReading {
+                reading: occ.map(|occ| {
+                    reading::ContextReading::occupancy_only_with_basis(
+                        occ,
+                        reading::OccupancyMeasure::CallInput,
+                        observed_at,
+                        basis,
+                    )
+                }),
+                unpaired_call: None,
+            },
+            Some(reading::ReadingShapeMarker::OccupancyProviderFigure) => reading::DecodedReading {
+                reading: occ.map(|occ| {
+                    reading::ContextReading::occupancy_only_with_basis(
+                        occ,
+                        reading::OccupancyMeasure::ProviderFigure,
+                        observed_at,
+                        basis,
+                    )
+                }),
+                unpaired_call: None,
+            },
+            None => match (self.current_context_tokens, call, pct) {
+                (Some(scalar), Some(call), _) => reading::DecodedReading {
+                    reading: Some(reading::ContextReading::occupancy_only_with_basis(
+                        reading::Occupancy::tokens(scalar),
+                        reading::OccupancyMeasure::CallInput,
+                        observed_at,
+                        basis,
+                    )),
+                    unpaired_call: Some(call),
+                },
+                (Some(scalar), None, _) => reading::DecodedReading {
+                    reading: Some(reading::ContextReading::occupancy_only_with_basis(
+                        reading::Occupancy::tokens(scalar),
+                        reading::OccupancyMeasure::CallInput,
+                        observed_at,
+                        basis,
+                    )),
+                    unpaired_call: None,
+                },
+                (None, Some(call), _) => reading::DecodedReading {
+                    reading: Some(reading::ContextReading::from_call(call, observed_at)),
+                    unpaired_call: None,
+                },
+                (None, None, Some(pct)) => reading::DecodedReading {
+                    reading: Some(reading::ContextReading::occupancy_only_with_basis(
+                        pct,
+                        reading::OccupancyMeasure::ProviderFigure,
+                        observed_at,
+                        basis,
+                    )),
+                    unpaired_call: None,
+                },
+                (None, None, None) => reading::DecodedReading::default(),
+            },
+        }
+    }
+
+    pub fn reading(&self) -> Option<reading::ContextReading> {
+        self.decode_reading(self.reading_observed_at.unwrap_or(Timestamp::UNIX_EPOCH))
+            .reading
+    }
+
+    pub fn clear_reading(&mut self) {
+        self.used_percentage = None;
+        self.remaining_percentage = None;
+        self.current_context_tokens = None;
+        self.current_usage = None;
+        self.reading_shape = None;
+        self.used_percentage_exact = None;
+        self.reading_observed_at = None;
+        self.reading_is_estimate = false;
+    }
+
+    pub fn apply_reading_update(&mut self, update: reading::ReadingUpdate) -> bool {
+        let mut current = self.reading();
+        if !update.apply(&mut current) {
+            return false;
+        }
+        match current {
+            Some(reading) => self.write_reading(reading),
+            None => self.clear_reading(),
+        }
+        true
+    }
+
+    pub fn set_reading_observed_at(&mut self, observed_at: Timestamp) {
+        if self.has_any_reading_field() {
+            self.reading_observed_at = Some(observed_at);
+        }
+    }
+
+    pub(super) fn has_reading(&self) -> bool {
+        self.reading().is_some()
+    }
+
+    pub(super) fn has_any_reading_field(&self) -> bool {
+        self.reading_shape.is_some()
+            || self.current_context_tokens.is_some()
+            || self.current_usage.is_some()
+            || self.used_percentage_exact.is_some()
+            || self.used_percentage.is_some()
+            || self.remaining_percentage.is_some()
+            || self.reading_observed_at.is_some()
+            || self.reading_is_estimate
+    }
+
+    fn write_reading(&mut self, reading: reading::ContextReading) {
+        self.clear_reading();
+        self.reading_shape = Some(reading.shape_marker());
+        self.reading_observed_at = Some(reading.observed_at());
+        self.reading_is_estimate = reading.is_estimate();
+        match reading.body() {
+            reading::ReadingBody::Call(call) => {
+                self.current_usage = Some(call.to_current_usage());
+            }
+            reading::ReadingBody::ProviderAndCall { occupancy, call } => {
+                self.current_usage = Some(call.to_current_usage());
+                self.write_occupancy_fields(occupancy);
+            }
+            reading::ReadingBody::OccupancyOnly { occupancy, .. } => {
+                self.write_occupancy_fields(occupancy);
+            }
+        }
+    }
+
+    pub(super) fn write_reading_with_legacy_percentages(
+        &mut self,
+        reading: reading::ContextReading,
+        legacy_pct: Option<u8>,
+        legacy_rem: Option<u8>,
+    ) {
+        self.write_reading(reading);
+        if self.used_percentage.is_none() {
+            self.used_percentage = legacy_pct;
+        }
+        if self.remaining_percentage.is_none() {
+            self.remaining_percentage = legacy_rem;
+        }
+    }
+
+    fn write_occupancy_fields(&mut self, occupancy: reading::Occupancy) {
+        if let Some(tokens) = occupancy.as_tokens() {
+            self.current_context_tokens = Some(tokens);
+        } else if let Some(percent) = occupancy.as_percent() {
+            self.used_percentage_exact = Some(percent);
+            self.used_percentage = occupancy.rounded_percent();
+        }
+    }
+
+    pub(super) fn copy_reading_from(&mut self, source: &Self) {
+        self.used_percentage = source.used_percentage;
+        self.remaining_percentage = source.remaining_percentage;
+        self.current_context_tokens = source.current_context_tokens;
+        self.current_usage.clone_from(&source.current_usage);
+        self.reading_shape = source.reading_shape;
+        self.used_percentage_exact = source.used_percentage_exact;
+        self.reading_observed_at = source.reading_observed_at;
+        self.reading_is_estimate = source.reading_is_estimate;
+    }
+
+    pub(in crate::agents) fn current_usage_input_tokens(&self) -> Option<u64> {
+        self.current_usage
+            .as_ref()
+            .and_then(reading::CallSplit::from_current_usage)
+            .map(reading::CallSplit::input_tokens)
+    }
+
     pub(crate) fn used_tokens(&self) -> Option<u64> {
-        self.current_context_tokens
-            .or_else(|| self.current_usage_input_tokens())
+        self.reading()
+            .filter(|reading| reading.is_measured())
+            .and_then(reading::ContextReading::occupancy_tokens)
     }
 }
 

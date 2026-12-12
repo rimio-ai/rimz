@@ -2829,6 +2829,11 @@ fn shift_turn_error_clock(marker: &mut AgentTurnError, step_time: Timestamp) {
 fn normalize_context_observation(obs: &mut ContextObservation, step_time: Timestamp) {
     let raw_observed_at = obs.context.observed_at;
     obs.context.observed_at = step_time;
+    if let Some(tokens) = &mut obs.context.tokens
+        && tokens.reading_observed_at == Some(raw_observed_at)
+    {
+        tokens.reading_observed_at = Some(step_time);
+    }
     if let Some(settle) = &mut obs.context.settle
         && settle.outcome == TurnSettleOutcome::NativeWait
     {

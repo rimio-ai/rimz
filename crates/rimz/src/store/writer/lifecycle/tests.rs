@@ -2096,6 +2096,7 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
             current_context_tokens: Some(tokens),
             current_usage: None,
             session_usage: None,
+            ..AgentTokenUsage::default()
         });
         agent_context::write(store.runtime_paths(), kind, agent_id, &ctx, None, false).unwrap();
     };

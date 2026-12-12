@@ -547,6 +547,7 @@ fn claude_context(now: Timestamp) -> AgentContext {
                 cache_read_input_tokens: Some(68_200),
             }),
             session_usage: None,
+            ..AgentTokenUsage::default()
         }),
         rate_limits: Some(AgentRateLimits {
             windows: vec![

@@ -788,6 +788,7 @@ fn refresh_wire_path(
                     .and_then(|record| record.usage.input_cache_read),
             }),
             session_usage: None,
+            ..AgentTokenUsage::default()
         })
     } else {
         // No usage record in the bounded tail. Emit the shared fresh sentinel —
@@ -802,6 +803,7 @@ fn refresh_wire_path(
             current_context_tokens: None,
             current_usage: Some(AgentCurrentUsage::default()),
             session_usage: None,
+            ..AgentTokenUsage::default()
         })
     };
     let prices = super::pricing::cached_book(ctx.shared_pricing_cache_path);

@@ -530,6 +530,7 @@ fn preserve_established_keeps_live_gauge_and_window_on_no_occupancy_local_refres
             cache_read_input_tokens: Some(2_560),
             thinking_tokens: None,
         }),
+        ..AgentTokenUsage::default()
     });
     LocalContextPatch {
         tokens: LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
@@ -1796,4 +1797,495 @@ fn context_reading_constructors_enforce_r1_checked_sum_and_exact_percent() {
     assert!(!ReadingUpdate::Replace(tie).apply(&mut slot));
     assert!(ReadingUpdate::Clear.apply(&mut slot));
     assert_eq!(slot, None);
+}
+
+#[test]
+fn agent_token_usage_reading_round_trip_and_older_binary_compat() {
+    use reading::{
+        CallSplit, ContextReading, DecodedReading, Occupancy, OccupancyMeasure, ReadingShapeMarker,
+        ReadingUpdate,
+    };
+
+    #[derive(serde::Deserialize, PartialEq, Debug)]
+    struct LegacyTokenUsage {
+        #[serde(default)]
+        context_window_size: Option<u64>,
+        #[serde(default)]
+        used_percentage: Option<u8>,
+        #[serde(default)]
+        remaining_percentage: Option<u8>,
+        #[serde(default)]
+        current_context_tokens: Option<u64>,
+        #[serde(default)]
+        current_usage: Option<AgentCurrentUsage>,
+        #[serde(default)]
+        session_usage: Option<AgentSessionUsage>,
+    }
+
+    let t = |secs: i64| Timestamp::from_second(1_700_000_000 + secs).unwrap();
+    let split = CallSplit::new(Some(2_052), Some(0), Some(8_075), Some(14)).unwrap();
+
+    let mut agy = AgentTokenUsage::from_reading(ContextReading::provider_and_call(
+        Occupancy::tokens(14_383),
+        split,
+        t(10),
+    ));
+    agy.context_window_size = Some(1_048_576);
+    let wire = serde_json::to_value(&agy).unwrap();
+    assert_eq!(wire["reading_shape"], "provider_and_call");
+    assert_eq!(wire["current_context_tokens"], 14_383);
+    assert_eq!(wire["reading_observed_at"], serde_json::json!(t(10)));
+    assert!(wire.get("reading_is_estimate").is_none());
+    let legacy_decoded: LegacyTokenUsage = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(legacy_decoded.current_context_tokens, Some(14_383));
+    assert_eq!(legacy_decoded.current_usage, Some(split.to_current_usage()));
+    assert_eq!(legacy_decoded.context_window_size, Some(1_048_576));
+    let round_tripped: AgentTokenUsage = serde_json::from_value(wire).unwrap();
+    assert_eq!(
+        round_tripped.decode_reading(t(0)),
+        DecodedReading {
+            reading: Some(ContextReading::provider_and_call(
+                Occupancy::tokens(14_383),
+                split,
+                t(10),
+            )),
+            unpaired_call: None,
+        }
+    );
+    assert_eq!(round_tripped.used_tokens(), Some(14_383));
+
+    let pct_usage = AgentTokenUsage::from_reading(ContextReading::occupancy_only(
+        Occupancy::percent(12.6).unwrap(),
+        OccupancyMeasure::ProviderFigure,
+        t(20),
+    ));
+    let pct_wire = serde_json::to_value(&pct_usage).unwrap();
+    assert_eq!(pct_wire["reading_shape"], "occupancy_provider_figure");
+    assert_eq!(pct_wire["used_percentage"], 13);
+    assert_eq!(pct_wire["used_percentage_exact"], 12.6);
+    assert!(pct_wire.get("current_context_tokens").is_none());
+    let pct_legacy: LegacyTokenUsage = serde_json::from_value(pct_wire.clone()).unwrap();
+    assert_eq!(pct_legacy.used_percentage, Some(13));
+    assert_eq!(pct_legacy.current_context_tokens, None);
+    let pct_decoded: AgentTokenUsage = serde_json::from_value(pct_wire).unwrap();
+    assert_eq!(
+        pct_decoded.reading(),
+        Some(ContextReading::occupancy_only(
+            Occupancy::percent(12.6).unwrap(),
+            OccupancyMeasure::ProviderFigure,
+            t(20),
+        ))
+    );
+    assert_eq!(pct_decoded.used_tokens(), None);
+
+    let est = AgentTokenUsage::from_reading(ContextReading::post_compaction_estimate(
+        Occupancy::tokens(14_786),
+        t(30),
+    ));
+    let est_wire = serde_json::to_value(&est).unwrap();
+    assert_eq!(est_wire["reading_is_estimate"], true);
+    let est_decoded: AgentTokenUsage = serde_json::from_value(est_wire).unwrap();
+    assert_eq!(
+        est_decoded.reading(),
+        Some(ContextReading::post_compaction_estimate(
+            Occupancy::tokens(14_786),
+            t(30),
+        ))
+    );
+    assert_eq!(est_decoded.used_tokens(), None);
+
+    let mut ctx_with_est = AgentContext::new("claude", t(35));
+    ctx_with_est.post_compaction_tokens = Some(14_786);
+    assert_eq!(
+        ctx_with_est.post_compaction_estimate_reading(),
+        Some(ContextReading::post_compaction_estimate(
+            Occupancy::tokens(14_786),
+            t(35),
+        ))
+    );
+
+    let unmarked_both: AgentTokenUsage = serde_json::from_value(serde_json::json!({
+        "context_window_size": 1_048_576,
+        "used_percentage": 1,
+        "current_context_tokens": 14_383,
+        "current_usage": {
+            "input_tokens": 2_052,
+            "output_tokens": 14,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 8_075
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        unmarked_both.decode_reading(t(40)),
+        DecodedReading {
+            reading: Some(ContextReading::occupancy_only(
+                Occupancy::tokens(14_383),
+                OccupancyMeasure::CallInput,
+                t(40),
+            )),
+            unpaired_call: Some(split),
+        }
+    );
+
+    let unmarked_split: AgentTokenUsage = serde_json::from_value(serde_json::json!({
+        "current_usage": {
+            "input_tokens": 2_052,
+            "output_tokens": 14,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 8_075
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        unmarked_split.decode_reading(t(41)),
+        DecodedReading {
+            reading: Some(ContextReading::from_call(split, t(41))),
+            unpaired_call: None,
+        }
+    );
+
+    let unmarked_scalar: AgentTokenUsage = serde_json::from_value(serde_json::json!({
+        "current_context_tokens": 38_328
+    }))
+    .unwrap();
+    assert_eq!(
+        unmarked_scalar.decode_reading(t(42)),
+        DecodedReading {
+            reading: Some(ContextReading::occupancy_only(
+                Occupancy::tokens(38_328),
+                OccupancyMeasure::CallInput,
+                t(42),
+            )),
+            unpaired_call: None,
+        }
+    );
+
+    let unmarked_pct: AgentTokenUsage = serde_json::from_value(serde_json::json!({
+        "used_percentage": 42
+    }))
+    .unwrap();
+    assert_eq!(
+        unmarked_pct.decode_reading(t(43)),
+        DecodedReading {
+            reading: Some(ContextReading::occupancy_only(
+                Occupancy::percent(42.0).unwrap(),
+                OccupancyMeasure::ProviderFigure,
+                t(43),
+            )),
+            unpaired_call: None,
+        }
+    );
+
+    let empty_split = AgentTokenUsage {
+        current_usage: Some(AgentCurrentUsage::default()),
+        ..AgentTokenUsage::default()
+    };
+    assert_eq!(empty_split.current_usage_input_tokens(), None);
+    assert_eq!(empty_split.used_tokens(), None);
+    assert_eq!(empty_split.decode_reading(t(44)), DecodedReading::default());
+
+    let output_only = AgentTokenUsage {
+        current_usage: Some(AgentCurrentUsage {
+            output_tokens: Some(99),
+            ..AgentCurrentUsage::default()
+        }),
+        ..AgentTokenUsage::default()
+    };
+    assert_eq!(output_only.current_usage_input_tokens(), None);
+    assert_eq!(output_only.used_tokens(), None);
+    assert_eq!(output_only.decode_reading(t(45)), DecodedReading::default());
+
+    let mut slot = agy.clone();
+    assert!(!slot.apply_reading_update(ReadingUpdate::Keep));
+    assert!(
+        !slot.apply_reading_update(ReadingUpdate::Replace(ContextReading::occupancy_only(
+            Occupancy::tokens(1),
+            OccupancyMeasure::ProviderFigure,
+            t(5),
+        )))
+    );
+    assert_eq!(
+        slot.reading_shape,
+        Some(ReadingShapeMarker::ProviderAndCall)
+    );
+    assert!(
+        slot.apply_reading_update(ReadingUpdate::Replace(ContextReading::occupancy_only(
+            Occupancy::tokens(9_000),
+            OccupancyMeasure::ProviderFigure,
+            t(10),
+        )))
+    );
+    assert_eq!(slot.current_usage, None);
+    assert_eq!(slot.current_context_tokens, Some(9_000));
+    assert_eq!(slot.context_window_size, Some(1_048_576));
+    assert!(slot.apply_reading_update(ReadingUpdate::Clear));
+    assert_eq!(slot.reading(), None);
+    assert_eq!(slot.context_window_size, Some(1_048_576));
+}
+
+#[test]
+fn legacy_reading_shim_maps_antigravity_copilot_qwen_claude_and_kimi() {
+    use reading::{
+        CallSplit, ContextReading, Occupancy, OccupancyMeasure, ReadingChannel, legacy_reading_shim,
+    };
+
+    let t = Timestamp::from_second(1_700_000_000).unwrap();
+    let agy_split = CallSplit::new(Some(2_052), Some(0), Some(8_075), Some(14)).unwrap();
+    let agy_tokens = AgentTokenUsage {
+        context_window_size: Some(1_048_576),
+        used_percentage: Some(1),
+        current_context_tokens: Some(14_383),
+        current_usage: Some(agy_split.to_current_usage()),
+        ..AgentTokenUsage::default()
+    };
+    assert_eq!(
+        legacy_reading_shim("antigravity", ReadingChannel::Push, &agy_tokens, t),
+        Some(ContextReading::provider_and_call(
+            Occupancy::tokens(14_383),
+            agy_split,
+            t,
+        ))
+    );
+
+    let copilot_split = CallSplit::new(Some(8_000), Some(0), Some(40_000), Some(900)).unwrap();
+    let copilot_tokens = AgentTokenUsage {
+        context_window_size: Some(128_000),
+        used_percentage: Some(38),
+        current_context_tokens: Some(48_600),
+        current_usage: Some(copilot_split.to_current_usage()),
+        ..AgentTokenUsage::default()
+    };
+    assert_eq!(
+        legacy_reading_shim("copilot", ReadingChannel::Push, &copilot_tokens, t),
+        Some(ContextReading::provider_and_call(
+            Occupancy::tokens(48_600),
+            copilot_split,
+            t,
+        ))
+    );
+
+    let qwen_tokens = AgentTokenUsage {
+        context_window_size: Some(1_000_000),
+        used_percentage: Some(4),
+        current_context_tokens: Some(38_727),
+        ..AgentTokenUsage::default()
+    };
+    assert_eq!(
+        legacy_reading_shim("qwen", ReadingChannel::Push, &qwen_tokens, t),
+        Some(ContextReading::occupancy_only(
+            Occupancy::tokens(38_727),
+            OccupancyMeasure::CallInput,
+            t,
+        ))
+    );
+
+    let claude_split = CallSplit::new(Some(3), Some(100), Some(20_000), Some(9)).unwrap();
+    let claude_push = AgentTokenUsage {
+        context_window_size: Some(200_000),
+        used_percentage: Some(10),
+        current_usage: Some(claude_split.to_current_usage()),
+        ..AgentTokenUsage::default()
+    };
+    assert_eq!(
+        legacy_reading_shim("claude", ReadingChannel::Push, &claude_push, t),
+        Some(ContextReading::from_call(claude_split, t))
+    );
+
+    let claude_mod_step = AgentTokenUsage {
+        context_window_size: Some(1_000_000),
+        current_context_tokens: Some(20_103),
+        current_usage: Some(claude_split.to_current_usage()),
+        ..AgentTokenUsage::default()
+    };
+    assert_eq!(
+        legacy_reading_shim("claude", ReadingChannel::Mod, &claude_mod_step, t),
+        Some(ContextReading::provider_and_call(
+            Occupancy::tokens(20_103),
+            claude_split,
+            t,
+        ))
+    );
+
+    let claude_mod_count_only = AgentTokenUsage {
+        context_window_size: Some(1_000_000),
+        current_context_tokens: Some(38_328),
+        ..AgentTokenUsage::default()
+    };
+    assert_eq!(
+        legacy_reading_shim("claude", ReadingChannel::Mod, &claude_mod_count_only, t),
+        Some(ContextReading::occupancy_only(
+            Occupancy::tokens(38_328),
+            OccupancyMeasure::CallInput,
+            t,
+        ))
+    );
+
+    let kimi_compacted = AgentTokenUsage {
+        context_window_size: Some(262_144),
+        current_context_tokens: Some(12_000),
+        current_usage: Some(claude_split.to_current_usage()),
+        ..AgentTokenUsage::default()
+    };
+    assert_eq!(
+        legacy_reading_shim("kimi", ReadingChannel::Local, &kimi_compacted, t),
+        Some(ContextReading::occupancy_only(
+            Occupancy::tokens(12_000),
+            OccupancyMeasure::ProviderFigure,
+            t,
+        ))
+    );
+
+    let output_only = AgentTokenUsage {
+        current_usage: Some(AgentCurrentUsage {
+            output_tokens: Some(14),
+            ..AgentCurrentUsage::default()
+        }),
+        ..AgentTokenUsage::default()
+    };
+    assert_eq!(
+        legacy_reading_shim("codex", ReadingChannel::Local, &output_only, t),
+        None
+    );
+    assert_eq!(
+        legacy_reading_shim("amp", ReadingChannel::Push, &qwen_tokens, t),
+        None
+    );
+}
+
+#[test]
+fn provider_and_call_drops_all_zero_call_beside_positive_occupancy_for_antigravity_http_400_samples()
+ {
+    use reading::{CallSplit, ContextReading, Occupancy, OccupancyMeasure, ReadingShapeMarker};
+
+    let t = |secs: i64| Timestamp::from_second(1_700_000_000 + secs).unwrap();
+    let zero_call = CallSplit::new(Some(0), Some(0), Some(0), Some(0)).unwrap();
+
+    let standalone_zero = ContextReading::from_call(zero_call, t(1));
+    assert_eq!(standalone_zero.occupancy_tokens(), Some(0));
+    assert_eq!(standalone_zero.call(), Some(zero_call));
+    assert_eq!(standalone_zero.shape_marker(), ReadingShapeMarker::Call);
+
+    let zero_beside_zero = ContextReading::provider_and_call(Occupancy::tokens(0), zero_call, t(2));
+    assert_eq!(zero_beside_zero.occupancy_tokens(), Some(0));
+    assert_eq!(zero_beside_zero.call(), Some(zero_call));
+    assert_eq!(
+        zero_beside_zero.shape_marker(),
+        ReadingShapeMarker::ProviderAndCall
+    );
+
+    let downgraded_tokens =
+        ContextReading::provider_and_call(Occupancy::tokens(16_999), zero_call, t(3));
+    assert_eq!(
+        downgraded_tokens,
+        ContextReading::occupancy_only(
+            Occupancy::tokens(16_999),
+            OccupancyMeasure::ProviderFigure,
+            t(3),
+        )
+    );
+    assert_eq!(downgraded_tokens.call(), None);
+    assert!(!downgraded_tokens.can_join_call());
+
+    let downgraded_pct = ContextReading::provider_and_call(
+        Occupancy::percent(1.6211509704589844).unwrap(),
+        zero_call,
+        t(4),
+    );
+    assert_eq!(
+        downgraded_pct,
+        ContextReading::occupancy_only(
+            Occupancy::percent(1.6211509704589844).unwrap(),
+            OccupancyMeasure::ProviderFigure,
+            t(4),
+        )
+    );
+    assert_eq!(downgraded_pct.call(), None);
+
+    let agy = crate::agents::definition_by_kind("antigravity").unwrap();
+    let cases = [
+        (
+            "antigravity/1.5.29/turn_error.json",
+            4974u32,
+            15_373u64,
+            10_695u64,
+            5274u32,
+            5579u32,
+            16_999u64,
+        ),
+        (
+            "antigravity/1.5.29/denial_vs_interrupt.json",
+            6248u32,
+            15_568u64,
+            10_943u64,
+            6837u32,
+            7141u32,
+            17_199u64,
+        ),
+    ];
+    for (
+        rel_path,
+        prior_offset,
+        prior_occ,
+        prior_split_input,
+        err_working_offset,
+        err_idle_offset,
+        err_occ,
+    ) in cases
+    {
+        let sample = crate::agents::samples::load_sample(
+            &crate::agents::samples::corpus_dir().join(rel_path),
+        )
+        .unwrap();
+
+        let mut prior_obs = agy
+            .observe_context("antigravity", sample.statusline_at(prior_offset).unwrap())
+            .unwrap();
+        prior_obs.context.observed_at = t(10);
+        let mut record = record::AgentContextRecord::new(
+            "antigravity",
+            prior_obs.agent_id.as_str(),
+            AgentContext::new("antigravity", t(0)),
+        );
+        assert!(record.apply_observation(false, "antigravity", &prior_obs, None, |_| true));
+        let prior_reading = record
+            .context
+            .tokens
+            .as_ref()
+            .and_then(AgentTokenUsage::reading)
+            .unwrap();
+        assert_eq!(prior_reading.occupancy_tokens(), Some(prior_occ));
+        assert_eq!(
+            prior_reading.call().map(CallSplit::input_tokens),
+            Some(prior_split_input)
+        );
+        assert_eq!(
+            prior_reading.shape_marker(),
+            ReadingShapeMarker::ProviderAndCall
+        );
+
+        for (step_idx, offset) in [(20, err_working_offset), (30, err_idle_offset)] {
+            let mut err_obs = agy
+                .observe_context("antigravity", sample.statusline_at(offset).unwrap())
+                .unwrap();
+            err_obs.context.observed_at = t(step_idx);
+            assert!(record.apply_observation(true, "antigravity", &err_obs, None, |_| true));
+            let tokens = record.context.tokens.as_ref().unwrap();
+            assert_eq!(tokens.current_usage, None, "{rel_path}@{offset}");
+            assert_eq!(
+                tokens.reading_shape,
+                Some(ReadingShapeMarker::OccupancyProviderFigure),
+                "{rel_path}@{offset}"
+            );
+            assert_eq!(
+                tokens.reading(),
+                Some(ContextReading::occupancy_only(
+                    Occupancy::tokens(err_occ),
+                    OccupancyMeasure::ProviderFigure,
+                    t(step_idx),
+                )),
+                "{rel_path}@{offset}"
+            );
+        }
+    }
 }

@@ -52,9 +52,6 @@ pub struct AgentContextRecord {
     pub(crate) permission_ask_pending: bool,
 }
 
-/// Each reading the mod owns once a report carried it: the model (id and
-/// display name), the provider version, the token split, and the
-/// current-window count.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct ModReadings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -68,13 +65,20 @@ struct ModReadings {
 }
 
 impl ModReadings {
+    fn owns_reading(self) -> bool {
+        self.split || self.tokens
+    }
+
     fn carried_by(context: &AgentContext) -> Self {
-        let tokens = context.tokens.as_ref();
+        let has_reading = context
+            .tokens
+            .as_ref()
+            .is_some_and(AgentTokenUsage::has_reading);
         Self {
             model: context.model_id.is_some(),
             version: context.agent_version.is_some(),
-            split: tokens.is_some_and(|tokens| tokens.current_usage.is_some()),
-            tokens: tokens.is_some_and(|tokens| tokens.current_context_tokens.is_some()),
+            split: has_reading,
+            tokens: has_reading,
         }
     }
 
@@ -91,7 +95,6 @@ impl ModReadings {
         }
     }
 
-    /// Put each owned reading of `stored` over what `incoming` carries.
     fn keep(self, stored: &AgentContext, incoming: &mut AgentContext) {
         if self.model {
             incoming.model_id.clone_from(&stored.model_id);
@@ -102,20 +105,16 @@ impl ModReadings {
         if self.version {
             incoming.agent_version.clone_from(&stored.agent_version);
         }
-        let stored_tokens = stored.tokens.as_ref();
-        let split = stored_tokens.and_then(|tokens| tokens.current_usage.clone());
-        let count = stored_tokens.and_then(|tokens| tokens.current_context_tokens);
-        if (self.split && split.is_some()) || (self.tokens && count.is_some()) {
-            incoming.tokens.get_or_insert_with(AgentTokenUsage::default);
-        }
-        let Some(tokens) = incoming.tokens.as_mut() else {
+        if !self.owns_reading() {
             return;
-        };
-        if self.split {
-            tokens.current_usage = split;
         }
-        if self.tokens {
-            tokens.current_context_tokens = count;
+        if let Some(stored_tokens) = stored.tokens.as_ref()
+            && stored_tokens.has_reading()
+        {
+            let tokens = incoming.tokens.get_or_insert_with(AgentTokenUsage::default);
+            tokens.copy_reading_from(stored_tokens);
+        } else if let Some(tokens) = incoming.tokens.as_mut() {
+            tokens.clear_reading();
         }
     }
 }
@@ -196,16 +195,53 @@ impl AgentContextRecord {
         true
     }
 
+    fn stored_reading_observed_at(&self) -> Option<Timestamp> {
+        let tokens = self.context.tokens.as_ref()?;
+        if !tokens.has_reading() {
+            return None;
+        }
+        tokens
+            .reading_observed_at
+            .or(self.rich_observed_at)
+            .or(Some(self.context.observed_at))
+    }
+
     pub(crate) fn apply_context_refresh(
         &mut self,
         kind: &str,
         agent_id: &str,
-        context: AgentContext,
+        mut context: AgentContext,
         owner_started_at: Option<Timestamp>,
         turn_error_observed: bool,
     ) -> bool {
-        let mut context = context;
+        let incoming_reading = context.tokens.as_mut().and_then(|tokens| {
+            super::reading::normalize_tokens_with_shim(
+                kind,
+                super::reading::ReadingChannel::Push,
+                tokens,
+                context.observed_at,
+            )
+        });
+        if context
+            .tokens
+            .as_ref()
+            .is_some_and(|tokens| *tokens == AgentTokenUsage::default())
+        {
+            context.tokens = None;
+        }
+        let stored_reading_at = self.stored_reading_observed_at();
         self.mod_readings.keep(&self.context, &mut context);
+        if !self.mod_readings.owns_reading()
+            && let (Some(stored_tokens), Some(stored_at)) =
+                (self.context.tokens.as_ref(), stored_reading_at)
+        {
+            let incoming_at =
+                incoming_reading.map_or(context.observed_at, |reading| reading.observed_at());
+            if incoming_at < stored_at {
+                let tokens = context.tokens.get_or_insert_with(AgentTokenUsage::default);
+                tokens.copy_reading_from(stored_tokens);
+            }
+        }
         self.stamp_incoming_windows(&mut context, owner_started_at);
         context.account = self.stamped_account(context.account, context.observed_at);
         if !turn_error_observed && context.turn_error.is_none() {
@@ -320,16 +356,6 @@ impl AgentContextRecord {
         }
     }
 
-    /// Merge a mod reading through the sparse observed merge: what it carries
-    /// replaces, what it omits stands (the statusline's effort, and its split
-    /// and model until the mod carries them), cost only rises, and its windows
-    /// are dated as a statusline push dates them. Each of the model, version,
-    /// split and count it carries is marked the mod's (see [`ModReadings`]),
-    /// and a model it carries retires the statusline's display name. A reading
-    /// with a window and no count follows a compaction and retires the stored
-    /// count and split. A resting-turn marker lands only when its transcript
-    /// stamp is newer than the stored one of its kind, so a scan of a stale
-    /// tail never moves a marker backwards.
     pub(crate) fn merge_mod_reading(
         &mut self,
         kind: &str,
@@ -345,6 +371,23 @@ impl AgentContextRecord {
         if context.turn_error.as_ref().map(|error| error.at) <= stored_error {
             context.turn_error = None;
         }
+        let compacted = context.tokens.as_ref().is_some_and(|tokens| {
+            tokens.context_window_size.is_some()
+                && tokens.current_context_tokens.is_none()
+                && tokens.current_usage.is_none()
+        });
+        if compacted && let Some(tokens) = context.tokens.as_mut() {
+            tokens.clear_reading();
+        }
+        let observed_at = context.observed_at;
+        if let Some(tokens) = context.tokens.as_mut() {
+            super::reading::normalize_tokens_with_shim(
+                kind,
+                super::reading::ReadingChannel::Mod,
+                tokens,
+                observed_at,
+            );
+        }
         let carried = ModReadings::carried_by(&context);
         let marks = self.mod_readings.union(carried);
         let mut changed = marks != self.mod_readings;
@@ -352,15 +395,22 @@ impl AgentContextRecord {
         if carried.model {
             changed |= self.context.model_display_name.take().is_some();
         }
-        let compacted = context.tokens.as_ref().is_some_and(|tokens| {
-            tokens.context_window_size.is_some() && tokens.current_context_tokens.is_none()
-        });
-        if compacted && let Some(stored) = self.context.tokens.as_mut() {
-            changed |= stored.current_context_tokens.take().is_some();
-            changed |= stored.current_usage.take().is_some();
+        if compacted
+            && self
+                .stored_reading_observed_at()
+                .is_none_or(|stored| stored <= observed_at)
+            && let Some(stored) = self.context.tokens.as_mut()
+        {
+            let had_reading = stored.has_any_reading_field();
+            stored.clear_reading();
+            changed |= had_reading;
         }
-        let observed_at = context.observed_at;
-        self.merge_observed(kind, context, observed_at) || changed
+        self.merge_observed_with_channel(
+            kind,
+            super::reading::ReadingChannel::Mod,
+            context,
+            observed_at,
+        ) || changed
     }
 
     /// Stamp an incoming account with the instant its source read it. A re-read
@@ -383,6 +433,7 @@ impl AgentContextRecord {
         mut refresh: LocalContextRefresh,
         observed_at: Timestamp,
     ) -> bool {
+        let prior_reading_at = self.stored_reading_observed_at();
         self.context.source = definition.kind.to_owned();
         self.context.unstopped_rest_at = self.context.latest_unstopped_rest();
         if refresh.context.model_yields_to_rich && self.rich_observed_at.is_some() {
@@ -390,8 +441,10 @@ impl AgentContextRecord {
             refresh.context.model_display_name = FieldPatch::Keep;
             refresh.context.effort = FieldPatch::Keep;
         }
-        refresh.context.apply(&mut self.context, definition);
         self.context.observed_at = observed_at;
+        refresh
+            .context
+            .apply_at(&mut self.context, definition, observed_at, prior_reading_at);
         refresh.spend_fold.apply(&mut self.spend_fold);
         if let Some(session_usage) = self
             .spend_fold
@@ -413,9 +466,25 @@ impl AgentContextRecord {
     pub(crate) fn merge_observed(
         &mut self,
         kind: &str,
+        context: AgentContext,
+        observed_at: Timestamp,
+    ) -> bool {
+        self.merge_observed_with_channel(
+            kind,
+            super::reading::ReadingChannel::HookObserved,
+            context,
+            observed_at,
+        )
+    }
+
+    fn merge_observed_with_channel(
+        &mut self,
+        kind: &str,
+        channel: super::reading::ReadingChannel,
         mut context: AgentContext,
         observed_at: Timestamp,
     ) -> bool {
+        let prior_reading_at = self.stored_reading_observed_at();
         let model_id = context.model_id.clone().or(self.context.model_id.clone());
         if let Some(error) = &mut context.turn_error {
             error.stamp_model(self.context.turn_error.as_ref(), model_id.as_deref());
@@ -471,7 +540,14 @@ impl AgentContextRecord {
             changed = true;
         }
         if let Some(tokens) = context.tokens {
-            changed |= merge_observed_tokens(&mut self.context.tokens, tokens);
+            changed |= merge_observed_tokens(
+                kind,
+                channel,
+                &mut self.context.tokens,
+                tokens,
+                observed_at,
+                prior_reading_at,
+            );
         }
         if let Some(cost) = context.cost
             && let Some(total_cost_usd) = cost.total_cost_usd
@@ -493,23 +569,28 @@ impl AgentContextRecord {
     }
 }
 
-fn merge_observed_tokens(prior: &mut Option<AgentTokenUsage>, incoming: AgentTokenUsage) -> bool {
+fn merge_observed_tokens(
+    kind: &str,
+    channel: super::reading::ReadingChannel,
+    prior: &mut Option<AgentTokenUsage>,
+    mut incoming: AgentTokenUsage,
+    observed_at: Timestamp,
+    prior_reading_at: Option<Timestamp>,
+) -> bool {
+    let incoming_reading =
+        super::reading::normalize_tokens_with_shim(kind, channel, &mut incoming, observed_at);
+    if incoming == AgentTokenUsage::default() {
+        return false;
+    }
     let target = prior.get_or_insert_with(AgentTokenUsage::default);
     let before = target.clone();
     if incoming.context_window_size.is_some() {
         target.context_window_size = incoming.context_window_size;
     }
-    if incoming.used_percentage.is_some() {
-        target.used_percentage = incoming.used_percentage;
-    }
-    if incoming.remaining_percentage.is_some() {
-        target.remaining_percentage = incoming.remaining_percentage;
-    }
-    if incoming.current_context_tokens.is_some() {
-        target.current_context_tokens = incoming.current_context_tokens;
-    }
-    if let Some(current_usage) = incoming.current_usage {
-        target.current_usage = Some(current_usage);
+    if let Some(reading) = incoming_reading
+        && prior_reading_at.is_none_or(|prior_at| reading.observed_at() >= prior_at)
+    {
+        target.copy_reading_from(&incoming);
     }
     super::merge_session_usage(&mut target.session_usage, incoming.session_usage);
     *target != before
