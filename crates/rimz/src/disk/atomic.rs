@@ -382,13 +382,13 @@ fn publish_temp_existing<E: From<AtomicErr>>(
 
 fn create_temp_file(path: &Path, mode: Option<u32>) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     if let Some(mode) = mode {
         options.mode(mode);
     }
     let file = options.open(path)?;
     if let Some(mode) = mode {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+        file.set_permissions(std::fs::Permissions::from_mode(mode))?;
     }
     Ok(file)
 }
