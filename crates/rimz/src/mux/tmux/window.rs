@@ -784,6 +784,21 @@ impl TmuxBackend {
         String::from_utf8_lossy(&output.stdout).trim().parse().ok()
     }
 
+    fn window_width_and_status(&self, window_id: &str) -> Option<(u64, u16)> {
+        let output = self
+            .cmd()
+            .args([
+                "display-message",
+                "-p",
+                "-t",
+                window_id,
+                "#{window_width}|#{status}",
+            ])
+            .run()
+            .ok()?;
+        parse_window_width_and_status(&String::from_utf8_lossy(&output.stdout))
+    }
+
     pub(super) fn normalize_detached_geometry(&self, session: &str, cols: u16, rows: u16) {
         let output = match self
             .batch_spec(&[
@@ -897,10 +912,12 @@ impl TmuxBackend {
         let Some((full_w, full_h)) = self.widest_client_size(&sidebar.session_name) else {
             return false;
         };
-        match self.window_width(window_id) {
-            Some(width) if width >= full_w => return false,
-            _ => {}
-        }
+        let status_lines = match self.window_width_and_status(window_id) {
+            Some((width, _)) if width >= full_w => return false,
+            Some((_, status_lines)) => u64::from(status_lines),
+            None => 0,
+        };
+        let target_h = full_h.saturating_sub(status_lines).max(1);
         if self
             .cmd()
             .args([
@@ -910,7 +927,7 @@ impl TmuxBackend {
                 "-x".to_owned(),
                 full_w.to_string(),
                 "-y".to_owned(),
-                full_h.to_string(),
+                target_h.to_string(),
             ])
             .run()
             .is_err()
@@ -1429,17 +1446,26 @@ struct DetachedGeometry<'a> {
     local_policy: Option<&'a str>,
 }
 
+fn status_line_count(status: &str) -> Option<u16> {
+    match status {
+        "off" => Some(0),
+        "on" => Some(1),
+        value => value.parse().ok().filter(|lines| (2..=5).contains(lines)),
+    }
+}
+
+fn parse_window_width_and_status(output: &str) -> Option<(u64, u16)> {
+    let (width, status) = output.trim().split_once('|')?;
+    Some((width.parse().ok()?, status_line_count(status).unwrap_or(0)))
+}
+
 fn parse_detached_geometry(output: &str) -> Option<DetachedGeometry<'_>> {
     let mut lines = output.lines();
     let fields: Vec<_> = lines.next()?.split('|').collect();
     let [default_size, status, window, cols, rows, policy] = fields.as_slice() else {
         return None;
     };
-    let status_lines = match *status {
-        "off" => 0,
-        "on" => 1,
-        value => value.parse().ok().filter(|lines| (2..=5).contains(lines))?,
-    };
+    let status_lines = status_line_count(status)?;
     window.strip_prefix('@')?.parse::<u32>().ok()?;
     Some(DetachedGeometry {
         default_size,
