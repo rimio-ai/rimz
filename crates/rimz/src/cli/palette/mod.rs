@@ -533,11 +533,22 @@ impl LoopDriver {
         changed
     }
 
+    #[cfg(test)]
     fn poll_launch(
         &mut self,
         running_launch: &mut Option<RunningLaunch>,
         last_launch: &Path,
         state: &mut PaletteState,
+    ) {
+        self.poll_launch_at(running_launch, last_launch, state, None);
+    }
+
+    fn poll_launch_at(
+        &mut self,
+        running_launch: &mut Option<RunningLaunch>,
+        last_launch: &Path,
+        state: &mut PaletteState,
+        now: Option<Instant>,
     ) {
         let Some(running) = running_launch.as_mut() else {
             return;
@@ -545,7 +556,7 @@ impl LoopDriver {
         if let Some(event) = running.poll() {
             match event {
                 LaunchPollEvent::Ask(ask) => {
-                    state.open_launch_ask(ask, running.active_args());
+                    state.open_launch_ask_at(ask, running.active_args(), now);
                     self.dirty = true;
                 }
                 LaunchPollEvent::Exited(outcome) => {
@@ -713,9 +724,15 @@ fn run_terminal(
     let mut driver = LoopDriver::new(mode == Mode::New && !repeat, next_refresh);
     loop {
         let now = Instant::now();
-        driver.poll_launch(&mut running_launch, &last_launch, &mut state);
+        driver.poll_launch_at(&mut running_launch, &last_launch, &mut state, Some(now));
         if state.closed {
             return Ok(());
+        }
+        if state.tick_launch_ask(now) {
+            if let Some(running) = running_launch.as_mut() {
+                let _ = running.send_answer(true);
+            }
+            driver.mark_dirty(true);
         }
         if state.mode() == Mode::New {
             driver.mark_dirty(launch_loader.ensure_started(
@@ -817,6 +834,9 @@ fn run_terminal(
                 || team_seat_loader.is_busy(),
             preview_worker.is_busy(),
         );
+        if let Some(wait) = state.launch_ask_deadline(poll_now) {
+            timeout = timeout.min(wait);
+        }
         if !state.is_launching() {
             if let Some(wait) = state.revalidation_deadline(poll_now) {
                 timeout = timeout.min(wait);

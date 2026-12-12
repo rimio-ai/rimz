@@ -13560,6 +13560,206 @@ fn launch_ask_navigation_yes_no_and_rendering_at_large_and_small() {
     );
 }
 
+#[test]
+fn launch_ask_guards_y_against_bursts_settle_window_and_y_leading_paste() {
+    use rimz::launcher::answer_channel::LaunchAsk;
+
+    let open_ask_at = |opened_at: Instant| {
+        let mut state = picker_test_state(None, FoldedHistory::default());
+        type_text(&mut state, "brain -w old-spike");
+        let summary = state.current_launch_summary().expect("summary");
+        let args = state.selected_action().expect("action").args;
+        state.begin_launch(summary);
+        state.open_launch_ask_at(
+            LaunchAsk::UnmanagedCheckout {
+                text: "old-spike is not managed by RimZ.\nEnter it anyway?".to_owned(),
+                name: "old-spike".to_owned(),
+                path: "/workspace/old-spike".to_owned(),
+            },
+            &args,
+            Some(opened_at),
+        );
+        state
+    };
+
+    let t0 = Instant::now();
+    let after_settle = t0 + ASK_SETTLE_WINDOW + Duration::from_millis(50);
+
+    let mut burst_my = open_ask_at(t0);
+    assert_eq!(
+        burst_my.handle_key_at(
+            KeyCode::Char('m'),
+            KeyModifiers::NONE,
+            10,
+            Some(after_settle)
+        ),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        burst_my.handle_key_at(
+            KeyCode::Char('y'),
+            KeyModifiers::NONE,
+            10,
+            Some(after_settle + Duration::from_millis(2)),
+        ),
+        KeyOutcome::Continue,
+        "y inside a key burst must not accept"
+    );
+    assert!(burst_my.launch_ask().is_some());
+    assert!(!burst_my.tick_launch_ask(after_settle + Duration::from_millis(50)));
+    assert!(burst_my.launch_ask().is_some());
+
+    let mut early_y = open_ask_at(t0);
+    assert_eq!(
+        early_y.handle_key_at(
+            KeyCode::Char('y'),
+            KeyModifiers::NONE,
+            10,
+            Some(t0 + ASK_SETTLE_WINDOW - Duration::from_millis(1)),
+        ),
+        KeyOutcome::Continue,
+        "y inside the settle window must not accept"
+    );
+    assert!(early_y.launch_ask().is_some());
+    assert!(!early_y.tick_launch_ask(after_settle));
+    assert!(early_y.launch_ask().is_some());
+
+    let mut early_enter_yes = open_ask_at(t0);
+    assert_eq!(
+        early_enter_yes.handle_key_at(
+            KeyCode::Down,
+            KeyModifiers::NONE,
+            10,
+            Some(t0 + Duration::from_millis(40)),
+        ),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        early_enter_yes.handle_key_at(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            10,
+            Some(t0 + Duration::from_millis(80)),
+        ),
+        KeyOutcome::Continue,
+        "Enter on yes inside the settle window must not accept"
+    );
+    assert!(early_enter_yes.launch_ask().is_some());
+    assert_eq!(
+        early_enter_yes.handle_key_at(
+            KeyCode::Char('n'),
+            KeyModifiers::NONE,
+            10,
+            Some(t0 + Duration::from_millis(90)),
+        ),
+        KeyOutcome::AnswerLaunch(false),
+        "n inside the settle window must still decline immediately"
+    );
+
+    let mut y_paste = open_ask_at(t0);
+    assert_eq!(
+        y_paste.handle_key_at(
+            KeyCode::Char('y'),
+            KeyModifiers::NONE,
+            10,
+            Some(after_settle)
+        ),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        y_paste.handle_key_at(
+            KeyCode::Char('e'),
+            KeyModifiers::NONE,
+            10,
+            Some(after_settle + Duration::from_millis(2)),
+        ),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        y_paste.handle_key_at(
+            KeyCode::Char('s'),
+            KeyModifiers::NONE,
+            10,
+            Some(after_settle + Duration::from_millis(4)),
+        ),
+        KeyOutcome::Continue
+    );
+    assert!(!y_paste.tick_launch_ask(after_settle + Duration::from_millis(50)));
+    assert!(
+        y_paste.launch_ask().is_some(),
+        "paste starting with y must leave the ask open"
+    );
+
+    let mut y_enter_paste = open_ask_at(t0);
+    assert_eq!(
+        y_enter_paste.handle_key_at(
+            KeyCode::Char('y'),
+            KeyModifiers::NONE,
+            10,
+            Some(after_settle)
+        ),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        y_enter_paste.handle_key_at(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            10,
+            Some(after_settle + Duration::from_millis(2)),
+        ),
+        KeyOutcome::Continue
+    );
+    assert!(!y_enter_paste.tick_launch_ask(after_settle + Duration::from_millis(50)));
+    assert!(
+        y_enter_paste.launch_ask().is_some(),
+        "paste of y followed by Enter must leave the ask open"
+    );
+
+    let mut lone_y = open_ask_at(t0);
+    assert_eq!(
+        lone_y.handle_key_at(
+            KeyCode::Char('y'),
+            KeyModifiers::NONE,
+            10,
+            Some(after_settle)
+        ),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        lone_y.launch_ask_deadline(after_settle),
+        Some(PASTE_BURST_WINDOW)
+    );
+    assert!(!lone_y.tick_launch_ask(after_settle + PASTE_BURST_WINDOW - Duration::from_millis(1)));
+    assert!(lone_y.launch_ask().is_some());
+    assert!(
+        lone_y.tick_launch_ask(after_settle + PASTE_BURST_WINDOW),
+        "lone y after settle window must accept once the burst interval passes"
+    );
+    assert!(lone_y.launch_ask().is_none());
+    assert!(lone_y.is_launching());
+
+    let mut y_then_n = open_ask_at(t0);
+    assert_eq!(
+        y_then_n.handle_key_at(
+            KeyCode::Char('y'),
+            KeyModifiers::NONE,
+            10,
+            Some(after_settle)
+        ),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        y_then_n.handle_key_at(
+            KeyCode::Char('n'),
+            KeyModifiers::NONE,
+            10,
+            Some(after_settle + Duration::from_millis(3)),
+        ),
+        KeyOutcome::AnswerLaunch(false)
+    );
+    assert!(!y_then_n.tick_launch_ask(after_settle + Duration::from_millis(50)));
+}
+
 #[cfg(unix)]
 #[test]
 fn work_in_progress_refusal_vs_plain_exit_one_and_actions() {
