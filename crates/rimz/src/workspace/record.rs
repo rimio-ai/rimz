@@ -277,8 +277,9 @@ fn check_record_pid_ns(
 }
 
 fn project_root_record_path(project_root: &Path, home: &Path) -> Option<PathBuf> {
-    let canonical = std::fs::canonicalize(project_root)
-        .unwrap_or_else(|_| crate::utils::path::normalize_path_lexical(project_root));
+    let canonical = crate::disk::paths::canonicalize_existing_prefix(project_root)
+        .ok()
+        .flatten()?;
     StatePaths::for_project_root_under(&canonical, home)
         .ok()
         .map(|paths| paths.workspace_record)
@@ -303,8 +304,12 @@ pub(crate) fn workspace_id_is_foreign_pid_ns(workspace_id: &WorkspaceId) -> bool
 }
 
 pub(crate) fn project_root_is_foreign_pid_ns(project_root: &Path) -> bool {
+    project_root_is_foreign_pid_ns_under(project_root, &crate::disk::paths::rimz_home())
+}
+
+fn project_root_is_foreign_pid_ns_under(project_root: &Path, home: &Path) -> bool {
     cfg!(target_os = "linux")
-        && project_root_record_path(project_root, &crate::disk::paths::rimz_home())
+        && project_root_record_path(project_root, home)
             .is_some_and(|path| path_is_foreign_pid_ns(&path))
 }
 
@@ -637,6 +642,78 @@ mod tests {
                 &project,
                 dir.path()
             ));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vanished_symlinked_and_relative_project_roots_resolve_foreign_pid_ns_record() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempdir().unwrap();
+        let home = dir.path().join("home");
+        let real_parent = dir.path().join("real");
+        let real_project = real_parent.join("project");
+        let symlink_parent = dir.path().join("link");
+        let symlink_project = symlink_parent.join("project");
+        std::fs::create_dir_all(&real_project).unwrap();
+        symlink(&real_parent, &symlink_parent).unwrap();
+
+        let workspace = WorkspaceResolver::resolve(&real_project, None).unwrap();
+        let paths = StatePaths::for_project_root_under(&workspace.project_root, &home).unwrap();
+        let mut record = WorkspaceRecord::from_resolved(&workspace);
+        record.rimz_bin = Some(PathBuf::from("/usr/bin/rimz"));
+        record.host_pid_ns = Some("foreign-pid-ns".to_owned());
+        write(&paths, &record).unwrap();
+
+        std::fs::remove_dir(&real_project).unwrap();
+
+        assert_eq!(
+            project_root_record_path(&symlink_project, &home),
+            Some(paths.workspace_record.clone()),
+            "vanished project root behind a symlinked parent must canonicalize existing ancestors"
+        );
+        assert_eq!(
+            project_root_record_path(&symlink_parent.join("gone/../project"), &home),
+            Some(paths.workspace_record.clone()),
+            "vanished path with dotdot past a symlinked parent must resolve identically"
+        );
+        assert_eq!(
+            crate::utils::env::with_frame(
+                std::collections::BTreeMap::new(),
+                dir.path().to_path_buf(),
+                || project_root_record_path(Path::new("link/project"), &home),
+            ),
+            Some(paths.workspace_record.clone()),
+            "relative vanished path must absolutize and canonicalize its existing ancestors"
+        );
+        assert_eq!(
+            project_root_record_path(Path::new(""), &home),
+            None,
+            "empty project root must fail closed"
+        );
+
+        let loop_path = dir.path().join("loop");
+        symlink(&loop_path, &loop_path).unwrap();
+        assert_eq!(
+            project_root_record_path(&loop_path, &home),
+            None,
+            "non-NotFound canonicalize error must fail closed"
+        );
+
+        if crate::proc::pid_namespace_id().is_some() {
+            assert!(
+                !project_root_allows_host_maintenance_under(&symlink_project, &home),
+                "vanished symlinked project root must not fail open on host maintenance"
+            );
+            assert!(
+                project_root_is_foreign_pid_ns_under(&symlink_project, &home),
+                "vanished symlinked project root must still recognize foreign pid ns"
+            );
+            assert!(
+                !project_root_allows_host_maintenance_under(&loop_path, &home),
+                "unresolvable project root must fail closed on host maintenance"
+            );
         }
     }
 }
