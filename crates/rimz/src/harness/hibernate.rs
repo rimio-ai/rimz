@@ -54,6 +54,9 @@ enum CachedVerdicts<'a> {
 
 pub(super) struct RuntimeReads<'a> {
     runtime: &'a crate::RuntimePaths,
+    paths: Option<&'a crate::StatePaths>,
+    pane_session_name: Option<&'a str>,
+    resolved_session_name: std::cell::OnceCell<Option<String>>,
     focus_anchor: std::cell::OnceCell<Option<crate::mux::focus_anchor::FocusAnchor>>,
     workspace_wake_stamp: std::cell::OnceCell<Option<WakeStamp>>,
     focus_trail: std::cell::OnceCell<FocusTrail>,
@@ -65,12 +68,25 @@ impl<'a> RuntimeReads<'a> {
     pub(super) fn new(runtime: &'a crate::RuntimePaths) -> Self {
         Self {
             runtime,
+            paths: None,
+            pane_session_name: None,
+            resolved_session_name: std::cell::OnceCell::new(),
             focus_anchor: std::cell::OnceCell::new(),
             workspace_wake_stamp: std::cell::OnceCell::new(),
             focus_trail: std::cell::OnceCell::new(),
             unload_wake_dir_exists: std::cell::OnceCell::new(),
             verdicts: CachedVerdicts::Lazy(std::cell::OnceCell::new()),
         }
+    }
+
+    pub(super) fn with_session(
+        mut self,
+        pane_session_name: Option<&'a str>,
+        paths: Option<&'a crate::StatePaths>,
+    ) -> Self {
+        self.pane_session_name = pane_session_name;
+        self.paths = paths;
+        self
     }
 
     pub(super) fn with_verdicts(runtime: &'a crate::RuntimePaths, verdicts: &'a Verdicts) -> Self {
@@ -112,9 +128,29 @@ impl<'a> RuntimeReads<'a> {
             .as_ref()
     }
 
+    fn session_name(&self) -> Option<&str> {
+        if let Some(session) = self.pane_session_name.filter(|session| !session.is_empty()) {
+            return Some(session);
+        }
+        self.resolved_session_name
+            .get_or_init(|| {
+                let paths = self.paths?;
+                crate::workspace::record::read_optional(&paths.workspace_record)
+                    .ok()
+                    .flatten()
+                    .map(|record| record.session_name)
+                    .filter(|session| !session.is_empty())
+            })
+            .as_deref()
+    }
+
     fn pane_focus_anchor_active(&self, pane: &PaneId) -> bool {
         self.focus_anchor().is_some_and(|anchor| {
-            &anchor.pane_id == pane && anchor.is_fresh_at(crate::utils::time::unix_now_ms())
+            &anchor.pane_id == pane
+                && anchor.is_fresh_at(crate::utils::time::unix_now_ms())
+                && self
+                    .session_name()
+                    .is_none_or(|session| anchor.session_name == session)
         })
     }
 
@@ -608,8 +644,15 @@ fn decide(
     })
 }
 
-pub(super) fn pane_focus_anchor_active(runtime: &crate::RuntimePaths, pane: &PaneId) -> bool {
-    RuntimeReads::new(runtime).pane_focus_anchor_active(pane)
+pub(super) fn pane_focus_anchor_active(
+    runtime: &crate::RuntimePaths,
+    pane_session_name: Option<&str>,
+    paths: Option<&crate::StatePaths>,
+    pane: &PaneId,
+) -> bool {
+    RuntimeReads::new(runtime)
+        .with_session(pane_session_name, paths)
+        .pane_focus_anchor_active(pane)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -703,15 +746,21 @@ pub(super) fn swap_holds(
     now: jiff::Timestamp,
     clock: Option<std::time::Duration>,
 ) -> Result<Option<Hold>, StoreErr> {
-    let reads = RuntimeReads::new(store.runtime_paths());
-    let peers = store
-        .snapshot_cached()
-        .map(|snapshot| snapshot.agents)
-        .unwrap_or_default();
+    let snapshot = store.snapshot_cached().ok();
+    let reads = RuntimeReads::new(store.runtime_paths()).with_session(
+        snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.pane_session_name.as_deref()),
+        Some(store.paths()),
+    );
+    let peers = snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.agents.as_slice())
+        .unwrap_or(&[]);
     if let Some(hold) = common_holds(
         &reads,
         agent,
-        &peers,
+        peers,
         pane_id,
         scope.focused,
         policy,
@@ -901,7 +950,8 @@ fn hibernate_idle_agents_with(
     if !policy.any_configured() {
         return;
     }
-    let reads = RuntimeReads::with_focus_trail(runtime, focus_trail);
+    let reads = RuntimeReads::with_focus_trail(runtime, focus_trail)
+        .with_session(snapshot.pane_session_name.as_deref(), Some(paths));
     let mut entry_by_agent: std::collections::HashMap<
         (&AgentKind, &AgentSessionId),
         &crate::store::hibernate::Entry,
