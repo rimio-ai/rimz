@@ -236,12 +236,19 @@ impl InstalledSource {
         self.spelling_at(None)
     }
 
-    fn spelling_at(&self, reference: Option<&str>) -> String {
+    fn git_source(&self) -> GitSource {
         GitSource {
             source: self.source.clone(),
             url: self.url.clone().unwrap_or_else(|| self.source.clone()),
-            pack: self.packs.first().map(|pack| pack.name.clone()),
+            pack: None,
             reference: None,
+        }
+    }
+
+    fn spelling_at(&self, reference: Option<&str>) -> String {
+        GitSource {
+            pack: self.packs.first().map(|pack| pack.name.clone()),
+            ..self.git_source()
         }
         .spelling_at(reference)
     }
