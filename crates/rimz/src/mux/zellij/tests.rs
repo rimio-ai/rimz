@@ -5320,6 +5320,62 @@ exit 0
 
 #[cfg(unix)]
 #[test]
+fn sidebar_retry_error_returns_clean_up_earlier_misdocked_mount() {
+    let cases = [
+        (
+            "tab_disappeared",
+            r#"[{"id":20,"tab_id":2,"tab_position":0,"title":"other","pane_x":0,"pane_columns":180}]"#,
+            "tab 1 is no longer listed",
+        ),
+        (
+            "no_work_pane",
+            r#"[{"id":9,"tab_id":1,"tab_position":1,"title":"rimz-sidebar","pane_x":0,"pane_columns":180}]"#,
+            "tab 1 has no stable work pane to target",
+        ),
+    ];
+    for (label, retry_panes, expected_err) in cases {
+        let room = TestRoom::new();
+        let script = format!(
+            r#"#!/bin/sh
+dir=$(dirname "$0"); count_file="$dir/list-count"
+printf '%s\n' "$*" >> "$dir/zellij.log"
+if [ "$1" = --version ]; then printf 'zellij 0.45.1\n'; exit 0; fi
+case " $* " in
+  *" action new-pane "*) printf 'terminal_9\n'; exit 0 ;;
+  *" action move-pane "*) exit 1 ;;
+  *" action list-panes --all --json "*)
+    count=$(cat "$count_file" 2>/dev/null || printf 0); count=$((count + 1))
+    printf '%s\n' "$count" > "$count_file"
+    if [ "$count" -eq 1 ]; then
+      printf '[{{"id":7,"tab_id":1,"tab_position":1,"title":"work","pane_x":0,"pane_columns":180}}]\n'
+    elif [ "$count" -le 5 ]; then
+      printf '[{{"id":7,"tab_id":1,"tab_position":1,"title":"work","pane_x":0,"pane_columns":90}},{{"id":9,"tab_id":1,"tab_position":1,"title":"rimz-sidebar","pane_x":90,"pane_columns":90}}]\n'
+    else
+      printf '%s\n' '{retry_panes}'
+    fi ;;
+esac
+exit 0
+"#
+        );
+        let (temp, shim) = zellij_shim(&script);
+        let err = room
+            .backend(&shim)
+            .add_sidebar_to_tab(&room.sidebar_options(180), 1, &[], &HashSet::from([1]))
+            .expect_err("retry precondition failure must error");
+        let log = shim_log(&temp);
+        assert!(
+            err.to_string().contains(expected_err),
+            "{label}: unexpected error {err}; log:\n{log}"
+        );
+        assert!(
+            log.contains("action close-pane --pane-id terminal_9"),
+            "{label}: earlier misdocked mount terminal_9 must be closed on retry error:\n{log}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn sidebar_add_never_cleans_cross_talk_hint_and_uses_supported_split() {
     let room = TestRoom::new();
     room.write_cache(
