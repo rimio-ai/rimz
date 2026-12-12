@@ -24,7 +24,11 @@ impl FileSummary {
         let mut sample = Vec::new();
         let mut last = None;
         loop {
-            let buffer = reader.fill_buf()?;
+            let buffer = match reader.fill_buf() {
+                Ok(buffer) => buffer,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            };
             if buffer.is_empty() {
                 break;
             }
@@ -161,5 +165,112 @@ mod tests {
                 tokens: u64::MAX,
             }
         );
+    }
+
+    #[test]
+    fn file_summary_measure_retries_interrupted_reads() {
+        use std::io::Write as _;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        static GOT_SIGNAL: AtomicBool = AtomicBool::new(false);
+
+        extern "C" fn handle_usr1(_: i32) {
+            GOT_SIGNAL.store(true, Ordering::Relaxed);
+        }
+
+        if std::env::var_os("RIMZ_TEST_SUMMARY_EINTR").is_none() {
+            let mut blocked = nix::sys::signal::SigSet::empty();
+            blocked.add(nix::sys::signal::Signal::SIGUSR1);
+            let mut previous = nix::sys::signal::SigSet::empty();
+            nix::sys::signal::pthread_sigmask(
+                nix::sys::signal::SigmaskHow::SIG_BLOCK,
+                Some(&blocked),
+                Some(&mut previous),
+            )
+            .unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "disk::summary::tests::file_summary_measure_retries_interrupted_reads",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env("RIMZ_TEST_SUMMARY_EINTR", "1")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn();
+            nix::sys::signal::pthread_sigmask(
+                nix::sys::signal::SigmaskHow::SIG_SETMASK,
+                Some(&previous),
+                None,
+            )
+            .unwrap();
+            let output = child.unwrap().wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("stream.fifo");
+        nix::unistd::mkfifo(
+            &fifo,
+            nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+        )
+        .unwrap();
+
+        let action = nix::sys::signal::SigAction::new(
+            nix::sys::signal::SigHandler::Handler(handle_usr1),
+            nix::sys::signal::SaFlags::empty(),
+            nix::sys::signal::SigSet::empty(),
+        );
+        #[expect(
+            unsafe_code,
+            reason = "test child installs an async-signal-safe no-op SIGUSR1 handler without SA_RESTART"
+        )]
+        // SAFETY: handle_usr1 only performs a relaxed atomic store, which is async-signal-safe.
+        unsafe {
+            nix::sys::signal::sigaction(nix::sys::signal::Signal::SIGUSR1, &action).unwrap();
+        }
+
+        let writer_path = fifo.clone();
+        let writer = std::thread::spawn(move || {
+            let mut file = File::options().write(true).open(&writer_path).unwrap();
+            file.write_all(&vec![b'a'; 128 * 1024]).unwrap();
+            file.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            for _ in 0..50 {
+                let _ = nix::sys::signal::kill(
+                    nix::unistd::Pid::this(),
+                    nix::sys::signal::Signal::SIGUSR1,
+                );
+                if GOT_SIGNAL.load(Ordering::Relaxed) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            let _ = file.write_all(b"\nbeta\n");
+        });
+
+        let mut unblocked = nix::sys::signal::SigSet::empty();
+        unblocked.add(nix::sys::signal::Signal::SIGUSR1);
+        nix::sys::signal::pthread_sigmask(
+            nix::sys::signal::SigmaskHow::SIG_UNBLOCK,
+            Some(&unblocked),
+            None,
+        )
+        .unwrap();
+
+        let summary = FileSummary::measure(&fifo).unwrap();
+        writer.join().unwrap();
+        assert!(GOT_SIGNAL.load(Ordering::Relaxed));
+        assert_eq!(summary.bytes, 128 * 1024 + 6);
+        assert_eq!(summary.lines, 2);
     }
 }
