@@ -133,7 +133,7 @@ impl Transaction {
                 .unwrap_or_default(),
         };
         let root = layout::checkout(&self.packs_dir, &next)?;
-        let hold = WorkspaceLock::acquire(&root.with_extension("lock"))?;
+        let hold = WorkspaceLock::acquire(&layout::checkout_lock(&root))?;
         let ready = root.join(".git/rimz-ready");
         if !ready.is_file() {
             client.checkout(&root, source, &revision)?;
@@ -169,7 +169,7 @@ impl Transaction {
     fn hold_installed(&mut self, index: usize) -> Result<()> {
         let source = &self.after.sources[index];
         let root = layout::checkout(&self.packs_dir, source)?;
-        let hold = WorkspaceLock::acquire(&root.with_extension("lock"))?;
+        let hold = WorkspaceLock::acquire(&layout::checkout_lock(&root))?;
         let manifest = Manifest::read(&root)?;
         self.staged.insert(
             source.source.clone(),
@@ -221,7 +221,7 @@ impl Transaction {
                 let command =
                     shlex::try_join(["rimz", "packs", "install", &selected]).map_err(|error| {
                         problem(
-                            &self.packs_dir.join("installed.json"),
+                            &self.packs_dir.join(layout::RECORD_FILE),
                             format!("invalid Git source spelling: {error}"),
                         )
                     })?;
@@ -453,15 +453,15 @@ impl Transaction {
             if checkout != staged.checkout {
                 retired
                     ._holds
-                    .push(WorkspaceLock::acquire(&checkout.with_extension("lock"))?);
+                    .push(WorkspaceLock::acquire(&layout::checkout_lock(&checkout))?);
             }
         }
-        let _guard = WorkspaceLock::acquire(&self.packs_dir.join("installed.lock"))?;
+        let _guard = WorkspaceLock::acquire(&self.packs_dir.join(layout::RECORD_LOCK))?;
         if read_record(&self.packs_dir)? != self.before {
             return Err(PackErr::RecordChanged);
         }
         layout::maintain(&self.packs_dir, &self.before)?;
-        atomic::sync_dir(&self.packs_dir.join(".checkouts"))?;
+        atomic::sync_dir(&self.packs_dir.join(layout::CHECKOUTS_DIR))?;
         atomic::sync_dir(&self.packs_dir)?;
         for source in &self.after.sources {
             if !self.staged.contains_key(&source.source) {
@@ -469,9 +469,7 @@ impl Transaction {
             }
             let entry = self.packs_dir.join(&source.entry);
             let target = layout::checkout_target(&self.packs_dir, source)?;
-            if !fs::read_link(&entry).is_ok_and(|current| current == target) {
-                atomic::symlink_atomically(&target, &entry)?;
-            }
+            layout::ensure_symlink(&target, &entry)?;
         }
         if self.before != self.after {
             write_record(&self.packs_dir, &self.after)?;
