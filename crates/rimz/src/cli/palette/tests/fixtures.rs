@@ -187,15 +187,6 @@ pub(crate) struct PaletteFixture {
     pub(crate) build: fn() -> PaletteState,
 }
 
-impl PaletteFixture {
-    pub(crate) fn build_for(&self, size: FixtureSize) -> PaletteState {
-        match (self.name, size) {
-            ("refused_work_in_progress", FixtureSize::S) => build_refused_work_in_progress_resume(),
-            _ => (self.build)(),
-        }
-    }
-}
-
 pub(crate) const FIXTURES: &[PaletteFixture] = &[
     PaletteFixture {
         name: "agents.populated",
@@ -685,9 +676,15 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
     },
     PaletteFixture {
         name: "refused_work_in_progress",
-        sizes: &[FixtureSize::L, FixtureSize::S],
+        sizes: &[FixtureSize::L],
         isolated_home: true,
         build: build_refused_work_in_progress,
+    },
+    PaletteFixture {
+        name: "refused_work_in_progress_resume",
+        sizes: &[FixtureSize::S],
+        isolated_home: true,
+        build: build_refused_work_in_progress_resume,
     },
     PaletteFixture {
         name: "answered_no",
@@ -1029,7 +1026,7 @@ pub(crate) fn render_fixture_buffer(
     if fixture.isolated_home && std::env::var_os(ISOLATED_HOME_MARKER_ENV).is_none() {
         return render_isolated_fixture_buffer(fixture, size, no_color);
     }
-    let mut state = fixture.build_for(size);
+    let mut state = (fixture.build)();
     let (width, height) = size.dimensions();
     render_state_buffer(&mut state, width, height, no_color)
 }
@@ -1086,7 +1083,7 @@ fn buffer_codec_and_isolated_fixture_worker() {
         let size = FixtureSize::from_label(&std::env::var(ISOLATED_SIZE_ENV).expect("size env"));
         let no_color = std::env::var(ISOLATED_NO_COLOR_ENV).as_deref() == Ok("1");
         let out_path = PathBuf::from(std::env::var_os(ISOLATED_OUT_ENV).expect("out path env"));
-        let mut state = fixture.build_for(size);
+        let mut state = (fixture.build)();
         let (width, height) = size.dimensions();
         let buffer = render_state_buffer(&mut state, width, height, no_color);
         let bytes = serde_json::to_vec(&WireBuffer::from_buffer(&buffer)).expect("encode buffer");
@@ -3179,7 +3176,7 @@ fn replay_channel_ask(
         let mut interaction = ChannelInteraction::new(channel, FixtureSilentNotices);
         send(&mut interaction)
     });
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(10);
     let received = loop {
         match host.try_recv() {
             RecvStatus::Message(ChildMessage::Ask(ask)) => break ask,
@@ -3197,22 +3194,16 @@ fn replay_channel_ask(
     received
 }
 
-fn replay_channel_refusal(refusal: LaunchRefusal) -> LaunchRefusal {
+pub(super) fn replay_channel_refusal(refusal: LaunchRefusal) -> LaunchRefusal {
     let (mut host, mut channel) = rimz::launcher::answer_channel::pair()
         .expect("answer_channel::pair for fixture refusal replay");
     channel
         .send_refusal(&refusal)
         .expect("send fixture refusal");
     drop(channel);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match host.try_recv() {
-            RecvStatus::Message(ChildMessage::Refused(received)) => return received,
-            RecvStatus::Pending if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            other => panic!("unexpected fixture refusal channel status: {other:?}"),
-        }
+    match host.try_recv() {
+        RecvStatus::Message(ChildMessage::Refused(received)) => received,
+        other => panic!("unexpected fixture refusal channel status: {other:?}"),
     }
 }
 

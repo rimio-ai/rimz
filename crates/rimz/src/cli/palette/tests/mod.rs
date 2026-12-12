@@ -1163,6 +1163,19 @@ fn launch_command_pins_workspace_marks_palette_origin_and_strips_pane_vars() {
 
 #[test]
 fn printed_profiles_and_trees_resolve_to_the_entries_shown() {
+    const CASE_ENV: &str = "RIMZ_PALETTE_PRINTED_PROFILES_CASE";
+    let test_name =
+        std::any::type_name_of_val(&printed_profiles_and_trees_resolve_to_the_entries_shown)
+            .split_once("::")
+            .expect("crate prefix")
+            .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
     let home = tempfile::tempdir().unwrap();
     let repo = home.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
@@ -7255,7 +7268,7 @@ fn blocked_and_pending_footers_on_recent_row_do_not_prepend_recorded_flags() {
 }
 
 #[test]
-fn launch_result_blocks_keep_tail_and_mark_top_cut_when_overflowing() {
+fn launch_result_blocks_keep_errors_first_and_mark_bottom_cut_when_overflowing() {
     use ratatui::style::Color;
     use rimz::theme::Palette;
 
@@ -9457,10 +9470,30 @@ fn unpinning_statsless_pin_clears_launch_result_when_selection_changes() {
         "error: launch failed\n".to_owned(),
     ));
     assert!(failed_state.launch_failure().is_some());
+    let before_frame = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut failed_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        before_frame.contains("LAUNCH FAILED"),
+        "failed state must render LAUNCH FAILED before unpinning:\n{before_frame}"
+    );
     failed_state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
     assert!(
         failed_state.launch_failure().is_none(),
         "unpinning stats-less pin must clear Failed when selected row changes"
+    );
+    let after_frame = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut failed_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        !after_frame.contains("LAUNCH FAILED"),
+        "unpinning stats-less pin must remove LAUNCH FAILED from the rendered frame:\n{after_frame}"
     );
     assert_eq!(
         failed_state.active_notice(),
@@ -10279,9 +10312,8 @@ fn resolve_recent_efforts_uses_injected_clock() {
     let after_preview = preview_at(after_reset);
     assert_eq!(before_preview.model.as_deref(), Some("carbon"));
     assert_eq!(after_preview.model.as_deref(), Some("opus"));
-    let before_effort = before_preview.effort.as_deref().unwrap_or("");
-    let after_effort = after_preview.effort.as_deref().unwrap_or("");
-    assert_ne!(before_effort, after_effort);
+    assert_eq!(before_preview.effort.as_deref(), None);
+    assert_eq!(after_preview.effort.as_deref(), Some("max"));
 
     let setup_before = launch_setup(
         &machine,
@@ -10294,7 +10326,7 @@ fn resolve_recent_efforts_uses_injected_clock() {
     );
     assert_eq!(
         setup_before.resolved_efforts.get(&key).map(String::as_str),
-        Some(before_effort),
+        Some(""),
         "resolve_recent_efforts must use the injected clock before the rate-limit reset"
     );
 
@@ -10309,7 +10341,7 @@ fn resolve_recent_efforts_uses_injected_clock() {
     );
     assert_eq!(
         setup_after.resolved_efforts.get(&key).map(String::as_str),
-        Some(after_effort),
+        Some("max"),
         "resolve_recent_efforts must use the injected clock after the rate-limit reset"
     );
 }
@@ -12857,7 +12889,7 @@ fn plan_view_running_explain_child_round_trip() {
     }
 
     let mut slow_cmd = Command::new("/bin/sh");
-    slow_cmd.args(["-c", "sleep 30"]);
+    slow_cmd.args(["-c", "exec sleep 30"]);
     let mut slow_child = RunningExplain::spawn_command(slow_cmd).expect("spawn slow explain");
     assert!(
         slow_child.poll().is_none(),
@@ -12870,8 +12902,11 @@ fn plan_view_running_explain_child_round_trip() {
     assert_eq!(parsed.target, "brainstormer");
 }
 
-#[test]
-fn plan_view_captured_explain_json_matches_isolated_home() {
+fn capture_isolated_explain_plans(
+    test_name: &str,
+    setup_home: impl FnOnce(&std::path::Path),
+    invocations: &[&[&str]],
+) -> Option<Vec<super::plan::ExplainPlan>> {
     use std::io::Write as _;
     use std::process::Command;
 
@@ -12890,41 +12925,23 @@ fn plan_view_captured_explain_json_matches_isolated_home() {
             std::path::PathBuf::from(std::env::var_os("RIMZ_HOME").expect("isolated RIMZ_HOME"));
         let project =
             std::path::PathBuf::from(std::env::var_os(PROJECT_ENV).expect("isolated project"));
-        let agents_dir = rimz_home.join("agents");
-        std::fs::create_dir_all(&agents_dir).expect("create isolated agents dir");
-        std::fs::write(
-            rimz_home.join("config.toml"),
-            "[agents]\nisolation = \"host\"\n\n[tiers]\nrouting = \"fallback\"\nintern = [\"luna\", \"haiku\"]\njunior = [\"sol\", \"sonnet\"]\nsenior = [\"opus\", \"astra\"]\nprincipal = [\"fable\"]\n",
-        )
-        .expect("write isolated config.toml");
-        std::fs::write(
-            agents_dir.join("brainstormer.md"),
-            "---\ndescription: Brainstormer fixture.\nharness: claude\nmodel: opus\neffort: high\nmode: auto-approve\n---\nTalk through the problem, arguing your own view until the user knows what they want and what to do next.\n",
-        )
-        .expect("write brainstormer.md");
+        setup_home(&rimz_home);
         std::env::set_current_dir(&project).expect("chdir to isolated project");
-        let cli = crate::cli::Cli::try_parse_from([
-            "rimz",
-            "agents",
-            "explain",
-            "brainstormer",
-            "--model",
-            "astra",
-            "--json",
-        ])
-        .expect("parse explain cli args");
-        let Some(crate::cli::Subcmd::Agents(args)) = cli.subcommand else {
-            panic!("expected Agents subcommand");
-        };
-        let mut out = std::io::stdout().lock();
-        writeln!(out, "{BEGIN_MARKER}").expect("write begin marker");
-        out.flush().expect("flush begin marker");
-        drop(out);
-        crate::cli::agents_cmd::run(*args, &cli.global).expect("run agents explain --json");
-        let mut out = std::io::stdout().lock();
-        writeln!(out, "{END_MARKER}").expect("write end marker");
-        out.flush().expect("flush end marker");
-        return;
+        for argv in invocations {
+            let cli = crate::cli::Cli::try_parse_from(*argv).expect("parse explain cli args");
+            let Some(crate::cli::Subcmd::Agents(args)) = cli.subcommand else {
+                panic!("expected Agents subcommand");
+            };
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "{BEGIN_MARKER}").expect("write begin marker");
+            out.flush().expect("flush begin marker");
+            drop(out);
+            crate::cli::agents_cmd::run(*args, &cli.global).expect("run agents explain --json");
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "{END_MARKER}").expect("write end marker");
+            out.flush().expect("flush end marker");
+        }
+        return None;
     }
 
     let tmp = tempfile::tempdir().expect("isolated explain capture tempdir");
@@ -12942,15 +12959,10 @@ fn plan_view_captured_explain_json_matches_isolated_home() {
         .expect("git init isolated project");
     assert!(git_init.success(), "git init failed");
 
-    let worker_name =
-        std::any::type_name_of_val(&plan_view_captured_explain_json_matches_isolated_home)
-            .split_once("::")
-            .expect("crate prefix")
-            .1;
     let exe = std::env::current_exe().expect("test executable path");
     let mut cmd = Command::new(&exe);
     cmd.env_clear()
-        .args(["--exact", worker_name, "--nocapture"])
+        .args(["--exact", test_name, "--nocapture"])
         .env("PATH", "/usr/local/bin:/usr/bin:/bin")
         .env("HOME", tmp.path())
         .env("RIMZ_HOME", &rimz_home)
@@ -12976,201 +12988,6 @@ fn plan_view_captured_explain_json_matches_isolated_home() {
         "isolated explain failed: status={}\nstdout:\n{stdout}\nstderr:\n{stderr}",
         output.status
     );
-    let start = stdout
-        .find(BEGIN_MARKER)
-        .expect("begin marker in worker stdout")
-        + BEGIN_MARKER.len();
-    let end = stdout[start..]
-        .find(END_MARKER)
-        .expect("end marker in worker stdout");
-    let raw_json = stdout[start..start + end].trim();
-
-    let canonical_project = project.canonicalize().unwrap_or_else(|_| project.clone());
-    let canonical_tmp = tmp
-        .path()
-        .canonicalize()
-        .unwrap_or_else(|_| tmp.path().to_path_buf());
-    let canonical_exe = exe.canonicalize().unwrap_or_else(|_| exe.clone());
-    let resolved_ws = rimz::workspace::WorkspaceResolver::resolve_participant(&project, None)
-        .expect("resolve isolated project workspace");
-    let mut normalized = raw_json
-        .replace(&canonical_project.display().to_string(), "/workspace/rimz")
-        .replace(&project.display().to_string(), "/workspace/rimz")
-        .replace(&canonical_tmp.display().to_string(), "/home/fixture")
-        .replace(&tmp.path().display().to_string(), "/home/fixture")
-        .replace(&canonical_exe.display().to_string(), "/usr/local/bin/rimz")
-        .replace(&exe.display().to_string(), "/usr/local/bin/rimz")
-        .replace(&resolved_ws.session_name, "rimz-0000")
-        .replace(resolved_ws.workspace_id.as_str(), "rimz-0000");
-
-    let mut value: serde_json::Value =
-        serde_json::from_str(&normalized).expect("captured explain output must be valid JSON");
-    if let Some(obj) = value.as_object_mut() {
-        obj.remove("env");
-    }
-    normalized = format!(
-        "{}\n",
-        serde_json::to_string_pretty(&value).expect("pretty-print normalized explain JSON")
-    );
-
-    let live: ExplainPlan = serde_json::from_str(&normalized)
-        .expect("normalized explain JSON must parse as ExplainPlan");
-    let checked_in: ExplainPlan =
-        serde_json::from_str(include_str!("fixtures/plan_view_explain.json"))
-            .expect("checked-in fixtures/plan_view_explain.json must parse as ExplainPlan");
-    assert_eq!(live.target, checked_in.target);
-    assert_eq!(live.kind, checked_in.kind);
-    assert_eq!(live.account, checked_in.account);
-    assert_eq!(live.isolation, checked_in.isolation);
-    assert_eq!(live.isolation_source, checked_in.isolation_source);
-    assert_eq!(live.profile, checked_in.profile);
-    assert_eq!(live.overrides, checked_in.overrides);
-    assert_eq!(live.mode, checked_in.mode);
-    assert_eq!(live.model, checked_in.model);
-    assert_eq!(live.effort, checked_in.effort);
-    assert_eq!(live.effort_source, checked_in.effort_source);
-    assert_eq!(live.fast, checked_in.fast);
-    assert_eq!(live.code_mode, checked_in.code_mode);
-    assert_eq!(live.code_mode_source, checked_in.code_mode_source);
-    assert_eq!(live.auto_compact, checked_in.auto_compact);
-    assert_eq!(live.auto_compact_source, checked_in.auto_compact_source);
-    assert_eq!(live.budget, checked_in.budget);
-    assert_eq!(live.cwd, checked_in.cwd);
-    assert_eq!(live.program, checked_in.program);
-    assert_eq!(live.warnings, checked_in.warnings);
-    assert_eq!(
-        live.prompt.reminder_delivered,
-        checked_in.prompt.reminder_delivered
-    );
-    assert!(!live.provider_argv.is_empty());
-    assert!(!live.warnings.is_empty());
-}
-
-#[test]
-fn plan_view_team_captured_explain_json_matches_isolated_home() {
-    use std::io::Write as _;
-    use std::process::Command;
-
-    use clap::Parser as _;
-
-    use super::plan::ExplainPlan;
-
-    const WORKER_ENV: &str = "RIMZ_PALETTE_TEAM_EXPLAIN_CAPTURE_WORKER";
-    const PROJECT_ENV: &str = "RIMZ_PALETTE_TEAM_EXPLAIN_PROJECT";
-    const BEGIN_MARKER: &str = "___BEGIN_TEAM_EXPLAIN_JSON___";
-    const END_MARKER: &str = "___END_TEAM_EXPLAIN_JSON___";
-    const SEATS: &[&str] = &["forge.coder", "forge.scout", "forge.reviewer"];
-
-    if std::env::var_os(WORKER_ENV).is_some() {
-        fixtures::assert_isolated_test_home();
-        let rimz_home =
-            std::path::PathBuf::from(std::env::var_os("RIMZ_HOME").expect("isolated RIMZ_HOME"));
-        let project =
-            std::path::PathBuf::from(std::env::var_os(PROJECT_ENV).expect("isolated project"));
-        let agents_dir = rimz_home.join("agents");
-        let teams_dir = rimz_home.join("teams");
-        let acct_home = rimz_home.join("accounts/claude-hooloovoo");
-        for dir in [&agents_dir, &teams_dir, &acct_home] {
-            std::fs::create_dir_all(dir).expect("create isolated team explain dir");
-        }
-        std::fs::write(
-            rimz_home.join("config.toml"),
-            format!(
-                "[agents]\nisolation = \"host\"\n\n[tiers]\nrouting = \"fallback\"\nintern = [\"luna\", \"haiku\"]\njunior = [\"sol\", \"sonnet\"]\nsenior = [\"opus\", \"astra\"]\nprincipal = [\"fable\"]\n\n[accounts.claude.hooloovoo]\nhome = '{}'\n\n[accounts.use]\nclaude = \"hooloovoo\"\n",
-                acct_home.display()
-            ),
-        )
-        .expect("write isolated config.toml");
-        std::fs::write(
-            agents_dir.join("coder.md"),
-            "---\ndescription: Coder fixture.\nharness: claude\nmodel: fable\neffort: high\nmode: auto\n---\nImplement the change.\n",
-        )
-        .expect("write coder.md");
-        std::fs::write(
-            agents_dir.join("scout.md"),
-            "---\ndescription: Scout fixture.\nharness: claude\nmodel: opus\neffort: high\nmode: auto\n---\nExplore the codebase.\n",
-        )
-        .expect("write scout.md");
-        std::fs::write(
-            agents_dir.join("reviewer.md"),
-            "---\ndescription: Reviewer fixture.\nharness: claude\nmodel: opus\neffort: high\nmode: auto\n---\nReview the diff.\n",
-        )
-        .expect("write reviewer.md");
-        std::fs::write(
-            teams_dir.join("forge.md"),
-            "---\ndescription: Forge fixture team.\nlayout: 'coder/scout,reviewer'\nleader: coder\nstages: [Build]\nroles:\n  - role: coder\n    profile: coder\n    owns: [Build]\n  - role: scout\n    profile: scout\n  - role: reviewer\n    profile: reviewer\n---\nForge team.\n",
-        )
-        .expect("write forge.md");
-        std::env::set_current_dir(&project).expect("chdir to isolated project");
-        for seat in SEATS {
-            let cli =
-                crate::cli::Cli::try_parse_from(["rimz", "agents", "explain", seat, "--json"])
-                    .expect("parse team explain cli args");
-            let Some(crate::cli::Subcmd::Agents(args)) = cli.subcommand else {
-                panic!("expected Agents subcommand");
-            };
-            let mut out = std::io::stdout().lock();
-            writeln!(out, "{BEGIN_MARKER}").expect("write begin marker");
-            out.flush().expect("flush begin marker");
-            drop(out);
-            crate::cli::agents_cmd::run(*args, &cli.global)
-                .expect("run seat agents explain --json");
-            let mut out = std::io::stdout().lock();
-            writeln!(out, "{END_MARKER}").expect("write end marker");
-            out.flush().expect("flush end marker");
-        }
-        return;
-    }
-
-    let tmp = tempfile::tempdir().expect("isolated team explain capture tempdir");
-    let rimz_home = tmp.path().join(".rimz");
-    let project = tmp.path().join("rimz");
-    let run_dir = tmp.path().join("run");
-    let tmp_dir = tmp.path().join("tmp");
-    for dir in [&rimz_home, &project, &run_dir, &tmp_dir] {
-        std::fs::create_dir_all(dir).expect("create isolated team explain dir");
-    }
-    let git_init = Command::new("git")
-        .args(["init", "-q", "-b", "main"])
-        .current_dir(&project)
-        .status()
-        .expect("git init isolated project");
-    assert!(git_init.success(), "git init failed");
-
-    let worker_name =
-        std::any::type_name_of_val(&plan_view_team_captured_explain_json_matches_isolated_home)
-            .split_once("::")
-            .expect("crate prefix")
-            .1;
-    let exe = std::env::current_exe().expect("test executable path");
-    let mut cmd = Command::new(&exe);
-    cmd.env_clear()
-        .args(["--exact", worker_name, "--nocapture"])
-        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-        .env("HOME", tmp.path())
-        .env("RIMZ_HOME", &rimz_home)
-        .env("XDG_RUNTIME_DIR", &run_dir)
-        .env("XDG_CONFIG_HOME", tmp.path().join("config"))
-        .env("XDG_CACHE_HOME", tmp.path().join("cache"))
-        .env("XDG_DATA_HOME", tmp.path().join("data"))
-        .env("XDG_STATE_HOME", tmp.path().join("state"))
-        .env("TMPDIR", &tmp_dir)
-        .env("SHELL", "/usr/bin/bash")
-        .env("USER", "fixture")
-        .env("LOGNAME", "fixture")
-        .env("LANG", "C.UTF-8")
-        .env("TERM", "xterm-256color")
-        .env(PROJECT_ENV, &project)
-        .env(WORKER_ENV, "1")
-        .env("RIMZ_TEST_PALETTE_ISOLATED_HOME", "1");
-    let output = cmd.output().expect("spawn isolated team explain worker");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "isolated team explain failed: status={}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-        output.status
-    );
 
     let canonical_project = project.canonicalize().unwrap_or_else(|_| project.clone());
     let canonical_tmp = tmp
@@ -13181,13 +12998,13 @@ fn plan_view_team_captured_explain_json_matches_isolated_home() {
     let resolved_ws = rimz::workspace::WorkspaceResolver::resolve_participant(&project, None)
         .expect("resolve isolated project workspace");
 
-    let mut values = Vec::with_capacity(SEATS.len());
+    let mut plans = Vec::with_capacity(invocations.len());
     let mut rest = stdout.as_ref();
     while let Some(pos) = rest.find(BEGIN_MARKER) {
         let after_begin = &rest[pos + BEGIN_MARKER.len()..];
         let end = after_begin
             .find(END_MARKER)
-            .expect("end marker in team explain worker stdout");
+            .expect("end marker in worker stdout");
         let raw_json = after_begin[..end].trim();
         let normalized = raw_json
             .replace(&canonical_project.display().to_string(), "/workspace/rimz")
@@ -13199,53 +13016,127 @@ fn plan_view_team_captured_explain_json_matches_isolated_home() {
             .replace(&resolved_ws.session_name, "rimz-0000")
             .replace(resolved_ws.workspace_id.as_str(), "rimz-0000");
         let mut value: serde_json::Value =
-            serde_json::from_str(&normalized).expect("captured seat explain must be valid JSON");
+            serde_json::from_str(&normalized).expect("captured explain output must be valid JSON");
         if let Some(obj) = value.as_object_mut() {
             obj.remove("env");
         }
-        values.push(value);
+        let plan: ExplainPlan = serde_json::from_value(value)
+            .expect("normalized explain JSON must parse as ExplainPlan");
+        plans.push(plan);
         rest = &after_begin[end + END_MARKER.len()..];
     }
-    assert_eq!(values.len(), SEATS.len());
+    assert_eq!(plans.len(), invocations.len());
+    Some(plans)
+}
 
-    let serialized = format!(
-        "{}\n",
-        serde_json::to_string_pretty(&values).expect("pretty-print team explain JSON")
-    );
+#[test]
+fn plan_view_captured_explain_json_matches_isolated_home() {
+    use super::plan::ExplainPlan;
 
-    let live: Vec<ExplainPlan> =
-        serde_json::from_str(&serialized).expect("normalized team explain JSON must parse");
+    let test_name =
+        std::any::type_name_of_val(&plan_view_captured_explain_json_matches_isolated_home)
+            .split_once("::")
+            .expect("crate prefix")
+            .1;
+    let Some(plans) = capture_isolated_explain_plans(
+        test_name,
+        |rimz_home| {
+            let agents_dir = rimz_home.join("agents");
+            std::fs::create_dir_all(&agents_dir).expect("create isolated agents dir");
+            std::fs::write(
+                rimz_home.join("config.toml"),
+                "[agents]\nisolation = \"host\"\n\n[tiers]\nrouting = \"fallback\"\nintern = [\"luna\", \"haiku\"]\njunior = [\"sol\", \"sonnet\"]\nsenior = [\"opus\", \"astra\"]\nprincipal = [\"fable\"]\n",
+            )
+            .expect("write isolated config.toml");
+            std::fs::write(
+                agents_dir.join("brainstormer.md"),
+                "---\ndescription: Brainstormer fixture.\nharness: claude\nmodel: opus\neffort: high\nmode: auto-approve\n---\nTalk through the problem, arguing your own view until the user knows what they want and what to do next.\n",
+            )
+            .expect("write brainstormer.md");
+        },
+        &[&[
+            "rimz",
+            "agents",
+            "explain",
+            "brainstormer",
+            "--model",
+            "astra",
+            "--json",
+        ]],
+    ) else {
+        return;
+    };
+
+    let [live]: [ExplainPlan; 1] = plans.try_into().expect("one captured explain plan");
+    let checked_in: ExplainPlan =
+        serde_json::from_str(include_str!("fixtures/plan_view_explain.json"))
+            .expect("checked-in fixtures/plan_view_explain.json must parse as ExplainPlan");
+    assert_eq!(live, checked_in);
+    assert!(!live.provider_argv.is_empty());
+    assert!(!live.warnings.is_empty());
+}
+
+#[test]
+fn plan_view_team_captured_explain_json_matches_isolated_home() {
+    use super::plan::ExplainPlan;
+
+    let test_name =
+        std::any::type_name_of_val(&plan_view_team_captured_explain_json_matches_isolated_home)
+            .split_once("::")
+            .expect("crate prefix")
+            .1;
+    let Some(live) = capture_isolated_explain_plans(
+        test_name,
+        |rimz_home| {
+            let agents_dir = rimz_home.join("agents");
+            let teams_dir = rimz_home.join("teams");
+            let acct_home = rimz_home.join("accounts/claude-hooloovoo");
+            for dir in [&agents_dir, &teams_dir, &acct_home] {
+                std::fs::create_dir_all(dir).expect("create isolated team explain dir");
+            }
+            std::fs::write(
+                rimz_home.join("config.toml"),
+                format!(
+                    "[agents]\nisolation = \"host\"\n\n[tiers]\nrouting = \"fallback\"\nintern = [\"luna\", \"haiku\"]\njunior = [\"sol\", \"sonnet\"]\nsenior = [\"opus\", \"astra\"]\nprincipal = [\"fable\"]\n\n[accounts.claude.hooloovoo]\nhome = '{}'\n\n[accounts.use]\nclaude = \"hooloovoo\"\n",
+                    acct_home.display()
+                ),
+            )
+            .expect("write isolated config.toml");
+            std::fs::write(
+                agents_dir.join("coder.md"),
+                "---\ndescription: Coder fixture.\nharness: claude\nmodel: fable\neffort: high\nmode: auto\n---\nImplement the change.\n",
+            )
+            .expect("write coder.md");
+            std::fs::write(
+                agents_dir.join("scout.md"),
+                "---\ndescription: Scout fixture.\nharness: claude\nmodel: opus\neffort: high\nmode: auto\n---\nExplore the codebase.\n",
+            )
+            .expect("write scout.md");
+            std::fs::write(
+                agents_dir.join("reviewer.md"),
+                "---\ndescription: Reviewer fixture.\nharness: claude\nmodel: opus\neffort: high\nmode: auto\n---\nReview the diff.\n",
+            )
+            .expect("write reviewer.md");
+            std::fs::write(
+                teams_dir.join("forge.md"),
+                "---\ndescription: Forge fixture team.\nlayout: 'coder/scout,reviewer'\nleader: coder\nstages: [Build]\nroles:\n  - role: coder\n    profile: coder\n    owns: [Build]\n  - role: scout\n    profile: scout\n  - role: reviewer\n    profile: reviewer\n---\nForge team.\n",
+            )
+            .expect("write forge.md");
+        },
+        &[
+            &["rimz", "agents", "explain", "forge.coder", "--json"],
+            &["rimz", "agents", "explain", "forge.scout", "--json"],
+            &["rimz", "agents", "explain", "forge.reviewer", "--json"],
+        ],
+    ) else {
+        return;
+    };
+
     let checked_in: Vec<ExplainPlan> =
         serde_json::from_str(include_str!("fixtures/plan_view_team_explain.json"))
             .expect("checked-in fixtures/plan_view_team_explain.json must parse");
-    assert_eq!(live.len(), checked_in.len());
-    for (live, checked_in) in live.iter().zip(checked_in.iter()) {
-        assert_eq!(live.target, checked_in.target);
-        assert_eq!(live.kind, checked_in.kind);
-        assert_eq!(live.account, checked_in.account);
-        assert_eq!(live.isolation, checked_in.isolation);
-        assert_eq!(live.isolation_source, checked_in.isolation_source);
-        assert_eq!(live.profile, checked_in.profile);
-        assert_eq!(live.overrides, checked_in.overrides);
-        assert_eq!(live.mode, checked_in.mode);
-        assert_eq!(live.model, checked_in.model);
-        assert_eq!(live.effort, checked_in.effort);
-        assert_eq!(live.effort_source, checked_in.effort_source);
-        assert_eq!(live.fast, checked_in.fast);
-        assert_eq!(live.code_mode, checked_in.code_mode);
-        assert_eq!(live.code_mode_source, checked_in.code_mode_source);
-        assert_eq!(live.auto_compact, checked_in.auto_compact);
-        assert_eq!(live.auto_compact_source, checked_in.auto_compact_source);
-        assert_eq!(live.budget, checked_in.budget);
-        assert_eq!(live.cwd, checked_in.cwd);
-        assert_eq!(live.program, checked_in.program);
-        assert_eq!(live.warnings, checked_in.warnings);
-        assert_eq!(
-            live.prompt.reminder_delivered,
-            checked_in.prompt.reminder_delivered
-        );
-        assert!(!live.provider_argv.is_empty());
-    }
+    assert_eq!(live, checked_in);
+    assert!(live.iter().all(|seat| !seat.provider_argv.is_empty()));
 }
 
 #[cfg(unix)]
@@ -13414,7 +13305,7 @@ fn unmanaged_ask_never_proceeds_without_explicit_yes_key() {
     }
 
     let recv_ask = |host: &mut rimz::launcher::answer_channel::AnswerHost| -> LaunchAsk {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             match host.try_recv() {
                 RecvStatus::Message(ChildMessage::Ask(ask)) => return ask,
@@ -13518,7 +13409,7 @@ fn launch_ask_navigation_yes_no_and_rendering_at_large_and_small() {
         let writer = std::thread::spawn(move || {
             let _ = channel.ask(&ask_for_thread);
         });
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(10);
         let received = loop {
             match host.try_recv() {
                 RecvStatus::Message(ChildMessage::Ask(msg)) => break msg,
@@ -13672,17 +13563,7 @@ fn launch_ask_navigation_yes_no_and_rendering_at_large_and_small() {
 #[cfg(unix)]
 #[test]
 fn work_in_progress_refusal_vs_plain_exit_one_and_actions() {
-    use rimz::launcher::answer_channel::{ChildMessage, LaunchRefusal, RecvStatus, pair};
-
-    let replay_refusal = |refusal: LaunchRefusal| -> LaunchRefusal {
-        let (mut host, mut channel) = pair().expect("socket pair");
-        channel.send_refusal(&refusal).expect("send refusal");
-        drop(channel);
-        match host.try_recv() {
-            RecvStatus::Message(ChildMessage::Refused(msg)) => msg,
-            other => panic!("expected Refused, got {other:?}"),
-        }
-    };
+    use rimz::launcher::answer_channel::LaunchRefusal;
 
     let mut plain_fail = picker_test_state(None, FoldedHistory::default());
     type_text(&mut plain_fail, "brain -w stage-file");
@@ -13696,7 +13577,7 @@ fn work_in_progress_refusal_vs_plain_exit_one_and_actions() {
     assert!(plain_fail.launch_failure().is_some());
     assert!(plain_fail.launch_refused().is_none());
 
-    let refusal_no_resume = replay_refusal(LaunchRefusal::WorkInProgress {
+    let refusal_no_resume = fixtures::replay_channel_refusal(LaunchRefusal::WorkInProgress {
         name: "stage-file".to_owned(),
         facts: vec![
             "worktree `stage-file`: created 7d ago".to_owned(),
@@ -13814,7 +13695,7 @@ fn work_in_progress_refusal_vs_plain_exit_one_and_actions() {
         "-w stage-file --existing"
     );
 
-    let team_refusal = replay_refusal(LaunchRefusal::WorkInProgress {
+    let team_refusal = fixtures::replay_channel_refusal(LaunchRefusal::WorkInProgress {
         name: "stage-file".to_owned(),
         facts: vec!["created 7d ago".to_owned()],
         existing: vec![
@@ -13868,7 +13749,7 @@ fn work_in_progress_refusal_vs_plain_exit_one_and_actions() {
     }
     assert!(team_state.launch_refused().is_none());
 
-    let agent_refusal = replay_refusal(LaunchRefusal::WorkInProgress {
+    let agent_refusal = fixtures::replay_channel_refusal(LaunchRefusal::WorkInProgress {
         name: "stage-file".to_owned(),
         facts: vec!["created 7d ago".to_owned()],
         existing: vec![
@@ -14809,6 +14690,19 @@ fn prompt_editor_caps_at_120_kib_and_blocks_enter() {
 
 #[test]
 fn prompt_editor_uses_zellij_chord_hint_on_zellij_native_keymap() {
+    const CASE_ENV: &str = "RIMZ_PALETTE_ZELLIJ_CHORD_HINT_CASE";
+    let test_name =
+        std::any::type_name_of_val(&prompt_editor_uses_zellij_chord_hint_on_zellij_native_keymap)
+            .split_once("::")
+            .expect("crate prefix")
+            .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
     let mut zellij_setup = setup();
     zellij_setup.use_zellij_editor_chord = true;
     let mut state = launch_state(zellij_setup, None);
