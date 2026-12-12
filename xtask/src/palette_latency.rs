@@ -1163,12 +1163,13 @@ fn frame_matches_mode(screen: &str, footer: &str, mode: ProbeMode, cards: usize)
             screen.contains("[+ New]")
                 || footer.contains("esc close")
                 || footer.contains("$ rimz agents launch")
+                || footer.contains("$ rimz teams launch")
         }
     }
 }
 
 fn new_loader_ready(screen: &str, footer: &str) -> bool {
-    (screen.contains('▶') && footer.contains("$ rimz agents"))
+    (screen.contains('▶') && (footer.contains("$ rimz agents") || footer.contains("$ rimz teams")))
         || screen.contains("no matching profile")
 }
 
@@ -1455,6 +1456,15 @@ mod tests {
             classify_frame(
                 "  Agents  [+ New]  > Commands\n▶ brainstormer\n$ rimz agents launch brainstormer",
                 "$ rimz agents launch brainstormer                   ⏎ launch",
+                ProbeMode::New,
+                31
+            ),
+            FrameCheck::Ready { loader_ready: true }
+        );
+        assert_eq!(
+            classify_frame(
+                "  Agents  [+ New]  > Commands\n▶ peer\n$ rimz teams launch peer",
+                "$ rimz teams launch peer                            ⏎ launch",
                 ProbeMode::New,
                 31
             ),
