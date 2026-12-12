@@ -1451,3 +1451,25 @@ fn known_workspaces_in_breaks_equal_timestamp_ties_deterministically() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].dir_name, *expected_dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn resolve_git_roots_canonicalizes_symlinked_worktree_without_dot_git_ancestor() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let real_repo = dir.path().join("real-repo");
+    let symlink_repo = dir.path().join("link-repo");
+    let external_git_dir = dir.path().join("external-git-dir");
+    std::fs::create_dir_all(&real_repo).unwrap();
+    std::fs::create_dir_all(&external_git_dir).unwrap();
+    std::os::unix::fs::symlink(&real_repo, &symlink_repo).unwrap();
+
+    let canonical_repo = real_repo.canonicalize().unwrap();
+    let (project_root, worktree_root) = resolve_git_roots(
+        &symlink_repo,
+        symlink_repo.to_str().unwrap(),
+        external_git_dir.to_str().unwrap(),
+    )
+    .expect("resolve git roots");
+    assert_eq!(project_root, canonical_repo);
+    assert_eq!(worktree_root, canonical_repo);
+}

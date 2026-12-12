@@ -677,7 +677,14 @@ fn resolve_git(start: &Path) -> Result<Option<(PathBuf, PathBuf, Option<String>)
             (worktree, common_dir, branch)
         }
     };
+    let (project_root, worktree_root) = resolve_git_roots(start, &worktree, &common_dir)?;
+
+    Ok(Some((project_root, worktree_root, branch)))
+}
+
+fn resolve_git_roots(start: &Path, worktree: &str, common_dir: &str) -> Result<(PathBuf, PathBuf)> {
     let worktree_root = PathBuf::from(worktree);
+    let worktree_root = worktree_root.canonicalize().unwrap_or(worktree_root);
     let common_dir_path = PathBuf::from(common_dir);
     let common_dir_abs = if common_dir_path.is_absolute() {
         common_dir_path
@@ -708,7 +715,7 @@ fn resolve_git(start: &Path) -> Result<Option<(PathBuf, PathBuf, Option<String>)
             .unwrap_or_else(|| worktree_root.clone())
     };
 
-    Ok(Some((project_root, worktree_root, branch)))
+    Ok((project_root, worktree_root))
 }
 
 fn git_output<const N: usize>(cwd: &Path, args: [&str; N]) -> Result<Option<String>> {
