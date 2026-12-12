@@ -1199,9 +1199,6 @@ fn write_project_trust_offer_to(
     write_project_trust_list(&mut *out, "language servers", &summary.lsp_servers)?;
     write_project_trust_list(&mut *out, "definitions", &summary.definitions)?;
     write_project_trust_list(&mut *out, "workflows", &summary.workflows)?;
-    if summary.hooks > 0 {
-        writeln!(out, "  hooks: {}", summary.hooks)?;
-    }
     Ok(())
 }
 

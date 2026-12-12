@@ -3698,7 +3698,7 @@ fn repo_workflow_escaping_symlink_steps_aside_when_held_and_refuses_when_trusted
     fs::create_dir_all(env.project_root.join(".rimz/workflows")).unwrap();
     fs::write(
         env.project_root.join(".rimz/config.toml"),
-        "[[hooks]]\nevent = \"after_launch\"\ncommand = \"echo hi\"\n",
+        "[[agents]]\nname = \"claude\"\nenv = { RIMZ_TEST = \"1\" }\n",
     )
     .unwrap();
     symlink(&outside_wf, env.project_root.join(".rimz/workflows/ship")).unwrap();

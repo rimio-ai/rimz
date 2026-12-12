@@ -362,7 +362,6 @@ fn trust_birth_prompt_offer_renders_only_present_summary_lines() {
             accounts: vec!["claude=work".to_owned()],
             definitions: Vec::new(),
             workflows: Vec::new(),
-            hooks: 2,
         },
     };
     let mut out = Vec::new();
@@ -380,7 +379,6 @@ fn trust_birth_prompt_offer_renders_only_present_summary_lines() {
             "  accounts: claude=work\n",
             r"  language servers: ru\u{1b}]0;x\u{7}st: rust-analyzer",
             "\n",
-            "  hooks: 2\n",
         )
     );
 }

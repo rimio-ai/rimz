@@ -78,9 +78,6 @@ fn keys_each_project_reader_reads_draw_no_notice() {
         r#"
 sentinel = 1
 
-[agents]
-env-reminder = true
-
 [agents.teams.crew]
 leader = "lead"
 layout = "lead"
@@ -123,13 +120,6 @@ expect = ["crew/core"]
 command = "make"
 cron = "0 0 * * *"
 
-[[hooks]]
-event = "session_start"
-command = "echo hi"
-
-[env]
-FOO = "bar"
-
 [accounts]
 claude = "work"
 "#,
@@ -140,7 +130,6 @@ sentinel = 1
 
 [[agents]]
 name = "build"
-launch_command = "make"
 env = { FOO = "bar" }
 "#,
     );
@@ -212,16 +201,13 @@ reserve-percent = 5
 "#,
     );
     let refused = notices("[layout]\nfoo = 1\n\n[profilez.typo]\nharness = \"claude\"\n");
-    let untyped =
-        notices("[agents]\nenv-reminder = \"yes\"\n\n[profilez.typo]\nharness = \"claude\"\n");
     // `packs::expectation_warnings` reports a `packs` that is not a table itself.
     let packs = notices("packs = \"crew/core\"\n\n[profilez.typo]\nharness = \"claude\"\n");
     assert_eq!(
-        [owned, refused, untyped, packs],
+        [owned, refused, packs],
         [
             vec![unknown("sentinel")],
             Vec::new(),
-            vec![unknown("profilez")],
             vec![unknown("profilez")]
         ]
     );
@@ -230,10 +216,14 @@ reserve-percent = 5
 #[test]
 fn a_mistyped_known_value_silences_only_the_keys_inside_it() {
     let found = notices(
-        "[agents]\nenv-reminder = \"yes\"\n\n[agents.profiles.demo]\nharness = \"claude\"\n\n\
-         [throttle]\nmax-parallel-agents = 1\n",
+        "[lsp]\nbogus = 1\n[lsp.servers.ra]\ncommand = [\"rust-analyzer\"]\nextensions = 123\n\
+         root-markers = [\"Cargo.toml\"]\ninside-typo = 1\n\n[agents.profiles.demo]\n\
+         harness = \"claude\"\n\n[throttle]\nmax-parallel-agents = 1\n",
     );
-    assert_eq!(found, vec![pointer(), machine_only("throttle")]);
+    assert_eq!(
+        found,
+        vec![pointer(), unknown("lsp.bogus"), machine_only("throttle")]
+    );
 }
 
 #[test]
@@ -299,4 +289,57 @@ layout = "a"
             "subagents.profiles.sub_migrated",
         ]
     );
+}
+
+fn removed(key: &str, fix: &str) -> (String, String) {
+    (
+        key.to_owned(),
+        format!("project config ignores removed key `{key}`; {fix}"),
+    )
+}
+
+#[test]
+fn removed_repo_keys_emit_removed_notices_even_when_malformed() {
+    let valid_table = notices(
+        "[agents]\nenv-reminder = false\n\n[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"echo\"\n\n[env]\nFOO = \"1\"\n",
+    );
+    assert_eq!(
+        valid_table,
+        vec![
+            removed("agents.env-reminder", "set it in ~/.rimz/config.toml"),
+            removed("env", "remove it from .rimz/config.toml"),
+            removed("hooks", "remove it from .rimz/config.toml"),
+        ]
+    );
+
+    let malformed_table = notices("[agents]\nenv-reminder = \"yes\"\nhooks = 5\nenv = \"bad\"\n");
+    let top_malformed = notices("hooks = 5\nenv = \"bad\"\n[agents]\nenv-reminder = \"yes\"\n");
+    assert_eq!(
+        top_malformed,
+        vec![
+            removed("agents.env-reminder", "set it in ~/.rimz/config.toml"),
+            removed("env", "remove it from .rimz/config.toml"),
+            removed("hooks", "remove it from .rimz/config.toml"),
+        ]
+    );
+    assert!(
+        malformed_table
+            .iter()
+            .any(|(key, _)| key == "agents.env-reminder"),
+        "{malformed_table:?}"
+    );
+
+    for text in [
+        "[[agents]]\nname = \"claude\"\nlaunch_command = \"claude\"\n",
+        "[[agents]]\nname = \"claude\"\nlaunch_command = 42\n",
+    ] {
+        assert_eq!(
+            notices(text),
+            vec![removed(
+                "agents.0.launch_command",
+                "remove it from .rimz/config.toml"
+            )],
+            "{text}"
+        );
+    }
 }

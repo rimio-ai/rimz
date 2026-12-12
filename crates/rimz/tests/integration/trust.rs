@@ -10,10 +10,7 @@ use rimz::ids::AgentKind;
 use crate::common::{CommandTimeoutExt, path_with_front, write_env_dump_shim};
 use crate::common::{Env, exec_args};
 
-/// A minimal project config carrying one command-executing hook field — the
-/// fixture the trust-surface tests grant against.
-const CLAUDE_HOOK_CONFIG: &str =
-    "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n";
+const CLAUDE_ENV_CONFIG: &str = "[[agents]]\nname = \"claude\"\nenv = { RIMZ_TEST = \"1\" }\n";
 
 #[test]
 fn empty_dir_grant_is_machine_wide_and_preserves_project_trust() {
@@ -22,7 +19,7 @@ fn empty_dir_grant_is_machine_wide_and_preserves_project_trust() {
         .args(["accounts", "add", "claude", "work"])
         .assert()
         .success();
-    env.write_config(&env.project_root, CLAUDE_HOOK_CONFIG);
+    env.write_config(&env.project_root, CLAUDE_ENV_CONFIG);
     let dismissal = env
         .rimz_home()
         .join("trust")
@@ -314,7 +311,7 @@ fn trust_grant_clears_folder_decline_with_or_without_project_config() {
     for configured in [false, true] {
         let env = Env::new();
         if configured {
-            env.write_config(&env.project_root, CLAUDE_HOOK_CONFIG);
+            env.write_config(&env.project_root, CLAUDE_ENV_CONFIG);
         }
         let dismissal = env
             .rimz_home()
@@ -339,7 +336,7 @@ fn trust_grant_clears_folder_decline_with_or_without_project_config() {
 #[test]
 fn trust_status_grant_revoke_lifecycle() {
     let env = Env::new();
-    env.write_config(&env.project_root, CLAUDE_HOOK_CONFIG);
+    env.write_config(&env.project_root, CLAUDE_ENV_CONFIG);
 
     env.rimz()
         .args(["trust", "status"])
@@ -369,14 +366,13 @@ fn trust_status_grant_revoke_lifecycle() {
 #[test]
 fn trust_auto_revokes_when_executable_surface_drifts() {
     let env = Env::new();
-    env.write_config(&env.project_root, CLAUDE_HOOK_CONFIG);
+    env.write_config(&env.project_root, CLAUDE_ENV_CONFIG);
 
     env.rimz().args(["trust", "grant"]).assert().success();
 
-    // Mutate the hook command — a command-running field.
     env.write_config(
         &env.project_root,
-        "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks codex\"\n",
+        "[[agents]]\nname = \"claude\"\nenv = { RIMZ_TEST = \"2\" }\n",
     );
 
     env.rimz()
@@ -391,7 +387,7 @@ fn trust_ignores_non_command_field_edits() {
     let env = Env::new();
     env.write_config(
         &env.project_root,
-        "display_name = \"Query Engine\"\n\n[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n",
+        "display_name = \"Query Engine\"\n\n[[agents]]\nname = \"claude\"\nenv = { RIMZ_TEST = \"1\" }\n",
     );
 
     env.rimz().args(["trust", "grant"]).assert().success();
@@ -400,7 +396,7 @@ fn trust_ignores_non_command_field_edits() {
     // executable surface.
     env.write_config(
         &env.project_root,
-        "display_name = \"Query Engine dev\"\nsidebar = true\n\n[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n",
+        "display_name = \"Query Engine dev\"\nsidebar = true\n\n[[agents]]\nname = \"claude\"\nenv = { RIMZ_TEST = \"1\" }\n",
     );
 
     env.rimz()
@@ -491,7 +487,7 @@ fn folder_trust_status_grant_and_revoke_scope() {
     let env = Env::new();
     std::fs::create_dir(env.project_root.join(".git")).unwrap();
     std::fs::write(env.project_root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-    env.write_config(&env.project_root, CLAUDE_HOOK_CONFIG);
+    env.write_config(&env.project_root, CLAUDE_ENV_CONFIG);
     let trust_record = env
         .rimz_home()
         .join("trust")
@@ -1045,11 +1041,11 @@ fn folder_trust_without_record_uses_the_trusted_project_account() {
 #[test]
 fn trust_status_shows_stale_field_diff() {
     let env = Env::new();
-    env.write_config(&env.project_root, CLAUDE_HOOK_CONFIG);
+    env.write_config(&env.project_root, CLAUDE_ENV_CONFIG);
     env.rimz().args(["trust", "grant"]).assert().success();
     env.write_config(
         &env.project_root,
-        "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks codex\"\n",
+        "[[agents]]\nname = \"claude\"\nenv = { RIMZ_TEST = \"2\" }\n",
     );
 
     env.rimz()
@@ -1057,9 +1053,9 @@ fn trust_status_shows_stale_field_diff() {
         .assert()
         .success()
         .stdout(contains("trust: stale"))
-        .stdout(contains("~ hooks[0].command"))
-        .stdout(contains("rimz hooks claude"))
-        .stdout(contains("rimz hooks codex"));
+        .stdout(contains("~ agents[0].env.RIMZ_TEST"))
+        .stdout(contains("- 1"))
+        .stdout(contains("+ 2"));
 }
 
 #[test]
