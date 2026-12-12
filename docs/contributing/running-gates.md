@@ -110,6 +110,7 @@ A test in a module you never edited can pin the old behaviour, and only the full
 - A change to the order of sidebar groups or rows: run `cargo xtask test -P journey` and `cargo xtask test -P live`, since journey tests drive keys over the rendered order and `journey::deep` drives scroll and focus over it.
 - A renamed identifier: also grep test function names without `-w` (`rg -n 'fn <stem>_' crates/rimz/src crates/rimz/tests`), since `-w` misses compound names like `fn agent_breakdown_folds_tail`.
 - A changed argv: grep its tokens with any separator between them (`rg -n 'attach.{1,4}--create' crates/rimz/src crates/rimz/tests`), since tests join arguments with tabs or list them as array elements.
+- A hidden agent helper invoked through `crates/rimz/src/child_process.rs::agent_helper_argv`: tests often put the verb on its own line so a grep for `"agents", "<verb>"` misses them; find callers with `rg -l -U 'agent_helper_argv\(\s*"<verb>"' crates/rimz/tests`.
 
 ## The surface ratchet
 
