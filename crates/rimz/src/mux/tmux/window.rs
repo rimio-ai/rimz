@@ -1097,8 +1097,7 @@ impl TmuxBackend {
             .collect())
     }
 
-    pub(super) fn lead_window(&self, session: &str, name: &str) {
-        let name = tmux_window_name(name);
+    pub(super) fn lead_window(&self, session: &str, window_id: &str) {
         let base = self.base_index();
         let active_window = match self
             .cmd()
@@ -1119,7 +1118,7 @@ impl TmuxBackend {
                 None
             }
         };
-        if let Err(err) = self.batch(&swap_window_commands(session, &name, &base)) {
+        if let Err(err) = self.batch(&swap_window_commands(session, window_id, &base)) {
             tracing::warn!(
                 session = %session,
                 tags.operation = "tmux.move_daemon_window",

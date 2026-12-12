@@ -686,6 +686,55 @@ fn open_background_view_births_dashboard_leading_and_daemons_side_by_side() {
 }
 
 #[test]
+fn open_background_view_leads_window_by_id_when_prefix_matches_sibling() {
+    require_tmux!();
+    let server = TmuxServer::new();
+    let session = "rimz-lead-id";
+    server.ensure_with_shell(session);
+    let (_stub_dir, stub) = sidebar_command_stub();
+    let sidebar = sidebar_opts(server._tempdir.path(), session, stub, Some(120));
+    server.tmux(&[
+        "new-window",
+        "-d",
+        "-t",
+        session,
+        "-n",
+        "dashboard-extra",
+        "sleep",
+        "600",
+    ]);
+    server.tmux(&[
+        "new-window",
+        "-d",
+        "-t",
+        session,
+        "-n",
+        "dashboard ✓",
+        "sleep",
+        "600",
+    ]);
+    let dashboard_opts = rimz::mux::BackgroundViewOptions {
+        view: rimz::mux::DaemonView {
+            name: rimz::pane::DASHBOARD_VIEW_NAME.to_owned(),
+            panes: vec![sleep_host()],
+            lead: true,
+        },
+        sidebar,
+    };
+    let outcome = server
+        .backend
+        .open_background_view(&dashboard_opts)
+        .expect("re-leading existing dashboard");
+    assert_eq!(outcome, rimz::mux::BackgroundViewLaunch::AlreadyRunning);
+    let names = server.window_names(session);
+    assert_eq!(
+        names.first().map(String::as_str),
+        Some("dashboard ✓"),
+        "dashboard window must move to the leading slot by id despite sibling prefix match: {names:?}",
+    );
+}
+
+#[test]
 fn repair_daemon_view_recreates_missing_daemons_side_by_side() {
     require_tmux!();
     let server = TmuxServer::new();

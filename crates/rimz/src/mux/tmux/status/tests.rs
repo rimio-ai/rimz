@@ -141,11 +141,11 @@ fn compact_hooks_are_gated_and_swap_hook_is_version_scoped() {
 
 #[test]
 fn swap_refresh_is_in_the_command_list_and_targets_the_session() {
-    let commands = swap_window_commands("room", "rimzd", "0");
+    let commands = swap_window_commands("room", "@6", "0");
     assert_eq!(commands.len(), 2);
     assert_eq!(
         commands[0],
-        ["swap-window", "-d", "-s", "room:rimzd", "-t", "room:0"]
+        ["swap-window", "-d", "-s", "@6", "-t", "room:0"]
     );
     assert_eq!(
         &commands[1][..5],

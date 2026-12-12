@@ -154,13 +154,13 @@ fn status_commands(
     commands
 }
 
-pub(super) fn swap_window_commands(session: &str, name: &str, base: &str) -> Vec<Vec<String>> {
+pub(super) fn swap_window_commands(session: &str, window_id: &str, base: &str) -> Vec<Vec<String>> {
     vec![
         vec![
             "swap-window".into(),
             "-d".into(),
             "-s".into(),
-            format!("{session}:{name}"),
+            window_id.into(),
             "-t".into(),
             format!("{session}:{base}"),
         ],
