@@ -1479,6 +1479,256 @@ fn antigravity_statusline_permission_edges_open_dedup_close_and_preserve_existin
 }
 
 #[test]
+fn antigravity_unrelated_post_tool_use_does_not_close_keyed_permission_ask() {
+    use std::io::Write as _;
+
+    use rimz::agents::{AgentStatus, AskKind, PermissionMode};
+
+    let (_dir, store) = hooks_test_store();
+    let home = tempfile::tempdir().unwrap();
+    let agent_id = "agy-trap-512";
+    let task_512 = format!("{agent_id}/task-512");
+    let transcript_path = home
+        .path()
+        .join(".gemini/antigravity-cli/brain")
+        .join(agent_id)
+        .join(".system_generated/logs/transcript_full.jsonl");
+    std::fs::create_dir_all(transcript_path.parent().unwrap()).unwrap();
+    let initial_transcript = format!(
+        "{}\n{}\n",
+        serde_json::json!({
+            "step_index": 512,
+            "source": "MODEL",
+            "type": "GENERIC",
+            "status": "RUNNING",
+            "created_at": "2026-12-12T00:00:01Z",
+            "content": "background task running"
+        }),
+        serde_json::json!({
+            "step_index": 523,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-12T00:00:05Z",
+            "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": "cargo xtask check"}},
+                {"name": "mcp_rimz_tools_lsp", "args": {}}
+            ]
+        }),
+    );
+    std::fs::write(&transcript_path, initial_transcript).unwrap();
+
+    let env =
+        std::collections::BTreeMap::from([("HOME".to_owned(), home.path().display().to_string())]);
+    let adapter = rimz::agents::definition_by_kind("antigravity").unwrap();
+
+    start_antigravity_turn(&store, agent_id);
+    park_antigravity_with_shell(&store, agent_id, &task_512, "sleep 60");
+    start_antigravity_turn(&store, agent_id);
+    let before = antigravity_row(&store, agent_id);
+    assert!(
+        before
+            .background_shells
+            .iter()
+            .any(|shell| shell.id == task_512)
+    );
+    let base = before.last_activity;
+
+    let t1 = base + jiff::SignedDuration::from_secs(1);
+    let opened = feed_antigravity_statusline_at(
+        &store,
+        agent_id,
+        serde_json::json!({
+            "agent_state": "tool_use",
+            "cycle_mode": "auto",
+            "tool_confirmation_pending": true,
+        }),
+        &env,
+        t1,
+    );
+    assert_eq!(opened.len(), 1);
+    let waiting = antigravity_row(&store, agent_id);
+    assert_eq!(waiting.status, AgentStatus::Waiting);
+    let open_ask = waiting.open_ask.as_ref().expect("open permission ask");
+    assert_eq!(open_ask.kind, AskKind::Permission);
+    assert_eq!(open_ask.granted_mode, Some(PermissionMode::Auto));
+    let ask_id = open_ask.id.clone();
+    let opened_key = open_ask.native_key.clone();
+
+    let t2 = base + jiff::SignedDuration::from_secs(2);
+    let mut sibling_post = antigravity_payload(agent_id);
+    sibling_post["stepIdx"] = serde_json::json!(512);
+    sibling_post["toolCall"] = serde_json::json!({"name": "run_command"});
+    feed_antigravity_in(
+        &store,
+        adapter,
+        "PostToolUse:mutating",
+        sibling_post,
+        &env,
+        t2,
+    );
+    let after_sibling = antigravity_row(&store, agent_id);
+    assert_eq!(
+        after_sibling.status,
+        AgentStatus::Waiting,
+        "unrelated PostToolUse at stepIdx 512 must leave the open permission ask Waiting"
+    );
+    let still_open = after_sibling
+        .open_ask
+        .as_ref()
+        .expect("permission ask must remain open after stepIdx 512 PostToolUse");
+    assert_eq!(still_open.id, ask_id);
+    assert!(
+        after_sibling
+            .background_shells
+            .iter()
+            .all(|shell| shell.id != task_512),
+        "task-512 must be retired from background_shells when its PostToolUse arrives"
+    );
+    let expected_key = format!("{agent_id}:step:524");
+    assert_eq!(opened_key.as_deref(), Some(expected_key.as_str()));
+    assert_eq!(
+        still_open.native_key.as_deref(),
+        Some(expected_key.as_str())
+    );
+
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&transcript_path)
+        .unwrap();
+    writeln!(
+        file,
+        "{}",
+        serde_json::json!({
+            "step_index": 524,
+            "source": "MODEL",
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-12-12T00:00:08Z",
+            "content": "command finished"
+        })
+    )
+    .unwrap();
+    drop(file);
+
+    let t3 = base + jiff::SignedDuration::from_secs(3);
+    let mut matching_post = antigravity_payload(agent_id);
+    matching_post["stepIdx"] = serde_json::json!(524);
+    matching_post["toolCall"] = serde_json::json!({"name": "run_command"});
+    feed_antigravity_in(
+        &store,
+        adapter,
+        "PostToolUse:mutating",
+        matching_post,
+        &env,
+        t3,
+    );
+    let after_match = antigravity_row(&store, agent_id);
+    assert_eq!(after_match.status, AgentStatus::Running);
+    assert_eq!(after_match.open_ask, None);
+}
+
+#[test]
+fn antigravity_missed_statusline_clear_releases_keyed_ask_on_later_sibling_post_tool_use() {
+    use std::io::Write as _;
+
+    use rimz::agents::AgentStatus;
+
+    let (_dir, store) = hooks_test_store();
+    let home = tempfile::tempdir().unwrap();
+    let agent_id = "agy-missed-clear";
+    let transcript_path = home
+        .path()
+        .join(".gemini/antigravity-cli/brain")
+        .join(agent_id)
+        .join(".system_generated/logs/transcript_full.jsonl");
+    std::fs::create_dir_all(transcript_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &transcript_path,
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "step_index": 523,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-12-12T00:00:05Z",
+                "tool_calls": [
+                    {"name": "run_command", "args": {"CommandLine": "echo hi"}},
+                    {"name": "run_command", "args": {"CommandLine": "echo next"}}
+                ]
+            })
+        ),
+    )
+    .unwrap();
+
+    let env =
+        std::collections::BTreeMap::from([("HOME".to_owned(), home.path().display().to_string())]);
+    let adapter = rimz::agents::definition_by_kind("antigravity").unwrap();
+
+    start_antigravity_turn(&store, agent_id);
+    let base = antigravity_row(&store, agent_id).last_activity;
+
+    let t1 = base + jiff::SignedDuration::from_secs(1);
+    feed_antigravity_statusline_at(
+        &store,
+        agent_id,
+        serde_json::json!({
+            "agent_state": "tool_use",
+            "cycle_mode": "auto",
+            "tool_confirmation_pending": true,
+        }),
+        &env,
+        t1,
+    );
+    let waiting = antigravity_row(&store, agent_id);
+    assert_eq!(waiting.status, AgentStatus::Waiting);
+    assert_eq!(
+        waiting
+            .open_ask
+            .as_ref()
+            .and_then(|ask| ask.native_key.as_deref()),
+        Some("agy-missed-clear:step:524")
+    );
+
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&transcript_path)
+        .unwrap();
+    writeln!(
+        file,
+        "{}",
+        serde_json::json!({
+            "step_index": 524,
+            "source": "MODEL",
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-12-12T00:00:08Z",
+            "content": "approved and done"
+        })
+    )
+    .unwrap();
+    drop(file);
+
+    let t2 = base + jiff::SignedDuration::from_secs(2);
+    let mut later_sibling = antigravity_payload(agent_id);
+    later_sibling["stepIdx"] = serde_json::json!(525);
+    later_sibling["toolCall"] = serde_json::json!({"name": "run_command"});
+    feed_antigravity_in(
+        &store,
+        adapter,
+        "PostToolUse:mutating",
+        later_sibling,
+        &env,
+        t2,
+    );
+
+    let released = antigravity_row(&store, agent_id);
+    assert_eq!(released.status, AgentStatus::Running);
+    assert_eq!(released.open_ask, None);
+}
+
+#[test]
 fn antigravity_clear_with_rest_emits_only_rest_so_equal_timestamp_ask_resolved_does_not_block_turn_interrupted()
  {
     use rimz::agents::{AgentStatus, PROVIDER_REST_EVENT};

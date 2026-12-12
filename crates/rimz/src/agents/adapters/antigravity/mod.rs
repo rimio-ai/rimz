@@ -405,7 +405,7 @@ const ANTIGRAVITY_COVERAGE: CoverageAnnotations = CoverageAnnotations {
         via: "neutral PreInvocation, PostToolUse, and Stop hooks",
     },
     permission: ConcernCoverage::Wired {
-        via: "statusline tool_confirmation_pending edges open and close a keyless durable permission ask via RimzProviderPermissionAsk",
+        via: "statusline tool_confirmation_pending edges open and close a durable permission ask via RimzProviderPermissionAsk, keyed by tool step when the transcript names the pending call",
     },
     plan_approval: ConcernCoverage::Unsupported {
         reason: "artifact status enums and review transitions remain uncaptured",
@@ -644,6 +644,15 @@ impl crate::agents::capabilities::HookCapability for AntigravityAdapter {
         ANSWER_ACTIONS
     }
 
+    fn tool_call_resolved(
+        &self,
+        _payload: &Value,
+        native_key: &str,
+        login_env: &BTreeMap<String, String>,
+    ) -> bool {
+        session::tool_call_resolved(native_key, login_env)
+    }
+
     fn payload_hook_reply(&self, event_name: &str, _payload: &Value) -> super::HookReply {
         match event_name {
             "Stop" => super::HookReply::Json(serde_json::json!({ "decision": "" })),
@@ -689,7 +698,7 @@ impl crate::agents::capabilities::HookCapability for AntigravityAdapter {
                             ask_id: None,
                             detail: None,
                             extra_questions: 0,
-                            native_key: None,
+                            native_key: session::pending_permission_ask_key(&agent_id, login_env),
                             granted_mode: statusline.permission_granted_mode(),
                         },
                     )
@@ -1415,18 +1424,21 @@ fn decode_lifecycle_fields(
                 _ => ToolEffect::Observed,
             };
             let name = tool.tool_name();
-            background_shells = tool
-                .common
-                .conversation_id()
-                .and_then(non_empty_trimmed)
-                .and_then(|id| tool.finished_task_id(&id))
+            let conversation_id = tool.common.conversation_id().and_then(non_empty_trimmed);
+            let native_key = conversation_id
+                .as_deref()
+                .zip(tool.step_idx)
+                .map(|(id, step)| session::permission_ask_key(id, step));
+            background_shells = conversation_id
+                .as_deref()
+                .and_then(|id| tool.finished_task_id(id))
                 .map(|id| BackgroundShellReport::Finished { ids: vec![id] });
             (
                 tool.common,
                 Some(LifecycleSignal::ToolUsed {
                     effect,
                     name,
-                    native_key: None,
+                    native_key,
                     turn_id: None,
                 }),
             )

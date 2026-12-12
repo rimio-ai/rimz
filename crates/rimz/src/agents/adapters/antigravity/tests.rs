@@ -444,7 +444,7 @@ fn post_tool_use_tool_call_names_the_tool_when_present() {
     let named = |name: Option<&str>| LifecycleSignal::ToolUsed {
         effect: ToolEffect::Observed,
         name: name.map(ToOwned::to_owned),
-        native_key: None,
+        native_key: Some(format!("{SESSION_ID}:step:4")),
         turn_id: None,
     };
     for (tool_call, expected) in [
@@ -3248,6 +3248,359 @@ fn permission_ask_frame_decodes_open_close_and_cycle_mode_auto_proof() {
     );
     assert_eq!(unknown.class(), AgentHookClass::Unknown);
     assert!(unknown.lifecycle().is_none());
+}
+
+fn step_planner_row(step: u64, calls: usize) -> String {
+    let tool_calls: Vec<_> = (0..calls)
+        .map(|index| json!({"name": format!("tool_{index}"), "args": {}}))
+        .collect();
+    json!({
+        "step_index": step,
+        "source": "MODEL",
+        "type": "PLANNER_RESPONSE",
+        "status": "DONE",
+        "created_at": "2026-12-12T00:00:05Z",
+        "tool_calls": tool_calls,
+    })
+    .to_string()
+}
+
+fn step_generic_row(step: u64, status: &str, content: &str) -> String {
+    json!({
+        "step_index": step,
+        "source": "MODEL",
+        "type": "GENERIC",
+        "status": status,
+        "created_at": "2026-12-12T00:00:06Z",
+        "content": content,
+    })
+    .to_string()
+}
+
+fn step_user_input_row(step: u64) -> String {
+    json!({
+        "step_index": step,
+        "source": "USER_EXPLICIT",
+        "type": "USER_INPUT",
+        "status": "DONE",
+        "created_at": "2026-12-12T00:00:07Z",
+        "content": "next turn",
+    })
+    .to_string()
+}
+
+#[test]
+fn permission_ask_key_rule_table() {
+    use crate::agents::{AskKind, LifecycleSignal, PROVIDER_PERMISSION_ASK_EVENT, PermissionMode};
+
+    let checkpoint = |step: u64| {
+        json!({
+            "step_index": step,
+            "source": "SYSTEM",
+            "type": "CHECKPOINT",
+            "status": "DONE",
+            "created_at": "2026-12-12T00:00:07Z",
+        })
+        .to_string()
+    };
+    let large_padding = "x".repeat(70 * 1024);
+
+    let cases: [(&str, String, Option<String>); 9] = [
+        (
+            "single pending call",
+            format!("{}\n", step_planner_row(1, 1)),
+            Some(format!("{SESSION_ID}:step:2")),
+        ),
+        (
+            "rewind reused step ignores pre-planner row",
+            format!(
+                "{}\n{}\n{}\n{}\n",
+                step_planner_row(1, 1),
+                step_generic_row(2, "DONE", "pre-rewind"),
+                step_user_input_row(0),
+                step_planner_row(1, 1),
+            ),
+            Some(format!("{SESSION_ID}:step:2")),
+        ),
+        (
+            "generic running row skips to next call index",
+            format!(
+                "{}\n{}\n",
+                step_planner_row(523, 2),
+                step_generic_row(524, "RUNNING", "bg")
+            ),
+            Some(format!("{SESSION_ID}:step:525")),
+        ),
+        (
+            "user input after planner yields no key",
+            format!("{}\n{}\n", step_planner_row(1, 1), step_user_input_row(2)),
+            None,
+        ),
+        (
+            "checkpoint after planner yields no key",
+            format!("{}\n{}\n", step_planner_row(1, 1), checkpoint(2)),
+            None,
+        ),
+        (
+            "empty tool calls yields no key",
+            format!("{}\n", step_planner_row(1, 0)),
+            None,
+        ),
+        (
+            "all calls have rows yields no key",
+            format!(
+                "{}\n{}\n{}\n",
+                step_planner_row(1, 2),
+                step_generic_row(2, "DONE", "a"),
+                step_generic_row(3, "DONE", "b"),
+            ),
+            None,
+        ),
+        (
+            "planner behind 64 KiB tail falls back to whole file",
+            format!(
+                "{}\n{}\n",
+                step_planner_row(523, 2),
+                step_generic_row(524, "DONE", &large_padding),
+            ),
+            Some(format!("{SESSION_ID}:step:525")),
+        ),
+        (
+            "torn suffix yields no key",
+            format!(
+                "{}\n{{\"step_index\":2,\"source\":\"MODEL\"",
+                step_planner_row(1, 1)
+            ),
+            None,
+        ),
+    ];
+
+    let open_payload = json!({
+        "conversation_id": SESSION_ID,
+        "agent_state": "tool_use",
+        "cycle_mode": "auto",
+        "tool_confirmation_pending": true,
+        "transcript_path": "/nonexistent/.gemini/antigravity/brain/wrong/transcript.jsonl",
+    });
+    let close_payload = json!({
+        "conversation_id": SESSION_ID,
+        "agent_state": "working",
+        "tool_confirmation_pending": false,
+    });
+
+    for (label, body, expected_key) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let agy_home = dir.path().join(".gemini/antigravity-cli");
+        write_transcript_named(&agy_home, SESSION_ID, "transcript_full.jsonl", &body);
+        let env = BTreeMap::from([("HOME".to_owned(), dir.path().display().to_string())]);
+        let decoded = AntigravityAdapter
+            .decode_hook(PROVIDER_PERMISSION_ASK_EVENT, &open_payload, &env)
+            .unwrap();
+        assert_eq!(
+            decoded.lifecycle().unwrap().signal,
+            LifecycleSignal::AwaitingInput {
+                kind: AskKind::Permission,
+                ask_id: None,
+                detail: None,
+                extra_questions: 0,
+                native_key: expected_key,
+                granted_mode: Some(PermissionMode::Auto),
+            },
+            "{label}"
+        );
+        let closed = AntigravityAdapter
+            .decode_hook(PROVIDER_PERMISSION_ASK_EVENT, &close_payload, &env)
+            .unwrap();
+        assert_eq!(
+            closed.lifecycle().unwrap().signal,
+            LifecycleSignal::AskResolved { native_key: None },
+            "{label}: close stays keyless"
+        );
+    }
+
+    let keyed_post = hook_signal(
+        &AntigravityAdapter,
+        "PostToolUse:mutating",
+        &with(&hook_payload(), [("stepIdx", json!(9))]),
+    );
+    assert_eq!(
+        keyed_post,
+        LifecycleSignal::ToolUsed {
+            effect: ToolEffect::Mutating,
+            name: None,
+            native_key: Some(format!("{SESSION_ID}:step:9")),
+            turn_id: None,
+        }
+    );
+    let keyless_post = hook_signal(&AntigravityAdapter, "PostToolUse:mutating", &hook_payload());
+    assert_eq!(
+        keyless_post,
+        LifecycleSignal::ToolUsed {
+            effect: ToolEffect::Mutating,
+            name: None,
+            native_key: None,
+            turn_id: None,
+        }
+    );
+    let blank_conv_post = hook_output(
+        &AntigravityAdapter,
+        "PostToolUse:mutating",
+        &json!({
+            "conversationId": "   ",
+            "stepIdx": 9,
+            "toolCall": {"name": "run_command"},
+        }),
+    );
+    assert!(blank_conv_post.lifecycle().is_none());
+}
+
+#[test]
+fn tool_call_resolved_proves_step_or_newer_planner_and_reads_mounted_home() {
+    let large_padding = "y".repeat(70 * 1024);
+    let key_2 = format!("{SESSION_ID}:step:2");
+    let key_525 = format!("{SESSION_ID}:step:525");
+
+    let cases: [(&str, String, &str, bool); 10] = [
+        (
+            "unresolved with no row after issuing planner",
+            format!("{}\n", step_planner_row(1, 1)),
+            &key_2,
+            false,
+        ),
+        (
+            "resolved by DONE row at keyed step",
+            format!(
+                "{}\n{}\n",
+                step_planner_row(1, 1),
+                step_generic_row(2, "DONE", "ok")
+            ),
+            &key_2,
+            true,
+        ),
+        (
+            "resolved by RUNNING row at keyed step",
+            format!(
+                "{}\n{}\n",
+                step_planner_row(1, 1),
+                step_generic_row(2, "RUNNING", "bg")
+            ),
+            &key_2,
+            true,
+        ),
+        (
+            "pre-rewind row before latest issuing planner does not resolve",
+            format!(
+                "{}\n{}\n{}\n{}\n",
+                step_planner_row(1, 1),
+                step_generic_row(2, "DONE", "before rewind"),
+                step_user_input_row(0),
+                step_planner_row(1, 1),
+            ),
+            &key_2,
+            false,
+        ),
+        (
+            "resolved by newer planner row after issuing planner",
+            format!("{}\n{}\n", step_planner_row(1, 1), step_planner_row(3, 0)),
+            &key_2,
+            true,
+        ),
+        (
+            "tail without issuing planner but with newer planner resolves",
+            format!(
+                "{}\n{}\n{}\n",
+                step_planner_row(1, 1),
+                step_generic_row(99, "DONE", &large_padding),
+                step_planner_row(100, 0),
+            ),
+            &key_2,
+            true,
+        ),
+        (
+            "tail without any planner falls back to whole file and sees unresolved",
+            format!(
+                "{}\n{}\n",
+                step_planner_row(523, 2),
+                step_generic_row(524, "DONE", &large_padding),
+            ),
+            &key_525,
+            false,
+        ),
+        (
+            "tail without any planner falls back to whole file and sees resolved step",
+            format!(
+                "{}\n{}\n{}\n",
+                step_planner_row(523, 2),
+                step_generic_row(525, "DONE", "done"),
+                step_generic_row(524, "DONE", &large_padding),
+            ),
+            &key_525,
+            true,
+        ),
+        (
+            "step never issued in whole file returns false",
+            format!("{}\n", step_planner_row(1, 1)),
+            &key_525,
+            false,
+        ),
+        (
+            "torn suffix returns false",
+            format!(
+                "{}\n{}\n{{\"step_index\":3",
+                step_planner_row(1, 1),
+                step_generic_row(2, "DONE", "ok"),
+            ),
+            &key_2,
+            false,
+        ),
+    ];
+
+    for (label, body, key, expected) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let agy_home = dir.path().join(".gemini/antigravity-cli");
+        write_transcript_named(&agy_home, SESSION_ID, "transcript_full.jsonl", &body);
+        let env = BTreeMap::from([("HOME".to_owned(), dir.path().display().to_string())]);
+        assert_eq!(
+            AntigravityAdapter.tool_call_resolved(&json!({}), key, &env),
+            expected,
+            "{label}"
+        );
+    }
+
+    let decoy_home = tempfile::tempdir().unwrap();
+    let mounted_account = tempfile::tempdir().unwrap();
+    write_transcript_named(
+        mounted_account.path(),
+        SESSION_ID,
+        "transcript_full.jsonl",
+        &format!(
+            "{}\n{}\n",
+            step_planner_row(1, 1),
+            step_generic_row(2, "DONE", "mounted")
+        ),
+    );
+    let mounted_env = BTreeMap::from([
+        ("HOME".to_owned(), decoy_home.path().display().to_string()),
+        (
+            session::HOME_ENV.to_owned(),
+            mounted_account.path().display().to_string(),
+        ),
+    ]);
+    assert!(
+        AntigravityAdapter.tool_call_resolved(&json!({}), &key_2, &mounted_env),
+        "mounted account must resolve transcript via RIMZ_ANTIGRAVITY_HOME without payload"
+    );
+
+    for foreign_key in ["toolu_01ABC", "sess:step:x", "../escape:step:2"] {
+        assert!(
+            !AntigravityAdapter.tool_call_resolved(&json!({}), foreign_key, &mounted_env),
+            "foreign or malformed key {foreign_key:?} must return false"
+        );
+    }
+    assert!(
+        !AntigravityAdapter.tool_call_resolved(&json!({}), &key_2, &BTreeMap::new()),
+        "empty login_env with no home must return false"
+    );
 }
 
 #[test]
@@ -8596,7 +8949,7 @@ fn parked_turn_compaction_capture_decodes_every_hook_by_its_opener_and_stop_reas
             Some(LifecycleSignal::ToolUsed {
                 effect: ToolEffect::Mutating,
                 name: Some("run_command".to_owned()),
-                native_key: None,
+                native_key: Some("e1457049-618d-4846-83b5-0331adc6ddc5:step:2".to_owned()),
                 turn_id: None,
             }),
             None,
@@ -8782,7 +9135,7 @@ fn steered_altm_compact_capture_decodes_without_panicking() {
             Some(LifecycleSignal::ToolUsed {
                 effect: ToolEffect::Mutating,
                 name: Some("run_command".to_owned()),
-                native_key: None,
+                native_key: Some("b1930ca1-dff5-4c8e-b396-69b6a9410e17:step:11".to_owned()),
                 turn_id: None,
             }),
             None,
