@@ -53,12 +53,20 @@ pub(crate) fn write_bytes_if_absent_mode(path: &Path, bytes: &[u8], mode: u32) -
 
 pub(crate) fn write_bytes_new_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     let tmp = temp_sibling(path);
-    let _guard = TempGuard::file(tmp.clone());
+    let mut guard = TempGuard::file(tmp.clone());
     write_temp_file(&tmp, Fsync::Durable, Some(mode), |writer| {
         writer.write_all(bytes).map_err(AtomicErr::io(&tmp))
     })?;
     match std::fs::hard_link(&tmp, path) {
-        Ok(()) => sync_parent_dir(path),
+        Ok(()) => {
+            match std::fs::remove_file(&tmp) {
+                Ok(()) => {}
+                Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+                Err(source) => return Err(AtomicErr::io(&tmp)(source)),
+            }
+            guard.disarm();
+            sync_parent_dir(path)
+        }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(AtomicErr::Exists {
             path: path.to_owned(),
         }),
