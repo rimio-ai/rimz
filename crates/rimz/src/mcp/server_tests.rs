@@ -107,3 +107,86 @@ fn a_stray_stdout_write_lands_on_stderr_not_the_protocol() {
     assert_eq!(sent, "{\"jsonrpc\":\"2.0\"}\n");
     assert_eq!(logged, "stray\n");
 }
+
+fn test_server(runner: Arc<dyn Runner>) -> (Arc<Server>, std::fs::File, std::fs::File) {
+    let (in_read, in_write) = nix::unistd::pipe().unwrap();
+    let (out_read, out_write) = nix::unistd::pipe().unwrap();
+    let wording = Wording::built_in();
+    let tools: Vec<&'static Tool> = tools_for(&[]).collect();
+    let groups = served_groups(&[]);
+    let server = Arc::new(Server {
+        served: Served {
+            listing: tools_list(&tools, &[], &wording),
+            instructions: wording.instructions(&groups),
+            tools,
+            groups,
+            wording,
+        },
+        calls: Calls::default(),
+        out: Mutex::new(Out::Private(std::fs::File::from(out_write))),
+        input: std::fs::File::from(in_read),
+        runner,
+    });
+    (
+        server,
+        std::fs::File::from(in_write),
+        std::fs::File::from(out_read),
+    )
+}
+
+fn read_replies(server: Arc<Server>, mut output: std::fs::File) -> Vec<Value> {
+    use std::io::Read;
+
+    drop(server);
+    let mut raw = String::new();
+    output.read_to_string(&mut raw).unwrap();
+    raw.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn malformed_requests_without_a_string_method_get_invalid_request_while_responses_stay_silent() {
+    let (server, _in_write, out_read) = test_server(Arc::new(Flaky));
+    for message in [
+        json!({"jsonrpc": "2.0", "id": 1}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": 42}),
+        json!({"jsonrpc": "2.0", "method": 42}),
+        json!({"jsonrpc": "2.0"}),
+        json!({"jsonrpc": "2.0", "result": {}}),
+        json!({"jsonrpc": "2.0", "id": 3, "result": {}}),
+        json!({"jsonrpc": "2.0", "id": 4, "error": {"code": -1, "message": "x"}}),
+        json!({"jsonrpc": "2.0", "id": null, "error": {"code": -1, "message": "x"}}),
+        json!({"jsonrpc": "2.0", "id": 5, "method": 42, "result": {}}),
+        json!({"jsonrpc": "2.0", "id": 6, "method": "ping"}),
+    ] {
+        handle(message, &server);
+    }
+    let replies = read_replies(server, out_read);
+    assert_eq!(replies.len(), 7, "{replies:?}");
+    assert_eq!(
+        (&replies[0]["id"], replies[0]["error"]["code"].as_i64()),
+        (&json!(1), Some(INVALID_REQUEST))
+    );
+    assert_eq!(
+        (&replies[1]["id"], replies[1]["error"]["code"].as_i64()),
+        (&json!(2), Some(INVALID_REQUEST))
+    );
+    assert_eq!(
+        (&replies[2]["id"], replies[2]["error"]["code"].as_i64()),
+        (&Value::Null, Some(INVALID_REQUEST))
+    );
+    assert_eq!(
+        (&replies[3]["id"], replies[3]["error"]["code"].as_i64()),
+        (&Value::Null, Some(INVALID_REQUEST))
+    );
+    assert_eq!(
+        (&replies[4]["id"], replies[4]["error"]["code"].as_i64()),
+        (&Value::Null, Some(INVALID_REQUEST))
+    );
+    assert_eq!(
+        (&replies[5]["id"], replies[5]["error"]["code"].as_i64()),
+        (&json!(5), Some(INVALID_REQUEST))
+    );
+    assert_eq!(replies[6], json!({"jsonrpc": "2.0", "id": 6, "result": {}}));
+}
