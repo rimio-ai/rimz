@@ -57,6 +57,23 @@ impl RoomLock {
                 file: LockFile(file),
                 path: path.to_path_buf(),
             })),
+            Err(LockErr::Timeout { .. }) if !path.ends_with(super::lease::GATE_NAME) => {
+                let _gate = WorkspaceLock::acquire_with_timeout(
+                    &path.with_file_name(super::lease::GATE_NAME),
+                    super::lease::GATE_TIMEOUT,
+                )?;
+                match lock_current(&mut file, path, File::try_lock) {
+                    Ok(()) => Ok(Some(Self {
+                        file: LockFile(file),
+                        path: path.to_path_buf(),
+                    })),
+                    Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+                    Err(std::fs::TryLockError::Error(source)) => Err(LockErr::Acquire {
+                        path: path.to_path_buf(),
+                        source,
+                    }),
+                }
+            }
             Err(LockErr::Timeout { .. }) => Ok(None),
             Err(err) => Err(err),
         }
@@ -570,6 +587,29 @@ mod tests {
                 LockErr::Open { ref source, .. } if source.kind() == io::ErrorKind::NotFound
             ),
             "expected NotFound for dangling symlink, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn room_lock_claim_waits_for_lease_gate_during_gc_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let room_lock = dir.path().join("room.lock");
+        let gate_path = dir.path().join("lease-gate.lock");
+        let gate = WorkspaceLock::acquire(&gate_path).unwrap();
+        let held = WorkspaceLock::acquire(&room_lock).unwrap();
+        let path_for_gc = room_lock.clone();
+        let gc = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            let _ = std::fs::remove_file(&path_for_gc);
+            drop(held);
+            drop(gate);
+        });
+
+        let claimed = RoomLock::claim(&room_lock, Duration::ZERO).unwrap();
+        gc.join().unwrap();
+        assert!(
+            claimed.is_some(),
+            "zero-wait RoomLock::claim must wait for lease-gate.lock during free-lock removal"
         );
     }
 }
