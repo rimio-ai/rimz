@@ -71,6 +71,13 @@ pub struct ProjectTasks {
     pub config_path: PathBuf,
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ProjectTaskFailures {
+    pub config_path: PathBuf,
+    pub load_error: Option<String>,
+    pub refused_rows: BTreeMap<String, String>,
+}
+
 /// Effective launch config: machine definitions overlaid by trusted repository Markdown
 /// definitions (`~<name>` / `~<team>.<role>` for profiles and seats; repo teams overlaid in
 /// `teams` while `machine_teams` preserves home/pack teams for machine referrers). Repository
@@ -520,6 +527,42 @@ pub fn project_tasks(project_root: &Path, config_root: &Path) -> Result<Option<P
         return Ok(None);
     };
     project_tasks_from_value(project_root, &config_path, report.state, &repo_value)
+}
+
+pub fn project_task_failures(project_root: &Path, config_root: &Path) -> ProjectTaskFailures {
+    let config_path = project_root.join(PROJECT_CONFIG_REL);
+    match project_tasks(project_root, config_root) {
+        Ok(Some(project)) => ProjectTaskFailures {
+            config_path: project.config_path,
+            load_error: None,
+            refused_rows: project
+                .tasks
+                .0
+                .into_iter()
+                .filter_map(|(name, entry)| {
+                    entry
+                        .refused
+                        .map(|refused| (name, crate::packs::one_line(&refused.detail)))
+                })
+                .collect(),
+        },
+        Ok(None) => ProjectTaskFailures {
+            config_path,
+            load_error: None,
+            refused_rows: BTreeMap::new(),
+        },
+        Err(error) => {
+            let detail = error
+                .diagnosis()
+                .map(|diagnosis| crate::packs::one_line(&diagnosis.summary()))
+                .unwrap_or_else(|| crate::packs::one_line(&error.to_string()));
+            ProjectTaskFailures {
+                config_path,
+                load_error: Some(detail),
+                refused_rows: BTreeMap::new(),
+            }
+        }
+    }
 }
 
 pub fn project_tasks_from_value(

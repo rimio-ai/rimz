@@ -2048,3 +2048,184 @@ fn held_repo_team_refuses_with_trust_error_under_rimz_teams() {
         );
     }
 }
+
+#[test]
+fn trust_status_and_grant_warn_on_ignored_keys_refused_tasks_and_unreadable_files() {
+    use serde_json::Value;
+
+    let clean_env = Env::new();
+    std::fs::create_dir_all(clean_env.project_root.join(".rimz")).unwrap();
+    std::fs::write(
+        clean_env.project_root.join(".rimz/config.toml"),
+        "[tasks.healthy]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['true']\n",
+    )
+    .unwrap();
+    let clean_status_raw = clean_env
+        .rimz()
+        .args(["trust", "status", "--json"])
+        .output()
+        .unwrap()
+        .stdout;
+    let clean_status_json: Value = serde_json::from_slice(&clean_status_raw).unwrap();
+    let clean_keys: std::collections::BTreeSet<_> = clean_status_json
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    std::fs::write(
+        clean_env.project_root.join(".rimz/config.toml"),
+        "[[hooks]]\nevent = 'stop'\ncommand = 'true'\n\n[tasks.healthy]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['true']\n",
+    )
+    .unwrap();
+    let with_ignored_status = clean_env
+        .rimz()
+        .args(["trust", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(with_ignored_status.status.success());
+    assert_eq!(with_ignored_status.stdout, clean_status_raw);
+    assert!(
+        String::from_utf8_lossy(&with_ignored_status.stderr).contains("hooks"),
+        "{}",
+        String::from_utf8_lossy(&with_ignored_status.stderr)
+    );
+    let clean_grant_json: Value = serde_json::from_slice(
+        &clean_env
+            .rimz()
+            .args(["trust", "grant", "--json"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let clean_grant_keys: std::collections::BTreeSet<_> = clean_grant_json
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+
+    let env = Env::new();
+    let config = env.project_root.join(".rimz/config.toml");
+    let ship_dir = env.project_root.join(".rimz/workflows/ship");
+    std::fs::create_dir_all(&ship_dir).unwrap();
+    std::fs::write(
+        &config,
+        concat!(
+            "[[hooks]]\n",
+            "event = 'stop'\n",
+            "command = 'true'\n\n",
+            "[tiers]\n",
+            "fast = 'haiku'\n\n",
+            "[tasks.healthy]\n",
+            "cron = '0 * * * *'\n",
+            "timeout = '1m'\n",
+            "args = ['true']\n",
+            "expires = '2099-01-01T00:00:00Z'\n\n",
+            "[tasks.one_shot]\n",
+            "when = ['pr=open']\n",
+            "timeout = '1m'\n",
+            "args = ['true']\n\n",
+            "[tasks.sync]\n",
+            "cron = '0 * * * *'\n",
+            "args = ['true']\n",
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("workflow.js", ship_dir.join("workflow.js")).unwrap();
+
+    let assert_all_warnings = |text: &str, label: &str| {
+        assert!(text.contains("hooks"), "{label}: missing hooks:\n{text}");
+        assert!(text.contains("tiers"), "{label}: missing tiers:\n{text}");
+        assert!(
+            text.contains("tasks.healthy.expires"),
+            "{label}: missing task-row ignored key:\n{text}"
+        );
+        assert!(
+            text.contains("one_shot") && text.contains("must repeat"),
+            "{label}: missing refused task row and reason:\n{text}"
+        );
+        assert!(
+            text.contains("sync") && text.contains("timeout"),
+            "{label}: missing action-invalid refused task row and reason:\n{text}"
+        );
+        #[cfg(unix)]
+        assert!(
+            text.contains(".rimz/workflows/ship") && text.contains("ship"),
+            "{label}: missing unreadable workflow:\n{text}"
+        );
+    };
+
+    let status = env
+        .rimz()
+        .args(["--color", "never", "trust", "status"])
+        .output()
+        .unwrap();
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let status_out = String::from_utf8_lossy(&status.stdout);
+    assert!(status_out.contains("warnings:"), "{status_out}");
+    assert_all_warnings(&status_out, "human status");
+
+    let status_json_out = env
+        .rimz()
+        .args(["trust", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        status_json_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status_json_out.stderr)
+    );
+    let status_json: Value = serde_json::from_slice(&status_json_out.stdout).unwrap();
+    let status_keys: std::collections::BTreeSet<_> =
+        status_json.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(status_keys, clean_keys, "{status_json}");
+    let status_json_err = String::from_utf8_lossy(&status_json_out.stderr);
+    assert_all_warnings(&status_json_err, "json status stderr");
+
+    let grant = env
+        .rimz()
+        .args(["--color", "never", "trust", "grant"])
+        .output()
+        .unwrap();
+    assert!(
+        grant.status.success(),
+        "{}",
+        String::from_utf8_lossy(&grant.stderr)
+    );
+    let grant_out = String::from_utf8_lossy(&grant.stdout);
+    assert!(grant_out.contains("trusted"), "{grant_out}");
+    assert!(grant_out.contains("warnings:"), "{grant_out}");
+    assert_all_warnings(&grant_out, "human grant");
+    assert_eq!(
+        rimz::trust::status_with_roots(&env.project_root, &env.rimz_home())
+            .unwrap()
+            .state,
+        rimz::trust::TrustState::Trusted,
+    );
+
+    env.rimz().args(["trust", "revoke"]).assert().success();
+    let grant_json_out = env
+        .rimz()
+        .args(["trust", "grant", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        grant_json_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&grant_json_out.stderr)
+    );
+    let grant_json: Value = serde_json::from_slice(&grant_json_out.stdout).unwrap();
+    assert_eq!(grant_json["state"], "trusted", "{grant_json}");
+    let grant_keys: std::collections::BTreeSet<_> =
+        grant_json.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(grant_keys, clean_grant_keys, "{grant_json}");
+    let grant_json_err = String::from_utf8_lossy(&grant_json_out.stderr);
+    assert_all_warnings(&grant_json_err, "json grant stderr");
+}
