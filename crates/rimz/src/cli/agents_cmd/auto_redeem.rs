@@ -45,7 +45,7 @@ pub(super) fn run_auto_redeem(request: AutoRedeemRequest) -> Result<()> {
                 error: None,
             });
             if published {
-                let _ = rimz::wakeup::wake_store_delta(&runtime, None, None);
+                let _ = rimz::wakeup::wake_store_delta(&runtime);
             }
         }
         Ok(None) => {}

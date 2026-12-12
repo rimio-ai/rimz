@@ -33,7 +33,7 @@ pub(super) fn run_refresh_usage(request: AccountUsageRefreshRequest) -> Result<(
         request.sub_provider.as_deref(),
     );
     if wrote {
-        let _ = rimz::wakeup::wake_store_delta(&runtime, None, None);
+        let _ = rimz::wakeup::wake_store_delta(&runtime);
     }
     Ok(())
 }

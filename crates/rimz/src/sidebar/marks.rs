@@ -146,7 +146,7 @@ pub fn unread(
 }
 
 fn wake(runtime: &RuntimePaths) {
-    if let Err(err) = crate::wakeup::wake_store_delta(runtime, None, None) {
+    if let Err(err) = crate::wakeup::wake_store_delta(runtime) {
         tracing::debug!(error = %err, "sidebar unread wake failed");
     }
 }

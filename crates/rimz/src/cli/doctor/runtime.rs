@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use rimz::agents::runtime_control::{self, RuntimeControlLiveness, RuntimeControlReadiness};
 use rimz::config::{ColorDepth, HistoryRetention, MachineConfig, ThemeMode};
@@ -696,29 +695,13 @@ fn duplicate_sidebar_session_groups(
 pub(super) fn fresh_sidebar_heartbeats_for_doctor(
     runtime: &RuntimePaths,
 ) -> std::io::Result<Vec<rimz::wakeup::heartbeat::SidebarHeartbeat>> {
-    let current = rimz::wakeup::heartbeat::read_current_heartbeats(&runtime.heartbeat_dir)?;
-    let mut heartbeats = Vec::new();
-    for (path, heartbeat) in current {
-        if !heartbeat_mtime_is_fresh(&path) {
-            continue;
-        }
-        if heartbeat.workspace_id != runtime.workspace_id {
-            continue;
-        }
-        heartbeats.push(heartbeat);
-    }
-    Ok(heartbeats)
-}
-
-fn heartbeat_mtime_is_fresh(path: &Path) -> bool {
-    let modified = match fs::metadata(path).and_then(|meta| meta.modified()) {
-        Ok(modified) => modified,
-        Err(_) => return false,
-    };
-    match SystemTime::now().duration_since(modified) {
-        Ok(age) => age <= rimz::wakeup::heartbeat::SIDEBAR_HEARTBEAT_TTL,
-        Err(_) => true,
-    }
+    let fresh = rimz::wakeup::heartbeat::read_fresh_heartbeats(&runtime.heartbeat_dir)?;
+    Ok(fresh
+        .into_iter()
+        .filter_map(|(_, heartbeat)| {
+            (heartbeat.workspace_id == runtime.workspace_id).then_some(heartbeat)
+        })
+        .collect())
 }
 
 /// The producer's pane-discovery mode for this workspace — event when the

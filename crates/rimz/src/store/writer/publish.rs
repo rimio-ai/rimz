@@ -152,10 +152,13 @@ impl Store {
             | EventKind::SessionDeath(_)
             | EventKind::Other { .. } => None,
         };
-        if let Err(err) = crate::wakeup::wake_store_delta(
+        if let Err(err) = crate::wakeup::broadcast(
             &self.inner.runtime,
-            Some(event.method.clone()),
-            agent_signal,
+            None,
+            crate::wakeup::events::SidebarEvent::StoreDelta {
+                event_method: Some(event.method.clone()),
+                agent_signal,
+            },
         ) {
             warn!(
                 event_id = %event.event_id,

@@ -159,10 +159,10 @@ pub fn read_current_heartbeats(dir: &Path) -> io::Result<Vec<(PathBuf, SidebarHe
 
 #[derive(Debug, thiserror::Error)]
 #[error("writing sidebar heartbeat {path}: {source}")]
-pub struct HeartbeatWriteErr {
-    pub path: PathBuf,
+pub(crate) struct HeartbeatWriteErr {
+    pub(crate) path: PathBuf,
     #[source]
-    pub source: atomic::AtomicErr,
+    pub(crate) source: atomic::AtomicErr,
 }
 
 /// One attachment's last published claim; renewals retain no file descriptor.
@@ -222,42 +222,21 @@ impl HeartbeatLease {
     }
 }
 
-/// Write this sidebar instance's liveness heartbeat in-process.
-///
-/// The heartbeat is disposable runtime liveness, not store truth: publication
-/// is cache-class temp-plus-rename without fsync. Attachments use a lease to
-/// renew unchanged claims by mtime instead. The record carries this process's
-/// build id when readable. The caller ensures the runtime dirs at startup.
-#[allow(clippy::too_many_arguments)]
-pub fn write_heartbeat(
-    runtime: &RuntimePaths,
-    workspace_id: WorkspaceId,
-    instance_id: &SidebarInstanceId,
-    mux: MuxName,
-    session_name: &str,
-    wakeup_socket: &Path,
-    pane_id: Option<PaneId>,
-    size: Option<SidebarSize>,
-) -> Result<(), HeartbeatWriteErr> {
-    let mut heartbeat = SidebarHeartbeat::new(
-        workspace_id,
-        instance_id.clone(),
-        mux,
-        session_name,
-        wakeup_socket.to_path_buf(),
-        pane_id,
-    );
-    heartbeat.build = crate::build_id::current().map(str::to_owned);
-    heartbeat.version = Some(crate::build_id::VERSION.to_owned());
-    heartbeat.size = size;
-    heartbeat.publish(runtime)
+pub fn read_fresh_heartbeats(dir: &Path) -> io::Result<Vec<(SystemTime, SidebarHeartbeat)>> {
+    let heartbeats = read_current_heartbeats(dir)?;
+    Ok(heartbeats
+        .into_iter()
+        .filter_map(|(path, heartbeat)| {
+            fresh_mtime_at(&path, SystemTime::now).map(|modified| (modified, heartbeat))
+        })
+        .collect())
 }
 
 /// Every fresh, current-protocol sidebar heartbeat in the workspace runtime dir.
 /// Shared by launch, room admission, reload, and pane geometry reads; stale
 /// mtimes, unreadable JSON, and mismatched protocols are skipped.
 pub(crate) fn fresh_sidebar_heartbeats(rt: &RuntimePaths) -> Vec<SidebarHeartbeat> {
-    let heartbeats = match read_current_heartbeats(&rt.heartbeat_dir) {
+    let heartbeats = match read_fresh_heartbeats(&rt.heartbeat_dir) {
         Ok(heartbeats) => heartbeats,
         Err(err) => {
             debug!(path = %rt.heartbeat_dir.display(), error = %err, "sidebar heartbeat dir unreadable");
@@ -267,7 +246,6 @@ pub(crate) fn fresh_sidebar_heartbeats(rt: &RuntimePaths) -> Vec<SidebarHeartbea
 
     heartbeats
         .into_iter()
-        .filter(|(path, _)| mtime_within_ttl(path))
         .map(|(_, heartbeat)| heartbeat)
         .collect()
 }
@@ -300,22 +278,27 @@ pub(crate) fn fresh_foreign_protocol_claims(rt: &RuntimePaths) -> Vec<ForeignPro
         .collect()
 }
 
-pub(crate) fn mtime_within_ttl(path: &Path) -> bool {
+fn mtime_within_ttl(path: &Path) -> bool {
     mtime_within_ttl_at(path, SystemTime::now)
 }
 
 fn mtime_within_ttl_at(path: &Path, now: impl FnOnce() -> SystemTime) -> bool {
+    fresh_mtime_at(path, now).is_some()
+}
+
+fn fresh_mtime_at(path: &Path, now: impl FnOnce() -> SystemTime) -> Option<SystemTime> {
     let modified = match fs::metadata(path).and_then(|meta| meta.modified()) {
         Ok(modified) => modified,
         Err(err) => {
             debug!(path = %path.display(), error = %err, "sidebar runtime file metadata unreadable");
-            return false;
+            return None;
         }
     };
-    match now().duration_since(modified) {
+    let fresh = match now().duration_since(modified) {
         Ok(age) => age <= SIDEBAR_HEARTBEAT_TTL,
         Err(_) => true,
-    }
+    };
+    fresh.then_some(modified)
 }
 
 #[cfg(test)]
@@ -334,18 +317,15 @@ mod tests {
         runtime.ensure_dirs().unwrap();
         let path = runtime.sidebar_heartbeat_path(&instance);
         fs::create_dir(&path).unwrap();
-        let write = || {
-            write_heartbeat(
-                &runtime,
-                workspace.clone(),
-                &instance,
-                MuxName::Tmux,
-                "rimz-test",
-                &runtime.sidebar_host_wake_socket_path(MuxName::Tmux, "rimz-test"),
-                None,
-                None,
-            )
-        };
+        let heartbeat = SidebarHeartbeat::new(
+            workspace,
+            instance,
+            MuxName::Tmux,
+            "rimz-test",
+            runtime.sidebar_host_wake_socket_path(MuxName::Tmux, "rimz-test"),
+            None,
+        );
+        let write = || HeartbeatLease::default().renew(&runtime, &heartbeat);
         write().expect_err("a directory cannot be replaced by a heartbeat file");
         assert_eq!(counts.get(Counter::HeartbeatWrite), 0);
         assert_eq!(counts.get(Counter::HeartbeatFailure), 1);

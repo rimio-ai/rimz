@@ -202,7 +202,7 @@ impl Lane<'_> {
             tracing::debug!(path = %self.path.display(), error = %err, "upload lane write failed");
             return;
         }
-        let _ = rimz::wakeup::wake_store_delta(self.runtime, None, None);
+        let _ = rimz::wakeup::wake_store_delta(self.runtime);
     }
 
     fn remove_if_owned(&self) {
@@ -212,7 +212,7 @@ impl Lane<'_> {
         let owned =
             serde_json::from_slice::<UploadLane>(&bytes).is_ok_and(|lane| lane.id == self.id);
         if owned && std::fs::remove_file(&self.path).is_ok() {
-            let _ = rimz::wakeup::wake_store_delta(self.runtime, None, None);
+            let _ = rimz::wakeup::wake_store_delta(self.runtime);
         }
     }
 }

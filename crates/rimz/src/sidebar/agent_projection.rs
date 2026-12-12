@@ -528,7 +528,7 @@ pub(super) fn reconcile_observed_waits(
     }
 
     if wrote_any {
-        let _ = crate::wakeup::wake_store_delta(runtime, None, None);
+        let _ = crate::wakeup::wake_store_delta(runtime);
     }
 }
 

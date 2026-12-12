@@ -175,7 +175,7 @@ pub(super) fn merge_observed_context(
         context.context,
     ) {
         Ok(true) => {
-            let _ = crate::wakeup::wake_store_delta(store.runtime_paths(), None, None);
+            let _ = crate::wakeup::wake_store_delta(store.runtime_paths());
         }
         Ok(false) => {}
         Err(err) => {
@@ -232,7 +232,7 @@ pub(super) fn merge_agent_context_sidecars(input: ContextSidecarInput<'_>) {
         }
     }
     if turn_error_updated {
-        let _ = crate::wakeup::wake_store_delta(store.runtime_paths(), None, None);
+        let _ = crate::wakeup::wake_store_delta(store.runtime_paths());
     }
 
     merge_observed_context(store, agent, decoded);
@@ -316,7 +316,7 @@ pub(super) fn merge_agent_context_sidecars(input: ContextSidecarInput<'_>) {
             "lifecycle: failed to merge local context sidecar",
         );
     } else {
-        let _ = crate::wakeup::wake_store_delta(store.runtime_paths(), None, None);
+        let _ = crate::wakeup::wake_store_delta(store.runtime_paths());
     }
 }
 

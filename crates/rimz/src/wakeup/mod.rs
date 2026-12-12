@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use tracing::debug;
 
 use self::events::{RELOAD_CONTROL_WORD, SidebarEvent, SidebarEventEnvelope};
-use self::heartbeat::{SidebarHeartbeat, mtime_within_ttl, read_current_heartbeats};
+use self::heartbeat::{SidebarHeartbeat, read_fresh_heartbeats};
 use crate::disk::paths::RuntimePaths;
 
 #[derive(Debug, thiserror::Error)]
@@ -45,17 +45,13 @@ pub enum WakeupErr {
 }
 
 /// Post a semantic store-delta event to each bound sidebar host wake socket.
-pub fn wake_store_delta(
-    rt: &RuntimePaths,
-    event_method: Option<String>,
-    agent_signal: Option<String>,
-) -> std::result::Result<(), WakeupErr> {
+pub fn wake_store_delta(rt: &RuntimePaths) -> std::result::Result<(), WakeupErr> {
     broadcast(
         rt,
         None,
         SidebarEvent::StoreDelta {
-            event_method,
-            agent_signal,
+            event_method: None,
+            agent_signal: None,
         },
     )
 }
@@ -154,14 +150,13 @@ fn collect_fresh_sidebars(
     rt: &RuntimePaths,
 ) -> std::result::Result<Vec<SidebarHeartbeat>, WakeupErr> {
     let heartbeats =
-        read_current_heartbeats(&rt.heartbeat_dir).map_err(|source| WakeupErr::ReadDir {
+        read_fresh_heartbeats(&rt.heartbeat_dir).map_err(|source| WakeupErr::ReadDir {
             path: rt.heartbeat_dir.clone(),
             source,
         })?;
 
     Ok(heartbeats
         .into_iter()
-        .filter(|(path, _)| mtime_within_ttl(path))
         .map(|(_, heartbeat)| heartbeat)
         .collect())
 }
@@ -250,7 +245,7 @@ mod tests {
         };
         recv.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
 
-        wake_store_delta(&rt, None, None).unwrap();
+        wake_store_delta(&rt).unwrap();
 
         let mut buf = [0u8; 4096];
         let n = recv.recv(&mut buf).unwrap();
@@ -270,6 +265,6 @@ mod tests {
         let ws = WorkspaceId::from_project_root(dir.path());
         let rt = RuntimePaths::under(ws, dir.path()).unwrap();
 
-        wake_store_delta(&rt, None, None).unwrap();
+        wake_store_delta(&rt).unwrap();
     }
 }

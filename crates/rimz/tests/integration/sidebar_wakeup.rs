@@ -20,7 +20,7 @@ fn wake_sidebars_drops_datagrams_when_receiver_queue_is_full() {
         .expect("set read timeout");
 
     for _ in 0..2_000 {
-        rimz::wakeup::wake_store_delta(&h.runtime_paths, None, None).expect("wake sidebars");
+        rimz::wakeup::wake_store_delta(&h.runtime_paths).expect("wake sidebars");
     }
 
     let mut buf = [0u8; 4096];

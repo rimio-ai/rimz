@@ -117,7 +117,7 @@ fn persist_mod_report(source: &str, stdin: &[u8], globals: &GlobalFlags) -> Resu
     .context("merging the mod reading")?;
     rimz::store::subagent_context::write_observations(&runtime, agent, &payload, &report.subagents)
         .context("writing subagent-context sidecar")?;
-    let _ = rimz::wakeup::wake_store_delta(&runtime, None, None);
+    let _ = rimz::wakeup::wake_store_delta(&runtime);
     Ok(())
 }
 
@@ -230,7 +230,7 @@ pub(super) fn persist_observation(
         // Push the update so the `$`/token figure repaints within a wakeup rather
         // than waiting for the sidebar's next poll tick. Best-effort, like every
         // other wakeup: a send failure never fails the statusline render.
-        let _ = rimz::wakeup::wake_store_delta(runtime, None, None);
+        let _ = rimz::wakeup::wake_store_delta(runtime);
     }
     Ok(())
 }

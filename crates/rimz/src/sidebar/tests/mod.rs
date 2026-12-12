@@ -4,7 +4,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::ids::{MuxName, SidebarInstanceId, WorkspaceId};
-use crate::wakeup::heartbeat::{SIDEBAR_PROTOCOL_VERSION, write_heartbeat};
+use crate::wakeup::heartbeat::{HeartbeatLease, SIDEBAR_PROTOCOL_VERSION};
 
 mod launch;
 
@@ -206,25 +206,23 @@ fn fresh_sidebar_present_accepts_only_current_fresh_readable_heartbeats() {
 }
 
 #[test]
-fn in_process_write_heartbeat_is_fresh_and_round_trips() {
-    // The renderer writes its heartbeat in-process now; it must land in the
-    // same shape and freshness the store wakeup fanout and launch gate read.
+fn lease_heartbeat_is_fresh_and_round_trips() {
     let h = Harness::new();
     h.ensure_runtime();
     let instance = SidebarInstanceId::new();
     let socket = h.runtime.sock_dir.join("event.test.sock");
-
-    write_heartbeat(
-        &h.runtime,
+    let heartbeat = SidebarHeartbeat::new(
         h.workspace_id.clone(),
-        &instance,
+        instance.clone(),
         MuxName::Zellij,
         "rimz-test",
-        &socket,
+        socket.clone(),
         None,
-        None,
-    )
-    .expect("write heartbeat");
+    );
+
+    HeartbeatLease::default()
+        .renew(&h.runtime, &heartbeat)
+        .expect("write heartbeat");
 
     assert!(fresh_sidebar_present(&h.runtime));
     let path = h.runtime.sidebar_heartbeat_path(&instance);
@@ -233,7 +231,6 @@ fn in_process_write_heartbeat_is_fresh_and_round_trips() {
     assert_eq!(hb.protocol_version, SIDEBAR_PROTOCOL_VERSION);
     assert_eq!(hb.mux, MuxName::Zellij);
     assert_eq!(hb.wakeup_socket, socket);
-    assert!(hb.build.is_some(), "heartbeat carries the running build id");
 }
 
 #[test]
@@ -243,19 +240,20 @@ fn live_sidebar_size_reads_a_fresh_renderer_in_the_session() {
     let h = Harness::new();
     h.ensure_runtime();
     let write = |instance: &SidebarInstanceId, session: &str, size: Option<SidebarSize>| {
-        write_heartbeat(
-            &h.runtime,
+        let mut heartbeat = SidebarHeartbeat::new(
             h.workspace_id.clone(),
-            instance,
+            instance.clone(),
             MuxName::Tmux,
             session,
-            &h.runtime
+            h.runtime
                 .sock_dir
                 .join(format!("{}.sock", instance.short())),
             None,
-            size,
-        )
-        .expect("write heartbeat");
+        );
+        heartbeat.size = size;
+        HeartbeatLease::default()
+            .renew(&h.runtime, &heartbeat)
+            .expect("write heartbeat");
         h.runtime.sidebar_heartbeat_path(instance)
     };
     let size = SidebarSize { cols: 57, rows: 41 };
