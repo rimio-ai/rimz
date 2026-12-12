@@ -143,7 +143,7 @@ fn zero_split_with_a_nonzero_total_is_an_estimate_not_a_call() {
 }
 
 #[test]
-fn usage_merge_carries_sparse_values_and_resolves_percentage_once() {
+fn usage_merge_replaces_prior_reading_whole_and_resolves_percentage_once() {
     let prior = AgentUsageSummary {
         context_pct: Some(91),
         context_window: Some(200_000),
@@ -154,6 +154,7 @@ fn usage_merge_carries_sparse_values_and_resolves_percentage_once() {
         cache_write_input_tokens: Some(5_000),
         fresh_input_tokens: Some(15_000),
         output_tokens: Some(2_000),
+        ..AgentUsageSummary::default()
     };
     let incoming = AgentUsageSummary {
         total_tokens: Some(100_000),
@@ -164,10 +165,12 @@ fn usage_merge_carries_sparse_values_and_resolves_percentage_once() {
     let merged = incoming.merge(Some(&prior), Some(1_000_000));
 
     assert_eq!(merged.context_window, Some(200_000));
-    assert_eq!(merged.context_used_tokens(), Some(100_000));
-    assert_eq!(merged.context_pct, Some(50));
+    assert_eq!(merged.context_used_tokens(), Some(35_000));
+    assert_eq!(merged.context_pct, Some(17));
     assert_eq!(merged.total_tokens, Some(100_000));
-    assert_eq!(merged.output_tokens, Some(2_000));
+    assert_eq!(merged.cache_read_input_tokens, None);
+    assert_eq!(merged.cache_write_input_tokens, None);
+    assert_eq!(merged.output_tokens, None);
     assert_eq!(merged.run_total_tokens, Some(120_000));
     assert_eq!(
         AgentUsageSummary {
@@ -1016,4 +1019,187 @@ fn launch_params_ignores_legacy_account_amendment_field() {
             Some("work")
         );
     }
+}
+
+#[test]
+fn usage_input_context_tokens_uses_checked_sum_and_r1() {
+    let overflow = AgentUsageSummary {
+        fresh_input_tokens: Some(u64::MAX),
+        cache_read_input_tokens: Some(1),
+        ..AgentUsageSummary::default()
+    };
+    assert_eq!(overflow.input_context_tokens(), None);
+
+    let output_only = AgentUsageSummary {
+        output_tokens: Some(500),
+        ..AgentUsageSummary::default()
+    };
+    assert_eq!(output_only.input_context_tokens(), None);
+
+    let cache_only = AgentUsageSummary {
+        cache_read_input_tokens: Some(42_000),
+        ..AgentUsageSummary::default()
+    };
+    assert_eq!(cache_only.input_context_tokens(), Some(42_000));
+}
+
+#[test]
+fn usage_merge_replaces_reading_whole_and_preserves_orthogonal_fields() {
+    let prior = AgentUsageSummary {
+        context_pct: Some(91),
+        context_window: Some(200_000),
+        context_capacity: Some(256_000),
+        total_tokens: Some(80_000),
+        run_total_tokens: Some(120_000),
+        cache_read_input_tokens: Some(60_000),
+        cache_write_input_tokens: Some(5_000),
+        fresh_input_tokens: Some(15_000),
+        output_tokens: Some(2_000),
+        ..AgentUsageSummary::default()
+    };
+    let incoming = AgentUsageSummary {
+        fresh_input_tokens: Some(35_000),
+        ..AgentUsageSummary::default()
+    };
+    let merged = incoming.merge(Some(&prior), Some(1_000_000));
+    assert_eq!(merged.context_window, Some(200_000));
+    assert_eq!(merged.context_capacity, Some(256_000));
+    assert_eq!(merged.run_total_tokens, Some(120_000));
+    assert_eq!(merged.fresh_input_tokens, Some(35_000));
+    assert_eq!(merged.cache_read_input_tokens, None);
+    assert_eq!(merged.cache_write_input_tokens, None);
+    assert_eq!(merged.output_tokens, None);
+    assert_eq!(merged.total_tokens, None);
+    assert_eq!(merged.context_used_tokens(), Some(35_000));
+    assert_eq!(merged.context_pct, Some(17));
+
+    let output_only = AgentUsageSummary {
+        output_tokens: Some(999),
+        ..AgentUsageSummary::default()
+    };
+    let preserved = output_only.merge(Some(&prior), None);
+    assert_eq!(preserved.fresh_input_tokens, Some(15_000));
+    assert_eq!(preserved.cache_read_input_tokens, Some(60_000));
+    assert_eq!(preserved.cache_write_input_tokens, Some(5_000));
+    assert_eq!(preserved.output_tokens, Some(2_000));
+    assert_eq!(preserved.total_tokens, Some(80_000));
+}
+
+#[test]
+fn usage_summary_reading_keys_decode_both_ways_standalone_and_flattened() {
+    use crate::agents::context::reading::{
+        CallSplit, ContextReading, Occupancy, OccupancyMeasure, ReadingShapeMarker,
+    };
+
+    #[derive(serde::Deserialize)]
+    struct LegacyUsageSummary {
+        #[serde(default)]
+        context_pct: Option<u8>,
+        #[serde(default)]
+        context_window: Option<u64>,
+        #[serde(default)]
+        context_capacity: Option<u64>,
+        #[serde(default)]
+        total_tokens: Option<u64>,
+        #[serde(default)]
+        run_total_tokens: Option<u64>,
+        #[serde(default)]
+        cache_read_input_tokens: Option<u64>,
+        #[serde(default)]
+        cache_write_input_tokens: Option<u64>,
+        #[serde(default)]
+        fresh_input_tokens: Option<u64>,
+        #[serde(default)]
+        output_tokens: Option<u64>,
+    }
+
+    let t = jiff::Timestamp::UNIX_EPOCH;
+    let call = CallSplit::new(Some(1_500), Some(500), Some(8_000), Some(250)).unwrap();
+    let mut marked = AgentUsageSummary::from_reading(ContextReading::provider_and_call(
+        Occupancy::percent(42.5).unwrap(),
+        call,
+        t,
+    ));
+    marked.context_window = Some(200_000);
+    marked.context_capacity = Some(400_000);
+    marked.run_total_tokens = Some(90_000);
+    let wire = serde_json::to_value(&marked).unwrap();
+    assert_eq!(wire["reading_shape"], "provider_and_call");
+    assert_eq!(wire["context_pct_exact"], 42.5);
+    assert_eq!(wire["context_pct"], 43);
+    assert!(wire.get("reading_is_estimate").is_none());
+
+    let decoded: AgentUsageSummary = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(decoded, marked);
+    assert_eq!(
+        decoded.reading(),
+        Some(ContextReading::provider_and_call(
+            Occupancy::percent(42.5).unwrap(),
+            call,
+            t,
+        ))
+    );
+
+    let legacy: LegacyUsageSummary = serde_json::from_value(wire).unwrap();
+    assert_eq!(legacy.context_pct, Some(43));
+    assert_eq!(legacy.context_window, Some(200_000));
+    assert_eq!(legacy.context_capacity, Some(400_000));
+    assert_eq!(legacy.run_total_tokens, Some(90_000));
+    assert_eq!(legacy.fresh_input_tokens, Some(1_500));
+    assert_eq!(legacy.cache_read_input_tokens, Some(8_000));
+    assert_eq!(legacy.cache_write_input_tokens, Some(500));
+    assert_eq!(legacy.output_tokens, Some(250));
+    assert_eq!(legacy.total_tokens, None);
+
+    let estimate = AgentUsageSummary::from_reading(ContextReading::post_compaction_estimate(
+        Occupancy::tokens(19_359),
+        t,
+    ));
+    let est_wire = serde_json::to_value(&estimate).unwrap();
+    assert_eq!(est_wire["reading_shape"], "occupancy_provider_figure");
+    assert_eq!(est_wire["reading_is_estimate"], true);
+    assert_eq!(est_wire["total_tokens"], 19_359);
+    let est_decoded: AgentUsageSummary = serde_json::from_value(est_wire.clone()).unwrap();
+    assert_eq!(est_decoded, estimate);
+    assert!(est_decoded.reading().unwrap().is_estimate());
+    let est_legacy: LegacyUsageSummary = serde_json::from_value(est_wire).unwrap();
+    assert_eq!(est_legacy.total_tokens, Some(19_359));
+
+    let old_record: AgentUsageSummary = serde_json::from_value(serde_json::json!({
+        "context_pct": 12,
+        "context_window": 200_000,
+        "total_tokens": 25_000,
+        "fresh_input_tokens": 24_000,
+        "output_tokens": 1_000,
+    }))
+    .unwrap();
+    assert_eq!(old_record.reading_shape, None);
+    assert_eq!(old_record.context_pct_exact, None);
+    assert!(!old_record.reading_is_estimate);
+    assert_eq!(
+        old_record.reading(),
+        Some(ContextReading::from_call(
+            CallSplit::new(Some(24_000), None, None, Some(1_000)).unwrap(),
+            t,
+        ))
+    );
+
+    let mut obs = AgentLifecycleObservation::new(
+        Some(crate::ids::AgentSessionId::from("sess-1")),
+        crate::agents::lifecycle::LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    obs.usage = AgentUsageSummary::from_reading(ContextReading::occupancy_only(
+        Occupancy::tokens(14_000),
+        OccupancyMeasure::CallInput,
+        t,
+    ));
+    let obs_wire = serde_json::to_value(&obs).unwrap();
+    assert_eq!(obs_wire["reading_shape"], "occupancy_call_input");
+    assert_eq!(obs_wire["total_tokens"], 14_000);
+    let obs_decoded: AgentLifecycleObservation = serde_json::from_value(obs_wire).unwrap();
+    assert_eq!(
+        obs_decoded.usage.reading_shape,
+        Some(ReadingShapeMarker::OccupancyCallInput)
+    );
+    assert_eq!(obs_decoded.usage.reading(), obs.usage.reading());
 }

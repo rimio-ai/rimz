@@ -549,6 +549,7 @@ fn serde_keeps_cards_flat_with_row_kind_key() {
                 cache_write_input_tokens: Some(4_000),
                 fresh_input_tokens: Some(20_000),
                 output_tokens: Some(1_000),
+                ..AgentUsageSummary::default()
             },
             ..AgentCard::default()
         })),

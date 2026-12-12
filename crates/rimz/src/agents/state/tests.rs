@@ -917,6 +917,7 @@ fn usage_summary_stays_flat_in_persisted_state_wire() {
         cache_write_input_tokens: Some(4_000),
         fresh_input_tokens: Some(20_000),
         output_tokens: Some(1_000),
+        ..AgentUsageSummary::default()
     };
 
     let encoded = serde_json::to_value(&agent).expect("encode state");

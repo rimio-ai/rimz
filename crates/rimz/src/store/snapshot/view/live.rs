@@ -917,7 +917,7 @@ fn merge_bound_local_session(
                 state.task = None;
                 state.prompt = None;
                 state.prompt_wake_only = false;
-                state.usage.context_pct = None;
+                state.usage.clear_reading();
                 state.turn_started_at = None;
                 state.user_turn_started_at = None;
                 state.keepalive_since = None;
@@ -959,7 +959,21 @@ fn apply_local_lifecycle(
     if let Some(prompt) = projection.latest_prompt.as_deref() {
         state.observe_prompt(prompt, crate::store::message::prompt_is_wake_only(prompt));
     }
-    state.usage.context_pct = projection.context_pct;
+    if let Some(context_pct) = projection.context_pct {
+        let mut local_usage = crate::agents::AgentUsageSummary {
+            context_pct: Some(context_pct),
+            ..Default::default()
+        };
+        crate::agents::context::reading::normalize_usage_with_shim(
+            observation.kind.as_str(),
+            crate::agents::context::reading::ReadingChannel::Local,
+            &mut local_usage,
+            effective_activity,
+        );
+        state.usage = local_usage.merge(Some(&state.usage), None);
+    } else {
+        state.usage.clear_reading();
+    }
     state.waiting_since = projection
         .waiting_since
         .map(|since| since.max(effective_activity));

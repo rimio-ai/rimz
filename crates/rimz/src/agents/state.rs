@@ -4032,19 +4032,15 @@ impl AgentState {
             .or_else(|| self.post_compaction_usage()?.total_tokens)
     }
 
-    /// Project a sidecar estimate only while the unmeasured fold has no current-window total.
     pub(crate) fn post_compaction_usage(&self) -> Option<AgentUsageSummary> {
-        if !self.compacted_unmeasured || self.usage.total_tokens.is_some() {
+        if !self.compacted_unmeasured || self.usage.reading().is_some() {
             return None;
         }
-        Some(
-            AgentUsageSummary {
-                total_tokens: Some(self.context.as_ref()?.post_compaction_tokens?),
-                context_window: self.resolved_context_window(),
-                ..self.usage.clone()
-            }
-            .merge(None, None),
-        )
+        let estimate = self.context.as_ref()?.post_compaction_estimate_reading()?;
+        let mut usage = self.usage.clone();
+        usage.context_window = self.resolved_context_window();
+        usage.write_reading(estimate);
+        Some(usage.merge(None, None))
     }
 
     /// Provider-native display limits from the current window and model-matched catalog facts.

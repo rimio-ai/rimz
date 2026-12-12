@@ -278,7 +278,7 @@ impl ContextReading {
         }
     }
 
-    pub(super) const fn occupancy_only_with_basis(
+    pub(crate) const fn occupancy_only_with_basis(
         occupancy: Occupancy,
         measure: OccupancyMeasure,
         observed_at: Timestamp,
@@ -600,6 +600,113 @@ pub(super) fn normalize_tokens_with_shim(
     tokens.clear_reading();
     if let Some(reading) = reading {
         tokens.write_reading_with_legacy_percentages(reading, legacy_pct, legacy_rem);
+    }
+    reading
+}
+
+pub fn legacy_usage_shim(
+    kind: &str,
+    channel: ReadingChannel,
+    usage: &crate::agents::AgentUsageSummary,
+    observed_at: Timestamp,
+) -> Option<ContextReading> {
+    if usage.reading_shape.is_some() {
+        return usage.decode_reading(observed_at).reading;
+    }
+    let Some(spec) = crate::agents::spec_by_kind(kind) else {
+        return usage.decode_reading(observed_at).reading;
+    };
+    let shape = spec.capabilities.context_reading.for_channel(channel);
+    let raw_call = usage.call_split();
+    let r8_estimate =
+        raw_call.is_some_and(CallSplit::is_zero_input) && usage.total_tokens.is_some_and(|t| t > 0);
+    let call = (!r8_estimate).then_some(raw_call).flatten();
+    let basis = if usage.reading_is_estimate || r8_estimate {
+        ReadingBasis::PostCompactionEstimate
+    } else {
+        ReadingBasis::Measured
+    };
+    let pct = usage
+        .context_pct_exact
+        .and_then(Occupancy::percent)
+        .or_else(|| usage.context_pct.map(Occupancy::percent_u8));
+    let occ = usage.total_tokens.map(Occupancy::tokens).or(pct);
+    match shape {
+        ChannelReadingShape::None => None,
+        ChannelReadingShape::Call => {
+            if let Some(call) = call {
+                Some(ContextReading::from_call(call, observed_at))
+            } else if let Some(total) = usage.total_tokens {
+                Some(ContextReading::occupancy_only_with_basis(
+                    Occupancy::tokens(total),
+                    OccupancyMeasure::ProviderFigure,
+                    observed_at,
+                    basis,
+                ))
+            } else {
+                pct.map(|pct| {
+                    ContextReading::occupancy_only_with_basis(
+                        pct,
+                        OccupancyMeasure::ProviderFigure,
+                        observed_at,
+                        basis,
+                    )
+                })
+            }
+        }
+        ChannelReadingShape::ProviderAndCall {
+            occupancy_only_measure,
+        } => match (occ, call) {
+            (Some(occ), Some(call)) => {
+                Some(ContextReading::provider_and_call(occ, call, observed_at))
+            }
+            (Some(occ), None) => Some(ContextReading::occupancy_only_with_basis(
+                occ,
+                occupancy_only_measure,
+                observed_at,
+                basis,
+            )),
+            (None, Some(call)) => Some(ContextReading::from_call(call, observed_at)),
+            (None, None) => None,
+        },
+        ChannelReadingShape::OccupancyOnly(measure) => occ
+            .map(|occ| ContextReading::occupancy_only_with_basis(occ, measure, observed_at, basis)),
+        ChannelReadingShape::PluginWire => match (usage.total_tokens, call, pct) {
+            (Some(total), Some(call), _) => Some(ContextReading::provider_and_call(
+                Occupancy::tokens(total),
+                call,
+                observed_at,
+            )),
+            (None, Some(call), _) => Some(ContextReading::from_call(call, observed_at)),
+            (Some(total), None, _) => Some(ContextReading::occupancy_only_with_basis(
+                Occupancy::tokens(total),
+                OccupancyMeasure::CallInput,
+                observed_at,
+                basis,
+            )),
+            (None, None, Some(pct)) => Some(ContextReading::occupancy_only_with_basis(
+                pct,
+                OccupancyMeasure::ProviderFigure,
+                observed_at,
+                basis,
+            )),
+            (None, None, None) => None,
+        },
+    }
+}
+
+pub fn normalize_usage_with_shim(
+    kind: &str,
+    channel: ReadingChannel,
+    usage: &mut crate::agents::AgentUsageSummary,
+    observed_at: Timestamp,
+) -> Option<ContextReading> {
+    let reading = legacy_usage_shim(kind, channel, usage, observed_at);
+    let legacy_total = usage.total_tokens;
+    let legacy_pct = usage.context_pct;
+    usage.clear_reading();
+    if let Some(reading) = reading {
+        usage.write_reading_with_legacy(reading, legacy_total, legacy_pct);
     }
     reading
 }
