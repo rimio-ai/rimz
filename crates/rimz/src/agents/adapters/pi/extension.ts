@@ -746,6 +746,13 @@ export default function rimz(pi) {
     latestWindows = [];
     latestWindowsProvider = undefined;
     feed("session_shutdown", ctx, { reason: ev?.reason });
+    if (isPrimary && globalThis[PRIMARY_SESSION]?.id === id) {
+      delete globalThis[PRIMARY_SESSION];
+    }
+    if (isPrimary && process.env[PARENT_SESSION_ENV] === id) {
+      if (childParentId) process.env[PARENT_SESSION_ENV] = childParentId;
+      else delete process.env[PARENT_SESSION_ENV];
+    }
     latestProvider = undefined;
   });
 
