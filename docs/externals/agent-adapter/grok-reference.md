@@ -6,35 +6,39 @@ This page records the upstream surface of xAI's Grok Build CLI (`grok`) on the u
 
 ## Baseline and sources
 
-The release baseline is Grok Build **2.0.6** on the unified channel, checked 2026-12-01 against the installed Linux x64 binary (`~/.grok/bin/grok`). `grok --version` prints `grok 2.0.6 (945b2101f8a1, public 1.0.97) [unified]`, and `grok version --json` prints `{"currentVersion":"2.0.6 (945b2101f8a1, public 1.0.97)","channel":"unified"}`.
+The release baseline is Grok Build **2.0.15** on the unified channel, checked 2026-12-12 against the installed Linux x64 binary (`~/.grok/bin/grok`). `grok --version` prints `grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]`, and `grok version --json` prints `{"currentVersion":"2.0.15 (f5c6f2a85b5a, public 1.0.106)","channel":"unified"}`. This refresh extends the earlier 2.0.6 (2026-12-01, `grok 2.0.6 (945b2101f8a1, public 1.0.97) [unified]`) and 2.0.7 (2026-12-02, `grok 2.0.7 (11c359439e88, public 1.0.98) [unified]`) baselines; facts not re-observed at 2.0.15 keep their 2.0.6 or 2.0.7 tags.
 
 Grok Build 2.0.x unifies the Grok CLI with the Cursor CLI `agent-host` daemon. The public source mirror [`xai-org/grok-build`](https://github.com/xai-org/grok-build/tree/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8) has no release tags and its last observed sync commit `2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8` (2026-09-29) predates the 2.0.x unified channel. The shipping binary extracts its current 29-chapter user guide into `$GROK_HOME/docs/user-guide/` on launch.
 
-Evidence in this page comes from three tiers. Where the extracted user guide and the 2.0.6 unified runtime disagree, this page follows the wire and records the disagreement in [Documentation drift and upstream scope](#documentation-drift-and-upstream-scope).
+Evidence in this page comes from five tiers. Where the extracted user guide and the unified runtime disagree, this page follows the wire and records the disagreement in [Documentation drift and upstream scope](#documentation-drift-and-upstream-scope).
 
 | Tier | Evidence | How this page marks it |
 | --- | --- | --- |
-| Installed 2.0.6 binary | `grok --version`, `grok version --json`, `grok help`, subcommand `--help`, `grok inspect --json`, binary string inspection, and isolated `GROK_HOME` flag/subcommand probes on 2026-12-01 | "2.0.6 help", "2.0.6 probe" |
-| Extracted user guide | The 29 Markdown chapters extracted by 2.0.6 into `$GROK_HOME/docs/user-guide/` (dated 2026-12-01) | cited by chapter filename, such as `10-hooks.md` |
+| Installed 2.0.6 binary | `grok --version`, `grok version --json`, `grok help`, subcommand `--help`, `grok inspect --json`, binary string inspection, and isolated `GROK_HOME` flag/subcommand probes on 2026-12-01 (plus targeted 2.0.7 probes on 2026-12-02) | "2.0.6 help", "2.0.6 probe", "2.0.7 probe" |
+| Extracted 2.0.6 user guide | The 29 Markdown chapters extracted by 2.0.6 into `$GROK_HOME/docs/user-guide/` (dated 2026-12-01) | cited by chapter filename, such as `10-hooks.md` |
 | Live 2.0.6 unified captures | Read-only inspection of `~/.grok/agent-host/` session directories, `session.sqlite`, transcripts, `active_sessions.json`, `trusted_folders.toml`, and `auth.json` keys, plus live 2.0.6 unified daemon hook, status-line, `grok whoami`, and `grok usage` captures | "2.0.6 capture" |
+| Extracted 2.0.15 user guide | The 29 Markdown chapters extracted by 2.0.15 into `$GROK_HOME/docs/user-guide/` (dated 2026-12-12) | "2.0.15 `<chapter>.md`" |
+| Live 2.0.15 unified captures | Isolated `GROK_HOME` interactive TUI, headless `-p`, hook, status-line, `agent-host` storage, `grok whoami --format json`, and `grok usage --json` captures on 2026-12-12 | "2.0.15 capture" |
 
 ### Upstream chapters and sources
 
 | Surface | Extracted user-guide chapter or upstream source |
 | --- | --- |
 | Install, launch, overview | `01-getting-started.md`, [installer script](https://x.ai/cli/install.sh) |
-| Authentication, credentials, login flows | `02-authentication.md`, 2.0.6 `grok whoami --help` |
-| TUI keyboard shortcuts and slash commands | `03-keyboard-shortcuts.md`, `04-slash-commands.md` |
-| Configuration layers, `[compat.*]`, `[ui]` | `05-configuration.md`, `26-config-reference.md` |
+| Authentication, credentials, login flows | `02-authentication.md`, 2.0.6 `grok whoami --help`, 2.0.15 `grok whoami` and `grok usage` captures |
+| TUI keyboard shortcuts and slash commands | `03-keyboard-shortcuts.md`, `04-slash-commands.md`, 2.0.15 `04-slash-commands.md` |
+| Configuration layers, `[compat.*]`, `[ui]` | `05-configuration.md`, `26-config-reference.md`, 2.0.15 `26-config-reference.md` |
 | MCP servers, OAuth, `headers_helper` | `07-mcp-servers.md`, 2.0.6 `grok mcp --help` |
 | Skills, commands, `--plugin-dir`, project rules | `08-skills.md`, `09-plugins.md`, `12-project-rules.md` |
-| Lifecycle hooks, matchers, decisions, HTTP | `10-hooks.md`, 2.0.6 live daemon hook capture |
-| Headless flags, output formats, spend | `14-headless-mode.md`, 2.0.6 `grok help` |
+| Lifecycle hooks, matchers, decisions, HTTP | `10-hooks.md`, 2.0.15 `10-hooks.md`, 2.0.6 and 2.0.15 live daemon hook captures |
+| Headless flags, output formats, spend | `14-headless-mode.md`, 2.0.15 `14-headless-mode.md`, 2.0.6 `grok help` |
 | Agent Client Protocol (ACP) | `15-agent-mode.md`, 2.0.6 `grok agent --help` |
-| Sessions, worktrees, `grok usage` | `17-sessions.md`, 2.0.6 `agent-host` storage inspection |
+| Subagents, plan mode, background tasks | 2.0.15 `16-subagents.md`, 2.0.15 `19-plan-mode.md`, 2.0.15 `20-background-tasks.md`, 2.0.15 captures |
+| Sessions, worktrees, `grok usage` | `17-sessions.md`, 2.0.15 `17-sessions.md`, 2.0.6 and 2.0.15 `agent-host` storage captures |
 | Sandbox profiles and OS confinement | `18-sandbox.md` |
-| Permissions, rules, folder trust | `22-permissions-and-safety.md`, `10-hooks.md` |
-| Status line config and JSON payload | `25-status-line.md`, 2.0.6 live status-line capture |
+| Permissions, rules, folder trust | `22-permissions-and-safety.md`, 2.0.15 `22-permissions-and-safety.md`, `10-hooks.md` |
+| External OpenTelemetry monitoring | 2.0.15 `24-monitoring-usage.md` |
+| Status line config and JSON payload | `25-status-line.md`, 2.0.15 `25-status-line.md`, 2.0.6 and 2.0.15 live status-line captures |
 
 ## Surface map
 
@@ -102,8 +106,8 @@ The flags below are verified against 2.0.6 `grok help` and isolated flag probes.
 | `--include-partial-messages` | Emit incremental text and thinking deltas in `streaming-messages-json` and `stream-json` (alias `--stream-partial-output`) |
 | `--json-schema <SCHEMA>` | Constrain structured output to a JSON Schema. Implies `--output-format json` |
 | `-m`, `--model <MODEL>` | Model ID |
-| `--reasoning-effort <EFFORT>` | Reasoning effort (alias `--effort`). Levels are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Ignored with a warning on models without effort levels such as `grok-4.7` (2.0.6 capture) |
-| `--permission-mode <MODE>` | `default`, `acceptEdits`, `auto`, `dontAsk`, `bypassPermissions`, or `plan` |
+| `--reasoning-effort <EFFORT>` | Reasoning effort (alias `--effort`). Levels are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` (each model accepts only the levels its menu advertises; models without effort levels ignore the flag, 2.0.15 `14-headless-mode.md`, 2.0.6 capture). At 2.0.15, `grok-4.7` supports reasoning effort levels: fresh launches default to `high`, and `/model grok-4.7` preserves the active effort such as `low` (2.0.15 capture; at 2.0.6, `grok-4.7` had no effort levels) |
+| `--permission-mode <MODE>` | `default`, `acceptEdits`, `auto`, `dontAsk`, `bypassPermissions`, or `plan`. On the daemon route, `acceptEdits` is scoped to `grok --permission-mode acceptEdits agent stdio` / `acp` (2.0.15 `22-permissions-and-safety.md`); interactive TUI launches with `--permission-mode acceptEdits` fall back to `permissionMode: "default"` and prompt on file edits (2.0.15 capture, one preserved run) |
 | `--always-approve` | Auto-approve tool calls, equivalent to `--permission-mode bypassPermissions`. Hidden aliases `--yolo` and `--dangerously-skip-permissions` are accepted by the parser (2.0.6 probe) |
 | `--allow <RULE>`, `--deny <RULE>` | Repeatable permission rules. Compat aliases: `--allowedTools` and `--allowed-tools` for `--allow`, `--disallowedTools` for `--deny` |
 | `--tools <CSV>`, `--disallowed-tools <CSV>` | Built-in tool allowlist and removal list. `--disallowed-tools` removes offered tools and differs from `--disallowedTools` (which adds a deny rule). In 2.0.7 probes, `--tools` accepts Claude aliases (`Bash`, `Edit`, `Agent`, `AskUserQuestion`, `LS`, `MultiEdit`, `NotebookEdit`) alongside Grok native names, and one unrecognized `--tools` name prints a warning and drops the entire allowlist; `--disallowed-tools` accepts Grok native names only and silently ignores Claude aliases. On the daemon route, a `--tools` entry naming a subagent type such as `Agent(explore)` stops with an error (`14-headless-mode.md`) |
@@ -151,7 +155,7 @@ Grok mints UUIDv7 session IDs. `-s`/`--session-id <UUID>` names a new session an
 | Continue latest | `/resume` picker | `-c` / `--continue` | Same ID, most recent session for cwd |
 | Fork | `/fork [--worktree\|--no-worktree] [directive]` | `-r <id> --fork-session`, `-c --fork-session` | New ID |
 | Rewind | `/rewind` (`/undo`), or double-`Esc` on empty prompt | none | Same ID, truncates conversation history while leaving files on disk as-is |
-| Compact | `/compact`, or automatic at context threshold (default 85%) | automatic | Same ID |
+| Compact | `/compact`, or automatic at context threshold (default 85%) | automatic | Same ID (compaction never rotates to a successor session ID, `17-sessions.md`, 2.0.15 capture) |
 
 `--resume` treats UUID-shaped values as session IDs and matches non-UUID values against session titles for the current directory, ignoring case and separator differences. Among duplicate titles, a single manually renamed session wins, and otherwise resume fails as ambiguous (in the interactive daemon TUI, no-match or ambiguity opens a filtered picker). On the daemon route, a session ID also resolves sessions in the repository's main checkout or any `grok -w` worktree, including sessions saved by earlier Grok or Cursor CLI builds (`17-sessions.md`). Under `strict` and custom sandbox profiles, the daemon isolates its socket and blob/session store under `$GROK_HOME/daemon/run/<profile>/`, while other built-in profiles share `$GROK_HOME/agent-host/` (`17-sessions.md`, 2.0.6 `grok agent-host run --help`).
 
@@ -175,14 +179,24 @@ ${GROK_HOME:-~/.grok}/
         usage.json
         session.sqlite
         grok-fork
+        grok-fork-created-at
+        grok-headless
+        grok-manual-title
         grok-session-model
         grok-session-effort
         grok-session-tally
+        grok-session-turns
+        grok-side-question
+        grok-side-question-lift
+        grok-started-run
         grok-last-active-at
         grok-last-turn-summary
         grok-sandbox-profile
         grok-system-prompt
         grok-title-refresh
+        grok-trust-headless
+        grok-unopened-fork
+        memory-notice
         grok-task-ends/
           <toolUseId>.json
     projects/
@@ -220,7 +234,7 @@ ${GROK_HOME:-~/.grok}/
 | --- | --- |
 | `schemaVersion` | Integer schema revision (observed `1`) |
 | `sessionId` | Session UUID |
-| `origin` | Session origin string (observed `"host-native"`, and `"migrated-from-renderer-cas"` on a forked session, 2.0.6 capture) |
+| `origin` | Session origin string (observed `"host-native"`, and `"migrated-from-renderer-cas"` on forked sessions and `/btw` ephemeral side sessions, 2.0.6 capture, 2.0.15 capture) |
 | `createdAtMs`, `updatedAtMs` | Creation and last-update timestamps in Unix milliseconds (`updatedAtMs` rewrites on every turn, 2.0.6 capture) |
 | `title` | Current session title (absent on subagent child sessions, 2.0.6 capture) |
 | `isArchived` | Boolean archive flag |
@@ -289,12 +303,14 @@ ${GROK_HOME:-~/.grok}/
 
 Token accounting and lifecycle semantics in `usage.json` differ from headless JSON and status-line output:
 
-- `usage.json` is rewritten whole at the end of each turn: `turns[]` grows in turn order, prior rows stay as written, `turnId` matches that turn's hook `promptId`, and `session.*` equals the sum of all turn rows (2.0.6 capture).
+- `usage.json` is rewritten whole at the end of each turn: `turns[]` grows in turn order, prior rows stay as written, `turnId` matches that turn's hook `promptId` on completed turns (or takes `unfinished:<promptId>` for an interrupted turn resumed later, `usage:<promptId>` for a cancelled turn's token row, and `usage:<child-id>:...` for subagent work), and `session.*` equals the sum of all turn rows (2.0.6 capture, 2.0.15 capture).
 - In `usage.json`, `inputTokens` **includes** `cachedReadTokens` and `cacheCreationTokens`, so `totalTokens = inputTokens + outputTokens` (verified in 2.0.6 `usage.json`: `20345 + 30 = 20375` with `cachedReadTokens = 2560`).
 - In `grok -p --output-format json`, `streaming-json` `end`, and `[ui.status_line]` `context_window.session_usage`, `input_tokens` is **uncached input only**, and total input is `input_tokens + cache_read_input_tokens + cache_creation_input_tokens` (`14-headless-mode.md`, `25-status-line.md`).
-- `outputTokens` includes `reasoningTokens`.
-- When cost is reported, `costUsdTicks` uses 10,000,000,000 ticks per USD (`1e10`, `17-sessions.md`), and optional `costIsPartial` and `usageIsIncomplete` mark incomplete rows (2.0.6 `grok usage <session-id>` probe). Cursor-managed `grok-4.7` turns omit `costUsdTicks`, `costIsPartial`, and `usageIsIncomplete` entirely (2.0.6 capture). Absence of cost means unreported, never free.
-- Subagent child sessions keep only `meta.json` and `session.sqlite` under `$GROK_HOME/agent-host/sessions/<child-id>/` with no `usage.json`, and are marked by `$GROK_HOME/agent-host/grok-task-depths/<child-id>` holding the decimal depth (such as `1`) until the session is deleted. The child's tokens land inside the parent's `usage.json` as an extra turn row with a synthetic `turnId` (`usage:<child-id>:...`) and a repeated `turnNumber`, included in the parent's `session.*` totals (2.0.6 capture).
+- `outputTokens` includes `reasoningTokens`. At 2.0.15, `grok-4.7` turns record non-zero `reasoningTokens` (2.0.15 capture).
+- When cost is reported, `costUsdTicks` uses 10,000,000,000 ticks per USD (`1e10`, `17-sessions.md`), and optional `costIsPartial` and `usageIsIncomplete` mark incomplete rows (2.0.6 `grok usage <session-id>` probe). Cursor-managed `grok-4.6` and `grok-4.7` turns omit `costUsdTicks`, `costIsPartial`, and `usageIsIncomplete` entirely (2.0.6 capture, 2.0.15 capture). Absence of cost means unreported, never free.
+- `usage.json` records no per-turn or per-call generation duration (`generation_ms`) and no prompt-cache TTL (2.0.6 capture, 2.0.15 capture).
+- Subagent child sessions keep only `meta.json` and `session.sqlite` under `$GROK_HOME/agent-host/sessions/<child-id>/` with no `usage.json`, start with their own independent context without replaying parent turns, and are marked by `$GROK_HOME/agent-host/grok-task-depths/<child-id>` holding the decimal depth (such as `1`) until the session is deleted. The child's tokens land inside the parent's `usage.json` as an extra turn row with a synthetic `turnId` (`usage:<child-id>:...`) and a repeated `turnNumber`, included in the parent's `session.*` totals (2.0.6 capture, 2.0.15 capture).
+- Headless `grok -p` runs write `agent-host/sessions/<id>/` (`meta.json`, `usage.json`, sidecars, and `session.sqlite`) and leave `agent-transcripts/` empty, whereas interactive TUI sessions write transcripts under `agent-transcripts/` (2.0.15 capture).
 - Forking (`-r <id> --fork-session`) copies the ancestor's entire `usage.json` (every prior turn row, including rewound turns, with identical `turnId` and `endedAt`, and cumulative `session.*` totals) into the forked session directory and writes `$GROK_HOME/agent-host/sessions/<fork-id>/grok-fork` containing the plain-text parent session UUID (`meta.json` carries no parent field, 2.0.6 capture).
 - `/compact` appends an all-zero row to `usage.json` (`inputTokens`, `outputTokens`, `totalTokens`, and `modelCalls` all `0`, incrementing `session.turnCount`, with `turnId` matching the `PreCompact`/`PostCompact` `promptId`) without counting compaction tokens, and `grok-session-tally`'s `compactions` counter updates on the following turn (2.0.6 capture).
 - `/rewind` leaves `usage.json` untouched (retaining the rewound turn's spent tokens) and fires no hook (2.0.6 capture).
@@ -302,40 +318,48 @@ Token accounting and lifecycle semantics in `usage.json` differ from headless JS
 
 ### Sidecar files and `session.sqlite`
 
-Each `$GROK_HOME/agent-host/sessions/<session-id>/` directory also carries plain-text and JSON sidecars plus a SQLite database (2.0.6 capture):
+Each `$GROK_HOME/agent-host/sessions/<session-id>/` directory also carries plain-text and JSON sidecars plus a SQLite database (2.0.6 capture, 2.0.15 capture):
 
 | File | Format and content |
 | --- | --- |
-| `grok-fork` | Plain text holding the parent session UUID with no trailing newline (mode `0600`), written when a session is forked (`meta.json` carries no parent field, 2.0.6 capture) |
-| `grok-session-model` | Plain text holding the active model ID (for example `grok-4.7`), written once at session open (2.0.6 capture) |
-| `grok-session-effort` | Two-line plain text rewritten each turn: line 1 is the model ID, line 2 is the active effort level (empty when the model has no effort levels, such as `grok-4.7\n`, 2.0.6 capture) |
+| `grok-fork` | Plain text holding the parent session UUID with no trailing newline (mode `0600`), written when a session is forked (`meta.json` carries no parent field, 2.0.6 capture, 2.0.15 capture) |
+| `grok-fork-created-at` | Plain text RFC 3339 nanosecond timestamp written in forked sessions (2.0.15 capture) |
+| `grok-headless`, `grok-trust-headless` | 0-byte sentinel files present in headless `grok -p` sessions (2.0.15 capture) |
+| `grok-manual-title` | Plain text custom session title with no trailing newline live, written by `/rename <title>` and copied on `/fork` (2.0.15 capture) |
+| `grok-session-model` | Plain text holding the active model ID (for example `grok-4.6` or `grok-4.7`), rewritten live on `/model` switch and on error-modal model switch (2.0.15 capture; written once at session open at 2.0.6) |
+| `grok-session-effort` | Two-line plain text rewritten each turn: line 1 is the model ID, line 2 is the active effort level (empty on models without effort levels; at 2.0.15, `grok-4.7` writes `grok-4.7\nhigh` or `grok-4.7\nlow`, 2.0.15 capture; at 2.0.6, `grok-4.7\n` had an empty line 2). With `--reasoning-effort low`, `grok-session-effort` can transiently hold `high` at `SessionStart` before settling to `low` by the first statusline push (2.0.15 capture) |
 | `grok-session-tally` | JSON `{"toolCalls": N, "compactions": M}` (`compactions` updates on the turn following `/compact`, 2.0.6 capture) |
+| `grok-session-turns` | JSON `{"turns": N}` written once two or more turns run in a session (2.0.15 capture) |
+| `grok-side-question`, `grok-side-question-lift`, `grok-unopened-fork` | Three 0-byte sentinel files written beside `grok-fork` in an ephemeral `/btw` forked side session (2.0.15 capture) |
+| `grok-started-run` | Plain text active turn `promptId`, present while a turn runs and removed at turn end (2.0.15 capture) |
 | `grok-last-active-at` | Plain text RFC 3339 timestamp with nanosecond precision (locked via `grok-last-active-at.lock`) |
 | `grok-last-turn-summary` | Plain text short summary of the latest turn |
 | `grok-sandbox-profile` | Plain text effective sandbox profile (for example `off`) |
 | `grok-system-prompt` | Persisted system prompt text |
 | `grok-title-refresh` | JSON integer counter for title refresh state |
+| `memory-notice` | Plain text (observed `delivered=0:0`), written after turn activity and absent before the first prompt (2.0.15 capture) |
 | `grok-task-ends/<toolUseId>.json` | Per-subagent summary JSON `{"tool_calls": N, "turns": M, "duration_ms": D}` in the parent session directory; `<toolUseId>` can contain a literal newline (2.0.6 capture) |
 | `session.sqlite` | SQLite database (WAL mode) with tables `ItemTable` and `cursorDiskKV` |
 
-Observed `ItemTable` keys in `session.sqlite` are `agentHost:sessionManifest`, `agentHost:owningClientInstanceId`, `agentHost:listingProjection`, and `agentHost:turnModel` (2.0.6 capture). While the daemon is live, `session.sqlite` holds uncheckpointed tables in `session.sqlite-wal`: opening `file:<path>?mode=ro` reads `ItemTable` and `cursorDiskKV` cleanly with no lock error, whereas `immutable=1` skips the WAL and fails with `no such table: ItemTable` (2.0.6 capture). `agentHost:turnModel` stores the daemon's turn-model parameter list (including `"id": "context"` such as `"256k"`), which can retain a default `reasoning_effort` parameter even on models without effort levels and on child sessions can carry an effort suffix in `modelId` (such as `"grok-4.7-medium"` while `usage.json` keys `modelUsage` by `"grok-4.7"`):
+Observed `ItemTable` keys in `session.sqlite` are `agentHost:sessionManifest`, `agentHost:owningClientInstanceId`, `agentHost:listingProjection`, `agentHost:turnModel`, and at 2.0.15 `agentHost:fileCheckpointsFromFirstTurn` (`{"v":1}`) (2.0.6 capture, 2.0.15 capture). While the daemon is live, `session.sqlite` holds uncheckpointed tables in `session.sqlite-wal`: opening `file:<path>?mode=ro` reads `ItemTable` and `cursorDiskKV` cleanly with no lock error, whereas `immutable=1` skips the WAL and fails with `no such table: ItemTable` (2.0.6 capture). `agentHost:turnModel` stores the daemon's per-model turn-model parameter list (2.0.6 capture, 2.0.15 capture):
 
-```json
-{"modelId":"grok-4.7","parameters":[{"id":"context","value":"256k"},{"id":"reasoning_effort","value":"medium"},{"id":"fast","value":"false"}]}
-```
+- `grok-4.7`: `{"modelId":"grok-4.7","parameters":[{"id":"context","value":"256k"},{"id":"reasoning_effort","value":"high"},{"id":"fast","value":"false"}]}` (2.0.6 capture, 2.0.15 capture).
+- `grok-4.6`: `{"modelId":"grok-4.6","parameters":[{"id":"effort","value":"low"},{"id":"fast","value":"false"}]}` (uses `"effort"` rather than `"reasoning_effort"`, and omits `"context"`, 2.0.15 capture).
+- `claude-haiku-5-5`: `{"modelId":"claude-haiku-5-5","parameters":[{"id":"thinking","value":"true"},{"id":"context","value":"300k"},{"id":"reasoning_effort","value":"high"}]}` (`"thinking"` was observed on this one model, paired with a named `"reasoning_effort"`; no model with `"thinking"` enabled and no named effort level was captured, 2.0.15 capture).
+- Subagent child sessions can carry a combined model and effort string in `modelId` with no `parameters` array (such as `{"modelId":"cursor-grok-4.6-low"}` at 2.0.15 or `"grok-4.7-medium"` at 2.0.6, while `usage.json` keys `modelUsage` by the base model ID, 2.0.6 capture, 2.0.15 capture).
 
-`cursorDiskKV` stores content-addressed session state blobs referenced from `meta.json`'s `latestRootBlobIdHex`. No file in the session directory outside `session.sqlite` holds the context window, and no file on disk holds live context occupancy (2.0.6 capture).
+`cursorDiskKV` stores content-addressed session state blobs referenced from `meta.json`'s `latestRootBlobIdHex`. No file in the session directory outside `session.sqlite` holds the context window, context windows vary by model and `/context-window` choice with no single provider-wide fallback window, and no file on disk holds live context occupancy (2.0.6 capture, 2.0.15 capture, 2.0.15 `04-slash-commands.md`).
 
 ### Transcripts (`agent-transcripts`)
 
 Root session transcripts live at `$GROK_HOME/agent-host/projects/<workspace-slug>/agent-transcripts/<session-id>/<session-id>.jsonl` (2.0.6 capture). Hooks export this exact path in `transcriptPath` (`transcript_path`) once created. Subagent children write two transcript files under the parent's transcript directory (2.0.6 capture):
 
 - `$GROK_HOME/agent-host/projects/<workspace-slug>/agent-transcripts/<parent-id>/subagents/<child-id>/<child-id>.jsonl`: same `{role, message:{content}}` line shape with `tool_use.id`, exported as `transcriptPath` on child hooks.
-- `$GROK_HOME/agent-host/projects/<workspace-slug>/agent-transcripts/<parent-id>/subagents/<child-id>.jsonl`: omits `id` on `tool_use` blocks and ends with `{"type":"turn_ended","status":"success"}`.
+- `$GROK_HOME/agent-host/projects/<workspace-slug>/agent-transcripts/<parent-id>/subagents/<child-id>.jsonl`: omits `id` on `tool_use` blocks and ends with a `turn_ended` row (`{"type":"turn_ended","status":"success"}`, `{"type":"turn_ended","status":"error","error":"..."}`, or `{"type":"turn_ended","status":"aborted"}`, 2.0.6 capture, 2.0.15 capture).
 
-Transcripts are not strictly append-only across `/rewind`: immediately after `/rewind` the file stays as written, and on the following turn Grok truncates and rewrites it shorter with the rewound turn's lines removed and the new turn appended (2.0.6 capture). `/compact` appends no record to the transcript, and forking copies the ancestor's post-rewind transcript before appending the fork's new turns (2.0.6 capture).
+Transcripts are not strictly append-only across `/rewind`: immediately after `/rewind` the file stays at its pre-rewind length, on the following turn's `UserPromptSubmit` Grok truncates it to the rewind point, and on `Stop` writes the replacement turn (2.0.6 capture, 2.0.15 capture). Across `/compact` at 2.0.15, the transcript keeps its pre-compaction lines at `PostCompact` and before exit (`SessionEnd` / `Stop` `shutdown`) appends two `user` rows (an `<available_subagent_types>` compaction summary row and a replayed `<user_query>` row) with no `compact_boundary` or post-compaction token count (2.0.15 capture; at 2.0.6 no record was observed appended). Forking copies the ancestor's post-rewind transcript before appending the fork's new turns (2.0.6 capture, 2.0.15 capture). Subagent transcripts start fresh at line 1 with the child's own `<user_query>` and replay zero parent turns (2.0.15 capture).
 
-Each line is a JSON object with `role` (`"user"` or `"assistant"`) and `message.content` containing an array of `text` and `tool_use` content blocks; observed 2.0.6 daemon-route transcripts contain no `tool_result`, thinking/reasoning blocks, or per-record timestamps outside the user text's `<timestamp>` tag (2.0.6 capture, synthetic prompt text):
+Each line in a root transcript (and in the nested `<child-id>/<child-id>.jsonl` child transcript) is a JSON object with `role` (`"user"` or `"assistant"`) and `message.content` containing an array of `text` and `tool_use` content blocks; observed daemon-route root transcripts contain no `tool_result`, thinking/reasoning blocks, request-start records, error records (a zero-turn root `StopFailure` leaves the root transcript at 0 bytes, whereas the flat `<child-id>.jsonl` subagent transcript appends a `turn_ended` row with `"status": "error"` or `"status": "aborted"`), generation durations, or per-record timestamps outside the user text's `<timestamp>` tag (2.0.6 capture, 2.0.15 capture, synthetic prompt text). While waiting on an unanswered `ask_user_question` prompt, the assistant `tool_use` row is not flushed to disk before settlement (2.0.15 capture):
 
 ```json
 {"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Tuesday, Dec 1, 2026, 9:10 AM (UTC-6)</timestamp>\n<user_query>\nCheck the failing test\n</user_query>"}]}}
@@ -379,7 +403,7 @@ In interactive sessions, an untrusted folder holds back all user-scoped hooks al
 
 Deduplication collapses identical `(resolved command + args + env)` or `(URL + env)` handlers across matching groups in config order. When copies differ in `timeout`, the first copy wins unless a later copy has higher authority. When copies differ in `failClosed`, the run fails closed if any copy sets it.
 
-Enforced hooks (`[policy]`, which user settings cannot disable) come only from `/etc/grok/requirements.toml`, `/etc/grok/managed_config.toml`, or a validly signed `$GROK_HOME/requirements.toml` cache. `$GROK_HOME/managed_config.toml` runs pre-trust but is distributable rather than enforced (`10-hooks.md`). Setting `allow_managed_hooks_only = true` (alias `allowManagedHooksOnly`) in a policy layer restricts dispatch to enforced hooks plus ACP client-registered hooks, skipping all other hook sources until restart.
+Enforced hooks (`[policy]`, which user settings cannot disable) come only from `/etc/grok/requirements.toml`, `/etc/grok/managed_config.toml`, or a validly signed `$GROK_HOME/requirements.toml` cache. `$GROK_HOME/managed_config.toml` runs pre-trust but is distributable rather than enforced (`10-hooks.md`). Setting `allow_managed_hooks_only = true` (alias `allowManagedHooksOnly`) in a policy layer restricts dispatch to enforced hooks plus ACP client-registered hooks, skipping all other hook sources until restart. Grok has no separate per-hook hash or hook-trust consent store apart from unified folder trust (`trusted_folders.toml`) and managed policy (`10-hooks.md`).
 
 ### Configuration shape
 
@@ -431,7 +455,7 @@ A matcher tests one event-specific field. An omitted, empty, or `*` matcher matc
 | `StopCancelled` | `reason` |
 | `Stop`, `UserPromptSubmit` | Ignored (always fires) |
 
-On the daemon route, hook payloads carry Grok snake_case wire tool names (`read_file`, `list_dir`, `grep`, `search_replace`, `write`, `run_terminal_command`, `spawn_subagent`) plus unmapped PascalCase names such as `GetDynamicTools` (with `read_file`'s `toolInput` using `target_file` rather than `path`), and shell-route `hashline_*` (line-hash edit) tools never fire (`10-hooks.md`, 2.0.6 capture). MCP calls match both `server__tool` and `mcp__server__tool`. Matchers expand common Claude and Cursor aliases (`10-hooks.md`):
+On the daemon route, hook payloads carry Grok snake_case wire tool names (`read_file`, `list_dir`, `grep`, `search_replace`, `write`, `run_terminal_command`, `spawn_subagent`, `ask_user_question`) plus unmapped PascalCase names such as `GetDynamicTools` and `CreatePlan` (with `read_file`'s `toolInput` using `target_file` rather than `path`), and shell-route `hashline_*` (line-hash edit) tools never fire (`10-hooks.md`, 2.0.6 capture, 2.0.15 capture). Subagents omit `AskQuestion` (`ask_user_question`) from their dynamic tool catalog (2.0.15 capture, one run). MCP calls match both `server__tool` and `mcp__server__tool`. Matchers expand common Claude and Cursor aliases (`10-hooks.md`):
 
 | Matcher alias | Matched Grok wire tools |
 | --- | --- |
@@ -479,8 +503,8 @@ Every hook receives one JSON line terminated by a newline on stdin. On 2.0.6, th
 | `cwd`, `workspaceRoot` | always | Working directory and workspace root |
 | `timestamp` | always | RFC 3339 dispatch timestamp |
 | `transcriptPath` / `transcript_path` | optional | Path to `$GROK_HOME/agent-host/projects/<slug>/agent-transcripts/<id>/<id>.jsonl` (or `<parent>/subagents/<child>/<child>.jsonl` in a child). Omitted on `SessionStart` with `source: "new"`, on a new session's first `UserPromptSubmit`, and on a child session's `UserPromptSubmit` (2.0.6 capture) |
-| `promptId` | optional | Turn identifier (matches `usage.json` `turnId`). Absent on session-scoped events (`SessionStart`, `idle_prompt` `Notification`, session-end `Stop`) and tool events |
-| `permissionMode` / `permission_mode` | optional | Emits `default`, `auto`, `plan`, or `bypassPermissions`. Never emits `acceptEdits` or `dontAsk` (`10-hooks.md`) |
+| `promptId` | optional | Turn identifier (matches `usage.json` `turnId` on completed turns; 2.0.15 captures also observe `unfinished:<promptId>` for an interrupted in-flight turn resumed later and `usage:<promptId>` for a cancelled turn's token row, alongside `usage:<child-id>:...` for subagent work). Absent on session-scoped events (`SessionStart`, `idle_prompt` `Notification`, session-end `Stop`) and tool events (`PreToolUse`, `PostToolUse`, `PostToolUseFailure`; 2.0.15 `10-hooks.md`, 2.0.15 capture) |
+| `permissionMode` / `permission_mode` | optional | Emits `default`, `auto`, `plan`, or `bypassPermissions`. Never emits `acceptEdits` or `dontAsk` (`10-hooks.md`). Inside subagent child hooks on the daemon route, `permissionMode` reports `"default"` even when the parent runs under `--permission-mode auto` (2.0.15 capture) |
 
 Additional top-level snake_case duplicates emitted alongside camelCase fields are `tool_name`, `tool_input`, `tool_use_id`, `tool_response` (copy of `toolResult`), `duration_ms`, `is_interrupt`, `stop_hook_active`, `last_assistant_message`, `error_details`, and `notification_type`. Observed `toolUseId` (`tool_use_id`) values contain a literal newline (`\n`, such as `call-<id>-0\nfc_<id>_0`, 2.0.6 capture). Nested entries inside `backgroundTasks` and `sessionCrons` stay camelCase on the wire (`10-hooks.md`).
 
@@ -492,38 +516,38 @@ Truncation caps (`10-hooks.md`):
 
 ### Event catalog
 
-Grok defines 15 canonical hook events plus `SubagentEnd` as an alias for `SubagentStop` (`10-hooks.md`). Where `10-hooks.md` does not enumerate every event-specific wire JSON key, the table names documented and 2.0.6-captured fields and matcher targets.
+Grok defines 15 canonical hook events plus `SubagentEnd` as an alias for `SubagentStop` (`10-hooks.md`). Grok defines no separate API-request-start hook event, no compaction-driven `SessionStart` rotation, and no async queued-question hook event (`10-hooks.md`, 2.0.15 capture). Where `10-hooks.md` does not enumerate every event-specific wire JSON key, the table names documented and captured fields and matcher targets.
 
 | Event | Fires | Documented and captured event-specific fields |
 | --- | --- | --- |
-| `SessionStart` | Root session starts (never for subagents or compaction) | `source`: `new` (includes `/new` and `/clear`, omits `transcriptPath`, 2.0.6 capture) or `load` (`--resume`, `--continue`, `/resume`; forked sessions carry `source: "load"` and `modelId`, 2.0.6 capture). Claude matchers `startup`, `resume`, `clear`, `compact` never match |
-| `UserPromptSubmit` | Prompt enters a turn | `prompt`, `promptId`, optional `subagentType` in a child. Omits `transcriptPath` on a new session's first prompt and on child prompts (2.0.6 capture) |
+| `SessionStart` | Root session starts (never for subagents or compaction) | `source`: `new` (includes `/new` and `/clear`, omits `transcriptPath`, 2.0.6 capture, 2.0.15 capture) or `load` (`--resume`, `--continue`, `/resume`, forked sessions, and ephemeral `/btw` side sessions; forked, resumed, and `/btw` sessions carry `source: "load"` and `modelId`, 2.0.6 capture, 2.0.15 capture). `/fork --no-worktree` immediately emits `Stop` and `SessionEnd` (`reason: "shutdown"`) on the parent, whereas `/clear` keeps the prior session open until TUI exit when both sessions emit `Stop` and `SessionEnd` (`reason: "shutdown"`) (2.0.15 capture). Claude matchers `startup`, `resume`, `clear`, `compact` never match |
+| `UserPromptSubmit` | Prompt enters a turn | `prompt`, `promptId`, optional `subagentType` in a child. Omits `transcriptPath` on a new session's first prompt and on child prompts (2.0.6 capture, 2.0.15 capture). Does not fire for ephemeral `/btw` side questions (2.0.15 capture) |
 | `PreToolUse` | Before a tool executes | `toolName`, `toolUseId`, `toolInput`, `toolInputTruncated`, optional `subagentType` |
-| `PostToolUse` | After a tool executes (including non-zero shell exits) | Pre-tool fields plus `toolResult` (`tool_response`), `toolResultTruncated`, `durationMs` (`duration_ms`), `isBackgrounded` |
+| `PostToolUse` | After a tool executes (including non-zero shell exits) | Pre-tool fields plus `toolResult` (`tool_response`), `toolResultTruncated`, `durationMs` (`duration_ms`), `isBackgrounded`. For `ask_user_question`, `toolInput` carries `title` and `questions: [{id, prompt, options: [{id, label}]}]` (with optional `allow_multiple` on multi-select questions, 2.0.15 capture, one run) and `toolResult` carries the settlement or cancel payload (2.0.15 capture) |
 | `PostToolUseFailure` | Tool dispatch fails or MCP tool returns an error | Tool fields plus `error`, `durationMs`, `isInterrupt` (`is_interrupt`) |
 | `PermissionDenied` | Permission system denies a tool call | `toolName`, `toolUseId`, `toolInput`, `toolInputTruncated` |
-| `Notification` | User-attention or status notification | `notificationType` (`notification_type`), `message` (display text), optional `level` |
+| `Notification` | User-attention or status notification | `notificationType` (`notification_type`), `message` (display text), optional `level`, and `promptId` on turn-scoped prompts. `elicitation_dialog` carries only `message: "User question requested"` with no question text or options (2.0.15 capture). Child tool permission prompts fire `Notification` on the parent's `sessionId` and `promptId` with neither `subagentType` nor `subagentId` (2.0.15 capture) |
 | `Stop` | Turn completes, or session tears down | `reason`, `stopHookActive` (`stop_hook_active`), `lastAssistantMessage` (`last_assistant_message`), `backgroundTasks`, `sessionCrons` |
 | `StopFailure` | Turn ends on an API error (replaces `Stop`) | `error`, `errorDetails` (`error_details`), `lastAssistantMessage` (rendered error text), optional `subagentType` |
-| `StopCancelled` | Turn ends without completing (replaces `Stop`) | `reason`, `cancelledBy`, `cancelTrigger`, `reasonDetails`, `lastAssistantMessage`, optional `subagentType` |
-| `SubagentStart` | Parent spawns a child | Fires in the parent session with `subagentId` (child session UUID), `subagentType`, `description`, `promptId`, and parent `transcriptPath` (2.0.6 capture) |
-| `SubagentStop` | Child's turn ends (fires inside the child) | `phase` (`"gate"`), `subagentId`, `subagentType`, `stopHookActive`, `lastAssistantMessage`, `promptId`, and child `transcriptPath` (2.0.6 capture) |
-| `PreCompact`, `PostCompact` | Before or after compaction | `source` (`manual` or `auto`) and `promptId` matching the zero-usage `usage.json` row (2.0.6 capture) |
-| `SessionEnd` | Session terminates | `reason` (observed `"shutdown"`), carries `subagentType` in a child session (2.0.6 capture) |
+| `StopCancelled` | Turn ends without completing (replaces `Stop`) | `reason`, `cancelledBy`, optional `cancelTrigger` (omitted on interactive `Ctrl+C` and permission declines at 2.0.15, 2.0.15 capture), `reasonDetails`, `lastAssistantMessage`, optional `subagentType` |
+| `SubagentStart` | Parent spawns a child | Fires in the parent session with `subagentId` (child session UUID), `subagentType`, `description`, `promptId`, and parent `transcriptPath` (2.0.6 capture, 2.0.15 capture). Under `--permission-mode default`, spawning a subagent first raises a parent `Notification` (`permission_prompt`, `"Tool permission requested"`); `SubagentStart` and the child's `UserPromptSubmit` can arrive in either order (2.0.15 capture) |
+| `SubagentStop` | Child's turn ends (fires inside the child) | `phase` (`"gate"`), `subagentId`, `subagentType`, `stopHookActive`, `lastAssistantMessage`, `promptId`, and child `transcriptPath` (2.0.6 capture, 2.0.15 capture) |
+| `PreCompact`, `PostCompact` | Before or after compaction | `source` (`manual` or `auto`) and `promptId` matching the zero-usage `usage.json` row (2.0.6 capture, 2.0.15 capture). `[session] auto_compact_threshold_percent` and `[model.<id>] context_window` are ignored on the hosted daemon route (2.0.15 capture), and subagents run no slash commands (2.0.15 `16-subagents.md`) |
+| `SessionEnd` | Session terminates | `reason` (observed `"shutdown"`), carries `subagentType` in a child session (2.0.6 capture, 2.0.15 capture) |
 
-Hooks that fire inside a subagent session include `subagentType` (absent in root sessions), so a root-session busy/idle observer exits early whenever `subagentType` is present (`10-hooks.md`).
+Hooks that fire inside a subagent session include `subagentType` (absent in root sessions), so a root-session busy/idle observer exits early whenever `subagentType` is present (`10-hooks.md`). On the 2.0.15 daemon route, a child tool permission prompt is an exception: its `Notification` (`permission_prompt`) fires on the parent's `sessionId` and `promptId` with `subagentType` and `subagentId` omitted (2.0.15 capture).
 
 Cursor camelCase event names map onto Grok events when loaded from Cursor hook files: `sessionStart` -> `SessionStart`, `sessionEnd` -> `SessionEnd`, `preToolUse` / `beforeShellExecution` / `beforeMCPExecution` / `beforeReadFile` -> `PreToolUse`, `postToolUse` / `afterShellExecution` / `afterMCPExecution` / `afterFileEdit` / `afterAgentResponse` / `afterAgentThought` -> `PostToolUse`, `postToolUseFailure` -> `PostToolUseFailure`, `beforeSubmitPrompt` -> `UserPromptSubmit`, `subagentStart` -> `SubagentStart`, `subagentStop` -> `SubagentStop`, `preCompact` -> `PreCompact`, `stop` -> `Stop` (`10-hooks.md`).
 
 ### Turn-end reports and notifications
 
-A completed turn reports at most one of `Stop` (`reason: "end_turn"`), `StopFailure`, or `StopCancelled` (except an interrupt while a `Stop` hook is already running can produce a completed `Stop` followed by `StopCancelled`). On session exit, Grok dispatches `SessionEnd` and a trailing observe-only `Stop` with `reason: "shutdown"` (or `"channel_closed"`) and no `lastAssistantMessage`, ignoring any block decision (`10-hooks.md`, 2.0.6 capture).
+A completed turn reports at most one of `Stop` (`reason: "end_turn"`), `StopFailure`, or `StopCancelled` (except an interrupt while a `Stop` hook is already running can produce a completed `Stop` followed by `StopCancelled`). Interactive turns that settle normally do so through one of those hooks or `Notification` (`idle_prompt`), with no separate hookless review-settle path (`10-hooks.md`); exceptions where no turn-end report fires (including a turn superseded by send-now, where the next `UserPromptSubmit` arrives without an intervening `Stop`, `StopCancelled`, or `idle_prompt`, 2.0.15 capture) are listed in the consumer caveats below. On session exit, Grok dispatches `SessionEnd` (`reason: "shutdown"`) and a trailing observe-only `Stop` with `reason: "shutdown"` (or `"channel_closed"`) and no `lastAssistantMessage`, ignoring any block decision; `SessionEnd` and the trailing `Stop` can arrive in either order a few milliseconds apart (`10-hooks.md`, 2.0.6 capture, 2.0.15 capture).
 
-`StopFailure.error` classifies API failures:
+`StopFailure.error` classifies API failures into six closed values with no distinct safety-classifier outage class (2.0.15 `10-hooks.md`), and root API failures write no non-hook error record to root transcripts, statusline, or sidecars (observed on a zero-turn root `rate_limit` `StopFailure`, while a failed subagent's flat `<child-id>.jsonl` transcript writes `{"type":"turn_ended","status":"error","error":"..."}`, 2.0.15 capture):
 
 | `StopFailure.error` | Cause |
 | --- | --- |
-| `rate_limit` | HTTP 429 and capacity errors (503, 529) |
+| `rate_limit` | HTTP 429, capacity errors (503, 529), and hosted weekly-plan model entitlement refusals (for example `claude-haiku-5-5` on a Grok-only weekly plan, preceded by `Notification` `agent_error` and a 3-choice TUI modal where `Enter` switches model and `Shift+x` dismisses, 2.0.15 capture) |
 | `authentication_failed` | HTTP 401 |
 | `invalid_request` | Other 4xx |
 | `server_error` | Other 5xx |
@@ -534,25 +558,31 @@ A completed turn reports at most one of `Stop` (`reason: "end_turn"`), `StopFail
 
 | `StopCancelled.reason` | `cancelledBy` | Cause |
 | --- | --- | --- |
-| `user_interrupt` | `user` | `Ctrl+C`, client stop button, or ACP `session/cancel` |
-| `permission_rejected` | `user` | User declined a tool call |
+| `user_interrupt` | `user` | `Ctrl+C`, client stop button, or ACP `session/cancel` (`cancelTrigger` omitted on interactive `Ctrl+C` at 2.0.15, 2.0.15 capture) |
+| `permission_rejected` | `user` | User declined a tool call (`reasonDetails: "<tool>: ..."` and `cancelTrigger` omitted for both root and child declines at 2.0.15, 2.0.15 capture) |
 | `permission_cancelled` | `user` | User dismissed the permission prompt |
 | `max_turns` | `runtime` | `--max-turns` reached |
 | `no_progress` | `runtime` | Repeated no-op rounds |
 | `hook_blocked` | `runtime` | Blocked by a `UserPromptSubmit` hook |
 | `hook_stopped` | `runtime` | Stopped by a hook returning `continue: false` |
-| `unknown` | `unknown` | Unclassified non-completion |
+| `unknown` | `unknown` | Unclassified non-completion, including closing the TUI while an unanswered root permission or question modal is open (2.0.15 capture) |
 
-Consumer caveats for turn-end reports (`10-hooks.md`):
+Consumer caveats for turn-end reports (`10-hooks.md`, 2.0.15 capture):
 
 - A cancelled turn's report can arrive after the next turn's `UserPromptSubmit`. Correlate by `promptId`, not arrival order or `timestamp`.
 - When a `Stop` hook blocks, `Stop` fires again for each continuation with `stopHookActive: true`. After 8 continuations, Grok ends the turn without consulting hooks.
 - No turn-end report fires for successful bash-mode (`!`) or built-in slash commands, send-now (cancel-and-send), rewind, removed queued prompts, forced continuation cap, or reports still queued at teardown. An interrupted bash-mode command fires `StopCancelled` with no preceding `UserPromptSubmit`.
-- Inside a child session, a parent `user_interrupt` does not fire `StopCancelled`. The child's own `max_turns`, `no_progress`, or declined permission does.
-- `Stop.backgroundTasks` entries carry `id`, `type`, `status`, and optional `command`, `description`, or `agentType`. `Stop.sessionCrons` entries carry `id`, `schedule`, `recurring`, and `prompt`.
+- Inside a child session, a parent `user_interrupt` does not fire `StopCancelled`. The child's own `max_turns`, `no_progress`, or declined permission does; at 2.0.15, declining or aborting a child's tool permission emits child `StopCancelled` (`reason: "permission_rejected"`, `cancelledBy: "user"`, `subagentType` set, `cancelTrigger` omitted) without `SubagentStop`, followed by parent `PostToolUseFailure` (`spawn_subagent`) and child `SessionEnd` (`reason: "shutdown"`) (2.0.15 capture).
+- `Stop.backgroundTasks` entries carry `id`, `type` (`shell`, `monitor`, or `subagent` only; no `workflow` or ask-yielding background code-mode script type is emitted, 2.0.15 `10-hooks.md`), `status`, and optional `command`, `description`, or `agentType`. `Stop.sessionCrons` entries carry `id`, `schedule`, `recurring`, and `prompt`.
+- While a turn is blocked on a foreground permission prompt with a background shell running, the turn stays blocked at the prompt and emits no parked `Stop` (`end_turn`) (2.0.15 capture, one run). Because 2.0.15 child tool permission prompts fire `Notification` on the parent's `promptId`, a background subagent raising a permission prompt before or while the parent parks is an untested path to a parked parent holding an open ask.
 - On the daemon route, `SessionEnd` hooks run sequentially with a 60-second overall ceiling (see timeouts below for per-hook bounds).
 
-`Notification` hooks fire with `notificationType` (`permission_prompt`, `elicitation_dialog`, `agent_error`, `idle_prompt`, `task_complete`) and display `message` text that can vary across releases. `permission_prompt` fires only when a permission UI is actually waiting on the user. `idle_prompt` fires about 60 seconds after the session settles following at least one ended turn and is cancelled by a new user message (`10-hooks.md`).
+`Notification` hooks fire with `notificationType` (`permission_prompt`, `elicitation_dialog`, `agent_error`, `idle_prompt`, `task_complete`) and display `message` text that can vary across releases. `permission_prompt` fires only when a permission UI is actually waiting on the user, never before an `auto`-mode classifier decision (and no permission-settle hook fires when `auto` allows a call, `10-hooks.md`, 2.0.15 `22-permissions-and-safety.md`). `idle_prompt` fires about 60 seconds after the session settles following at least one ended turn and is cancelled by a new user message (`10-hooks.md`). On the 2.0.15 daemon route (2.0.15 capture):
+
+- File-edit (`StrReplace`) permission prompts emit `Notification` (`permission_prompt`, `message: "Tool permission requested"`), never `"Diff review requested"` (2.0.15 capture; 2.0.15 `10-hooks.md` notes shell-route inline `permission_prompt` chains for diff review and plan approval).
+- Plan approval (`CreatePlan` followed by `Stop` `reason: "end_turn"`) opens the TUI plan-approval bar (`a approve | s request changes | ...`) with zero `Notification` hooks (`"Plan approval requested"` does not fire on the 2.0.15 daemon route, 2.0.15 capture).
+- Child tool permission prompts fire `Notification` (`permission_prompt`, `message: "Tool permission requested"`) on the parent's `sessionId` and `promptId` without `subagentType`, `subagentId`, or `toolUseId`, so child `PostToolUse` (which carries `toolUseId` and omits `promptId`) shares no native key with the parent notification (2.0.15 capture, 2.0.15 `10-hooks.md`).
+- User questions (`ask_user_question`) are blocking with no async queued-question surface, and their wait-time `Notification` (`elicitation_dialog`) sends only `message: "User question requested"` without question text, options, or multi-select flags (2.0.15 capture).
 
 ### Decisions, exit codes, and timeouts
 
@@ -626,11 +656,11 @@ refresh_interval = 300
 
 ### Execution and daemon-route behavior
 
-A `command` status line runs as a fresh process on each update (`25-status-line.md`, 2.0.6 capture):
+A `command` status line runs as a fresh process on each update (`25-status-line.md`, 2.0.6 capture, 2.0.15 capture):
 
 - Output: up to 5 lines, each clipped at 1,024 characters (counting ANSI escapes), 64 KiB stdout cap, 10-second timeout. ANSI colors and `http`/`https`/`mailto` OSC 8 hyperlinks render. Printing nothing removes the status row with no fallback to built-in segments. Anything printed is shown even on a non-zero exit. Stderr is never painted.
 - Environment: inherits launcher environment variables (including `RIMZ_*`), strips Grok credentials (`XAI_API_KEY`, `GROK_AUTH_PATH`), clears `BASH_ENV` and `ENV`, sets `GIT_OPTIONAL_LOCKS=0`, neutralizes pagers/editors, and sets `COLUMNS` and `LINES` to the status row's dimensions. Background child processes are killed when the script exits.
-- Refresh cadence on the daemon route: fires on session open or client attach, turn start, turn end, model or effort switch, model-list refresh, and compaction summary arrival (debounced at 300 ms, or 100 ms for resize/agent switch). Unlike the shell route, the daemon route does not refresh on git HEAD moves or continuously during a running turn. A turn started outside the TUI client (such as a wake turn or another client's turn) carries `prompt_id` `remote-turn-<turn id>`.
+- Refresh cadence on the daemon route: `25-status-line.md` documents updates on session open or client attach, turn start, turn end, model or effort switch, model-list refresh, and compaction summary arrival, debounced at 300 ms (100 ms for resize, a new snapshot, or switching agents) without cancelling an in-flight command (so a queued update waits for the running script to finish before its debounce elapses), and claims the daemon route does not refresh on git HEAD moves or continuously during a running turn (2.0.15 `25-status-line.md`). Live 2.0.15 daemon-route captures show three additional details (2.0.15 capture): the status line is suppressed on the welcome screen until the first prompt activates agent view (matching 2.0.15 `25-status-line.md`) or `/quit` runs before teardown; while a turn is active (including while held at a permission prompt or running `/compact`), Grok re-invokes the command with `"trigger": "state"` payloads paced by the 300 ms debounce plus the script's own runtime and stops once idle (`prompt_id` absent), with payloads not identical across a turn as fields such as `session_name`, `cost.total_duration_ms`, and `context_window.context_tokens` update (in a three-call tool turn, `context_tokens` changed only in the push just before `Stop`; in a subagent turn, `context_tokens` changed twice before `Stop`, once at subagent completion and again before parent `Stop`); and `/clear`, `--resume <id>`, `/rename <title>`, and `/rewind` trigger immediate `"trigger": "state"` pushes (with `/rewind` dropping `context_tokens` to the target turn while firing zero hooks). A turn started outside the TUI client (such as a wake turn or another client's turn) carries `prompt_id` `remote-turn-<turn id>`.
 - Timer runs (`refresh_interval`): failures keep the last painted output for the first two consecutive failures and display an error on the third consecutive failure (logging failures to `$GROK_HOME/logs/unified.jsonl`).
 
 ### Stdin JSON payload
@@ -678,20 +708,22 @@ Grok writes one trailing-newline JSON object to stdin. Fields Grok cannot source
 | `schema_version`, `version` | always | Payload schema integer (test with `>=`) and display Grok version |
 | `cwd`, `session_id` | always | Working directory and session UUID |
 | `session_name` | optional | Tab/session title |
-| `prompt_id` | in-turn only | Current prompt UUID for TUI-initiated turns, or `remote-turn-<turn id>` on the daemon route for turns started outside the TUI client |
+| `prompt_id` | in-turn only | Current TUI prompt UUID, or `remote-turn-<turn id>` on the daemon route for turns started outside the TUI client. In 2.0.15 captures, `prompt_id` carries a TUI-local UUID distinct from hook `promptId` and `usage.json` `turns[].turnId` (2.0.15 capture) |
 | `transcript_path` | omitted on daemon | Points to `updates.jsonl` on the shell route only, omitted on the daemon route |
 | `model.{id,display_name}` | optional | Current model ID and display name |
 | `workspace.{current_dir,repo_root,branch,git_worktree,repo}` | optional subfields | Workspace paths, branch (omitted on detached HEAD), worktree name, and `origin` remote `{host,owner,name}` |
-| `cost.{total_duration_ms,total_api_duration_ms,total_cost_usd}` | optional | Process-attached duration, API wait, and optional session cost (omitted when unknown or unreadable) |
-| `context_window.context_window_size`, `.context_tokens` | optional | Model context window and live active input tokens in the window (drops after compaction) |
+| `cost.{total_duration_ms,total_api_duration_ms,total_cost_usd}` | optional | Process-attached duration, API wait, and optional session cost (omitted when unknown or unreadable). In 2.0.15 daemon-route captures, `total_api_duration_ms` stays `0` and `total_cost_usd` is omitted throughout (2.0.15 capture; 2.0.15 `25-status-line.md` notes `total_cost_usd` is absent until something in the session carries a price) |
+| `context_window.context_window_size`, `.context_tokens` | optional | Model context window and live active tokens in the window. `25-status-line.md` describes `context_tokens` as active input tokens that drop after compaction; in 2.0.15 captures, single-call turns report `inputTokens + outputTokens` (`usage.json` `totalTokens`) and `/rewind` drops `context_tokens` to the target turn's count. Two `/compact` captures of a one-turn session (about 15k tokens, nearly all system prompt) show the same `context_tokens` before `PreCompact` and after `PostCompact` until exit, which cannot show whether a longer conversation drops (2.0.15 capture) |
 | `context_window.used_percentage`, `.remaining_percentage` | optional | Whole numbers `0` to `100` (omitted if size or tokens are unknown) |
-| `context_window.auto_compact_threshold_percent` | optional | Auto-compaction threshold percentage |
+| `context_window.auto_compact_threshold_percent` | optional | Auto-compaction threshold percentage (`25-status-line.md`, 2.0.6 capture; omitted across 2.0.15 daemon-route captures, 2.0.15 capture) |
 | `context_window.session_input_tokens`, `.session_output_tokens` | optional | Cumulative session input and output tokens (can exceed `context_window_size`) |
 | `context_window.session_usage.{input_tokens,output_tokens,cache_creation_input_tokens,cache_read_input_tokens}` | optional | Cumulative session buckets. `input_tokens` is uncached input, and `input_tokens + cache_creation_input_tokens + cache_read_input_tokens == session_input_tokens` |
-| `effort.level` | optional | Reasoning effort when supported by the active model (omitted for `grok-4.7`) |
+| `effort.level` | optional | Reasoning effort when supported by the active model (present on `grok-4.6` and `grok-4.7` at 2.0.15, 2.0.15 capture; omitted for `grok-4.7` at 2.0.6) |
 | `turn.started_at_ms` | in-turn only | Unix milliseconds when the active turn started |
 | `worktree.{name,path,branch,main_worktree_root}` | in linked worktree | Linked worktree metadata |
 | `trigger` | always on stdin | `"state"` or `"refresh_interval"` |
+
+The status-line payload omits lines-changed counts, rate-limit summaries (5-hour, weekly, other-duration, model sub-limit, or gateway spend limits), thinking or fast-mode flags, prompt-cache TTL, turn errors, and any provider-wide fallback context window (2.0.15 `25-status-line.md`, 2.0.15 capture).
 
 ## Authentication, account identity, and usage quota
 
@@ -699,7 +731,7 @@ Grok writes one trailing-newline JSON object to stdin. Fields Grok cannot source
 
 `grok whoami` prints the active account following the Cursor CLI `agent status` format (2.0.6 `grok whoami --help`). The JSON flag is `--format json` (`--json` is rejected with exit 2, 2.0.6 probe).
 
-Authenticated schema (2.0.6 capture, synthetic user info):
+Authenticated schema (2.0.6 capture, synthetic user info; in 2.0.15 captures `userInfo.userId` is an integer and `userInfo.createdAt` carries millisecond `.fffZ` precision, 2.0.15 capture):
 
 ```json
 {
@@ -716,7 +748,7 @@ Authenticated schema (2.0.6 capture, synthetic user info):
 }
 ```
 
-Unauthenticated output (2.0.6 probe):
+Unauthenticated output (exits 0 across absent or empty `auth.json` and API-key-only setups, 2.0.6 probe, 2.0.15 capture):
 
 ```json
 {
@@ -730,7 +762,7 @@ Unauthenticated output (2.0.6 probe):
 
 ### `grok usage --json`
 
-Without a session ID, `grok usage --json` queries the background `agent-host` daemon for the active account's plan usage limit (2.0.6 capture, 2.0.6 `grok usage --help`):
+Without a session ID, `grok usage --json` queries the background `agent-host` daemon for the active account's plan usage limit (2.0.6 capture, 2.0.6 `grok usage --help`, 2.0.15 capture):
 
 ```json
 {
@@ -744,7 +776,7 @@ Without a session ID, `grok usage --json` queries the background `agent-host` da
 }
 ```
 
-Observed fields are `status`, `plan`, `period`, `usedPercent`, `resetsAt` (RFC 3339), `payAsYouGo`, and `partialFailure` (nullable, non-null shape not probed). On a Free login `period` is `null` and `payAsYouGo` is `{"mode": "disabled"}` (2.0.6 capture). On a Premium login `period` is the string `"weekly"` and `payAsYouGo` is `{"mode": "unlimited", "usedCents": 0}` (capture on 2026-12-02 of `grok 2.0.7 (11c359439e88, public 1.0.98) [unified]`, one release past this page's baseline). Without a login, `grok usage --json` exits 1 with a multi-line stderr error starting `Error: Not signed in.` that points to `grok login --device-code` and `grok login` (2.0.6 probe). On a team-metered deployment, `grok usage` exits 0 with `Usage limits are managed by your team.` (`17-sessions.md`). Passing `<session-id> [turn]` prints the persisted `usage.json` token totals for that session without `--json` (see [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id)).
+Observed fields are `status`, `plan`, `period`, `usedPercent`, `resetsAt` (RFC 3339), `payAsYouGo`, and `partialFailure` (nullable, non-null shape not probed). On a Free login `period` is `null` and `payAsYouGo` is `{"mode": "disabled"}` (2.0.6 capture). On a Premium login `period` is the string `"weekly"` and `payAsYouGo` is `{"mode": "unlimited", "usedCents": 0}` (2.0.7 capture on `grok 2.0.7 (11c359439e88, public 1.0.98) [unified]`, re-confirmed in 2.0.15 capture). Without a session login (including absent or empty `auth.json` and API-key-only setups), `grok usage --json` exits 1 with empty stdout (`""`) and a multi-line stderr error starting `Error: Not signed in.` that points to `grok login --device-code` and `grok login` (2.0.6 probe, 2.0.15 `17-sessions.md`, 2.0.15 capture). On a team-metered deployment, `grok usage` exits 0 with `Usage limits are managed by your team.` (`17-sessions.md`). No lapsed, expired, or cancelled subscription was observed in 2.0.6, 2.0.7, or 2.0.15 captures, so whether `grok usage --json` returns a distinct `status`, `plan`, or `partialFailure` field for a lapsed plan rather than falling back to Free or unauthenticated is unprobed (2.0.15 capture). Passing `<session-id> [turn]` prints the persisted `usage.json` token totals for that session without `--json` (see [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id)). `grok usage --json` exposes one account plan window (`period` is `null` or `"weekly"`) with percentage `usedPercent` and reset timestamp `resetsAt`; it carries no 5-hour window, no hourly/daily/monthly timed windows, no per-model sub-limit, no gateway USD spend limit, and no numeric weekly allowance capacity (2.0.6 capture, 2.0.7 capture, 2.0.15 capture).
 
 ### Credential store (`auth.json`) and precedence
 
@@ -792,8 +824,8 @@ Grant trust via `--trust`, `/hooks-trust`, or the startup folder-trust prompt, a
 | Mode | `--permission-mode` value | Behavior |
 | --- | --- | --- |
 | Ask | `default` | Allows read-only tools and built-in read-only shell commands, prompts for everything else. Default for `grok -p` and `grok agent` |
-| Accept edits | `acceptEdits` | Allows file edits without prompting |
-| Auto-review | `auto` | Classifier allows safe calls and blocks or escalates others. Default for the interactive TUI when auto-review is enabled |
+| Accept edits | `acceptEdits` | Allows file edits without prompting. On the daemon route, 2.0.15 `22-permissions-and-safety.md` scopes `--permission-mode acceptEdits` to `grok --permission-mode acceptEdits agent stdio` and `acp` (refused on the native route and shared leader); an interactive 2.0.15 TUI launch with `--permission-mode acceptEdits` fell back to `permissionMode: "default"` in hooks and prompted on `StrReplace` (2.0.15 capture, one preserved run) |
+| Auto-review | `auto` | Classifier allows safe calls and blocks or escalates others before any `permission_prompt` notification fires, emitting no permission-settle hook on auto-allowed calls (2.0.15 `22-permissions-and-safety.md`, `10-hooks.md`). Default for the interactive TUI when auto-review is enabled |
 | Do not ask | `dontAsk` | Runs only pre-approved tools and built-in read-only operations |
 | Always-approve | `bypassPermissions` | Skips interactive prompts (`--always-approve` / `--yolo`). `deny` rules, hooks, and matching shell `ask` rules still apply |
 | Plan | `plan` | Headless `--permission-mode plan` holds plan and refuses every edit except the plan file on both shell and daemon routes. Interactive plan mode on the daemon route permits markdown file edits and refuses workflows (`22-permissions-and-safety.md`) |
@@ -921,7 +953,7 @@ On the daemon route, `[features] keybindings = true` enables custom bindings in 
 
 ### Key slash commands
 
-Slash commands verified against `04-slash-commands.md`:
+Slash commands verified against `04-slash-commands.md` and 2.0.15 `04-slash-commands.md`:
 
 | Command | Effect |
 | --- | --- |
@@ -932,16 +964,18 @@ Slash commands verified against `04-slash-commands.md`:
 | `/compact` | Compress conversation history |
 | `/rename <title>` (alias `/title`) | Pin a manual title (`/rename --auto` re-enables auto-titling) |
 | `/quit` (alias `/exit`), `/delete`, `/home` | Quit TUI, permanently delete current session (with confirmation), or return to welcome screen |
-| `/model <name>` (alias `/m`), `/effort`, `/context-window` | Switch model, reasoning effort, or context window size |
+| `/model <name>` (alias `/m`), `/effort`, `/context-window` | Switch model, reasoning effort, or context window size. Agents exposing serving-tier settings accept `name[setting=value]` (such as `grok-4.7[fast=true]`, `grok-4.7[fast=false]`) and flat variant IDs (such as `grok-4.7-high-fast`) via `/model` and `-m` (2.0.15 `04-slash-commands.md`) |
 | `/always-approve`, `/auto-review`, `/plan [desc]` | Toggle permission modes or enter plan mode |
 | `/hooks`, `/hooks-trust`, `/hooks-untrust`, `/mcps` (`/connectors`), `/skills` | Manage extensions, folder trust, MCP servers, and skills |
-| `/usage` (alias `/cost`), `/login`, `/logout`, `/privacy`, `/btw` | Billing and session totals, re-authentication, data-retention settings, and side questions |
+| `/usage` (alias `/cost`), `/login`, `/logout`, `/privacy`, `/btw` | Billing and session totals, re-authentication, data-retention settings, and ephemeral side questions (see [Event catalog](#event-catalog) and [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite)) |
+
+Grok 2.0.15 exposes no separate hookless `/review` slash command that settles a turn without hooks (2.0.15 `04-slash-commands.md`).
 
 ## Documentation drift and upstream scope
 
-Observed disagreements between the extracted 2.0.6 user guide and the 2.0.6 unified runtime:
+Observed disagreements between the extracted 2.0.6 user guide and the 2.0.6 and 2.0.7 unified runtime:
 
-| Topic | Extracted user guide | Observed 2.0.6 unified runtime |
+| Topic | Extracted user guide | Observed 2.0.6 and 2.0.7 unified runtime |
 | --- | --- | --- |
 | Session storage | `17-sessions.md` documents the legacy 1.0.x `~/.grok/sessions/<encoded-cwd>/<id>/{summary.json,updates.jsonl,signals.json}` tree | The unified daemon writes `$GROK_HOME/agent-host/sessions/<id>/{meta.json,usage.json,session.sqlite,grok-*}` and transcripts at `$GROK_HOME/agent-host/projects/<slug>/agent-transcripts/<id>/<id>.jsonl` |
 | Sandbox write paths | `18-sandbox.md` names `~/.grok/sessions` alongside `~/.grok/daemon/run/strict` and `minimal` | `grok agent-host run --help` pins the daemon socket and blob/session store to `$GROK_HOME/daemon/run/<profile>` for `strict` and custom profiles |
@@ -951,10 +985,158 @@ Observed disagreements between the extracted 2.0.6 user guide and the 2.0.6 unif
 | Headless `streaming-json` SIGINT | `14-headless-mode.md` states both an `error` closing line and an `end` line with `stopReason: "cancelled"` on SIGINT/SIGTERM | Treat either terminal record as cancellation |
 | Project `.grok/config.toml` allowlist | `05-configuration.md` omits `[mcp] max_output_bytes` in one paragraph and includes it in another, and `12-project-rules.md` omits `[env]` and `[mcp] max_output_bytes` | `26-config-reference.md` lists the combined five sections: `[mcp_servers]`, `[plugins]`, `[permission]`, `[env]`, `[mcp] max_output_bytes` |
 | `[compat.codex]` | `26-config-reference.md` describes Codex hooks/skills as scanning when present | `05-configuration.md` states Codex cells are reserved and inert, and `grok inspect --json` emits only `codex.sessions` |
-| Shared leader socket | `grok help` and `--leader-socket` describe `~/.grok/leader.sock` as the default | `grok agent leader` listens at `$GROK_HOME/agent-host/daemon.sock` and `$GROK_HOME/agent-host/daemon.sock.leader.sock`; explicit `--leader-socket <PATH>` listens beside `<PATH>` at `<PATH>.daemon` (`2.0.6 capture`) |
+| Shared leader socket | `grok help` and `--leader-socket` describe `~/.grok/leader.sock` as the default | `grok agent leader` listens at `$GROK_HOME/agent-host/daemon.sock` and `$GROK_HOME/agent-host/daemon.sock.leader.sock`; explicit `--leader-socket <PATH>` listens beside `<PATH>` at `<PATH>.daemon` (2.0.6 capture) |
 | `--max-turns` in TUI | `grok help` and `14-headless-mode.md` say `--max-turns` is ignored with a warning in TUI | In 2.0.7 TUI probes, `--max-turns` is dropped silently with no screen, stderr, or `logs/unified.jsonl` warning; headless `-p` enforces it (`stopReason: max_turn_requests`) |
 | `--allow` shell prefixes and wrappers | `22-permissions-and-safety.md` says prefix rules have no word boundary and peel `VAR=val` / `env` / `cd` wrappers | In 2.0.7 probes, `--allow` prefixes (`Bash(prefix:*)`) are word-bounded and do not peel `VAR=val`, `env`, `cd ... &&`, pipes, or absolute binary paths; `--deny` prefixes remain raw (non-word-bounded) and peel `VAR=val`, `env`, and `cd ... &&` |
 | `--disallowed-tools` aliases | Listed beside `--tools` without distinguishing alias acceptance | In 2.0.7 probes, `--tools` accepts Claude aliases (`Bash`, `Edit`) and drops the whole allowlist on any unknown name, while `--disallowed-tools` accepts Grok native names only and silently ignores Claude aliases |
 | Stdio MCP child environment | `07-mcp-servers.md` documents `env` overrides without noting a base scrub | In 2.0.7 TUI probes, the daemon scrubs stdio MCP child environments to `HOME` and `PATH`; extra launch variables reach the child only through explicit `env` `${VAR:-}` expansion |
+
+Observed disagreements between the extracted 2.0.15 user guide and the 2.0.15 unified daemon runtime (2.0.15 capture):
+
+| Topic | Extracted 2.0.15 user guide | Observed 2.0.15 unified runtime |
+| --- | --- | --- |
+| Status-line mid-turn cadence | `25-status-line.md` says the daemon route does not refresh continuously during a running turn | Interactive daemon-route sessions re-invoke the statusline command with `"trigger": "state"` payloads throughout an active turn (including while waiting on a permission prompt or running `/compact`) at the 300 ms debounce floor plus script runtime, stopping once idle. Payloads are not identical across a turn: `session_name` and `cost.total_duration_ms` update mid-turn, `context_tokens` changed only in the push just before `Stop` in a three-call tool turn, and `context_tokens` changed twice before `Stop` in a subagent turn |
+| Status-line `context_tokens` and `/compact` | `25-status-line.md` describes `context_tokens` as active input tokens that drop after compaction | Single-call turns report `inputTokens + outputTokens` (`usage.json` `totalTokens`), and `auto_compact_threshold_percent` is omitted across daemon-route frames. `/compact` on a one-turn session leaves `context_tokens` as it was until exit, which neither confirms nor contradicts the documented drop |
+| Status-line `prompt_id` | `25-status-line.md` describes `prompt_id` as the active turn's prompt ID | Status-line `prompt_id` is a TUI-local UUID distinct from hook `promptId` and `usage.json` `turns[].turnId` |
+| `/compact` transcript records | Legacy notes described `/compact` as appending no transcript record | By `SessionEnd` after `/compact`, the transcript grows by two `user` rows (an `<available_subagent_types>` compaction summary row and a replayed `<user_query>` row) with no `compact_boundary` or `postTokens` field |
+| Edit and plan-approval notifications | `10-hooks.md` notes shell-route inline `permission_prompt` chains for diff review and plan approval | On the daemon route, `StrReplace` prompts send `Notification` (`permission_prompt`, `message: "Tool permission requested"`), never `"Diff review requested"`, and plan approval (`CreatePlan` followed by `Stop` `end_turn`) sends zero `Notification` hooks |
+| Child permission notifications and `permissionMode` | `10-hooks.md` scopes child events with `subagentType` and `subagentId` | Child tool permission prompts fire `Notification` on the parent's `sessionId` and `promptId` without `subagentType` or `subagentId`, and child hooks report `permissionMode: "default"` even under parent `--permission-mode auto` |
+| `StopCancelled.cancelTrigger` | `10-hooks.md` lists `cancelTrigger` (such as `ctrl_c` for the bundled pager) | Interactive `Ctrl+C` (`reason: "user_interrupt"`) and root/child tool-permission declines (`reason: "permission_rejected"`) omit `cancelTrigger` |
+| Hosted auto-compaction settings | `26-config-reference.md` exposes `[session] auto_compact_threshold_percent` and per-model `context_window` | Setting low `auto_compact_threshold_percent` or `context_window` overrides on `grok-4.6` did not trigger `PreCompact` on the hosted daemon route |
+
+## Element sources
+
+Mapping from each catalog observation element applicable to Grok to the upstream surface section in this page (or `no upstream surface` with a cited source where Grok Build 2.0.15 exposes no such surface) and its check scenario.
+
+| Element | Upstream surface | Scenario |
+| --- | --- | --- |
+| `state.card_before_first_prompt` | [Event catalog](#event-catalog), [Unified session storage](#unified-session-storage), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite) | `session_startup` |
+| `state.hand_started_session` | [Executable, architecture, and launch modes](#executable-architecture-and-launch-modes), [Unified session storage](#unified-session-storage), [Event catalog](#event-catalog) | |
+| `state.resumed_session_attaches` | [Top-level CLI flags](#top-level-cli-flags), [Event catalog](#event-catalog), [Execution and daemon-route behavior](#execution-and-daemon-route-behavior), [Unified session storage](#unified-session-storage) | `resume_session` |
+| `state.daemon_session_tracked` | [Executable, architecture, and launch modes](#executable-architecture-and-launch-modes), [Agent Client Protocol (ACP)](#agent-client-protocol-acp), [Unified session storage](#unified-session-storage) | |
+| `state.turn_starts` | [Common input envelope](#common-input-envelope), [Event catalog](#event-catalog), [Stdin JSON payload](#stdin-json-payload) | `turn_starts` |
+| `state.prompt_shown` | [Common input envelope](#common-input-envelope), [Event catalog](#event-catalog) | `turn_starts` |
+| `state.mid_turn_description_updates` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Terminal control keys](#terminal-control-keys) | `mid_turn_steer` |
+| `state.turn_ends` | [Common input envelope](#common-input-envelope), [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Stdin JSON payload](#stdin-json-payload) | `turn_ends` |
+| `state.turn_error_label` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Stdin JSON payload](#stdin-json-payload) | `turn_error` |
+| `state.turn_limit_outcome` | [Top-level CLI flags](#top-level-cli-flags), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Headless structured output](#headless-structured-output) | `turn_limit` |
+| `state.denial_vs_interrupt` | [Common input envelope](#common-input-envelope), [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Stdin JSON payload](#stdin-json-payload) | `denial_vs_interrupt` |
+| `state.pre_tool_activity` | [Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names), [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts) | `pre_tool_progress` |
+| `state.tool_call_counted` | [Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names) | `tool_progress` |
+| `state.tool_loop_warning` | [Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names) | `tool_loop` |
+| `state.tool_effect_phase` | [Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names) | `tool_progress` |
+| `state.manual_compact_starts` | [Event catalog](#event-catalog), [Key slash commands](#key-slash-commands) | `manual_compact` |
+| `state.compaction_finishes` | [Event catalog](#event-catalog), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite), [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts) | `manual_compact` |
+| `state.clean_session_exit` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Execution and daemon-route behavior](#execution-and-daemon-route-behavior) | `clean_exit` |
+| `state.closed_daemon_reaped` | [Executable, architecture, and launch modes](#executable-architecture-and-launch-modes), [Agent Client Protocol (ACP)](#agent-client-protocol-acp), [Event catalog](#event-catalog) | |
+| `state.hookless_turn_error` | no upstream surface ([Turn-end reports and notifications](#turn-end-reports-and-notifications), [Stdin JSON payload](#stdin-json-payload), [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts)) | |
+| `state.no_request_alert` | no upstream surface ([Event catalog](#event-catalog), [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts)) | |
+| `state.follows_fresh_clear` | [Event catalog](#event-catalog), [Execution and daemon-route behavior](#execution-and-daemon-route-behavior), [Key slash commands](#key-slash-commands) | `fresh_clear` |
+| `state.follows_same_pane_fork` | [Event catalog](#event-catalog), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite), [Key slash commands](#key-slash-commands) | `same_pane_fork` |
+| `state.follows_compact_rotation` | no upstream surface ([Unified session storage](#unified-session-storage), [Event catalog](#event-catalog)) | |
+| `state.rewind_updates_card` | [Execution and daemon-route behavior](#execution-and-daemon-route-behavior), [Stdin JSON payload](#stdin-json-payload), [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts), [Key slash commands](#key-slash-commands) | `conversation_rewind` |
+| `state.model_live_switches` | [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite), [Stdin JSON payload](#stdin-json-payload), [Key slash commands](#key-slash-commands) | `model_switch` |
+| `state.reasoning_effort` | [Top-level CLI flags](#top-level-cli-flags), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite), [Stdin JSON payload](#stdin-json-payload) | `turn_ends` |
+| `state.thinking_label` | [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite) | `thinking_mode` |
+| `state.fast_mode_live` | [Key slash commands](#key-slash-commands), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite) | `fast_mode_toggle` |
+| `state.session_title_description` | [`meta.json`](#metajson), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite), [Execution and daemon-route behavior](#execution-and-daemon-route-behavior), [Stdin JSON payload](#stdin-json-payload), [Key slash commands](#key-slash-commands) | `session_title` |
+| `state.usage_limit_pauses` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `usage_limit_pause` |
+| `state.overload_pauses` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `overload_pause` |
+| `state.late_tool_ignored` | no upstream surface ([Common input envelope](#common-input-envelope), [Event catalog](#event-catalog)) | |
+| `state.editing_phase` | [Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names) | `tool_progress` |
+| `state.non_edit_progress` | [Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names) | `tool_progress` |
+| `state.hookless_review_settles` | no upstream surface ([Turn-end reports and notifications](#turn-end-reports-and-notifications), [Key slash commands](#key-slash-commands)) | |
+| `state.manual_compact_releases` | [Event catalog](#event-catalog), [Key slash commands](#key-slash-commands) | `manual_compact` |
+| `state.safety_outage_pauses` | no upstream surface ([Turn-end reports and notifications](#turn-end-reports-and-notifications)) | |
+| `state.side_question_isolated` | [Event catalog](#event-catalog), [`meta.json`](#metajson), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite), [Key slash commands](#key-slash-commands) | `side_question` |
+| `live_figures.context_fill` | [Stdin JSON payload](#stdin-json-payload), [Execution and daemon-route behavior](#execution-and-daemon-route-behavior) | `context_fill` |
+| `live_figures.context_window_size` | [Stdin JSON payload](#stdin-json-payload), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite) | `context_fill` |
+| `live_figures.compaction_point_scale` | [Stdin JSON payload](#stdin-json-payload) | `context_fill` |
+| `live_figures.post_compaction_estimate` | no upstream surface ([Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts), [Stdin JSON payload](#stdin-json-payload)) | |
+| `live_figures.latest_fresh_input` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `context_fill` |
+| `live_figures.latest_output_tokens` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `context_fill` |
+| `live_figures.latest_cache_read` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `context_fill` |
+| `live_figures.latest_cache_write` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `context_fill` |
+| `live_figures.session_token_totals` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Stdin JSON payload](#stdin-json-payload) | `context_fill` |
+| `live_figures.session_cache_hit` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Stdin JSON payload](#stdin-json-payload) | `context_fill` |
+| `live_figures.prompt_cache_countdown` | no upstream surface ([Stdin JSON payload](#stdin-json-payload), [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id)) | |
+| `live_figures.session_elapsed_times` | [Stdin JSON payload](#stdin-json-payload) | `context_fill` |
+| `live_figures.session_lines_changed` | no upstream surface ([Stdin JSON payload](#stdin-json-payload)) | |
+| `live_figures.live_session_cost` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Stdin JSON payload](#stdin-json-payload) | `context_fill` |
+| `live_figures.default_window_fill` | no upstream surface ([Stdin JSON payload](#stdin-json-payload), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite)) | |
+| `history.details_effort_tokens` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts) | `context_fill` |
+| `history.replay_finds_transcript` | [Unified session storage](#unified-session-storage), [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts), [Common input envelope](#common-input-envelope) | `context_fill` |
+| `history.replay_readable_messages` | [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts) | `tool_progress` |
+| `history.stats_outside_rimz` | [Unified session storage](#unified-session-storage), [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `outside_rimz_spend` |
+| `history.spend_project_origin` | [`meta.json`](#metajson), [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `spend_project_origin` |
+| `history.historical_input_output` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `context_fill` |
+| `history.historical_cache_reads` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `context_fill` |
+| `history.historical_cache_writes` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `context_fill` |
+| `history.model_spend_dollars` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `context_fill` |
+| `history.fast_mode_pricing` | [Key slash commands](#key-slash-commands), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite), [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `fast_mode_toggle` |
+| `history.spend_dedup` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite) | `same_pane_fork` |
+| `history.subagent_historical_spend` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Directory layout under `$GROK_HOME/agent-host/`](#directory-layout-under-grokhomeagent-host) | `native_subagent` |
+| `history.stats_tool_counts` | [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts), [Matchers and tool names](#matchers-and-tool-names) | `tool_progress` |
+| `history.model_tokens_per_sec` | no upstream surface ([`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts)) | |
+| `account.provider_login_id` | [Credential store (`auth.json`) and precedence](#credential-store-authjson-and-precedence), [`grok whoami --format json`](#grok-whoami---format-json) | `account_status` |
+| `account.subscription_plan` | [`grok usage --json`](#grok-usage---json) | `account_status` |
+| `account.billing_mode` | [Credential store (`auth.json`) and precedence](#credential-store-authjson-and-precedence), [`grok usage --json`](#grok-usage---json) | `billing_mode` |
+| `account.signed_out_status` | [Credential store (`auth.json`) and precedence](#credential-store-authjson-and-precedence), [`grok usage --json`](#grok-usage---json), [`grok whoami --format json`](#grok-whoami---format-json) | `signed_out` |
+| `account.five_hour_window` | no upstream surface ([`grok usage --json`](#grok-usage---json), [Stdin JSON payload](#stdin-json-payload)) | |
+| `account.weekly_window` | [`grok usage --json`](#grok-usage---json) | `account_status` |
+| `account.other_duration_windows` | no upstream surface ([`grok usage --json`](#grok-usage---json), [Stdin JSON payload](#stdin-json-payload)) | |
+| `account.model_sub_limit` | no upstream surface ([`grok usage --json`](#grok-usage---json), [Stdin JSON payload](#stdin-json-payload)) | |
+| `account.extra_credits` | [`grok usage --json`](#grok-usage---json) | `extra_credits` |
+| `account.gateway_spend_limit` | no upstream surface ([`grok usage --json`](#grok-usage---json), [Stdin JSON payload](#stdin-json-payload)) | |
+| `account.weekly_allowance_size` | no upstream surface ([`grok usage --json`](#grok-usage---json)) | |
+| `account.lapsed_subscription` | [Credential store (`auth.json`) and precedence](#credential-store-authjson-and-precedence), [`grok usage --json`](#grok-usage---json) | `lapsed_subscription` |
+| `account.credential_change_isolation` | [Credential store (`auth.json`) and precedence](#credential-store-authjson-and-precedence), [`grok usage --json`](#grok-usage---json) | `credential_switch` |
+| `asks.waiting_clears` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `ask_answered` |
+| `asks.permission_waiting` | [Common input envelope](#common-input-envelope), [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `permission_waiting` |
+| `asks.shell_permission_listed` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts) | `permission_waiting` |
+| `asks.edit_permission_listed` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Permission modes and rules](#permission-modes-and-rules) | `edit_permission` |
+| `asks.network_permission_listed` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Permission modes and rules](#permission-modes-and-rules) | `network_permission` |
+| `asks.auto_review_settles` | no upstream surface ([Permission modes and rules](#permission-modes-and-rules), [Turn-end reports and notifications](#turn-end-reports-and-notifications)) | |
+| `asks.plan_approval_waiting` | [Matchers and tool names](#matchers-and-tool-names), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Permission modes and rules](#permission-modes-and-rules) | `plan_approval` |
+| `asks.question_waiting` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `question_waiting` |
+| `asks.question_context_shown` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `question_waiting` |
+| `asks.question_options_shown` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `question_waiting` |
+| `asks.multi_select_marked` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `multi_question` |
+| `asks.extra_questions_count` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `multi_question` |
+| `asks.queued_questions_listed` | no upstream surface ([Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications)) | |
+| `asks.plain_reply_not_ask` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `turn_ends` |
+| `asks.unrelated_tool_keeps_ask` | [Common input envelope](#common-input-envelope), [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `unrelated_tool_wait` |
+| `asks.pane_answers_recorded` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `ask_answered` |
+| `asks.error_retires_ask` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `error_retires_ask` |
+| `asks.parked_keeps_ask` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `parked_keeps_ask` |
+| `asks.resume_clears_stale_ask` | [Top-level CLI flags](#top-level-cli-flags), [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `resume_clears_ask` |
+| `asks.child_permission_attributed` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `child_permission` |
+| `asks.child_question_ask_id` | no upstream surface ([Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names)) | |
+| `asks.untrusted_folder_guidance` | [Discovery, compatibility, and folder trust](#discovery-compatibility-and-folder-trust), [Folder trust (`trusted_folders.toml`)](#folder-trust-trustedfolderstoml) | `untrusted_folder` |
+| `asks.hook_trust_consent` | no upstream surface ([Discovery, compatibility, and folder trust](#discovery-compatibility-and-folder-trust), [Folder trust (`trusted_folders.toml`)](#folder-trust-trustedfolderstoml)) | |
+| `asks.detail_free_question_waits` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `detail_free_question` |
+| `subagents.child_appears_at_start` | [Event catalog](#event-catalog), [Common input envelope](#common-input-envelope) | `native_subagent` |
+| `subagents.child_settles_on_stop` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `native_subagent` |
+| `subagents.interrupted_child_stops` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `interrupted_subagent` |
+| `subagents.child_name_or_type` | [Event catalog](#event-catalog), [Common input envelope](#common-input-envelope) | `native_subagent` |
+| `subagents.child_task_description` | [Event catalog](#event-catalog) | `native_subagent` |
+| `subagents.child_model` | [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite), [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `native_subagent` |
+| `subagents.child_effort` | [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite) | `native_subagent` |
+| `subagents.child_own_tokens` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Directory layout under `$GROK_HOME/agent-host/`](#directory-layout-under-grokhomeagent-host) | `native_subagent` |
+| `subagents.child_lifecycle_states` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `child_lifecycle_states` |
+| `subagents.child_stop_outcome` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `child_stop_outcome` |
+| `subagents.child_tool_credit` | [Event catalog](#event-catalog), [Common input envelope](#common-input-envelope) | `native_subagent` |
+| `subagents.child_compacting_isolated` | [Event catalog](#event-catalog) | `child_compaction` |
+| `subagents.replayed_turn_deduped` | no upstream surface ([`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts)) | |
+| `subagents.child_dollar_cost` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Directory layout under `$GROK_HOME/agent-host/`](#directory-layout-under-grokhomeagent-host) | `native_subagent` |
+| `subagents.parent_parked_on_child` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `parent_parked_child` |
+| `subagents.parked_parent_settles` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `parent_parked_child` |
+| `subagents.background_shells_listed` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `background_shells` |
+| `subagents.background_shell_removed` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `background_shells` |
+| `subagents.background_script_shown` | no upstream surface ([Turn-end reports and notifications](#turn-end-reports-and-notifications)) | |
+| `subagents.heading_count_and_cost` | [Event catalog](#event-catalog), [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `native_subagent` |
+| `subagents.child_compaction_count` | [Event catalog](#event-catalog) | `child_compaction` |
+| `subagents.child_clears_parent_wait` | no upstream surface ([Common input envelope](#common-input-envelope), [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications)) | |
+| `control.interrupt_confirmed` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Terminal control keys](#terminal-control-keys) | `denial_vs_interrupt` |
 
 This page describes upstream interfaces only. RimZ's installation, adapter mappings, and unsupported surfaces belong in [adapter_grok.md](../../internals/agents/adapter_grok.md).
