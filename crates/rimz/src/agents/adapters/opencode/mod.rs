@@ -1564,6 +1564,14 @@ impl crate::agents::capabilities::AccountCapability for OpencodeAdapter {
         account::probe(login_env)
     }
 
+    #[cfg(test)]
+    fn probe_used_provider(
+        &self,
+        login_env: &BTreeMap<String, String>,
+    ) -> Option<(&'static str, Option<String>)> {
+        Some(account::used_provider(login_env).into_trace_tuple())
+    }
+
     fn probe_account_usage(
         &self,
         login_env: &BTreeMap<String, String>,

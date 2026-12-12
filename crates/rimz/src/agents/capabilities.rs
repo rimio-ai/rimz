@@ -1674,6 +1674,14 @@ pub trait AccountCapability: CoreCapability {
         account::AccountProbe::LoggedOut
     }
 
+    #[cfg(test)]
+    fn probe_used_provider(
+        &self,
+        _login_env: &BTreeMap<String, String>,
+    ) -> Option<(&'static str, Option<String>)> {
+        None
+    }
+
     /// An opaque stamp over the inputs [`Self::probe_account`] derives its
     /// answer from, compared only for equality: a successful cached probe
     /// whose stamp moved is due again behind the retry floor. Reads metadata

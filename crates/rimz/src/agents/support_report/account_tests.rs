@@ -93,6 +93,31 @@ pub(super) fn project_cache_clocks_for_replay(
     crate::sidebar::refresh::replay::project_cache_clocks_for_replay(snapshot, runtime);
 }
 
+pub(super) struct ProbedAccountIdentity {
+    pub(super) probe: crate::agents::account::AccountProbe,
+    pub(super) used_provider: Option<(&'static str, Option<String>)>,
+}
+
+pub(super) fn probe_account_identity_for_trace(
+    agent: &AgentDefinition,
+    login_env: &BTreeMap<String, String>,
+    captures: &ReplayProbeCapture,
+    checkpoint_time: Timestamp,
+) -> Option<ProbedAccountIdentity> {
+    if AMBIENT_ENV_ADAPTERS.contains(&agent.spec().kind) {
+        return None;
+    }
+    let _clock = crate::utils::time::pin_clock(checkpoint_time);
+    let _subproc = crate::proc::replay::enter(captures.subprocess.clone());
+    let _http = crate::agents::credits::http_replay::enter(captures.http.clone());
+    let probe = agent.probe_account(login_env);
+    let used_provider = agent.probe_used_provider(login_env);
+    Some(ProbedAccountIdentity {
+        probe,
+        used_provider,
+    })
+}
+
 /// Fold `agent`'s account state through the production sidebar chain at `checkpoint_time` under
 /// thread-local clock, subprocess, and HTTP replay guards.
 #[allow(clippy::too_many_arguments)]

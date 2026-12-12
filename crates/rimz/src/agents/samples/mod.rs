@@ -29,13 +29,23 @@
 //!
 //! Channels: `hook` (`event`, `payload`), `statusline` (`payload`), `mod` (`payload`),
 //! `transcript` (`path`, `rows`), `session_file` (`path`, `rows`), `file` (`root` optional —
-//! `provider_home` [default], `home`, or `workspace` — `path`, `content`), and `probe_response`
+//! `provider_home` [default], `home`, or `workspace` — `path`, `content`), `sqlite` (`root`
+//! optional: `provider_home` [default], `home`, or `workspace`; `path`; `tables`:
+//! `{ <name>: { ddl, rows } }`), and `probe_response`
 //! (`response`). `mod` carries one `rimz mod feed` envelope as the mod sends it and replays the
 //! report's listed children only; the session's own readings (`ModReport::context`, the check-in)
 //! are not replayed. `transcript` and `session_file` steps append JSONL `rows`
 //! relative to the staged temporary provider home, creating the file when absent; `file` writes
 //! one whole file relative to the chosen isolated temporary directory, replacing any earlier
-//! content and stamping its modified time to the step's timestamp. `file.content` is either a
+//! content and stamping its modified time to the step's timestamp. `sqlite` builds a fresh SQLite
+//! database at the same isolated destination with `PRAGMA foreign_keys = OFF`, removing any prior
+//! database and its `-wal`/`-shm`/`-journal` sidecars, executing each table's `ddl` verbatim,
+//! inserting `rows` in listed order, and stamping the resulting file's modified time to the step's
+//! timestamp. Each `sqlite` row maps column names (including optional integer `rowid`) to SQLite
+//! values: strings to `TEXT`, signed integers to `INTEGER`, finite floats to `REAL`, `null` to
+//! `NULL`, and JSON objects or arrays to compact JSON `TEXT`; booleans and unsigned integers above
+//! `i64::MAX` are rejected, and [`validate_sample`] builds each `sqlite` step in memory to reject
+//! shapes replay cannot materialize. `file.content` is either a
 //! UTF-8 JSON string (token-expanded) or `{"base64": "<standard base64>"}` (decoded and staged
 //! verbatim with no token expansion, for binary stores such as SQLite databases or compressed
 //! logs). For an adapter that declares no `config_home_env_keys` (such as OpenCode), replay sets
@@ -49,8 +59,9 @@
 //! the transport does offline. Every root session lands on the one synthetic pane, where a second
 //! session that starts fresh ends an earlier one holding no open turn; a sample that needs both
 //! alive starts the second as a resume.
-//! All JSON string keys and values across channels and checkpoint expectations, plus text `file`
-//! content, expand [`PROVIDER_HOME_TOKEN`] (`{{provider_home}}`), [`HOME_TOKEN`] (`{{home}}`), and
+//! All JSON string keys and values across channels and checkpoint expectations, text `file`
+//! content, and `sqlite` row string cells and nested JSON keys and values expand
+//! [`PROVIDER_HOME_TOKEN`] (`{{provider_home}}`), [`HOME_TOKEN`] (`{{home}}`), and
 //! [`WORKSPACE_TOKEN`] (`{{workspace}}`) via [`resolve_sample_tokens`] and
 //! [`resolve_sample_tokens_str`]; binary `file` content is never token-expanded. `{{workspace}}`
 //! expands to the random staged workspace directory, which is not the literal `workspace` field:
@@ -60,16 +71,16 @@
 //! `agent_transcript_path`) start with [`PROVIDER_HOME_TOKEN`] (`{{provider_home}}`); literal
 //! absolute paths without that prefix are rejected, and so is a suffix that is empty or leaves the
 //! provider home. A `transcript_path` or `transcriptPath` must match a `transcript`,
-//! `session_file`, or `provider_home` `file` step in the same sample. An `agent_transcript_path`
-//! may name a file no step stages, because a provider can name a child transcript it never writes
-//! (Claude Code 2.1.345 does on `SubagentStop`). Pi
+//! `session_file`, `provider_home` `file`, or `provider_home` `sqlite` step in the same sample. An
+//! `agent_transcript_path` may name a file no step stages, because a provider can name a child
+//! transcript it never writes (Claude Code 2.1.345 does on `SubagentStop`). Pi
 //! `transcript` and `session_file` session header rows write `parentSession` as
 //! `{{provider_home}}/sessions/<file>` so row token expansion resolves it to the staged absolute
 //! path `pi::account::parent_session` reads; [`validate_sample`] rejects any Pi row whose
-//! top-level `parentSession` string is not under `{{provider_home}}/`, rejects Pi `file` steps at
-//! `root: "provider_home"` under `sessions/` (requiring `session_file` or `transcript` so
-//! `parentSession` validation runs), and rejects literal absolute `parentSession` paths on every
-//! adapter (adapters such as DeepSeek store a session id in `parentSession`).
+//! top-level `parentSession` string is not under `{{provider_home}}/`, rejects Pi `file` and
+//! `sqlite` steps at `root: "provider_home"` under `sessions/` (requiring `session_file` or
+//! `transcript` so `parentSession` validation runs), and rejects literal absolute `parentSession`
+//! paths on every adapter (adapters such as DeepSeek store a session id in `parentSession`).
 //!
 //! Checkpoints express expected displayed card outcomes at optional `offset_ms` (defaulting to
 //! the preceding step's `offset_ms`, or `0`) via at least one optional assertion field:
@@ -330,6 +341,20 @@
 //! session ids, replacing them with deterministic synthetic values while preserving cross-step
 //! joins, ordering, and clock offsets.
 //!
+//! `sqlite` steps:
+//!
+//! - The corpus sanitization scan walks `path`, table names, `ddl`, every row column key, and every
+//!   string value (including keys and strings inside nested JSON objects and arrays), rejecting
+//!   host or scratch paths (`/home/`, `/Users/`, `C:\`, `/tmp/`), email addresses, and credential
+//!   tokens (`Bearer `, `ghp_`, token-start `sk-`).
+//! - Replace every credential secret field (for example OpenCode `credential` rows' `access` and
+//!   `refresh` values) with a deterministic synthetic value, since the scan sees only the listed
+//!   token prefixes and cannot recognize opaque tokens.
+//! - A workspace path stored in a SQLite row (such as OpenCode `session_v2.directory`) uses the
+//!   sample's literal `workspace` value (`/workspace/sample` across the corpus) when compared
+//!   against spend scope or pane binding, and uses `{{provider_home}}`, `{{home}}`, or
+//!   `{{workspace}}` when the adapter opens that staged path on disk.
+//!
 //! Binary `file` content (`{"base64": "<standard base64>"}`):
 //!
 //! - Tokens (`{{provider_home}}`, `{{home}}`, `{{workspace}}`) are not expanded inside binary
@@ -483,6 +508,13 @@ impl<'de> Deserialize<'de> for FileContent {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SqliteTable {
+    pub ddl: String,
+    pub rows: Vec<BTreeMap<String, Value>>,
+}
+
 /// Transport channel and native payload for one [`InputStep`].
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -510,6 +542,12 @@ pub(crate) enum ChannelInput {
         root: FileRoot,
         path: String,
         content: FileContent,
+    },
+    Sqlite {
+        #[serde(default)]
+        root: FileRoot,
+        path: String,
+        tables: BTreeMap<String, SqliteTable>,
     },
     ProbeResponse {
         response: CapturedProbe,
@@ -1530,6 +1568,155 @@ fn path_is_under_dir(rel: &Path, dir: &str) -> bool {
     normal.next() == Some(std::ffi::OsStr::new(dir)) && normal.next().is_some()
 }
 
+pub(crate) fn populate_sqlite_connection(
+    conn: &rusqlite::Connection,
+    tables: &BTreeMap<String, SqliteTable>,
+    roots: Option<(&Path, &Path, &Path)>,
+) -> Result<(), String> {
+    if tables.is_empty() {
+        return Err("sqlite `tables` must not be empty".to_owned());
+    }
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")
+        .map_err(|err| format!("disabling sqlite foreign keys: {err}"))?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| format!("starting sqlite build transaction: {err}"))?;
+    for (table_name, table) in tables {
+        if table_name.trim().is_empty() || table_name.contains('\0') {
+            return Err(format!("invalid sqlite table name `{table_name}`"));
+        }
+        if table.ddl.trim().is_empty() || table.ddl.contains('\0') {
+            return Err(format!("sqlite table `{table_name}` ddl must not be empty"));
+        }
+        let existed: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [table_name.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|err| format!("checking sqlite table `{table_name}`: {err}"))?;
+        if existed {
+            return Err(format!(
+                "sqlite table `{table_name}` already exists before its ddl"
+            ));
+        }
+        tx.execute(&table.ddl, [])
+            .map_err(|err| format!("executing sqlite ddl for table `{table_name}`: {err}"))?;
+        let created: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [table_name.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|err| format!("verifying sqlite table `{table_name}`: {err}"))?;
+        if !created {
+            return Err(format!(
+                "sqlite ddl for `{table_name}` did not create table `{table_name}`"
+            ));
+        }
+        let quoted_table = quote_sqlite_ident(table_name);
+        for (row_index, row) in table.rows.iter().enumerate() {
+            if row.is_empty() {
+                let sql = format!("INSERT INTO {quoted_table} DEFAULT VALUES");
+                tx.execute(&sql, []).map_err(|err| {
+                    format!(
+                        "inserting empty row {row_index} into sqlite table `{table_name}`: {err}"
+                    )
+                })?;
+                continue;
+            }
+            let mut columns = Vec::with_capacity(row.len());
+            let mut values = Vec::with_capacity(row.len());
+            for (col, val) in row {
+                if col.trim().is_empty() || col.contains('\0') {
+                    return Err(format!(
+                        "sqlite table `{table_name}` row {row_index}: invalid column name `{col}`"
+                    ));
+                }
+                let sql_val = json_value_to_sql(val, roots).map_err(|reason| {
+                    format!("sqlite table `{table_name}` row {row_index} column `{col}`: {reason}")
+                })?;
+                if col.eq_ignore_ascii_case("rowid")
+                    && !matches!(sql_val, rusqlite::types::Value::Integer(_))
+                {
+                    return Err(format!(
+                        "sqlite table `{table_name}` row {row_index}: `rowid` must be a signed 64-bit integer"
+                    ));
+                }
+                columns.push(quote_sqlite_ident(col));
+                values.push(sql_val);
+            }
+            let placeholders = (1..=columns.len())
+                .map(|idx| format!("?{idx}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "INSERT INTO {quoted_table} ({}) VALUES ({placeholders})",
+                columns.join(", ")
+            );
+            let mut stmt = tx.prepare_cached(&sql).map_err(|err| {
+                format!("preparing insert for sqlite table `{table_name}` row {row_index}: {err}")
+            })?;
+            stmt.execute(rusqlite::params_from_iter(values.iter()))
+                .map_err(|err| {
+                    format!("inserting row {row_index} into sqlite table `{table_name}`: {err}")
+                })?;
+        }
+    }
+    tx.commit()
+        .map_err(|err| format!("committing sqlite build transaction: {err}"))
+}
+
+fn quote_sqlite_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn json_value_to_sql(
+    value: &Value,
+    roots: Option<(&Path, &Path, &Path)>,
+) -> Result<rusqlite::types::Value, String> {
+    match value {
+        Value::Null => Ok(rusqlite::types::Value::Null),
+        Value::Bool(flag) => Err(format!(
+            "boolean value `{flag}` is not supported in sqlite rows; use integer `0` or `1`"
+        )),
+        Value::Number(num) => {
+            if let Some(int) = num.as_i64() {
+                Ok(rusqlite::types::Value::Integer(int))
+            } else if let Some(uint) = num.as_u64() {
+                Err(format!(
+                    "unsigned integer `{uint}` exceeds SQLite signed 64-bit integer range"
+                ))
+            } else if let Some(float) = num.as_f64().filter(|value| value.is_finite()) {
+                Ok(rusqlite::types::Value::Real(float))
+            } else {
+                Err(format!("unsupported numeric value `{num}` in sqlite row"))
+            }
+        }
+        Value::String(text) => {
+            let resolved = match roots {
+                Some((provider_home, fake_home, workspace)) => {
+                    resolve_sample_tokens_str(text, provider_home, fake_home, workspace)
+                }
+                None => text.clone(),
+            };
+            Ok(rusqlite::types::Value::Text(resolved))
+        }
+        Value::Array(_) | Value::Object(_) => {
+            let compact = match roots {
+                Some((provider_home, fake_home, workspace)) => {
+                    let resolved =
+                        resolve_sample_tokens(value, provider_home, fake_home, workspace);
+                    serde_json::to_string(&resolved)
+                }
+                None => serde_json::to_string(value),
+            }
+            .map_err(|err| format!("serializing nested JSON sqlite cell: {err}"))?;
+            Ok(rusqlite::types::Value::Text(compact))
+        }
+    }
+}
+
 pub(crate) fn validate_relative_provider_path(relative_path: &str) -> Result<&Path, String> {
     let rel = Path::new(relative_path);
     let mut has_normal = false;
@@ -1678,6 +1865,27 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                             }
                             materialized.insert(path.as_str());
                         }
+                    }
+                    ChannelInput::Sqlite { root, path, tables } => {
+                        let rel = validate_relative_provider_path(path).map_err(|reason| {
+                            SampleErr::Invalid(format!("step {index}: {reason}"))
+                        })?;
+                        if *root == FileRoot::ProviderHome {
+                            if sample.adapter == "pi" && path_is_under_dir(rel, "sessions") {
+                                return Err(SampleErr::Invalid(format!(
+                                    "step {index}: Pi `sqlite` step `{path}` under `sessions/` is rejected; use `session_file` or `transcript` so `parentSession` validation runs"
+                                )));
+                            }
+                            materialized.insert(path.as_str());
+                        }
+                        let conn = rusqlite::Connection::open_in_memory().map_err(|err| {
+                            SampleErr::Invalid(format!(
+                                "step {index}: opening in-memory sqlite validator: {err}"
+                            ))
+                        })?;
+                        populate_sqlite_connection(&conn, tables, None).map_err(|reason| {
+                            SampleErr::Invalid(format!("step {index}: {reason}"))
+                        })?;
                     }
                     ChannelInput::ProbeResponse { response } => match response {
                         CapturedProbe::Subprocess {

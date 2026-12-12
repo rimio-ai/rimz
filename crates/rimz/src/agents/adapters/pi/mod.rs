@@ -1088,6 +1088,14 @@ impl crate::agents::capabilities::AccountCapability for PiAdapter {
         account::probe(login_env)
     }
 
+    #[cfg(test)]
+    fn probe_used_provider(
+        &self,
+        login_env: &BTreeMap<String, String>,
+    ) -> Option<(&'static str, Option<String>)> {
+        Some(account::used_provider(login_env).into_trace_tuple())
+    }
+
     fn account_inputs_stamp(&self, login_env: &BTreeMap<String, String>) -> Option<u64> {
         account::inputs_stamp(login_env)
     }
