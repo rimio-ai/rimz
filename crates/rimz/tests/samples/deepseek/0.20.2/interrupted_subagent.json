@@ -3,7 +3,7 @@
   "version": "0.20.2",
   "scenario": "interrupted_subagent",
   "provenance": "captured",
-  "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #subagents); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash (effort low, workspace-write), interrupting a running subagent from SubagentDetailScene (Ctrl+A -> Enter -> x), truncated right after subagent_end (stop_reason=aborted) and child v4 turn/end aborted (reason.kind=parent); subagents.interrupted_child_stops stays untested because plugin.mjs drops child session/event turn_end and deepseek/mod.rs maps stop_reason=aborted to SubagentStopped{errored:false}.",
+  "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #subagents); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash (effort low, workspace-write), interrupting a running subagent from SubagentDetailScene (Ctrl+A -> Enter -> x), truncated right after subagent_end (stop_reason=aborted) and child v4 turn/end aborted (reason.kind=parent).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
   "steps": [
@@ -3708,6 +3708,9 @@
     {
       "kind": "checkpoint",
       "status": "running",
+      "interrupted_native_children": [
+        "00000000-0000-4000-8000-000000000002"
+      ],
       "sub_agents": [
         {
           "id": "00000000-0000-4000-8000-000000000002",

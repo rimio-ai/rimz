@@ -9948,12 +9948,13 @@ fn subagent_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                     "offset_ms": 1000,
                     "channel": {
                         "type": "hook",
-                        "event": "turn_end",
+                        "event": "subagent_end",
                         "payload": {
-                            "session_id": "ds-child-b3-pos",
-                            "cwd": "/workspace/sample",
-                            "turn": 1,
-                            "reason": { "kind": "interrupted" }
+                            "session_id": "ds-parent-b3-pos",
+                            "parent_session_id": "ds-parent-b3-pos",
+                            "child_id": "ds-child-b3-pos",
+                            "stop_reason": "aborted",
+                            "cwd": "/workspace/sample"
                         }
                     }
                 },
@@ -9964,7 +9965,7 @@ fn subagent_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                         "id": "ds-child-b3-pos",
                         "provider_native": true,
                         "name": "subagent ds",
-                        "status": "idle"
+                        "status": "success"
                     }]
                 }
             ]),
@@ -12577,7 +12578,7 @@ fn subagent_witness_failing_evidence_leaves_elements_untested() {
                             "session_id": "ds-parent-b3-unknown",
                             "cwd": "/workspace/sample",
                             "turn": 1,
-                            "prompt": "DeepSeek child turn_end with unknown reason kind."
+                            "prompt": "DeepSeek child subagent_end with unknown stop_reason."
                         }
                     }
                 },
@@ -12600,12 +12601,13 @@ fn subagent_witness_failing_evidence_leaves_elements_untested() {
                     "offset_ms": 1000,
                     "channel": {
                         "type": "hook",
-                        "event": "turn_end",
+                        "event": "subagent_end",
                         "payload": {
-                            "session_id": "ds-child-b3-unknown",
-                            "cwd": "/workspace/sample",
-                            "turn": 1,
-                            "reason": { "kind": "unrecognized_future_reason" }
+                            "session_id": "ds-parent-b3-unknown",
+                            "parent_session_id": "ds-parent-b3-unknown",
+                            "child_id": "ds-child-b3-unknown",
+                            "stop_reason": "unrecognized_future_reason",
+                            "cwd": "/workspace/sample"
                         }
                     }
                 },
@@ -12616,7 +12618,7 @@ fn subagent_witness_failing_evidence_leaves_elements_untested() {
                         "id": "ds-child-b3-unknown",
                         "provider_native": true,
                         "name": "subagent ds",
-                        "status": "idle"
+                        "status": "success"
                     }]
                 }
             ]),
@@ -14000,4 +14002,249 @@ fn unmet_checkpoint_projected_restores_staged_path_tokens() {
     assert_eq!(calls.get("{{workspace}}/bin/check"), Some(&1));
     assert_eq!(calls.get("{{provider_home}}/tool"), Some(&1));
     assert_eq!(calls.get("{{home}}/.local/bin/tool"), Some(&1));
+}
+
+#[test]
+fn deepseek_0_20_2_subagent_end_aborted_proves_interrupted_child_stops() {
+    let dir = TempDir::new().unwrap();
+    write_fixture_sample(
+        dir.path(),
+        "deepseek",
+        "0.20.2",
+        "interrupted_subagent",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "turn_start",
+                    "payload": {
+                        "agent_version": "0.2.2-rc.5",
+                        "session_id": "ds-parent-0202-pos",
+                        "cwd": "/workspace/sample",
+                        "turn": 1,
+                        "prompt": "Spawn DeepSeek child then abort it from subagent detail."
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 500,
+                "channel": {
+                    "type": "hook",
+                    "event": "subagent_start",
+                    "payload": {
+                        "agent_version": "0.2.2-rc.5",
+                        "session_id": "ds-parent-0202-pos",
+                        "parent_session_id": "ds-parent-0202-pos",
+                        "child_id": "ds-child-0202-pos",
+                        "cwd": "/workspace/sample"
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "status": "running",
+                "interrupted_native_children": [],
+                "sub_agents": [{
+                    "id": "ds-child-0202-pos",
+                    "provider_native": true,
+                    "name": "subagent ds",
+                    "status": "running",
+                    "phase": "reasoning"
+                }]
+            },
+            {
+                "kind": "input",
+                "offset_ms": 1000,
+                "channel": {
+                    "type": "hook",
+                    "event": "subagent_end",
+                    "payload": {
+                        "agent_version": "0.2.2-rc.5",
+                        "session_id": "ds-parent-0202-pos",
+                        "parent_session_id": "ds-parent-0202-pos",
+                        "child_id": "ds-child-0202-pos",
+                        "stop_reason": "aborted",
+                        "cwd": "/workspace/sample"
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "status": "running",
+                "interrupted_native_children": ["ds-child-0202-pos"],
+                "sub_agents": [{
+                    "id": "ds-child-0202-pos",
+                    "provider_native": true,
+                    "name": "subagent ds",
+                    "status": "success",
+                    "phase": "idle"
+                }]
+            }
+        ]),
+    );
+
+    let negative_cases = [
+        (
+            "0.20.2-completed",
+            json!({
+                "agent_version": "0.2.2-rc.5",
+                "session_id": "ds-parent-0202-neg-completed",
+                "parent_session_id": "ds-parent-0202-neg-completed",
+                "child_id": "ds-child-0202-neg-completed",
+                "stop_reason": "completed",
+                "cwd": "/workspace/sample"
+            }),
+            "ds-parent-0202-neg-completed",
+            "ds-child-0202-neg-completed",
+            "success",
+        ),
+        (
+            "0.20.2-error",
+            json!({
+                "agent_version": "0.2.2-rc.5",
+                "session_id": "ds-parent-0202-neg-error",
+                "parent_session_id": "ds-parent-0202-neg-error",
+                "child_id": "ds-child-0202-neg-error",
+                "stop_reason": "error",
+                "cwd": "/workspace/sample"
+            }),
+            "ds-parent-0202-neg-error",
+            "ds-child-0202-neg-error",
+            "failed",
+        ),
+        (
+            "0.20.2-missing-reason",
+            json!({
+                "agent_version": "0.2.2-rc.5",
+                "session_id": "ds-parent-0202-neg-missing",
+                "parent_session_id": "ds-parent-0202-neg-missing",
+                "child_id": "ds-child-0202-neg-missing",
+                "cwd": "/workspace/sample"
+            }),
+            "ds-parent-0202-neg-missing",
+            "ds-child-0202-neg-missing",
+            "success",
+        ),
+    ];
+
+    for (version, stop_payload, parent_id, child_id, expected_status) in &negative_cases {
+        write_fixture_sample(
+            dir.path(),
+            "deepseek",
+            version,
+            "interrupted_subagent",
+            json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "turn_start",
+                        "payload": {
+                            "agent_version": "0.2.2-rc.5",
+                            "session_id": parent_id,
+                            "cwd": "/workspace/sample",
+                            "turn": 1,
+                            "prompt": "Spawn DeepSeek child without an aborted subagent_end."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "subagent_start",
+                        "payload": {
+                            "agent_version": "0.2.2-rc.5",
+                            "session_id": parent_id,
+                            "parent_session_id": parent_id,
+                            "child_id": child_id,
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "subagent_end",
+                        "payload": stop_payload
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "interrupted_native_children": [],
+                    "sub_agents": [{
+                        "id": child_id,
+                        "provider_native": true,
+                        "name": "subagent ds",
+                        "status": expected_status
+                    }]
+                }
+            ]),
+        );
+    }
+
+    let loaded = corpus_from(dir.path()).expect("deepseek 0.20.2 child-abort corpus loads");
+    let report = build_report(&loaded).expect("deepseek 0.20.2 child-abort corpus replays");
+
+    let pos_scenario = find_adapter(&report, "deepseek")
+        .versions
+        .iter()
+        .find(|entry| entry.version == "0.20.2")
+        .expect("missing deepseek 0.20.2")
+        .scenarios
+        .iter()
+        .find(|entry| entry.scenario == "interrupted_subagent")
+        .expect("missing interrupted_subagent");
+    assert!(
+        pos_scenario.unmet.is_empty(),
+        "deepseek 0.20.2 subagent_end aborted had unmet checkpoints: {:#?}",
+        pos_scenario.unmet
+    );
+    assert_eq!(
+        *find_outcome(
+            &report,
+            "deepseek",
+            "0.20.2",
+            "subagents.interrupted_child_stops"
+        ),
+        ElementOutcome::Observed {
+            scenario: "interrupted_subagent",
+            provenance: crate::agents::samples::Provenance::Synthetic,
+        }
+    );
+
+    for (version, ..) in &negative_cases {
+        let neg_scenario = find_adapter(&report, "deepseek")
+            .versions
+            .iter()
+            .find(|entry| entry.version == *version)
+            .unwrap_or_else(|| panic!("missing deepseek {version}"))
+            .scenarios
+            .iter()
+            .find(|entry| entry.scenario == "interrupted_subagent")
+            .expect("missing interrupted_subagent");
+        assert!(
+            neg_scenario.unmet.is_empty(),
+            "deepseek {version} negative fixture had unmet checkpoints: {:#?}",
+            neg_scenario.unmet
+        );
+        assert_eq!(
+            *find_outcome(
+                &report,
+                "deepseek",
+                version,
+                "subagents.interrupted_child_stops"
+            ),
+            ElementOutcome::Untested,
+            "deepseek {version} must leave subagents.interrupted_child_stops untested"
+        );
+    }
 }
