@@ -112,23 +112,47 @@ impl TypingRecord {
             .is_some()
     }
 
+    fn update_with<T, E>(
+        runtime: &RuntimePaths,
+        load: impl FnOnce(&RuntimePaths) -> Result<Self, E>,
+        map_atomic: impl Fn(atomic::AtomicErr) -> E,
+        change: impl FnOnce(&mut Self) -> T,
+    ) -> Result<T, E> {
+        let path = runtime.typing_lock_path();
+        let _lock = WorkspaceLock::acquire_with_timeout(&path, Duration::from_millis(250))
+            .map_err(|error| {
+                map_atomic(atomic::AtomicErr::Io {
+                    path,
+                    source: io::Error::other(error),
+                })
+            })?;
+        let mut record = load(runtime)?;
+        let prior = record.clone();
+        let result = change(&mut record);
+        if record != prior {
+            atomic::write_temp_then_rename_cache(&runtime.typing_path(), &record)
+                .map_err(&map_atomic)?;
+        }
+        Ok(result)
+    }
+
     pub(crate) fn update<T>(
         runtime: &RuntimePaths,
         change: impl FnOnce(&mut Self) -> T,
     ) -> atomic::Result<T> {
-        let path = runtime.typing_lock_path();
-        let _lock = WorkspaceLock::acquire_with_timeout(&path, Duration::from_millis(250))
-            .map_err(|error| atomic::AtomicErr::Io {
-                path,
-                source: io::Error::other(error),
-            })?;
-        let mut record = Self::load(runtime);
-        let prior = record.clone();
-        let result = change(&mut record);
-        if record != prior {
-            atomic::write_temp_then_rename_cache(&runtime.typing_path(), &record)?;
-        }
-        Ok(result)
+        Self::update_with(runtime, |rt| Ok(Self::load(rt)), |err| err, change)
+    }
+
+    fn update_strict<T>(
+        runtime: &RuntimePaths,
+        change: impl FnOnce(&mut Self) -> T,
+    ) -> Result<T, TypingDeadlineErr> {
+        Self::update_with(
+            runtime,
+            |rt| Self::load_strict(rt).map_err(TypingDeadlineErr::Record),
+            TypingDeadlineErr::Update,
+            change,
+        )
     }
 
     pub(crate) fn set_tty(&mut self, pane: &PaneId, tty: PathBuf) {
@@ -312,7 +336,7 @@ impl<'a> InputSource<'a> {
             let clients = view.typing_clients();
             let typing_view =
                 TypingView::for_mux(pane.mux(), &clients, &view.presence.client_input_ms);
-            TypingRecord::update(runtime, |record| {
+            TypingRecord::update_strict(runtime, |record| {
                 let pending = record.observe(pane, &sample, &typing_view, Some(started_at), now_ms);
                 let recorded = record
                     .panes
@@ -329,7 +353,6 @@ impl<'a> InputSource<'a> {
                     recorded
                 }
             })
-            .map_err(TypingDeadlineErr::Update)
         } else {
             let view = read_view().map_err(TypingDeadlineErr::View)?;
             Ok(attended_until(

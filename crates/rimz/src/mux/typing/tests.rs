@@ -558,6 +558,62 @@ fn observe_deadline_holds_during_pending_zellij_corroboration() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn observe_deadline_refuses_and_preserves_typing_json_corrupted_during_view_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let runtime = RuntimePaths::under(
+        crate::ids::WorkspaceId::from_project_root(dir.path()),
+        dir.path(),
+    )
+    .expect("runtime");
+    let tty = dir.path().join("pane-tty");
+    std::fs::write(&tty, b"").expect("create tty");
+    let atime_s = std::fs::metadata(&tty)
+        .expect("metadata")
+        .accessed()
+        .expect("accessed")
+        .duration_since(UNIX_EPOCH)
+        .expect("unix epoch")
+        .as_secs();
+    TypingRecord::update(&runtime, |record| {
+        record.panes.insert(
+            pane(),
+            PaneInput {
+                tty: Some(tty.clone()),
+                atime_s: Some(atime_s.saturating_sub(10)),
+                viewers: BTreeSet::from([clients()[0].client_id.clone()]),
+                quiet_until_ms: 0,
+                input_ms: None,
+            },
+        );
+    })
+    .expect("seed typing record");
+
+    let err = InputSource::observe_deadline(
+        &runtime,
+        &pane(),
+        Duration::from_secs(30),
+        crate::utils::time::unix_now_ms(),
+        || {
+            std::fs::write(runtime.typing_path(), b"{corrupt").expect("corrupt typing.json");
+            Ok(crate::mux::ClientView {
+                clients: clients(),
+                ..Default::default()
+            })
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, TypingDeadlineErr::Record(_)),
+        "expected TypingDeadlineErr::Record on mid-read corruption, got {err:?}"
+    );
+    assert_eq!(
+        std::fs::read(runtime.typing_path()).expect("read typing.json"),
+        b"{corrupt"
+    );
+}
+
 #[test]
 fn typing_json_with_legacy_auto_approve_fields_still_loads() {
     let raw = serde_json::json!({
