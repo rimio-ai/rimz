@@ -195,7 +195,14 @@ fn nested_replay_cannot_close_the_outer_child() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].child_agent_id, "outer");
     assert_eq!(found[0].model.as_deref(), Some("claude-sonnet-4-5"));
-    assert_eq!(found[0].usage.input_context_tokens(), Some(18));
+    assert_eq!(
+        found[0]
+            .usage
+            .reading()
+            .and_then(crate::agents::context::reading::ContextReading::call)
+            .map(crate::agents::context::reading::CallSplit::input_tokens),
+        Some(18)
+    );
     assert!(
         ClaudeAdapter
             .spawned_subagents(SubagentSpawnInput {

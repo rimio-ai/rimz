@@ -77,9 +77,12 @@ fn eligible_seat(agent: &AgentState, floor: u64, now: Timestamp) -> bool {
             agent.effective_status(now),
             AgentStatus::Idle | AgentStatus::Success
         )
-        && agent.occupied_context_tokens().is_some_and(|tokens| {
-            tokens >= floor && agent.last_compact_command_tokens != Some(tokens)
-        })
+        && agent
+            .context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::tokens)
+            .is_some_and(|tokens| {
+                tokens >= floor && agent.last_compact_command_tokens != Some(tokens)
+            })
 }
 
 fn should_compact(
@@ -162,9 +165,12 @@ fn compact_idle_agents_with(
         let Some(pane_id) = snapshot.live_agent_pane(&agent.kind, &agent.agent_id) else {
             continue;
         };
-        let (Some(occupied_tokens), Some(request_key)) =
-            (agent.occupied_context_tokens(), agent.request_key())
-        else {
+        let (Some(occupied_tokens), Some(request_key)) = (
+            agent
+                .context_fill()
+                .and_then(crate::agents::context::reading::ContextFill::tokens),
+            agent.request_key(),
+        ) else {
             continue;
         };
         let peers = crate::address::addressable_agents(snapshot);

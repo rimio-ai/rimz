@@ -87,7 +87,9 @@ pub(super) fn run(request: CeilingCompactRequest) -> Result<()> {
             agent_id: request.agent_id,
             label: Some(request.label),
             threshold: AutoCompact::Tokens(threshold),
-            occupied_tokens: agent.occupied_context_tokens(),
+            occupied_tokens: agent
+                .context_fill()
+                .and_then(rimz::agents::context::reading::ContextFill::tokens),
             message_id: message_id.to_string(),
             delivered: error.is_none(),
             error,

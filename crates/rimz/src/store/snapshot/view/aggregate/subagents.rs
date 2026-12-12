@@ -543,7 +543,19 @@ pub(in crate::store::snapshot) fn sub_agent_from_state(
 /// Prefer window occupancy; otherwise use the session spend fold or an
 /// explicitly whole-run provider total, never an untyped per-call reading.
 fn child_tokens(child: &AgentState) -> Option<SubAgentTokens> {
-    if let Some(tokens) = child.context_used_tokens().filter(|tokens| *tokens > 0) {
+    if let Some(tokens) = child
+        .context_fill()
+        .filter(|fill| {
+            fill.is_measured()
+                && (fill.call().is_some()
+                    || child.joined_context_reading().is_some_and(
+                        crate::agents::context::reading::JoinedContextReading::is_sidecar,
+                    )
+                    || child.usage.reading_shape.is_some())
+        })
+        .and_then(crate::agents::context::reading::ContextFill::tokens)
+        .filter(|tokens| *tokens > 0)
+    {
         return Some(SubAgentTokens::Window(tokens));
     }
     child

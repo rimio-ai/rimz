@@ -200,6 +200,8 @@ pub(super) struct LiveMember {
     pub idle_since: jiff::Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_fill_pct: Option<f64>,
+    #[serde(skip)]
+    pub context_display_pct: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
 }
@@ -746,7 +748,12 @@ fn live_instances(
                     kind: agent.kind.to_string(),
                     status,
                     phase,
-                    context_fill_pct: agent.context_fill_pct(),
+                    context_fill_pct: agent
+                        .context_fill()
+                        .and_then(rimz::agents::context::reading::ContextFill::exact_percent),
+                    context_display_pct: agent
+                        .context_fill()
+                        .and_then(rimz::agents::context::reading::ContextFill::display_percent),
                     activity: render::agent_activity_line(agent, card),
                     last_activity_at: row.map_or(agent.last_activity, |row| row.last_activity),
                     idle_since: agent_idle_since(agent, row),

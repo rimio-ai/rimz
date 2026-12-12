@@ -3994,7 +3994,9 @@ fn mod_feed_writes_one_sidecar_per_listed_child_and_checks_the_session_in() {
             .context
             .usage
             .as_ref()
-            .and_then(|usage| usage.input_context_tokens()),
+            .and_then(rimz::agents::AgentUsageSummary::reading)
+            .and_then(rimz::agents::context::reading::ContextReading::call)
+            .map(rimz::agents::context::reading::CallSplit::input_tokens),
         Some(2_000)
     );
 
@@ -4235,7 +4237,10 @@ fn claude_session_without_mod_or_status_line_lands_every_reading_and_marker() {
             .unwrap();
         (
             agent.effective_status(snapshot.now),
-            agent.context_used_tokens(),
+            agent
+                .context_fill()
+                .filter(|fill| fill.is_measured())
+                .and_then(rimz::agents::context::reading::ContextFill::tokens),
         )
     };
     let mut bumps = 0;

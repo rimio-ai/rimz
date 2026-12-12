@@ -48,7 +48,10 @@ pub fn run_idle_compact(request: IdleCompactRequest) -> Result<()> {
             request.kind
         );
     }
-    let Some(occupied_tokens) = agent.occupied_context_tokens() else {
+    let Some(occupied_tokens) = agent
+        .context_fill()
+        .and_then(rimz::agents::context::reading::ContextFill::tokens)
+    else {
         return Ok(());
     };
     if request.occupied_tokens != occupied_tokens {
@@ -92,9 +95,12 @@ pub fn run_idle_compact(request: IdleCompactRequest) -> Result<()> {
         .context("rereading idle-compaction delivery snapshot after wake")?;
     let agent = find_agent(&snapshot.agents, &request.kind, &request.agent_id)
         .context("idle-compaction target agent is no longer in the rollup")?;
-    let (Some(occupied_tokens), Some(last_request_at)) =
-        (agent.occupied_context_tokens(), agent.last_request_at())
-    else {
+    let (Some(occupied_tokens), Some(last_request_at)) = (
+        agent
+            .context_fill()
+            .and_then(rimz::agents::context::reading::ContextFill::tokens),
+        agent.last_request_at(),
+    ) else {
         return Ok(());
     };
     let now = Timestamp::now();

@@ -567,7 +567,13 @@ fn codex_estimate_keeps_the_gap_until_a_model_call_reports_its_split() {
     assert!(agent.compacted_unmeasured);
     assert_eq!(agent.compaction_count, 1);
     assert_eq!(agent.usage.context_pct, Some(5));
-    assert_eq!(agent.usage.input_context_tokens(), None);
+    assert_eq!(
+        agent
+            .usage
+            .reading()
+            .and_then(crate::agents::context::reading::ContextReading::call),
+        None
+    );
     assert!(agent.compacted_awaiting_prompt.is_some());
 
     events.push(reading(
@@ -937,7 +943,12 @@ fn card_after_a_completed_compaction_reads_only_the_fresh_sidecar() {
     assert_eq!(row.context_used_tokens(), None);
     assert_eq!(row.call_split(), None);
     // The idle-compact predicate and both thresholds read this occupancy.
-    assert_eq!(agent.occupied_context_tokens(), None);
+    assert_eq!(
+        agent
+            .context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::tokens),
+        None
+    );
     assert!(!crate::store::message::AutoCompact::Percent(40).triggered(&agent));
     assert!(!crate::store::message::AutoCompact::Tokens(50_000).triggered(&agent));
 
@@ -1251,12 +1262,17 @@ fn stamped_retired_context_tokens_retires_sidecar_reading_and_hook_usage_still_w
         .remove(0);
         assert_eq!(agent.retired_context_tokens, Some(26_700), "{source}");
         agent.attach_context(Some(sidecar(source, 26_700)));
-        assert_eq!(agent.context_used_tokens(), None, "{source}");
-        assert_eq!(agent.occupied_context_tokens(), None, "{source}");
-        assert_eq!(agent.context_fill_pct(), None, "{source}");
-        assert_eq!(agent.resolved_context_window(), Some(1_000_000), "{source}");
+        assert_eq!(agent.context_fill(), None, "{source}");
+        assert_eq!(agent.context_window(), Some(1_000_000), "{source}");
         agent.attach_context(Some(sidecar(source, 14_038)));
-        assert_eq!(agent.context_used_tokens(), Some(14_038), "{source}");
+        assert_eq!(
+            agent
+                .context_fill()
+                .filter(|fill| fill.is_measured())
+                .and_then(crate::agents::context::reading::ContextFill::tokens),
+            Some(14_038),
+            "{source}"
+        );
 
         // Unbracketed explicit close.
         let unbracketed = reduce_agent_states(&[
@@ -1361,8 +1377,14 @@ fn antigravity_split_sum_stamp_no_longer_retires_distinct_provider_occupancy() {
     .remove(0);
     assert_eq!(scalar_only.retired_context_tokens, Some(split_sum));
     scalar_only.attach_context(Some(stale_context.clone()));
-    assert_eq!(scalar_only.context_used_tokens(), Some(14_383));
-    assert_eq!(scalar_only.resolved_context_window(), Some(window_size));
+    assert_eq!(
+        scalar_only
+            .context_fill()
+            .filter(|fill| fill.is_measured())
+            .and_then(crate::agents::context::reading::ContextFill::tokens),
+        Some(14_383)
+    );
+    assert_eq!(scalar_only.context_window(), Some(window_size));
 
     let evidence = crate::agents::context::reading::RetiredReading::from_decoded(
         stale_context
@@ -1390,16 +1412,15 @@ fn antigravity_split_sum_stamp_no_longer_retires_distinct_provider_occupancy() {
     assert_eq!(two_fact.retired_reading, Some(evidence));
 
     two_fact.attach_context(Some(stale_context));
-    assert_eq!(two_fact.context_used_tokens(), None);
-    assert_eq!(two_fact.occupied_context_tokens(), None);
-    assert_eq!(two_fact.context_fill_pct(), None);
-    assert_eq!(two_fact.resolved_context_window(), Some(window_size));
+    assert_eq!(two_fact.context_fill(), None);
+    assert_eq!(two_fact.context_window(), Some(window_size));
 
     two_fact.attach_context(Some(later_context));
-    assert_eq!(two_fact.context_used_tokens(), Some(14_458));
-    assert_eq!(two_fact.occupied_context_tokens(), Some(14_458));
-    assert!(two_fact.context_fill_pct().is_some());
-    assert_eq!(two_fact.resolved_context_window(), Some(window_size));
+    let fill = two_fact.context_fill().expect("measured fill");
+    assert!(fill.is_measured());
+    assert_eq!(fill.tokens(), Some(14_458));
+    assert!(fill.exact_percent().is_some());
+    assert_eq!(two_fact.context_window(), Some(window_size));
 }
 
 #[test]
@@ -2411,11 +2432,25 @@ fn durable_reading_order_rejects_strictly_older_and_allows_equal_timestamp() {
     let first = reading_at(200, 10_000, 40_000);
     let expected_ts = first.timestamp;
     let agents = reduce_agent_states(&[first.clone(), reading_at(150, 1_000, 2_000)]);
-    assert_eq!(agents[0].usage.input_context_tokens(), Some(50_000));
+    assert_eq!(
+        agents[0]
+            .usage
+            .reading()
+            .and_then(crate::agents::context::reading::ContextReading::call)
+            .map(crate::agents::context::reading::CallSplit::input_tokens),
+        Some(50_000)
+    );
     assert_eq!(agents[0].usage_reading_at, Some(expected_ts));
 
     let agents_tied = reduce_agent_states(&[first, reading_at(200, 12_000, 60_000)]);
-    assert_eq!(agents_tied[0].usage.input_context_tokens(), Some(72_000));
+    assert_eq!(
+        agents_tied[0]
+            .usage
+            .reading()
+            .and_then(crate::agents::context::reading::ContextReading::call)
+            .map(crate::agents::context::reading::CallSplit::input_tokens),
+        Some(72_000)
+    );
     assert_eq!(agents_tied[0].usage_reading_at, Some(expected_ts));
 }
 
@@ -2483,14 +2518,20 @@ fn opener_evidence_activates_on_close_clears_on_lower_and_matches_two_facts() {
         stale_call,
         now,
     ))));
-    assert_eq!(closed.context_used_tokens(), None);
+    assert_eq!(closed.context_fill(), None);
 
     closed.attach_context(Some(make_sidecar(ContextReading::provider_and_call(
         Occupancy::tokens(14_458),
         stale_call,
         now,
     ))));
-    assert_eq!(closed.context_used_tokens(), Some(14_458));
+    assert_eq!(
+        closed
+            .context_fill()
+            .filter(|fill| fill.is_measured())
+            .and_then(crate::agents::context::reading::ContextFill::tokens),
+        Some(14_458)
+    );
     assert_eq!(
         closed
             .context
@@ -2504,7 +2545,10 @@ fn opener_evidence_activates_on_close_clears_on_lower_and_matches_two_facts() {
         fresh_call, now,
     ))));
     assert_eq!(
-        closed.context_used_tokens(),
+        closed
+            .context_fill()
+            .filter(|fill| fill.is_measured())
+            .and_then(crate::agents::context::reading::ContextFill::tokens),
         Some(fresh_call.input_tokens())
     );
 }
@@ -2558,7 +2602,14 @@ fn zero_reading_and_antigravity_turn_error_samples_never_end_unmeasured_gap() {
             AgentContextRecord::new("antigravity", "sess-1", zero_obs.context.clone());
         zero_record.apply_observation(false, "antigravity", &zero_obs, None, |_| false);
         codex.attach_context(Some(zero_record.context));
-        assert_eq!(codex.context_used_tokens(), None, "{sample_path}");
+        assert_eq!(
+            codex
+                .context_fill()
+                .filter(|fill| fill.is_measured())
+                .and_then(crate::agents::context::reading::ContextFill::tokens),
+            None,
+            "{sample_path}"
+        );
 
         let err_obs = def
             .observe_context("antigravity", sample.statusline_at(error_offset).unwrap())

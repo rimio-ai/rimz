@@ -957,3 +957,33 @@ fn repo_profile_strips_internal_prefix_in_selector_and_json() {
     assert_eq!(selected(&snapshot, &["profile=repo-dev"]), ["alpha"]);
     assert_eq!(selected(&snapshot, &["profile=ship~worker"]), ["beta"]);
 }
+
+#[test]
+fn selector_ctx_floors_ratio_and_keeps_windowless_percentage_without_tokens() {
+    let mut floored = agent("floored", "%1");
+    floored.usage.context_window = Some(100_000);
+    floored.usage.fresh_input_tokens = Some(19_900);
+
+    let mut pct_only = agent("pct-only", "%2");
+    let mut ctx = crate::agents::AgentContext::new("grok", now());
+    ctx.tokens = Some(crate::agents::AgentTokenUsage::from_reading(
+        crate::agents::context::reading::ContextReading::occupancy_only(
+            crate::agents::context::reading::Occupancy::percent(42.9).unwrap(),
+            crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+            now(),
+        ),
+    ));
+    pct_only.attach_context(Some(ctx));
+
+    let snapshot = snapshot(vec![floored, pct_only], &["floored", "pct-only"]);
+    let rows = live_rows(&snapshot, &ParkDemotion::default(), &reader(), now());
+    let by_id = |id| {
+        rows.iter()
+            .find(|row| row.agent().agent_id.as_str() == id)
+            .unwrap()
+    };
+    assert_eq!(by_id("floored").ctx, Some(19));
+    assert_eq!(by_id("floored").tokens, Some(19_900));
+    assert_eq!(by_id("pct-only").ctx, Some(42));
+    assert_eq!(by_id("pct-only").tokens, None);
+}

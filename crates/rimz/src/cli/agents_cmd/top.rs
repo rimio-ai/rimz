@@ -180,7 +180,9 @@ fn sample_snapshot(
                     snapshot.now,
                 )
                 .0,
-                context_pct: agent.context_fill_pct(),
+                context_pct: agent
+                    .context_fill()
+                    .and_then(rimz::agents::context::reading::ContextFill::display_percent),
                 tokens: agent.usage.total_tokens.unwrap_or(0),
                 age: render::age_short(agent_idle_since(agent, row), now),
                 metrics,
@@ -211,7 +213,7 @@ struct AgentSample {
     handle: String,
     name: Option<String>,
     status: AgentStatus,
-    context_pct: Option<f64>,
+    context_pct: Option<u8>,
     tokens: u64,
     age: String,
     metrics: Option<TreeTotals>,
@@ -230,7 +232,7 @@ struct TopRow {
     mem_bytes: Option<u64>,
     io_bps: Option<u64>,
     process_count: Option<u32>,
-    context_pct: Option<f64>,
+    context_pct: Option<u8>,
     tokens: u64,
     age: String,
 }
@@ -391,7 +393,7 @@ fn render_top(w: &mut impl Write, sample: &TopSample, rows: &[TopRow]) -> std::i
             .dash(),
             render::cell(
                 row.context_pct
-                    .map(|pct| format!("{}%", pct.round() as u8))
+                    .map(|pct| format!("{pct}%"))
                     .unwrap_or_else(|| "-".to_owned()),
             )
             .dash(),
@@ -694,7 +696,7 @@ mod tests {
             handle: handle.to_owned(),
             name: None,
             status: AgentStatus::Running,
-            context_pct: Some(25.0),
+            context_pct: Some(25),
             tokens,
             age: "1s".to_owned(),
             metrics,

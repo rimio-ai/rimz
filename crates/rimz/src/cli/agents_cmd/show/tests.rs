@@ -230,7 +230,7 @@ fn delegated_wait_show_activity_names_subagent_and_focuses_answering_pane() {
 fn context_cards_use_published_capacity_but_keep_usable_window_fill() {
     for (kind, window, capacity, used, label) in [
         ("opencode", 200_000, 400_000, 26_000, "400k"),
-        ("opencode", 983_010, 1_048_576, 127_791, "1M"),
+        ("opencode", 983_010, 1_048_576, 127_792, "1M"),
         ("codex", 828_400, 872_000, 107_692, "872k"),
     ] {
         let mut state = rimz::testkit::agent_state(kind, "capacity", jiff::Timestamp::UNIX_EPOCH);

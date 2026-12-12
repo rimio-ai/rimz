@@ -200,7 +200,9 @@ mod tests {
                 .context
                 .usage
                 .as_ref()
-                .and_then(|usage| usage.input_context_tokens()),
+                .and_then(crate::agents::AgentUsageSummary::reading)
+                .and_then(crate::agents::context::reading::ContextReading::call)
+                .map(crate::agents::context::reading::CallSplit::input_tokens),
             Some(12_400)
         );
         assert_eq!(all[0].context.model.as_deref(), Some("child-model"));

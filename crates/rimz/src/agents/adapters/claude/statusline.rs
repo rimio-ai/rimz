@@ -565,7 +565,10 @@ fn context_from_fields(
 
 fn rescale_percentages_to_full_window(tokens: &mut AgentTokenUsage) {
     let used = tokens
-        .current_usage_input_tokens()
+        .current_usage
+        .as_ref()
+        .and_then(crate::agents::context::reading::CallSplit::from_current_usage)
+        .map(crate::agents::context::reading::CallSplit::input_tokens)
         .zip(tokens.context_window_size.filter(|window| *window > 0))
         .and_then(|(used, window)| clamp_pct(Some(used as f64 * 100.0 / window as f64)));
     tokens.used_percentage = tokens.used_percentage.and(used);

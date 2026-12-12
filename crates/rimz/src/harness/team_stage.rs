@@ -1414,8 +1414,9 @@ fn compact_flipper(
     if owner.is_none() || !hands_off(&request.by, request.team, from, owner) {
         return Compaction::Ineligible;
     }
-    let occupied = agent.occupied_context_tokens();
-    let window = agent.resolved_context_window();
+    let fill = agent.context_fill();
+    let occupied = fill.and_then(crate::agents::context::reading::ContextFill::tokens);
+    let window = fill.and_then(crate::agents::context::reading::ContextFill::window);
     let Some(occupied_tokens) = occupied.filter(|occupied| policy.reached(*occupied, window))
     else {
         return Compaction::BelowThreshold;

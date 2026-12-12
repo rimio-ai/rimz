@@ -1147,10 +1147,7 @@ fn child_tokens_prefer_window_then_session_then_run_total_never_bare_total() {
 fn child_context_window_uses_only_reported_window_occupancy() {
     let mut child = agent("claude", "child", AgentStatus::Running, 0);
     child.usage.fresh_input_tokens = Some(190_000);
-    assert!(
-        child.resolved_context_window().is_some(),
-        "kind has a default"
-    );
+    assert!(child.context_window().is_some(), "kind has a default");
     for (sidecar, usage, window_tokens, expected) in [
         (None, None, true, None),
         (None, Some(200_000), true, Some(200_000)),

@@ -1518,3 +1518,52 @@ fn catalog_filter_matches_an_exact_lane_and_never_a_member_worktree_path() {
         assert!(build(Some(filter))[0].instances.is_empty(), "{filter}");
     }
 }
+
+#[test]
+fn teams_list_json_keeps_fractional_context_fill_pct() {
+    use rimz::agents::AgentUsageSummary;
+
+    let teams = TeamsConfig(BTreeMap::from([("forge".to_owned(), team())]));
+    let mut agent = AgentState::stub("codex", "sess-planner", AgentStatus::Running);
+    agent.team = Some("forge".to_owned());
+    agent.role = Some("planner".to_owned());
+    agent.channel = Some("feat-x".to_owned());
+    agent.usage = AgentUsageSummary {
+        fresh_input_tokens: Some(10_000),
+        cache_write_input_tokens: Some(1_000),
+        cache_read_input_tokens: Some(43_300),
+        output_tokens: Some(500),
+        context_window: Some(272_000),
+        ..Default::default()
+    };
+
+    let reports = build_catalog(
+        &teams,
+        &ProfilesConfig::default(),
+        &CommandsConfig::default(),
+        LiveCatalog {
+            demotion: &Default::default(),
+            isolation: Isolation::Host,
+            shared_dir: Path::new("/state/room/shared"),
+            tasks: &BTreeMap::new(),
+            flips: &[],
+            runs: &BTreeMap::new(),
+            snapshot: &snapshot(vec![agent]),
+            audit_agents: &[],
+            lifetimes: &rimz::worktree::lane_lifetimes([]),
+            prices: &rimz::agents::PriceBook::default(),
+            worktree: None,
+        },
+        |_| None,
+    );
+
+    let json = serde_json::to_value(&reports).unwrap();
+    let expected_exact = 54_300.0 / 272_000.0 * 100.0;
+    let actual_json_pct = json[0]["instances"][0]["members"][0]["context_fill_pct"]
+        .as_f64()
+        .expect("context_fill_pct in JSON");
+    assert!(
+        (actual_json_pct - expected_exact).abs() < 1e-6,
+        "expected fractional {expected_exact}, got {actual_json_pct}"
+    );
+}

@@ -8740,3 +8740,60 @@ fn ask_park_keeps_run_deadline_across_unpark_and_emits_ask_strand_verdict() {
     assert_eq!(diag_lines.len(), 1, "{diag_lines:?}");
     assert_eq!(diag_lines[0]["event"]["parked_on"], "ask");
 }
+
+#[test]
+fn agent_context_pct_uses_context_fill_for_tokens_and_windowless_percentage() {
+    use crate::agents::context::reading::{CallSplit, ContextReading, Occupancy, OccupancyMeasure};
+
+    let t = Timestamp::from_second(1_000).unwrap();
+    let workspace_id = WorkspaceId::from_project_root(Path::new("/tmp/rimz-run"));
+
+    let mut token_record = RunRecord::new(
+        workspace_id.clone(),
+        AgentKind::new_unchecked("codex"),
+        PermissionMode::Auto,
+        "go".to_owned(),
+        Path::new("/tmp/rimz-run").to_path_buf(),
+    );
+    token_record.status = RunStatus::Running;
+    token_record.agent_id = Some(AgentSessionId::from("s-tok"));
+    let mut token_only = AgentState::stub("codex", "s-tok", AgentStatus::Running);
+    let mut ctx = crate::agents::AgentContext::new("codex", t);
+    let mut tokens = crate::agents::AgentTokenUsage::from_reading(ContextReading::from_call(
+        CallSplit::new(Some(19_900), None, None, None).unwrap(),
+        t,
+    ));
+    tokens.context_window_size = Some(100_000);
+    ctx.tokens = Some(tokens);
+    token_only.attach_context(Some(ctx));
+    let snapshot = SidebarSnapshot::build_with_agents(workspace_id.clone(), vec![token_only], t);
+    assert_eq!(
+        live_status(&token_record, &snapshot).unwrap().context_pct,
+        Some(19)
+    );
+
+    let mut pct_record = RunRecord::new(
+        workspace_id.clone(),
+        AgentKind::new_unchecked("grok"),
+        PermissionMode::Auto,
+        "go".to_owned(),
+        Path::new("/tmp/rimz-run").to_path_buf(),
+    );
+    pct_record.status = RunStatus::Running;
+    pct_record.agent_id = Some(AgentSessionId::from("s-pct"));
+    let mut windowless_pct = AgentState::stub("grok", "s-pct", AgentStatus::Running);
+    let mut ctx = crate::agents::AgentContext::new("grok", t);
+    ctx.tokens = Some(crate::agents::AgentTokenUsage::from_reading(
+        ContextReading::occupancy_only(
+            Occupancy::percent(42.9).unwrap(),
+            OccupancyMeasure::ProviderFigure,
+            t,
+        ),
+    ));
+    windowless_pct.attach_context(Some(ctx));
+    let snapshot = SidebarSnapshot::build_with_agents(workspace_id, vec![windowless_pct], t);
+    assert_eq!(
+        live_status(&pct_record, &snapshot).unwrap().context_pct,
+        Some(42)
+    );
+}

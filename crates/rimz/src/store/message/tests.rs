@@ -1179,6 +1179,37 @@ fn auto_compact_triggers_from_supported_context_readings() {
     assert!(AutoCompact::Tokens(100_000).triggered(&carried));
     assert!(AutoCompact::Tokens(120_000).triggered(&carried));
     assert!(!AutoCompact::Tokens(120_001).triggered(&carried));
+
+    let mut boundary = agent("s3", None);
+    boundary.usage.total_tokens = Some(139_999);
+    boundary.usage.context_window = Some(200_000);
+    assert!(!AutoCompact::Percent(70).triggered(&boundary));
+    boundary.usage.total_tokens = Some(140_000);
+    assert!(AutoCompact::Percent(70).triggered(&boundary));
+
+    let mut windowless_pct = agent("s4", None);
+    let mut ctx = crate::agents::AgentContext::new("grok", Timestamp::UNIX_EPOCH);
+    ctx.tokens = Some(crate::agents::AgentTokenUsage::from_reading(
+        crate::agents::context::reading::ContextReading::occupancy_only(
+            crate::agents::context::reading::Occupancy::percent(69.9).unwrap(),
+            crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+            Timestamp::UNIX_EPOCH,
+        ),
+    ));
+    windowless_pct.attach_context(Some(ctx));
+    assert!(!AutoCompact::Percent(70).triggered(&windowless_pct));
+    assert!(!AutoCompact::Tokens(1).triggered(&windowless_pct));
+    let mut ctx_at = crate::agents::AgentContext::new("grok", Timestamp::UNIX_EPOCH);
+    ctx_at.tokens = Some(crate::agents::AgentTokenUsage::from_reading(
+        crate::agents::context::reading::ContextReading::occupancy_only(
+            crate::agents::context::reading::Occupancy::percent(70.1).unwrap(),
+            crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+            Timestamp::UNIX_EPOCH,
+        ),
+    ));
+    windowless_pct.attach_context(Some(ctx_at));
+    assert!(AutoCompact::Percent(70).triggered(&windowless_pct));
+    assert!(!AutoCompact::Tokens(1).triggered(&windowless_pct));
 }
 
 #[test]

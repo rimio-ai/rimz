@@ -316,21 +316,20 @@ impl AutoCompact {
     /// Whether `agent`'s current context fill has reached this threshold. An
     /// unknown fill never triggers — a missing reading is not a full window.
     pub fn triggered(self, agent: &AgentState) -> bool {
+        let Some(fill) = agent.context_fill() else {
+            return false;
+        };
         match self {
             Self::Percent(pct) => {
-                if let (Some(occupied), Some(window)) = (
-                    agent.context_used_tokens(),
-                    agent.resolved_context_window().filter(|window| *window > 0),
-                ) {
+                if let (Some(occupied), Some(window)) = (fill.tokens(), fill.window()) {
                     return self.reached(occupied, Some(window));
                 }
-                agent
-                    .context_fill_pct()
-                    .is_some_and(|fill| fill >= f64::from(pct))
+                fill.exact_percent()
+                    .is_some_and(|exact| exact >= f64::from(pct))
             }
-            Self::Tokens(_) => agent
-                .occupied_context_tokens()
-                .is_some_and(|used| self.reached(used, agent.resolved_context_window())),
+            Self::Tokens(_) => fill
+                .tokens()
+                .is_some_and(|used| self.reached(used, fill.window())),
         }
     }
 }
@@ -1193,7 +1192,8 @@ impl MessageRecord {
         }) && !row.is_some_and(|row| {
             row.holds_open_turn()
                 && row
-                    .occupied_context_tokens()
+                    .context_fill()
+                    .and_then(crate::agents::context::reading::ContextFill::tokens)
                     .is_some_and(|tokens| tokens >= threshold)
         }) {
             return Some(
@@ -1305,9 +1305,12 @@ impl MessageRecord {
             return None;
         }
         // As idle compaction reads it: a reading the last typed compaction left is stuck.
-        let over = row.occupied_context_tokens().is_some_and(|tokens| {
-            tokens >= threshold && row.last_compact_command_tokens != Some(tokens)
-        });
+        let over = row
+            .context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::tokens)
+            .is_some_and(|tokens| {
+                tokens >= threshold && row.last_compact_command_tokens != Some(tokens)
+            });
         if !over {
             return Some("agent is no longer over the hand-off limit".to_owned());
         }

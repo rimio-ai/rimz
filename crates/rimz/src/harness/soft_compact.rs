@@ -173,7 +173,7 @@ fn second_rung_reached(agent: &AgentState, line: AutoCompact) -> bool {
     let Some(second) = second_line(line) else {
         return false;
     };
-    let window = agent.resolved_context_window();
+    let window = agent.context_window();
     let second_tokens = match second {
         AutoCompact::Tokens(tokens) => Some(tokens),
         AutoCompact::Percent(pct) => window.map(|window| window * u64::from(pct) / 100),
@@ -197,11 +197,11 @@ fn low_water_below_threshold(
     match threshold {
         AutoCompact::Tokens(_) => mark
             .low_water_tokens
-            .is_some_and(|tokens| !threshold.reached(tokens, agent.resolved_context_window())),
+            .is_some_and(|tokens| !threshold.reached(tokens, agent.context_window())),
         AutoCompact::Percent(pct) => {
             let token_low = mark
                 .low_water_tokens
-                .zip(agent.resolved_context_window().filter(|window| *window > 0))
+                .zip(agent.context_window())
                 .is_some_and(|(tokens, window)| !threshold.reached(tokens, Some(window)));
             let pct_low = mark.low_water_pct.is_some_and(|low| low < pct);
             token_low || pct_low
@@ -269,7 +269,9 @@ pub(crate) fn compact_agents(
             rung,
             threshold,
             label: Some(crate::address::agent_handle(agent, peers, false)),
-            occupied_tokens: agent.occupied_context_tokens(),
+            occupied_tokens: agent
+                .context_fill()
+                .and_then(crate::agents::context::reading::ContextFill::tokens),
         };
         if !arm(runtime, &agent.kind, agent.launch_id.as_ref(), &claim) {
             continue;
@@ -476,11 +478,12 @@ fn rimz_ceiling_reached(
         .and_then(|record| record.auto_compact)
         .filter(|ceiling| {
             agent
-                .resolved_context_window()
+                .context_window()
                 .is_none_or(|window| *ceiling < window)
         })?;
     agent
-        .occupied_context_tokens()
+        .context_fill()
+        .and_then(crate::agents::context::reading::ContextFill::tokens)
         .is_some_and(|tokens| tokens >= ceiling)
         .then_some(ceiling)
 }
