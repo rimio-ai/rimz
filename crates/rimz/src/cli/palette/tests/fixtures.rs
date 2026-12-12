@@ -287,12 +287,6 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_agents_read_error,
     },
     PaletteFixture {
-        name: "worktrees.list",
-        sizes: &[FixtureSize::L, FixtureSize::S],
-        isolated_home: false,
-        build: build_worktrees_list,
-    },
-    PaletteFixture {
         name: "commands.target",
         sizes: &[FixtureSize::L, FixtureSize::S, FixtureSize::M],
         isolated_home: false,
@@ -2080,13 +2074,6 @@ fn build_agents_read_error() -> PaletteState {
         "reading the room: snapshots/latest.json: unexpected end of file at line 1 column 4096"
             .to_owned(),
     );
-    state
-}
-
-fn build_worktrees_list() -> PaletteState {
-    let mut state = PaletteState::new(Mode::Worktrees, Some(pane(1)), SESSION);
-    state.refresh(room16(), true);
-    select_label(&mut state, "#stage-file");
     state
 }
 

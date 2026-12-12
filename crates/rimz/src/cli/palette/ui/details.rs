@@ -340,7 +340,6 @@ pub(super) fn render_details_pane(
     }
     match state.mode() {
         Mode::Cards => render_agent_details(buf, &mut cur, state, view.entries, theme),
-        Mode::Worktrees => render_worktree_details(buf, &mut cur, state, view.entries, theme),
         Mode::Commands => render_command_details(buf, &mut cur, state, view.entries, theme),
         Mode::New => render_new_details(
             buf,
@@ -650,40 +649,6 @@ fn render_agent_details(
     }
     if let Some(failure) = state.launch_failure() {
         render_launch_failure_block(buf, cur, failure, theme);
-    }
-}
-
-fn render_worktree_details(
-    buf: &mut Buffer,
-    cur: &mut PaneCursor,
-    state: &PaletteState,
-    entries: &[Entry],
-    theme: &PaletteTheme,
-) {
-    let Some(entry) = entries.get(state.selected) else {
-        return;
-    };
-    let group_key = entry.id.strip_prefix("group:").unwrap_or(&entry.id);
-    let cards = state.worktree_cards(group_key);
-    let meta_sec = (!entry.meta.is_empty()).then(|| (entry.meta.as_str(), theme.muted()));
-    cur.title(buf, &entry.label, meta_sec, theme);
-    if let Some(branch) = state
-        .worktree_focus_card(group_key)
-        .map(|c| c.branch.as_str())
-        .filter(|b| !b.is_empty())
-    {
-        cur.text_line(buf, &format!("branch {branch}"), theme.body());
-    }
-    cur.rule(buf, theme);
-    for (idx, card) in cards.into_iter().enumerate() {
-        let mut segments = vec![StyledSeg::plain(&card.label, theme.body())];
-        if !card.kind.is_empty() {
-            segments.push(StyledSeg::plain(" · ", theme.muted()));
-            segments.push(StyledSeg::plain(&card.kind, theme.brand(&card.kind, false)));
-        }
-        segments.push(StyledSeg::plain(" · ", theme.muted()));
-        segments.push(StyledSeg::plain(&card.status, theme.muted()));
-        cur.kv_segments(buf, false, (idx == 0).then_some("cards"), &segments, theme);
     }
 }
 
@@ -1255,17 +1220,6 @@ fn strip_text(
                 }
                 parts.push(card.status.clone());
             }
-            Some(parts.join(" · "))
-        }
-        Mode::Worktrees => {
-            let entry = entries.get(state.selected)?;
-            let group_key = entry.id.strip_prefix("group:").unwrap_or(&entry.id);
-            let first = state.worktree_focus_card(group_key)?;
-            let mut parts = Vec::new();
-            if !first.branch.is_empty() {
-                parts.push(format!("branch {}", first.branch));
-            }
-            parts.push(first.label.clone());
             Some(parts.join(" · "))
         }
         Mode::Commands => {
