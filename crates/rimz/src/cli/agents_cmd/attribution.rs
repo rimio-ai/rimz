@@ -1,5 +1,7 @@
 //! `rimz agents attribution` audit collection and presentation.
 
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::io::Write;
 use unicode_width::UnicodeWidthStr;
 
@@ -7,10 +9,11 @@ use super::*;
 use crate::cli::render;
 use rimz::agents::attribution::{
     Attribution, AttributionGroup, AttributionMember, AttributionRequest, AttributionScope,
-    EffortTotals, LaneLifetimes, ModelStat, SubagentStat, TokenSplit,
+    EffortTotals, LaneLifetimes, MessageCounts, ModelStat, SubagentStat, TokenSplit,
 };
 
 const REPO_URL: &str = "https://github.com/rimio-ai/rimz";
+const MARKDOWN_MAX_KINDS: usize = 5;
 
 pub(super) fn attribution(
     scope: Option<String>,
@@ -238,10 +241,10 @@ pub(super) fn render_panel(w: &mut impl Write, report: &Attribution) -> std::io:
                 }
             )?;
             let mut details = render::KeyVals::new().indent(6);
-            if let Some(effort) = effort_label(member) {
+            if let Some(effort) = effort_label(member.active_secs, member.cost_usd) {
                 details.push("effort", render::cell(effort));
             }
-            if let Some(header) = subagents_header(member) {
+            if let Some(header) = subagents_header(&member.subagents) {
                 let width = member
                     .subagents
                     .iter()
@@ -269,7 +272,7 @@ pub(super) fn render_panel(w: &mut impl Write, report: &Attribution) -> std::io:
             if let Some(activity) = activity_label(member) {
                 details.push("activity", render::cell(activity));
             }
-            if let Some(messages) = messages_label(member) {
+            if let Some(messages) = messages_label(&member.messages) {
                 details.push("messages", render::cell(messages));
             }
             if let Some(tokens) = token_split_label(&member.tokens) {
@@ -306,8 +309,13 @@ pub(super) fn render_markdown(w: &mut impl Write, report: &Attribution) -> std::
     )?;
     writeln!(w, "\n<br/>\n\n**Agents**\n")?;
     let show_captions = report.groups.len() > 1;
-    for (index, group) in report.groups.iter().enumerate() {
-        if index > 0 {
+    let selection = markdown_kinds(report);
+    let mut rendered_groups = 0usize;
+    for (group, kinds) in report.groups.iter().zip(&selection.by_group) {
+        if kinds.is_empty() {
+            continue;
+        }
+        if rendered_groups > 0 {
             writeln!(w)?;
         }
         if show_captions {
@@ -318,39 +326,19 @@ pub(super) fn render_markdown(w: &mut impl Write, report: &Attribution) -> std::
             }
             writeln!(w)?;
         }
-        for member in &group.members {
-            let role = member.role.as_deref().unwrap_or(member.handle.as_str());
-            writeln!(
-                w,
-                "- **{}** — {}{}",
-                markdown_code(role),
-                markdown_code(&model_label(member)),
-                if member.fast { " ⚡ fast" } else { "" },
-            )?;
-            if let Some(effort) = effort_label(member) {
-                writeln!(w, "  - effort: {}", markdown_escape(&effort))?;
+        for kind in kinds {
+            render_markdown_kind(w, kind)?;
+        }
+        rendered_groups += 1;
+    }
+    if let Some(remainder) = remainder_label(selection.omitted_kinds, selection.omitted_cost) {
+        if show_captions {
+            if rendered_groups > 0 {
+                writeln!(w)?;
             }
-            if let Some(header) = subagents_header(member) {
-                writeln!(w, "  - subagents: {}", markdown_escape(&header))?;
-                for stat in &member.subagents {
-                    writeln!(
-                        w,
-                        "    - {}: {}{}",
-                        markdown_escape(subagent_name(stat)),
-                        markdown_escape(&subagent_row_label(stat)),
-                        if stat.fast { " ⚡ fast" } else { "" },
-                    )?;
-                }
-            }
-            if let Some(activity) = activity_label(member) {
-                writeln!(w, "  - activity: {}", markdown_escape(&activity))?;
-            }
-            if let Some(messages) = messages_label(member) {
-                writeln!(w, "  - messages: {}", markdown_escape(&messages))?;
-            }
-            if let Some(tokens) = token_split_label(&member.tokens) {
-                writeln!(w, "  - tokens: {}", markdown_escape(&tokens))?;
-            }
+            writeln!(w, "{remainder}")?;
+        } else {
+            writeln!(w, "- {remainder}")?;
         }
     }
     if !report.models.is_empty() {
@@ -411,11 +399,270 @@ fn since_label(since: jiff::Timestamp) -> String {
 /// The member's model (joined context first, else the durable record), verbatim,
 /// joined to its effort.
 fn model_label(member: &AttributionMember) -> String {
+    known_model_label(member).unwrap_or_else(|| "-".to_owned())
+}
+
+fn known_model_label(member: &AttributionMember) -> Option<String> {
     match (member.model.as_deref(), member.effort.as_deref()) {
-        (Some(model), Some(effort)) => format!("{model}@{effort}"),
-        (Some(model), None) => model.to_owned(),
-        (None, Some(effort)) => format!("@{effort}"),
-        (None, None) => "-".to_owned(),
+        (Some(model), Some(effort)) => Some(format!("{model}@{effort}")),
+        (Some(model), None) => Some(model.to_owned()),
+        (None, Some(effort)) => Some(format!("@{effort}")),
+        (None, None) => None,
+    }
+}
+
+struct MarkdownKind {
+    group_index: usize,
+    label: String,
+    count: u32,
+    models: Vec<String>,
+    fast: bool,
+    active_secs: Option<u64>,
+    cost_usd: Option<f64>,
+    asks: u64,
+    tool_calls: u64,
+    compactions: u32,
+    messages: MessageCounts,
+    tokens: TokenSplit,
+    subagents: Vec<SubagentStat>,
+}
+
+struct MarkdownSelection {
+    by_group: Vec<Vec<MarkdownKind>>,
+    omitted_kinds: usize,
+    omitted_cost: Option<f64>,
+}
+
+fn markdown_kinds(report: &Attribution) -> MarkdownSelection {
+    let mut kinds = Vec::new();
+    for (group_index, group) in report.groups.iter().enumerate() {
+        let mut grouped = BTreeMap::<&str, Vec<&AttributionMember>>::new();
+        for member in &group.members {
+            grouped
+                .entry(member_kind_label(member))
+                .or_default()
+                .push(member);
+        }
+        for (label, members) in grouped {
+            kinds.push(fold_markdown_kind(group_index, label, &members));
+        }
+    }
+    kinds.sort_by(markdown_kind_order);
+    let mut omitted_kinds = 0usize;
+    let mut omitted_cost = None;
+    if kinds.len() > MARKDOWN_MAX_KINDS {
+        for kind in kinds.drain(MARKDOWN_MAX_KINDS..) {
+            omitted_kinds += 1;
+            omitted_cost = rimz::agents::spending::sum_optional_cost(omitted_cost, kind.cost_usd);
+        }
+    }
+    let mut by_group: Vec<Vec<MarkdownKind>> =
+        (0..report.groups.len()).map(|_| Vec::new()).collect();
+    for kind in kinds {
+        by_group[kind.group_index].push(kind);
+    }
+    MarkdownSelection {
+        by_group,
+        omitted_kinds,
+        omitted_cost,
+    }
+}
+
+fn fold_markdown_kind(
+    group_index: usize,
+    label: &str,
+    members: &[&AttributionMember],
+) -> MarkdownKind {
+    let mut active_secs = None;
+    let mut cost_usd = None;
+    let mut asks = 0u64;
+    let mut tool_calls = 0u64;
+    let mut compactions = 0u32;
+    let mut messages = MessageCounts::default();
+    let mut tokens = TokenSplit::default();
+    let mut fast = false;
+    for member in members {
+        active_secs = sum_optional_u64(active_secs, member.active_secs);
+        cost_usd = rimz::agents::spending::sum_optional_cost(cost_usd, member.cost_usd);
+        asks = asks.saturating_add(member.asks);
+        tool_calls = tool_calls.saturating_add(member.tool_calls);
+        compactions = compactions.saturating_add(member.compactions);
+        messages.from_user = messages.from_user.saturating_add(member.messages.from_user);
+        messages.from_teammates = messages
+            .from_teammates
+            .saturating_add(member.messages.from_teammates);
+        messages.to_teammates = messages
+            .to_teammates
+            .saturating_add(member.messages.to_teammates);
+        tokens.add_assign(member.tokens);
+        fast |= member.fast;
+    }
+    MarkdownKind {
+        group_index,
+        label: label.to_owned(),
+        count: u32::try_from(members.len()).unwrap_or(u32::MAX),
+        models: kind_model_labels(members),
+        fast,
+        active_secs,
+        cost_usd,
+        asks,
+        tool_calls,
+        compactions,
+        messages,
+        tokens,
+        subagents: merge_subagents(members),
+    }
+}
+
+fn clean_label(value: Option<&str>) -> Option<&str> {
+    let trimmed = value?.trim();
+    (!trimmed.is_empty()
+        && !trimmed
+            .chars()
+            .all(|character| character.is_whitespace() || character.is_control()))
+    .then_some(trimmed)
+}
+
+fn member_kind_label(member: &AttributionMember) -> &str {
+    clean_label(member.role.as_deref())
+        .or_else(|| clean_label(member.profile.as_deref()).map(rimz::config::display_profile_name))
+        .unwrap_or(member.provider.as_str())
+}
+
+fn kind_model_labels(members: &[&AttributionMember]) -> Vec<String> {
+    let mut grouped = BTreeMap::<String, (Option<f64>, u32)>::new();
+    for member in members {
+        let Some(label) = known_model_label(member) else {
+            continue;
+        };
+        let entry = grouped.entry(label).or_insert((None, 0));
+        entry.0 = rimz::agents::spending::sum_optional_cost(entry.0, member.cost_usd);
+        entry.1 = entry.1.saturating_add(1);
+    }
+    let mut labels = grouped.into_iter().collect::<Vec<_>>();
+    labels.sort_by(
+        |(left_label, (left_cost, left_count)), (right_label, (right_cost, right_count))| {
+            right_cost
+                .unwrap_or(-1.0)
+                .total_cmp(&left_cost.unwrap_or(-1.0))
+                .then_with(|| right_count.cmp(left_count))
+                .then_with(|| left_label.cmp(right_label))
+        },
+    );
+    labels.into_iter().map(|(label, _)| label).collect()
+}
+
+fn merge_subagents(members: &[&AttributionMember]) -> Vec<SubagentStat> {
+    let mut grouped = BTreeMap::<Option<String>, SubagentStat>::new();
+    for stat in members.iter().flat_map(|member| &member.subagents) {
+        let entry = grouped
+            .entry(stat.task.clone())
+            .or_insert_with(|| SubagentStat {
+                task: stat.task.clone(),
+                count: 0,
+                fast: false,
+                cost_usd: None,
+                active_secs: None,
+            });
+        entry.count = entry.count.saturating_add(stat.count);
+        entry.fast |= stat.fast;
+        entry.cost_usd = rimz::agents::spending::sum_optional_cost(entry.cost_usd, stat.cost_usd);
+        entry.active_secs = sum_optional_u64(entry.active_secs, stat.active_secs);
+    }
+    let mut stats = grouped.into_values().collect::<Vec<_>>();
+    stats.sort_by(|left, right| {
+        right
+            .cost_usd
+            .unwrap_or(-1.0)
+            .total_cmp(&left.cost_usd.unwrap_or(-1.0))
+            .then_with(|| right.count.cmp(&left.count))
+            .then_with(|| match (&left.task, &right.task) {
+                (Some(left), Some(right)) => left.cmp(right),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            })
+    });
+    stats
+}
+
+fn markdown_kind_order(left: &MarkdownKind, right: &MarkdownKind) -> Ordering {
+    right
+        .cost_usd
+        .unwrap_or(-1.0)
+        .total_cmp(&left.cost_usd.unwrap_or(-1.0))
+        .then_with(|| right.count.cmp(&left.count))
+        .then_with(|| left.label.cmp(&right.label))
+        .then_with(|| left.group_index.cmp(&right.group_index))
+}
+
+fn render_markdown_kind(w: &mut impl Write, kind: &MarkdownKind) -> std::io::Result<()> {
+    let models = if kind.models.is_empty() {
+        markdown_code("-")
+    } else {
+        kind.models
+            .iter()
+            .map(|label| markdown_code(label))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let count_suffix = if kind.count > 1 {
+        format!(" × {}", kind.count)
+    } else {
+        String::new()
+    };
+    writeln!(
+        w,
+        "- **{}**{count_suffix} — {models}{}",
+        markdown_code(&kind.label),
+        if kind.fast { " ⚡ fast" } else { "" },
+    )?;
+    if let Some(effort) = effort_label(kind.active_secs, kind.cost_usd) {
+        writeln!(w, "  - effort: {}", markdown_escape(&effort))?;
+    }
+    if let Some(header) = subagents_header(&kind.subagents) {
+        writeln!(w, "  - subagents: {}", markdown_escape(&header))?;
+        for stat in &kind.subagents {
+            writeln!(
+                w,
+                "    - {}: {}{}",
+                markdown_escape(subagent_name(stat)),
+                markdown_escape(&subagent_row_label(stat)),
+                if stat.fast { " ⚡ fast" } else { "" },
+            )?;
+        }
+    }
+    if let Some(activity) = activity_counts_label(kind.asks, kind.tool_calls, kind.compactions) {
+        writeln!(w, "  - activity: {}", markdown_escape(&activity))?;
+    }
+    if let Some(messages) = messages_label(&kind.messages) {
+        writeln!(w, "  - messages: {}", markdown_escape(&messages))?;
+    }
+    if let Some(tokens) = token_split_label(&kind.tokens) {
+        writeln!(w, "  - tokens: {}", markdown_escape(&tokens))?;
+    }
+    Ok(())
+}
+
+fn remainder_label(omitted_kinds: usize, omitted_cost: Option<f64>) -> Option<String> {
+    if omitted_kinds == 0 {
+        return None;
+    }
+    let noun = if omitted_kinds == 1 { "kind" } else { "kinds" };
+    Some(match omitted_cost {
+        Some(cost) => format!(
+            "and {omitted_kinds} more {noun} — {}",
+            rimz::theme::fmt::dollars2(cost)
+        ),
+        None => format!("and {omitted_kinds} more {noun}"),
+    })
+}
+
+fn sum_optional_u64(total: Option<u64>, value: Option<u64>) -> Option<u64> {
+    match (total, value) {
+        (Some(total), Some(value)) => Some(total.saturating_add(value)),
+        (Some(total), None) => Some(total),
+        (None, value) => value,
     }
 }
 
@@ -446,33 +693,36 @@ fn markdown_code(label: &str) -> String {
     }
 }
 
-fn effort_label(member: &AttributionMember) -> Option<String> {
+fn effort_label(active_secs: Option<u64>, cost_usd: Option<f64>) -> Option<String> {
     let mut parts = Vec::with_capacity(2);
-    if let Some(active) = member
-        .active_secs
-        .map(|seconds| format!("{} active", rimz::theme::fmt::active_duration(seconds)))
+    if let Some(active) =
+        active_secs.map(|seconds| format!("{} active", rimz::theme::fmt::active_duration(seconds)))
     {
         parts.push(active);
     }
-    if let Some(cost) = member.cost_usd.map(rimz::theme::fmt::dollars2) {
+    if let Some(cost) = cost_usd.map(rimz::theme::fmt::dollars2) {
         parts.push(cost);
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 fn activity_label(member: &AttributionMember) -> Option<String> {
+    activity_counts_label(member.asks, member.tool_calls, member.compactions)
+}
+
+fn activity_counts_label(asks: u64, tool_calls: u64, compactions: u32) -> Option<String> {
     let mut parts = Vec::with_capacity(3);
-    match member.asks {
+    match asks {
         0 => {}
         1 => parts.push("1 ask".to_owned()),
         count => parts.push(format!("{count} asks")),
     }
-    match member.tool_calls {
+    match tool_calls {
         0 => {}
         1 => parts.push("1 tool call".to_owned()),
         count => parts.push(format!("{count} tool calls")),
     }
-    match member.compactions {
+    match compactions {
         0 => {}
         1 => parts.push("1 compaction".to_owned()),
         count => parts.push(format!("{count} compactions")),
@@ -480,11 +730,11 @@ fn activity_label(member: &AttributionMember) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-fn messages_label(member: &AttributionMember) -> Option<String> {
+fn messages_label(messages: &MessageCounts) -> Option<String> {
     [
-        (member.messages.from_user, "from you"),
-        (member.messages.from_teammates, "from teammates"),
-        (member.messages.to_teammates, "to teammates"),
+        (messages.from_user, "from you"),
+        (messages.from_teammates, "from teammates"),
+        (messages.to_teammates, "to teammates"),
     ]
     .into_iter()
     .filter(|(count, _)| *count > 0)
@@ -530,13 +780,13 @@ fn token_split_label(tokens: &TokenSplit) -> Option<String> {
     })
 }
 
-fn subagents_header(member: &AttributionMember) -> Option<String> {
-    if member.subagents.is_empty() {
+fn subagents_header(subagents: &[SubagentStat]) -> Option<String> {
+    if subagents.is_empty() {
         return None;
     }
     let mut cost_usd = None;
     let mut count = 0u64;
-    for stat in &member.subagents {
+    for stat in subagents {
         count = count.saturating_add(u64::from(stat.count));
         cost_usd = rimz::agents::spending::sum_optional_cost(cost_usd, stat.cost_usd);
     }

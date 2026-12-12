@@ -6,6 +6,7 @@ fn member(handle: &str, role: Option<&str>, provider: &str, model: &str) -> Attr
     AttributionMember {
         handle: handle.to_owned(),
         role: role.map(ToOwned::to_owned),
+        profile: None,
         name: None,
         kind: AgentKind::new_unchecked(provider.to_ascii_lowercase()),
         provider: provider.to_owned(),
@@ -301,7 +302,7 @@ fn markdown_escapes_values_and_renders_grouped_bullets() {
 
     **Other agents**
 
-    - **`@codex`** — `gpt-5.5@high` ⚡ fast
+    - **`Codex`** — `gpt-5.5@high` ⚡ fast
       - effort: 1h05m active · $1.60
       - subagents: 5 runs · $0.90
         - explorer: 4 × · 25m active · $0.90
@@ -381,6 +382,7 @@ fn markdown_names_never_render_as_mentionable_text() {
     let mut report = report();
     report.groups[0].team.as_mut().expect("team fixture").name = "@ops".to_owned();
     report.groups[0].members[0].role = Some("@lead".to_owned());
+    report.groups[1].members[0].profile = Some("@dev".to_owned());
     report.models[0].model = Some("fable`2@high".to_owned());
     report.groups[0].members[0].model = Some("Orchestrator (Neon)".to_owned());
     report.groups[1].members[0].model = None;
@@ -669,4 +671,812 @@ fn empty_scope_is_muted_for_people_and_silent_for_markdown() {
     let mut markdown = Vec::new();
     render_markdown(&mut markdown, &report).expect("render markdown");
     assert!(markdown.is_empty());
+}
+
+fn kind_member(
+    handle: &str,
+    role: Option<&str>,
+    profile: Option<&str>,
+    provider: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    cost_usd: Option<f64>,
+) -> AttributionMember {
+    let mut entry = member(handle, role, provider, model.unwrap_or("unused"));
+    entry.profile = profile.map(ToOwned::to_owned);
+    entry.model = model.map(ToOwned::to_owned);
+    entry.effort = effort.map(ToOwned::to_owned);
+    entry.cost_usd = cost_usd;
+    entry.active_secs = None;
+    entry.asks = 0;
+    entry.asks_answered = 0;
+    entry.tool_calls = 0;
+    entry.compactions = 0;
+    entry.messages = MessageCounts::default();
+    entry.tokens = TokenSplit::default();
+    entry.subagents.clear();
+    entry.models.clear();
+    entry
+}
+
+fn totals_for(members: &[AttributionMember]) -> EffortTotals {
+    let mut totals = EffortTotals {
+        agents: u32::try_from(members.len()).expect("small fixture"),
+        ..EffortTotals::default()
+    };
+    for member in members {
+        totals.active_secs = match (totals.active_secs, member.active_secs) {
+            (Some(sum), Some(value)) => Some(sum.saturating_add(value)),
+            (Some(sum), None) => Some(sum),
+            (None, value) => value,
+        };
+        totals.cost_usd =
+            rimz::agents::spending::sum_optional_cost(totals.cost_usd, member.cost_usd);
+        totals.asks = totals.asks.saturating_add(member.asks);
+        totals.asks_answered = totals.asks_answered.saturating_add(member.asks_answered);
+        totals.tool_calls = totals.tool_calls.saturating_add(member.tool_calls);
+        totals.compactions = totals.compactions.saturating_add(member.compactions);
+        totals.messages.from_user = totals
+            .messages
+            .from_user
+            .saturating_add(member.messages.from_user);
+        totals.messages.from_teammates = totals
+            .messages
+            .from_teammates
+            .saturating_add(member.messages.from_teammates);
+        totals.messages.to_teammates = totals
+            .messages
+            .to_teammates
+            .saturating_add(member.messages.to_teammates);
+        totals.tokens.add_assign(member.tokens);
+    }
+    totals
+}
+
+fn report_from_groups(groups: Vec<(Option<&str>, Vec<AttributionMember>)>) -> Attribution {
+    let all_members = groups
+        .iter()
+        .flat_map(|(_, members)| members.iter().cloned())
+        .collect::<Vec<_>>();
+    let groups = groups
+        .into_iter()
+        .map(|(team, members)| AttributionGroup {
+            team: team.map(|name| TeamRef {
+                name: name.to_owned(),
+                roles: members
+                    .iter()
+                    .filter_map(|member| member.role.clone())
+                    .collect(),
+            }),
+            totals: totals_for(&members),
+            members,
+        })
+        .collect();
+    Attribution {
+        schema: 10,
+        generated_at: jiff::Timestamp::UNIX_EPOCH,
+        rimz_version: "test".to_owned(),
+        scope: AttributionScope::default(),
+        groups,
+        models: Vec::new(),
+        totals: totals_for(&all_members),
+    }
+}
+
+fn rendered_markdown(report: &Attribution) -> String {
+    let mut output = Vec::new();
+    render_markdown(&mut output, report).expect("render markdown");
+    String::from_utf8(output).expect("utf8")
+}
+
+#[test]
+fn markdown_folds_members_by_kind_and_merges_fields() {
+    let mut first_debugger = kind_member(
+        "@quiet-fox",
+        None,
+        Some("~debugger"),
+        "Claude",
+        Some("claude-opus-4-6"),
+        Some("high"),
+        Some(2.00),
+    );
+    first_debugger.active_secs = Some(1_200);
+    first_debugger.asks = 1;
+    first_debugger.tool_calls = 4;
+    first_debugger.compactions = 1;
+    first_debugger.messages = MessageCounts {
+        from_user: 1,
+        from_teammates: 2,
+        to_teammates: 1,
+    };
+    first_debugger.tokens = TokenSplit {
+        input: 1_000,
+        output: 500,
+        ..TokenSplit::default()
+    };
+    first_debugger.subagents = vec![
+        SubagentStat {
+            task: Some("explorer".to_owned()),
+            count: 2,
+            fast: false,
+            cost_usd: Some(0.50),
+            active_secs: Some(300),
+        },
+        SubagentStat {
+            task: None,
+            count: 1,
+            fast: false,
+            cost_usd: None,
+            active_secs: None,
+        },
+    ];
+
+    let mut second_debugger = kind_member(
+        "@calm-owl",
+        None,
+        Some("ship~debugger"),
+        "Codex",
+        Some("gpt-5.4"),
+        Some("xhigh"),
+        Some(3.00),
+    );
+    second_debugger.fast = true;
+    second_debugger.active_secs = Some(600);
+    second_debugger.asks = 2;
+    second_debugger.tool_calls = 3;
+    second_debugger.messages = MessageCounts {
+        from_user: 0,
+        from_teammates: 1,
+        to_teammates: 2,
+    };
+    second_debugger.tokens = TokenSplit {
+        input: 500,
+        output: 200,
+        cache_write: 1_000,
+        cache_read: 0,
+    };
+    second_debugger.subagents = vec![
+        SubagentStat {
+            task: Some("explorer".to_owned()),
+            count: 1,
+            fast: true,
+            cost_usd: Some(0.40),
+            active_secs: Some(120),
+        },
+        SubagentStat {
+            task: Some("reviewer".to_owned()),
+            count: 1,
+            fast: false,
+            cost_usd: Some(1.10),
+            active_secs: Some(60),
+        },
+    ];
+
+    let mut third_debugger = kind_member(
+        "@brisk-elk",
+        None,
+        Some("debugger"),
+        "Claude",
+        None,
+        None,
+        Some(0.50),
+    );
+    third_debugger.tool_calls = 1;
+    third_debugger.subagents = vec![SubagentStat {
+        task: None,
+        count: 2,
+        fast: false,
+        cost_usd: None,
+        active_secs: None,
+    }];
+
+    let auditor = kind_member(
+        "@sharp-jay",
+        None,
+        Some("SecurityAuditor"),
+        "Claude",
+        Some("claude-sonnet-4-6"),
+        None,
+        Some(2.00),
+    );
+
+    let blank_profile = kind_member(
+        "@codex-1",
+        None,
+        Some("   "),
+        "Codex",
+        None,
+        None,
+        Some(1.00),
+    );
+    let control_role = kind_member("@codex-2", Some("\t\x00"), None, "Codex", None, None, None);
+
+    let report = report_from_groups(vec![(
+        None,
+        vec![
+            first_debugger,
+            second_debugger,
+            third_debugger,
+            auditor,
+            blank_profile,
+            control_role,
+        ],
+    )]);
+    let output = rendered_markdown(&report);
+
+    insta::assert_snapshot!(output, @r#"
+    <details>
+    <summary>Implemented by <a href="https://github.com/rimio-ai/rimz">RimZ</a> agents · 6 agents · 30m active · $8.50 · 4 messages (1 from you)</summary>
+
+    <br/>
+
+    **Agents**
+
+    - **`debugger`** × 3 — `gpt-5.4@xhigh`, `claude-opus-4-6@high` ⚡ fast
+      - effort: 30m active · $5.50
+      - subagents: 7 runs · $2.00
+        - reviewer: 1 × · 1m active · $1.10
+        - explorer: 3 × · 7m active · $0.90 ⚡ fast
+        - other: 3 ×
+      - activity: 3 asks · 8 tool calls · 1 compaction
+      - messages: 1 from you · 3 from teammates · 3 to teammates
+      - tokens: 1.5k input, 700 output, 1k cache write
+    - **`SecurityAuditor`** — `claude-sonnet-4-6`
+      - effort: $2.00
+    - **`Codex`** × 2 — `-`
+      - effort: $1.00
+
+    </details>
+    "#);
+}
+
+#[test]
+fn markdown_caps_single_group_to_top_five_kinds_and_summarizes_remainder() {
+    let seven = report_from_groups(vec![(
+        None,
+        vec![
+            kind_member(
+                "@a",
+                None,
+                Some("alpha"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(1.00),
+            ),
+            kind_member(
+                "@b",
+                None,
+                Some("bravo"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(6.00),
+            ),
+            kind_member(
+                "@c",
+                None,
+                Some("charlie"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(5.00),
+            ),
+            kind_member(
+                "@d",
+                None,
+                Some("delta"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(4.00),
+            ),
+            kind_member(
+                "@e",
+                None,
+                Some("echo"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(3.00),
+            ),
+            kind_member(
+                "@f",
+                None,
+                Some("foxtrot"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(2.00),
+            ),
+            kind_member(
+                "@g",
+                None,
+                Some("golf"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(0.50),
+            ),
+        ],
+    )]);
+    let output = rendered_markdown(&seven);
+    assert!(output.contains("· 7 agents · $21.50</summary>"), "{output}");
+    let kept = ["bravo", "charlie", "delta", "echo", "foxtrot"];
+    let positions = kept
+        .iter()
+        .map(|name| {
+            output
+                .find(&format!("- **`{name}`**"))
+                .unwrap_or_else(|| panic!("missing kind {name} in:\n{output}"))
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{output}"
+    );
+    assert!(!output.contains("**`alpha`**"), "{output}");
+    assert!(!output.contains("**`golf`**"), "{output}");
+    assert!(
+        output.contains("\n- and 2 more kinds — $1.50\n"),
+        "{output}"
+    );
+
+    let six = report_from_groups(vec![(
+        None,
+        vec![
+            kind_member(
+                "@a",
+                None,
+                Some("alpha"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(5.00),
+            ),
+            kind_member(
+                "@b",
+                None,
+                Some("bravo"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(4.00),
+            ),
+            kind_member(
+                "@c",
+                None,
+                Some("charlie"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(3.00),
+            ),
+            kind_member(
+                "@d",
+                None,
+                Some("delta"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(2.00),
+            ),
+            kind_member(
+                "@e",
+                None,
+                Some("echo"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(1.00),
+            ),
+            kind_member(
+                "@f",
+                None,
+                Some("foxtrot"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(0.25),
+            ),
+        ],
+    )]);
+    let six_output = rendered_markdown(&six);
+    assert!(
+        six_output.contains("\n- and 1 more kind — $0.25\n"),
+        "{six_output}"
+    );
+
+    let five = report_from_groups(vec![(
+        None,
+        vec![
+            kind_member(
+                "@a",
+                None,
+                Some("alpha"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(5.00),
+            ),
+            kind_member(
+                "@b",
+                None,
+                Some("bravo"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(4.00),
+            ),
+            kind_member(
+                "@c",
+                None,
+                Some("charlie"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(3.00),
+            ),
+            kind_member(
+                "@d",
+                None,
+                Some("delta"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(2.00),
+            ),
+            kind_member(
+                "@e",
+                None,
+                Some("echo"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(1.00),
+            ),
+        ],
+    )]);
+    let five_output = rendered_markdown(&five);
+    assert!(!five_output.contains("more kind"), "{five_output}");
+
+    let unpriced = report_from_groups(vec![(
+        None,
+        vec![
+            kind_member(
+                "@p1",
+                None,
+                Some("priced-a"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(3.00),
+            ),
+            kind_member(
+                "@p2",
+                None,
+                Some("priced-b"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(2.00),
+            ),
+            kind_member(
+                "@p3",
+                None,
+                Some("priced-c"),
+                "Claude",
+                Some("m"),
+                None,
+                Some(1.00),
+            ),
+            kind_member("@u1", None, Some("zebra"), "Claude", Some("m"), None, None),
+            kind_member("@u2", None, Some("zebra"), "Claude", Some("m"), None, None),
+            kind_member("@u3", None, Some("alpha"), "Claude", Some("m"), None, None),
+            kind_member("@u4", None, Some("middle"), "Claude", Some("m"), None, None),
+            kind_member("@u5", None, Some("omega"), "Claude", Some("m"), None, None),
+        ],
+    )]);
+    let unpriced_output = rendered_markdown(&unpriced);
+    assert!(
+        unpriced_output.contains("- **`zebra`** × 2"),
+        "{unpriced_output}"
+    );
+    assert!(
+        unpriced_output.contains("- **`alpha`**"),
+        "{unpriced_output}"
+    );
+    assert!(
+        !unpriced_output.contains("**`middle`**"),
+        "{unpriced_output}"
+    );
+    assert!(
+        !unpriced_output.contains("**`omega`**"),
+        "{unpriced_output}"
+    );
+    assert!(
+        unpriced_output.contains("\n- and 2 more kinds\n"),
+        "{unpriced_output}"
+    );
+    assert!(
+        !unpriced_output.contains("and 2 more kinds —"),
+        "{unpriced_output}"
+    );
+}
+
+#[test]
+fn markdown_keeps_team_captions_ranks_top_five_globally_and_drops_empty_captions() {
+    let mixed = report_from_groups(vec![
+        (
+            Some("forge"),
+            vec![
+                kind_member(
+                    "@c1",
+                    Some("coder"),
+                    None,
+                    "Claude",
+                    Some("m"),
+                    None,
+                    Some(2.50),
+                ),
+                kind_member(
+                    "@c2",
+                    Some("coder"),
+                    None,
+                    "Claude",
+                    Some("m"),
+                    None,
+                    Some(1.50),
+                ),
+                kind_member(
+                    "@b1",
+                    Some("builder"),
+                    None,
+                    "Claude",
+                    Some("m"),
+                    None,
+                    Some(2.50),
+                ),
+                kind_member(
+                    "@s1",
+                    Some("scribe"),
+                    None,
+                    "Claude",
+                    Some("m"),
+                    None,
+                    Some(0.20),
+                ),
+            ],
+        ),
+        (
+            Some("ops"),
+            vec![kind_member(
+                "@w1",
+                Some("watcher"),
+                None,
+                "Codex",
+                Some("m"),
+                None,
+                Some(0.10),
+            )],
+        ),
+        (
+            None,
+            vec![
+                kind_member(
+                    "@sb",
+                    None,
+                    Some("builder"),
+                    "Codex",
+                    Some("m"),
+                    None,
+                    Some(3.50),
+                ),
+                kind_member(
+                    "@d1",
+                    None,
+                    Some("~debugger"),
+                    "Claude",
+                    Some("m"),
+                    None,
+                    Some(2.00),
+                ),
+                kind_member(
+                    "@d2",
+                    None,
+                    Some("debugger"),
+                    "Claude",
+                    Some("m"),
+                    None,
+                    Some(1.00),
+                ),
+                kind_member(
+                    "@t1",
+                    None,
+                    Some("triager"),
+                    "Claude",
+                    Some("m"),
+                    None,
+                    Some(1.50),
+                ),
+                kind_member(
+                    "@do",
+                    None,
+                    Some("documenter"),
+                    "Claude",
+                    Some("m"),
+                    None,
+                    Some(0.30),
+                ),
+            ],
+        ),
+    ]);
+
+    let output = rendered_markdown(&mixed);
+    insta::assert_snapshot!(output, @r#"
+    <details>
+    <summary>Implemented by <a href="https://github.com/rimio-ai/rimz">RimZ</a> agents · 10 agents · $15.10</summary>
+
+    <br/>
+
+    **Agents**
+
+    **`forge` team**
+
+    - **`coder`** × 2 — `m`
+      - effort: $4.00
+    - **`builder`** — `m`
+      - effort: $2.50
+
+    **Other agents**
+
+    - **`builder`** — `m`
+      - effort: $3.50
+    - **`debugger`** × 2 — `m`
+      - effort: $3.00
+    - **`triager`** — `m`
+      - effort: $1.50
+
+    and 3 more kinds — $0.60
+
+    </details>
+    "#);
+
+    let one_surviving = report_from_groups(vec![
+        (
+            Some("forge"),
+            vec![
+                kind_member(
+                    "@r1",
+                    Some("r1"),
+                    None,
+                    "Claude",
+                    Some("m"),
+                    None,
+                    Some(5.00),
+                ),
+                kind_member(
+                    "@r2",
+                    Some("r2"),
+                    None,
+                    "Claude",
+                    Some("m"),
+                    None,
+                    Some(4.00),
+                ),
+                kind_member(
+                    "@r3",
+                    Some("r3"),
+                    None,
+                    "Claude",
+                    Some("m"),
+                    None,
+                    Some(3.00),
+                ),
+                kind_member(
+                    "@r4",
+                    Some("r4"),
+                    None,
+                    "Claude",
+                    Some("m"),
+                    None,
+                    Some(2.00),
+                ),
+                kind_member(
+                    "@r5",
+                    Some("r5"),
+                    None,
+                    "Claude",
+                    Some("m"),
+                    None,
+                    Some(1.00),
+                ),
+            ],
+        ),
+        (
+            None,
+            vec![kind_member(
+                "@stray",
+                None,
+                Some("helper"),
+                "Codex",
+                Some("m"),
+                None,
+                Some(0.25),
+            )],
+        ),
+    ]);
+    let surviving_output = rendered_markdown(&one_surviving);
+    assert!(
+        surviving_output.contains("**`forge` team**"),
+        "{surviving_output}"
+    );
+    assert!(
+        !surviving_output.contains("**Other agents**"),
+        "{surviving_output}"
+    );
+    assert!(
+        surviving_output.contains("\n\nand 1 more kind — $0.25\n"),
+        "{surviving_output}"
+    );
+    assert!(
+        !surviving_output.contains("\n- and 1 more kind"),
+        "{surviving_output}"
+    );
+}
+
+#[test]
+fn markdown_single_folded_kind_with_multiple_agents_uses_plural_summary() {
+    let single = report_from_groups(vec![(
+        None,
+        vec![kind_member(
+            "@claude-1",
+            None,
+            None,
+            "Claude",
+            Some("claude-opus-4-6"),
+            None,
+            Some(1.00),
+        )],
+    )]);
+    assert!(
+        rendered_markdown(&single).contains(
+            r#"<summary>Implemented with <a href="https://github.com/rimio-ai/rimz">RimZ</a> by Claude · 1 agent · $1.00</summary>"#
+        )
+    );
+
+    let folded = report_from_groups(vec![(
+        None,
+        vec![
+            kind_member(
+                "@claude-1",
+                None,
+                None,
+                "Claude",
+                Some("claude-opus-4-6"),
+                None,
+                Some(1.00),
+            ),
+            kind_member(
+                "@claude-2",
+                None,
+                None,
+                "Claude",
+                Some("claude-opus-4-6"),
+                None,
+                Some(2.00),
+            ),
+        ],
+    )]);
+    let output = rendered_markdown(&folded);
+    assert!(
+        output.contains(
+            r#"<summary>Implemented by <a href="https://github.com/rimio-ai/rimz">RimZ</a> agents · 2 agents · $3.00</summary>"#
+        ),
+        "{output}"
+    );
+    assert!(
+        output.contains("- **`Claude`** × 2 — `claude-opus-4-6`"),
+        "{output}"
+    );
 }

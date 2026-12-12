@@ -134,6 +134,8 @@ pub struct TeamRef {
 pub struct AttributionMember {
     pub handle: String,
     pub role: Option<String>,
+    #[serde(skip)]
+    pub profile: Option<String>,
     pub name: Option<String>,
     pub kind: AgentKind,
     pub provider: String,
@@ -634,6 +636,7 @@ fn member(
     let attribution = AttributionMember {
         handle: crate::address::agent_handle(latest, peers, false),
         role: latest.role.clone(),
+        profile: latest.profile.clone(),
         name: latest.name.clone(),
         kind: latest.kind.clone(),
         provider: super::spec_by_kind(latest.kind.as_str())
