@@ -1382,3 +1382,161 @@ fn test_plugin_overlay_scopes_to_thread_and_drops_cleanly() {
     assert!(!all_definitions().any(|def| def.spec().kind == "testbot"));
     assert!(!root.exists());
 }
+
+#[test]
+fn context_reading_declaration_pins_every_builtin_and_plugins() {
+    use crate::agents::context::reading::{
+        ChannelReadingShape, ContextReadingShape, OccupancyMeasure,
+    };
+
+    let mut actual: Vec<_> = BUILTINS
+        .iter()
+        .map(|def| (def.spec().kind, def.spec().capabilities.context_reading))
+        .collect();
+    actual.sort_unstable_by_key(|(kind, _)| *kind);
+    let call = ContextReadingShape::Uniform(ChannelReadingShape::Call);
+    let provider_and_call = ContextReadingShape::Uniform(ChannelReadingShape::ProviderAndCall {
+        occupancy_only_measure: OccupancyMeasure::ProviderFigure,
+    });
+    let occ_provider = ContextReadingShape::Uniform(ChannelReadingShape::OccupancyOnly(
+        OccupancyMeasure::ProviderFigure,
+    ));
+    let occ_call_input = ContextReadingShape::Uniform(ChannelReadingShape::OccupancyOnly(
+        OccupancyMeasure::CallInput,
+    ));
+    assert_eq!(
+        actual,
+        [
+            ("amp", ContextReadingShape::None),
+            ("antigravity", provider_and_call),
+            (
+                "claude",
+                ContextReadingShape::PerChannel {
+                    push: ChannelReadingShape::Call,
+                    hook_observed: ChannelReadingShape::Call,
+                    mod_report: ChannelReadingShape::ProviderAndCall {
+                        occupancy_only_measure: OccupancyMeasure::CallInput,
+                    },
+                    local: ChannelReadingShape::None,
+                    lifecycle: ChannelReadingShape::Call,
+                }
+            ),
+            ("codex", call),
+            (
+                "copilot",
+                ContextReadingShape::PerChannel {
+                    push: ChannelReadingShape::ProviderAndCall {
+                        occupancy_only_measure: OccupancyMeasure::ProviderFigure,
+                    },
+                    hook_observed: ChannelReadingShape::ProviderAndCall {
+                        occupancy_only_measure: OccupancyMeasure::ProviderFigure,
+                    },
+                    mod_report: ChannelReadingShape::None,
+                    local: ChannelReadingShape::Call,
+                    lifecycle: ChannelReadingShape::None,
+                }
+            ),
+            ("deepseek", call),
+            ("droid", call),
+            ("grok", occ_provider),
+            ("hermes", occ_call_input),
+            ("kimi", call),
+            ("kiro", occ_provider),
+            ("minimax", ContextReadingShape::None),
+            ("muse", ContextReadingShape::None),
+            ("omp", provider_and_call),
+            ("opencode", call),
+            ("pi", call),
+            ("qoder", ContextReadingShape::None),
+            (
+                "qwen",
+                ContextReadingShape::PerChannel {
+                    push: ChannelReadingShape::OccupancyOnly(OccupancyMeasure::CallInput),
+                    hook_observed: ChannelReadingShape::OccupancyOnly(OccupancyMeasure::CallInput),
+                    mod_report: ChannelReadingShape::None,
+                    local: ChannelReadingShape::None,
+                    lifecycle: ChannelReadingShape::Call,
+                }
+            ),
+        ]
+    );
+
+    for def in BUILTINS {
+        assert_eq!(
+            def.spec().capabilities.context_reading.reports_tokens(),
+            def.spec().capabilities.reads_live_context,
+            "{}",
+            def.spec().kind
+        );
+        assert!(def.validate().is_ok(), "{}", def.spec().kind);
+    }
+
+    let _plugins = overlay_standard_test_plugins();
+    assert_eq!(
+        spec_by_kind("testbot")
+            .unwrap()
+            .capabilities
+            .context_reading,
+        ContextReadingShape::Uniform(ChannelReadingShape::PluginWire)
+    );
+    assert_eq!(
+        spec_by_kind("minimalbot")
+            .unwrap()
+            .capabilities
+            .context_reading,
+        ContextReadingShape::None
+    );
+
+    let invalid = pi_with_context_reading(ContextReadingShape::None);
+    assert!(invalid.validate().is_err());
+    let invalid_uniform =
+        pi_with_context_reading(ContextReadingShape::Uniform(ChannelReadingShape::None));
+    assert!(invalid_uniform.validate().is_err());
+}
+
+fn pi_with_context_reading(
+    context_reading: crate::agents::context::reading::ContextReadingShape,
+) -> AgentDefinition {
+    use crate::agents::capabilities::*;
+
+    struct Stub(&'static AgentSpec);
+    impl CoreCapability for Stub {
+        fn spec(&self) -> &'static AgentSpec {
+            self.0
+        }
+    }
+    impl HookCapability for Stub {}
+    impl LaunchCapability for Stub {}
+    impl SessionCapability for Stub {}
+    impl TranscriptCapability for Stub {}
+    impl ContextCapability for Stub {}
+    impl AccountCapability for Stub {}
+    impl SpendingCapability for Stub {}
+    impl RuntimeControlCapability for Stub {}
+    impl InstallationCapability for Stub {}
+
+    let base = find_definition("pi").expect("pi is a built-in").spec();
+    let spec = AgentSpec {
+        capabilities: crate::agents::definition::Capabilities {
+            context_reading,
+            ..base.capabilities
+        },
+        brand: crate::agents::definition::Brand {
+            emblem: base.brand.emblem,
+            color: base.brand.color,
+            color_rgb: base.brand.color_rgb,
+        },
+        plan_label: crate::agents::definition::PlanLabel::TitleCaseOnly,
+        plan_capacities: None,
+        tools: crate::agents::definition::ToolClassification {
+            input_key: base.tools.input_key,
+            mutating: base.tools.mutating,
+            editing: base.tools.editing,
+            blocking: base.tools.blocking,
+        },
+        host_skills: crate::agents::skills::HostSkills::Unsupported,
+        tool_rules: crate::agents::skills::ToolRules::Unsupported,
+        ..*base
+    };
+    AgentDefinition::new(Box::leak(Box::new(Stub(Box::leak(Box::new(spec))))))
+}

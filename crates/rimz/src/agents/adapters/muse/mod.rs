@@ -55,6 +55,7 @@ static MUSE_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         observes_compaction: false,
         reads_live_context: false,
+        context_reading: crate::agents::context::reading::ContextReadingShape::None,
         hook_install: HookInstallSupport::Managed,
         authoritative_account_spend: false,
         realtime_cost_reconciliation: RealtimeCostReconciliation::None,

@@ -98,6 +98,9 @@ static OPENCODE_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         observes_compaction: true,
         reads_live_context: true,
+        context_reading: crate::agents::context::reading::ContextReadingShape::Uniform(
+            crate::agents::context::reading::ChannelReadingShape::Call,
+        ),
         hook_install: HookInstallSupport::Managed,
         authoritative_account_spend: true,
         realtime_cost_reconciliation: RealtimeCostReconciliation::Supplement,

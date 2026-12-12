@@ -23,6 +23,7 @@ use crate::ids::{AgentSessionId, MessageId};
 use super::LocalContextRefresh;
 use super::definition::AgentSpec;
 
+pub mod reading;
 pub mod record;
 
 /// Retention of the newest request that wrote prompt-cache tokens.

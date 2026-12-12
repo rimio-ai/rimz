@@ -87,6 +87,19 @@ static COPILOT_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         observes_compaction: true,
         reads_live_context: true,
+        context_reading: crate::agents::context::reading::ContextReadingShape::PerChannel {
+            push: crate::agents::context::reading::ChannelReadingShape::ProviderAndCall {
+                occupancy_only_measure:
+                    crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+            },
+            hook_observed: crate::agents::context::reading::ChannelReadingShape::ProviderAndCall {
+                occupancy_only_measure:
+                    crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+            },
+            mod_report: crate::agents::context::reading::ChannelReadingShape::None,
+            local: crate::agents::context::reading::ChannelReadingShape::Call,
+            lifecycle: crate::agents::context::reading::ChannelReadingShape::None,
+        },
         hook_install: HookInstallSupport::Managed,
         authoritative_account_spend: false,
         realtime_cost_reconciliation: RealtimeCostReconciliation::Replace,

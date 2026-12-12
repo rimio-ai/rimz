@@ -52,6 +52,11 @@ static HERMES_SPEC: AgentSpec = AgentSpec {
         },
         observes_compaction: false,
         reads_live_context: true,
+        context_reading: crate::agents::context::reading::ContextReadingShape::Uniform(
+            crate::agents::context::reading::ChannelReadingShape::OccupancyOnly(
+                crate::agents::context::reading::OccupancyMeasure::CallInput,
+            ),
+        ),
         hook_install: HookInstallSupport::Managed,
         authoritative_account_spend: false,
         realtime_cost_reconciliation: RealtimeCostReconciliation::None,

@@ -1497,6 +1497,16 @@ impl AgentDefinition {
                 "editing tool `{tool}` is absent from the mutating set"
             )));
         }
+        if !spec.capabilities.context_reading.is_valid() {
+            return Err(invalid("context_reading shape is invalid".to_owned()));
+        }
+        if spec.capabilities.context_reading.reports_tokens()
+            != spec.capabilities.reads_live_context
+        {
+            return Err(invalid(
+                "context_reading disagrees with reads_live_context".to_owned(),
+            ));
+        }
         Ok(())
     }
 
@@ -2249,6 +2259,7 @@ pub struct Capabilities {
     /// RimZ reads the agent's live context fill (from hooks, statuslines,
     /// transcripts, or plugin context declarations).
     pub reads_live_context: bool,
+    pub context_reading: super::context::reading::ContextReadingShape,
     /// Whether RimZ installs and manages the adapter's hooks, or hook wiring is
     /// self-managed with a user-facing reason.
     pub hook_install: HookInstallSupport,
