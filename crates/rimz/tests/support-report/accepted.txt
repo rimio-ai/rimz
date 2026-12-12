@@ -108,6 +108,7 @@ antigravity 1.5.29 scenario turn_starts
 antigravity 1.5.29 scenario untrusted_folder
 claude 2.1.345 element account.signed_out_status
 claude 2.1.345 element asks.child_permission_attributed
+claude 2.1.345 element asks.child_question_ask_id
 claude 2.1.345 element asks.edit_permission_listed
 claude 2.1.345 element asks.extra_questions_count
 claude 2.1.345 element asks.multi_select_marked
@@ -202,10 +203,12 @@ claude 2.1.345 scenario background_script
 claude 2.1.345 scenario background_shells
 claude 2.1.345 scenario child_compaction
 claude 2.1.345 scenario child_permission
+claude 2.1.345 scenario child_question
 claude 2.1.345 scenario clean_exit
 claude 2.1.345 scenario context_fill
 claude 2.1.345 scenario conversation_rewind
 claude 2.1.345 scenario denial_vs_interrupt
+claude 2.1.345 scenario detail_free_question
 claude 2.1.345 scenario edit_permission
 claude 2.1.345 scenario fast_mode_toggle
 claude 2.1.345 scenario fresh_clear

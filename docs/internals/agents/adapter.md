@@ -323,7 +323,7 @@ RimZ coverage
 
 SUPPORT LEVELS
 AGENT        VERSION  LEVEL           state  live_figures  history  account   asks  subagents  control  launch
-claude       2.1.345  Usable          27/39         13/15    13/14     2/14  20/25      19/22    10/10   19/20
+claude       2.1.345  Usable          27/39         13/15    13/14     2/14  21/25      19/22    10/10   19/20
 codex        0.163.0  Usable           3/39          8/15     4/14     1/14   7/27       0/22     8/10   17/20
 amp          none     not yet Usable   0/39          0/15     0/14     0/14   0/27       0/22     0/10    4/20
 ...
