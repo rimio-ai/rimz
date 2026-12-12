@@ -630,3 +630,35 @@ fn staging_the_same_commit_reuses_the_checkout_without_fetching_again() {
         "{trace}"
     );
 }
+
+#[test]
+fn name_already_provided_error_names_the_owner_and_remove_command() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let first = super::source(temp.path(), "first", &[("crew", ".")]);
+    install(&home, &first).unwrap();
+    let first_source = fs::canonicalize(&first).unwrap();
+    let expected = format!(
+        "pack crew is already provided by {}; run `rimz packs remove crew` first",
+        first_source.display()
+    );
+
+    let second = super::source(temp.path(), "second", &[("crew", ".")]);
+    let linked_err = install(&home, &second).unwrap_err().to_string();
+    assert_eq!(linked_err, expected);
+
+    let repo = temp.path().join("repo");
+    repository(&repo, &[("crew", false, &[])]);
+    let client = redirected(temp.path(), "https://github.com/o/repo", &repo);
+    let git_source = GitSource {
+        source: "https://github.com/o/repo".to_owned(),
+        url: "https://github.com/o/repo".to_owned(),
+        pack: None,
+        reference: None,
+    };
+    let git_err = Transaction::stage_with(&home, &git_source, &client)
+        .err()
+        .expect("git stage must refuse taken pack name")
+        .to_string();
+    assert_eq!(git_err, expected);
+}
