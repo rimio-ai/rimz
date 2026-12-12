@@ -118,11 +118,7 @@ fn read_one(path: PathBuf) -> Option<AgentActivity> {
     serde_json::from_slice::<AgentActivity>(&bytes).ok()
 }
 
-pub(crate) fn read_direct(
-    runtime: &RuntimePaths,
-    kind: &str,
-    agent_id: &str,
-) -> Option<AgentActivity> {
+pub fn read_direct(runtime: &RuntimePaths, kind: &str, agent_id: &str) -> Option<AgentActivity> {
     read_one(activity_path(runtime, kind, agent_id))
         .filter(|record| record.kind == kind && record.agent_id == agent_id)
 }
