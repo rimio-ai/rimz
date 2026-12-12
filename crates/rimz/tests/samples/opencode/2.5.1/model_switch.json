@@ -1,0 +1,178 @@
+{
+  "adapter": "opencode",
+  "version": "2.5.1",
+  "scenario": "model_switch",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low switched live via /models to hy4-flash-free before Turn 2).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "session_created",
+        "payload": {
+          "hook_event_name": "session_created",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 116,
+      "channel": {
+        "type": "hook",
+        "event": "chat_message",
+        "payload": {
+          "hook_event_name": "chat_message",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000,
+          "prompt": "Reply with the single word one."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1576,
+      "channel": {
+        "type": "hook",
+        "event": "session_idle",
+        "payload": {
+          "hook_event_name": "session_idle",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000,
+          "input_tokens": 3489,
+          "output_tokens": 3,
+          "cache_read_input_tokens": 1408,
+          "cache_write_input_tokens": 0,
+          "total_tokens": 4900,
+          "is_error": false
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success",
+      "model": "deepseek-v4.1-flash-free"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2759,
+      "channel": {
+        "type": "hook",
+        "event": "session_updated",
+        "payload": {
+          "hook_event_name": "session_updated",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "session_name": "Single-word reply instruction",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000,
+          "input_tokens": 3489,
+          "output_tokens": 3,
+          "cache_read_input_tokens": 1408,
+          "cache_write_input_tokens": 0,
+          "total_tokens": 4900
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6625,
+      "channel": {
+        "type": "hook",
+        "event": "chat_message",
+        "payload": {
+          "hook_event_name": "chat_message",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "session_name": "Single-word reply instruction",
+          "agent_version": "2.5.1",
+          "model": "hy4-flash-free",
+          "provider_id": "opencode",
+          "model_display_name": "Hy4 flash Free",
+          "context_window": 983040,
+          "context_capacity": 1048576,
+          "input_tokens": 3489,
+          "output_tokens": 3,
+          "cache_read_input_tokens": 1408,
+          "cache_write_input_tokens": 0,
+          "total_tokens": 4900,
+          "prompt": "Reply with the single word two."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "model": "hy4-flash-free"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 8276,
+      "channel": {
+        "type": "hook",
+        "event": "session_idle",
+        "payload": {
+          "hook_event_name": "session_idle",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "session_name": "Single-word reply instruction",
+          "agent_version": "2.5.1",
+          "model": "hy4-flash-free",
+          "provider_id": "opencode",
+          "effort": "default",
+          "model_display_name": "Hy4 flash Free",
+          "context_window": 983040,
+          "context_capacity": 1048576,
+          "input_tokens": 4239,
+          "output_tokens": 16,
+          "cache_read_input_tokens": 512,
+          "cache_write_input_tokens": 0,
+          "total_tokens": 4767,
+          "is_error": false
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success",
+      "model": "hy4-flash-free"
+    }
+  ]
+}
