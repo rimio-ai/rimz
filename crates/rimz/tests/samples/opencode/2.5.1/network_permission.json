@@ -1,0 +1,124 @@
+{
+  "adapter": "opencode",
+  "version": "2.5.1",
+  "scenario": "network_permission",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; explicit webfetch ask rule without --auto holding at permission_ask for https://example.com).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "session_created",
+        "payload": {
+          "hook_event_name": "session_created",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 144,
+      "channel": {
+        "type": "hook",
+        "event": "chat_message",
+        "payload": {
+          "hook_event_name": "chat_message",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000,
+          "prompt": "Use the webfetch tool to fetch https://example.com and tell me the page title."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2305,
+      "channel": {
+        "type": "hook",
+        "event": "permission_ask",
+        "payload": {
+          "hook_event_name": "permission_ask",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000,
+          "request_id": "per_sample_1",
+          "tool_name": "webfetch",
+          "patterns": [
+            "https://example.com"
+          ],
+          "title": "webfetch"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "waiting",
+      "open_ask": {
+        "state": "present",
+        "kind": "permission",
+        "ordinal": 1
+      },
+      "listed_asks": [
+        {
+          "ordinal": 1,
+          "kind": "permission",
+          "delivery": "blocking",
+          "detail": "webfetch"
+        }
+      ]
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2595,
+      "channel": {
+        "type": "hook",
+        "event": "session_updated",
+        "payload": {
+          "hook_event_name": "session_updated",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "session_name": "Fetching example.com page title",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "provider_id": "opencode",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000
+        }
+      }
+    }
+  ]
+}

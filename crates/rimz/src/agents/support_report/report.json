@@ -5693,14 +5693,6 @@
       "level": "not_yet_usable",
       "missing": [
         {
-          "id": "asks.permission_waiting",
-          "outcome": "untested"
-        },
-        {
-          "id": "asks.question_waiting",
-          "outcome": "untested"
-        },
-        {
           "id": "deliver.interrupt",
           "outcome": "untested"
         },
@@ -5731,11 +5723,11 @@
           "applicable": 14
         },
         "asks": {
-          "supplied": 1,
+          "supplied": 12,
           "applicable": 27
         },
         "subagents": {
-          "supplied": 0,
+          "supplied": 7,
           "applicable": 22
         },
         "control": {
@@ -5932,12 +5924,32 @@
           "version": "2.5.1",
           "scenarios": [
             {
+              "scenario": "ask_answered",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "child_lifecycle_states",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "child_stop_outcome",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "clean_exit",
               "provenance": "captured",
               "unmet": []
             },
             {
               "scenario": "context_fill",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "edit_permission",
               "provenance": "captured",
               "unmet": []
             },
@@ -5962,7 +5974,37 @@
               "unmet": []
             },
             {
+              "scenario": "multi_question",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "native_subagent",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "network_permission",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "outside_rimz_spend",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "permission_waiting",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "plan_approval",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "question_waiting",
               "provenance": "captured",
               "unmet": []
             },
@@ -6308,41 +6350,61 @@
               "state": "untested"
             },
             "asks.waiting_clears": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "ask_answered",
+              "provenance": "captured"
             },
             "asks.permission_waiting": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "permission_waiting",
+              "provenance": "captured"
             },
             "asks.shell_permission_listed": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "permission_waiting",
+              "provenance": "captured"
             },
             "asks.edit_permission_listed": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "edit_permission",
+              "provenance": "captured"
             },
             "asks.network_permission_listed": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "network_permission",
+              "provenance": "captured"
             },
             "asks.auto_review_settles": {
               "state": "unsupported",
               "reason": "no_auto_review_permission"
             },
             "asks.plan_approval_waiting": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "plan_approval",
+              "provenance": "captured"
             },
             "asks.question_waiting": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "question_waiting",
+              "provenance": "captured"
             },
             "asks.question_context_shown": {
               "state": "untested"
             },
             "asks.question_options_shown": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "question_waiting",
+              "provenance": "captured"
             },
             "asks.multi_select_marked": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "multi_question",
+              "provenance": "captured"
             },
             "asks.extra_questions_count": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "multi_question",
+              "provenance": "captured"
             },
             "asks.queued_questions_listed": {
               "state": "untested"
@@ -6356,7 +6418,9 @@
               "state": "untested"
             },
             "asks.pane_answers_recorded": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "ask_answered",
+              "provenance": "captured"
             },
             "asks.error_retires_ask": {
               "state": "untested"
@@ -6383,34 +6447,48 @@
               "state": "untested"
             },
             "subagents.child_appears_at_start": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "captured"
             },
             "subagents.child_settles_on_stop": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "captured"
             },
             "subagents.interrupted_child_stops": {
               "state": "untested"
             },
             "subagents.child_name_or_type": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "captured"
             },
             "subagents.child_task_description": {
               "state": "untested"
             },
             "subagents.child_model": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "captured"
             },
             "subagents.child_effort": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "captured"
             },
             "subagents.child_own_tokens": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "captured"
             },
             "subagents.child_lifecycle_states": {
               "state": "untested"
             },
             "subagents.child_stop_outcome": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "child_stop_outcome",
+              "provenance": "captured"
             },
             "subagents.child_tool_credit": {
               "state": "untested"
