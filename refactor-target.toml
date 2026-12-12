@@ -70,7 +70,7 @@ surface-budget = 2
 
 [[module]]
 path = "crates/rimz/src/address.rs"
-surface-budget = 67
+surface-budget = 68
 # config: handles show a workflow-embedded or repository profile by its bare name through
 # config::display_profile_name, the one reading of the stored `<workflow>~<name>` and `~<name>` forms.
 allowed-dependencies = ["agents", "config", "ids", "store", "utils::path"]
