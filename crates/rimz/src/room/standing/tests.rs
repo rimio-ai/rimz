@@ -1,6 +1,8 @@
 use super::*;
 use crate::agents::{AgentState, AgentStatus};
-use crate::trust::TrustState;
+use crate::trust::{
+    HeldItemRefusal, ItemId, ItemKind, ItemState, ProjectLoginEntry, ProjectLogins,
+};
 
 fn kind(value: &str) -> AgentKind {
     AgentKind::new_unchecked(value)
@@ -44,10 +46,26 @@ fn standing(
 }
 
 fn applied(project: &RoomLogins) -> ProjectLogins {
-    if project.is_empty() {
-        ProjectLogins::Unconfigured
-    } else {
-        ProjectLogins::Apply(project.clone())
+    ProjectLogins::from_applied(project.clone())
+}
+
+fn held_project(providers: &[(&str, ItemState)]) -> ProjectLogins {
+    ProjectLogins {
+        entries: providers
+            .iter()
+            .map(|(provider, state)| {
+                (
+                    kind(provider),
+                    ProjectLoginEntry::Held(HeldItemRefusal::direct(
+                        ItemId::new(ItemKind::Account, *provider),
+                        *state,
+                        None,
+                        None,
+                    )),
+                )
+            })
+            .collect(),
+        warning: None,
     }
 }
 
@@ -92,7 +110,7 @@ fn active_account_follows_recorded_then_project_then_machine() {
 fn scopes_join_coinciding_layers_in_order_and_default_fills_unnamed_ones() {
     let claude = kind("claude");
     let default = LoginName::default_login();
-    let unnamed = standing(None, ProjectLogins::Unconfigured, RoomLogins::new());
+    let unnamed = standing(None, ProjectLogins::default(), RoomLogins::new());
     assert_eq!(unnamed.scopes(&claude, &default).label(), "new rooms");
     assert!(unnamed.scopes(&claude, &default).contains(Scope::NewRooms));
     assert_eq!(unnamed.scopes(&claude, &name("work")).label(), "-");
@@ -104,7 +122,7 @@ fn scopes_join_coinciding_layers_in_order_and_default_fills_unnamed_ones() {
 
     let everywhere = standing(
         Some(logins(&[("claude", "work")])),
-        ProjectLogins::Apply(logins(&[("claude", "work")])),
+        ProjectLogins::from_applied(logins(&[("claude", "work")])),
         logins(&[("claude", "work")]),
     );
     let scopes = everywhere.scopes(&claude, &name("work"));
@@ -117,7 +135,7 @@ fn scopes_join_coinciding_layers_in_order_and_default_fills_unnamed_ones() {
 
     let other_kind_recorded = standing(
         Some(logins(&[("codex", "team")])),
-        ProjectLogins::Unconfigured,
+        ProjectLogins::default(),
         logins(&[("claude", "work")]),
     );
     assert_eq!(other_kind_recorded.scopes(&claude, &default).label(), "-");
@@ -128,30 +146,41 @@ fn scopes_join_coinciding_layers_in_order_and_default_fills_unnamed_ones() {
 }
 
 #[test]
-fn blocked_project_leaves_no_active_account_unless_the_kind_is_pinned() {
+fn held_project_account_blocks_only_its_provider_unless_pinned() {
     let claude = kind("claude");
+    let codex = kind("codex");
     let blocked = standing(
         None,
-        ProjectLogins::Blocked(TrustState::Untrusted),
+        held_project(&[("claude", ItemState::New)]),
         logins(&[("claude", "work")]),
     );
-    for kind_name in ["claude", "codex"] {
-        assert_eq!(blocked.active(&kind(kind_name)), None);
-        assert_eq!(blocked.deciding(&kind(kind_name)), None);
-    }
-    let warning = blocked.blocked().expect("a blocked project warns");
-    assert!(warning.contains("rimz trust grant"), "{warning}");
+    assert_eq!(blocked.active(&claude), None);
+    assert_eq!(blocked.deciding(&claude), None);
+    assert_eq!(blocked.active(&codex), Some(LoginName::default_login()));
+    assert_eq!(blocked.deciding(&codex), Some(Deciding::Machine));
+    let warning = blocked.blocked().expect("a held project account warns");
+    assert!(
+        warning.contains("rimz trust grant account:claude"),
+        "{warning}"
+    );
     assert_eq!(blocked.scopes(&claude, &name("work")).label(), "new rooms");
 
     let recorded = standing(
         Some(logins(&[("claude", "work")])),
-        ProjectLogins::Blocked(TrustState::Stale),
+        held_project(&[
+            ("claude", ItemState::Changed),
+            ("codex", ItemState::Changed),
+        ]),
         RoomLogins::new(),
     );
     assert_eq!(recorded.active(&claude), Some(name("work")));
     assert_eq!(recorded.deciding(&claude), Some(Deciding::Room));
-    assert_eq!(recorded.active(&kind("codex")), None);
-    assert!(recorded.blocked().unwrap().contains("stale"));
+    assert_eq!(recorded.active(&codex), None);
+    let warning = recorded.blocked().expect("held codex warns");
+    assert!(
+        warning.contains("changed") && warning.contains("rimz trust grant account:codex"),
+        "{warning}"
+    );
 }
 
 #[test]
@@ -163,17 +192,21 @@ fn an_undeclared_selection_at_any_layer_leaves_its_kind_without_an_active_accoun
             "room",
             standing(
                 Some(gone.clone()),
-                ProjectLogins::Unconfigured,
+                ProjectLogins::default(),
                 RoomLogins::new(),
             ),
         ),
         (
             "project",
-            standing(None, ProjectLogins::Apply(gone.clone()), RoomLogins::new()),
+            standing(
+                None,
+                ProjectLogins::from_applied(gone.clone()),
+                RoomLogins::new(),
+            ),
         ),
         (
             "machine",
-            standing(None, ProjectLogins::Unconfigured, gone.clone()),
+            standing(None, ProjectLogins::default(), gone.clone()),
         ),
     ] {
         assert_eq!(standing.active(&claude), None, "{layer}");
@@ -219,14 +252,14 @@ fn deciding_layer_names_who_moves_the_active_account() {
     let claude = kind("claude");
     let project = standing(
         None,
-        ProjectLogins::Apply(logins(&[("codex", "team")])),
+        ProjectLogins::from_applied(logins(&[("codex", "team")])),
         RoomLogins::new(),
     );
     assert_eq!(project.deciding(&kind("codex")), Some(Deciding::Project));
     assert_eq!(project.deciding(&claude), Some(Deciding::Machine));
     let mixed = standing(
         Some(logins(&[("codex", "default")])),
-        ProjectLogins::Unconfigured,
+        ProjectLogins::default(),
         logins(&[("claude", "work")]),
     );
     assert_eq!(mixed.active(&claude), Some(name("work")));

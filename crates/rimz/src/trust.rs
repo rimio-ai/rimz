@@ -4,6 +4,7 @@ mod item;
 mod scan;
 mod store;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -12,16 +13,14 @@ use serde::Serialize;
 use crate::config::ConfigFileDiagnosis;
 use crate::disk::atomic;
 use crate::disk::paths::rimz_home;
-use crate::ids::WorkspaceId;
+use crate::ids::{AgentKind, LoginName, WorkspaceId};
 
-pub(crate) use bridge::{
-    AgentEnv, ProjectLogins, blocked_project_logins, repo_workflows_with_roots,
-};
+pub(crate) use bridge::repo_workflows_with_roots;
 pub use bridge::{BirthPromptOffer, RepoWorkflows, SurfaceSummary, room_trust_state_bridge};
 pub use diff::{
     BINARY_OR_LARGE_CHANGED, ItemDiff, SurfaceDiffEntry, SurfaceDiffKind, WorkflowFileDiff,
 };
-pub use item::{ItemId, ItemKind, ItemReport, ItemSelectorErr, ItemState};
+pub use item::{HeldItemRefusal, ItemId, ItemKind, ItemReport, ItemSelectorErr, ItemState};
 pub use store::LEGACY_TRUST_NOTICE;
 
 const CONFIG_REL: &str = ".rimz/config.toml";
@@ -418,12 +417,222 @@ pub fn granted_roots() -> Result<Vec<PathBuf>> {
     store::granted_roots_with_config(&rimz_home())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AgentEnv {
+    Unconfigured,
+    Apply(BTreeMap<String, String>),
+    Held(HeldItemRefusal),
+}
+
 pub(crate) fn agent_env(project_root: &Path, kind: &str) -> Result<AgentEnv> {
-    bridge::agent_env_with_roots(project_root, &rimz_home(), kind)
+    agent_env_with_roots(project_root, &rimz_home(), kind)
+}
+
+pub(crate) fn agent_env_with_roots(
+    project_root: &Path,
+    config_root: &Path,
+    kind: &str,
+) -> Result<AgentEnv> {
+    let scanned = scan::scan_config_only(project_root, config_root);
+    let workspace_id = WorkspaceId::from_project_root(project_root);
+    let id = ItemId::new(ItemKind::Env, kind);
+    let record =
+        store::read_item_record(&store::item_record_path(config_root, &workspace_id, &id))?;
+    match (scanned.items.get(&id), record) {
+        (
+            Some(scan::ScannedItem::Unreadable {
+                reason,
+                source_path,
+            }),
+            _,
+        ) => Ok(AgentEnv::Held(HeldItemRefusal::direct(
+            id,
+            ItemState::Unreadable,
+            Some(scan::unreadable_reason(reason, source_path.as_deref())),
+            Some(project_root.to_path_buf()),
+        ))),
+        (Some(scan::ScannedItem::Ready { digest, .. }), Some(rec)) if rec.digest == *digest => {
+            let env = scanned
+                .config_doc
+                .as_ref()
+                .map(|doc| scan::extract_kind_env(doc, kind))
+                .unwrap_or_default();
+            if env.is_empty() {
+                Ok(AgentEnv::Unconfigured)
+            } else {
+                Ok(AgentEnv::Apply(env))
+            }
+        }
+        (Some(scan::ScannedItem::Ready { .. }), Some(_)) => {
+            Ok(AgentEnv::Held(HeldItemRefusal::direct(
+                id,
+                ItemState::Changed,
+                None,
+                Some(project_root.to_path_buf()),
+            )))
+        }
+        (Some(scan::ScannedItem::Ready { .. }), None) => Ok(AgentEnv::Held(
+            HeldItemRefusal::direct(id, ItemState::New, None, Some(project_root.to_path_buf())),
+        )),
+        (None, Some(_)) => {
+            if let Some(reason) = scanned.unreadable_scopes.get(&ItemKind::Env) {
+                Ok(AgentEnv::Held(HeldItemRefusal::direct(
+                    id,
+                    ItemState::Unreadable,
+                    Some(reason.clone()),
+                    Some(project_root.to_path_buf()),
+                )))
+            } else {
+                Ok(AgentEnv::Unconfigured)
+            }
+        }
+        (None, None) => Ok(AgentEnv::Unconfigured),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ProjectLoginEntry {
+    Apply(LoginName),
+    Held(HeldItemRefusal),
+    Invalid { path: PathBuf, detail: String },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProjectLogins {
+    pub entries: BTreeMap<AgentKind, ProjectLoginEntry>,
+    pub warning: Option<String>,
+}
+
+impl ProjectLogins {
+    pub(crate) fn applied(&self, kind: &AgentKind) -> Option<&LoginName> {
+        match self.entries.get(kind) {
+            Some(ProjectLoginEntry::Apply(login)) => Some(login),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn applied_entries(&self) -> impl Iterator<Item = (&AgentKind, &LoginName)> {
+        self.entries.iter().filter_map(|(kind, entry)| match entry {
+            ProjectLoginEntry::Apply(login) => Some((kind, login)),
+            _ => None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_applied(logins: crate::ids::RoomLogins) -> Self {
+        Self {
+            entries: logins
+                .into_iter()
+                .map(|(kind, login)| (kind, ProjectLoginEntry::Apply(login)))
+                .collect(),
+            warning: None,
+        }
+    }
 }
 
 pub(crate) fn project_logins(project_root: &Path) -> Result<ProjectLogins> {
-    bridge::project_logins_with_roots(project_root, &rimz_home())
+    project_logins_with_roots(project_root, &rimz_home())
+}
+
+pub(crate) fn project_logins_with_roots(
+    project_root: &Path,
+    config_root: &Path,
+) -> Result<ProjectLogins> {
+    let scanned = scan::scan_config_only(project_root, config_root);
+    let workspace_id = WorkspaceId::from_project_root(project_root);
+    let records = store::read_all_item_records(config_root, &workspace_id)?;
+    let warning = scanned.unreadable_scopes.get(&ItemKind::Account).cloned();
+    let mut entries = BTreeMap::new();
+
+    if let Some(reason) = &warning {
+        for id in records.keys() {
+            if id.kind == ItemKind::Account && !scanned.items.contains_key(id) {
+                entries.insert(
+                    AgentKind::new_unchecked(id.name.clone()),
+                    ProjectLoginEntry::Held(HeldItemRefusal::direct(
+                        id.clone(),
+                        ItemState::Unreadable,
+                        Some(reason.clone()),
+                        Some(project_root.to_path_buf()),
+                    )),
+                );
+            }
+        }
+    }
+
+    let config_path = project_root.join(CONFIG_REL);
+    if let Some(accounts) = scanned
+        .config_doc
+        .as_ref()
+        .and_then(|doc| doc.get("accounts"))
+        .and_then(toml::Value::as_table)
+    {
+        for (provider, value) in accounts {
+            if value.is_table() {
+                continue;
+            }
+            let kind = AgentKind::new_unchecked(provider.clone());
+            let parsed_login = match value.as_str() {
+                Some(raw) => raw.parse::<LoginName>().map_err(|err| err.to_string()),
+                None => Err(format!(
+                    "invalid type for `accounts.{provider}`: expected a login name string"
+                )),
+            };
+            let login = match parsed_login {
+                Ok(login) => login,
+                Err(detail) => {
+                    entries.insert(
+                        kind,
+                        ProjectLoginEntry::Invalid {
+                            path: config_path.clone(),
+                            detail,
+                        },
+                    );
+                    continue;
+                }
+            };
+            let id = ItemId::new(ItemKind::Account, provider);
+            let entry = match (scanned.items.get(&id), records.get(&id)) {
+                (Some(scan::ScannedItem::Ready { digest, .. }), Some((_, rec)))
+                    if rec.digest == *digest =>
+                {
+                    ProjectLoginEntry::Apply(login)
+                }
+                (Some(scan::ScannedItem::Ready { .. }), Some(_)) => {
+                    ProjectLoginEntry::Held(HeldItemRefusal::direct(
+                        id,
+                        ItemState::Changed,
+                        None,
+                        Some(project_root.to_path_buf()),
+                    ))
+                }
+                (Some(scan::ScannedItem::Ready { .. }), None) => {
+                    ProjectLoginEntry::Held(HeldItemRefusal::direct(
+                        id,
+                        ItemState::New,
+                        None,
+                        Some(project_root.to_path_buf()),
+                    ))
+                }
+                (
+                    Some(scan::ScannedItem::Unreadable {
+                        reason,
+                        source_path,
+                    }),
+                    _,
+                ) => ProjectLoginEntry::Held(HeldItemRefusal::direct(
+                    id,
+                    ItemState::Unreadable,
+                    Some(scan::unreadable_reason(reason, source_path.as_deref())),
+                    Some(project_root.to_path_buf()),
+                )),
+                (None, _) => continue,
+            };
+            entries.insert(kind, entry);
+        }
+    }
+
+    Ok(ProjectLogins { entries, warning })
 }
 
 pub(crate) fn project_packs(project_root: &Path) -> Result<Option<toml::Value>> {

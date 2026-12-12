@@ -12,7 +12,6 @@ use crate::config::MachineConfig;
 use crate::ids::{AgentKind, LoginKey, LoginName, RoomLogins};
 use crate::store::hibernate::Entry as HibernatedEntry;
 use crate::store::runtime::AgentLiveness;
-use crate::trust::ProjectLogins;
 use crate::{RuntimePaths, StatePaths, Store};
 
 /// One layer that makes an account a default.
@@ -136,11 +135,12 @@ impl AccountStanding {
         {
             scopes.insert(Scope::ThisRoom);
         }
-        if let Some(ProjectLogins::Apply(logins)) = self
+        if self
             .accounts
             .as_ref()
             .and_then(crate::agents::RoomAccounts::project)
-            && logins.get(kind) == Some(name)
+            .and_then(|project| project.applied(kind))
+            == Some(name)
         {
             scopes.insert(Scope::ThisProject);
         }
@@ -157,18 +157,15 @@ impl AccountStanding {
             .as_ref()
             .map(crate::agents::RoomAccounts::pinned_names)
             .unwrap_or_default();
-        let project = match self
+        let project = self
             .accounts
             .as_ref()
             .and_then(crate::agents::RoomAccounts::project)
-        {
-            Some(ProjectLogins::Apply(logins)) => Some(logins),
-            _ => None,
-        };
-        std::iter::once(&pins)
+            .into_iter()
+            .flat_map(crate::trust::ProjectLogins::applied_entries);
+        pins.iter()
             .chain(project)
-            .chain(std::iter::once(&self.machine))
-            .flatten()
+            .chain(self.machine.iter())
             .map(|(kind, name)| LoginKey::new(kind.clone(), name.clone()))
             .collect()
     }
@@ -181,7 +178,7 @@ impl AccountStanding {
     /// The kind-specific refusals, without hiding other kinds' active accounts.
     pub fn blocked(&self) -> Option<String> {
         let accounts = self.accounts.as_ref()?;
-        let problems: BTreeSet<_> = crate::agents::known_kinds()
+        let mut problems: BTreeSet<_> = crate::agents::known_kinds()
             .filter_map(|kind| {
                 accounts
                     .account(&AgentKind::new_unchecked(kind))
@@ -189,6 +186,12 @@ impl AccountStanding {
                     .map(|error| error.to_string())
             })
             .collect();
+        if let Some(warning) = accounts
+            .project()
+            .and_then(|project| project.warning.as_ref())
+        {
+            problems.insert(warning.clone());
+        }
         (!problems.is_empty()).then(|| problems.into_iter().collect::<Vec<_>>().join("; "))
     }
 }

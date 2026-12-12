@@ -2419,6 +2419,52 @@ fn legacy_trust_toml_grants_nothing_warns_once_and_is_removed() {
 }
 
 #[test]
+fn launch_refusal_prints_legacy_trust_notice_once_and_removes_file() {
+    let env = Env::new();
+    env.write_config(&env.project_root, "[accounts]\ncodex = \"default\"\n");
+    let legacy = env
+        .rimz_home()
+        .join("trust")
+        .join(rimz::WorkspaceId::from_project_root(&env.project_root).as_str())
+        .join("trust.toml");
+    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    std::fs::write(&legacy, "version = 1\n").unwrap();
+
+    let first = env
+        .rimz()
+        .args(["agents", "codex", "hi", "--stay", "false"])
+        .output()
+        .unwrap();
+    assert!(!first.status.success());
+    let first_err = String::from_utf8_lossy(&first.stderr);
+    assert!(
+        first_err.contains("rimz trust grant account:codex"),
+        "{first_err}"
+    );
+    assert!(
+        first_err.contains(rimz::trust::LEGACY_TRUST_NOTICE),
+        "{first_err}"
+    );
+    assert!(!legacy.exists());
+
+    let second = env
+        .rimz()
+        .args(["agents", "codex", "hi", "--stay", "false"])
+        .output()
+        .unwrap();
+    assert!(!second.status.success());
+    let second_err = String::from_utf8_lossy(&second.stderr);
+    assert!(
+        second_err.contains("rimz trust grant account:codex"),
+        "{second_err}"
+    );
+    assert!(
+        !second_err.contains(rimz::trust::LEGACY_TRUST_NOTICE),
+        "{second_err}"
+    );
+}
+
+#[test]
 fn removed_items_show_as_removed_and_grant_all_cleans_them() {
     let env = Env::new();
     let coder = env.project_root.join(".rimz/agents/coder.md");

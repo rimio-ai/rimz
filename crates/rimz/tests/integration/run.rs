@@ -1333,7 +1333,7 @@ fn supervised_birth_records_warnings_but_live_runs_leave_them_untouched() {
         .expect("refuse untrusted project accounts");
     let stderr = String::from_utf8_lossy(&untrusted.stderr);
     assert!(
-        stderr.contains("project account selections in .rimz/config.toml are untrusted"),
+        stderr.contains("account:codex") && stderr.contains("rimz trust grant account:codex"),
         "{stderr}"
     );
     assert!(

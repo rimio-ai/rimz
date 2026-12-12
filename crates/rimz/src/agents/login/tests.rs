@@ -84,29 +84,61 @@ fn inherited_selection_reports_each_layer() {
 }
 
 #[test]
-fn inherited_selection_refuses_untrusted_and_stale_projects_even_for_other_kinds() {
+fn held_project_account_refuses_only_its_own_provider_with_grant_command() {
     let root = tempfile::tempdir().unwrap();
-    let kind = crate::ids::AgentKind::new_unchecked("codex");
+    let codex = crate::ids::AgentKind::new_unchecked("codex");
+    let claude = crate::ids::AgentKind::new_unchecked("claude");
     let config = reset_config();
     project_accounts(root.path(), "[accounts]\nclaude = \"default\"\n");
-    let error = inherited_selection(root.path(), &config, &kind)
+
+    assert_eq!(
+        inherited_selection(root.path(), &config, &codex).expect("other provider stays runnable"),
+        ("work".parse().unwrap(), LoginSource::Machine)
+    );
+    let error = inherited_selection(root.path(), &config, &claude)
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("project account selections in .rimz/config.toml are untrusted")
-            && error.contains("rimz trust grant"),
+        error.contains("account:claude") && error.contains("rimz trust grant account:claude"),
         "{error}"
     );
-    crate::trust::grant(root.path()).unwrap();
-    project_accounts(root.path(), "[accounts]\nclaude = \"work\"\n");
-    let error = inherited_selection(root.path(), &config, &kind)
+
+    crate::trust::grant_item(
+        root.path(),
+        &crate::trust::ItemId::new(crate::trust::ItemKind::Account, "claude"),
+    )
+    .unwrap();
+    assert_eq!(
+        inherited_selection(root.path(), &config, &claude).expect("granted provider applies"),
+        (crate::ids::LoginName::default_login(), LoginSource::Project)
+    );
+
+    project_accounts(
+        root.path(),
+        "[accounts]\nclaude = \"default\"\ncodex = \"team\"\n",
+    );
+    assert_eq!(
+        inherited_selection(root.path(), &config, &claude)
+            .expect("granted provider unaffected by new sibling"),
+        (crate::ids::LoginName::default_login(), LoginSource::Project)
+    );
+    let codex_error = inherited_selection(root.path(), &config, &codex)
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("project account selections in .rimz/config.toml are stale")
-            && error.contains("since your last grant")
-            && error.contains("rimz trust grant"),
-        "{error}"
+        codex_error.contains("account:codex")
+            && codex_error.contains("rimz trust grant account:codex"),
+        "{codex_error}"
+    );
+
+    project_accounts(root.path(), "[accounts]\nclaude = \"work\"\n");
+    let changed_error = inherited_selection(root.path(), &config, &claude)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        changed_error.contains("changed")
+            && changed_error.contains("rimz trust grant account:claude"),
+        "{changed_error}"
     );
 }
 
@@ -217,7 +249,7 @@ fn live_account_refusals_are_per_kind_and_default_pins_need_no_core_or_trust() {
             .name(&kind("codex"))
             .unwrap_err()
             .to_string()
-            .contains("untrusted")
+            .contains("rimz trust grant account:codex")
     );
     machine.notices.unreadable_files.insert(
         crate::config::MachineConfig::config_path(),
@@ -711,7 +743,7 @@ fn room_accounts_take_pin_then_project_then_machine_then_provider() {
         config.accounts.use_accounts = logins(machine);
         RoomAccounts::from_layers(
             &logins(pins),
-            crate::trust::ProjectLogins::Apply(logins(project)),
+            crate::trust::ProjectLogins::from_applied(logins(project)),
             &config,
         )
     };

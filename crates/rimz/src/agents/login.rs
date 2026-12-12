@@ -936,8 +936,8 @@ pub enum RoomLoginErr {
     Core(#[from] Box<crate::config::ConfigErr>),
     #[error(transparent)]
     Trust(#[from] Box<crate::trust::TrustErr>),
-    #[error("{}", crate::trust::blocked_project_logins(*state))]
-    Blocked { state: crate::trust::TrustState },
+    #[error("{0}")]
+    Blocked(#[from] crate::trust::HeldItemRefusal),
     #[error(transparent)]
     Resolution(Arc<RoomLoginErr>),
 }
@@ -1112,10 +1112,10 @@ fn resolve_accounts(
         project_root
             .map(crate::trust::project_logins)
             .transpose()
-            .map(|project| project.unwrap_or(crate::trust::ProjectLogins::Unconfigured))
+            .map(Option::unwrap_or_default)
             .map_err(|error| Arc::new(RoomLoginErr::Trust(Box::new(error))))
     } else {
-        Ok(crate::trust::ProjectLogins::Unconfigured)
+        Ok(crate::trust::ProjectLogins::default())
     };
     resolve_account_layers(pins, project, machine)
 }
@@ -1131,20 +1131,16 @@ fn resolve_account_layers(
         .chain(pins.keys().cloned())
         .chain(machine.accounts.use_accounts.keys().cloned())
         .collect();
-    if let Ok(crate::trust::ProjectLogins::Apply(project)) = &project {
-        kinds.extend(project.keys().cloned());
+    if let Ok(project) = &project {
+        kinds.extend(project.entries.keys().cloned());
     }
     let core_error = machine
         .require_readable_core("resolve this room's account")
         .err()
         .map(|error| Arc::new(RoomLoginErr::Core(Box::new(error))));
-    let inherited_error = core_error.clone().or_else(|| match &project {
-        Ok(crate::trust::ProjectLogins::Blocked(state)) => {
-            Some(Arc::new(RoomLoginErr::Blocked { state: *state }))
-        }
-        Err(error) => Some(error.clone()),
-        _ => None,
-    });
+    let inherited_error = core_error
+        .clone()
+        .or_else(|| project.as_ref().err().cloned());
     let outcomes = kinds
         .into_iter()
         .map(|kind| {
@@ -1165,10 +1161,27 @@ fn resolve_account_layers(
                 }
                 let (name, source) = if let Some(name) = pins.get(&kind) {
                     (name.clone(), LoginSource::Pinned)
-                } else if let Ok(crate::trust::ProjectLogins::Apply(project)) = &project
-                    && let Some(name) = project.get(&kind)
+                } else if let Ok(project) = &project
+                    && let Some(entry) = project.entries.get(&kind)
                 {
-                    (name.clone(), LoginSource::Project)
+                    match entry {
+                        crate::trust::ProjectLoginEntry::Apply(name) => {
+                            (name.clone(), LoginSource::Project)
+                        }
+                        crate::trust::ProjectLoginEntry::Held(refusal) => {
+                            return Err(RoomLoginErr::Blocked(refusal.clone()));
+                        }
+                        crate::trust::ProjectLoginEntry::Invalid { path, detail } => {
+                            return Err(RoomLoginErr::Trust(Box::new(
+                                crate::trust::TrustErr::ConfigParse {
+                                    path: path.clone(),
+                                    diagnosis: Box::new(
+                                        crate::config::ConfigFileDiagnosis::spanless(path, detail),
+                                    ),
+                                },
+                            )));
+                        }
+                    }
                 } else if let Some(name) = machine.accounts.use_accounts.get(&kind) {
                     (name.clone(), LoginSource::Machine)
                 } else {

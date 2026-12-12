@@ -1,18 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::config::ConfigFileDiagnosis;
-use crate::ids::{AgentKind, LoginKey, LoginName, RoomLogins, WorkspaceId};
+use crate::ids::{AgentKind, LoginKey, LoginName, WorkspaceId};
 
 use super::item::{ItemReport, ItemState, sha256_prefixed};
-use super::scan::{
-    ScannedItem, ScannedProject, build_item_reports, read_repo_config_value, scan_project,
-};
+use super::scan::{ScannedItem, ScannedProject, build_item_reports, scan_project};
 use super::store::{
     birth_prompt_path, read_all_item_records, read_birth_prompt_dismissal,
     write_birth_prompt_dismissal,
 };
-use super::{CONFIG_REL, Result, TrustErr, TrustState, UnreadableRepoFile, status_with_roots};
+use super::{Result, TrustState, UnreadableRepoFile};
 
 pub fn room_trust_state_bridge(items: &[ItemReport], has_unreadable_scope: bool) -> TrustState {
     if items.is_empty() && !has_unreadable_scope {
@@ -210,114 +207,4 @@ pub(crate) fn repo_workflows_with_roots(
         surface_hash,
         config_hash,
     })
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum AgentEnv {
-    Unconfigured,
-    Apply(BTreeMap<String, String>),
-    Blocked(TrustState),
-}
-
-pub(super) fn agent_env_with_roots(
-    project_root: &Path,
-    config_root: &Path,
-    kind: &str,
-) -> Result<AgentEnv> {
-    let Some(doc) = read_repo_config_value(project_root, config_root)? else {
-        return Ok(AgentEnv::Unconfigured);
-    };
-    let mut env = BTreeMap::new();
-    if let Some(entries) = doc.get("agents").and_then(toml::Value::as_array) {
-        for entry in entries {
-            let Some(table) = entry.as_table() else {
-                continue;
-            };
-            if table.get("name").and_then(toml::Value::as_str) != Some(kind) {
-                continue;
-            }
-            if let Some(env_table) = table.get("env").and_then(toml::Value::as_table) {
-                for (key, value) in env_table {
-                    if let Some(val) = value.as_str() {
-                        env.insert(key.clone(), val.to_owned());
-                    }
-                }
-            }
-        }
-    }
-    if env.is_empty() {
-        return Ok(AgentEnv::Unconfigured);
-    }
-    match status_with_roots(project_root, config_root)?.state {
-        TrustState::Trusted => Ok(AgentEnv::Apply(env)),
-        TrustState::NoConfig => Ok(AgentEnv::Unconfigured),
-        state => Ok(AgentEnv::Blocked(state)),
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ProjectLogins {
-    Unconfigured,
-    Apply(RoomLogins),
-    Blocked(TrustState),
-}
-
-pub(crate) fn blocked_project_logins(state: TrustState) -> String {
-    format!(
-        "project account selections in .rimz/config.toml are {}; {}",
-        state.as_str(),
-        super::blocked_fix(state)
-    )
-}
-
-pub(super) fn project_logins_with_roots(
-    project_root: &Path,
-    config_root: &Path,
-) -> Result<ProjectLogins> {
-    let Some(doc) = read_repo_config_value(project_root, config_root)? else {
-        return Ok(ProjectLogins::Unconfigured);
-    };
-    let Some(accounts_value) = doc.get("accounts") else {
-        return Ok(ProjectLogins::Unconfigured);
-    };
-    let path = project_root.join(CONFIG_REL);
-    let Some(accounts_table) = accounts_value.as_table() else {
-        return Err(TrustErr::ConfigParse {
-            path: path.clone(),
-            diagnosis: Box::new(ConfigFileDiagnosis::spanless(
-                &path,
-                "invalid type for `accounts`: expected a table",
-            )),
-        });
-    };
-    let mut logins = RoomLogins::new();
-    for (provider, value) in accounts_table {
-        if value.is_table() {
-            continue;
-        }
-        let Some(raw) = value.as_str() else {
-            return Err(TrustErr::ConfigParse {
-                path: path.clone(),
-                diagnosis: Box::new(ConfigFileDiagnosis::spanless(
-                    &path,
-                    format!("invalid type for `accounts.{provider}`: expected a login name string"),
-                )),
-            });
-        };
-        let login = raw
-            .parse::<LoginName>()
-            .map_err(|err| TrustErr::ConfigParse {
-                path: path.clone(),
-                diagnosis: Box::new(ConfigFileDiagnosis::spanless(&path, err.to_string())),
-            })?;
-        logins.insert(AgentKind::new_unchecked(provider.clone()), login);
-    }
-    if logins.is_empty() {
-        return Ok(ProjectLogins::Unconfigured);
-    }
-    match status_with_roots(project_root, config_root)?.state {
-        TrustState::Trusted => Ok(ProjectLogins::Apply(logins)),
-        TrustState::NoConfig => Ok(ProjectLogins::Unconfigured),
-        state => Ok(ProjectLogins::Blocked(state)),
-    }
 }

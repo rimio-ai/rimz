@@ -5,8 +5,7 @@ use jiff::Timestamp;
 use tempfile::tempdir;
 
 use super::bridge::{
-    SurfaceSummary, agent_env_with_roots, birth_prompt_with_roots,
-    dismiss_birth_prompt_offer_with_roots, project_logins_with_roots,
+    SurfaceSummary, birth_prompt_with_roots, dismiss_birth_prompt_offer_with_roots,
 };
 use super::diff::{executable_surface_diff, parse_unbounded_json};
 use super::item::{item_record_filename, toml_to_canonical_json};
@@ -19,7 +18,7 @@ use super::store::{
 };
 use super::*;
 use crate::disk::atomic::write_bytes_atomically;
-use crate::ids::{AgentKind, RoomLogins, WorkspaceId};
+use crate::ids::{AgentKind, WorkspaceId};
 
 fn project_with(text: &str) -> tempfile::TempDir {
     let dir = tempdir().expect("tempdir");
@@ -726,7 +725,37 @@ fn per_item_record_errors_return_structured_diagnostics() {
 }
 
 #[test]
-fn agent_env_merges_and_gates_on_bridge() {
+fn agent_env_grants_and_holds_per_kind_independently() {
+    let home = tempdir().expect("home");
+    let dir = project_with(
+        "[[agents]]\nname = \"claude\"\nenv = { A = \"1\" }\n\n[[agents]]\nname = \"codex\"\nenv = { B = \"2\" }\n",
+    );
+    grant_item_with_roots(
+        dir.path(),
+        home.path(),
+        &ItemId::new(ItemKind::Env, "claude"),
+    )
+    .expect("grant claude env only");
+
+    assert_eq!(
+        agent_env_with_roots(dir.path(), home.path(), "claude").expect("granted kind applies"),
+        AgentEnv::Apply(BTreeMap::from([("A".to_owned(), "1".to_owned())]))
+    );
+    assert!(
+        !matches!(
+            agent_env_with_roots(dir.path(), home.path(), "codex").expect("ungranted kind held"),
+            AgentEnv::Apply(_) | AgentEnv::Unconfigured
+        ),
+        "ungranted codex env must remain held"
+    );
+    assert_eq!(
+        agent_env_with_roots(dir.path(), home.path(), "pi").expect("unconfigured kind"),
+        AgentEnv::Unconfigured
+    );
+}
+
+#[test]
+fn agent_env_merges_and_gates_per_kind() {
     let home = tempdir().expect("home");
     let empty = tempdir().expect("empty");
     assert_eq!(
@@ -739,7 +768,12 @@ fn agent_env_merges_and_gates_on_bridge() {
     );
     assert_eq!(
         agent_env_with_roots(dir.path(), home.path(), "claude").expect("blocked"),
-        AgentEnv::Blocked(TrustState::Untrusted)
+        AgentEnv::Held(HeldItemRefusal::direct(
+            ItemId::new(ItemKind::Env, "claude"),
+            ItemState::New,
+            None,
+            Some(dir.path().to_path_buf()),
+        ))
     );
     assert_eq!(
         agent_env_with_roots(dir.path(), home.path(), "codex").expect("other kind"),
@@ -761,35 +795,102 @@ fn agent_env_merges_and_gates_on_bridge() {
     )
     .expect("edit");
     assert_eq!(
-        agent_env_with_roots(dir.path(), home.path(), "claude").expect("stale"),
-        AgentEnv::Blocked(TrustState::Stale)
+        agent_env_with_roots(dir.path(), home.path(), "claude").expect("changed"),
+        AgentEnv::Held(HeldItemRefusal::direct(
+            ItemId::new(ItemKind::Env, "claude"),
+            ItemState::Changed,
+            None,
+            Some(dir.path().to_path_buf()),
+        ))
+    );
+
+    std::fs::write(dir.path().join(CONFIG_REL), "[unparseable").expect("corrupt config");
+    assert!(
+        matches!(
+            agent_env_with_roots(dir.path(), home.path(), "claude")
+                .expect("granted kind unreadable"),
+            AgentEnv::Held(HeldItemRefusal {
+                state: ItemState::Unreadable,
+                ..
+            })
+        ),
+        "previously granted env kind must stay held when config.toml is unreadable"
+    );
+    assert_eq!(
+        agent_env_with_roots(dir.path(), home.path(), "codex").expect("ungranted kind unaffected"),
+        AgentEnv::Unconfigured
     );
 }
 
 #[test]
-fn project_accounts_gate_on_bridge_and_ignore_machine_only_tables() {
+fn project_accounts_gate_per_provider_and_ignore_machine_only_tables() {
     let home = tempdir().expect("home");
-    let dir =
-        project_with("[accounts]\nclaude = \"work\"\n\n[accounts.capacity.codex]\nlimit = 10\n");
+    let dir = project_with(
+        "[accounts]\nclaude = \"work\"\ncodex = \"team\"\n\n[accounts.capacity.codex]\nlimit = 10\n",
+    );
     let report = status_with_roots(dir.path(), home.path()).expect("status");
-    assert_eq!(report.items.len(), 1);
-    assert_eq!(report.items[0].id, ItemId::new(ItemKind::Account, "claude"));
+    assert_eq!(report.items.len(), 2);
 
+    let initial = project_logins_with_roots(dir.path(), home.path()).expect("initial");
+    assert!(matches!(
+        initial.entries.get(&AgentKind::new_unchecked("claude")),
+        Some(ProjectLoginEntry::Held(HeldItemRefusal {
+            state: ItemState::New,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        initial.entries.get(&AgentKind::new_unchecked("codex")),
+        Some(ProjectLoginEntry::Held(HeldItemRefusal {
+            state: ItemState::New,
+            ..
+        }))
+    ));
+
+    grant_item_with_roots(
+        dir.path(),
+        home.path(),
+        &ItemId::new(ItemKind::Account, "claude"),
+    )
+    .expect("grant claude account only");
+    let partial = project_logins_with_roots(dir.path(), home.path()).expect("partial");
     assert_eq!(
-        project_logins_with_roots(dir.path(), home.path()).expect("blocked"),
-        ProjectLogins::Blocked(TrustState::Untrusted)
+        partial.applied(&AgentKind::new_unchecked("claude")),
+        Some(&"work".parse().expect("login name"))
     );
-    grant_with_roots(dir.path(), home.path()).expect("grant");
-    assert_eq!(
-        project_logins_with_roots(dir.path(), home.path()).expect("applied"),
-        ProjectLogins::Apply(RoomLogins::from([(
-            AgentKind::new_unchecked("claude"),
-            "work".parse().expect("login name"),
-        )]))
-    );
+    assert!(matches!(
+        partial.entries.get(&AgentKind::new_unchecked("codex")),
+        Some(ProjectLoginEntry::Held(HeldItemRefusal {
+            state: ItemState::New,
+            ..
+        }))
+    ));
 
     let invalid = project_with("[accounts]\nclaude = \"Work Laptop\"\n");
-    assert!(project_logins_with_roots(invalid.path(), home.path()).is_err());
+    let invalid_logins =
+        project_logins_with_roots(invalid.path(), home.path()).expect("invalid entry isolated");
+    assert!(matches!(
+        invalid_logins
+            .entries
+            .get(&AgentKind::new_unchecked("claude")),
+        Some(ProjectLoginEntry::Invalid { .. })
+    ));
+
+    std::fs::write(dir.path().join(CONFIG_REL), "[unparseable").expect("corrupt config");
+    let unreadable = project_logins_with_roots(dir.path(), home.path()).expect("unreadable config");
+    assert!(unreadable.warning.is_some());
+    assert!(matches!(
+        unreadable.entries.get(&AgentKind::new_unchecked("claude")),
+        Some(ProjectLoginEntry::Held(HeldItemRefusal {
+            state: ItemState::Unreadable,
+            ..
+        }))
+    ));
+    assert!(
+        !unreadable
+            .entries
+            .contains_key(&AgentKind::new_unchecked("codex"))
+    );
 }
 
 #[test]
@@ -1540,7 +1641,7 @@ fn workflow_only_project_leaves_env_logins_and_effective_tables_unblocked() {
     );
     assert_eq!(
         project_logins_with_roots(project.path(), home.path()).expect("logins"),
-        ProjectLogins::Unconfigured
+        ProjectLogins::default()
     );
     assert!(
         crate::config::effective::project_tasks(project.path(), home.path())

@@ -1970,7 +1970,7 @@ mod preview {
             .preview(&ctx)
             .expect_err("untrusted project account config must fail preview");
         assert!(
-            matches!(untrusted, PreviewError::Failed { ref reason, .. } if reason.contains("project account selections")),
+            matches!(untrusted, PreviewError::Failed { ref reason, .. } if reason.contains("rimz trust grant account:claude")),
             "project trust prompt must stay Failed, never Refused, got: {untrusted:?}"
         );
 

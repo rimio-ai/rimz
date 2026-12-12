@@ -231,6 +231,106 @@ impl fmt::Display for ItemState {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldItemRefusal {
+    pub requested: Option<ItemId>,
+    pub held: ItemId,
+    pub state: ItemState,
+    pub reason: Option<String>,
+    pub project_root: Option<PathBuf>,
+}
+
+impl HeldItemRefusal {
+    pub fn direct(
+        held: ItemId,
+        state: ItemState,
+        reason: Option<String>,
+        project_root: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            requested: None,
+            held,
+            state,
+            reason,
+            project_root,
+        }
+    }
+
+    pub fn reached(
+        requested: ItemId,
+        held: ItemId,
+        state: ItemState,
+        reason: Option<String>,
+        project_root: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            requested: (requested != held).then_some(requested),
+            held,
+            state,
+            reason,
+            project_root,
+        }
+    }
+
+    pub fn for_requester(&self, requested: ItemId) -> Self {
+        Self {
+            requested: (requested != self.held).then_some(requested),
+            held: self.held.clone(),
+            state: self.state,
+            reason: self.reason.clone(),
+            project_root: self.project_root.clone(),
+        }
+    }
+
+    pub fn grant_command(&self) -> String {
+        format!("rimz trust grant {}", self.held.display_escaped())
+    }
+}
+
+impl fmt::Display for HeldItemRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let held = self.held.display_escaped();
+        let cmd = self.grant_command();
+        let state = self.state;
+        match &self.requested {
+            Some(req) if req != &self.held => {
+                let req = req.display_escaped();
+                match (&self.reason, state) {
+                    (Some(reason), ItemState::Unreadable) => write!(
+                        f,
+                        "{req} reaches unreadable repository item {held}: {}; fix readability, then run `{cmd}`",
+                        crate::packs::one_line(reason),
+                    ),
+                    (Some(reason), _) => write!(
+                        f,
+                        "{req} reaches held repository item {held} ({state}: {}); run `{cmd}`",
+                        crate::packs::one_line(reason),
+                    ),
+                    (None, _) => write!(
+                        f,
+                        "{req} reaches held repository item {held} ({state}); run `{cmd}`",
+                    ),
+                }
+            }
+            _ => match (&self.reason, state) {
+                (Some(reason), ItemState::Unreadable) => write!(
+                    f,
+                    "repository item {held} is unreadable: {}; fix readability, then run `{cmd}`",
+                    crate::packs::one_line(reason),
+                ),
+                (Some(reason), _) => write!(
+                    f,
+                    "repository item {held} is held ({state}: {}); run `{cmd}`",
+                    crate::packs::one_line(reason),
+                ),
+                (None, _) => write!(f, "repository item {held} is held ({state}); run `{cmd}`"),
+            },
+        }
+    }
+}
+
+impl std::error::Error for HeldItemRefusal {}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ItemReport {
     pub id: ItemId,

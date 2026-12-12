@@ -991,8 +991,7 @@ fn room_account_reset_uses_project_trust_and_never_writes_on_refusal() {
     let before = std::fs::read(&path).unwrap();
     let error = failed(&room_accounts(&env, &["use", "--reset", "codex"]));
     assert!(
-        error.contains("project account selections in .rimz/config.toml are untrusted")
-            && error.contains("rimz trust grant"),
+        error.contains("account:codex") && error.contains("rimz trust grant account:codex"),
         "{error}"
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -1006,7 +1005,7 @@ fn room_account_reset_uses_project_trust_and_never_writes_on_refusal() {
     std::fs::write(&project_config, "[accounts]\ncodex = \"default\"\n").unwrap();
     let error = failed(&room_accounts(&env, &["use", "--reset", "codex"]));
     assert!(
-        error.contains("stale") && error.contains("rimz trust grant"),
+        error.contains("changed") && error.contains("rimz trust grant account:codex"),
         "{error}"
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -1198,8 +1197,8 @@ fn room_account_reset_all_refuses_when_any_pinned_kind_fails_without_writing() {
         let error = failed(&room_accounts(&env, &["use", "--reset"]));
         assert!(
             error.contains("cannot reset this room's account")
-                && error.contains("project account selections in .rimz/config.toml are untrusted")
-                && error.contains("rimz trust grant"),
+                && error.contains("account:codex")
+                && error.contains("rimz trust grant account:codex"),
             "{error}"
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -2512,14 +2511,14 @@ fn a_broken_project_config_warns_and_marks_no_account() {
         );
         assert!(stderr.contains("config.toml"), "{args:?}: {stderr}");
         let rows = rows.as_array().unwrap();
-        assert!(
-            rows.iter().all(|row| row["active"] == false),
-            "{args:?}: no account is marked: {rows:?}"
-        );
         let claude_default = rows
             .iter()
             .find(|row| row["kind"] == "claude" && row["account"] == "claude@default")
             .unwrap_or_else(|| panic!("{args:?}: no claude default row in {rows:?}"));
+        assert_eq!(
+            claude_default["active"], true,
+            "{args:?}: ungranted provider stays active under T10: {rows:?}"
+        );
         assert_eq!(
             claude_default["default_for"],
             json!(["new_rooms"]),

@@ -699,9 +699,14 @@ fn molt_keeps_source_account_on_same_kind_and_takes_room_account_on_other_kind()
     source.login = Some("personal".parse().unwrap());
 
     let broken_room = || {
-        Err(agents::RoomLoginErr::Blocked {
-            state: crate::trust::TrustState::Stale,
-        })
+        Err(agents::RoomLoginErr::Blocked(
+            crate::trust::HeldItemRefusal::direct(
+                crate::trust::ItemId::new(crate::trust::ItemKind::Account, "claude"),
+                crate::trust::ItemState::Changed,
+                None,
+                None,
+            ),
+        ))
     };
 
     // Plain same-kind molt keeps source's stamp without reading the room.

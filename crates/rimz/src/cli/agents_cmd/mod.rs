@@ -2043,11 +2043,9 @@ fn scope_refusal(scope: &str, json: bool) -> UsageError {
 }
 
 fn exit_print_usage_error(err: anyhow::Error) -> ! {
-    let _ = writeln!(
-        std::io::stderr().lock(),
-        "rimz: {}",
-        crate::cli::render::error_line(&err)
-    );
+    let mut stderr = crate::cli::render::err();
+    let _ = writeln!(stderr, "rimz: {}", crate::cli::render::error_line(&err));
+    let _ = crate::cli::render::write_legacy_trust_notice(&mut stderr, &err);
     std::process::exit(2);
 }
 

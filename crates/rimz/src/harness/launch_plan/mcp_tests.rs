@@ -3593,7 +3593,7 @@ fn seat_added_rimz_message_reads_trusted_project_env() {
         matches!(
             blocked,
             LaunchPlanErr::Process(launch::AgentProcessStageErr::Compile(
-                launch::AgentProcessCompileErr::BlockedEnv { .. }
+                launch::AgentProcessCompileErr::BlockedEnv(_)
             ))
         ),
         "expected BlockedEnv, got: {blocked:?}"
