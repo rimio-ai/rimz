@@ -1488,20 +1488,13 @@ fn exit_hint(
         None => format!("relaunch with `{fresh}`"),
     };
     let resume_advice = || {
-        let reference = ended_name
+        // Resumability requires an ended provider session id.
+        let name = ended_name
             .or(request.identity.name.as_deref())
             .or(session_id.map(AgentSessionId::as_str))
-            .map(|name| format!("@{name}"));
-        let reopen = rimz::address::closed::Reopen::for_row(
-            reference.as_deref().unwrap_or(""),
-            team_role,
-            worktree,
-        );
-        if matches!(reopen, rimz::address::closed::Reopen::Session { .. }) {
-            // Resumability requires an ended provider session id.
-            let _ = reference.expect("a resumable session has a provider session id");
-        }
-        let args = reopen.argv();
+            .expect("a resumable session has a provider session id");
+        let args =
+            rimz::address::closed::Reopen::for_row(&format!("@{name}"), team_role, worktree).argv();
         let resume = crate::cli::usage::shell_command(
             std::iter::once("rimz").chain(args.iter().map(String::as_str)),
         );

@@ -2345,6 +2345,7 @@ mod pane_exec {
     #[test]
     fn team_seat_exit_hint_prints_resume_and_fresh_with_worktree_and_quoting() {
         let mut request = bare_exec_args();
+        request.identity.name = Some("bright-otter".into());
         request.identity.params.team = Some("forge".into());
         request.identity.params.role = Some("coder".into());
         let ok = exit_status(0);
