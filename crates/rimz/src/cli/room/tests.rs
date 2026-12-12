@@ -359,6 +359,7 @@ fn sample_item(kind: ItemKind, name: &str, state: ItemState) -> ItemReport {
         granted_at: None,
         diff: None,
         reason: None,
+        privilege: None,
         source_path: None,
     }
 }
@@ -482,5 +483,40 @@ fn trust_birth_prompt_offer_renders_definitions_only_and_combined_surfaces() {
             "    workflow:ship  new\n",
             "    task:sync  new\n",
         )
+    );
+}
+
+#[test]
+fn trust_birth_prompt_offer_renders_item_privilege_summary() {
+    use rimz::trust::{
+        ItemPrivilege, MachineProfileOrigin, MachineProfileRef, MachineProfileRelation,
+        ProfilePrivilege,
+    };
+
+    let mut coder = sample_item(ItemKind::Agent, "coder", ItemState::New);
+    coder.privilege = Some(ItemPrivilege::Profile(ProfilePrivilege {
+        agent_kind: "claude".to_owned(),
+        mode: "auto-approve".to_owned(),
+        recorded_mode: None,
+        isolation: "sandbox".to_owned(),
+        allowed_tools: vec!["Bash(cargo test)".to_owned()],
+        env_keys: vec!["HOME_TOKEN".to_owned()],
+        machine_profiles: vec![MachineProfileRef {
+            name: "home_base".to_owned(),
+            origin: MachineProfileOrigin::Home,
+            pack: None,
+            relation: MachineProfileRelation::Parent,
+            runs_with_profile_powers_and_env: true,
+        }],
+    }));
+    let offer = sample_offer(vec![coder]);
+    let rendered = render_offer_stripped(&offer);
+    assert!(rendered.contains("mode auto-approve"), "{rendered}");
+    assert!(rendered.contains("Bash(cargo test)"), "{rendered}");
+    assert!(rendered.contains("HOME_TOKEN"), "{rendered}");
+    assert!(
+        rendered.contains("home profile home_base")
+            && rendered.contains("with that profile's powers and env"),
+        "{rendered}"
     );
 }

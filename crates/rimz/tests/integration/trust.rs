@@ -2751,3 +2751,254 @@ fn home_profile_launches_while_repo_definition_config_and_workflows_are_unreadab
         "legacy notice must not repeat after consumption: {again_stderr}"
     );
 }
+
+#[test]
+fn trust_review_shows_privilege_in_human_and_json_without_refusing_or_leaking_env_values() {
+    let env = Env::new();
+    let home_env_val = "HOME_PRIVATE_VALUE_999";
+    let repo_env_val = "REPO_PRIVATE_VALUE_777";
+
+    let home_base = env.agents_home().join("agents/home_base.md");
+    std::fs::create_dir_all(home_base.parent().unwrap()).unwrap();
+    std::fs::write(
+        &home_base,
+        format!(
+            "---\ndescription: Home base\nharness: claude\nenv:\n  HOME_API_KEY: {home_env_val}\n---\nBase.\n"
+        ),
+    )
+    .unwrap();
+
+    let pack_src = env.home_root.join("pack-src");
+    let pack_agent = pack_src.join("crew/agents/auditor.md");
+    std::fs::create_dir_all(pack_agent.parent().unwrap()).unwrap();
+    std::fs::write(
+        pack_src.join("rimz-packs.toml"),
+        "[[pack]]\nname = 'crew'\ndescription = 'Crew pack'\npath = 'crew'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &pack_agent,
+        "---\ndescription: Pack auditor\nharness: claude\nallowed-tools:\n  - Read\n---\nAudit.\n",
+    )
+    .unwrap();
+    rimz::packs::install(&env.agents_home(), &pack_src).unwrap();
+
+    let coder = env.project_root.join(".rimz/agents/coder.md");
+    std::fs::create_dir_all(coder.parent().unwrap()).unwrap();
+    std::fs::write(
+        &coder,
+        "---\ndescription: Repo coder\nextends: home_base\nmode: auto-approve\nallowed-tools:\n  - Bash(cargo test)\n  - Read\n---\nCode.\n",
+    )
+    .unwrap();
+
+    let broken = env.project_root.join(".rimz/agents/broken.md");
+    std::fs::write(
+        &broken,
+        "---\ndescription: Broken agent\nextends: does_not_exist\n---\nBroken.\n",
+    )
+    .unwrap();
+
+    #[cfg(unix)]
+    {
+        let unreadable_wf = env.project_root.join(".rimz/workflows/unreadable");
+        std::fs::create_dir_all(&unreadable_wf).unwrap();
+        std::os::unix::fs::symlink("workflow.js", unreadable_wf.join("workflow.js")).unwrap();
+    }
+
+    let team = env.project_root.join(".rimz/teams/review.md");
+    std::fs::create_dir_all(team.parent().unwrap()).unwrap();
+    std::fs::write(
+        &team,
+        "---\nleader: lead\nstages: [Review]\nroles:\n  - role: lead\n    profile: home_base\n    owns: [Review]\n---\nTeam.\n",
+    )
+    .unwrap();
+
+    env.write_config(
+        &env.project_root,
+        &format!(
+            concat!(
+                "[tasks.audit_pack]\n",
+                "cron = '0 * * * *'\n",
+                "kind = 'agent'\n",
+                "target = 'auditor'\n",
+                "args = ['--yolo', '-p', 'audit']\n\n",
+                "[tasks.review_home]\n",
+                "cron = '0 * * * *'\n",
+                "kind = 'agent'\n",
+                "target = 'home_base'\n",
+                "args = ['--auto-approve', '--isolation', 'host']\n\n",
+                "[[agents]]\n",
+                "name = 'claude'\n",
+                "env = {{ REPO_API_KEY = '{repo_env_val}', REPO_MODE = 'strict' }}\n",
+            ),
+            repo_env_val = repo_env_val
+        ),
+    );
+
+    for args in [
+        &["--color", "never", "trust"][..],
+        &["--color", "never", "trust", "grant"][..],
+    ] {
+        let out = env.rimz().args(args).output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{args:?} must show privilege and never refuse (R6):\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        for hidden in [home_env_val, repo_env_val] {
+            assert!(
+                !stdout.contains(hidden) && !stderr.contains(hidden),
+                "{args:?} leaked env value `{hidden}`:\n{stdout}\n{stderr}"
+            );
+        }
+        assert!(stdout.contains("mode auto-approve"), "{args:?}:\n{stdout}");
+        assert!(stdout.contains("Bash(cargo test)"), "{args:?}:\n{stdout}");
+        assert!(stdout.contains("HOME_API_KEY"), "{args:?}:\n{stdout}");
+        assert!(stdout.contains("REPO_API_KEY"), "{args:?}:\n{stdout}");
+        assert!(stdout.contains("mode yolo"), "{args:?}:\n{stdout}");
+        assert!(stdout.contains("isolation host"), "{args:?}:\n{stdout}");
+        assert!(
+            stdout.contains("home profile home_base")
+                && stdout.contains("with that profile's powers and env"),
+            "{args:?}:\n{stdout}"
+        );
+        assert!(
+            stdout.contains("pack profile crew:auditor")
+                && stdout.contains("with that profile's powers and env"),
+            "{args:?}:\n{stdout}"
+        );
+        assert!(stdout.contains("cannot compute"), "{args:?}:\n{stdout}");
+    }
+
+    env.rimz().args(["trust", "revoke"]).assert().success();
+
+    for args in [&["trust", "--json"][..], &["trust", "grant", "--json"][..]] {
+        let out = env.rimz().args(args).output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}:\n{stderr}");
+        for hidden in [home_env_val, repo_env_val] {
+            assert!(
+                !stdout.contains(hidden) && !stderr.contains(hidden),
+                "{args:?} leaked env value `{hidden}`"
+            );
+        }
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let items = report["items"].as_array().unwrap();
+        let find = |id: &str| {
+            items
+                .iter()
+                .find(|item| item["id"] == id)
+                .unwrap_or_else(|| panic!("missing {id} in {report}"))
+        };
+
+        let coder_priv = &find("agent:coder")["privilege"];
+        assert_eq!(coder_priv["kind"], "profile", "{coder_priv}");
+        assert_eq!(coder_priv["mode"], "auto-approve", "{coder_priv}");
+        assert_eq!(
+            coder_priv["allowed_tools"],
+            serde_json::json!(["Bash(cargo test)", "Read"]),
+            "{coder_priv}"
+        );
+        let coder_env: Vec<&str> = coder_priv["env_keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(coder_env.contains(&"HOME_API_KEY"), "{coder_priv}");
+        assert_eq!(
+            coder_priv["machine_profiles"][0]["origin"], "home",
+            "{coder_priv}"
+        );
+        assert_eq!(
+            coder_priv["machine_profiles"][0]["name"], "home_base",
+            "{coder_priv}"
+        );
+        assert_eq!(
+            coder_priv["machine_profiles"][0]["relation"], "parent",
+            "{coder_priv}"
+        );
+        assert_eq!(
+            coder_priv["machine_profiles"][0]["runs_with_profile_powers_and_env"], true,
+            "{coder_priv}"
+        );
+
+        let team_priv = &find("team:review")["privilege"];
+        assert_eq!(team_priv["kind"], "team", "{team_priv}");
+        assert_eq!(team_priv["seats"][0]["role"], "lead", "{team_priv}");
+        assert_eq!(
+            team_priv["seats"][0]["machine_profiles"][0]["origin"], "home",
+            "{team_priv}"
+        );
+        assert_eq!(
+            team_priv["seats"][0]["machine_profiles"][0]["relation"], "team_seat",
+            "{team_priv}"
+        );
+
+        let pack_task_priv = &find("task:audit_pack")["privilege"];
+        assert_eq!(pack_task_priv["kind"], "task", "{pack_task_priv}");
+        assert_eq!(
+            pack_task_priv["tail_flags"]["mode"], "yolo",
+            "{pack_task_priv}"
+        );
+        assert_eq!(
+            pack_task_priv["seats"][0]["mode"], "yolo",
+            "{pack_task_priv}"
+        );
+        assert_eq!(
+            pack_task_priv["seats"][0]["machine_profiles"][0]["origin"], "pack",
+            "{pack_task_priv}"
+        );
+        assert_eq!(
+            pack_task_priv["seats"][0]["machine_profiles"][0]["pack"], "crew",
+            "{pack_task_priv}"
+        );
+        assert_eq!(
+            pack_task_priv["seats"][0]["machine_profiles"][0]["relation"], "task_target",
+            "{pack_task_priv}"
+        );
+
+        let home_task_priv = &find("task:review_home")["privilege"];
+        assert_eq!(
+            home_task_priv["tail_flags"]["mode"], "auto-approve",
+            "{home_task_priv}"
+        );
+        assert_eq!(
+            home_task_priv["tail_flags"]["isolation"], "host",
+            "{home_task_priv}"
+        );
+        assert_eq!(
+            home_task_priv["seats"][0]["mode"], "auto-approve",
+            "{home_task_priv}"
+        );
+        assert_eq!(
+            home_task_priv["seats"][0]["isolation"], "host",
+            "{home_task_priv}"
+        );
+        assert_eq!(
+            home_task_priv["seats"][0]["machine_profiles"][0]["origin"], "home",
+            "{home_task_priv}"
+        );
+
+        let env_priv = &find("env:claude")["privilege"];
+        assert_eq!(env_priv["kind"], "env", "{env_priv}");
+        assert_eq!(env_priv["agent_kind"], "claude", "{env_priv}");
+        assert_eq!(
+            env_priv["env_keys"],
+            serde_json::json!(["REPO_API_KEY", "REPO_MODE"]),
+            "{env_priv}"
+        );
+
+        assert_eq!(find("agent:broken")["privilege"]["kind"], "uncomputed");
+        #[cfg(unix)]
+        {
+            assert_eq!(find("workflow:unreadable")["state"], "unreadable");
+            assert_eq!(
+                find("workflow:unreadable")["privilege"]["kind"],
+                "uncomputed"
+            );
+        }
+    }
+}

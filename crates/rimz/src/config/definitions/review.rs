@@ -49,7 +49,7 @@ impl EffectiveGrants {
         }
     }
 
-    fn of(profile: &ResolvedProfile, machine: Isolation) -> Self {
+    pub(in crate::config) fn of(profile: &ResolvedProfile, machine: Isolation) -> Self {
         let permission = LaunchPermissionArgs::of_kind(&profile.kind);
         let resolved = permission.resolve_mode(profile.launch.mode);
         let mode = resolved
@@ -117,7 +117,39 @@ impl EffectiveGrants {
         .collect()
     }
 
-    fn summary(by_kind: &BTreeMap<String, ResolvedProfile>, machine: Isolation) -> Self {
+    pub(in crate::config) fn of_agent_cell(
+        cell: &crate::harness::spec::AgentCell,
+        machine: Isolation,
+    ) -> Self {
+        let permission = LaunchPermissionArgs::of_kind(&cell.kind);
+        let resolved = permission.resolve_mode(cell.launch.mode);
+        let mode = resolved
+            .map(|mode| permission.transport_mode(mode))
+            .unwrap_or(PermissionMode::Ask);
+        let recorded_mode = resolved.unwrap_or(PermissionMode::Ask);
+        Self {
+            kind: cell.kind.clone(),
+            mode,
+            recorded_mode,
+            isolation: cell
+                .launch
+                .isolation
+                .or(cell.isolation_default)
+                .unwrap_or(machine),
+            tools: None,
+            allowed_tools: cell
+                .allowed_tools
+                .iter()
+                .flatten()
+                .map(ToString::to_string)
+                .collect(),
+        }
+    }
+
+    pub(in crate::config) fn summary(
+        by_kind: &BTreeMap<String, ResolvedProfile>,
+        machine: Isolation,
+    ) -> Self {
         let mut grants = by_kind.values().map(|profile| Self::of(profile, machine));
         let Some(first) = grants.next() else {
             return Self::unset(machine, &AgentKind::new_unchecked("inherit"));

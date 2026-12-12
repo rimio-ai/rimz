@@ -54,6 +54,7 @@ mod theme;
 mod throttle;
 pub mod tiers;
 mod tool_rules;
+pub(crate) mod trust_review;
 mod web;
 mod worktree;
 
@@ -884,12 +885,34 @@ impl MachineConfig {
         )
     }
 
+    pub(in crate::config) fn load_lenient_with_sources_from(
+        config_path: &Path,
+        agents_home: &Path,
+    ) -> (Self, AgentSpecSources) {
+        let env = crate::agents::ambient_env();
+        Self::load_lenient_with_sources_in_view(
+            config_path,
+            agents_home,
+            &env,
+            Isolation::process_in_mount_view(),
+        )
+    }
+
     fn load_lenient_from_in_view(
         config_path: &Path,
         agents_home: &Path,
         env: &BTreeMap<String, String>,
         in_mount_view: bool,
     ) -> Self {
+        Self::load_lenient_with_sources_in_view(config_path, agents_home, env, in_mount_view).0
+    }
+
+    fn load_lenient_with_sources_in_view(
+        config_path: &Path,
+        agents_home: &Path,
+        env: &BTreeMap<String, String>,
+        in_mount_view: bool,
+    ) -> (Self, AgentSpecSources) {
         #[cfg(feature = "testkit")]
         record_machine_config_load("lenient");
         let files = MachineConfigFiles::from_paths(config_path, agents_home);
@@ -920,10 +943,11 @@ impl MachineConfig {
         notices.add_loop_warnings(&loop_path, &loop_.value);
         let mut config = Self::assemble(core.value, theme.value, loop_.value);
         config.sanitize_notifications_lenient(files.core_path());
-        config.load_definitions(agents_home, config_path, env, in_mount_view, &mut notices);
+        let sources =
+            config.load_definitions(agents_home, config_path, env, in_mount_view, &mut notices);
         notices.add_key_bindings(&config);
         config.notices = notices;
-        config
+        (config, sources)
     }
 
     pub fn parse_text(path: &Path, text: &str, agents_home: &Path) -> Result<Self> {
