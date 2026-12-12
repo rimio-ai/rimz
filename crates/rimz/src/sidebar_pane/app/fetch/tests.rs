@@ -904,7 +904,7 @@ fn concurrent_settled_hidden_threads_never_acquire_views() {
             thread.backstops >= 1,
             "every hidden consumer timed out after settling"
         );
-        assert_eq!(thread.publication_wakes, 5);
+        assert_eq!(thread.publication_wakes, 0);
         assert_eq!(thread.views_locks, 0);
         assert!(thread.record_loads <= report.generations);
     }
@@ -915,6 +915,15 @@ fn concurrent_settled_hidden_threads_never_acquire_views() {
     assert_eq!(report.watched.publication_wakes, 5);
     assert_eq!(report.paint_latency.len(), 5);
     assert!(report.watched.paints >= 5);
+    assert!(
+        report.reveal_latency < Duration::from_millis(500),
+        "publication-only reveal painted without waiting for the idle pass: {:?}",
+        report.reveal_latency
+    );
+    assert_eq!(
+        report.reveal_publication_wakes, 1,
+        "publication-only reveal woke on Wakeup::Snapshot"
+    );
 }
 
 #[test]
@@ -1746,6 +1755,7 @@ fn sink_for_pane(
 ) -> (ResultSink, Replay) {
     let subscriber = Subscriber {
         mirror_offer: Arc::default(),
+        deferred_revision: Arc::default(),
         instance_id: SidebarInstanceId::new(),
         own_pane,
         tick_seconds: 1,
@@ -3511,10 +3521,22 @@ fn subscriber(
     tick_seconds: u64,
     wake: SyncSender<Wakeup>,
 ) -> (Subscriber, Replay) {
+    subscriber_for_mux(fixture, MuxName::Zellij, id, own, tick_seconds, wake)
+}
+
+fn subscriber_for_mux(
+    fixture: &FetchFixture,
+    mux: MuxName,
+    id: &str,
+    own: &str,
+    tick_seconds: u64,
+    wake: SyncSender<Wakeup>,
+) -> (Subscriber, Replay) {
     let subscriber = Subscriber {
         mirror_offer: Arc::default(),
+        deferred_revision: Arc::default(),
         instance_id: SidebarInstanceId::parse(&format!("sb_{id:0>32}")).unwrap(),
-        own_pane: PaneId::from_parts(MuxName::Zellij, own),
+        own_pane: PaneId::from_parts(mux, own),
         tick_seconds,
         completion: Arc::default(),
         wake,
@@ -5295,4 +5317,852 @@ fn approve_asks_uses_worker_clock_not_wall_clock() {
         [crate::ids::AskId::parse("ask_00000000000000a3").unwrap()],
         "advancing the worker clock past 5 minutes makes the ask due"
     );
+}
+
+fn three_tab_frame(
+    mux: MuxName,
+    extra_sibling_in_tab1: bool,
+    omit_sibling_in_tab1: bool,
+    omit_sidebar_1: bool,
+) -> PaneFrame {
+    let pane_for = |raw: &str, tab: &str| crate::pane::PaneRef {
+        pane_id: PaneId::from_parts(mux, raw),
+        ..pane(raw, tab)
+    };
+    let sidebar = |raw: &str, tab: &str| crate::pane::PaneRef {
+        command: Some(crate::pane::SIDEBAR_CHROME_TITLE.to_owned()),
+        ..pane_for(raw, tab)
+    };
+    let mut panes = vec![
+        sidebar("sidebar_0", "tab_0"),
+        pane_for("terminal_0", "tab_0"),
+        sidebar("sidebar_2", "tab_2"),
+        pane_for("terminal_2", "tab_2"),
+    ];
+    if !omit_sidebar_1 {
+        panes.push(sidebar("sidebar_1", "tab_1"));
+    }
+    if !omit_sibling_in_tab1 {
+        panes.push(pane_for("terminal_1", "tab_1"));
+    }
+    if extra_sibling_in_tab1 {
+        panes.push(pane_for("terminal_1b", "tab_1"));
+    }
+    let mut frame = crate::sidebar::frame::assemble_frame(panes, 1_000, "rimz-test");
+    frame.viewed_panes = vec![PaneId::from_parts(mux, "terminal_0")];
+    frame
+}
+
+fn fold_with_frame(
+    workspace_id: &crate::WorkspaceId,
+    frame: Arc<PaneFrame>,
+    viewed_panes: Vec<PaneId>,
+) -> Arc<WorkspaceFold> {
+    let mut snapshot = SidebarSnapshot::build(
+        workspace_id.clone(),
+        Vec::new(),
+        jiff::Timestamp::UNIX_EPOCH,
+    );
+    snapshot.viewed_panes = viewed_panes;
+    Arc::new(WorkspaceFold {
+        sampled_at: Instant::now(),
+        workspace: WorkspaceSnapshot(snapshot),
+        frame: Some(frame),
+    })
+}
+
+fn drain_wakes(rx: &std::sync::mpsc::Receiver<Wakeup>) -> Vec<Wakeup> {
+    std::iter::from_fn(|| rx.try_recv().ok()).collect()
+}
+
+#[test]
+fn publish_skips_snapshot_wake_for_declared_hidden_member_on_unchanged_or_metrics_only_frame() {
+    for mux in [MuxName::Zellij, MuxName::Tmux] {
+        let fixture = FetchFixture::new();
+        let (declared_tx, declared_rx) = wake_channel();
+        let (undeclared_tx, undeclared_rx) = wake_channel();
+        let (declared, _) = subscriber_for_mux(&fixture, mux, "1", "sidebar_1", 1, declared_tx);
+        let (undeclared, _) = subscriber_for_mux(&fixture, mux, "2", "sidebar_2", 1, undeclared_tx);
+        let declared_rev = declared.deferred_revision.clone();
+        let declared_completion = declared.completion.clone();
+        let subscribers = Subscribers::default();
+        subscribe(&subscribers, declared);
+        subscribe(&subscribers, undeclared);
+        let mut sink = ResultSink::shared(subscribers, fixture.host_data.clone());
+        let views = fixture.host_data.lock().unwrap().views.clone();
+
+        let base_frame = Arc::new(three_tab_frame(mux, false, false, false));
+        let tab0_viewed = vec![PaneId::from_parts(mux, "terminal_0")];
+        sink.publish(Ok((
+            fold_with_frame(
+                &fixture.workspace_id,
+                Arc::clone(&base_frame),
+                tab0_viewed.clone(),
+            ),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(drain_wakes(&declared_rx), vec![Wakeup::Snapshot], "{mux:?}");
+        assert_eq!(
+            drain_wakes(&undeclared_rx),
+            vec![Wakeup::Snapshot],
+            "{mux:?}"
+        );
+        declared_completion.store(false, Ordering::SeqCst);
+        let seed_revision = views.read().revision;
+        declared_rev.store(seed_revision, Ordering::SeqCst);
+
+        sink.publish(Ok((
+            fold_with_frame(
+                &fixture.workspace_id,
+                Arc::clone(&base_frame),
+                tab0_viewed.clone(),
+            ),
+            FetchPhase::Interim,
+            SnapshotSource::Cached,
+        )));
+        assert_eq!(
+            drain_wakes(&declared_rx),
+            Vec::<Wakeup>::new(),
+            "{mux:?}: interim same-frame"
+        );
+        assert_eq!(
+            declared_rev.load(Ordering::SeqCst),
+            seed_revision + 1,
+            "{mux:?}: skip advances declaration"
+        );
+        assert!(!declared_completion.load(Ordering::Acquire), "{mux:?}");
+        assert_eq!(
+            drain_wakes(&undeclared_rx),
+            vec![Wakeup::Snapshot],
+            "{mux:?}"
+        );
+
+        sink.publish(Ok((
+            fold_with_frame(
+                &fixture.workspace_id,
+                Arc::clone(&base_frame),
+                tab0_viewed.clone(),
+            ),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(
+            drain_wakes(&declared_rx),
+            Vec::<Wakeup>::new(),
+            "{mux:?}: final same-frame"
+        );
+        assert_eq!(
+            declared_rev.load(Ordering::SeqCst),
+            seed_revision + 2,
+            "{mux:?}: chained skip advances declaration"
+        );
+        assert!(
+            declared_completion.swap(false, Ordering::Acquire),
+            "{mux:?}"
+        );
+        assert_eq!(
+            drain_wakes(&undeclared_rx),
+            vec![Wakeup::Snapshot],
+            "{mux:?}"
+        );
+
+        let mut metrics_frame = (*base_frame).clone();
+        metrics_frame.tabs[0].panes[1].metrics.cpu_pct = Some(42);
+        sink.publish(Ok((
+            fold_with_frame(
+                &fixture.workspace_id,
+                Arc::new(metrics_frame),
+                tab0_viewed.clone(),
+            ),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(
+            drain_wakes(&declared_rx),
+            Vec::<Wakeup>::new(),
+            "{mux:?}: metrics-only frame"
+        );
+        assert_eq!(
+            declared_rev.load(Ordering::SeqCst),
+            seed_revision + 3,
+            "{mux:?}"
+        );
+        assert!(
+            declared_completion.swap(false, Ordering::Acquire),
+            "{mux:?}"
+        );
+        assert_eq!(
+            drain_wakes(&undeclared_rx),
+            vec![Wakeup::Snapshot],
+            "{mux:?}"
+        );
+
+        let mut presence_frame = (*base_frame).clone();
+        presence_frame.presence = Some(crate::store::snapshot::PresenceSample {
+            human_clients: 1,
+            last_input_ms: Some(2_000),
+            client_input_ms: Default::default(),
+            client_views: Vec::new(),
+            sampled_at_ms: 2_000,
+        });
+        sink.publish(Ok((
+            fold_with_frame(&fixture.workspace_id, Arc::new(presence_frame), tab0_viewed),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(
+            drain_wakes(&declared_rx),
+            Vec::<Wakeup>::new(),
+            "{mux:?}: presence-only frame"
+        );
+        assert_eq!(
+            declared_rev.load(Ordering::SeqCst),
+            seed_revision + 4,
+            "{mux:?}"
+        );
+        assert!(
+            declared_completion.swap(false, Ordering::Acquire),
+            "{mux:?}"
+        );
+        assert_eq!(
+            drain_wakes(&undeclared_rx),
+            vec![Wakeup::Snapshot],
+            "{mux:?}"
+        );
+
+        let tab2_viewed = vec![PaneId::from_parts(mux, "terminal_2")];
+        sink.publish(Ok((
+            fold_with_frame(&fixture.workspace_id, Arc::clone(&base_frame), tab2_viewed),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(
+            drain_wakes(&declared_rx),
+            Vec::<Wakeup>::new(),
+            "{mux:?}: unrelated tab viewed"
+        );
+        assert_eq!(
+            declared_rev.load(Ordering::SeqCst),
+            seed_revision + 5,
+            "{mux:?}"
+        );
+        assert!(
+            declared_completion.swap(false, Ordering::Acquire),
+            "{mux:?}"
+        );
+        assert_eq!(
+            drain_wakes(&undeclared_rx),
+            vec![Wakeup::Snapshot],
+            "{mux:?}"
+        );
+
+        sink.notify(
+            &fixture.workspace_id,
+            "rimz-test",
+            SidebarEvent::Notify {
+                title: "done".into(),
+                body: "ready".into(),
+                panes: vec![PaneId::from_parts(mux, "terminal_1")],
+                recheck_unread: false,
+                notification_kind: None,
+            },
+        );
+        let wakes = drain_wakes(&declared_rx);
+        assert_eq!(wakes.len(), 1, "{mux:?}: expected notify wake: {wakes:?}");
+        assert!(matches!(wakes[0], Wakeup::Event(_)), "{mux:?}: {wakes:?}");
+    }
+}
+
+#[test]
+fn publish_wakes_declared_hidden_member_on_failure_own_view_change_reveal_or_binding() {
+    for mux in [MuxName::Zellij, MuxName::Tmux] {
+        for case in [
+            "failure",
+            "sibling_added",
+            "sibling_removed",
+            "own_pane_unlisted",
+            "viewed_own_working",
+            "viewed_own_sidebar",
+            "mapped",
+            "resolved",
+        ] {
+            let fixture = FetchFixture::new();
+            let (declared_tx, declared_rx) = wake_channel();
+            let (declared, _) = subscriber_for_mux(&fixture, mux, "1", "sidebar_1", 1, declared_tx);
+            let declared_rev = declared.deferred_revision.clone();
+            let own_pane = declared.own_pane.clone();
+            let subscribers = Subscribers::default();
+            subscribe(&subscribers, declared);
+            let mut sink = ResultSink::shared(subscribers, fixture.host_data.clone());
+            let views = fixture.host_data.lock().unwrap().views.clone();
+
+            let base_frame = Arc::new(three_tab_frame(mux, false, false, false));
+            let tab0_viewed = vec![PaneId::from_parts(mux, "terminal_0")];
+            sink.publish(Ok((
+                fold_with_frame(
+                    &fixture.workspace_id,
+                    Arc::clone(&base_frame),
+                    tab0_viewed.clone(),
+                ),
+                FetchPhase::Final,
+                SnapshotSource::Produced,
+            )));
+            assert_eq!(
+                drain_wakes(&declared_rx),
+                vec![Wakeup::Snapshot],
+                "{mux:?}, {case}"
+            );
+            declared_rev.store(views.read().revision, Ordering::SeqCst);
+
+            match case {
+                "failure" => {
+                    sink.publish(Err("offline".into()));
+                }
+                "sibling_added" => {
+                    sink.publish(Ok((
+                        fold_with_frame(
+                            &fixture.workspace_id,
+                            Arc::new(three_tab_frame(mux, true, false, false)),
+                            tab0_viewed,
+                        ),
+                        FetchPhase::Final,
+                        SnapshotSource::Produced,
+                    )));
+                }
+                "sibling_removed" => {
+                    sink.publish(Ok((
+                        fold_with_frame(
+                            &fixture.workspace_id,
+                            Arc::new(three_tab_frame(mux, false, true, false)),
+                            tab0_viewed,
+                        ),
+                        FetchPhase::Final,
+                        SnapshotSource::Produced,
+                    )));
+                }
+                "own_pane_unlisted" => {
+                    sink.publish(Ok((
+                        fold_with_frame(
+                            &fixture.workspace_id,
+                            Arc::new(three_tab_frame(mux, false, false, true)),
+                            tab0_viewed,
+                        ),
+                        FetchPhase::Final,
+                        SnapshotSource::Produced,
+                    )));
+                }
+                "viewed_own_working" => {
+                    sink.publish(Ok((
+                        fold_with_frame(
+                            &fixture.workspace_id,
+                            Arc::clone(&base_frame),
+                            vec![PaneId::from_parts(mux, "terminal_1")],
+                        ),
+                        FetchPhase::Final,
+                        SnapshotSource::Produced,
+                    )));
+                }
+                "viewed_own_sidebar" => {
+                    sink.publish(Ok((
+                        fold_with_frame(
+                            &fixture.workspace_id,
+                            Arc::clone(&base_frame),
+                            vec![own_pane.clone()],
+                        ),
+                        FetchPhase::Final,
+                        SnapshotSource::Produced,
+                    )));
+                }
+                "mapped" => {
+                    views.lock().presentation(&own_pane, Instant::now(), true);
+                    sink.publish(Ok((
+                        fold_with_frame(
+                            &fixture.workspace_id,
+                            Arc::clone(&base_frame),
+                            tab0_viewed,
+                        ),
+                        FetchPhase::Final,
+                        SnapshotSource::Produced,
+                    )));
+                }
+                "resolved" => {
+                    let mut resolved_frame = (*base_frame).clone();
+                    resolved_frame.client_view_fresh = true;
+                    resolved_frame.client_views = vec![crate::pane::ClientPaneView {
+                        client_id: match mux {
+                            MuxName::Zellij => crate::ids::MuxClientId::Zellij(7),
+                            MuxName::Tmux => crate::ids::MuxClientId::Tmux("client-7".into()),
+                        },
+                        pane_id: own_pane.clone(),
+                    }];
+                    sink.publish(Ok((
+                        fold_with_frame(
+                            &fixture.workspace_id,
+                            Arc::new(resolved_frame),
+                            tab0_viewed,
+                        ),
+                        FetchPhase::Final,
+                        SnapshotSource::Produced,
+                    )));
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                drain_wakes(&declared_rx),
+                vec![Wakeup::Snapshot],
+                "{mux:?}, {case}: declared member must wake"
+            );
+        }
+    }
+}
+
+#[test]
+fn publish_wakes_mid_cycle_declared_subscriber_after_missed_own_view_change_on_same_frame() {
+    for mux in [MuxName::Zellij, MuxName::Tmux] {
+        let fixture = FetchFixture::new();
+        let (existing_tx, existing_rx) = wake_channel();
+        let (existing, _) = subscriber_for_mux(&fixture, mux, "2", "sidebar_2", 1, existing_tx);
+        let subscribers = Subscribers::default();
+        subscribe(&subscribers, existing);
+        let mut sink = ResultSink::shared(subscribers.clone(), fixture.host_data.clone());
+        let views = fixture.host_data.lock().unwrap().views.clone();
+
+        let base_frame = Arc::new(three_tab_frame(mux, false, false, false));
+        let tab0_viewed = vec![PaneId::from_parts(mux, "terminal_0")];
+        sink.publish(Ok((
+            fold_with_frame(&fixture.workspace_id, base_frame, tab0_viewed.clone()),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(drain_wakes(&existing_rx), vec![Wakeup::Snapshot], "{mux:?}");
+        let seed_revision = views.read().revision;
+
+        sink.begin_cycle();
+        let (newcomer_tx, newcomer_rx) = wake_channel();
+        let (newcomer, _) = subscriber_for_mux(&fixture, mux, "1", "sidebar_1", 1, newcomer_tx);
+        let newcomer_rev = newcomer.deferred_revision.clone();
+        subscribe(&subscribers, newcomer);
+        newcomer_rev.store(seed_revision, Ordering::SeqCst);
+
+        let dropped_frame = Arc::new(three_tab_frame(mux, false, true, false));
+        sink.publish(Ok((
+            fold_with_frame(
+                &fixture.workspace_id,
+                Arc::clone(&dropped_frame),
+                tab0_viewed.clone(),
+            ),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(
+            drain_wakes(&newcomer_rx),
+            Vec::<Wakeup>::new(),
+            "{mux:?}: mid-cycle arrival gets no wake from in-flight cycle"
+        );
+
+        sink.begin_cycle();
+        sink.publish(Ok((
+            fold_with_frame(&fixture.workspace_id, dropped_frame, tab0_viewed),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(
+            drain_wakes(&newcomer_rx),
+            vec![Wakeup::Snapshot],
+            "{mux:?}: newcomer must wake on next cycle same-frame publish"
+        );
+    }
+}
+
+#[test]
+fn publish_wakes_mid_cycle_declared_subscriber_after_missed_own_view_change_on_replaced_frame() {
+    for mux in [MuxName::Zellij, MuxName::Tmux] {
+        let fixture = FetchFixture::new();
+        let (existing_tx, existing_rx) = wake_channel();
+        let (existing, _) = subscriber_for_mux(&fixture, mux, "2", "sidebar_2", 1, existing_tx);
+        let subscribers = Subscribers::default();
+        subscribe(&subscribers, existing);
+        let mut sink = ResultSink::shared(subscribers.clone(), fixture.host_data.clone());
+        let views = fixture.host_data.lock().unwrap().views.clone();
+
+        let base_frame = Arc::new(three_tab_frame(mux, false, false, false));
+        let tab0_viewed = vec![PaneId::from_parts(mux, "terminal_0")];
+        sink.publish(Ok((
+            fold_with_frame(&fixture.workspace_id, base_frame, tab0_viewed.clone()),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(drain_wakes(&existing_rx), vec![Wakeup::Snapshot], "{mux:?}");
+        let seed_revision = views.read().revision;
+
+        sink.begin_cycle();
+        let (newcomer_tx, newcomer_rx) = wake_channel();
+        let (newcomer, _) = subscriber_for_mux(&fixture, mux, "1", "sidebar_1", 1, newcomer_tx);
+        let newcomer_rev = newcomer.deferred_revision.clone();
+        subscribe(&subscribers, newcomer);
+        newcomer_rev.store(seed_revision, Ordering::SeqCst);
+
+        let dropped_frame = Arc::new(three_tab_frame(mux, false, true, false));
+        sink.publish(Ok((
+            fold_with_frame(
+                &fixture.workspace_id,
+                Arc::clone(&dropped_frame),
+                tab0_viewed.clone(),
+            ),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(
+            drain_wakes(&newcomer_rx),
+            Vec::<Wakeup>::new(),
+            "{mux:?}: mid-cycle arrival gets no wake from in-flight cycle"
+        );
+
+        sink.begin_cycle();
+        let mut replaced_frame = (*dropped_frame).clone();
+        replaced_frame.tabs[0].panes[1].metrics.cpu_pct = Some(42);
+        sink.publish(Ok((
+            fold_with_frame(&fixture.workspace_id, Arc::new(replaced_frame), tab0_viewed),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(
+            drain_wakes(&newcomer_rx),
+            vec![Wakeup::Snapshot],
+            "{mux:?}: newcomer must wake on next cycle replaced-frame publish"
+        );
+    }
+}
+
+#[test]
+fn publish_wakes_declared_member_after_views_restore_republish() {
+    for mux in [MuxName::Zellij, MuxName::Tmux] {
+        let fixture = FetchFixture::new();
+        let (declared_tx, declared_rx) = wake_channel();
+        let (declared, _) = subscriber_for_mux(&fixture, mux, "1", "sidebar_1", 1, declared_tx);
+        let declared_rev = declared.deferred_revision.clone();
+        let subscribers = Subscribers::default();
+        subscribe(&subscribers, declared);
+        let mut sink = ResultSink::shared(subscribers, fixture.host_data.clone());
+        let views = fixture.host_data.lock().unwrap().views.clone();
+
+        let base_frame = Arc::new(three_tab_frame(mux, false, false, false));
+        let tab0_viewed = vec![PaneId::from_parts(mux, "terminal_0")];
+        let terminal_1 = PaneId::from_parts(mux, "terminal_1");
+        let fold_with_row = || {
+            let row_pane = crate::pane::PaneRef {
+                pane_id: terminal_1.clone(),
+                ..pane("terminal_1", "tab_1")
+            };
+            let mut snapshot = crate::sidebar_pane::app::fixtures::snapshot_with_panes(
+                &fixture.workspace_id,
+                vec![row_pane],
+            );
+            snapshot.viewed_panes = tab0_viewed.clone();
+            Arc::new(WorkspaceFold {
+                sampled_at: Instant::now(),
+                workspace: WorkspaceSnapshot(snapshot),
+                frame: Some(Arc::clone(&base_frame)),
+            })
+        };
+
+        sink.publish(Ok((
+            fold_with_row(),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(drain_wakes(&declared_rx), vec![Wakeup::Snapshot], "{mux:?}");
+
+        assert!(
+            views
+                .lock()
+                .depart(std::slice::from_ref(&terminal_1), Instant::now()),
+            "{mux:?}"
+        );
+        assert!(
+            views
+                .read()
+                .fold
+                .as_ref()
+                .unwrap()
+                .workspace
+                .snapshot()
+                .row_owning_pane(&terminal_1)
+                .is_none(),
+            "{mux:?}"
+        );
+        let departed_revision = views.read().revision;
+        declared_rev.store(departed_revision, Ordering::SeqCst);
+
+        assert!(views.lock().restore(&terminal_1), "{mux:?}");
+        assert!(
+            views
+                .read()
+                .fold
+                .as_ref()
+                .unwrap()
+                .workspace
+                .snapshot()
+                .row_owning_pane(&terminal_1)
+                .is_some(),
+            "{mux:?}"
+        );
+
+        sink.publish(Ok((
+            fold_with_row(),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(
+            drain_wakes(&declared_rx),
+            vec![Wakeup::Snapshot],
+            "{mux:?}: declared member must wake after Views::restore republish"
+        );
+    }
+}
+
+#[test]
+fn set_deferred_revision_does_not_regress_publisher_advance() {
+    let shared = Arc::new(AtomicU64::new(0));
+    let handle = FetchHandle::new(std::sync::mpsc::channel().0, Arc::default())
+        .with_deferred_revision(shared.clone());
+
+    handle.set_deferred_revision(Some(4));
+    assert_eq!(handle.deferred_revision(), Some(4));
+
+    assert_eq!(
+        shared.compare_exchange(4, 5, Ordering::SeqCst, Ordering::SeqCst),
+        Ok(4)
+    );
+    handle.set_deferred_revision(Some(4));
+    assert_eq!(handle.deferred_revision(), Some(5));
+
+    handle.set_deferred_revision(None);
+    assert_eq!(handle.deferred_revision(), None);
+}
+
+#[test]
+fn publish_skips_when_pane_already_declared_published_revision_but_wakes_on_reveal() {
+    for mux in [MuxName::Zellij, MuxName::Tmux] {
+        let fixture = FetchFixture::new();
+        let (rx_tx, rx) = wake_channel();
+        let (declared, _) = subscriber_for_mux(&fixture, mux, "1", "sidebar_1", 1, rx_tx);
+        let pane = declared.own_pane.clone();
+        let declared_rev = declared.deferred_revision.clone();
+        let subscribers = Subscribers::default();
+        subscribe(&subscribers, declared);
+        let mut sink = ResultSink::shared(subscribers, fixture.host_data.clone());
+        let views = fixture.host_data.lock().unwrap().views.clone();
+
+        let base_frame = Arc::new(three_tab_frame(mux, false, false, false));
+        let tab0_viewed = vec![PaneId::from_parts(mux, "terminal_0")];
+
+        sink.begin_cycle();
+        sink.publish(Ok((
+            fold_with_frame(
+                &fixture.workspace_id,
+                Arc::clone(&base_frame),
+                tab0_viewed.clone(),
+            ),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(drain_wakes(&rx), vec![Wakeup::Snapshot], "{mux:?}");
+        let rev1 = views.read().revision;
+
+        declared_rev.store(rev1 + 1, Ordering::SeqCst);
+        let mut metrics_frame = three_tab_frame(mux, false, false, false);
+        metrics_frame.tabs[0].panes[1].metrics.cpu_pct = Some(25);
+        sink.publish(Ok((
+            fold_with_frame(
+                &fixture.workspace_id,
+                Arc::new(metrics_frame),
+                tab0_viewed.clone(),
+            ),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(
+            drain_wakes(&rx),
+            Vec::<Wakeup>::new(),
+            "{mux:?}: pane that already deferred the published revision on a concurrent pass skips wake"
+        );
+        let rev2 = views.read().revision;
+        assert_eq!(rev2, rev1 + 1, "{mux:?}");
+        assert_eq!(declared_rev.load(Ordering::SeqCst), rev2, "{mux:?}");
+
+        declared_rev.store(rev2 + 1, Ordering::SeqCst);
+        let mut reveal_frame = three_tab_frame(mux, false, false, false);
+        reveal_frame.viewed_panes = vec![pane.clone()];
+        sink.publish(Ok((
+            fold_with_frame(
+                &fixture.workspace_id,
+                Arc::new(reveal_frame),
+                vec![pane.clone()],
+            ),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(
+            drain_wakes(&rx),
+            vec![Wakeup::Snapshot],
+            "{mux:?}: reveal still wakes even if declaration already reached published revision"
+        );
+    }
+}
+
+#[test]
+fn publish_wakes_member_when_stale_memo_matches_current_view_after_viewed_change() {
+    for mux in [MuxName::Zellij, MuxName::Tmux] {
+        let fixture = FetchFixture::new();
+        let (tx, rx) = wake_channel();
+        let (member, _) = subscriber_for_mux(&fixture, mux, "1", "sidebar_1", 1, tx);
+        let member_rev = member.deferred_revision.clone();
+        let subscribers = Subscribers::default();
+        subscribe(&subscribers, member);
+        let mut sink = ResultSink::shared(subscribers, fixture.host_data.clone());
+        let views = fixture.host_data.lock().unwrap().views.clone();
+
+        let tab0_viewed = vec![PaneId::from_parts(mux, "terminal_0")];
+        let tab1_viewed = vec![PaneId::from_parts(mux, "terminal_1")];
+
+        let seed_frame = Arc::new(three_tab_frame(mux, false, false, false));
+        sink.publish(Ok((
+            fold_with_frame(&fixture.workspace_id, seed_frame, tab0_viewed.clone()),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(drain_wakes(&rx), vec![Wakeup::Snapshot], "{mux:?}: seed");
+        let seed_rev = views.read().revision;
+        member_rev.store(seed_rev, Ordering::SeqCst);
+
+        let mut frame_a = three_tab_frame(mux, false, false, false);
+        frame_a.tabs[0].panes[1].metrics.cpu_pct = Some(11);
+        let frame_a = Arc::new(frame_a);
+        sink.publish(Ok((
+            fold_with_frame(
+                &fixture.workspace_id,
+                Arc::clone(&frame_a),
+                tab0_viewed.clone(),
+            ),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(
+            drain_wakes(&rx),
+            Vec::<Wakeup>::new(),
+            "{mux:?}: frame A leaves member hidden with view X"
+        );
+
+        let mut frame_b = three_tab_frame(mux, true, false, false);
+        frame_b.viewed_panes = tab1_viewed.clone();
+        let frame_b = Arc::new(frame_b);
+        sink.publish(Ok((
+            fold_with_frame(&fixture.workspace_id, frame_b, tab1_viewed),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(
+            drain_wakes(&rx),
+            vec![Wakeup::Snapshot],
+            "{mux:?}: frame B wakes member while tab is viewed with view Y"
+        );
+        let rev_b = views.read().revision;
+        member_rev.store(rev_b, Ordering::SeqCst);
+
+        let frame_c = Arc::new(three_tab_frame(mux, false, false, false));
+        sink.publish(Ok((
+            fold_with_frame(&fixture.workspace_id, frame_c, tab0_viewed),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(
+            drain_wakes(&rx),
+            vec![Wakeup::Snapshot],
+            "{mux:?}: frame C must wake member when hidden view returns from Y to stale memo X"
+        );
+        assert_eq!(
+            member_rev.load(Ordering::SeqCst),
+            rev_b,
+            "{mux:?}: woken frame C must not advance declaration"
+        );
+    }
+}
+
+#[test]
+fn publish_skips_member_across_three_replaced_frames_with_equal_own_view() {
+    for mux in [MuxName::Zellij, MuxName::Tmux] {
+        let fixture = FetchFixture::new();
+        let (tx, rx) = wake_channel();
+        let (member, _) = subscriber_for_mux(&fixture, mux, "1", "sidebar_1", 1, tx);
+        let member_id = member.instance_id.clone();
+        let member_rev = member.deferred_revision.clone();
+        let subscribers = Subscribers::default();
+        subscribe(&subscribers, member);
+        let mut sink = ResultSink::shared(subscribers.clone(), fixture.host_data.clone());
+        let views = fixture.host_data.lock().unwrap().views.clone();
+
+        let tab0_viewed = vec![PaneId::from_parts(mux, "terminal_0")];
+        let seed_frame = Arc::new(three_tab_frame(mux, false, false, false));
+        sink.publish(Ok((
+            fold_with_frame(
+                &fixture.workspace_id,
+                Arc::clone(&seed_frame),
+                tab0_viewed.clone(),
+            ),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(drain_wakes(&rx), vec![Wakeup::Snapshot], "{mux:?}: seed");
+        let seed_rev = views.read().revision;
+        member_rev.store(seed_rev, Ordering::SeqCst);
+
+        sink.begin_cycle();
+        sink.publish(Ok((
+            fold_with_frame(&fixture.workspace_id, seed_frame, tab0_viewed.clone()),
+            FetchPhase::Final,
+            SnapshotSource::Produced,
+        )));
+        assert_eq!(
+            drain_wakes(&rx),
+            Vec::<Wakeup>::new(),
+            "{mux:?}: same-frame publication skips"
+        );
+        let base_rev = views.read().revision;
+        assert_eq!(member_rev.load(Ordering::SeqCst), base_rev, "{mux:?}");
+
+        for step in 1..=3_u64 {
+            let mut frame = three_tab_frame(mux, false, false, false);
+            frame.tabs[0].panes[1].metrics.cpu_pct = Some(step as u16 * 10);
+            let frame = Arc::new(frame);
+            sink.begin_cycle();
+            sink.publish(Ok((
+                fold_with_frame(
+                    &fixture.workspace_id,
+                    Arc::clone(&frame),
+                    tab0_viewed.clone(),
+                ),
+                FetchPhase::Final,
+                SnapshotSource::Produced,
+            )));
+            assert_eq!(
+                drain_wakes(&rx),
+                Vec::<Wakeup>::new(),
+                "{mux:?}: replaced frame {step} skips"
+            );
+            assert_eq!(
+                member_rev.load(Ordering::SeqCst),
+                base_rev + step,
+                "{mux:?}: replaced frame {step} advances declaration"
+            );
+        }
+
+        subscribers.lock().unwrap().remove(member_id.as_str());
+        sink.begin_cycle();
+        assert!(
+            !sink.own_views.contains_key(&member_id),
+            "{mux:?}: begin_cycle drops memo for departed subscriber"
+        );
+    }
 }

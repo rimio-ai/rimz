@@ -255,6 +255,7 @@ fn heavy_lane_panic_does_not_stop_maintenance_or_the_next_pass() {
 fn subscriber(id: &str, tick_seconds: u64) -> super::super::fetch::Subscriber {
     super::super::fetch::Subscriber {
         mirror_offer: Arc::default(),
+        deferred_revision: Arc::default(),
         instance_id: crate::SidebarInstanceId::parse(&format!("sb_{id:0>32}")).unwrap(),
         own_pane: crate::PaneId::from_parts(crate::MuxName::Zellij, format!("terminal_{id}")),
         tick_seconds,

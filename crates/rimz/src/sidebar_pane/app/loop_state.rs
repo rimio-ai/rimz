@@ -1091,21 +1091,22 @@ impl LoopState {
 
     fn drain_snapshot(&mut self, allow_defer: bool) {
         let completed = self.pane.fetch.completed();
-        let revision = {
+        let (revision, caught_up) = {
             let views = self.views.record();
             let hidden = &mut self.pane.hidden;
+            let mut unseen = views.latest.unseen(self.pane.own.revision);
+            let first = unseen.next();
+            let caught_up = first.is_none();
             if allow_defer
                 && (hidden.examined_revision != Some(views.revision)
                     || hidden.pane.as_ref() != Some(&self.pane.config.own_pane))
             {
-                let mut unseen = views.latest.unseen(self.pane.own.revision);
-                hidden.examined_revision = unseen
-                    .next()
+                hidden.examined_revision = first
                     .filter(|update| update.is_success() && unseen.all(FetchUpdate::is_success))
                     .filter(|update| hidden.preview(update, &self.pane.config.own_pane))
                     .map(|_| views.revision);
             }
-            views.revision
+            (views.revision, caught_up)
         };
         let deferred = allow_defer
             && self.pane.hidden.examined_revision == Some(revision)
@@ -1114,10 +1115,22 @@ impl LoopState {
                 &self.pane.hidden.viewed_panes,
             );
         if deferred {
+            self.pane.fetch.set_deferred_revision(Some(revision));
             if completed {
                 self.pane.last_self_close_check = self.pane.clock.now();
             }
+        } else if allow_defer
+            && caught_up
+            && self.skips_hidden(
+                self.views.mirror().own_view.as_ref(),
+                &self.views.mirror().viewed_panes,
+            )
+        {
+            self.pane.fetch.set_deferred_revision(Some(revision));
+            self.pane.hidden.examined_revision = None;
+            self.pane.own.revision = revision;
         } else {
+            self.pane.fetch.set_deferred_revision(None);
             let (pending, revision) = {
                 let views = self.views.record();
                 (views.latest.since(self.pane.own.revision), views.revision)

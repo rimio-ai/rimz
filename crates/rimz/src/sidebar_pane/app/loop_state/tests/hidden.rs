@@ -2195,6 +2195,12 @@ fn a_record_installed_ahead_of_its_generation_loads_once() {
 fn settled_hidden_failure_applies_on_scratch_without_a_views_lock() {
     for mux in [MuxName::Zellij, MuxName::Tmux] {
         let mut rig = settled_shared_hidden(mux);
+        rig.state.on_snapshot();
+        assert_eq!(
+            rig.state.pane.fetch.deferred_revision(),
+            Some(rig.views.read().revision),
+            "{mux:?}"
+        );
         rig.send(FetchUpdate::Failed {
             error: "offline".into(),
         });
@@ -2206,6 +2212,7 @@ fn settled_hidden_failure_applies_on_scratch_without_a_views_lock() {
             1
         );
         assert_eq!(counts.get(Counter::ViewsLock), 0);
+        assert_eq!(rig.state.pane.fetch.deferred_revision(), None, "{mux:?}");
     }
 }
 
@@ -2214,6 +2221,12 @@ fn settled_hidden_reveals_paint_in_the_deciding_pass_on_both_backends() {
     for mux in [MuxName::Zellij, MuxName::Tmux] {
         for cause in 0..4 {
             let mut rig = settled_shared_hidden(mux);
+            rig.state.on_snapshot();
+            assert_eq!(
+                rig.state.pane.fetch.deferred_revision(),
+                Some(rig.views.read().revision),
+                "{mux:?}, cause {cause}"
+            );
             let own = rig.state.pane.config.own_pane.clone();
             let record = rig.views.read();
             assert!(!record.mapped(&own) && !record.resolved(&own));
@@ -2267,6 +2280,11 @@ fn settled_hidden_reveals_paint_in_the_deciding_pass_on_both_backends() {
             counts.reset();
             assert!(advance_wakeup(&mut rig, wakeup), "{mux:?}, cause {cause}");
             assert!(counts.get(Counter::ViewsLock) > 0);
+            assert_eq!(
+                rig.state.pane.fetch.deferred_revision(),
+                None,
+                "{mux:?}, cause {cause}"
+            );
         }
     }
 }
@@ -2275,12 +2293,20 @@ fn settled_hidden_reveals_paint_in_the_deciding_pass_on_both_backends() {
 fn hidden_optimism_keeps_the_locked_path_on_both_backends() {
     for mux in [MuxName::Zellij, MuxName::Tmux] {
         let mut rig = settled_shared_hidden(mux);
+        rig.state.on_snapshot();
+        assert_eq!(
+            rig.state.pane.fetch.deferred_revision(),
+            Some(rig.views.read().revision),
+            "{mux:?}"
+        );
         rig.state.pane.optimistic_watch_until =
             Some(rig.state.pane.clock.now() + Duration::from_secs(1));
         let counts = host_pass::thread_counters();
         counts.reset();
         rig.state.frame_timing();
         assert!(counts.get(Counter::ViewsLock) > 0);
+        rig.state.on_snapshot();
+        assert_eq!(rig.state.pane.fetch.deferred_revision(), None, "{mux:?}");
     }
 }
 
@@ -2801,12 +2827,13 @@ impl Rig {
     ) -> FetchUpdate {
         let own = self.state.pane.config.own_pane.clone();
         let view = snapshot.own_view.as_ref().unwrap();
-        let mut panes = vec![pane(own.raw(), "tab_0")];
-        panes.extend(
-            view.working_pane_ids
-                .iter()
-                .map(|id| pane(id.raw(), "tab_0")),
-        );
+        let pane_for = |id: &PaneId| {
+            let mut entry = pane(id.raw(), "tab_0");
+            entry.pane_id = id.clone();
+            entry
+        };
+        let mut panes = vec![pane_for(&own)];
+        panes.extend(view.working_pane_ids.iter().map(pane_for));
         let frame = crate::sidebar::frame::assemble_frame(panes, 1, "rimz-test");
         FetchUpdate::Shared {
             update: Box::new(FetchUpdate::Fold {
@@ -2910,20 +2937,25 @@ fn hidden_rig() -> Rig {
 fn hidden_drain_counters_measure_retained_outcomes_and_preview_work() {
     let mut rig = hidden_rig();
     let counts = host_pass::thread_counters();
-    rig.state.pane.own.revision = rig.state.views.registry.lock().revision;
+    let revision = rig.state.views.registry.lock().revision;
+    rig.state.pane.own.revision = revision;
     counts.reset();
     rig.state.on_snapshot();
     assert_eq!(counts.get(Counter::DrainClone), 0);
     assert_eq!(counts.get(Counter::DrainPreview), 0);
+    assert_eq!(rig.state.pane.fetch.deferred_revision(), Some(revision));
     rig.lazy_fold(rig.state.views.mirror().clone(), SnapshotSource::Produced);
     assert_eq!(counts.get(Counter::DrainClone), 0);
     assert_eq!(counts.get(Counter::DrainPreview), 1);
+    assert_eq!(rig.state.pane.fetch.deferred_revision(), Some(revision + 1));
     rig.state.on_snapshot();
     assert_eq!(counts.get(Counter::DrainClone), 0);
     assert_eq!(counts.get(Counter::DrainPreview), 1);
+    assert_eq!(rig.state.pane.fetch.deferred_revision(), Some(revision + 1));
     rig.state.drain_snapshot(false);
     assert_eq!(counts.get(Counter::DrainClone), 1);
     assert_eq!(counts.get(Counter::DrainPreview), 1);
+    assert_eq!(rig.state.pane.fetch.deferred_revision(), None);
 }
 
 #[test]
@@ -3240,6 +3272,11 @@ fn changed_own_view_never_skips() {
 
 fn assert_reveal_or_changed_own_view(reveal: bool) {
     let mut rig = hidden_rig();
+    rig.state.on_snapshot();
+    assert_eq!(
+        rig.state.pane.fetch.deferred_revision(),
+        Some(rig.views.read().revision)
+    );
     let mut snapshot = rig.state.views.mirror().clone();
     snapshot.display_name = "immediate".into();
     if reveal {
@@ -3253,22 +3290,33 @@ fn assert_reveal_or_changed_own_view(reveal: bool) {
         rig.state.pane.should_exit, !reveal,
         "an observed sibling disappearing closes immediately"
     );
+    assert_eq!(rig.state.pane.fetch.deferred_revision(), None);
 }
 
 #[test]
 fn hidden_failure_always_applies() {
     let mut rig = hidden_rig();
     defer_name(&mut rig, "before failure");
+    assert_eq!(
+        rig.state.pane.fetch.deferred_revision(),
+        Some(rig.views.read().revision)
+    );
     rig.deliver(FetchUpdate::Failed {
         error: "offline".into(),
     });
     assert_eq!(rig.view().ctx().current.display_name, "before failure");
     assert_eq!(rig.view().ctx().health.failure_streak, 1);
+    assert_eq!(rig.state.pane.fetch.deferred_revision(), None);
 }
 
 #[test]
 fn hidden_health_obligation_applies() {
     let mut rig = hidden_rig();
+    rig.state.on_snapshot();
+    assert_eq!(
+        rig.state.pane.fetch.deferred_revision(),
+        Some(rig.views.read().revision)
+    );
     rig.view().ctx().health.failure_streak = 1;
     assert_hidden_obligation(rig);
 }
@@ -3276,6 +3324,11 @@ fn hidden_health_obligation_applies() {
 #[test]
 fn hidden_gate_obligation_applies() {
     let mut rig = hidden_rig();
+    rig.state.on_snapshot();
+    assert_eq!(
+        rig.state.pane.fetch.deferred_revision(),
+        Some(rig.views.read().revision)
+    );
     rig.view().ctx().gate.reject_streak = 1;
     assert_hidden_obligation(rig);
 }
@@ -3283,6 +3336,11 @@ fn hidden_gate_obligation_applies() {
 #[test]
 fn hidden_empty_confirmation_applies() {
     let mut rig = hidden_rig();
+    rig.state.on_snapshot();
+    assert_eq!(
+        rig.state.pane.fetch.deferred_revision(),
+        Some(rig.views.read().revision)
+    );
     rig.state.pane.self_close.seen_sibling = false;
     rig.state
         .pane
@@ -3547,11 +3605,17 @@ fn assert_hidden_obligation(mut rig: Rig) {
     snapshot.display_name = "obligation".into();
     rig.lazy_fold(snapshot, SnapshotSource::Produced);
     assert_eq!(rig.view().ctx().current.display_name, "obligation");
+    assert_eq!(rig.state.pane.fetch.deferred_revision(), None);
 }
 
 #[test]
 fn hidden_exit_obligation_applies() {
     let mut rig = hidden_rig();
+    rig.state.on_snapshot();
+    assert_eq!(
+        rig.state.pane.fetch.deferred_revision(),
+        Some(rig.views.read().revision)
+    );
     rig.state.pane.should_exit = true;
     assert_hidden_obligation(rig);
 }
@@ -3559,6 +3623,11 @@ fn hidden_exit_obligation_applies() {
 #[test]
 fn hidden_dwell_obligation_applies() {
     let mut rig = hidden_rig();
+    rig.state.on_snapshot();
+    assert_eq!(
+        rig.state.pane.fetch.deferred_revision(),
+        Some(rig.views.read().revision)
+    );
     rig.view().ctx().tab_read_dwell_until = Some(rig.state.pane.clock.now());
     assert_hidden_obligation(rig);
 }
@@ -3566,6 +3635,11 @@ fn hidden_dwell_obligation_applies() {
 #[test]
 fn hidden_input_focus_obligation_applies() {
     let mut rig = hidden_rig();
+    rig.state.on_snapshot();
+    assert_eq!(
+        rig.state.pane.fetch.deferred_revision(),
+        Some(rig.views.read().revision)
+    );
     rig.view().ctx().pending_input_focus = Some(rig.state.pane.config.own_pane.clone());
     assert_hidden_obligation(rig);
 }
@@ -3573,6 +3647,11 @@ fn hidden_input_focus_obligation_applies() {
 #[test]
 fn hidden_repair_obligation_applies() {
     let mut rig = hidden_rig();
+    rig.state.on_snapshot();
+    assert_eq!(
+        rig.state.pane.fetch.deferred_revision(),
+        Some(rig.views.read().revision)
+    );
     rig.state.pane.pending_focus_repair = Some(PendingFocusRepair {
         pane_id: rig.state.pane.config.own_pane.clone(),
         generation: 1,
@@ -3580,6 +3659,56 @@ fn hidden_repair_obligation_applies() {
         sent_at_ms: rig.state.pane.clock.now_ms(),
     });
     assert_hidden_obligation(rig);
+}
+
+#[test]
+fn deferring_pane_drains_unwoken_publication_on_idle_pass_on_both_backends() {
+    for mux in [MuxName::Zellij, MuxName::Tmux] {
+        let mut rig = settled_shared_hidden(mux);
+        let clock = LoopClock::play(Timestamp::now());
+        rig.state.pane.clock = clock.clone();
+        advance_wakeup(&mut rig, Wakeup::Tick);
+        let initial_revision = rig.views.read().revision;
+        assert_eq!(
+            rig.state.pane.fetch.deferred_revision(),
+            Some(initial_revision),
+            "{mux:?}"
+        );
+
+        let before_check = rig.state.pane.last_self_close_check;
+        clock.advance(Duration::from_millis(50));
+        let mut deferred = rig.state.views.mirror().clone();
+        deferred.display_name = "unwoken-deferred".into();
+        rig.send(rig.lazy_update(deferred, SnapshotSource::Produced));
+        rig.completion.store(true, Ordering::Release);
+        advance_wakeup(&mut rig, Wakeup::Tick);
+        assert_eq!(
+            rig.state.pane.fetch.deferred_revision(),
+            Some(initial_revision + 1),
+            "{mux:?}"
+        );
+        assert!(
+            rig.state.pane.last_self_close_check > before_check,
+            "{mux:?}"
+        );
+        assert_ne!(
+            rig.state.views.mirror().display_name,
+            "unwoken-deferred",
+            "{mux:?}"
+        );
+
+        let mut revealed = rig.state.views.mirror().clone();
+        revealed.display_name = "unwoken-applied".into();
+        revealed.viewed_panes = revealed.own_view.as_ref().unwrap().working_pane_ids.clone();
+        rig.send(rig.lazy_update(revealed, SnapshotSource::Produced));
+        advance_wakeup(&mut rig, Wakeup::Tick);
+        assert_eq!(rig.state.pane.fetch.deferred_revision(), None, "{mux:?}");
+        assert_eq!(
+            rig.state.views.mirror().display_name,
+            "unwoken-applied",
+            "{mux:?}"
+        );
+    }
 }
 
 fn unread_snapshot(rig: &Rig, unread: bool) -> SidebarSnapshot {

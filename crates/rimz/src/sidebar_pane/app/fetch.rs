@@ -4,7 +4,7 @@
 //! Every admitted request publishes a room fold; equal reductions apply only clocks.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -590,6 +590,7 @@ impl IdleCycleFixture {
                 key,
                 Subscriber {
                     mirror_offer: Arc::default(),
+                    deferred_revision: Arc::default(),
                     instance_id,
                     own_pane: PaneId::from_parts(
                         crate::MuxName::Zellij,
@@ -848,7 +849,8 @@ fn fixture_renderer(
         runtime.clone(),
         std::path::PathBuf::new(),
         crate::diag::DiagSink::disabled(),
-        FetchHandle::new(std::sync::mpsc::channel().0, subscriber.completion.clone()),
+        FetchHandle::new(std::sync::mpsc::channel().0, subscriber.completion.clone())
+            .with_deferred_revision(subscriber.deferred_revision.clone()),
         None,
         std::sync::mpsc::sync_channel(1).0,
         Default::default(),
@@ -1650,6 +1652,7 @@ pub(super) struct Subscriber {
     pub(super) completion: Arc<AtomicBool>,
     pub(super) wake: SyncSender<Wakeup>,
     pub(super) mirror_offer: Arc<AtomicBool>,
+    pub(super) deferred_revision: Arc<AtomicU64>,
 }
 
 /// The room's data tick: the shortest tick among `subscribers`, or `None` when none subscribes.
@@ -1666,11 +1669,17 @@ pub(super) fn room_tick<'a>(
 /// oldest subscriber first, fixing the frame witness and observation origin.
 pub(super) type Subscribers = Arc<Mutex<BTreeMap<String, Subscriber>>>;
 
+struct OwnViewMemo {
+    frame: Arc<PaneFrame>,
+    view: SidebarOwnView,
+}
+
 struct ResultSink {
     subscribers: Subscribers,
     host_data: Arc<Mutex<HostData>>,
     /// The renderers this cycle serves, taken once as it starts.
     cycle: Vec<Subscriber>,
+    own_views: HashMap<SidebarInstanceId, OwnViewMemo>,
     context: Option<Arc<FoldShared>>,
     inputs: Arc<FoldInputs>,
     #[cfg(feature = "testkit")]
@@ -1690,6 +1699,7 @@ impl ResultSink {
             subscribers,
             host_data,
             cycle: Vec::new(),
+            own_views: HashMap::new(),
             context: None,
             inputs: Arc::default(),
             #[cfg(feature = "testkit")]
@@ -1709,7 +1719,13 @@ impl ResultSink {
 
     /// Freeze completion and wake membership; later arrivals can still read room content.
     fn begin_cycle(&mut self) {
-        self.cycle = self.subscribers();
+        let subscribers = match self.subscribers.lock() {
+            Ok(subscribers) => subscribers,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        self.cycle = subscribers.values().cloned().collect();
+        self.own_views
+            .retain(|id, _| subscribers.contains_key(id.as_str()));
         self.context = None;
     }
 
@@ -1717,25 +1733,29 @@ impl ResultSink {
         self.cycle.first().map(|eldest| eldest.own_pane.clone())
     }
 
-    /// Publish content and its views record, then completion, then wake the frozen cycle members.
-    /// Returns the published final fold for post-publish host passes without cloning its content.
+    /// Publish content and its views record, then completion, then wake the frozen cycle members,
+    /// except a member that a successful publication leaves hidden with the own view it had at the
+    /// previous revision, when that member declared that revision deferred or has already examined
+    /// this one. Returns the published final fold for post-publish host passes without cloning its
+    /// content.
     fn publish(
         &mut self,
         outcome: Result<(Arc<WorkspaceFold>, FetchPhase, SnapshotSource), String>,
     ) -> Option<Arc<WorkspaceFold>> {
-        let views = self
+        let views_handle = self
             .host_data
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .views
             .clone();
         let mut published_final = None;
+        let succeeded = outcome.is_ok();
         let mut update = match outcome {
             Ok((mut fold, phase, source)) => {
                 // Compare unlocked: panes replay and paint under the views lock, and
                 // this worker is the only writer of the retained fold.
-                let prior = views.lock().fold.clone();
-                if let Some(prior) = prior {
+                let prior = views_handle.lock().fold.clone();
+                if let Some(prior) = prior.as_ref() {
                     let shared = &mut Arc::make_mut(&mut fold).workspace.0;
                     let prior = prior.workspace.snapshot();
                     reuse_shared(&mut shared.worktree_groups, &prior.worktree_groups);
@@ -1766,7 +1786,11 @@ impl ResultSink {
                 context: context.clone(),
             };
         }
-        let mut views = views.lock();
+        let mut views = views_handle.lock();
+        let prior = (succeeded && views.revision != 0)
+            .then(|| views.fold.clone())
+            .flatten()
+            .map(|fold| (views.revision, fold));
         #[cfg(feature = "testkit")]
         let published_at = self.publication.as_ref().map(|_| Instant::now());
         views.publish(update, Instant::now());
@@ -1780,8 +1804,32 @@ impl ResultSink {
                 subscriber.completion.store(true, Ordering::Release);
             }
         }
+        let examined = prior.map(|(revision, fold)| (revision, fold, views_handle.read()));
         for subscriber in &self.cycle {
-            let _ = subscriber.wake.try_send(Wakeup::Snapshot);
+            let skip = examined
+                .as_ref()
+                .is_some_and(|(prior_revision, prior, record)| {
+                    !record.mapped(&subscriber.own_pane)
+                        && !record.resolved(&subscriber.own_pane)
+                        && publication_leaves_pane_hidden(
+                            prior,
+                            record,
+                            subscriber,
+                            &mut self.own_views,
+                        )
+                        && match subscriber.deferred_revision.compare_exchange(
+                            *prior_revision,
+                            record.revision,
+                            Ordering::SeqCst,
+                            Ordering::SeqCst,
+                        ) {
+                            Ok(_) => true,
+                            Err(declared) => declared >= record.revision,
+                        }
+                });
+            if !skip {
+                let _ = subscriber.wake.try_send(Wakeup::Snapshot);
+            }
         }
         published_final
     }
@@ -1797,6 +1845,44 @@ impl ResultSink {
             let _ = subscriber.wake.try_send(Wakeup::Event(envelope.clone()));
         }
     }
+}
+
+fn publication_leaves_pane_hidden(
+    prior: &WorkspaceFold,
+    record: &super::views::ViewsRecord,
+    subscriber: &Subscriber,
+    own_views: &mut HashMap<SidebarInstanceId, OwnViewMemo>,
+) -> bool {
+    let pane = &subscriber.own_pane;
+    if record.observed(pane) != Some(false) {
+        return false;
+    }
+    let current_frame = record.fold.as_deref().and_then(|fold| fold.frame.as_ref());
+    let (Some(prior_frame), Some(current_frame)) = (&prior.frame, current_frame) else {
+        return false;
+    };
+    if Arc::ptr_eq(prior_frame, current_frame) {
+        return true;
+    }
+    let Some(current_view) = SidebarOwnView::from_frame(pane, current_frame) else {
+        return false;
+    };
+    let memo = own_views.get_mut(&subscriber.instance_id);
+    let unchanged = match &memo {
+        Some(memo) if Arc::ptr_eq(&memo.frame, prior_frame) => memo.view == current_view,
+        _ => SidebarOwnView::from_frame(pane, prior_frame).as_ref() == Some(&current_view),
+    };
+    let derived = OwnViewMemo {
+        frame: Arc::clone(current_frame),
+        view: current_view,
+    };
+    match memo {
+        Some(memo) => *memo = derived,
+        None => {
+            own_views.insert(subscriber.instance_id.clone(), derived);
+        }
+    }
+    unchanged
 }
 
 impl FetchWorker {
@@ -1999,6 +2085,7 @@ fn drive(
 pub(super) struct FetchHandle {
     tx: Sender<FetchRequest>,
     completion: Arc<AtomicBool>,
+    deferred_revision: Arc<AtomicU64>,
     awaiting: bool,
 }
 
@@ -2007,8 +2094,29 @@ impl FetchHandle {
         Self {
             tx,
             completion,
+            deferred_revision: Arc::default(),
             awaiting: false,
         }
+    }
+
+    pub(super) fn with_deferred_revision(mut self, deferred_revision: Arc<AtomicU64>) -> Self {
+        self.deferred_revision = deferred_revision;
+        self
+    }
+
+    pub(super) fn set_deferred_revision(&self, revision: Option<u64>) {
+        match revision {
+            Some(revision) => {
+                self.deferred_revision.fetch_max(revision, Ordering::SeqCst);
+            }
+            None => self.deferred_revision.store(0, Ordering::SeqCst),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn deferred_revision(&self) -> Option<u64> {
+        let revision = self.deferred_revision.load(Ordering::SeqCst);
+        (revision != 0).then_some(revision)
     }
 
     /// Clone the underlying request channel for off-loop post-write convergence wakes.
