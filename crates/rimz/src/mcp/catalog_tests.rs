@@ -530,9 +530,6 @@ fn argument_text_len_counts_nested_descriptions() {
         capability: None,
         purpose: Purpose::Guides,
         read_only: true,
-        command: "",
-        declared: &[],
-        verbs: &[],
         schema: || {
             json!({
                 "type": "object",
@@ -1489,7 +1486,7 @@ fn mcp_schemas_expose_harness_model_effort_and_no_agent_input_and_self_molt_refu
 }
 
 #[test]
-fn tool_table_columns_and_commands_match_the_catalog() {
+fn tool_table_columns_match_the_catalog() {
     let wording = Wording::built_in();
     let actual: Vec<String> = TOOLS
         .iter()
@@ -1531,74 +1528,4 @@ fn tool_table_columns_and_commands_match_the_catalog() {
             "guide - Guides ro=true out=false",
         ]
     );
-    let commands: Vec<(&str, Vec<String>)> = TOOLS
-        .iter()
-        .map(|tool| (tool.name, tool.commands()))
-        .collect();
-    let expected_commands: Vec<(&str, Vec<String>)> = [
-        (
-            "lsp",
-            [
-                "rimz lsp def",
-                "rimz lsp hover",
-                "rimz lsp refs",
-                "rimz lsp callers",
-                "rimz lsp callees",
-                "rimz lsp impl",
-                "rimz lsp symbols",
-                "rimz lsp find",
-                "rimz lsp show",
-                "rimz lsp check",
-            ]
-            .as_slice(),
-        ),
-        ("shell", &["rimz shell"]),
-        ("watch", &["rimz watch"]),
-        ("subagent", &["rimz subagents"]),
-        ("agent", &["rimz agents"]),
-        ("team", &["rimz teams launch"]),
-        ("workflow", &["rimz workflow run"]),
-        ("schedule", &[]),
-        ("message", &["rimz message"]),
-        ("ask", &["rimz asks raise"]),
-        ("tasks", &["rimz agents show"]),
-        (
-            "join",
-            &[
-                "rimz agents wait",
-                "rimz subagents wait",
-                "rimz teams wait",
-                "rimz workflow wait",
-            ],
-        ),
-        (
-            "stop",
-            &[
-                "rimz agents stop",
-                "rimz subagents stop",
-                "rimz teams stop",
-                "rimz shell cancel",
-                "rimz watch cancel",
-                "rimz workflow cancel",
-                "rimz asks withdraw",
-            ],
-        ),
-        ("self_stop", &["rimz agents stop"]),
-        ("self_compact", &["rimz agents compact"]),
-        ("self_molt", &["rimz agents molt"]),
-        ("notes", &["rimz notes add"]),
-        ("blackboard_flip", &["rimz teams flip"]),
-        ("blackboard_record", &["rimz teams record"]),
-        ("submit", &["rimz submit"]),
-        ("guide", &[]),
-    ]
-    .into_iter()
-    .map(|(name, list)| {
-        (
-            name,
-            list.iter().map(|&command| command.to_owned()).collect(),
-        )
-    })
-    .collect();
-    assert_eq!(commands, expected_commands);
 }
