@@ -110,7 +110,7 @@ pub fn scope_prefix(workspace: &crate::ids::WorkspaceId) -> String {
     format!("rimz-agent-{id}-")
 }
 
-fn app_slice_in(root: &Path, text: &str, uid: u32) -> Option<PathBuf> {
+fn scope_in(root: &Path, text: &str, uid: u32) -> Option<ScopePath> {
     let group = text.lines().find_map(|line| line.strip_prefix("0::"))?;
     let relative = Path::new(group.strip_prefix('/')?);
     if relative
@@ -119,24 +119,12 @@ fn app_slice_in(root: &Path, text: &str, uid: u32) -> Option<PathBuf> {
     {
         return None;
     }
-    let service = format!("user.slice/user-{uid}.slice/user@{uid}.service");
-    relative.strip_prefix(&service).ok()?;
-    Some(root.join(service).join("app.slice"))
-}
-
-fn scope_in(root: &Path, text: &str, uid: u32) -> Option<ScopePath> {
-    let slice = app_slice_in(root, text, uid)?;
-    let group = text.lines().find_map(|line| line.strip_prefix("0::"))?;
-    let path = root.join(group.strip_prefix('/')?);
+    let path = root.join(relative);
     let name = path.file_name()?.to_str()?;
-    (path.parent() == Some(slice.as_path())
+    (path.parent() == Some(user_app_slice_in(root, uid).as_path())
         && name.starts_with("rimz-agent-")
         && name.ends_with(".scope"))
     .then_some(ScopePath(path))
-}
-
-pub fn own_scope() -> Option<ScopePath> {
-    scope_of(std::process::id())
 }
 
 pub fn scope_of(pid: u32) -> Option<ScopePath> {
