@@ -546,3 +546,47 @@ fn symlink_atomically_replaces_non_directories_and_refuses_directories() {
     );
     assert!(std::fs::symlink_metadata(&empty).unwrap().is_dir());
 }
+
+#[test]
+fn single_component_and_relative_paths_work_without_directory_prefix() {
+    if std::env::var_os("RIMZ_TEST_RELATIVE_ATOMIC").is_none() {
+        let dir = tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "disk::atomic::tests::single_component_and_relative_paths_work_without_directory_prefix",
+                "--nocapture",
+            ])
+            .current_dir(dir.path())
+            .env("RIMZ_TEST_RELATIVE_ATOMIC", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let before = testkit::fsync_count();
+    write_bytes_atomically(Path::new("single.txt"), b"hello").unwrap();
+    assert_eq!(std::fs::read("single.txt").unwrap(), b"hello");
+    assert_eq!(testkit::fsync_count() - before, 2);
+
+    let before = testkit::fsync_count();
+    append_record_bytes(Path::new("single.jsonl"), b"line\n").unwrap();
+    assert_eq!(std::fs::read("single.jsonl").unwrap(), b"line\n");
+    assert_eq!(testkit::fsync_count() - before, 1);
+
+    let before = testkit::fsync_count();
+    create_dir_all_mode(Path::new("single_dir"), 0o755).unwrap();
+    assert!(Path::new("single_dir").is_dir());
+    assert_eq!(testkit::fsync_count() - before, 1);
+
+    let before = testkit::fsync_count();
+    create_dir_all_mode(Path::new("a/b"), 0o755).unwrap();
+    assert!(Path::new("a/b").is_dir());
+    assert_eq!(testkit::fsync_count() - before, 2);
+}
