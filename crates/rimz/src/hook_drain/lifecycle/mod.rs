@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::Result;
@@ -69,6 +70,7 @@ pub(super) fn handle_lifecycle_hook(
     ingress_owner: crate::agents::HookIngressOwner,
     mux_hint: Option<MuxName>,
 ) -> Result<crate::agents::HookReply> {
+    let login_env = crate::utils::env::frame_env().unwrap_or_default();
     handle_lifecycle_frame(
         workspace,
         &workspace.worktree_root,
@@ -76,6 +78,7 @@ pub(super) fn handle_lifecycle_hook(
         agent,
         decoded,
         payload,
+        &login_env,
         ingress_owner,
         mux_hint,
         &[],
@@ -90,6 +93,7 @@ pub(super) fn handle_lifecycle_frame(
     agent: &AgentDefinition,
     decoded: &mut HookOutput,
     payload: &Value,
+    login_env: &BTreeMap<String, String>,
     ingress_owner: crate::agents::HookIngressOwner,
     mux_hint: Option<MuxName>,
     recovered: &[crate::store::event::EventEnvelope],
@@ -132,6 +136,7 @@ pub(super) fn handle_lifecycle_frame(
                 agent,
                 decoded,
                 payload,
+                login_env,
                 ingress_owner,
                 mux_hint,
             )?;
@@ -1569,6 +1574,7 @@ mod tests {
             agent,
             &mut decoded,
             &payload,
+            &Default::default(),
             crate::agents::HookIngressOwner::agent(Some(std::process::id())),
             None,
             &[],

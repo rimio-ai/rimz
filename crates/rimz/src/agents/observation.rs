@@ -860,6 +860,7 @@ impl AgentLifecycleObservation {
         &self,
         agent: &super::AgentDefinition,
         payload: &Value,
+        login_env: &BTreeMap<String, String>,
         prior_state: impl FnOnce(&AgentSessionId) -> Option<S>,
     ) -> Option<Self> {
         let incoming_key = match &self.signal {
@@ -883,7 +884,9 @@ impl AgentLifecycleObservation {
         let open_key = prior_state(agent_id)
             .filter(|state| state.borrow().status == super::AgentStatus::Waiting)
             .and_then(|state| state.borrow().open_ask.as_ref()?.native_key.clone())?;
-        if incoming_key == Some(&open_key) || !agent.tool_call_resolved(payload, &open_key) {
+        if incoming_key == Some(&open_key)
+            || !agent.tool_call_resolved(payload, &open_key, login_env)
+        {
             return None;
         }
         Some(Self::new(

@@ -820,6 +820,7 @@ pub fn process_frame(
         agent,
         &mut decoded,
         &payload,
+        &frame.env,
         owner,
         workspace.mux_hint,
         recovered,

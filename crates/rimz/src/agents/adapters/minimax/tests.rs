@@ -276,7 +276,7 @@ fn compaction_duplicates_preserve_the_result_and_failure_has_no_hook() {
     .next;
     assert_eq!(settled.status, AgentStatus::Success);
     assert!(
-        !adapter().tool_call_resolved(&json!({}), "permission"),
+        !adapter().tool_call_resolved(&json!({}), "permission", &BTreeMap::new()),
         "no synthetic closing ToolUsed may reopen the settled turn"
     );
     assert!(

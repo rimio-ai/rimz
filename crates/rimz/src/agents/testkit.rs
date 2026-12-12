@@ -294,9 +294,10 @@ pub(crate) fn assert_queued_post_tool_use_reads_alike(
     let spec = adapter.spec();
     assert_eq!(spec.tool_signature(payload), spec.tool_signature(&queued));
     assert_eq!(spec.tool_effect(payload), spec.tool_effect(&queued));
+    let empty_env = std::collections::BTreeMap::new();
     assert_eq!(
-        adapter.tool_call_resolved(payload, "call"),
-        adapter.tool_call_resolved(&queued, "call")
+        adapter.tool_call_resolved(payload, "call", &empty_env),
+        adapter.tool_call_resolved(&queued, "call", &empty_env)
     );
     assert_eq!(
         adapter.recognizes_hook_payload(payload),

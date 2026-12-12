@@ -1414,7 +1414,12 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
         ask::ANSWER_ACTIONS
     }
 
-    fn tool_call_resolved(&self, payload: &Value, native_key: &str) -> bool {
+    fn tool_call_resolved(
+        &self,
+        payload: &Value,
+        native_key: &str,
+        _login_env: &BTreeMap<String, String>,
+    ) -> bool {
         // Every hook payload carries `transcript_path`, so the proof is one
         // bounded tail read on the event that would otherwise be ignored as a
         // sibling or hold the ask through a parked end. A missing or unreadable
