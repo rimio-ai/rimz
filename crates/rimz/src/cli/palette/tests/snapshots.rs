@@ -645,6 +645,7 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             FixtureSize::S,
             no_color,
         );
+        let refused_l = render_fixture_buffer(fixture("preview_refused"), FixtureSize::L, no_color);
         let refused_s = render_fixture_buffer(fixture("preview_refused"), FixtureSize::S, no_color);
         let error_l = render_fixture_buffer(fixture("preview_error"), FixtureSize::L, no_color);
         let error_s = render_fixture_buffer(fixture("preview_error"), FixtureSize::S, no_color);
@@ -657,6 +658,7 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_all_reset(&tier_l);
             assert_all_reset(&acct_l);
             assert_all_reset(&acct_s);
+            assert_all_reset(&refused_l);
             assert_all_reset(&refused_s);
             assert_all_reset(&error_l);
             assert_all_reset(&error_s);
@@ -733,10 +735,38 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             let acct_strip_extra_x = find_substring_x(&acct_s, 14, "+1");
             assert_eq!(acct_s[(acct_strip_extra_x, 14)].fg, muted);
 
+            let ref_hdr_y = (3..refused_l.area.height)
+                .find(|&row| row_text(&refused_l, row).contains("REFUSED"))
+                .expect("preview_refused@100x30 must render REFUSED header");
+            let ref_hdr_x = find_substring_x(&refused_l, ref_hdr_y, "REFUSED");
+            assert_eq!(refused_l[(ref_hdr_x, ref_hdr_y)].fg, alarm);
+            assert!(
+                refused_l[(ref_hdr_x, ref_hdr_y)]
+                    .modifier
+                    .contains(Modifier::BOLD)
+            );
+            let ref_eff_y = (3..refused_l.area.height)
+                .find(|&row| {
+                    let line = row_text(&refused_l, row);
+                    line.contains("effort") && line.contains("high")
+                })
+                .expect("preview_refused@100x30 must show faint row effort");
+            let ref_eff_x = find_substring_x(&refused_l, ref_eff_y, "high");
+            assert_eq!(refused_l[(ref_eff_x, ref_eff_y)].fg, faint);
+
             let ref_notice_x = find_substring_x(&refused_s, 14, "✗");
             assert_eq!(refused_s[(ref_notice_x, 14)].fg, alarm);
             let ref_footer_x = find_substring_x(&refused_s, 15, "$ rimz");
             assert_eq!(refused_s[(ref_footer_x, 15)].fg, muted);
+
+            let err_eff_y = (3..error_l.area.height)
+                .find(|&row| {
+                    let line = row_text(&error_l, row);
+                    line.contains("effort") && line.contains("high")
+                })
+                .expect("preview_error@100x30 must show faint row effort");
+            let err_eff_x = find_substring_x(&error_l, err_eff_y, "high");
+            assert_eq!(error_l[(err_eff_x, err_eff_y)].fg, faint);
 
             let err_notice_x = find_substring_x(&error_l, 28, "⚠");
             assert_eq!(error_l[(err_notice_x, 28)].fg, warn);

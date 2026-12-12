@@ -29290,3 +29290,148 @@ fn test_preview_workspace(project_root: &Path) -> rimz::ResolvedWorkspace {
         mux_hint: None,
     }
 }
+
+#[test]
+fn preview_refused_renders_refused_block_and_faint_row_effort() {
+    use std::time::Instant;
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain --harness claude --model astra");
+    let req = state.preview_request_needed().expect("req");
+    let reason = "`astra` is a Codex model, and harness `claude` cannot run it; pass a Claude `--model` or `--tier`, or drop `--harness claude` so RimZ can switch to Codex";
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key,
+        seat: None,
+        outcome: PreviewOutcome::Refused(reason.to_owned()),
+        resolved_at: Instant::now(),
+    });
+
+    let entries = state.entries();
+    let draft = state.resolve_new_draft(&entries).expect("refused draft");
+    assert_eq!(
+        draft.preview_state,
+        super::new_draft::PreviewViewState::Refused
+    );
+    let effort = draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.field == Some(FormField::Effort))
+        .expect("effort row");
+    assert_eq!(effort.segments.len(), 1);
+    assert_eq!(effort.segments[0].text, "high");
+    assert_eq!(effort.segments[0].tone, super::new_draft::FormTone::Faint);
+    assert_eq!(effort.mark, None);
+
+    let buf = fixtures::render_state_buffer(&mut state, 100, 30, false);
+    let text = fixtures::buffer_text(&buf);
+    let details: String = text
+        .lines()
+        .filter_map(|line| line.split_once('│').map(|(_, right)| right))
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        details.contains("REFUSED") && details.contains("so RimZ can switch to Codex"),
+        "100x30 refused frame must render REFUSED block with full wrapped sentence:\n{text}"
+    );
+}
+
+#[test]
+fn preview_error_and_not_ready_show_selected_row_effort_faint_without_source() {
+    use std::time::Instant;
+
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let check_faint_effort = |state: &PaletteState, expected: &str, label: &str| {
+        let entries = state.entries();
+        let draft = state.resolve_new_draft(&entries).expect(label);
+        let effort = draft
+            .form
+            .rows
+            .iter()
+            .find(|row| row.field == Some(FormField::Effort))
+            .expect("effort row");
+        assert_eq!(
+            effort.segments.len(),
+            1,
+            "{label}: unexpected segments {:?}",
+            effort.segments
+        );
+        assert_eq!(effort.segments[0].text, expected, "{label}: wrong effort");
+        assert_eq!(
+            effort.segments[0].tone,
+            super::new_draft::FormTone::Faint,
+            "{label}: effort must be faint"
+        );
+        assert_eq!(effort.mark, None, "{label}: effort must have no source");
+    };
+
+    let mut err_switched = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut err_switched, "brain --model astra");
+    let req = err_switched.preview_request_needed().expect("req");
+    err_switched.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key,
+        seat: None,
+        outcome: PreviewOutcome::Failed {
+            reason: "account cache unreadable".to_owned(),
+            detail: None,
+        },
+        resolved_at: Instant::now(),
+    });
+    check_faint_effort(&err_switched, "high", "preview error with switched model");
+
+    let mut err_same = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut err_same, "brain");
+    let req = err_same.preview_request_needed().expect("req");
+    err_same.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key,
+        seat: None,
+        outcome: PreviewOutcome::Failed {
+            reason: "account cache unreadable".to_owned(),
+            detail: None,
+        },
+        resolved_at: Instant::now(),
+    });
+    check_faint_effort(&err_same, "high", "preview error with profile model");
+
+    let mut pending = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut pending, "brain --model astra --harness");
+    check_faint_effort(&pending, "high", "parse-pending draft with switched model");
+
+    let mut blocked = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut blocked, "brain --model astra -w bad..name");
+    check_faint_effort(
+        &blocked,
+        "high",
+        "validate-blocking draft with switched model",
+    );
+
+    let mut history = FoldedHistory::default();
+    let recent_key = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("opus".to_owned()),
+        effort: Some("low".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    history.recents.push(RecentRow {
+        key: recent_key.clone(),
+        member_keys: vec![recent_key],
+        pinned: false,
+        stats: None,
+    });
+    let mut recent_err = picker_test_state(None, history);
+    press_text(&mut recent_err, "brain");
+    let req = recent_err.preview_request_needed().expect("req");
+    recent_err.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key,
+        seat: None,
+        outcome: PreviewOutcome::Failed {
+            reason: "account cache unreadable".to_owned(),
+            detail: None,
+        },
+        resolved_at: Instant::now(),
+    });
+    check_faint_effort(&recent_err, "low", "preview error on recent row");
+}

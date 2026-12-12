@@ -10,7 +10,7 @@ expression: buffer_text(&buffer)
                                                           │ flakes.
                                                           │ ───────────────────────────────────────
                                                           │   model   astra                  ← opus
-                                                          │   effort  xhigh
+                                                          │   effort  high
                                                           │   account —
                                                           │   where   main  current checkout
                                                           │   open    new tab
@@ -18,12 +18,12 @@ expression: buffer_text(&buffer)
                                                           │   fast    profile default
                                                           │   name    generated
                                                           │   prompt  none
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
+                                                          │ ───────────────────────────────────────
+                                                          │ REFUSED
+                                                          │ `astra` is a Codex model, and harness
+                                                          │ `claude` cannot run it; pass a Claude
+                                                          │ `--model` or `--tier`, or drop
+                                                          │ `--harness`.
                                                           │
                                                           │
                                                           │
