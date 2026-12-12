@@ -6,6 +6,7 @@ mod tests;
 
 use super::*;
 use crate::agents::capabilities::*;
+use crate::agents::context::reading::{ChannelReadingShape, ContextReadingShape, OccupancyMeasure};
 use crate::agents::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
     HookCoverage, HookInstallSupport, LifecycleAnnotations, LocalSessionDiscovery,
@@ -52,11 +53,9 @@ static HERMES_SPEC: AgentSpec = AgentSpec {
         },
         observes_compaction: false,
         reads_live_context: true,
-        context_reading: crate::agents::context::reading::ContextReadingShape::Uniform(
-            crate::agents::context::reading::ChannelReadingShape::OccupancyOnly(
-                crate::agents::context::reading::OccupancyMeasure::CallInput,
-            ),
-        ),
+        context_reading: ContextReadingShape::Uniform(ChannelReadingShape::OccupancyOnly(
+            OccupancyMeasure::CallInput,
+        )),
         hook_install: HookInstallSupport::Managed,
         authoritative_account_spend: false,
         realtime_cost_reconciliation: RealtimeCostReconciliation::None,

@@ -12,6 +12,7 @@ mod spend;
 mod statusline;
 
 use crate::agents::capabilities::*;
+use crate::agents::context::reading::{ChannelReadingShape, ContextReadingShape, OccupancyMeasure};
 use std::collections::BTreeMap;
 
 use std::path::{Path, PathBuf};
@@ -90,16 +91,12 @@ static QWEN_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         observes_compaction: true,
         reads_live_context: true,
-        context_reading: crate::agents::context::reading::ContextReadingShape::PerChannel {
-            push: crate::agents::context::reading::ChannelReadingShape::OccupancyOnly(
-                crate::agents::context::reading::OccupancyMeasure::CallInput,
-            ),
-            hook_observed: crate::agents::context::reading::ChannelReadingShape::OccupancyOnly(
-                crate::agents::context::reading::OccupancyMeasure::CallInput,
-            ),
-            mod_report: crate::agents::context::reading::ChannelReadingShape::None,
-            local: crate::agents::context::reading::ChannelReadingShape::None,
-            lifecycle: crate::agents::context::reading::ChannelReadingShape::Call,
+        context_reading: ContextReadingShape::PerChannel {
+            push: ChannelReadingShape::OccupancyOnly(OccupancyMeasure::CallInput),
+            hook_observed: ChannelReadingShape::OccupancyOnly(OccupancyMeasure::CallInput),
+            mod_report: ChannelReadingShape::None,
+            local: ChannelReadingShape::None,
+            lifecycle: ChannelReadingShape::Call,
         },
         hook_install: HookInstallSupport::Managed,
         authoritative_account_spend: false,

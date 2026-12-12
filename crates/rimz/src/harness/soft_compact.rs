@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::RuntimePaths;
 use crate::agents::AgentState;
+use crate::agents::context::reading::ContextFill;
 use crate::agents::state::SoftCompactMark;
 use crate::config::MachineConfig;
 use crate::diag::DiagSink;
@@ -269,9 +270,7 @@ pub(crate) fn compact_agents(
             rung,
             threshold,
             label: Some(crate::address::agent_handle(agent, peers, false)),
-            occupied_tokens: agent
-                .context_fill()
-                .and_then(crate::agents::context::reading::ContextFill::tokens),
+            occupied_tokens: agent.context_fill().and_then(ContextFill::tokens),
         };
         if !arm(runtime, &agent.kind, agent.launch_id.as_ref(), &claim) {
             continue;
@@ -483,7 +482,7 @@ fn rimz_ceiling_reached(
         })?;
     agent
         .context_fill()
-        .and_then(crate::agents::context::reading::ContextFill::tokens)
+        .and_then(ContextFill::tokens)
         .is_some_and(|tokens| tokens >= ceiling)
         .then_some(ceiling)
 }

@@ -26,6 +26,7 @@ use super::AskKind;
 #[cfg(test)]
 use super::LaunchPreset;
 use super::account::AccountProbe;
+use super::context::reading::{ChannelReadingShape, ContextReadingShape};
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, CodeModeSwitch, ConcernCoverage,
     CoverageAnnotations, FastSwitch, HookCoverage, HookInstallSupport, LaunchPermissionArgs,
@@ -480,9 +481,7 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
             native_signals,
             observes_compaction,
             reads_live_context,
-            context_reading: crate::agents::context::reading::ContextReadingShape::Uniform(
-                crate::agents::context::reading::ChannelReadingShape::PluginWire,
-            ),
+            context_reading: ContextReadingShape::Uniform(ChannelReadingShape::PluginWire),
             hook_install,
             authoritative_account_spend,
             realtime_cost_reconciliation,
@@ -798,6 +797,7 @@ fn normalize_context(source: &str, payload: &Value, envelope: &Envelope) -> Opti
     }
     let carries_tokens = envelope.context_window.is_some()
         || envelope.context_pct.is_some()
+        || envelope.total_tokens.is_some()
         || envelope.input_tokens.is_some()
         || envelope.output_tokens.is_some()
         || envelope.cache_write_input_tokens.is_some()
@@ -819,6 +819,7 @@ fn normalize_context(source: &str, payload: &Value, envelope: &Envelope) -> Opti
         let tokens = json!({
             "context_window_size": envelope.context_window,
             "used_percentage": used_percentage,
+            "current_context_tokens": envelope.total_tokens,
             "current_usage": current_usage,
         });
         object.insert("tokens".into(), tokens);

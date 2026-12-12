@@ -1,6 +1,7 @@
 use super::*;
 
 use crate::agents::context::SubagentContext;
+use crate::agents::context::reading::{ContextFill, ReadingShapeMarker};
 
 #[test]
 fn with_subagent_context_enriches_matching_children_and_preserves_lifecycle_type() {
@@ -101,9 +102,7 @@ fn with_subagent_context_enriches_matching_children_and_preserves_lifecycle_type
         Some("locate the render path")
     );
     assert_eq!(
-        child
-            .context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::tokens),
+        child.context_fill().and_then(ContextFill::tokens),
         Some(12_400)
     );
     assert_eq!(
@@ -111,10 +110,7 @@ fn with_subagent_context_enriches_matching_children_and_preserves_lifecycle_type
         Some(crate::store::snapshot::SubAgentTokens::Window(12_400))
     );
     assert_eq!(child.usage.output_tokens, None);
-    assert_eq!(
-        child.usage.reading_shape,
-        Some(crate::agents::context::reading::ReadingShapeMarker::Call)
-    );
+    assert_eq!(child.usage.reading_shape, Some(ReadingShapeMarker::Call));
     assert_eq!(child.usage.context_window, Some(200_000));
     assert_eq!(child.usage.context_capacity, Some(400_000));
     assert_eq!(child.subagent_cost_usd, Some(0.42));
@@ -138,12 +134,7 @@ fn with_subagent_context_enriches_matching_children_and_preserves_lifecycle_type
     );
 
     let typed = rollup_agent(&folded, "typed-1");
-    assert_eq!(
-        typed
-            .context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::tokens),
-        Some(42)
-    );
+    assert_eq!(typed.context_fill().and_then(ContextFill::tokens), Some(42));
     assert_eq!(
         sub_agent_from_state(typed, epoch(), false, 1_800).tokens,
         Some(crate::store::snapshot::SubAgentTokens::Window(42))

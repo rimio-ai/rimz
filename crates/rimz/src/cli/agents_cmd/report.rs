@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::cli::render;
 use rimz::address::selector::AgentRow;
 use rimz::agents::PermissionMode;
+use rimz::agents::context::reading::ContextFill;
 use rimz::agents::{
     AgentCardRef, AgentState, AgentStatus, ContextSeverity, OpenAsk, TurnErrorClass, TurnPhase,
 };
@@ -470,9 +471,8 @@ pub(super) fn build_entry(
             let fill = agent.context_fill();
             let window = agent.context_window();
             ContextReport {
-                fill_pct: fill
-                    .and_then(rimz::agents::context::reading::ContextFill::display_percent),
-                used_tokens: fill.and_then(rimz::agents::context::reading::ContextFill::tokens),
+                fill_pct: fill.and_then(ContextFill::display_percent),
+                used_tokens: fill.and_then(ContextFill::tokens),
                 window,
                 capacity: agent
                     .native_compaction()

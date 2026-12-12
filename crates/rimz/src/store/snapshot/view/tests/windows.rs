@@ -1,4 +1,5 @@
 use super::*;
+use crate::agents::context::reading::ContextFill;
 use crate::store::snapshot::DailyBudgetView;
 
 #[test]
@@ -321,9 +322,7 @@ fn call_split_projects_only_with_known_input_sides() {
     assert_eq!(split.output, 800);
     assert_eq!(split.filled(), 139_200);
     assert_eq!(
-        projected
-            .context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::tokens),
+        projected.context_fill().and_then(ContextFill::tokens),
         Some(139_200)
     );
 
@@ -335,9 +334,7 @@ fn call_split_projects_only_with_known_input_sides() {
     let projected = row(&snapshot, "sess-1");
     assert_eq!(projected.call_split(), None);
     assert_eq!(
-        projected
-            .context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::tokens),
+        projected.context_fill().and_then(ContextFill::tokens),
         Some(5_000)
     );
 
@@ -367,9 +364,7 @@ fn call_split_projects_only_with_known_input_sides() {
         })
     );
     assert_eq!(
-        projected
-            .context_fill()
-            .and_then(crate::agents::context::reading::ContextFill::tokens),
+        projected.context_fill().and_then(ContextFill::tokens),
         Some(99)
     );
 }

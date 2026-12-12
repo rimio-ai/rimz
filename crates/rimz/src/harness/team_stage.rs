@@ -15,6 +15,7 @@ use serde_json::{Map, Value};
 use tracing::{debug, warn};
 
 use crate::Store;
+use crate::agents::context::reading::ContextFill;
 use crate::agents::{AgentState, LifecycleSignal};
 use crate::config::{DONE_STAGE, MachineConfig, Team};
 use crate::ids::{AgentKind, AgentSessionId, EventId, MessageId, MuxName, PaneId, TeamInstanceId};
@@ -1415,8 +1416,8 @@ fn compact_flipper(
         return Compaction::Ineligible;
     }
     let fill = agent.context_fill();
-    let occupied = fill.and_then(crate::agents::context::reading::ContextFill::tokens);
-    let window = fill.and_then(crate::agents::context::reading::ContextFill::window);
+    let occupied = fill.and_then(ContextFill::tokens);
+    let window = fill.and_then(ContextFill::window);
     let Some(occupied_tokens) = occupied.filter(|occupied| policy.reached(*occupied, window))
     else {
         return Compaction::BelowThreshold;

@@ -1459,7 +1459,7 @@ fn project_checkpoint(
         post_compaction_estimate: card.and_then(|card| {
             let total_tokens = context_fill
                 .filter(|fill| fill.is_estimate())
-                .and_then(crate::agents::context::reading::ContextFill::tokens)?;
+                .and_then(ContextFill::tokens)?;
             let estimated_percent_bps = compaction_meter
                 .as_ref()
                 .and_then(|meter| meter.estimated_percent)

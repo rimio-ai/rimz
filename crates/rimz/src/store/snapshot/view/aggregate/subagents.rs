@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 use tracing::debug;
 
+use crate::agents::context::reading::{ContextFill, JoinedContextReading};
 use crate::agents::{
     AgentSessionUsage, AgentState, AgentStatus, DelegatedWait, DelegatedWaitStart, ParkDemotion,
     TurnSettleOutcome,
@@ -548,12 +549,12 @@ fn child_tokens(child: &AgentState) -> Option<SubAgentTokens> {
         .filter(|fill| {
             fill.is_measured()
                 && (fill.call().is_some()
-                    || child.joined_context_reading().is_some_and(
-                        crate::agents::context::reading::JoinedContextReading::is_sidecar,
-                    )
+                    || child
+                        .joined_context_reading()
+                        .is_some_and(JoinedContextReading::is_sidecar)
                     || child.usage.reading_shape.is_some())
         })
-        .and_then(crate::agents::context::reading::ContextFill::tokens)
+        .and_then(ContextFill::tokens)
         .filter(|tokens| *tokens > 0)
     {
         return Some(SubAgentTokens::Window(tokens));
