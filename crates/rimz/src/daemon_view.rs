@@ -955,9 +955,6 @@ struct DaemonWorkspaceInputs {
 }
 
 impl DaemonWorkspaceInputs {
-    /// Keep workspace freshness metadata out of daemon invalidation: ordinary
-    /// CLI and hook entry points refresh `updated_at`, while only these roots
-    /// shape the effective views.
     fn from_record(record: &record::WorkspaceRecord) -> Self {
         Self {
             project_root: record.project_root.clone(),
