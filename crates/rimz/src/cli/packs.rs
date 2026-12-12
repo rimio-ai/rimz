@@ -406,22 +406,7 @@ fn update(
 ) -> Result<Vec<String>> {
     let record = packs::Record::read(home)?;
     let sources = if let Some(name) = pack {
-        vec![
-            record
-                .sources
-                .iter()
-                .find(|source| source.packs.iter().any(|pack| pack.name == *name))
-                .ok_or_else(|| PackErr::UnknownPack {
-                    name: name.clone(),
-                    installed: record
-                        .sources
-                        .iter()
-                        .flat_map(|source| &source.packs)
-                        .map(|pack| pack.name.to_string())
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                })?,
-        ]
+        vec![record.source_of(name)?]
     } else {
         record.sources.iter().collect()
     };

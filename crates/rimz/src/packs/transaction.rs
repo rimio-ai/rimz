@@ -236,14 +236,7 @@ impl Transaction {
                 message: format!("no pack {name}{at}; available packs: {available}{fix}"),
             });
         }
-        if let Some(owner) = self.after.sources.iter().find(|owner| {
-            owner.source != source.source && owner.packs.iter().any(|pack| pack.name == *name)
-        }) {
-            return Err(PackErr::NameTaken {
-                name: name.clone(),
-                source_path: owner.source.clone(),
-            });
-        }
+        self.after.check_name_available(&source.source, name)?;
         if !source.packs.iter().any(|pack| pack.name == *name) {
             self.after.sources[index].packs.push(InstalledPack {
                 name: name.clone(),
@@ -286,13 +279,7 @@ impl Transaction {
             for dependency in required {
                 // The requirement grammar always includes a pack selector.
                 let required = dependency.pack.clone().expect("requirement names a pack");
-                if self
-                    .after
-                    .sources
-                    .iter()
-                    .flat_map(|source| &source.packs)
-                    .any(|pack| pack.name == required)
-                {
+                if self.after.packs().any(|pack| pack.name == required) {
                     continue;
                 }
                 let index = self.dependency(dependency, &parent, &required, client)?;

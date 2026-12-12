@@ -250,7 +250,7 @@ surface-budget = 360
 [[module]]
 path = "crates/rimz/src/packs"
 allowed-dependencies = ["disk", "proc", "utils"]
-surface-budget = 58
+surface-budget = 59
 
 [[module]]
 path = "crates/rimz/src/forge"

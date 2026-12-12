@@ -274,6 +274,40 @@ impl Record {
     pub fn read(agents_home: &Path) -> std::result::Result<Self, Problem> {
         read_record(&paths::packs_dir(agents_home))
     }
+
+    pub fn source_of(&self, name: &PackName) -> Result<&InstalledSource> {
+        self.source_index(name).map(|index| &self.sources[index])
+    }
+
+    fn packs(&self) -> impl Iterator<Item = &InstalledPack> {
+        self.sources.iter().flat_map(|source| &source.packs)
+    }
+
+    fn source_index(&self, name: &PackName) -> Result<usize> {
+        self.sources
+            .iter()
+            .position(|source| source.packs.iter().any(|pack| pack.name == *name))
+            .ok_or_else(|| PackErr::UnknownPack {
+                name: name.clone(),
+                installed: self
+                    .packs()
+                    .map(|pack| pack.name.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            })
+    }
+
+    fn check_name_available(&self, source: &str, name: &PackName) -> Result<()> {
+        if let Some(owner) = self.sources.iter().find(|owner| {
+            owner.source != source && owner.packs.iter().any(|pack| pack.name == *name)
+        }) {
+            return Err(PackErr::NameTaken {
+                name: name.clone(),
+                source_path: owner.source.clone(),
+            });
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn expectation_warnings(packs: &toml::Value, installed: &Record) -> Vec<String> {
@@ -306,11 +340,7 @@ pub(crate) fn expectation_warnings(packs: &toml::Value, installed: &Record) -> V
         };
         if let Some(pack) = &source.pack
             && checked.insert(pack.clone())
-            && !installed
-                .sources
-                .iter()
-                .flat_map(|source| &source.packs)
-                .any(|installed| &installed.name == pack)
+            && !installed.packs().any(|installed| &installed.name == pack)
         {
             warnings.push(format!(
                 "project expects pack `{pack}`; install it with `rimz packs install {}`",
@@ -961,18 +991,7 @@ pub fn install(agents_home: &Path, source: &Path) -> Result<InstallOutcome> {
         .iter()
         .position(|source| source.source == source_text);
     for pack in &manifest.packs {
-        if let Some(owner) = record.sources.iter().find(|owner| {
-            owner.source != source_text
-                && owner
-                    .packs
-                    .iter()
-                    .any(|installed| installed.name == pack.name)
-        }) {
-            return Err(PackErr::NameTaken {
-                name: pack.name.clone(),
-                source_path: owner.source.clone(),
-            });
-        }
+        record.check_name_available(source_text, &pack.name)?;
     }
     let entry = existing
         .map(|index| record.sources[index].entry.clone())
@@ -1042,9 +1061,7 @@ pub fn install(agents_home: &Path, source: &Path) -> Result<InstallOutcome> {
             .filter_map(|value| source::requirement(value, source_text))
         {
             if record
-                .sources
-                .iter()
-                .flat_map(|source| &source.packs)
+                .packs()
                 .any(|pack| Some(&pack.name) == required.pack.as_ref())
             {
                 continue;
@@ -1141,7 +1158,7 @@ pub fn remove(agents_home: &Path, name: &PackName) -> Result<RemoveOutcome> {
     let mut cleanup_warning = layout::maintain(&root, &record)
         .err()
         .map(|error| problem(&root, format!("pack maintenance failed: {error}")));
-    let index = source_index(&record, name)?;
+    let index = record.source_index(name)?;
     let source = &mut record.sources[index];
     source.packs.retain(|pack| pack.name != *name);
     let source_text = source.source.clone();
@@ -1173,23 +1190,6 @@ pub fn remove(agents_home: &Path, name: &PackName) -> Result<RemoveOutcome> {
         source: source_text,
         cleanup_warning,
     })
-}
-
-fn source_index(record: &Record, name: &PackName) -> Result<usize> {
-    record
-        .sources
-        .iter()
-        .position(|source| source.packs.iter().any(|pack| pack.name == *name))
-        .ok_or_else(|| PackErr::UnknownPack {
-            name: name.clone(),
-            installed: record
-                .sources
-                .iter()
-                .flat_map(|source| &source.packs)
-                .map(|pack| pack.name.to_string())
-                .collect::<Vec<_>>()
-                .join(", "),
-        })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1227,7 +1227,7 @@ fn change_exclusion(
     let _guard = WorkspaceLock::acquire(&root.join("installed.lock"))?;
     let mut record = read_record(&root)?;
     layout::maintain(&root, &record)?;
-    let index = source_index(&record, name)?;
+    let index = record.source_index(name)?;
     // source_index found this pack in this source, and the record's names are unique.
     let pack = record.sources[index]
         .packs
