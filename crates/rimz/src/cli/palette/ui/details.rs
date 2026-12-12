@@ -684,9 +684,18 @@ fn status_word(head: RowStatusHead) -> &'static str {
         RowStatusHead::Agent(AnimationRole::Compacting) => "compacting",
         RowStatusHead::Agent(AnimationRole::Sleeping) => "sleeping",
         RowStatusHead::Agent(_) => "idle",
-        RowStatusHead::Process(ProcessState::Idle) => "idle",
-        RowStatusHead::Process(ProcessState::Busy) => "busy",
-        RowStatusHead::Process(ProcessState::Stuck) => "stuck",
+        RowStatusHead::Process {
+            state: ProcessState::Idle,
+            ..
+        } => "idle",
+        RowStatusHead::Process {
+            state: ProcessState::Busy,
+            ..
+        } => "busy",
+        RowStatusHead::Process {
+            state: ProcessState::Stuck,
+            ..
+        } => "stuck",
     }
 }
 
@@ -823,7 +832,7 @@ fn card_status_segments(
                 segs.push((format!(" {age}"), theme.muted()));
             }
         }
-        RowStatusHead::Agent(_) | RowStatusHead::Process(_) => {}
+        RowStatusHead::Agent(_) | RowStatusHead::Process { .. } => {}
     }
     if matches!(
         card.status_head,
@@ -1745,7 +1754,7 @@ fn card_strip_text(
     if card.pane.is_none() {
         return NO_PANE_DETAIL.to_owned();
     }
-    if matches!(card.status_head, RowStatusHead::Process(_)) {
+    if matches!(card.status_head, RowStatusHead::Process { .. }) {
         let mut parts = vec!["process".to_owned()];
         if !card.worktree.is_empty() {
             parts.push(format!("#{}", card.worktree));

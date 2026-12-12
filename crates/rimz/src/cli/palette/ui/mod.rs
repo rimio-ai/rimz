@@ -80,10 +80,9 @@ impl PaletteTheme {
                 }
                 (glyph, style)
             }
-            RowStatusHead::Process(proc_state) => {
-                let role = proc_state.status_head();
+            RowStatusHead::Process { state, role } => {
                 let glyph = self.glyph(status_head_glyph(role));
-                let mut style = match proc_state {
+                let mut style = match state {
                     ProcessState::Stuck => match status_head_tone(role, &self.palette) {
                         Some(tone) => self.fg(tone).add_modifier(Modifier::BOLD),
                         None => self.alarm().add_modifier(Modifier::BOLD),
