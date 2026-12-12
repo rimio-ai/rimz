@@ -23,7 +23,7 @@ pub struct ScopePath(PathBuf);
 
 impl ScopePath {
     /// Resolve this user's agent scope from cgroup membership under `cgroup_root`.
-    pub fn from_cgroup(cgroup_root: &Path, membership: &str) -> Option<Self> {
+    pub(crate) fn from_cgroup(cgroup_root: &Path, membership: &str) -> Option<Self> {
         scope_in(
             cgroup_root,
             membership,
@@ -31,15 +31,15 @@ impl ScopePath {
         )
     }
 
-    pub fn as_path(&self) -> &Path {
+    pub(crate) fn as_path(&self) -> &Path {
         &self.0
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ReclaimReport {
-    pub before: u64,
-    pub after: u64,
+pub(crate) struct ReclaimReport {
+    pub(crate) before: u64,
+    pub(crate) after: u64,
 }
 
 const ROOT: &str = "/sys/fs/cgroup";
@@ -95,7 +95,7 @@ pub(crate) fn workspace_scopes_in(
 }
 
 /// Prefix shared by launch and workspace-scoped reconciliation.
-pub fn scope_prefix(workspace: &crate::ids::WorkspaceId) -> String {
+pub(crate) fn scope_prefix(workspace: &crate::ids::WorkspaceId) -> String {
     let id: String = workspace
         .as_str()
         .chars()
@@ -135,7 +135,7 @@ pub fn scope_of(pid: u32) -> Option<ScopePath> {
     ScopePath::from_cgroup(Path::new(ROOT), &text)
 }
 
-pub fn user_app_slice() -> Result<PathBuf> {
+pub(crate) fn user_app_slice() -> Result<PathBuf> {
     supported()?;
     Ok(user_app_slice_in(
         Path::new(ROOT),
@@ -151,7 +151,7 @@ fn supported() -> Result<()> {
     }
 }
 
-pub fn freeze(scope: &ScopePath) -> Result<()> {
+pub(crate) fn freeze(scope: &ScopePath) -> Result<()> {
     freeze_with(scope, Duration::from_secs(2))
 }
 fn freeze_with(scope: &ScopePath, timeout: Duration) -> Result<()> {
@@ -180,7 +180,7 @@ pub fn thaw(scope: &ScopePath) -> Result<()> {
     Ok(std::fs::write(scope.0.join("cgroup.freeze"), "0")?)
 }
 
-pub fn reclaim(scope: &ScopePath, bytes: u64) -> Result<ReclaimReport> {
+pub(crate) fn reclaim(scope: &ScopePath, bytes: u64) -> Result<ReclaimReport> {
     supported()?;
     let current = || -> io::Result<u64> {
         std::fs::read_to_string(scope.0.join("memory.current"))?
@@ -201,14 +201,14 @@ pub fn reclaim(scope: &ScopePath, bytes: u64) -> Result<ReclaimReport> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct MemoryStat {
-    pub anon: u64,
-    pub file: u64,
-    pub workingset_refault_anon: u64,
-    pub workingset_refault_file: u64,
+pub(crate) struct MemoryStat {
+    pub(crate) anon: u64,
+    pub(crate) file: u64,
+    pub(crate) workingset_refault_anon: u64,
+    pub(crate) workingset_refault_file: u64,
 }
 
-pub fn memory_stat(scope: &ScopePath) -> Result<MemoryStat> {
+pub(crate) fn memory_stat(scope: &ScopePath) -> Result<MemoryStat> {
     supported()?;
     let text = std::fs::read_to_string(scope.0.join("memory.stat"))?;
     let read = |key: &str| -> Result<u64> {
@@ -234,7 +234,7 @@ pub fn memory_stat(scope: &ScopePath) -> Result<MemoryStat> {
     })
 }
 
-pub fn procs(scope: &ScopePath) -> Vec<u32> {
+pub(crate) fn procs(scope: &ScopePath) -> Vec<u32> {
     if !cfg!(target_os = "linux") {
         return Vec::new();
     }
