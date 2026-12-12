@@ -17,6 +17,9 @@ pub use crate::store::snapshot::fold_testkit::{
     carryover_bytes_parsed, fold_row_copies, rollup_rows_materialized,
 };
 pub use crate::store::workflow_run::testkit::record_reads as workflow_run_record_reads;
+pub use crate::trust::testkit::{
+    TrustCounts, clear_cache as clear_trust_cache, counts as trust_read_counts,
+};
 
 pub fn read_cached_json(
     path: &std::path::Path,
@@ -1140,6 +1143,189 @@ pub mod fleet {
             first_seen_at_ms: None,
         }
     }
+}
+
+pub fn seed_trust_hotpath_repo(
+    project_root: &std::path::Path,
+    rimz_home: &std::path::Path,
+    machine_config_dir: &std::path::Path,
+) -> usize {
+    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    let write = |rel: &str, body: &str, executable: bool| {
+        let path = project_root.join(rel);
+        fs::create_dir_all(path.parent().expect("fixture parent")).expect("mkdir fixture");
+        fs::write(&path, body).expect("write fixture");
+        #[cfg(unix)]
+        if executable {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod fixture");
+        }
+        #[cfg(not(unix))]
+        let _ = executable;
+    };
+
+    for name in ["reviewer", "builder", "triage"] {
+        write(
+            &format!(".rimz/agents/{name}.md"),
+            &format!("---\nharness: claude\ntraits: [careful]\n---\nRole `{name}`.\n${{traits}}\n"),
+            false,
+        );
+    }
+    for name in ["searcher", "tester", "documenter"] {
+        write(
+            &format!(".rimz/subagents/{name}.md"),
+            &format!("---\nharness: claude\n---\nSubagent `{name}`.\n"),
+            false,
+        );
+    }
+    for name in ["squad", "review-pair", "release"] {
+        write(
+            &format!(".rimz/teams/{name}.md"),
+            "---\nleader: lead\nroles:\n  - role: lead\n    profile: ~reviewer\n  - role: worker\n    profile: ~builder\n---\nTeam coordination.\n",
+            false,
+        );
+    }
+    for name in ["careful", "terse", "auditor"] {
+        write(
+            &format!(".rimz/traits/{name}.md"),
+            &format!("---\ndescription: {name} trait\n---\nFollow `{name}` checks.\n"),
+            false,
+        );
+    }
+
+    write(
+        ".rimz/workflows/deploy/workflow.js",
+        "import { plan } from './lib/plan.js';\nexport default async function () { return plan(); }\n",
+        false,
+    );
+    write(
+        ".rimz/workflows/deploy/lib/plan.js",
+        "export function plan() { return { ok: true }; }\n",
+        false,
+    );
+    write(
+        ".rimz/workflows/deploy/scripts/check.sh",
+        "#!/bin/sh\necho deploy-ok\n",
+        true,
+    );
+    write(
+        ".rimz/workflows/deploy/agents/deployer.md",
+        "---\nharness: claude\n---\nRun deploy checks.\n",
+        false,
+    );
+
+    write(
+        ".rimz/workflows/release/workflow.js",
+        "import { tag } from './lib/tag.js';\nexport default async function () { return tag(); }\n",
+        false,
+    );
+    write(
+        ".rimz/workflows/release/lib/tag.js",
+        "export function tag() { return 'v1'; }\n",
+        false,
+    );
+    write(
+        ".rimz/workflows/release/scripts/verify.sh",
+        "#!/bin/sh\necho release-ok\n",
+        true,
+    );
+    write(
+        ".rimz/workflows/release/README.md",
+        "# Release workflow\n",
+        false,
+    );
+
+    write(
+        ".rimz/workflows/triage/workflow.toml",
+        "name = \"triage\"\ndescription = \"Triage incoming issues\"\n",
+        false,
+    );
+    write(
+        ".rimz/workflows/triage/prompts/triage.md",
+        "Classify incoming issues.\n",
+        false,
+    );
+    write(
+        ".rimz/workflows/triage/scripts/fetch.sh",
+        "#!/bin/sh\necho triage-ok\n",
+        true,
+    );
+    write(".rimz/workflows/triage/notes.txt", "Triage notes.\n", false);
+
+    write(
+        ".rimz/config.toml",
+        concat!(
+            "[tasks.nightly-check]\n",
+            "kind = \"shell\"\n",
+            "args = [\"true\"]\n",
+            "timeout = \"30s\"\n",
+            "cron = \"0 0 1 1 *\"\n",
+            "\n",
+            "[tasks.review-pr]\n",
+            "kind = \"agent\"\n",
+            "target = \"~reviewer\"\n",
+            "cron = \"0 0 1 1 *\"\n",
+            "\n",
+            "[tasks.ship-release]\n",
+            "kind = \"workflow\"\n",
+            "target = \"deploy\"\n",
+            "cron = \"0 0 1 1 *\"\n",
+            "\n",
+            "[tasks.squad-sync]\n",
+            "kind = \"team\"\n",
+            "target = \"squad\"\n",
+            "cron = \"0 0 1 1 *\"\n",
+            "\n",
+            "[lsp.servers.rust-analyzer]\n",
+            "command = [\"rust-analyzer\"]\n",
+            "extensions = [\"rs\"]\n",
+            "root-markers = [\"Cargo.toml\"]\n",
+            "\n",
+            "[lsp.servers.typescript]\n",
+            "command = [\"typescript-language-server\", \"--stdio\"]\n",
+            "extensions = [\"ts\", \"tsx\"]\n",
+            "root-markers = [\"package.json\"]\n",
+            "\n",
+            "[[agents]]\n",
+            "name = \"claude\"\n",
+            "env = { RUST_LOG = \"info\", CI = \"0\" }\n",
+            "\n",
+            "[[agents]]\n",
+            "name = \"codex\"\n",
+            "env = { RUST_LOG = \"warn\", NO_COLOR = \"1\" }\n",
+            "\n",
+            "[accounts]\n",
+            "claude = \"work\"\n",
+        ),
+        false,
+    );
+
+    let work_account_home = machine_config_dir.join("claude-work");
+    fs::create_dir_all(&work_account_home).expect("mkdir work account home");
+    fs::create_dir_all(machine_config_dir).expect("mkdir machine config");
+    fs::write(
+        machine_config_dir.join("config.toml"),
+        format!(
+            "[accounts.claude.work]\nhome = \"{}\"\n",
+            work_account_home.display()
+        ),
+    )
+    .expect("write machine config");
+
+    let report = crate::trust::grant_with_roots(project_root, rimz_home).expect("grant fixture");
+    assert_eq!(report.items.len(), 24, "expected 24 granted fixture items");
+    assert!(
+        report
+            .items
+            .iter()
+            .all(|item| item.state == crate::trust::ItemState::Granted),
+        "all fixture items must be granted: {:?}",
+        report.items
+    );
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    report.items.len()
 }
 
 #[cfg(test)]
