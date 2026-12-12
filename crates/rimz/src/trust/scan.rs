@@ -1,8 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
 use std::path::{Path, PathBuf};
-
-use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 use crate::config::ConfigFileDiagnosis;
 use crate::config::definitions::{
@@ -10,11 +8,14 @@ use crate::config::definitions::{
     repo_definition_files, repo_dot_rimz,
 };
 
+use super::cache::{
+    self, CachedConfigItem, CachedConfigKind, CachedConfigOutcome, ItemGrantHeader,
+};
 use super::diff::diff_item_content;
 use super::item::{
-    HASH_PREFIX, ItemId, ItemKind, ItemReport, ItemState, sha256_prefixed, toml_to_canonical_json,
+    ItemId, ItemKind, ItemReport, ItemState, sha256_prefixed, toml_to_canonical_json,
 };
-use super::store::{GrantedContent, ItemGrantRecord, MAX_STORED_TEXT_BYTES, WorkflowFileSnapshot};
+use super::store::{self, GrantedContent, WorkflowFileSnapshot};
 use super::{
     CONFIG_REL, Result, TrustErr, UnreadableRepoFile, WORKFLOW_SCRIPT, WORKFLOWS_REL, display_path,
 };
@@ -22,10 +23,22 @@ use super::{
 const SPECIAL_PREFIX: &str = "special:";
 
 #[derive(Clone, Debug)]
+pub(super) enum ScanContent {
+    Config,
+    Definition {
+        resolved: PathBuf,
+        symlink_target: Option<PathBuf>,
+    },
+    Workflow {
+        dir: PathBuf,
+    },
+}
+
+#[derive(Clone, Debug)]
 pub(super) enum ScannedItem {
     Ready {
         digest: String,
-        content: GrantedContent,
+        content: ScanContent,
         source_path: Option<PathBuf>,
     },
     Unreadable {
@@ -56,6 +69,8 @@ pub(super) fn read_repo_config_text(
         return Ok(None);
     }
     let path = project_root.join(CONFIG_REL);
+    #[cfg(any(test, feature = "testkit"))]
+    super::testkit::count_repo_file_read();
     match std::fs::read_to_string(&path) {
         Ok(text) => Ok(Some(text)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -67,24 +82,67 @@ pub(super) fn read_repo_config_value(
     project_root: &Path,
     config_root: &Path,
 ) -> Result<Option<toml::Value>> {
-    let Some(text) = read_repo_config_text(project_root, config_root)? else {
+    if crate::disk::paths::holds_rimz_home(project_root, config_root) {
         return Ok(None);
-    };
+    }
     let path = project_root.join(CONFIG_REL);
-    let value = toml::from_str::<toml::Value>(&text).map_err(|source| TrustErr::ConfigParse {
+    let outcome = cache::read_config_cached(&path).map_err(|source| TrustErr::Io {
         path: path.clone(),
-        diagnosis: Box::new(ConfigFileDiagnosis::from_toml_de(&path, &text, &source)),
+        source,
     })?;
-    Ok(Some(value))
+    match outcome.as_deref() {
+        None => Ok(None),
+        Some(CachedConfigOutcome::Parsed(parsed)) => Ok(Some(parsed.doc.clone())),
+        Some(CachedConfigOutcome::ParseError { diagnosis, .. }) => Err(TrustErr::ConfigParse {
+            path,
+            diagnosis: Box::new(diagnosis.clone()),
+        }),
+    }
 }
 
-pub(super) fn scan_config_only(project_root: &Path, config_root: &Path) -> ScannedProject {
+pub(super) fn read_config_kind_strict(
+    project_root: &Path,
+    config_root: &Path,
+    kind: ItemKind,
+) -> Result<Option<(toml::Value, CachedConfigKind)>> {
+    #[cfg(any(test, feature = "testkit"))]
+    super::testkit::count_config_scan();
+    if crate::disk::paths::holds_rimz_home(project_root, config_root) {
+        return Ok(None);
+    }
+    let path = project_root.join(CONFIG_REL);
+    let outcome = cache::read_config_cached(&path).map_err(|source| TrustErr::Io {
+        path: path.clone(),
+        source,
+    })?;
+    match outcome.as_deref() {
+        None => Ok(None),
+        Some(CachedConfigOutcome::Parsed(parsed)) => {
+            let extracted = parsed.kind(kind, &path).cloned().unwrap_or_default();
+            Ok(Some((parsed.doc.clone(), extracted)))
+        }
+        Some(CachedConfigOutcome::ParseError { diagnosis, .. }) => Err(TrustErr::ConfigParse {
+            path,
+            diagnosis: Box::new(diagnosis.clone()),
+        }),
+    }
+}
+
+pub(super) fn scan_config_kind_only(
+    project_root: &Path,
+    config_root: &Path,
+    kind: ItemKind,
+) -> ScannedProject {
+    #[cfg(any(test, feature = "testkit"))]
+    super::testkit::count_config_scan();
     let mut scanned = ScannedProject::default();
-    scan_config_items(project_root, config_root, &mut scanned);
+    scan_config_items(project_root, config_root, &[kind], &mut scanned);
     scanned
 }
 
 pub(super) fn scan_workflows_only(project_root: &Path, config_root: &Path) -> ScannedProject {
+    #[cfg(any(test, feature = "testkit"))]
+    super::testkit::count_workflow_scan();
     let mut scanned = ScannedProject::default();
     scan_workflow_items(project_root, config_root, &mut scanned);
     scanned
@@ -135,8 +193,15 @@ pub(super) fn extract_kind_env(doc: &toml::Value, kind: &str) -> BTreeMap<String
 }
 
 pub(super) fn scan_project(project_root: &Path, config_root: &Path) -> ScannedProject {
+    #[cfg(any(test, feature = "testkit"))]
+    super::testkit::count_project_scan();
     let mut scanned = ScannedProject::default();
-    scan_config_items(project_root, config_root, &mut scanned);
+    scan_config_items(
+        project_root,
+        config_root,
+        &ItemKind::CONFIG_KINDS,
+        &mut scanned,
+    );
     scan_definition_items(project_root, config_root, &mut scanned);
     scan_workflow_items(project_root, config_root, &mut scanned);
     scanned.definitions.sort();
@@ -146,33 +211,60 @@ pub(super) fn scan_project(project_root: &Path, config_root: &Path) -> ScannedPr
     scanned
 }
 
-fn scan_config_items(project_root: &Path, config_root: &Path, scanned: &mut ScannedProject) {
+fn scan_config_items(
+    project_root: &Path,
+    config_root: &Path,
+    kinds: &[ItemKind],
+    scanned: &mut ScannedProject,
+) {
     if crate::disk::paths::holds_rimz_home(project_root, config_root) {
         return;
     }
     let config_path = project_root.join(CONFIG_REL);
-    let text = match std::fs::read_to_string(&config_path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+    let outcome = match cache::read_config_cached(&config_path) {
+        Ok(Some(outcome)) => outcome,
+        Ok(None) => return,
         Err(source) => {
             let reason = format!("cannot read {}: {source}", display_path(&config_path));
             mark_config_scope_unreadable(scanned, &config_path, &source.to_string(), reason);
             return;
         }
     };
-    let doc = match toml::from_str::<toml::Value>(&text) {
-        Ok(doc) => doc,
-        Err(source) => {
-            let diagnosis = ConfigFileDiagnosis::from_toml_de(&config_path, &text, &source);
-            let detail = crate::packs::one_line(&diagnosis.summary());
-            let reason = format!("cannot parse {}: {detail}", display_path(&config_path),);
-            scanned.config_diagnosis = Some(diagnosis);
-            mark_config_scope_unreadable(scanned, &config_path, &detail, reason);
-            return;
+    match outcome.as_ref() {
+        CachedConfigOutcome::ParseError {
+            diagnosis, detail, ..
+        } => {
+            let reason = format!("cannot parse {}: {detail}", display_path(&config_path));
+            scanned.config_diagnosis = Some(diagnosis.clone());
+            mark_config_scope_unreadable(scanned, &config_path, detail, reason);
         }
-    };
-    extract_config_items(&doc, &config_path, scanned);
-    scanned.config_doc = Some(doc);
+        CachedConfigOutcome::Parsed(parsed) => {
+            for &kind in kinds {
+                let Some(extracted) = parsed.kind(kind, &config_path) else {
+                    continue;
+                };
+                for (id, item) in &extracted.items {
+                    let scanned_item = match item {
+                        CachedConfigItem::Ready { digest } => ScannedItem::Ready {
+                            digest: digest.clone(),
+                            content: ScanContent::Config,
+                            source_path: Some(config_path.clone()),
+                        },
+                        CachedConfigItem::Unreadable { reason } => ScannedItem::Unreadable {
+                            reason: reason.clone(),
+                            source_path: Some(config_path.clone()),
+                        },
+                    };
+                    scanned.items.insert(id.clone(), scanned_item);
+                }
+                if let Some(reason) = &extracted.unreadable_scope {
+                    scanned.unreadable_scopes.insert(kind, reason.clone());
+                }
+                scanned.warnings.extend(extracted.warnings.iter().cloned());
+            }
+            scanned.config_doc = Some(parsed.doc.clone());
+        }
+    }
 }
 
 fn mark_config_scope_unreadable(
@@ -192,136 +284,168 @@ fn mark_config_scope_unreadable(
     scanned.warnings.push(warning);
 }
 
-fn extract_config_items(doc: &toml::Value, config_path: &Path, scanned: &mut ScannedProject) {
-    if let Some(tasks_value) = doc.get("tasks") {
-        if let Some(tasks) = tasks_value.as_table() {
-            for (name, row) in tasks {
-                let (json, _) = toml_to_canonical_json(row);
-                let digest = sha256_prefixed(json.as_bytes());
-                scanned.items.insert(
-                    ItemId::new(ItemKind::Task, name),
-                    ScannedItem::Ready {
-                        digest,
-                        content: GrantedContent::Config { json },
-                        source_path: Some(config_path.to_path_buf()),
-                    },
-                );
-            }
-        } else {
-            let reason = format!(
-                "{}: invalid type for `tasks`: expected a table",
-                display_path(config_path)
-            );
-            scanned
-                .unreadable_scopes
-                .insert(ItemKind::Task, reason.clone());
-            scanned.warnings.push(reason);
-        }
-    }
-
-    if let Some(lsp_value) = doc.get("lsp") {
-        if let Some(lsp_table) = lsp_value.as_table() {
-            if let Some(servers_value) = lsp_table.get("servers") {
-                if let Some(servers) = servers_value.as_table() {
-                    for (name, row) in servers {
+pub(super) fn extract_config_kind(
+    doc: &toml::Value,
+    config_path: &Path,
+    kind: ItemKind,
+) -> CachedConfigKind {
+    let mut extracted = CachedConfigKind::default();
+    match kind {
+        ItemKind::Task => {
+            if let Some(tasks_value) = doc.get("tasks") {
+                if let Some(tasks) = tasks_value.as_table() {
+                    for (name, row) in tasks {
                         let (json, _) = toml_to_canonical_json(row);
+                        #[cfg(any(test, feature = "testkit"))]
+                        super::testkit::count_hash();
                         let digest = sha256_prefixed(json.as_bytes());
-                        scanned.items.insert(
-                            ItemId::new(ItemKind::Lsp, name),
-                            ScannedItem::Ready {
-                                digest,
-                                content: GrantedContent::Config { json },
-                                source_path: Some(config_path.to_path_buf()),
-                            },
+                        extracted.items.insert(
+                            ItemId::new(ItemKind::Task, name),
+                            CachedConfigItem::Ready { digest },
                         );
                     }
                 } else {
                     let reason = format!(
-                        "{}: invalid type for `lsp.servers`: expected a table",
+                        "{}: invalid type for `tasks`: expected a table",
                         display_path(config_path)
                     );
-                    scanned
-                        .unreadable_scopes
-                        .insert(ItemKind::Lsp, reason.clone());
-                    scanned.warnings.push(reason);
+                    extracted.unreadable_scope = Some(reason.clone());
+                    extracted.warnings.push(reason);
                 }
             }
-        } else {
-            let reason = format!(
-                "{}: invalid type for `lsp`: expected a table",
-                display_path(config_path)
-            );
-            scanned
-                .unreadable_scopes
-                .insert(ItemKind::Lsp, reason.clone());
-            scanned.warnings.push(reason);
         }
-    }
-
-    if let Some(agents_value) = doc.get("agents")
-        && let Some(entries) = agents_value.as_array()
-    {
-        let (merged, bad_kinds) = merge_agent_env_tables(entries);
-        for (kind_name, reason) in bad_kinds {
-            scanned.items.insert(
-                ItemId::new(ItemKind::Env, &kind_name),
-                ScannedItem::Unreadable {
-                    reason: reason.clone(),
-                    source_path: Some(config_path.to_path_buf()),
-                },
-            );
-            scanned.warnings.push(format!(
-                "{}: env:{}: {reason}",
-                display_path(config_path),
-                crate::packs::one_line(&kind_name),
-            ));
-        }
-        for (kind_name, env_table) in merged {
-            let id = ItemId::new(ItemKind::Env, &kind_name);
-            if scanned.items.contains_key(&id) {
-                continue;
-            }
-            let (json, _) = toml_to_canonical_json(&toml::Value::Table(env_table));
-            let digest = sha256_prefixed(json.as_bytes());
-            scanned.items.insert(
-                id,
-                ScannedItem::Ready {
-                    digest,
-                    content: GrantedContent::Config { json },
-                    source_path: Some(config_path.to_path_buf()),
-                },
-            );
-        }
-    }
-
-    if let Some(accounts_value) = doc.get("accounts") {
-        if let Some(accounts) = accounts_value.as_table() {
-            for (provider, value) in accounts {
-                if value.is_table() {
-                    continue;
+        ItemKind::Lsp => {
+            if let Some(lsp_value) = doc.get("lsp") {
+                if let Some(lsp_table) = lsp_value.as_table() {
+                    if let Some(servers_value) = lsp_table.get("servers") {
+                        if let Some(servers) = servers_value.as_table() {
+                            for (name, row) in servers {
+                                let (json, _) = toml_to_canonical_json(row);
+                                #[cfg(any(test, feature = "testkit"))]
+                                super::testkit::count_hash();
+                                let digest = sha256_prefixed(json.as_bytes());
+                                extracted.items.insert(
+                                    ItemId::new(ItemKind::Lsp, name),
+                                    CachedConfigItem::Ready { digest },
+                                );
+                            }
+                        } else {
+                            let reason = format!(
+                                "{}: invalid type for `lsp.servers`: expected a table",
+                                display_path(config_path)
+                            );
+                            extracted.unreadable_scope = Some(reason.clone());
+                            extracted.warnings.push(reason);
+                        }
+                    }
+                } else {
+                    let reason = format!(
+                        "{}: invalid type for `lsp`: expected a table",
+                        display_path(config_path)
+                    );
+                    extracted.unreadable_scope = Some(reason.clone());
+                    extracted.warnings.push(reason);
                 }
-                let (json, _) = toml_to_canonical_json(value);
-                let digest = sha256_prefixed(json.as_bytes());
-                scanned.items.insert(
-                    ItemId::new(ItemKind::Account, provider),
-                    ScannedItem::Ready {
-                        digest,
-                        content: GrantedContent::Config { json },
-                        source_path: Some(config_path.to_path_buf()),
-                    },
-                );
             }
-        } else {
-            let reason = format!(
-                "{}: invalid type for `accounts`: expected a table",
-                display_path(config_path)
-            );
-            scanned
-                .unreadable_scopes
-                .insert(ItemKind::Account, reason.clone());
-            scanned.warnings.push(reason);
         }
+        ItemKind::Env => {
+            if let Some(agents_value) = doc.get("agents")
+                && let Some(entries) = agents_value.as_array()
+            {
+                let (merged, bad_kinds) = merge_agent_env_tables(entries);
+                for (kind_name, reason) in bad_kinds {
+                    extracted.items.insert(
+                        ItemId::new(ItemKind::Env, &kind_name),
+                        CachedConfigItem::Unreadable {
+                            reason: reason.clone(),
+                        },
+                    );
+                    extracted.warnings.push(format!(
+                        "{}: env:{}: {reason}",
+                        display_path(config_path),
+                        crate::packs::one_line(&kind_name),
+                    ));
+                }
+                for (kind_name, env_table) in merged {
+                    let id = ItemId::new(ItemKind::Env, &kind_name);
+                    if extracted.items.contains_key(&id) {
+                        continue;
+                    }
+                    let (json, _) = toml_to_canonical_json(&toml::Value::Table(env_table));
+                    #[cfg(any(test, feature = "testkit"))]
+                    super::testkit::count_hash();
+                    let digest = sha256_prefixed(json.as_bytes());
+                    extracted
+                        .items
+                        .insert(id, CachedConfigItem::Ready { digest });
+                }
+            }
+        }
+        ItemKind::Account => {
+            if let Some(accounts_value) = doc.get("accounts") {
+                if let Some(accounts) = accounts_value.as_table() {
+                    for (provider, value) in accounts {
+                        if value.is_table() {
+                            continue;
+                        }
+                        let (json, _) = toml_to_canonical_json(value);
+                        #[cfg(any(test, feature = "testkit"))]
+                        super::testkit::count_hash();
+                        let digest = sha256_prefixed(json.as_bytes());
+                        extracted.items.insert(
+                            ItemId::new(ItemKind::Account, provider),
+                            CachedConfigItem::Ready { digest },
+                        );
+                    }
+                } else {
+                    let reason = format!(
+                        "{}: invalid type for `accounts`: expected a table",
+                        display_path(config_path)
+                    );
+                    extracted.unreadable_scope = Some(reason.clone());
+                    extracted.warnings.push(reason);
+                }
+            }
+        }
+        _ => {}
     }
+    extracted
+}
+
+fn extract_single_config_content(doc: &toml::Value, id: &ItemId) -> Option<GrantedContent> {
+    let json = match id.kind {
+        ItemKind::Task => {
+            let row = doc.get("tasks")?.as_table()?.get(&id.name)?;
+            toml_to_canonical_json(row).0
+        }
+        ItemKind::Lsp => {
+            let row = doc
+                .get("lsp")?
+                .as_table()?
+                .get("servers")?
+                .as_table()?
+                .get(&id.name)?;
+            toml_to_canonical_json(row).0
+        }
+        ItemKind::Env => {
+            let entries = doc.get("agents")?.as_array()?;
+            let (mut merged, bad_kinds) = merge_agent_env_tables(entries);
+            if bad_kinds.contains_key(&id.name) {
+                return None;
+            }
+            let env_table = merged.remove(&id.name)?;
+            toml_to_canonical_json(&toml::Value::Table(env_table)).0
+        }
+        ItemKind::Account => {
+            let value = doc.get("accounts")?.as_table()?.get(&id.name)?;
+            if value.is_table() {
+                return None;
+            }
+            toml_to_canonical_json(value).0
+        }
+        _ => return None,
+    };
+    Some(GrantedContent::Config { json })
 }
 
 fn merge_agent_env_tables(
@@ -409,30 +533,23 @@ fn scan_definition_items(project_root: &Path, config_root: &Path, scanned: &mut 
                     continue;
                 };
                 match std::fs::metadata(&resolved)
-                    .and_then(|meta| read_and_hash_file(&resolved, &meta))
+                    .and_then(|meta| cache::read_file_digest_cached(&resolved, &meta))
                 {
-                    Ok((file_digest, file_mode, text)) => {
-                        let (digest, mode, link_text) = match symlink_target {
-                            Some(link_target) => (
-                                format_symlink("symlink-file", Some(&file_digest), &link_target),
-                                if file_mode == "file+x" {
-                                    "symlink-file+x".to_owned()
-                                } else {
-                                    "symlink-file".to_owned()
-                                },
-                                Some(link_target.display().to_string()),
-                            ),
-                            None => (file_digest, file_mode, None),
+                    Ok(cached) => {
+                        let digest = match &symlink_target {
+                            Some(link_target) => {
+                                format_symlink("symlink-file", Some(&cached.digest), link_target)
+                            }
+                            None => cached.digest,
                         };
                         scanned.definitions.push(relative);
                         scanned.items.insert(
                             id,
                             ScannedItem::Ready {
                                 digest,
-                                content: GrantedContent::File {
-                                    mode,
-                                    symlink_target: link_text,
-                                    text,
+                                content: ScanContent::Definition {
+                                    resolved,
+                                    symlink_target,
                                 },
                                 source_path: Some(path),
                             },
@@ -734,8 +851,8 @@ fn scan_workflow_items(project_root: &Path, config_root: &Path, scanned: &mut Sc
     }
 
     for (name, wf_dir) in candidates {
-        match snapshot_workflow_dir(&wf_dir) {
-            Ok((digest, files)) => {
+        match snapshot_workflow_dir_digest(&wf_dir) {
+            Ok(digest) => {
                 scanned
                     .workflow_folders
                     .insert(name.clone(), wf_dir.clone());
@@ -743,7 +860,9 @@ fn scan_workflow_items(project_root: &Path, config_root: &Path, scanned: &mut Sc
                     ItemId::new(ItemKind::Workflow, name),
                     ScannedItem::Ready {
                         digest,
-                        content: GrantedContent::Workflow { files },
+                        content: ScanContent::Workflow {
+                            dir: wf_dir.clone(),
+                        },
                         source_path: Some(wf_dir),
                     },
                 );
@@ -755,16 +874,104 @@ fn scan_workflow_items(project_root: &Path, config_root: &Path, scanned: &mut Sc
     }
 }
 
-fn snapshot_workflow_dir(
+fn symlink_file_mode(file_mode: &str) -> String {
+    if file_mode == "file+x" {
+        "symlink-file+x".to_owned()
+    } else {
+        "symlink-file".to_owned()
+    }
+}
+
+enum WorkflowEntries {
+    Digests(BTreeMap<String, String>),
+    Full(BTreeMap<String, WorkflowFileSnapshot>),
+}
+
+impl WorkflowEntries {
+    fn insert_regular_file(
+        &mut self,
+        rel: String,
+        path: &Path,
+        meta: &std::fs::Metadata,
+    ) -> std::io::Result<()> {
+        match self {
+            Self::Digests(map) => {
+                let cached = cache::read_file_digest_cached(path, meta)?;
+                map.insert(rel, cached.digest);
+            }
+            Self::Full(map) => {
+                let (cached, text) = cache::read_file_with_text(path)?;
+                map.insert(
+                    rel,
+                    WorkflowFileSnapshot {
+                        digest: cached.digest,
+                        mode: cached.mode,
+                        text,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn insert_symlink_file(
+        &mut self,
+        rel: String,
+        target: &Path,
+        target_meta: &std::fs::Metadata,
+        link_target: &Path,
+    ) -> std::io::Result<()> {
+        match self {
+            Self::Digests(map) => {
+                let cached = cache::read_file_digest_cached(target, target_meta)?;
+                map.insert(
+                    rel,
+                    format_symlink("symlink-file", Some(&cached.digest), link_target),
+                );
+            }
+            Self::Full(map) => {
+                let (cached, text) = cache::read_file_with_text(target)?;
+                map.insert(
+                    rel,
+                    WorkflowFileSnapshot {
+                        digest: format_symlink("symlink-file", Some(&cached.digest), link_target),
+                        mode: symlink_file_mode(&cached.mode),
+                        text,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn insert_non_file(&mut self, rel: String, digest: String, mode: String) {
+        match self {
+            Self::Digests(map) => {
+                map.insert(rel, digest);
+            }
+            Self::Full(map) => {
+                map.insert(
+                    rel,
+                    WorkflowFileSnapshot {
+                        digest,
+                        mode,
+                        text: None,
+                    },
+                );
+            }
+        }
+    }
+}
+
+fn snapshot_workflow_dir_digest(
     wf_dir: &Path,
-) -> std::result::Result<(String, BTreeMap<String, WorkflowFileSnapshot>), (PathBuf, std::io::Error)>
-{
+) -> std::result::Result<String, (PathBuf, std::io::Error)> {
     let root = wf_dir
         .canonicalize()
         .map_err(|source| (wf_dir.to_path_buf(), source))?;
-    let mut files = BTreeMap::new();
+    let mut entries = WorkflowEntries::Digests(BTreeMap::new());
     if let Err((err_path, source)) =
-        snapshot_workflow_tree(&root, &root, "", &mut Vec::new(), &mut files)
+        snapshot_workflow_tree(&root, &root, "", &mut Vec::new(), &mut entries)
     {
         let reported = match err_path.strip_prefix(&root) {
             Ok(rel) => wf_dir.join(rel),
@@ -772,18 +979,38 @@ fn snapshot_workflow_dir(
         };
         return Err((reported, source));
     }
-    let digest = workflow_tree_digest(&files);
-    Ok((digest, files))
+    let WorkflowEntries::Digests(digests) = entries else {
+        return Ok(String::new());
+    };
+    Ok(cache::workflow_tree_digest_cached(&root, &digests))
 }
 
-fn workflow_tree_digest(files: &BTreeMap<String, WorkflowFileSnapshot>) -> String {
-    let digest_map: BTreeMap<&String, &String> = files
+fn snapshot_workflow_dir_full(
+    wf_dir: &Path,
+) -> std::result::Result<(String, BTreeMap<String, WorkflowFileSnapshot>), (PathBuf, std::io::Error)>
+{
+    let root = wf_dir
+        .canonicalize()
+        .map_err(|source| (wf_dir.to_path_buf(), source))?;
+    let mut entries = WorkflowEntries::Full(BTreeMap::new());
+    if let Err((err_path, source)) =
+        snapshot_workflow_tree(&root, &root, "", &mut Vec::new(), &mut entries)
+    {
+        let reported = match err_path.strip_prefix(&root) {
+            Ok(rel) => wf_dir.join(rel),
+            Err(_) => err_path,
+        };
+        return Err((reported, source));
+    }
+    let WorkflowEntries::Full(files) = entries else {
+        return Ok((String::new(), BTreeMap::new()));
+    };
+    let digests: BTreeMap<String, String> = files
         .iter()
-        .map(|(path, snap)| (path, &snap.digest))
+        .map(|(path, snap)| (path.clone(), snap.digest.clone()))
         .collect();
-    // BTreeMap<String, String> always serializes to canonical JSON.
-    let json = serde_json::to_string(&digest_map).expect("workflow digest map serializes");
-    sha256_prefixed(json.as_bytes())
+    let digest = cache::workflow_tree_digest_cached(&root, &digests);
+    Ok((digest, files))
 }
 
 fn snapshot_workflow_tree(
@@ -791,7 +1018,7 @@ fn snapshot_workflow_tree(
     from: &Path,
     rel_prefix: &str,
     seen: &mut Vec<PathBuf>,
-    files: &mut BTreeMap<String, WorkflowFileSnapshot>,
+    entries_out: &mut WorkflowEntries,
 ) -> std::result::Result<(), (PathBuf, std::io::Error)> {
     seen.push(from.to_path_buf());
     let read_dir = std::fs::read_dir(from).map_err(|source| (from.to_path_buf(), source))?;
@@ -819,75 +1046,47 @@ fn snapshot_workflow_tree(
                         std::fs::metadata(&target).map_err(|source| (target.clone(), source))?;
                     let target_type = target_meta.file_type();
                     if target_type.is_dir() {
-                        files.insert(
+                        entries_out.insert_non_file(
                             rel.clone(),
-                            WorkflowFileSnapshot {
-                                digest: format_symlink("symlink-dir", None, &link_target),
-                                mode: "symlink-dir".to_owned(),
-                                text: None,
-                            },
+                            format_symlink("symlink-dir", None, &link_target),
+                            "symlink-dir".to_owned(),
                         );
                         if !seen.contains(&target) {
-                            snapshot_workflow_tree(root, &target, &rel, seen, files)?;
+                            snapshot_workflow_tree(root, &target, &rel, seen, entries_out)?;
                         }
                     } else if target_type.is_file() {
-                        let (file_digest, file_mode, text) =
-                            read_and_hash_file(&target, &target_meta)
-                                .map_err(|source| (target.clone(), source))?;
-                        files.insert(
-                            rel,
-                            WorkflowFileSnapshot {
-                                digest: format_symlink(
-                                    "symlink-file",
-                                    Some(&file_digest),
-                                    &link_target,
-                                ),
-                                mode: if file_mode == "file+x" {
-                                    "symlink-file+x".to_owned()
-                                } else {
-                                    "symlink-file".to_owned()
-                                },
-                                text,
-                            },
-                        );
+                        entries_out
+                            .insert_symlink_file(rel, &target, &target_meta, &link_target)
+                            .map_err(|source| (target.clone(), source))?;
                     } else {
                         let kind = special_file_kind(&target_type);
-                        files.insert(
+                        entries_out.insert_non_file(
                             rel,
-                            WorkflowFileSnapshot {
-                                digest: format_symlink("symlink-special", Some(kind), &link_target),
-                                mode: format!("symlink-special:{kind}"),
-                                text: None,
-                            },
+                            format_symlink("symlink-special", Some(kind), &link_target),
+                            format!("symlink-special:{kind}"),
                         );
                     }
                 }
                 Ok(_) | Err(_) => {
-                    files.insert(
+                    entries_out.insert_non_file(
                         rel,
-                        WorkflowFileSnapshot {
-                            digest: format_symlink("symlink", None, &link_target),
-                            mode: "symlink".to_owned(),
-                            text: None,
-                        },
+                        format_symlink("symlink", None, &link_target),
+                        "symlink".to_owned(),
                     );
                 }
             }
         } else if file_type.is_dir() {
-            snapshot_workflow_tree(root, &path, &rel, seen, files)?;
+            snapshot_workflow_tree(root, &path, &rel, seen, entries_out)?;
         } else if file_type.is_file() {
-            let (digest, mode, text) =
-                read_and_hash_file(&path, &link_meta).map_err(|source| (path.clone(), source))?;
-            files.insert(rel, WorkflowFileSnapshot { digest, mode, text });
+            entries_out
+                .insert_regular_file(rel, &path, &link_meta)
+                .map_err(|source| (path.clone(), source))?;
         } else {
             let kind = special_file_kind(&file_type);
-            files.insert(
+            entries_out.insert_non_file(
                 rel,
-                WorkflowFileSnapshot {
-                    digest: format!("{SPECIAL_PREFIX}{kind}"),
-                    mode: format!("{SPECIAL_PREFIX}{kind}"),
-                    text: None,
-                },
+                format!("{SPECIAL_PREFIX}{kind}"),
+                format!("{SPECIAL_PREFIX}{kind}"),
             );
         }
     }
@@ -932,56 +1131,51 @@ fn special_file_kind(file_type: &std::fs::FileType) -> &'static str {
     "other"
 }
 
-fn read_and_hash_file(
-    path: &Path,
-    metadata: &std::fs::Metadata,
-) -> std::io::Result<(String, String, Option<String>)> {
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut text_buf = Vec::new();
-    let mut too_large = false;
-    let mut buf = [0u8; 8192];
-    loop {
-        let read = file.read(&mut buf)?;
-        if read == 0 {
-            break;
+pub(super) fn materialize_item_content(
+    scanned: &ScannedProject,
+    id: &ItemId,
+    scanned_digest: &str,
+    content: &ScanContent,
+) -> std::result::Result<(String, GrantedContent), String> {
+    match content {
+        ScanContent::Config => {
+            let doc = scanned
+                .config_doc
+                .as_ref()
+                .ok_or_else(|| "missing parsed repository config".to_owned())?;
+            let content = extract_single_config_content(doc, id)
+                .ok_or_else(|| format!("missing config item `{}`", id.display_escaped()))?;
+            Ok((scanned_digest.to_owned(), content))
         }
-        hasher.update(&buf[..read]);
-        if !too_large {
-            if text_buf.len() + read <= MAX_STORED_TEXT_BYTES {
-                text_buf.extend_from_slice(&buf[..read]);
-            } else {
-                too_large = true;
-                text_buf.clear();
-            }
+        ScanContent::Definition {
+            resolved,
+            symlink_target,
+        } => {
+            let (cached, text) =
+                cache::read_file_with_text(resolved).map_err(|err| err.to_string())?;
+            let (digest, mode, link_text) = match symlink_target {
+                Some(link_target) => (
+                    format_symlink("symlink-file", Some(&cached.digest), link_target),
+                    symlink_file_mode(&cached.mode),
+                    Some(link_target.display().to_string()),
+                ),
+                None => (cached.digest, cached.mode, None),
+            };
+            Ok((
+                digest,
+                GrantedContent::File {
+                    mode,
+                    symlink_target: link_text,
+                    text,
+                },
+            ))
+        }
+        ScanContent::Workflow { dir } => {
+            let (digest, files) =
+                snapshot_workflow_dir_full(dir).map_err(|(_, err)| err.to_string())?;
+            Ok((digest, GrantedContent::Workflow { files }))
         }
     }
-    #[cfg(unix)]
-    let executable = {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o111 != 0
-    };
-    #[cfg(not(unix))]
-    let executable = {
-        let _ = metadata;
-        false
-    };
-    let mode_suffix = if executable { "+x" } else { "" };
-    let digest = format!(
-        "{HASH_PREFIX}{}{mode_suffix}",
-        hex::encode(hasher.finalize())
-    );
-    let mode = if executable {
-        "file+x".to_owned()
-    } else {
-        "file".to_owned()
-    };
-    let text = if too_large {
-        None
-    } else {
-        String::from_utf8(text_buf).ok()
-    };
-    Ok((digest, mode, text))
 }
 
 pub(super) fn scan_single_item_digest(
@@ -989,15 +1183,20 @@ pub(super) fn scan_single_item_digest(
     config_root: &Path,
     id: &ItemId,
 ) -> Option<String> {
+    #[cfg(any(test, feature = "testkit"))]
+    super::testkit::count_single_scan();
     if crate::disk::paths::holds_rimz_home(project_root, config_root) {
         return None;
     }
     if id.kind.is_config_item() {
-        let doc = read_repo_config_value(project_root, config_root).ok()??;
-        let mut scanned = ScannedProject::default();
-        extract_config_items(&doc, &project_root.join(CONFIG_REL), &mut scanned);
-        return match scanned.items.get(id) {
-            Some(ScannedItem::Ready { digest, .. }) => Some(digest.clone()),
+        let config_path = project_root.join(CONFIG_REL);
+        let outcome = cache::read_config_cached(&config_path).ok()??;
+        let CachedConfigOutcome::Parsed(parsed) = outcome.as_ref() else {
+            return None;
+        };
+        let extracted = parsed.kind(id.kind, &config_path)?;
+        return match extracted.items.get(id) {
+            Some(CachedConfigItem::Ready { digest }) => Some(digest.clone()),
             _ => None,
         };
     }
@@ -1037,12 +1236,12 @@ fn scan_single_definition_digest(
                 && definition_item_name(namespace, &relative) == id.name
             {
                 let meta = std::fs::metadata(&resolved).ok()?;
-                let (file_digest, _, _) = read_and_hash_file(&resolved, &meta).ok()?;
+                let cached = cache::read_file_digest_cached(&resolved, &meta).ok()?;
                 return Some(match symlink_target {
                     Some(link_target) => {
-                        format_symlink("symlink-file", Some(&file_digest), &link_target)
+                        format_symlink("symlink-file", Some(&cached.digest), &link_target)
                     }
-                    None => file_digest,
+                    None => cached.digest,
                 });
             }
         }
@@ -1096,10 +1295,10 @@ fn scan_single_definition_digest(
         return None;
     };
     let file_meta = std::fs::metadata(&resolved).ok()?;
-    let (file_digest, _, _) = read_and_hash_file(&resolved, &file_meta).ok()?;
+    let cached = cache::read_file_digest_cached(&resolved, &file_meta).ok()?;
     Some(match symlink_target {
-        Some(link_target) => format_symlink("symlink-file", Some(&file_digest), &link_target),
-        None => file_digest,
+        Some(link_target) => format_symlink("symlink-file", Some(&cached.digest), &link_target),
+        None => cached.digest,
     })
 }
 
@@ -1161,13 +1360,12 @@ fn scan_single_workflow_digest(
     if !matches!(probe_workflow_claim(&claim_target), WorkflowClaim::Claims) {
         return None;
     }
-    let (digest, _) = snapshot_workflow_dir(&wf_path).ok()?;
-    Some(digest)
+    snapshot_workflow_dir_digest(&wf_path).ok()
 }
 
 pub(super) fn build_item_reports(
     scanned: &ScannedProject,
-    records: &BTreeMap<ItemId, (PathBuf, ItemGrantRecord)>,
+    records: &BTreeMap<ItemId, (PathBuf, Arc<ItemGrantHeader>)>,
 ) -> Result<Vec<ItemReport>> {
     let ids: BTreeSet<&ItemId> = scanned.items.keys().chain(records.keys()).collect();
     let mut reports = Vec::with_capacity(ids.len());
@@ -1215,18 +1413,65 @@ pub(super) fn build_item_reports(
                     content,
                     source_path,
                 }),
-                Some((record_path, record)),
-            ) => ItemReport {
-                id: id.clone(),
-                state: ItemState::Changed,
-                current_digest: Some(digest.clone()),
-                granted_digest: Some(record.digest.clone()),
-                granted_at: Some(record.granted_at),
-                diff: Some(diff_item_content(record_path, &record.content, content)?),
-                reason: None,
-                privilege: None,
-                source_path: source_path.clone(),
-            },
+                Some((record_path, _)),
+            ) => {
+                let Some(full_record) = store::read_item_record(record_path)? else {
+                    reports.push(ItemReport {
+                        id: id.clone(),
+                        state: ItemState::New,
+                        current_digest: Some(digest.clone()),
+                        granted_digest: None,
+                        granted_at: None,
+                        diff: None,
+                        reason: None,
+                        privilege: None,
+                        source_path: source_path.clone(),
+                    });
+                    continue;
+                };
+                if full_record.digest == *digest {
+                    ItemReport {
+                        id: id.clone(),
+                        state: ItemState::Granted,
+                        current_digest: Some(digest.clone()),
+                        granted_digest: Some(full_record.digest),
+                        granted_at: Some(full_record.granted_at),
+                        diff: None,
+                        reason: None,
+                        privilege: None,
+                        source_path: source_path.clone(),
+                    }
+                } else {
+                    match materialize_item_content(scanned, id, digest, content) {
+                        Ok((_, live_content)) => ItemReport {
+                            id: id.clone(),
+                            state: ItemState::Changed,
+                            current_digest: Some(digest.clone()),
+                            granted_digest: Some(full_record.digest),
+                            granted_at: Some(full_record.granted_at),
+                            diff: Some(diff_item_content(
+                                record_path,
+                                &full_record.content,
+                                &live_content,
+                            )?),
+                            reason: None,
+                            privilege: None,
+                            source_path: source_path.clone(),
+                        },
+                        Err(reason) => ItemReport {
+                            id: id.clone(),
+                            state: ItemState::Unreadable,
+                            current_digest: None,
+                            granted_digest: Some(full_record.digest),
+                            granted_at: Some(full_record.granted_at),
+                            diff: None,
+                            reason: Some(reason),
+                            privilege: None,
+                            source_path: source_path.clone(),
+                        },
+                    }
+                }
+            }
             (
                 Some(ScannedItem::Unreadable {
                     reason,

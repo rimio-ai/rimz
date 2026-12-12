@@ -518,18 +518,19 @@ pub fn project_tasks(project_root: &Path, config_root: &Path) -> Result<Option<P
         return Ok(None);
     }
     let config_path = project_root.join(PROJECT_CONFIG_REL);
-    let Some(repo_value) = read_repo_value(&config_path)? else {
-        return Ok(None);
-    };
-    let Some(mut project) = project_tasks_from_value(project_root, &config_path, &repo_value)?
+    let Some(task_trust) = trust::project_task_statuses_with_roots(project_root, config_root)?
     else {
         return Ok(None);
     };
-    let snapshot = trust::project_snapshot_with_roots(project_root, config_root)?;
+    let Some(mut project) =
+        project_tasks_from_value(project_root, &config_path, &task_trust.config_doc)?
+    else {
+        return Ok(None);
+    };
     let mut launch_targets = Vec::new();
     for (name, entry) in &project.tasks.0 {
         let task_id = ItemId::new(ItemKind::Task, name);
-        match snapshot.items.get(&task_id) {
+        match task_trust.statuses.get(&task_id) {
             Some(RepoItemStatus::Granted) => {
                 if entry.refused.is_none()
                     && let Some(kind) = entry.kind
@@ -550,7 +551,7 @@ pub fn project_tasks(project_root: &Path, config_root: &Path) -> Result<Option<P
                 project.held.insert(name.clone(), refusal.clone());
             }
             None => {
-                let refusal = match snapshot.unreadable_scopes.get(&ItemKind::Task) {
+                let refusal = match &task_trust.unreadable_scope {
                     Some(reason) => HeldItemRefusal::direct(
                         task_id,
                         ItemState::Unreadable,
@@ -570,7 +571,7 @@ pub fn project_tasks(project_root: &Path, config_root: &Path) -> Result<Option<P
     }
     if !launch_targets.is_empty() {
         let machine = MachineConfig::load_lenient();
-        let launch = load_with_snapshot(&machine, project_root, config_root, snapshot)?;
+        let launch = load_with_roots(&machine, project_root, config_root)?;
         for (name, kind, target) in launch_targets {
             let task_id = ItemId::new(ItemKind::Task, &name);
             let check = match kind {
@@ -599,7 +600,13 @@ pub fn project_tasks(project_root: &Path, config_root: &Path) -> Result<Option<P
 
 pub fn project_task_failures(project_root: &Path, config_root: &Path) -> ProjectTaskFailures {
     let config_path = project_root.join(PROJECT_CONFIG_REL);
-    match project_tasks(project_root, config_root) {
+    let parsed = trust::project_config_value_with_roots(project_root, config_root)
+        .map_err(EffectiveConfigErr::from)
+        .and_then(|value| match value {
+            Some(doc) => project_tasks_from_value(project_root, &config_path, &doc),
+            None => Ok(None),
+        });
+    match parsed {
         Ok(Some(project)) => ProjectTaskFailures {
             config_path: project.config_path,
             load_error: None,
@@ -1586,22 +1593,6 @@ impl ProfileScope {
         } else {
             (Self::Agents, profiles)
         }
-    }
-}
-
-fn read_repo_value(path: &Path) -> Result<Option<toml::Value>> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => toml::from_str::<toml::Value>(&text)
-            .map(Some)
-            .map_err(|source| EffectiveConfigErr::Parse {
-                path: path.to_path_buf(),
-                diagnosis: Box::new(ConfigFileDiagnosis::from_toml_de(path, &text, &source)),
-            }),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(EffectiveConfigErr::Io {
-            path: path.to_path_buf(),
-            source,
-        }),
     }
 }
 
