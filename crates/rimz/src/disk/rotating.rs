@@ -167,13 +167,7 @@ fn rotate_if_needed(path: &Path, max_bytes: u64) -> std::io::Result<()> {
     {
         return Ok(());
     }
-    let rotated = rotated_path(path);
-    match std::fs::remove_file(&rotated) {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err),
-    }
-    std::fs::rename(path, rotated)
+    std::fs::rename(path, rotated_path(path))
 }
 
 pub(crate) fn rotated_path(path: &Path) -> PathBuf {
@@ -443,5 +437,18 @@ mod tests {
         });
 
         assert_eq!(seen, vec![1, 2]);
+    }
+
+    #[test]
+    fn rotate_if_needed_preserves_rotated_file_when_rename_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("binding.log.jsonl");
+        let rotated = rotated_path(&path);
+        std::fs::write(&rotated, b"{\"n\":1}\n").unwrap();
+        std::fs::create_dir(&path).unwrap();
+
+        let err = rotate_if_needed(&path, 0).expect_err("renaming dir over file must fail");
+        assert!(err.raw_os_error().is_some());
+        assert_eq!(std::fs::read(&rotated).unwrap(), b"{\"n\":1}\n");
     }
 }
