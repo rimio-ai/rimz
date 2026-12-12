@@ -249,12 +249,10 @@ pub(crate) fn procs(scope: &ScopePath) -> Vec<u32> {
         return Vec::new();
     }
     std::fs::read_to_string(scope.0.join("cgroup.procs"))
-        .ok()
-        .and_then(|text| {
+        .map(|text| {
             text.lines()
-                .map(str::parse)
-                .collect::<std::result::Result<Vec<u32>, _>>()
-                .ok()
+                .filter_map(|line| line.trim().parse().ok())
+                .collect()
         })
         .unwrap_or_default()
 }
