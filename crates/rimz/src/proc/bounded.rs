@@ -405,7 +405,6 @@ mod tests {
         assert!(!output.status.success());
     }
 
-    #[cfg(unix)]
     #[test]
     fn bounded_output_kills_pipe_holding_grandchildren_on_timeout() {
         for script in ["sleep 30 & exec sleep 30", "sleep 1 & exit 0"] {

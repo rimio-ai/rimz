@@ -10,15 +10,13 @@ use std::io;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
 use crate::RuntimePaths;
 
-#[cfg(unix)]
-use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -107,12 +105,10 @@ static REAPER_STARTS: AtomicUsize = AtomicUsize::new(0);
 /// std's `Command` keeps the parent's signal mask. Unblock before spawning
 /// anything that must receive `SIGINT`, `SIGHUP`, or `SIGTERM`, or unblock at
 /// the child's entry.
-#[cfg(unix)]
 pub struct CleanupSignalMask {
     previous: nix::sys::signal::SigSet,
 }
 
-#[cfg(unix)]
 impl CleanupSignalMask {
     pub fn block() -> io::Result<Self> {
         use nix::sys::signal::{SigSet, SigmaskHow, pthread_sigmask};
@@ -141,7 +137,6 @@ impl CleanupSignalMask {
     }
 }
 
-#[cfg(unix)]
 impl Drop for CleanupSignalMask {
     fn drop(&mut self) {
         use nix::sys::signal::{SigmaskHow, pthread_sigmask};
@@ -157,12 +152,10 @@ impl Drop for CleanupSignalMask {
 /// Closes `inherited` only on success; on error `inherited` remains open so a
 /// caller holding a lease across an exec handoff can keep it alive until
 /// replacement completes, or close it itself.
-#[cfg(unix)]
 pub fn adopt_inherited_fd(inherited: std::os::fd::RawFd) -> io::Result<std::os::fd::OwnedFd> {
     adopt_inherited_fd_with(inherited, std::os::unix::net::UnixStream::pair)
 }
 
-#[cfg(unix)]
 pub(crate) fn adopt_inherited_fd_if(
     inherited: std::os::fd::RawFd,
     accept: impl FnOnce(&std::os::fd::OwnedFd) -> bool,
@@ -170,7 +163,6 @@ pub(crate) fn adopt_inherited_fd_if(
     adopt_inherited_fd_matching(inherited, std::os::unix::net::UnixStream::pair, accept)
 }
 
-#[cfg(unix)]
 fn adopt_inherited_fd_with(
     inherited: std::os::fd::RawFd,
     make_pair: impl FnOnce() -> io::Result<(
@@ -182,7 +174,6 @@ fn adopt_inherited_fd_with(
         .ok_or_else(|| io::Error::other("inherited fd was not accepted"))
 }
 
-#[cfg(unix)]
 fn adopt_inherited_fd_matching(
     inherited: std::os::fd::RawFd,
     make_pair: impl FnOnce() -> io::Result<(
@@ -248,23 +239,17 @@ fn adopt_inherited_fd_matching(
 
 /// A child whose exit can wake an event-driven supervisor.
 pub struct SupervisedChild {
-    #[cfg(unix)]
     pid: u32,
-    #[cfg(unix)]
     status: Arc<Mutex<Option<io::Result<std::process::ExitStatus>>>>,
-    #[cfg(not(unix))]
-    child: Child,
     _wake: Sender<()>,
 }
 
 impl SupervisedChild {
     /// Adopt the child retained across a same-process exec.
-    #[cfg(unix)]
     pub fn adopt_pid(pid: u32, wake: Sender<()>) -> Self {
         Self::adopt_target(pid, WaitTarget::Pid(pid), wake)
     }
 
-    #[cfg(unix)]
     fn adopt_target(pid: u32, target: WaitTarget, wake: Sender<()>) -> Self {
         let _worker_mask = CleanupSignalMask::block()
             .inspect_err(|error| tracing::warn!(%error, "could not mask child waiter signals"))
@@ -290,58 +275,35 @@ impl SupervisedChild {
 
     /// Move `child` into a waiter thread and notify `wake` when it exits.
     pub fn adopt(child: Child, wake: Sender<()>) -> Self {
-        #[cfg(unix)]
-        {
-            Self::adopt_target(child.id(), WaitTarget::Child(child), wake)
-        }
-
-        #[cfg(not(unix))]
-        Self { child, _wake: wake }
+        Self::adopt_target(child.id(), WaitTarget::Child(child), wake)
     }
 
     /// Check whether the child has exited without blocking.
     pub fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
-        #[cfg(unix)]
-        {
-            let status = match self.status.lock() {
-                Ok(status) => status,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            match status.as_ref() {
-                Some(Ok(status)) => Ok(Some(*status)),
-                Some(Err(err)) => Err(io::Error::new(err.kind(), err.to_string())),
-                None => Ok(None),
-            }
-        }
-        #[cfg(not(unix))]
-        loop {
-            match self.child.try_wait() {
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                result => return result,
-            }
+        let status = match self.status.lock() {
+            Ok(status) => status,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match status.as_ref() {
+            Some(Ok(status)) => Ok(Some(*status)),
+            Some(Err(err)) => Err(io::Error::new(err.kind(), err.to_string())),
+            None => Ok(None),
         }
     }
 
     /// Ask the child to terminate.
     pub fn signal_term(&mut self) {
-        #[cfg(unix)]
         signal_term_with_scope(self.pid, crate::proc::cgroup::scope_of(self.pid), |pid| {
             signal_child(pid, ChildSignal::Term)
         });
-        #[cfg(not(unix))]
-        let _ = self.child.kill();
     }
 
     /// Force the child to exit.
     pub fn signal_kill(&mut self) {
-        #[cfg(unix)]
         signal_child(self.pid, ChildSignal::Kill);
-        #[cfg(not(unix))]
-        let _ = self.child.kill();
     }
 }
 
-#[cfg(unix)]
 fn signal_term_with_scope(
     pid: u32,
     scope: Option<crate::proc::cgroup::ScopePath>,
@@ -355,14 +317,12 @@ fn signal_term_with_scope(
     signal(pid);
 }
 
-#[cfg(unix)]
 struct SupervisedWaiter {
     target: Option<WaitTarget>,
     status: Arc<Mutex<Option<io::Result<std::process::ExitStatus>>>>,
     wake: Sender<()>,
 }
 
-#[cfg(unix)]
 impl SupervisedWaiter {
     fn wait(mut self) {
         if let Some(target) = self.target.take() {
@@ -381,7 +341,6 @@ impl SupervisedWaiter {
     }
 }
 
-#[cfg(unix)]
 impl Drop for SupervisedWaiter {
     fn drop(&mut self) {
         if let Some(target) = self.target.take() {
@@ -390,13 +349,11 @@ impl Drop for SupervisedWaiter {
     }
 }
 
-#[cfg(unix)]
 enum WaitTarget {
     Child(Child),
     Pid(u32),
 }
 
-#[cfg(unix)]
 impl WaitTarget {
     fn wait(self) -> io::Result<std::process::ExitStatus> {
         match self {
@@ -406,7 +363,6 @@ impl WaitTarget {
     }
 }
 
-#[cfg(unix)]
 fn wait_pid(pid: u32) -> io::Result<std::process::ExitStatus> {
     use nix::sys::wait::{WaitStatus, waitpid};
     use nix::unistd::Pid;
@@ -429,7 +385,6 @@ fn wait_pid(pid: u32) -> io::Result<std::process::ExitStatus> {
 }
 
 /// Deliver each process signal to an event-driven supervisor's callback.
-#[cfg(unix)]
 pub fn register_signal_wake(
     signals: Vec<i32>,
     mut on_signal: impl FnMut(i32) + Send + 'static,
@@ -499,26 +454,9 @@ fn reap_inherited_linux_children() {
     }
 }
 
-/// Signal wakeups are unavailable off Unix; polling remains bounded there.
-#[cfg(not(unix))]
-pub fn register_signal_wake(
-    _signals: Vec<i32>,
-    _on_signal: impl FnMut(i32) + Send + 'static,
-) -> io::Result<()> {
-    Ok(())
-}
-
 /// Block until an event arrives or the optional deadline expires.
 pub fn wait_wake(rx: &Receiver<()>, deadline: Option<Instant>) {
-    #[cfg(unix)]
     let timeout = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-    #[cfg(not(unix))]
-    let timeout = Some(
-        deadline
-            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
-            .unwrap_or(WAIT_STEP)
-            .min(WAIT_STEP),
-    );
 
     let result = match timeout {
         Some(timeout) => rx.recv_timeout(timeout).map(|_| ()),
@@ -529,14 +467,12 @@ pub fn wait_wake(rx: &Receiver<()>, deadline: Option<Instant>) {
     }
 }
 
-#[cfg(unix)]
 #[derive(Clone, Copy, Debug)]
 enum ChildSignal {
     Term,
     Kill,
 }
 
-#[cfg(unix)]
 fn signal_child(pid: u32, signal: ChildSignal) {
     use nix::sys::signal::{Signal, kill};
     use nix::unistd::Pid;
@@ -553,15 +489,8 @@ pub fn signal_process_term(pid: u32, expected_start: Option<&str>) -> bool {
     if crate::proc::process_liveness(pid, expected_start) != crate::proc::ProcessLiveness::Live {
         return false;
     }
-    #[cfg(unix)]
-    {
-        signal_child(pid, ChildSignal::Term);
-        true
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
+    signal_child(pid, ChildSignal::Term);
+    true
 }
 
 /// The `TMPDIR` a launch replaced with the agent's temp unit, kept so a child
@@ -719,12 +648,9 @@ pub(crate) fn spawn_detached_program(
         spawn_detached_reaped(
             program,
             |cmd| {
+                use std::os::unix::process::CommandExt;
                 anchor_detached_command(cmd, runtime).args(args);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::process::CommandExt;
-                    cmd.process_group(0);
-                }
+                cmd.process_group(0);
                 Ok(())
             },
             label,
@@ -899,7 +825,6 @@ fn scope_argv(properties: &[&str]) -> Vec<String> {
 
 /// Place `command` in a new session before exec so the child leads its own
 /// session and process group with no controlling terminal.
-#[cfg(unix)]
 pub(crate) fn new_session(command: &mut Command) {
     use std::os::unix::process::CommandExt as _;
 
@@ -957,7 +882,6 @@ fn reaper_sender() -> io::Result<&'static Sender<Child>> {
         return Ok(sender);
     }
 
-    #[cfg(unix)]
     let _worker_mask = CleanupSignalMask::block()?;
     let (tx, rx) = mpsc::channel::<Child>();
     std::thread::Builder::new()
@@ -1002,7 +926,6 @@ fn reaper_loop(rx: Receiver<Child>) {
 }
 
 fn spawn_fallback_waiter(child: Child, label: &'static str) {
-    #[cfg(unix)]
     let _worker_mask = CleanupSignalMask::block()
         .inspect_err(|error| tracing::warn!(%error, "could not mask fallback waiter signals"))
         .ok();
@@ -1057,7 +980,7 @@ fn log_wait_result(result: io::Result<std::process::ExitStatus>, label: &'static
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod command_tests {
     use super::*;
     use std::collections::BTreeMap;

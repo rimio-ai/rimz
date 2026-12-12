@@ -204,7 +204,6 @@ fn supervised_child_exit_wakes_without_polling() {
     assert_eq!(status.code(), Some(3));
 }
 
-#[cfg(unix)]
 #[test]
 fn adopted_pid_wakes_with_exit_status_and_supports_signals() {
     for signal in [
@@ -532,7 +531,6 @@ fn wait_until_reaped(pid: u32) {
         std::thread::sleep(REAP_WAIT_STEP);
     }
 }
-#[cfg(unix)]
 #[test]
 fn cleanup_mask_is_inherited_by_workers_and_restored_on_the_caller() {
     use nix::sys::signal::{SigSet, SigmaskHow, Signal, pthread_sigmask};
@@ -571,7 +569,6 @@ fn cleanup_mask_is_inherited_by_workers_and_restored_on_the_caller() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn adopt_inherited_fd_sets_cloexec_and_closes_original_raw_fd() {
     use std::io::{Read as _, Write as _};
@@ -606,7 +603,6 @@ fn adopt_inherited_fd_sets_cloexec_and_closes_original_raw_fd() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn adopt_inherited_fd_leaves_raw_fd_open_on_failure() {
     use std::io::Read as _;
@@ -628,7 +624,6 @@ fn adopt_inherited_fd_leaves_raw_fd_open_on_failure() {
     assert!(adopt_inherited_fd(-1).is_err());
 }
 
-#[cfg(unix)]
 #[test]
 fn adopt_inherited_fd_checks_open_before_make_pair_and_accepts_non_socket() {
     use std::io::{Read as _, Write as _};
