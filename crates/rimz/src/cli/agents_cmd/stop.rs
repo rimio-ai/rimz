@@ -56,6 +56,8 @@ pub(super) fn normalize_stop(
     }
 }
 
+/// The `-w` name that maps back to `recorded` under `worktree`; `None` for the
+/// project root or any checkout whose path `-w <file_name>` does not reproduce.
 fn worktree_name_for_path<'a>(
     workspace: &rimz::ResolvedWorkspace,
     worktree: &rimz::config::WorktreeConfig,
