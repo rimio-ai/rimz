@@ -798,8 +798,11 @@ pub(super) fn load_teams(
     effective: Option<&rimz::config::effective::LaunchAgents>,
     now: Timestamp,
 ) -> Vec<Team> {
-    let teams_cfg = effective.map_or(&machine.agents.teams, |eff| &eff.teams);
-    let profiles_cfg = effective.map_or(&machine.agents.profiles, |eff| &eff.profiles);
+    let Some(effective) = effective else {
+        return Vec::new();
+    };
+    let teams_cfg = &effective.teams;
+    let profiles_cfg = &effective.profiles;
     let mut ordered_names: Vec<String> = Vec::with_capacity(teams_cfg.0.len());
     if let Ok(recents) =
         rimz::launch_history::view_teams(now, |name| teams_cfg.0.contains_key(name))
@@ -825,7 +828,7 @@ pub(super) fn load_teams(
                 teams_cfg,
                 profiles_cfg,
                 &machine.agents.commands,
-                effective.and_then(|eff| eff.team_source(&name)),
+                effective.team_source(&name),
                 sources,
             ))
         })
@@ -989,6 +992,7 @@ fn build_team_entry(
 pub(super) struct LaunchSetup {
     pub(super) profiles: Vec<Profile>,
     pub(super) teams: Vec<Team>,
+    pub(super) teams_load_notice: Option<String>,
     pub(super) root: PathBuf,
     /// `None` when the room cannot hold worktrees, so no `-w` entry is offered.
     pub(super) trees: Option<Vec<Tree>>,

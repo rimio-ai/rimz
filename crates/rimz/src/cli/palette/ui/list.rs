@@ -14,7 +14,7 @@ use super::{
 use crate::cli::palette::Mode;
 use crate::cli::palette::actions::{ActionTarget, CardActionsState};
 use crate::cli::palette::launch::{
-    ContinueHeadingTone, Profile, RecentDisplay, RecentRow, SeatOutcomeKind, Team,
+    ContinueHeadingTone, Profile, RecentDisplay, RecentRow, SeatOutcomeKind, Team, split_new_query,
 };
 use crate::cli::palette::model::{
     Candidate, ClosedRow, ClosedState, CommandGroup, ContinueOutcomeState, Entry, LaunchAskState,
@@ -625,6 +625,28 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
             }
         }
         rows.push(row);
+    }
+    if setup.teams.is_empty()
+        && let Some(error) = setup.teams_load_notice.as_deref()
+        && split_new_query(state.query.strip_prefix('+').unwrap_or(""))
+            .0
+            .is_empty()
+    {
+        if rows.is_empty() {
+            rows.push(ListRow::ClosedNote {
+                text: "no profiles yet".to_owned(),
+                alarm: false,
+            });
+            rows.push(ListRow::Blank);
+        }
+        rows.push(ListRow::Header {
+            label: "TEAMS".to_owned(),
+            right: None,
+        });
+        rows.push(ListRow::ClosedNote {
+            text: format!("✗ teams unavailable: {error}"),
+            alarm: true,
+        });
     }
     rows
 }

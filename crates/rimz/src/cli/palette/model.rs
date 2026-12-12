@@ -7051,34 +7051,44 @@ impl PaletteState {
                     tone: ListMessageTone::Alarm,
                     text: message.clone(),
                 }),
-                LaunchDataState::Ready(setup) => entries_empty.then(|| {
-                    let raw = self.query.strip_prefix('+').unwrap_or("");
-                    let (filter, _) = split_new_query(raw);
-                    let suggestion = (!filter.is_empty())
-                        .then(|| {
-                            let needle = filter
-                                .split_once('#')
-                                .filter(|(base, _)| !base.is_empty())
-                                .map_or(filter, |(base, _)| base);
-                            suggest_name(
-                                needle,
-                                setup
-                                    .profiles
-                                    .iter()
-                                    .map(|profile| profile.name.as_str())
-                                    .chain(setup.teams.iter().map(|team| team.name.as_str())),
-                            )
+                LaunchDataState::Ready(setup) => {
+                    if !entries_empty {
+                        None
+                    } else {
+                        let raw = self.query.strip_prefix('+').unwrap_or("");
+                        let (filter, _) = split_new_query(raw);
+                        if filter.is_empty()
+                            && setup.teams.is_empty()
+                            && setup.teams_load_notice.is_some()
+                        {
+                            return None;
+                        }
+                        let suggestion = (!filter.is_empty())
+                            .then(|| {
+                                let needle = filter
+                                    .split_once('#')
+                                    .filter(|(base, _)| !base.is_empty())
+                                    .map_or(filter, |(base, _)| base);
+                                suggest_name(
+                                    needle,
+                                    setup
+                                        .profiles
+                                        .iter()
+                                        .map(|profile| profile.name.as_str())
+                                        .chain(setup.teams.iter().map(|team| team.name.as_str())),
+                                )
+                            })
+                            .flatten();
+                        let text = match suggestion {
+                            Some(name) => format!("no matching profile; did you mean {name}?"),
+                            None => "no matching profile".to_owned(),
+                        };
+                        Some(ListMessage {
+                            tone: ListMessageTone::Muted,
+                            text,
                         })
-                        .flatten();
-                    let text = match suggestion {
-                        Some(name) => format!("no matching profile; did you mean {name}?"),
-                        None => "no matching profile".to_owned(),
-                    };
-                    ListMessage {
-                        tone: ListMessageTone::Muted,
-                        text,
                     }
-                }),
+                }
             },
         }
     }

@@ -332,7 +332,7 @@ pub(super) struct PreviewRequest {
 #[derive(Clone)]
 pub(super) struct PreviewEnv {
     pub(super) machine: Arc<MachineConfig>,
-    pub(super) project_root: PathBuf,
+    pub(super) workspace: rimz::ResolvedWorkspace,
     pub(super) repo_root: Option<PathBuf>,
     pub(super) runtime_paths: RuntimePaths,
     pub(super) state_paths: StatePaths,
@@ -371,22 +371,6 @@ pub(super) fn cached_worktree_class(
             .then(|| classes.get(&key).and_then(|entry| entry.class))
             .flatten()
     })
-}
-
-fn preview_default_lane(snapshot: Option<&SidebarSnapshot>) -> Option<rimz::ids::LaneName> {
-    if let Ok(channel) = rimz::utils::env::var(rimz::workspace::ENV_CHANNEL)
-        && !channel.is_empty()
-    {
-        let lane = rimz::address::LaneSelector::parse(Some(&channel));
-        return Some(
-            lane.name()
-                .cloned()
-                .unwrap_or_else(rimz::ids::LaneName::trunk),
-        );
-    }
-    snapshot
-        .and_then(|snapshot| rimz::harness::ancestry::resolve_calling_agent(&snapshot.agents).ok())
-        .and_then(rimz::agents::AgentState::lane_name)
 }
 
 fn split_anyhow_error(err: impl Into<anyhow::Error>) -> (String, Option<String>) {
@@ -439,7 +423,10 @@ impl PreviewWorker {
                     match rimz::config::MachineConfig::load() {
                         Ok(machine) => {
                             machine_cache = Arc::new(machine);
-                            match rimz::config::effective::load(&machine_cache, &env.project_root) {
+                            match rimz::config::effective::load(
+                                &machine_cache,
+                                &env.workspace.project_root,
+                            ) {
                                 Ok(effective) => effective_cache = Some(effective),
                                 Err(err) => {
                                     effective_cache = None;
@@ -463,7 +450,7 @@ impl PreviewWorker {
             let effective = if let Some(effective) = effective_cache.as_ref() {
                 effective
             } else {
-                match rimz::config::effective::load(&machine_cache, &env.project_root) {
+                match rimz::config::effective::load(&machine_cache, &env.workspace.project_root) {
                     Ok(effective) => effective_cache.insert(effective),
                     Err(err) => {
                         let (reason, detail) = split_anyhow_error(err);
@@ -490,7 +477,7 @@ impl PreviewWorker {
                     effective,
                     room: Some((&env.runtime_paths, &env.state_paths)),
                     lane: lane.as_ref(),
-                    cwd: &env.project_root,
+                    cwd: &env.workspace.project_root,
                     repo_root: env.repo_root.as_deref(),
                     now: env.now.unwrap_or_else(Timestamp::now),
                 };
@@ -508,14 +495,23 @@ impl PreviewWorker {
                     detail: None,
                 };
             };
-            let lane = preview_default_lane(snapshot);
+            let lane = rimz::launcher::context::current_channel_with(
+                &env.workspace,
+                rimz::utils::env::var(rimz::workspace::ENV_CHANNEL).ok(),
+                || {
+                    let agents = &snapshot?.agents;
+                    let caller = rimz::harness::ancestry::resolve_caller(agents)?;
+                    Some((caller, agents.to_vec()))
+                },
+            )
+            .into_name();
             let ctx = PreviewContext {
                 snapshot,
                 machine: &machine_cache,
                 effective,
                 room: Some((&env.runtime_paths, &env.state_paths)),
                 lane: lane.as_ref(),
-                cwd: &env.project_root,
+                cwd: &env.workspace.project_root,
                 repo_root: env.repo_root.as_deref(),
                 now: env.now.unwrap_or_else(Timestamp::now),
             };
@@ -3074,6 +3070,67 @@ fn extras_for_also(extras: &[String], omit_channel: bool, omit_account: bool) ->
     kept
 }
 
+fn is_unquoted_end_of_options(raw: &str, tok: &SpannedWord) -> bool {
+    tok.word == "--" && &raw[tok.start..tok.end] == "--"
+}
+
+fn is_unquoted_flag(raw: &str, tok: &SpannedWord) -> bool {
+    tok.word.starts_with('-') && tok.word != "-" && raw[tok.start..tok.end] == tok.word
+}
+
+fn is_exact_flag(raw: &str, tok: &SpannedWord, flag: &str) -> bool {
+    tok.word == flag && &raw[tok.start..tok.end] == flag
+}
+
+fn inline_flag_value<'a>(raw: &str, tok: &'a SpannedWord, flag: &str) -> Option<&'a str> {
+    let slice = &raw[tok.start..tok.end];
+    if !slice
+        .strip_prefix(flag)
+        .is_some_and(|tail| tail.starts_with('='))
+    {
+        return None;
+    }
+    tok.word
+        .strip_prefix(flag)
+        .and_then(|tail| tail.strip_prefix('='))
+}
+
+fn takes_separate_value(flag: &str) -> bool {
+    static VALUE_FLAGS: std::sync::OnceLock<std::collections::HashSet<String>> =
+        std::sync::OnceLock::new();
+    VALUE_FLAGS
+        .get_or_init(|| {
+            let cmd = <crate::cli::agents_cmd::AgentLaunchArgs as clap::Args>::augment_args(
+                clap::Command::new("launch"),
+            );
+            let mut set = std::collections::HashSet::new();
+            for arg in cmd.get_arguments() {
+                if !matches!(
+                    arg.get_action(),
+                    clap::ArgAction::Set | clap::ArgAction::Append
+                ) || arg.is_positional()
+                    || arg.is_require_equals_set()
+                {
+                    continue;
+                }
+                if let Some(long) = arg.get_long() {
+                    set.insert(format!("--{long}"));
+                }
+                for alias in arg.get_all_aliases().into_iter().flatten() {
+                    set.insert(format!("--{alias}"));
+                }
+                if let Some(short) = arg.get_short() {
+                    set.insert(format!("-{short}"));
+                }
+                for short in arg.get_all_short_aliases().into_iter().flatten() {
+                    set.insert(format!("-{short}"));
+                }
+            }
+            set
+        })
+        .contains(flag)
+}
+
 pub(super) fn strip_long_flag_value(raw: &str, flag: &str) -> (String, bool) {
     let (filter, rest) = split_new_query(raw);
     let words = lex_spanned(rest).words;
@@ -3082,35 +3139,35 @@ pub(super) fn strip_long_flag_value(raw: &str, flag: &str) -> (String, bool) {
     let mut idx = 0;
     while idx < words.len() {
         let tok = &words[idx];
-        if tok.word == "--" {
+        if is_unquoted_end_of_options(rest, tok) {
             for rem in &words[idx..] {
                 kept.push(&rest[rem.start..rem.end]);
             }
             break;
         }
-        if matches!(tok.word.as_str(), "--prompt" | "-n" | "--name") && idx + 1 < words.len() {
-            kept.push(&rest[tok.start..tok.end]);
-            let val = &words[idx + 1];
-            kept.push(&rest[val.start..val.end]);
-            idx += 2;
-            continue;
-        }
-        if tok.word == flag {
+        if is_exact_flag(rest, tok, flag) {
             removed = true;
-            if idx + 1 < words.len() && words[idx + 1].word != "--" {
+            if idx + 1 < words.len() && !is_unquoted_flag(rest, &words[idx + 1]) {
                 idx += 2;
             } else {
                 idx += 1;
             }
             continue;
         }
-        if tok
-            .word
-            .strip_prefix(flag)
-            .is_some_and(|tail| tail.starts_with('='))
-        {
+        if inline_flag_value(rest, tok, flag).is_some() {
             removed = true;
             idx += 1;
+            continue;
+        }
+        if is_unquoted_flag(rest, tok) && takes_separate_value(&tok.word) {
+            kept.push(&rest[tok.start..tok.end]);
+            if idx + 1 < words.len() && !is_unquoted_flag(rest, &words[idx + 1]) {
+                let val = &words[idx + 1];
+                kept.push(&rest[val.start..val.end]);
+                idx += 2;
+            } else {
+                idx += 1;
+            }
             continue;
         }
         kept.push(&rest[tok.start..tok.end]);
@@ -3217,11 +3274,18 @@ fn recover_blocked_fields(
         recovered.unwrap_or_else(|| (ResolvedFields::from_row(row_key), QuerySlots::default(), 0))
     };
 
-    extract_text_flag_values(words, trailing_unclosed, recovered_end, &mut fields);
+    extract_text_flag_values(
+        rest_trimmed,
+        words,
+        trailing_unclosed,
+        recovered_end,
+        &mut fields,
+    );
     (fields, query_slots)
 }
 
 fn extract_text_flag_values(
+    rest: &str,
     words: &[SpannedWord],
     trailing_unclosed: bool,
     min_start: usize,
@@ -3231,7 +3295,7 @@ fn extract_text_flag_values(
     let mut idx = 0;
     while idx < words.len() {
         let tok = &words[idx];
-        if tok.word == "--" {
+        if is_unquoted_end_of_options(rest, tok) {
             break;
         }
         if tok.start < min_start {
@@ -3241,32 +3305,38 @@ fn extract_text_flag_values(
         if is_unclosed(idx) {
             break;
         }
-        if matches!(tok.word.as_str(), "-n" | "--name") {
+        if is_exact_flag(rest, tok, "-n") || is_exact_flag(rest, tok, "--name") {
             if let Some(val) = words.get(idx + 1)
                 && !is_unclosed(idx + 1)
-                && val.word != "--"
+                && !is_unquoted_flag(rest, val)
             {
                 fields.name = Some(val.word.clone());
                 idx += 2;
                 continue;
             }
-        } else if let Some(val) = tok
-            .word
-            .strip_prefix("--name=")
-            .or_else(|| tok.word.strip_prefix("-n="))
+        } else if let Some(val) =
+            inline_flag_value(rest, tok, "--name").or_else(|| inline_flag_value(rest, tok, "-n"))
         {
             fields.name = Some(val.to_owned());
-        } else if tok.word == "--prompt" {
+        } else if is_exact_flag(rest, tok, "--prompt") {
             if let Some(val) = words.get(idx + 1)
                 && !is_unclosed(idx + 1)
-                && val.word != "--"
+                && !is_unquoted_flag(rest, val)
             {
                 fields.prompt = Some(val.word.clone());
                 idx += 2;
                 continue;
             }
-        } else if let Some(val) = tok.word.strip_prefix("--prompt=") {
+        } else if let Some(val) = inline_flag_value(rest, tok, "--prompt") {
             fields.prompt = Some(val.to_owned());
+        } else if is_unquoted_flag(rest, tok)
+            && takes_separate_value(&tok.word)
+            && let Some(val) = words.get(idx + 1)
+            && !is_unclosed(idx + 1)
+            && !is_unquoted_flag(rest, val)
+        {
+            idx += 2;
+            continue;
         }
         idx += 1;
     }
