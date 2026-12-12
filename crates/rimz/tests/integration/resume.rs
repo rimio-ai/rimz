@@ -2793,7 +2793,7 @@ mod agent_ref {
                     role: Some("coder".into()),
                     ..Default::default()
                 },
-                "rimz agents forge.coder --continue",
+                "rimz agents resume @bright-otter",
             ),
         ] {
             let fixture = Fixture::new(launch, live, None);
@@ -2889,9 +2889,10 @@ mod agent_ref {
     }
 
     #[test]
-    fn closed_team_member_is_refused_with_role_resume() {
+    fn closed_team_member_reopens_by_exact_session_with_team_prompt_and_notes() {
         let fixture = Fixture::new(
             LaunchParams {
+                profile: Some("forge.coder".into()),
                 team: Some("forge".into()),
                 role: Some("coder".into()),
                 ..Default::default()
@@ -2899,18 +2900,53 @@ mod agent_ref {
             false,
             None,
         );
+        write_definition(
+            &fixture.env,
+            "teams",
+            "forge",
+            "description: Forge team\nleader: coder\nstages: [Plan, Build]\nroles:\n  - role: coder\n    profile: worker\n    effort: high\n    owns: [Build]\n  - role: reviewer\n    profile: worker\n    owns: [Plan]",
+            "Team instructions.",
+        );
         let output = fixture.output("@bright-otter");
-        assert_eq!(output.status.code(), Some(1));
         let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
         assert!(
-            stderr.contains("member of team `forge`")
-                && stderr.contains("rimz agents forge.coder --continue"),
+            !stderr.contains("without team prompt") && !stderr.contains("team `forge`"),
             "{stderr}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("resumed claude:{NAME} ({SESSION})\n")
+        );
+        let request = fixture.request();
+        assert!(matches!(
+            request.action,
+            ExecAction::Resume { ref session_id, .. } if session_id == SESSION
+        ));
+        assert_eq!(request.identity.name.as_deref(), Some(NAME));
+        assert_eq!(request.identity.launch_id.as_deref(), Some("saved-launch"));
+        assert_eq!(request.identity.params.team.as_deref(), Some("forge"));
+        assert_eq!(request.identity.params.role.as_deref(), Some("coder"));
+        assert_eq!(request.identity.params.effort.as_deref(), Some("high"));
+        assert_eq!(
+            request
+                .identity
+                .params
+                .lane
+                .as_ref()
+                .map(|lane| lane.routing_name().as_str().to_owned())
+                .as_deref(),
+            Some("saved")
+        );
+        assert!(request.team_prompt.is_some());
+        assert!(
+            fixture.cwd.join(".rimz/team").is_symlink(),
+            "team notes symlink must be registered on resume"
         );
     }
 
     #[test]
-    fn bare_recorded_team_member_keeps_the_agent_reference_refusal() {
+    fn bare_recorded_team_member_reopens_by_session_id() {
         let fixture = Fixture::new(
             LaunchParams {
                 team: Some("forge".into()),
@@ -2920,18 +2956,186 @@ mod agent_ref {
             false,
             None,
         );
+        write_definition(
+            &fixture.env,
+            "teams",
+            "forge",
+            "description: Forge team\nleader: coder\nstages: [Build]\nroles:\n  - role: coder\n    profile: worker\n    owns: [Build]",
+            "Team instructions.",
+        );
         fixture.record_uuid();
-        let outputs =
-            [format!("@{UUID}"), UUID.to_owned()].map(|reference| fixture.output(&reference));
-        for output in outputs {
-            assert_resume_refusal(
-                &output,
-                "@uuid-fox is a member of team `forge`; reopen it with `rimz agents forge.coder --continue`",
-                "RimZ has not recorded it",
-            );
+        for reference in [format!("@{UUID}"), UUID.to_owned()] {
+            std::fs::write(&fixture.trace, "").unwrap();
+            let output = fixture.output(&reference);
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(!stderr.contains("searched provider homes"), "{stderr}");
+            assert!(output.status.success(), "{reference}: {stderr}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                format!("resumed claude:uuid-fox ({UUID})\n")
+            );
+            let request = fixture.request();
+            assert!(matches!(
+                request.action,
+                ExecAction::Resume { ref session_id, .. } if session_id == UUID
+            ));
+            assert_eq!(request.identity.params.team.as_deref(), Some("forge"));
+            assert_eq!(request.identity.params.role.as_deref(), Some("coder"));
+            assert!(request.team_prompt.is_some());
         }
+    }
+
+    #[test]
+    fn team_member_resume_keeps_exact_session_over_newer_same_role_in_another_lane() {
+        let fixture = Fixture::new(
+            LaunchParams {
+                team: Some("forge".into()),
+                role: Some("coder".into()),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        write_definition(
+            &fixture.env,
+            "teams",
+            "forge",
+            "description: Forge team\nleader: coder\nstages: [Build]\nroles:\n  - role: coder\n    profile: worker\n    owns: [Build]",
+            "Team instructions.",
+        );
+        let store = fixture.env.store();
+        let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);
+        let other_cwd = fixture.env.project_root.join("other-checkout");
+        std::fs::create_dir_all(&other_cwd).unwrap();
+        let other_transcript = other_cwd.join("newer.jsonl");
+        std::fs::write(&other_transcript, "{}\n").unwrap();
+        let other_lane = crate::common::wait::stamped_lane(&fixture.env, &other_cwd, "other");
+        store
+            .append_event(&EventEnvelope::agent_launched(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                &AgentKind::new_unchecked("claude"),
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: "newer-other-session".into(),
+                    launch_id: Some("newer-launch".into()),
+                    agent_name: "newer-fox".into(),
+                    agent_name_explicit: true,
+                    launch: LaunchParams {
+                        profile: Some("worker".into()),
+                        team: Some("forge".into()),
+                        role: Some("coder".into()),
+                        lane: Some(other_lane),
+                        mode: Some(PermissionMode::Auto),
+                        isolation: Some(rimz::config::Isolation::Host),
+                        ..Default::default()
+                    },
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: Some(PaneId::from_parts(MuxName::Zellij, "terminal_8")),
+                    runtime_owner: None,
+                    worktree_path: Some(other_cwd.display().to_string()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ))
+            .unwrap();
+        let mut ended = AgentLifecycleObservation::new(
+            Some("newer-other-session".into()),
+            LifecycleSignal::Ended,
+        );
+        ended.transcript_path = Some(other_transcript.display().to_string());
+        store
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id,
+                &workspace.session_name,
+                "claude",
+                "SessionEnd",
+                &ended,
+            ))
+            .unwrap();
+
+        let output = fixture.output("@bright-otter");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("resumed claude:{NAME} ({SESSION})\n")
+        );
+        let request = fixture.request();
+        assert!(matches!(
+            request.action,
+            ExecAction::Resume { ref session_id, .. } if session_id == SESSION
+        ));
+        assert_eq!(
+            request
+                .identity
+                .params
+                .lane
+                .as_ref()
+                .map(|lane| lane.routing_name().as_str().to_owned())
+                .as_deref(),
+            Some("saved")
+        );
+    }
+
+    #[test]
+    fn team_member_resume_refuses_when_same_role_is_live_in_same_team_instance() {
+        let fixture = Fixture::new(
+            LaunchParams {
+                team: Some("forge".into()),
+                role: Some("coder".into()),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        let store = fixture.env.store();
+        let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);
+        let live_owner = rimz::store::runtime::current_process_owner(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            "live-coder",
+        );
+        let same_lane = crate::common::wait::stamped_lane(&fixture.env, &fixture.cwd, "saved");
+        store
+            .append_event(&EventEnvelope::agent_launched(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                &AgentKind::new_unchecked("claude"),
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: "live-coder".into(),
+                    launch_id: Some("live-coder-launch".into()),
+                    agent_name: "fresh-fox".into(),
+                    agent_name_explicit: true,
+                    launch: LaunchParams {
+                        profile: Some("worker".into()),
+                        team: Some("forge".into()),
+                        role: Some("coder".into()),
+                        lane: Some(same_lane),
+                        mode: Some(PermissionMode::Auto),
+                        isolation: Some(rimz::config::Isolation::Host),
+                        ..Default::default()
+                    },
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: Some(PaneId::from_parts(MuxName::Zellij, "terminal_7")),
+                    runtime_owner: Some(live_owner),
+                    worktree_path: Some(fixture.cwd.display().to_string()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ))
+            .unwrap();
+
+        let output = fixture.output("@bright-otter");
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("claude:fresh-fox") && stderr.contains("rimz agents focus @fresh-fox"),
+            "{stderr}"
+        );
         fixture.assert_no_placement();
     }
 
@@ -3648,7 +3852,6 @@ mod agent_ref {
             fixture.assert_no_placement();
         }
 
-        // Closed team member still refuses toward role --continue.
         let team_fixture = Fixture::new(
             LaunchParams {
                 team: Some("forge".into()),
@@ -3659,18 +3862,23 @@ mod agent_ref {
             None,
         );
         setup_claude_accounts(&team_fixture);
-        let team_refusal = team_fixture
+        let team_ok = team_fixture
             .command_args(&["resume", "@bright-otter", "--account", "work"])
             .bounded_output()
             .unwrap();
-        assert_eq!(team_refusal.status.code(), Some(1));
-        let stderr = String::from_utf8_lossy(&team_refusal.stderr);
-        assert!(
-            stderr.contains("member of team `forge`")
-                && stderr.contains("rimz agents forge.coder --continue"),
-            "{stderr}"
+        let stderr = String::from_utf8_lossy(&team_ok.stderr);
+        assert!(team_ok.status.success(), "{stderr}");
+        assert_eq!(
+            String::from_utf8_lossy(&team_ok.stdout),
+            format!("resumed claude:{NAME} ({SESSION}); on account `work`\n")
         );
-        team_fixture.assert_no_placement();
+        let team_req = team_fixture.request();
+        assert_eq!(
+            team_req.identity.params.login.as_ref().map(|l| l.as_str()),
+            Some("work")
+        );
+        assert_eq!(team_req.identity.params.team.as_deref(), Some("forge"));
+        assert_eq!(team_req.identity.params.role.as_deref(), Some("coder"));
     }
 
     #[test]
