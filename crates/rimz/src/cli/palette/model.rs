@@ -69,7 +69,10 @@ use super::ui::ScrollState;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RowStatusHead {
     Agent(AnimationRole),
-    Process(ProcessState),
+    Process {
+        state: ProcessState,
+        role: AnimationRole,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,12 +156,33 @@ fn synth_inbox_key(
 #[cfg(test)]
 pub(super) fn status_head_from_str(agent: bool, status: &str) -> RowStatusHead {
     if !agent {
-        let proc_state = match status {
+        let state = match status {
             "busy" => ProcessState::Busy,
             "stuck" => ProcessState::Stuck,
             _ => ProcessState::Idle,
         };
-        return RowStatusHead::Process(proc_state);
+        let role = SidebarRow {
+            id: String::new(),
+            name: String::new(),
+            pane: None,
+            worktree_path: None,
+            checkout: None,
+            worktree_branch: None,
+            channel: None,
+            lane: None,
+            unread: false,
+            inactive: false,
+            archived: false,
+            attention_score: 0,
+            attention_at_ms: None,
+            last_activity: Timestamp::UNIX_EPOCH,
+            card: RowCard::Process(ProcessCard {
+                state,
+                ..Default::default()
+            }),
+        }
+        .status_head();
+        return RowStatusHead::Process { state, role };
     }
     if status == "compacting" {
         return RowStatusHead::Agent(AnimationRole::Compacting);
@@ -243,7 +267,7 @@ pub(super) struct RoomGroup {
     pub(super) pr_queue: Option<WorktreePrQueue>,
     pub(super) pr_conflicting: bool,
     pub(super) pr_stack: PrStack,
-    pub(super) trunk_marker: Option<WorktreeMarker>,
+    pub(super) pr_marker: Option<WorktreeMarker>,
     pub(super) landed_glyph: bool,
     pub(super) stands_without_rows: bool,
     pub(super) place: CardPlace,
@@ -290,7 +314,7 @@ impl RoomRoster {
                     pr_queue: None,
                     pr_conflicting: false,
                     pr_stack: PrStack::default(),
-                    trunk_marker: None,
+                    pr_marker: None,
                     landed_glyph: false,
                     stands_without_rows: false,
                     place: card.place.clone(),
@@ -1034,7 +1058,7 @@ pub(super) fn room_roster_with_root_at(
             pr_queue: group.pr_queue,
             pr_conflicting: group.pr_conflicting,
             pr_stack: group.pr_stack.clone(),
-            trunk_marker: group.trunk_marker(),
+            pr_marker: group.pr_marker(),
             landed_glyph,
             stands_without_rows,
             place: group_place,
@@ -1090,7 +1114,7 @@ pub(super) fn room_roster_with_root_at(
                 pr_queue: None,
                 pr_conflicting: false,
                 pr_stack: PrStack::default(),
-                trunk_marker: None,
+                pr_marker: None,
                 landed_glyph: false,
                 stands_without_rows: false,
                 place: card.place.clone(),
@@ -1311,7 +1335,10 @@ fn row_card(
             )
         }
         None => (
-            RowStatusHead::Process(row.process_state().unwrap_or_default()),
+            RowStatusHead::Process {
+                state: row.process_state().unwrap_or_default(),
+                role: row.status_head(),
+            },
             RowAgeClock::None,
             description_text.clone(),
             None,

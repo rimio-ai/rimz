@@ -963,7 +963,7 @@ fn render_worktree_header(
             group.kind,
             SidebarWorktreeKind::Root | SidebarWorktreeKind::External
         ) {
-        group.trunk_marker.and_then(|marker| {
+        group.pr_marker.and_then(|marker| {
             let word = pr_marker_word(marker)?;
             let (glyph, style) = theme.worktree_marker_glyph_and_style(marker);
             Some((glyph, word, style))

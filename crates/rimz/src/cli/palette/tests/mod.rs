@@ -24578,6 +24578,7 @@ fn inbox_zero_count_needs_you_header_and_no_unread_when_empty() {
 
 #[test]
 fn inbox_ages_and_fallback_tilde_reflect_wait_clock_provenance() {
+    use rimz::agents::state::{RaisedAsk, RaisedAskState};
     use rimz::agents::{AskKind, DelegatedWait, DelegatedWaitStart, OpenAsk};
     use rimz::ids::{AgentKind, AskId};
     use rimz::store::snapshot::SidebarWorktreeKind;
@@ -24605,19 +24606,30 @@ fn inbox_ages_and_fallback_tilde_reflect_wait_clock_provenance() {
         since: inbox_sub_mins(now, 4),
     });
 
-    let (raised_row, raised_agent) = inbox_agent_row(
+    let raised_at = inbox_sub_mins(now, 7);
+    let (raised_row, mut raised_agent) = inbox_agent_row(
         "raised",
         2,
         "claude",
         AgentStatus::Waiting,
         false,
-        inbox_sub_mins(now, 7),
+        raised_at,
         AgentCard {
             ask_detail: Some("which option".to_owned()),
-            overlay_raised_at: Some(inbox_sub_mins(now, 7)),
+            overlay_raised_at: Some(raised_at),
             ..Default::default()
         },
     );
+    raised_agent.raised_ask = Some(RaisedAsk {
+        ask_id: AskId::new(),
+        state: RaisedAskState::Open,
+        raised_at,
+        basis_at: raised_at,
+        opened_at: Some(raised_at),
+        raised_by: None,
+        text: Some("which option".to_owned()),
+        brief: Some("which option".to_owned()),
+    });
 
     let (noreq_row, noreq_agent) = inbox_agent_row(
         "noreq",
