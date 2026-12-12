@@ -668,3 +668,69 @@ fn hidden_temp_sibling_is_dot_prefixed_and_recognized_as_orphan_temp() {
         .collect();
     assert_eq!(entries, vec![std::ffi::OsString::from("occupied")]);
 }
+
+#[test]
+fn append_record_bytes_rejects_dangling_symlink() {
+    let dir = tempdir().unwrap();
+    let missing_target = dir.path().join("target.jsonl");
+    let link = dir.path().join("link.jsonl");
+    std::os::unix::fs::symlink(&missing_target, &link).unwrap();
+
+    let before = testkit::fsync_count();
+    let err = append_record_bytes(&link, b"line\n").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            AtomicErr::Io { ref source, .. } if source.kind() == io::ErrorKind::NotFound
+        ),
+        "expected NotFound on dangling symlink, got {err:?}"
+    );
+    assert!(!missing_target.exists());
+    assert_eq!(testkit::fsync_count(), before);
+}
+
+#[test]
+fn append_record_bytes_retries_when_target_is_unlinked_during_open() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("churn.jsonl");
+    let done = Arc::new(AtomicBool::new(false));
+    let unlinker_done = done.clone();
+    let unlinker_path = path.clone();
+    let unlinker = std::thread::spawn(move || {
+        while !unlinker_done.load(Ordering::Relaxed) {
+            let _ = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(false)
+                .open(&unlinker_path);
+            let _ = std::fs::remove_file(&unlinker_path);
+        }
+    });
+
+    let mut failure = None;
+    for _ in 0..4000 {
+        if let Err(err) = open_append_file(&path, Some(0o600)) {
+            failure = Some(err);
+            break;
+        }
+    }
+    if failure.is_none() {
+        for _ in 0..50 {
+            if let Err(err) = append_record_bytes(&path, b"line\n") {
+                failure = Some(err);
+                break;
+            }
+        }
+    }
+    done.store(true, Ordering::Relaxed);
+    unlinker.join().unwrap();
+    assert!(
+        failure.is_none(),
+        "spurious append open error under unlink race: {failure:?}"
+    );
+}
