@@ -230,13 +230,6 @@ pub struct Tool {
     /// served tools by.
     pub purpose: Purpose,
     read_only: bool,
-    /// The command words after `rimz` of the command the tool stands for; with
-    /// `verbs`, one command per verb. A tool of no group stands for each
-    /// command of `declared` instead, and `schedule`, whose booking no routine
-    /// command makes, leaves this empty and stands for none.
-    command: &'static str,
-    declared: &'static [&'static str],
-    verbs: &'static [LspVerb],
     schema: fn() -> Value,
     /// The schema of a data answer; `None` for a tool that answers text.
     output: Option<fn() -> Value>,
@@ -315,23 +308,52 @@ impl Tool {
     /// so an agent may do through the tool only what it may run unasked: a
     /// tool of no group declares its commands, `guide`, which the server
     /// answers itself, declares none, and `schedule` is the named exception.
-    pub fn commands(&self) -> Vec<String> {
-        if self.capability.is_none() {
-            return self
-                .declared
-                .iter()
-                .map(|command| format!("rimz {command}"))
-                .collect();
-        }
-        if self.command.is_empty() {
-            return Vec::new();
-        }
-        if self.verbs.is_empty() {
-            return vec![format!("rimz {}", self.command)];
-        }
-        self.verbs
+    #[cfg(test)]
+    pub(crate) fn commands(&self) -> Vec<String> {
+        let commands: &[&str] = match self.name {
+            "lsp" => {
+                return LspVerb::ALL
+                    .iter()
+                    .map(|verb| format!("rimz lsp {}", verb.as_str()))
+                    .collect();
+            }
+            "shell" => &["shell"],
+            "watch" => &["watch"],
+            "subagent" => &["subagents"],
+            "agent" => &["agents"],
+            "team" => &["teams launch"],
+            "workflow" => &["workflow run"],
+            "schedule" | GUIDE => &[],
+            "message" => &["message"],
+            "ask" => &["asks raise"],
+            "tasks" => &["agents show"],
+            "join" => &[
+                "agents wait",
+                "subagents wait",
+                "teams wait",
+                "workflow wait",
+            ],
+            "stop" => &[
+                "agents stop",
+                "subagents stop",
+                "teams stop",
+                "shell cancel",
+                "watch cancel",
+                "workflow cancel",
+                "asks withdraw",
+            ],
+            "self_stop" => &["agents stop"],
+            "self_compact" => &["agents compact"],
+            "self_molt" => &["agents molt"],
+            "notes" => &["notes add"],
+            "blackboard_flip" => &["teams flip"],
+            "blackboard_record" => &["teams record"],
+            "submit" => &["submit"],
+            other => panic!("no routine-command mapping for MCP tool `{other}`"),
+        };
+        commands
             .iter()
-            .map(|verb| format!("rimz {} {}", self.command, verb.as_str()))
+            .map(|command| format!("rimz {command}"))
             .collect()
     }
 }
@@ -342,9 +364,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: Some(Capability::Lsp),
         purpose: Purpose::Code,
         read_only: false,
-        command: "lsp",
-        declared: &[],
-        verbs: &LspVerb::ALL,
         schema: mcp_schema::<LspArgs>,
         output: None,
         parse_error_hint: None,
@@ -355,9 +374,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: Some(Capability::Shell),
         purpose: Purpose::Start,
         read_only: false,
-        command: "shell",
-        declared: &[],
-        verbs: &[],
         schema: mcp_schema::<ShellArgs>,
         output: Some(start_schema),
         parse_error_hint: None,
@@ -368,9 +384,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: Some(Capability::Watch),
         purpose: Purpose::Start,
         read_only: false,
-        command: "watch",
-        declared: &[],
-        verbs: &[],
         schema: mcp_schema::<WatchArgs>,
         output: Some(start_schema),
         parse_error_hint: None,
@@ -381,9 +394,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: Some(Capability::Subagents),
         purpose: Purpose::Delegate,
         read_only: false,
-        command: "subagents",
-        declared: &[],
-        verbs: &[],
         schema: mcp_schema::<SubagentArgs>,
         output: Some(start_schema),
         parse_error_hint: None,
@@ -394,9 +404,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: Some(Capability::Agents),
         purpose: Purpose::Delegate,
         read_only: false,
-        command: "agents",
-        declared: &[],
-        verbs: &[],
         schema: mcp_schema::<AgentArgs>,
         output: Some(start_schema),
         parse_error_hint: None,
@@ -407,9 +414,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: Some(Capability::Teams),
         purpose: Purpose::Delegate,
         read_only: false,
-        command: "teams launch",
-        declared: &[],
-        verbs: &[],
         schema: mcp_schema::<TeamArgs>,
         output: Some(start_schema),
         parse_error_hint: None,
@@ -420,9 +424,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: Some(Capability::Workflow),
         purpose: Purpose::Workflows,
         read_only: false,
-        command: "workflow run",
-        declared: &[],
-        verbs: &[],
         schema: mcp_schema::<WorkflowArgs>,
         output: Some(start_schema),
         parse_error_hint: None,
@@ -433,9 +434,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: Some(Capability::Loop),
         purpose: Purpose::Schedule,
         read_only: false,
-        command: "",
-        declared: &[],
-        verbs: &[],
         schema: mcp_schema::<ScheduleArgs>,
         output: Some(start_schema),
         parse_error_hint: None,
@@ -446,9 +444,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: Some(Capability::Message),
         purpose: Purpose::Message,
         read_only: false,
-        command: "message",
-        declared: &[],
-        verbs: &[],
         schema: mcp_schema::<MessageArgs>,
         output: Some(message_schema),
         parse_error_hint: None,
@@ -459,9 +454,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: Some(Capability::Ask),
         purpose: Purpose::Ask,
         read_only: false,
-        command: "asks raise",
-        declared: &[],
-        verbs: &[],
         schema: mcp_schema::<AskArgs>,
         output: Some(ask_schema),
         parse_error_hint: None,
@@ -472,9 +464,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: None,
         purpose: Purpose::Started,
         read_only: true,
-        command: "",
-        declared: &["agents show"],
-        verbs: &[],
         schema: mcp_schema::<TasksArgs>,
         output: Some(tasks_schema),
         parse_error_hint: None,
@@ -485,14 +474,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: None,
         purpose: Purpose::Started,
         read_only: false,
-        command: "",
-        declared: &[
-            "agents wait",
-            "subagents wait",
-            "teams wait",
-            "workflow wait",
-        ],
-        verbs: &[],
         schema: mcp_schema::<JoinArgs>,
         output: Some(join_schema),
         parse_error_hint: Some(JOIN_PARSE_HINT),
@@ -503,17 +484,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: None,
         purpose: Purpose::Started,
         read_only: false,
-        command: "",
-        declared: &[
-            "agents stop",
-            "subagents stop",
-            "teams stop",
-            "shell cancel",
-            "watch cancel",
-            "workflow cancel",
-            "asks withdraw",
-        ],
-        verbs: &[],
         schema: mcp_schema::<StopArgs>,
         output: Some(stop_schema),
         parse_error_hint: None,
@@ -524,9 +494,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: Some(Capability::Control),
         purpose: Purpose::Yourself,
         read_only: false,
-        command: "agents stop",
-        declared: &[],
-        verbs: &[],
         schema: mcp_schema::<SelfStopArgs>,
         output: Some(self_stop_schema),
         parse_error_hint: None,
@@ -537,9 +504,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: Some(Capability::Control),
         purpose: Purpose::Yourself,
         read_only: false,
-        command: "agents compact",
-        declared: &[],
-        verbs: &[],
         schema: mcp_schema::<SelfCompactArgs>,
         output: Some(self_compact_schema),
         parse_error_hint: None,
@@ -550,9 +514,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: Some(Capability::Control),
         purpose: Purpose::Yourself,
         read_only: false,
-        command: "agents molt",
-        declared: &[],
-        verbs: &[],
         schema: mcp_schema::<SelfMoltArgs>,
         output: Some(self_molt_schema),
         parse_error_hint: None,
@@ -563,9 +524,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: Some(Capability::Notes),
         purpose: Purpose::Notes,
         read_only: false,
-        command: "notes add",
-        declared: &[],
-        verbs: &[],
         schema: mcp_schema::<NotesArgs>,
         output: Some(notes_schema),
         parse_error_hint: None,
@@ -576,9 +534,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: Some(Capability::Blackboard),
         purpose: Purpose::Board,
         read_only: false,
-        command: "teams flip",
-        declared: &[],
-        verbs: &[],
         schema: mcp_schema::<BlackboardFlipArgs>,
         output: Some(blackboard_flip_schema),
         parse_error_hint: None,
@@ -589,9 +544,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: Some(Capability::Blackboard),
         purpose: Purpose::Board,
         read_only: false,
-        command: "teams record",
-        declared: &[],
-        verbs: &[],
         schema: mcp_schema::<BlackboardRecordArgs>,
         output: None,
         parse_error_hint: None,
@@ -602,9 +554,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: Some(Capability::Submit),
         purpose: Purpose::Submit,
         read_only: false,
-        command: "submit",
-        declared: &[],
-        verbs: &[],
         schema: mcp_schema::<SubmitArgs>,
         output: Some(submit_schema),
         parse_error_hint: None,
@@ -615,9 +564,6 @@ pub static TOOLS: [Tool; 21] = [
         capability: None,
         purpose: Purpose::Guides,
         read_only: true,
-        command: "",
-        declared: &[],
-        verbs: &[],
         schema: mcp_schema::<GuideArgs>,
         output: None,
         parse_error_hint: None,
@@ -873,6 +819,7 @@ pub enum LspVerb {
 }
 
 impl LspVerb {
+    #[cfg(test)]
     const ALL: [LspVerb; 10] = [
         Self::Def,
         Self::Hover,
