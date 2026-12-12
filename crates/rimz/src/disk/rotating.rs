@@ -122,12 +122,19 @@ pub(crate) fn visit_records<T: DeserializeOwned>(path: &Path, mut visit: impl Fn
         };
         #[cfg(any(test, feature = "testkit"))]
         testkit::record_open();
-        for line in std::io::BufReader::new(file).lines() {
-            let Ok(line) = line else {
-                break;
-            };
-            if let Ok(record) = serde_json::from_str(&line) {
-                visit(record);
+        let mut reader = std::io::BufReader::new(file);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match reader.read_until(b'\n', &mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if let Ok(record) = serde_json::from_slice(&line) {
+                        visit(record);
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
             }
         }
     }
@@ -422,5 +429,19 @@ mod tests {
             now,
             now - ROTATE_LOCK_STALE + Duration::from_secs(1)
         ));
+    }
+
+    #[test]
+    fn visitor_skips_non_utf8_lines_without_aborting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("binding.log.jsonl");
+        std::fs::write(&path, b"{\"n\":1}\n\xff\xfe\n{\"n\":2}\n").unwrap();
+
+        let mut seen = Vec::new();
+        visit_records::<serde_json::Value>(&path, |record| {
+            seen.push(record["n"].as_u64().unwrap());
+        });
+
+        assert_eq!(seen, vec![1, 2]);
     }
 }
