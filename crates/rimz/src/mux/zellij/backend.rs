@@ -124,6 +124,7 @@ impl From<RawListedPane> for PaneTopologyPane {
 
 fn record_tab_birth(
     tabs: &mut BTreeMap<u64, TabOwnerRecord>,
+    prior: &BTreeMap<u64, TabOwnerRecord>,
     tab_id: u64,
     base: &str,
     panes: &[RawListedPane],
@@ -141,7 +142,7 @@ fn record_tab_birth(
         .iter()
         .filter_map(|pane| pane.tab_id)
         .collect::<BTreeSet<_>>();
-    tabs.retain(|id, _| live_tab_ids.contains(id));
+    tabs.retain(|id, record| live_tab_ids.contains(id) || prior.get(id) != Some(record));
     tabs.insert(
         tab_id,
         TabOwnerRecord {
@@ -806,16 +807,19 @@ impl ZellijBackend {
         tab_id: u64,
         base: &str,
     ) -> Result<()> {
+        let prior = tab_owner::read(runtime, session);
+        let listed = match self.raw_listed_panes(session, super::super::COMMAND_TIMEOUT) {
+            Ok(listed) if !listed.is_empty() => Some(listed),
+            Ok(_) => None,
+            Err(err) => {
+                tracing::warn!(session, tab_id, error = %err, "could not resolve tab founders");
+                None
+            }
+        };
         tab_owner::update(runtime, session, |tabs| {
-            match self.raw_listed_panes(session, super::super::COMMAND_TIMEOUT) {
-                Ok(listed) if !listed.is_empty() => {
-                    record_tab_birth(tabs, tab_id, base, &listed);
-                    return Ok(true);
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::warn!(session, tab_id, error = %err, "could not resolve tab founders");
-                }
+            if let Some(listed) = &listed {
+                record_tab_birth(tabs, &prior, tab_id, base, listed);
+                return Ok(true);
             }
             tabs.insert(
                 tab_id,
@@ -845,6 +849,7 @@ impl ZellijBackend {
         }
         let runtime = self.runtime_paths_for_workspace(opts.workspace_id.clone())?;
         let config = crate::config::MachineConfig::load_lenient();
+        let prior = tab_owner::read(&runtime, &opts.session_name);
         let panes = self.raw_listed_panes(&opts.session_name, super::super::COMMAND_TIMEOUT)?;
         let tabs = panes
             .iter()
@@ -862,7 +867,7 @@ impl ZellijBackend {
         }
         tab_owner::update(&runtime, &opts.session_name, |owners| {
             for (id, base) in &tabs {
-                record_tab_birth(owners, *id, base, &panes);
+                record_tab_birth(owners, &prior, *id, base, &panes);
             }
             Ok(true)
         })
