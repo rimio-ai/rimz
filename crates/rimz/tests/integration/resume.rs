@@ -770,11 +770,13 @@ mod agent_ref {
                         agent_name_explicit: true,
                         launch: LaunchParams {
                             profile: launch.profile.or_else(|| Some("worker".into())),
-                            lane: Some(crate::common::wait::stamped_lane(
-                                &env,
-                                &cwd,
-                                launch.channel.as_deref().unwrap_or("saved"),
-                            )),
+                            lane: launch.lane.or_else(|| {
+                                Some(crate::common::wait::stamped_lane(
+                                    &env,
+                                    &cwd,
+                                    launch.channel.as_deref().unwrap_or("saved"),
+                                ))
+                            }),
                             channel: None,
                             mode: Some(PermissionMode::Auto),
                             isolation: Some(rimz::config::Isolation::Host),
@@ -887,7 +889,7 @@ mod agent_ref {
             std::fs::read_to_string(&self.trace).unwrap_or_default()
         }
 
-        fn request(&self) -> ExecRequest {
+        fn layout(&self) -> kdl::KdlDocument {
             let trace = self.trace();
             let layout: String = serde_json::from_str(
                 trace
@@ -897,7 +899,11 @@ mod agent_ref {
                     .unwrap(),
             )
             .unwrap();
-            let layout = layout.parse().unwrap();
+            layout.parse().unwrap()
+        }
+
+        fn request(&self) -> ExecRequest {
+            let layout = self.layout();
             let (_, argv) = resumed_pane(&layout).unwrap();
             let request = super::decode_exec_request(&argv);
             assert_eq!(request.kind.as_str(), self.kind);
@@ -2943,6 +2949,231 @@ mod agent_ref {
             fixture.cwd.join(".rimz/team").is_symlink(),
             "team notes symlink must be registered on resume"
         );
+    }
+
+    #[test]
+    fn closed_named_lane_worktree_team_seat_reopens_by_exact_session_in_its_worktree_and_lane() {
+        if crate::common::git::git_missing() {
+            return;
+        }
+        let env = Env::new();
+        crate::common::git::init_repo(&env.project_root);
+        env.record(&env.project_root);
+        let created = env
+            .rimz()
+            .args(["worktree", "new", "feat-a"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            created.status.success(),
+            "{}",
+            String::from_utf8_lossy(&created.stderr)
+        );
+        let worktree = rimz::utils::path::normalize_path_lexical(
+            &rimz::worktree::worktree_path(&env.project_root, &Default::default(), "feat-a")
+                .unwrap(),
+        );
+        crate::common::trust_claude_project(&env, &worktree);
+        let lane = crate::common::wait::stamped_lane(&env, &worktree, "review");
+        assert_eq!(lane.name().map(rimz::ids::LaneName::as_str), Some("review"));
+        let fixture = Fixture::at_cwd(
+            env,
+            worktree.clone(),
+            LaunchParams {
+                profile: Some("forge.coder".into()),
+                team: Some("forge".into()),
+                role: Some("coder".into()),
+                lane: Some(lane.clone()),
+                ..Default::default()
+            },
+            false,
+            None,
+            "claude",
+        );
+        write_definition(
+            &fixture.env,
+            "teams",
+            "forge",
+            "description: Forge team\nleader: coder\nstages: [Plan, Build]\nroles:\n  - role: coder\n    profile: worker\n    effort: high\n    owns: [Build]\n  - role: reviewer\n    profile: worker\n    owns: [Plan]",
+            "Team instructions.",
+        );
+        let output = fixture.output("@bright-otter");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(
+            !stderr.contains("without team prompt") && !stderr.contains("team `forge`"),
+            "{stderr}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("resumed claude:{NAME} ({SESSION})\n")
+        );
+        let trace = fixture.trace();
+        let tab_name = trace
+            .lines()
+            .filter_map(|line| {
+                let cols: Vec<&str> = line.split('\t').collect();
+                cols.windows(2)
+                    .any(|pair| pair == ["action", "new-tab"])
+                    .then(|| {
+                        cols.windows(2)
+                            .find_map(|pair| (pair[0] == "--name").then_some(pair[1]))
+                    })
+                    .flatten()
+            })
+            .next_back();
+        assert_eq!(tab_name, Some("#review"), "{trace}");
+        let layout = fixture.layout();
+        let (pane, _) = resumed_pane(&layout).expect("resumed pane");
+        assert_eq!(
+            pane.get("cwd").and_then(|entry| entry.value().as_string()),
+            worktree.to_str()
+        );
+        let request = fixture.request();
+        assert!(matches!(
+            request.action,
+            ExecAction::Resume { ref session_id, .. } if session_id == SESSION
+        ));
+        assert_eq!(request.identity.params.team.as_deref(), Some("forge"));
+        assert_eq!(request.identity.params.role.as_deref(), Some("coder"));
+        assert_eq!(request.identity.params.effort.as_deref(), Some("high"));
+        assert_eq!(request.identity.params.lane.as_ref(), Some(&lane));
+        assert!(request.team_prompt.is_some());
+        assert!(worktree.join(".rimz/team").is_symlink());
+    }
+
+    #[test]
+    fn closed_worktree_lane_team_seat_reopens_by_exact_session_and_rejoins_cohort() {
+        if crate::common::git::git_missing() {
+            return;
+        }
+        let env = Env::new();
+        crate::common::git::init_repo(&env.project_root);
+        env.record(&env.project_root);
+        let created = env
+            .rimz()
+            .args(["worktree", "new", "feat-a"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            created.status.success(),
+            "{}",
+            String::from_utf8_lossy(&created.stderr)
+        );
+        let worktree = rimz::utils::path::normalize_path_lexical(
+            &rimz::worktree::worktree_path(&env.project_root, &Default::default(), "feat-a")
+                .unwrap(),
+        );
+        crate::common::trust_claude_project(&env, &worktree);
+        let lane = rimz::worktree::own_lane(&env.project_root, &worktree);
+        assert_eq!(lane.name(), None);
+        assert_eq!(
+            lane.pin_name().as_ref().map(rimz::ids::LaneName::as_str),
+            Some("feat-a")
+        );
+        assert_eq!(lane.routing_name().as_str(), "feat-a");
+        let fixture = Fixture::at_cwd(
+            env,
+            worktree.clone(),
+            LaunchParams {
+                profile: Some("forge.coder".into()),
+                team: Some("forge".into()),
+                role: Some("coder".into()),
+                lane: Some(lane.clone()),
+                ..Default::default()
+            },
+            false,
+            None,
+            "claude",
+        );
+        write_definition(
+            &fixture.env,
+            "teams",
+            "forge",
+            "description: Forge team\nleader: coder\nstages: [Plan, Build]\nroles:\n  - role: coder\n    profile: worker\n    effort: high\n    owns: [Build]\n  - role: reviewer\n    profile: worker\n    owns: [Plan]",
+            "Team instructions.",
+        );
+        let store = fixture.env.store();
+        let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);
+        let live_owner = rimz::store::runtime::current_process_owner(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            "live-reviewer",
+        );
+        store
+            .append_event(&EventEnvelope::agent_launched(
+                workspace.workspace_id,
+                &workspace.session_name,
+                &AgentKind::new_unchecked("claude"),
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: "live-reviewer".into(),
+                    launch_id: Some("live-reviewer-launch".into()),
+                    agent_name: "keen-larch".into(),
+                    agent_name_explicit: true,
+                    launch: LaunchParams {
+                        profile: Some("forge.reviewer".into()),
+                        team: Some("forge".into()),
+                        role: Some("reviewer".into()),
+                        lane: Some(lane.clone()),
+                        mode: Some(PermissionMode::Auto),
+                        isolation: Some(rimz::config::Isolation::Host),
+                        ..Default::default()
+                    },
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: Some(PaneId::from_parts(MuxName::Zellij, "terminal_7")),
+                    runtime_owner: Some(live_owner),
+                    worktree_path: Some(worktree.display().to_string()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ))
+            .unwrap();
+
+        let output = fixture.output(&format!("@{SESSION}"));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(
+            !stderr.contains("without team prompt") && !stderr.contains("team `forge`"),
+            "{stderr}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("resumed claude:{NAME} ({SESSION})\n")
+        );
+        let trace = fixture.trace();
+        let tab_name = trace
+            .lines()
+            .filter_map(|line| {
+                let cols: Vec<&str> = line.split('\t').collect();
+                cols.windows(2)
+                    .any(|pair| pair == ["action", "new-tab"])
+                    .then(|| {
+                        cols.windows(2)
+                            .find_map(|pair| (pair[0] == "--name").then_some(pair[1]))
+                    })
+                    .flatten()
+            })
+            .next_back();
+        assert_eq!(tab_name, Some("#feat-a"), "{trace}");
+        let layout = fixture.layout();
+        let (pane, _) = resumed_pane(&layout).expect("resumed pane");
+        assert_eq!(
+            pane.get("cwd").and_then(|entry| entry.value().as_string()),
+            worktree.to_str()
+        );
+        let request = fixture.request();
+        assert!(matches!(
+            request.action,
+            ExecAction::Resume { ref session_id, .. } if session_id == SESSION
+        ));
+        assert_eq!(request.identity.params.team.as_deref(), Some("forge"));
+        assert_eq!(request.identity.params.role.as_deref(), Some("coder"));
+        assert_eq!(request.identity.params.effort.as_deref(), Some("high"));
+        assert_eq!(request.identity.params.lane.as_ref(), Some(&lane));
+        assert!(request.team_prompt.is_some());
+        assert!(worktree.join(".rimz/team").is_symlink());
     }
 
     #[test]
