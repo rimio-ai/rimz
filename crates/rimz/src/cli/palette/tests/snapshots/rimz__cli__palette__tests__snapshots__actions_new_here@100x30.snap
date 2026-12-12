@@ -7,14 +7,14 @@ expression: buffer_text(&buffer)
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  ACTIONS for @coder                                       │ New agent here
 ▶  New agent here               palette-seams · worktree  │ Opens New with where set to
-   Continue forge#palette-seams        2 of 3 seats live  │ palette-seams, the worktree @coder
+   Continue forge#palette-seams        1 of 3 seats live  │ palette-seams, the worktree @coder
                                                           │ works in. Nothing launches until you
                                                           │ pick a profile and press ⏎.
                                                           │ ───────────────────────────────────────
                                                           │   where   palette-seams  worktree
                                                           │   team    forge#palette-seams
                                                           │   seats   coder     live
-                                                          │           scout     live
+                                                          │           scout     closed
                                                           │           reviewer  closed
                                                           │
                                                           │

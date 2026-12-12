@@ -11,8 +11,9 @@ use crate::cli::palette::Mode;
 use crate::cli::palette::actions::{
     CardActionsState, CardPlace, ContinueStatus, TeamSeatLoadState,
 };
+use crate::cli::palette::launch::{ContinueSeatOutcome, SeatOutcomeKind};
 use crate::cli::palette::model::{
-    CommandGroup, Effect, Entry, LaunchFailure, PaletteState, SelectedNewRow,
+    CommandGroup, ContinueOutcomeState, Effect, Entry, LaunchFailure, PaletteState, SelectedNewRow,
 };
 use crate::cli::palette::new_draft::{FormRow, FormTone, NewDraftView, PreviewWarningsView};
 use crate::cli::palette::picker::PickerView;
@@ -323,6 +324,10 @@ pub(super) fn render_details_pane(
         render_card_actions_details(buf, &mut cur, actions, theme);
         return;
     }
+    if let Some(outcome) = state.continue_outcome() {
+        render_continue_outcome_details(buf, &mut cur, state, outcome, theme);
+        return;
+    }
     if state.prompt_history().is_some() {
         render_prompt_history_details(buf, &mut cur, state, theme);
         return;
@@ -403,6 +408,96 @@ fn render_card_actions_details(
         render_action_seats(buf, cur, actions, false, theme);
     } else {
         cur.kv_single(buf, false, "team", "none", theme.muted(), theme);
+    }
+}
+
+fn render_continue_outcome_details(
+    buf: &mut Buffer,
+    cur: &mut PaneCursor,
+    state: &PaletteState,
+    outcome: &ContinueOutcomeState,
+    theme: &PaletteTheme,
+) {
+    let Some(seat) = outcome.selected_seat() else {
+        return;
+    };
+    let published = state.published_seat_card(&seat.team, &seat.role, &seat.lane);
+    let title = format!("@{}", seat.role);
+    let kind_sec = published
+        .filter(|card| !card.kind.is_empty())
+        .map(|card| (card.kind.as_str(), theme.brand(&card.kind, false)));
+    cur.title(buf, &title, kind_sec, theme);
+    let (subtitle, subtitle_style, body) = match &seat.kind {
+        SeatOutcomeKind::StartedFresh { reason } => (
+            "started fresh just now · background tab".to_owned(),
+            theme.body(),
+            format!(
+                "Its earlier session could not be resumed: {}. It starts with no memory of the earlier work.",
+                reason.detail
+            ),
+        ),
+        SeatOutcomeKind::Resumed => (
+            "resumed just now · background tab".to_owned(),
+            theme.body(),
+            "Resumed its saved session in a background tab.".to_owned(),
+        ),
+        SeatOutcomeKind::WasLive => {
+            let sub = match published.filter(|card| !card.status.is_empty()) {
+                Some(card) => format!("was live · {}", card.status),
+                None => "was live".to_owned(),
+            };
+            (
+                sub,
+                theme.body(),
+                "This seat was already live and was left as it is.".to_owned(),
+            )
+        }
+        SeatOutcomeKind::NotReopened { reason } => (
+            "not reopened".to_owned(),
+            theme.muted(),
+            reason.detail.clone(),
+        ),
+    };
+    cur.text_line(buf, &subtitle, subtitle_style);
+    cur.rule(buf, theme);
+    cur.wrapped(buf, &body, theme.body(), None);
+    if let Some(card) = published {
+        cur.rule(buf, theme);
+        let mut where_parts = Vec::new();
+        if !card.worktree.is_empty() {
+            where_parts.push(format!("#{}", card.worktree));
+        }
+        if !card.branch.is_empty() {
+            where_parts.push(format!("branch {}", card.branch));
+        }
+        if !where_parts.is_empty() {
+            cur.kv_single(
+                buf,
+                false,
+                "where",
+                &where_parts.join(" · "),
+                theme.body(),
+                theme,
+            );
+        }
+        let team_val = format!("{} · {}", seat.team, seat.role);
+        cur.kv_single(buf, false, "team", &team_val, theme.body(), theme);
+    }
+    if let Some(failure) = state.launch_failure() {
+        render_launch_failure_block(buf, cur, failure, theme);
+    }
+}
+
+fn continue_seat_strip(seat: &ContinueSeatOutcome) -> String {
+    match &seat.kind {
+        SeatOutcomeKind::StartedFresh { reason } => {
+            format!("@{} · started fresh: {}", seat.role, reason.short)
+        }
+        SeatOutcomeKind::Resumed => format!("@{} · resumed", seat.role),
+        SeatOutcomeKind::WasLive => format!("@{} · was live", seat.role),
+        SeatOutcomeKind::NotReopened { reason } => {
+            format!("@{} · not reopened: {}", seat.role, reason.short)
+        }
     }
 }
 
@@ -1036,6 +1131,20 @@ pub(super) fn render_strip(
             &actions.strip_text(),
             theme.muted(),
         );
+        return;
+    }
+    if let Some(outcome) = state.continue_outcome() {
+        if let Some(seat) = outcome.selected_seat() {
+            let text = continue_seat_strip(seat);
+            put_truncated(
+                buf,
+                area.x + 1,
+                area.y,
+                usize::from(area.width.saturating_sub(1)),
+                &text,
+                theme.muted(),
+            );
+        }
         return;
     }
     if state.prompt_history().is_some() {

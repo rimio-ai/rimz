@@ -877,6 +877,23 @@ fn resume_receipt_started_fresh_matches_report_cohort_resume_output() {
     }
 }
 
+#[test]
+fn fresh_receipt_already_running_detects_empty_stdout_with_already_running_stderr() {
+    assert!(fresh_receipt_already_running(
+        "",
+        "forge#palette-seams is already running\n"
+    ));
+    assert!(fresh_receipt_already_running(
+        "   \n",
+        "forge.reviewer is already running in worktree `palette-seams`\n"
+    ));
+    assert!(!fresh_receipt_already_running(
+        "launched 1 agent in #palette-seams\n",
+        "forge#palette-seams is already running without its reviewer seat; starting a fresh one\n"
+    ));
+    assert!(!fresh_receipt_already_running("", ""));
+}
+
 /// `team`'s layout as the launcher resolves it, with its leader seat marked.
 fn resolve_forge(team: &rimz::config::Team) -> rimz::harness::spec::LayoutSpec {
     let teams = rimz::config::TeamsConfig(std::collections::BTreeMap::from([(

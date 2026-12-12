@@ -10,7 +10,7 @@ use rimz::store::snapshot::{SidebarRow, SidebarSnapshot, SidebarWorktreeGroup};
 use rimz::utils::path::normalize_path_lexical;
 
 use super::launch::{
-    ContinueSeatStep, PendingLaunch, layout_seat_label, root_checkout_name, same_path,
+    ContinuePlan, ContinueSeatStep, PendingLaunch, layout_seat_label, root_checkout_name, same_path,
 };
 use super::model::{Candidate, FooterCommand, InputMode, command_line};
 use super::new_draft::LaunchingSummary;
@@ -197,6 +197,7 @@ pub(super) enum ContinueStatus {
         lane: String,
         live: usize,
         total: usize,
+        live_seats: Vec<String>,
         closed_seats: Vec<String>,
     },
 }
@@ -322,12 +323,16 @@ impl CardActionsState {
             TeamSeatLoadState::Loaded(seats) => {
                 let statuses = cohort.seat_statuses(seats);
                 let total = statuses.len();
-                let live = statuses.iter().filter(|seat| seat.live).count();
-                let closed_seats: Vec<String> = statuses
-                    .into_iter()
-                    .filter(|seat| !seat.live)
-                    .map(|seat| seat.name)
-                    .collect();
+                let mut live_seats = Vec::new();
+                let mut closed_seats = Vec::new();
+                for seat in statuses {
+                    if seat.live {
+                        live_seats.push(seat.name);
+                    } else {
+                        closed_seats.push(seat.name);
+                    }
+                }
+                let live = live_seats.len();
                 if closed_seats.is_empty() {
                     ContinueStatus::AllLive { instance }
                 } else {
@@ -337,6 +342,7 @@ impl CardActionsState {
                         lane: lane.to_owned(),
                         live,
                         total,
+                        live_seats,
                         closed_seats,
                     }
                 }
@@ -465,6 +471,7 @@ impl CardActionsState {
             ContinueStatus::Available {
                 team,
                 lane,
+                live_seats,
                 closed_seats,
                 ..
             } => {
@@ -472,8 +479,15 @@ impl CardActionsState {
                     .iter()
                     .map(|role| ContinueSeatStep::new(&team, role, &lane))
                     .collect();
-                CardActionInvoke::ContinueTeam(PendingLaunch::continue_seats(
+                let plan = ContinuePlan::new(
+                    team.clone(),
+                    lane.clone(),
+                    self.card.label.clone(),
                     steps,
+                    live_seats,
+                );
+                CardActionInvoke::ContinueTeam(PendingLaunch::continue_seats(
+                    plan,
                     LaunchingSummary::for_continue(team, lane),
                 ))
             }

@@ -12,8 +12,8 @@ expression: buffer_text(&buffer)
  2 uncommitted file(s); not landed (3 commits ahead of    │ say what they want and what to do next.
  main)                                                    │ For a question not yet a defined…
                                                           │ ───────────────────────────────────────
-   back to the form                                       │   model   opus                  profile
-▶  launch fresh in stage-file anyway          --existing  │   effort  high                  profile
+▶  back to the form                                       │   model   opus                  profile
+   launch fresh in stage-file anyway          --existing  │   effort  high                  profile
                                                           │   account claude@hooloovoo     room pin
                                                           │   where   stage-file  worktree   ← main
                                                           │   open    new tab
@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
  ✗ stage-file has work in progress; the launch refused
- $ rimz agents launch brainstormer -w stage-file --existing                ⏎ launch fresh  esc back
+ nothing to run                                                                    ⏎ back  esc back

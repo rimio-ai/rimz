@@ -1194,15 +1194,21 @@ pub(super) fn launch_args_for_combination(key: &CombinationKey, place: &Place) -
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ContinueSeatStep {
+    pub(super) team: String,
+    pub(super) role: String,
+    pub(super) lane: String,
     pub(super) seat: String,
     pub(super) resume_args: Vec<String>,
-    pub(super) fresh_args: Vec<String>,
+    pub(super) fresh_args: Option<Vec<String>>,
 }
 
 impl ContinueSeatStep {
     pub(super) fn new(team: &str, role: &str, lane: &str) -> Self {
         let seat = format!("{team}.{role}");
         Self {
+            team: team.to_owned(),
+            role: role.to_owned(),
+            lane: lane.to_owned(),
             resume_args: vec![
                 "agents".to_owned(),
                 seat.clone(),
@@ -1211,38 +1217,392 @@ impl ContinueSeatStep {
                 lane.to_owned(),
                 "--bg".to_owned(),
             ],
-            fresh_args: vec![
+            fresh_args: Some(vec![
                 "agents".to_owned(),
                 seat.clone(),
                 "-w".to_owned(),
                 lane.to_owned(),
                 "--existing".to_owned(),
                 "--bg".to_owned(),
-            ],
+            ]),
             seat,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn without_fallback(mut self) -> Self {
+        self.fresh_args = None;
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ContinuePlan {
+    pub(super) team: String,
+    pub(super) lane: String,
+    pub(super) opener_label: String,
+    pub(super) steps: Vec<ContinueSeatStep>,
+    pub(super) live_roles: Vec<String>,
+}
+
+impl ContinuePlan {
+    pub(super) fn new(
+        team: String,
+        lane: String,
+        opener_label: String,
+        steps: Vec<ContinueSeatStep>,
+        live_roles: Vec<String>,
+    ) -> Self {
+        Self {
+            team,
+            lane,
+            opener_label,
+            steps,
+            live_roles,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn from_steps(steps: Vec<ContinueSeatStep>) -> Self {
+        let (team, lane) = steps
+            .first()
+            .map(|step| (step.team.clone(), step.lane.clone()))
+            .unwrap_or_default();
+        Self {
+            team,
+            lane,
+            opener_label: "@coder".to_owned(),
+            steps,
+            live_roles: Vec::new(),
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct FreshSeatStart {
-    pub(super) seat: String,
-    pub(super) reason: String,
+pub(super) struct ContinueReason {
+    pub(super) short: String,
+    pub(super) detail: String,
 }
 
-impl FreshSeatStart {
-    pub(super) fn notice_line(&self) -> String {
-        format!("{} started fresh: {}", self.seat, self.reason)
+impl ContinueReason {
+    pub(super) fn from_fresh_receipt() -> Self {
+        Self {
+            short: "saved session missing".to_owned(),
+            detail: "its saved session is missing".to_owned(),
+        }
     }
+
+    pub(super) fn declined() -> Self {
+        Self {
+            short: "you answered no".to_owned(),
+            detail: "You answered no to the launch question before this seat opened.".to_owned(),
+        }
+    }
+
+    pub(super) fn refused() -> Self {
+        Self {
+            short: "launch refused".to_owned(),
+            detail: "The launch refused because this worktree has work in progress.".to_owned(),
+        }
+    }
+
+    pub(super) fn not_run() -> Self {
+        Self {
+            short: "not attempted".to_owned(),
+            detail: "Not attempted because an earlier seat stopped the run.".to_owned(),
+        }
+    }
+}
+
+pub(super) fn classify_continue_reason(raw: &str) -> ContinueReason {
+    let trimmed = raw.trim();
+    let cleaned = trimmed.strip_prefix("error:").map_or(trimmed, str::trim);
+    let first_clause = cleaned
+        .split_once(';')
+        .map_or(cleaned, |(head, _)| head)
+        .trim();
+    let second_clause = cleaned
+        .split_once(';')
+        .map(|(_, rest)| rest.split_once(';').map_or(rest, |(mid, _)| mid).trim());
+    let lower = cleaned.to_ascii_lowercase();
+
+    if lower.contains("nothing to resume") {
+        let detail = if first_clause.is_empty() {
+            "no saved session".to_owned()
+        } else {
+            first_clause.to_owned()
+        };
+        return ContinueReason {
+            short: "no saved session".to_owned(),
+            detail,
+        };
+    }
+    if lower.contains("has no resumable session") {
+        let detail = match second_clause {
+            Some(second)
+                if first_clause
+                    .to_ascii_lowercase()
+                    .starts_with("cannot continue")
+                    && second
+                        .to_ascii_lowercase()
+                        .contains("has no resumable session") =>
+            {
+                format!("{first_clause}: {second}")
+            }
+            _ if !first_clause.is_empty() => first_clause.to_owned(),
+            _ => "its last session cannot be resumed".to_owned(),
+        };
+        return ContinueReason {
+            short: "its last session cannot be resumed".to_owned(),
+            detail,
+        };
+    }
+    if lower.contains("cannot resume") && lower.contains("still live:") {
+        let detail = match second_clause {
+            Some(second) if second.to_ascii_lowercase().starts_with("still live:") => {
+                format!("{first_clause}: {second}")
+            }
+            _ if !first_clause.is_empty() => first_clause.to_owned(),
+            _ => "seat is still live".to_owned(),
+        };
+        return ContinueReason {
+            short: "seat is still live".to_owned(),
+            detail,
+        };
+    }
+    if lower.contains("private pid namespace") {
+        let detail = if first_clause.is_empty() {
+            "cannot verify seat state".to_owned()
+        } else {
+            first_clause.to_owned()
+        };
+        return ContinueReason {
+            short: "cannot verify seat state".to_owned(),
+            detail,
+        };
+    }
+    let fallback = if first_clause.is_empty() {
+        "could not resume".to_owned()
+    } else {
+        first_clause.to_owned()
+    };
+    ContinueReason {
+        short: fallback.clone(),
+        detail: fallback,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum SeatOutcomeKind {
+    StartedFresh { reason: ContinueReason },
+    Resumed,
+    NotReopened { reason: ContinueReason },
+    WasLive,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ContinueSeatOutcome {
+    pub(super) team: String,
+    pub(super) role: String,
+    pub(super) lane: String,
+    pub(super) seat: String,
+    pub(super) kind: SeatOutcomeKind,
+}
+
+impl ContinueSeatOutcome {
+    pub(super) fn from_step(step: &ContinueSeatStep, kind: SeatOutcomeKind) -> Self {
+        Self {
+            team: step.team.clone(),
+            role: step.role.clone(),
+            lane: step.lane.clone(),
+            seat: step.seat.clone(),
+            kind,
+        }
+    }
+
+    pub(super) fn was_live(team: &str, role: &str, lane: &str) -> Self {
+        Self {
+            team: team.to_owned(),
+            role: role.to_owned(),
+            lane: lane.to_owned(),
+            seat: format!("{team}.{role}"),
+            kind: SeatOutcomeKind::WasLive,
+        }
+    }
+
+    pub(super) fn is_focusable(&self) -> bool {
+        !matches!(self.kind, SeatOutcomeKind::NotReopened { .. })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ContinueStopKind {
+    Completed,
+    Declined {
+        seat: String,
+    },
+    Refused {
+        seat: String,
+    },
+    Failed {
+        seat: String,
+        exit_code: Option<i32>,
+        stderr: String,
+        unattempted: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ContinueReport {
+    pub(super) team: String,
+    pub(super) lane: String,
+    pub(super) opener_label: String,
+    pub(super) seats: Vec<ContinueSeatOutcome>,
+    pub(super) stop: ContinueStopKind,
+}
+
+impl ContinueReport {
+    pub(super) fn instance_label(&self) -> String {
+        format!("{}#{}", self.team, self.lane)
+    }
+
+    pub(super) fn fresh_seats(&self) -> Vec<&ContinueSeatOutcome> {
+        self.seats
+            .iter()
+            .filter(|seat| matches!(seat.kind, SeatOutcomeKind::StartedFresh { .. }))
+            .collect()
+    }
+
+    pub(super) fn resumed_seats(&self) -> Vec<&ContinueSeatOutcome> {
+        self.seats
+            .iter()
+            .filter(|seat| matches!(seat.kind, SeatOutcomeKind::Resumed))
+            .collect()
+    }
+
+    pub(super) fn has_fresh(&self) -> bool {
+        self.seats
+            .iter()
+            .any(|seat| matches!(seat.kind, SeatOutcomeKind::StartedFresh { .. }))
+    }
+
+    pub(super) fn has_started_or_resumed(&self) -> bool {
+        self.seats.iter().any(|seat| {
+            matches!(
+                seat.kind,
+                SeatOutcomeKind::StartedFresh { .. } | SeatOutcomeKind::Resumed
+            )
+        })
+    }
+
+    pub(super) fn started_seats(&self) -> Vec<String> {
+        self.seats
+            .iter()
+            .filter(|seat| {
+                matches!(
+                    seat.kind,
+                    SeatOutcomeKind::StartedFresh { .. } | SeatOutcomeKind::Resumed
+                )
+            })
+            .map(|seat| seat.seat.clone())
+            .collect()
+    }
+
+    pub(super) fn is_clean(&self) -> bool {
+        matches!(self.stop, ContinueStopKind::Completed)
+            && self.seats.iter().all(|seat| {
+                matches!(
+                    seat.kind,
+                    SeatOutcomeKind::Resumed | SeatOutcomeKind::WasLive
+                )
+            })
+    }
+
+    pub(super) fn first_reopened_seat(&self) -> Option<&ContinueSeatOutcome> {
+        self.seats
+            .iter()
+            .find(|seat| matches!(seat.kind, SeatOutcomeKind::Resumed))
+            .or_else(|| {
+                self.seats
+                    .iter()
+                    .find(|seat| matches!(seat.kind, SeatOutcomeKind::StartedFresh { .. }))
+            })
+            .or_else(|| {
+                self.seats
+                    .iter()
+                    .find(|seat| matches!(seat.kind, SeatOutcomeKind::WasLive))
+            })
+    }
+
+    pub(super) fn initial_selected(&self) -> usize {
+        self.seats
+            .iter()
+            .position(|seat| matches!(seat.kind, SeatOutcomeKind::StartedFresh { .. }))
+            .unwrap_or(0)
+    }
+
+    pub(super) fn prior_outcome_summary(&self) -> Option<String> {
+        let fresh = self.fresh_seats();
+        let resumed = self.resumed_seats();
+        match (fresh.as_slice(), resumed.as_slice()) {
+            ([], []) => None,
+            ([single], []) => {
+                let SeatOutcomeKind::StartedFresh { reason } = &single.kind else {
+                    return None;
+                };
+                Some(format!("{} started fresh: {}", single.seat, reason.short))
+            }
+            (many, []) => Some(format!("{} seats started fresh", many.len())),
+            ([], [single]) => Some(format!("{} resumed", single.seat)),
+            ([], many) => Some(format!("{} seats resumed", many.len())),
+            (many_fresh, many_resumed) => {
+                let fresh_part = if many_fresh.len() == 1 {
+                    format!("{} started fresh", many_fresh[0].seat)
+                } else {
+                    format!("{} seats started fresh", many_fresh.len())
+                };
+                let resumed_part = if many_resumed.len() == 1 {
+                    format!("{} resumed", many_resumed[0].seat)
+                } else {
+                    format!("{} seats resumed", many_resumed.len())
+                };
+                Some(format!("{fresh_part}, {resumed_part}"))
+            }
+        }
+    }
+
+    pub(super) fn heading(&self) -> (&'static str, ContinueHeadingTone) {
+        if self.has_fresh() {
+            return ("STARTED FRESH", ContinueHeadingTone::Warn);
+        }
+        match self.stop {
+            ContinueStopKind::Failed { .. } => ("CONTINUE FAILED", ContinueHeadingTone::Alarm),
+            ContinueStopKind::Declined { .. } | ContinueStopKind::Refused { .. } => {
+                ("CONTINUE ABORTED", ContinueHeadingTone::Warn)
+            }
+            ContinueStopKind::Completed => ("CONTINUE", ContinueHeadingTone::Muted),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ContinueHeadingTone {
+    Warn,
+    Alarm,
+    Muted,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum LaunchPlan {
     Single(Vec<String>),
-    ContinueSeats(Vec<ContinueSeatStep>),
+    ContinueSeats(Box<ContinuePlan>),
 }
 
 impl LaunchPlan {
+    pub(super) fn continue_seats(plan: ContinuePlan) -> Self {
+        Self::ContinueSeats(Box::new(plan))
+    }
+
     pub(super) fn spawn_error_outcome(self, error: String) -> LaunchChildOutcome {
         let message = if error.trim().is_empty() {
             "could not start launch child".to_owned()
@@ -1251,16 +1611,51 @@ impl LaunchPlan {
         };
         match self {
             Self::Single(_) => LaunchChildOutcome::SpawnError(message),
-            Self::ContinueSeats(steps) => match steps.first() {
-                Some(first) => LaunchChildOutcome::ContinueSeatFailed {
-                    seat: first.seat.clone(),
-                    exit_code: None,
-                    stderr: message,
-                    unattempted: steps.len().saturating_sub(1),
-                    fresh_starts: Vec::new(),
-                },
-                None => LaunchChildOutcome::SpawnError(message),
-            },
+            Self::ContinueSeats(plan) => {
+                let plan = *plan;
+                match plan.steps.first() {
+                    Some(first) => {
+                        let seat_name = first.seat.clone();
+                        let unattempted = plan.steps.len().saturating_sub(1);
+                        let mut seats = vec![ContinueSeatOutcome::from_step(
+                            first,
+                            SeatOutcomeKind::NotReopened {
+                                reason: classify_continue_reason(&message),
+                            },
+                        )];
+                        for rest in plan.steps.iter().skip(1) {
+                            seats.push(ContinueSeatOutcome::from_step(
+                                rest,
+                                SeatOutcomeKind::NotReopened {
+                                    reason: ContinueReason::not_run(),
+                                },
+                            ));
+                        }
+                        append_live_roles(&mut seats, &plan);
+                        LaunchChildOutcome::ContinueOutcome(Box::new(ContinueReport {
+                            team: plan.team,
+                            lane: plan.lane,
+                            opener_label: plan.opener_label,
+                            seats,
+                            stop: ContinueStopKind::Failed {
+                                seat: seat_name,
+                                exit_code: None,
+                                stderr: message,
+                                unattempted,
+                            },
+                        }))
+                    }
+                    None => LaunchChildOutcome::SpawnError(message),
+                }
+            }
+        }
+    }
+}
+
+fn append_live_roles(seats: &mut Vec<ContinueSeatOutcome>, plan: &ContinuePlan) {
+    for role in &plan.live_roles {
+        if !seats.iter().any(|existing| existing.role == *role) {
+            seats.push(ContinueSeatOutcome::was_live(&plan.team, role, &plan.lane));
         }
     }
 }
@@ -1279,9 +1674,9 @@ impl PendingLaunch {
         }
     }
 
-    pub(super) fn continue_seats(steps: Vec<ContinueSeatStep>, summary: LaunchingSummary) -> Self {
+    pub(super) fn continue_seats(plan: ContinuePlan, summary: LaunchingSummary) -> Self {
         Self {
-            plan: LaunchPlan::ContinueSeats(steps),
+            plan: LaunchPlan::continue_seats(plan),
             summary,
         }
     }
@@ -1296,7 +1691,7 @@ impl PendingLaunch {
     #[cfg(test)]
     pub(super) fn continue_steps(&self) -> Option<&[ContinueSeatStep]> {
         match &self.plan {
-            LaunchPlan::ContinueSeats(steps) => Some(steps.as_slice()),
+            LaunchPlan::ContinueSeats(plan) => Some(plan.steps.as_slice()),
             LaunchPlan::Single(_) => None,
         }
     }
@@ -1398,33 +1793,83 @@ impl ActiveChild {
 
 enum ContinuePhase {
     Resume,
-    Fresh { continue_reason: String },
+    Fresh { continue_reason: ContinueReason },
 }
 
 struct ContinueRun {
-    steps: Vec<ContinueSeatStep>,
+    plan: ContinuePlan,
     index: usize,
     phase: ContinuePhase,
-    fresh_starts: Vec<FreshSeatStart>,
+    completed: Vec<ContinueSeatOutcome>,
 }
 
 impl ContinueRun {
+    fn current_step(&self) -> &ContinueSeatStep {
+        &self.plan.steps[self.index]
+    }
+
     fn current_seat(&self) -> &str {
-        &self.steps[self.index].seat
+        &self.current_step().seat
     }
 
     fn unattempted_after_current(&self) -> usize {
-        self.steps.len().saturating_sub(self.index + 1)
+        self.plan.steps.len().saturating_sub(self.index + 1)
+    }
+
+    fn started_seats(&self) -> Vec<String> {
+        self.completed
+            .iter()
+            .filter(|seat| {
+                matches!(
+                    seat.kind,
+                    SeatOutcomeKind::StartedFresh { .. } | SeatOutcomeKind::Resumed
+                )
+            })
+            .map(|seat| seat.seat.clone())
+            .collect()
+    }
+
+    fn finish_report(
+        &mut self,
+        stop: ContinueStopKind,
+        current_outcome: Option<ContinueSeatOutcome>,
+    ) -> ContinueReport {
+        let mut seats = std::mem::take(&mut self.completed);
+        if let Some(current) = current_outcome {
+            seats.push(current);
+            for rest in self.plan.steps.iter().skip(self.index + 1) {
+                seats.push(ContinueSeatOutcome::from_step(
+                    rest,
+                    SeatOutcomeKind::NotReopened {
+                        reason: ContinueReason::not_run(),
+                    },
+                ));
+            }
+        }
+        append_live_roles(&mut seats, &self.plan);
+        ContinueReport {
+            team: self.plan.team.clone(),
+            lane: self.plan.lane.clone(),
+            opener_label: self.plan.opener_label.clone(),
+            seats,
+            stop,
+        }
     }
 
     fn seat_failed(&mut self, exit_code: Option<i32>, stderr: String) -> LaunchChildOutcome {
-        LaunchChildOutcome::ContinueSeatFailed {
+        let summary = extract_failure_notice(exit_code, &stderr);
+        let reason = classify_continue_reason(&summary);
+        let current = ContinueSeatOutcome::from_step(
+            self.current_step(),
+            SeatOutcomeKind::NotReopened { reason },
+        );
+        let stop = ContinueStopKind::Failed {
             seat: self.current_seat().to_owned(),
             exit_code,
             stderr,
             unattempted: self.unattempted_after_current(),
-            fresh_starts: std::mem::take(&mut self.fresh_starts),
-        }
+        };
+        LaunchChildOutcome::ContinueOutcome(Box::new(self.finish_report(stop, Some(current))))
     }
 
     fn spawn_error(&mut self, err: String) -> LaunchChildOutcome {
@@ -1499,8 +1944,8 @@ impl RunningLaunch {
                     started: Instant::now(),
                 })
             }
-            LaunchPlan::ContinueSeats(steps) => {
-                let Some(first) = steps.first() else {
+            LaunchPlan::ContinueSeats(plan) => {
+                let Some(first) = plan.steps.first() else {
                     return Err(LaunchChildOutcome::SpawnError(
                         "no closed seats to continue".to_owned(),
                     ));
@@ -1509,13 +1954,13 @@ impl RunningLaunch {
                 let command = match spawner.build(&first_args) {
                     Ok(command) => command,
                     Err(err) => {
-                        return Err(LaunchPlan::ContinueSeats(steps).spawn_error_outcome(err));
+                        return Err(LaunchPlan::ContinueSeats(plan).spawn_error_outcome(err));
                     }
                 };
                 let active = match ActiveChild::spawn(command, true) {
                     Ok(active) => active,
                     Err(err) => {
-                        return Err(LaunchPlan::ContinueSeats(steps).spawn_error_outcome(err));
+                        return Err(LaunchPlan::ContinueSeats(plan).spawn_error_outcome(err));
                     }
                 };
                 Ok(Self {
@@ -1523,10 +1968,10 @@ impl RunningLaunch {
                     active: Some(active),
                     active_args: first_args,
                     continue_run: Some(ContinueRun {
-                        steps,
+                        plan: *plan,
                         index: 0,
                         phase: ContinuePhase::Resume,
-                        fresh_starts: Vec::new(),
+                        completed: Vec::new(),
                     }),
                     record_last_launch: false,
                     declining: false,
@@ -1564,6 +2009,11 @@ impl RunningLaunch {
 
     pub(super) fn active_args(&self) -> &[String] {
         &self.active_args
+    }
+
+    pub(super) fn continue_ask_context(&self) -> Option<(String, Vec<String>)> {
+        let run = self.continue_run.as_ref()?;
+        Some((run.current_seat().to_owned(), run.started_seats()))
     }
 
     pub(super) fn should_record_last_launch(&self) -> bool {
@@ -1629,14 +2079,20 @@ impl RunningLaunch {
         } else {
             None
         };
-        let stderr = if status.success() {
+        let is_continue = self.continue_run.is_some();
+        let captured_stderr = if status.success() && !is_continue {
             String::new()
         } else {
             read_captured_text(&mut active.stderr)
         };
+        let exit_stderr = if status.success() {
+            String::new()
+        } else {
+            captured_stderr.clone()
+        };
         let child_outcome = LaunchChildOutcome::from_exit_with_refusal(
             status.code(),
-            stderr,
+            exit_stderr,
             active.pending_refusal.take(),
         );
         drop(active);
@@ -1644,44 +2100,71 @@ impl RunningLaunch {
             return Some(LaunchPollEvent::Exited(child_outcome));
         };
         if self.declining || matches!(child_outcome, LaunchChildOutcome::Declined) {
-            let outcome = if run.fresh_starts.is_empty() {
-                LaunchChildOutcome::Declined
-            } else {
-                LaunchChildOutcome::ContinueAbortedAfterFresh {
-                    fresh_starts: run.fresh_starts,
-                }
+            let declined = ContinueSeatOutcome::from_step(
+                run.current_step(),
+                SeatOutcomeKind::NotReopened {
+                    reason: ContinueReason::declined(),
+                },
+            );
+            let stop = ContinueStopKind::Declined {
+                seat: run.current_seat().to_owned(),
             };
-            return Some(LaunchPollEvent::Exited(outcome));
+            let report = run.finish_report(stop, Some(declined));
+            return Some(LaunchPollEvent::Exited(
+                LaunchChildOutcome::ContinueOutcome(Box::new(report)),
+            ));
         }
         match child_outcome {
             LaunchChildOutcome::Refused { refusal } => {
-                Some(LaunchPollEvent::Exited(LaunchChildOutcome::Refused {
-                    refusal,
-                }))
+                let refused = ContinueSeatOutcome::from_step(
+                    run.current_step(),
+                    SeatOutcomeKind::NotReopened {
+                        reason: ContinueReason::refused(),
+                    },
+                );
+                let stop = ContinueStopKind::Refused {
+                    seat: run.current_seat().to_owned(),
+                };
+                let report = run.finish_report(stop, Some(refused));
+                Some(LaunchPollEvent::Exited(
+                    LaunchChildOutcome::ContinueRefused {
+                        refusal,
+                        report: Box::new(report),
+                    },
+                ))
             }
             LaunchChildOutcome::Success => {
-                match std::mem::replace(&mut run.phase, ContinuePhase::Resume) {
+                let seat_outcome = match std::mem::replace(&mut run.phase, ContinuePhase::Resume) {
                     ContinuePhase::Fresh { continue_reason } => {
-                        run.fresh_starts.push(FreshSeatStart {
-                            seat: run.current_seat().to_owned(),
-                            reason: continue_reason,
-                        });
+                        if crate::cli::launch_interaction::fresh_receipt_already_running(
+                            stdout.as_deref().unwrap_or(""),
+                            &captured_stderr,
+                        ) {
+                            SeatOutcomeKind::WasLive
+                        } else {
+                            SeatOutcomeKind::StartedFresh {
+                                reason: continue_reason,
+                            }
+                        }
                     }
                     ContinuePhase::Resume => {
                         if stdout.as_deref().is_some_and(
                             crate::cli::launch_interaction::resume_receipt_started_fresh,
                         ) {
-                            run.fresh_starts.push(FreshSeatStart {
-                                seat: run.current_seat().to_owned(),
-                                reason: "no resumable session".to_owned(),
-                            });
+                            SeatOutcomeKind::StartedFresh {
+                                reason: ContinueReason::from_fresh_receipt(),
+                            }
+                        } else {
+                            SeatOutcomeKind::Resumed
                         }
                     }
-                }
+                };
+                let outcome = ContinueSeatOutcome::from_step(run.current_step(), seat_outcome);
+                run.completed.push(outcome);
                 run.index += 1;
-                if run.index < run.steps.len() {
+                if run.index < run.plan.steps.len() {
                     run.phase = ContinuePhase::Resume;
-                    let next_args = run.steps[run.index].resume_args.clone();
+                    let next_args = run.plan.steps[run.index].resume_args.clone();
                     match self.spawn_next_child(next_args, true) {
                         Ok(()) => {
                             self.continue_run = Some(run);
@@ -1689,27 +2172,34 @@ impl RunningLaunch {
                         }
                         Err(err) => Some(LaunchPollEvent::Exited(run.spawn_error(err))),
                     }
-                } else if run.fresh_starts.is_empty() {
-                    Some(LaunchPollEvent::Exited(LaunchChildOutcome::Success))
                 } else {
-                    Some(LaunchPollEvent::Exited(
-                        LaunchChildOutcome::ContinueStartedFresh {
-                            fresh_starts: run.fresh_starts,
-                        },
-                    ))
+                    let report = run.finish_report(ContinueStopKind::Completed, None);
+                    if report.is_clean() {
+                        Some(LaunchPollEvent::Exited(LaunchChildOutcome::ContinueClean(
+                            Box::new(report),
+                        )))
+                    } else {
+                        Some(LaunchPollEvent::Exited(
+                            LaunchChildOutcome::ContinueOutcome(Box::new(report)),
+                        ))
+                    }
                 }
             }
             LaunchChildOutcome::Failed { exit_code, stderr } => match run.phase {
                 ContinuePhase::Resume => {
-                    let continue_reason = extract_failure_notice(exit_code, &stderr);
-                    run.phase = ContinuePhase::Fresh { continue_reason };
-                    let fresh_args = run.steps[run.index].fresh_args.clone();
-                    match self.spawn_next_child(fresh_args, false) {
-                        Ok(()) => {
-                            self.continue_run = Some(run);
-                            None
+                    if let Some(fresh_args) = run.current_step().fresh_args.clone() {
+                        let continue_reason =
+                            classify_continue_reason(&extract_failure_notice(exit_code, &stderr));
+                        run.phase = ContinuePhase::Fresh { continue_reason };
+                        match self.spawn_next_child(fresh_args, true) {
+                            Ok(()) => {
+                                self.continue_run = Some(run);
+                                None
+                            }
+                            Err(err) => Some(LaunchPollEvent::Exited(run.spawn_error(err))),
                         }
-                        Err(err) => Some(LaunchPollEvent::Exited(run.spawn_error(err))),
+                    } else {
+                        Some(LaunchPollEvent::Exited(run.seat_failed(exit_code, stderr)))
                     }
                 }
                 ContinuePhase::Fresh { .. } => {
@@ -1720,9 +2210,9 @@ impl RunningLaunch {
                 Some(LaunchPollEvent::Exited(run.spawn_error(err)))
             }
             LaunchChildOutcome::Declined
-            | LaunchChildOutcome::ContinueStartedFresh { .. }
-            | LaunchChildOutcome::ContinueAbortedAfterFresh { .. }
-            | LaunchChildOutcome::ContinueSeatFailed { .. } => {
+            | LaunchChildOutcome::ContinueClean(_)
+            | LaunchChildOutcome::ContinueOutcome(_)
+            | LaunchChildOutcome::ContinueRefused { .. } => {
                 Some(LaunchPollEvent::Exited(child_outcome))
             }
         }

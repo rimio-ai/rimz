@@ -54,8 +54,9 @@ use launch::{
     RunningLaunch, place_flag_text, same_path,
 };
 use model::{
-    Action, ChildOutcome, Effect, KeyOutcome, LaunchChildOutcome, Notice, NoticeTone, PaletteState,
-    RevalidationDecision, RevalidationTick, candidates_with_root, command_line,
+    Action, CONTINUE_FOCUS_POLL_INTERVAL, ChildOutcome, ContinueFocusDecision, Effect, KeyOutcome,
+    LaunchChildOutcome, Notice, NoticeTone, PaletteState, RevalidationDecision, RevalidationTick,
+    candidates_with_root, command_line,
 };
 use new_draft::{LaunchingSummary, PreviewEnv, PreviewRequest, PreviewWorker, has_extra_flag};
 use plan::{ExplainChildOutcome, RunningExplain};
@@ -544,8 +545,16 @@ impl LoopDriver {
         self.dirty |= changed;
     }
 
-    fn apply_launch_outcome(&mut self, state: &mut PaletteState, outcome: LaunchChildOutcome) {
-        state.finish_launch(outcome);
+    fn apply_launch_outcome(
+        &mut self,
+        state: &mut PaletteState,
+        outcome: LaunchChildOutcome,
+        at: Instant,
+    ) {
+        state.finish_launch_at(outcome, at);
+        if state.is_waiting_continue_focus() {
+            self.next_refresh = at;
+        }
         self.dirty = true;
     }
 
@@ -553,6 +562,29 @@ impl LoopDriver {
         let changed = state.tick_launch(elapsed, frame);
         self.mark_dirty(changed);
         changed
+    }
+
+    fn poll_continue_focus(
+        &mut self,
+        now: Instant,
+        state: &mut PaletteState,
+        runner: impl FnOnce(&Action) -> ChildOutcome,
+    ) {
+        match state.poll_continue_focus(now) {
+            ContinueFocusDecision::Idle | ContinueFocusDecision::Waiting => {}
+            ContinueFocusDecision::TimedOut => {
+                self.dirty = true;
+            }
+            ContinueFocusDecision::Focus(pane) => {
+                let action = Action {
+                    args: vec!["pane".to_owned(), "focus".to_owned(), pane.to_string()],
+                    effect: Effect::Act,
+                };
+                let outcome = runner(&action);
+                state.finish_continue_focus(outcome);
+                self.dirty = true;
+            }
+        }
     }
 
     #[cfg(test)]
@@ -578,7 +610,12 @@ impl LoopDriver {
         if let Some(event) = running.poll() {
             match event {
                 LaunchPollEvent::Ask(ask) => {
-                    state.open_launch_ask_at(ask, running.active_args(), now);
+                    state.open_launch_ask_with_context_at(
+                        ask,
+                        running.active_args(),
+                        running.continue_ask_context(),
+                        now,
+                    );
                     self.dirty = true;
                 }
                 LaunchPollEvent::Exited(outcome) => {
@@ -598,7 +635,7 @@ impl LoopDriver {
                         && !state.is_launching()
                         && matches!(outcome, LaunchChildOutcome::Declined))
                     {
-                        self.apply_launch_outcome(state, outcome);
+                        self.apply_launch_outcome(state, outcome, now.unwrap_or_else(Instant::now));
                     }
                 }
             }
@@ -746,6 +783,7 @@ fn run_terminal(
     loop {
         let now = Instant::now();
         driver.poll_launch_at(&mut running_launch, &last_launch, &mut state, Some(now));
+        driver.poll_continue_focus(now, &mut state, |action| run_child(ctx, action));
         if state.closed {
             return Ok(());
         }
@@ -810,7 +848,17 @@ fn run_terminal(
             if let Some(snapshot) = snapshot {
                 preview_worker.set_snapshot(Some(snapshot));
             }
-            driver.next_refresh = Instant::now() + REFRESH_INTERVAL;
+            let after_refresh = Instant::now();
+            driver.poll_continue_focus(after_refresh, &mut state, |action| run_child(ctx, action));
+            if state.closed {
+                return Ok(());
+            }
+            let refresh_gap = if state.is_waiting_continue_focus() {
+                CONTINUE_FOCUS_POLL_INTERVAL
+            } else {
+                REFRESH_INTERVAL
+            };
+            driver.next_refresh = after_refresh + refresh_gap;
         }
         let (drew, preview_needed) = driver.draw_if_dirty(&mut terminal, &mut state, &theme)?;
         if driver.defer_first_refresh {
@@ -858,10 +906,14 @@ fn run_terminal(
             running_launch.is_some()
                 || running_explain.is_some()
                 || state.is_checking()
+                || state.is_waiting_continue_focus()
                 || team_seat_loader.is_busy(),
             preview_worker.is_busy(),
         );
         if let Some(wait) = state.launch_ask_deadline(poll_now) {
+            timeout = timeout.min(wait);
+        }
+        if let Some(wait) = state.continue_focus_deadline(poll_now) {
             timeout = timeout.min(wait);
         }
         if !state.is_launching() {

@@ -17,6 +17,7 @@ use rimz::theme::{Palette, Tone, resolve_provider_brand};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::Mode;
+use super::launch::ContinueSeatOutcome;
 use super::model::{
     Effect, Entry, InputMode, LaunchAskState, LaunchingStatus, ListMessage, NewRowRef, NoticeTone,
     PaletteState, RefusalOption,
@@ -294,8 +295,8 @@ pub(super) fn render(
         list::render_launch_ask(buf, layout.list_area, ask, theme);
     } else if let Some(refused) = state.launch_refused_mut() {
         list::render_launch_refused(buf, layout.list_area, refused, theme);
-    } else if let Some(fresh) = state.started_fresh_mut() {
-        list::render_started_fresh(buf, layout.list_area, fresh, theme);
+    } else if let Some(outcome) = state.continue_outcome_mut() {
+        list::render_continue_outcome(buf, layout.list_area, outcome, theme);
     } else if let Some(actions) = state.card_actions() {
         list::render_card_actions(buf, layout.list_area, actions, theme);
     } else if state.prompt_editor().is_some() {
@@ -357,8 +358,9 @@ pub(super) fn render(
     if let Some(notice) =
         state.active_notice_with_draft_and_picker(view.new_draft, view.picker_view)
     {
-        let fit = if state.launch_ask().is_some() {
-            NoticeFit::ShortFallback(LaunchAskState::SHORT_NOTICE)
+        let ask_short = state.launch_ask().map(LaunchAskState::short_notice);
+        let fit = if let Some(short) = ask_short.as_deref() {
+            NoticeFit::ShortFallback(short)
         } else if notice.tone == NoticeTone::Warn && notice.text.ends_with(PREVIEW_FAILED_TAIL) {
             NoticeFit::KeepTail(PREVIEW_FAILED_TAIL)
         } else {
@@ -479,6 +481,25 @@ fn render_input(
         if x < left_limit {
             put_char(buf, x, y, '█', theme.body());
         }
+        return;
+    }
+    if let Some(outcome) = state.continue_outcome() {
+        let count_text = outcome.report.seats.len().to_string();
+        let count_w = UnicodeWidthStr::width(count_text.as_str());
+        let right_x = area.right().saturating_sub((count_w + 1) as u16);
+        put_str(buf, right_x, y, area.right(), &count_text, theme.muted());
+        let left_limit = right_x.saturating_sub(1);
+        render_query_breadcrumb(
+            buf,
+            area.x + 1,
+            y,
+            left_limit,
+            "",
+            &outcome.report.opener_label,
+            "continue",
+            0,
+            theme,
+        );
         return;
     }
     if state.plan_view().is_some() {
@@ -1027,8 +1048,19 @@ fn footer_hints(
             .map_or("back", RefusalOption::enter_verb);
         return vec![hint("⏎", verb), hint("esc", "back")];
     }
-    if state.started_fresh().is_some() {
-        return vec![hint("esc", "back"), hint("⏎", "back"), hint("↑↓", "scroll")];
+    if let Some(outcome) = state.continue_outcome() {
+        let focusable = outcome
+            .selected_seat()
+            .is_some_and(ContinueSeatOutcome::is_focusable);
+        return if focusable {
+            vec![
+                hint("⏎", "go to pane"),
+                hint("esc", "back"),
+                hint("↑↓", "move"),
+            ]
+        } else {
+            vec![hint("esc", "back"), hint("↑↓", "move")]
+        };
     }
     if let Some(actions) = state.card_actions() {
         return match actions.selected_footer_hint() {
