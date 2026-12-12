@@ -38,6 +38,10 @@ pub(super) fn checkout_target(root: &Path, source: &InstalledSource) -> Result<P
 }
 
 pub(super) fn maintain(root: &Path, record: &Record) -> Result<()> {
+    maintain_except(root, record, None)
+}
+
+pub(super) fn maintain_except(root: &Path, record: &Record, skip: Option<usize>) -> Result<()> {
     let mut keep = BTreeSet::new();
     for entry in fs::read_dir(root).map_err(|error| io_err(root, error))? {
         let entry = entry.map_err(|error| io_err(root, error))?;
@@ -47,7 +51,16 @@ pub(super) fn maintain(root: &Path, record: &Record) -> Result<()> {
             keep.insert(normalize_path_lexical(&target));
         }
     }
-    for source in record.sources.iter().filter(|source| !source.linked) {
+    for (index, source) in record.sources.iter().enumerate() {
+        if source.linked {
+            continue;
+        }
+        if skip == Some(index) {
+            if let Ok(path) = checkout(root, source) {
+                keep.insert(path);
+            }
+            continue;
+        }
         keep.insert(checkout(root, source)?);
         let target = checkout_target(root, source)?;
         let entry = root.join(&source.entry);
