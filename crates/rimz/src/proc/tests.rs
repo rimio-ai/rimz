@@ -1242,6 +1242,43 @@ fn parse_nspid_innermost_and_process_liveness_in_skip_foreign_scan_in_steady_sta
         ),
         ProcessLiveness::Dead,
     );
+    assert_eq!(
+        process_liveness_in(
+            None,
+            false,
+            42,
+            Some("ns:4026532983:100"),
+            || panic!(
+                "ns-tagged token with unknown current namespace must not read /proc/<pid>/stat"
+            ),
+            |_, _, _| panic!("unknown current namespace must not scan child namespaces"),
+        ),
+        ProcessLiveness::ForeignNamespace,
+    );
+    assert_eq!(
+        process_liveness_in(
+            None,
+            true,
+            42,
+            Some("ns:4026532983:100"),
+            || panic!(
+                "ns-tagged token with unknown current namespace must not read /proc/<pid>/stat"
+            ),
+            |_, _, _| panic!("unknown current namespace must not scan child namespaces"),
+        ),
+        ProcessLiveness::ForeignNamespace,
+    );
+    assert_eq!(
+        process_liveness_in(
+            None,
+            false,
+            42,
+            Some("100"),
+            || Some(running),
+            |_, _, _| panic!("bare token must not scan child namespaces"),
+        ),
+        ProcessLiveness::Live,
+    );
 }
 
 #[test]

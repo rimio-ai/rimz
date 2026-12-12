@@ -776,20 +776,24 @@ fn process_liveness_in(
 ) -> ProcessLiveness {
     if let Some(expected) = expected_start {
         let (token_ns, payload) = split_ns_token(expected);
-        if let Some(token_ns) = token_ns
-            && current_ns.is_some_and(|cur| token_ns != cur)
-        {
-            if !host_authority {
-                return ProcessLiveness::ForeignNamespace;
+        if let Some(token_ns) = token_ns {
+            match current_ns {
+                None => return ProcessLiveness::ForeignNamespace,
+                Some(cur) if token_ns != cur => {
+                    if !host_authority {
+                        return ProcessLiveness::ForeignNamespace;
+                    }
+                    let Ok(ticks) = payload.parse::<u64>() else {
+                        return ProcessLiveness::Dead;
+                    };
+                    return if child_ns_live(token_ns, pid, ticks) {
+                        ProcessLiveness::ForeignNamespace
+                    } else {
+                        ProcessLiveness::Dead
+                    };
+                }
+                Some(_) => {}
             }
-            let Ok(ticks) = payload.parse::<u64>() else {
-                return ProcessLiveness::Dead;
-            };
-            return if child_ns_live(token_ns, pid, ticks) {
-                ProcessLiveness::ForeignNamespace
-            } else {
-                ProcessLiveness::Dead
-            };
         }
     }
     let Some(metrics) = read_metrics() else {
