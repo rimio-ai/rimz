@@ -196,7 +196,7 @@ With none of these present and an OTLP-only configuration, there is no source.
 
 `otel.rs::latest_chat_usage` reads the bounded tail and keeps `span` records named `chat` whose `gen_ai.conversation.id` equals the session ID exactly. It selects the span with the latest timestamp. The model is `gen_ai.response.model`, else `gen_ai.request.model`, else the lifecycle model. The span's input, cache read, cache write, and output counts become the latest-call composition. The refresh anchors the file even before it holds a usable span, so a later asynchronous append is read on the next Tick or Watch.
 
-The OTel source supplies a model and a latest-call composition only, with no window size. Without a window size the card draws no fill gauge or window token. A composition with nonzero input or cache tokens counts as session history, and output alone does not (`AgentTokenUsage::used_tokens`). OTel carries no dollar figure: `github.copilot.cost` is a billing multiplier ([traces](../../externals/agent-adapter/copilot-reference.md#traces)).
+The OTel source supplies a model and a latest-call composition only, with no window size. Without a window size the card draws no fill gauge or window token. A composition with nonzero input or cache tokens counts as session history, and output alone does not (`ContextFill::is_nonzero` through `AgentCard::has_session_history`). OTel carries no dollar figure: `github.copilot.cost` is a billing multiplier ([traces](../../externals/agent-adapter/copilot-reference.md#traces)).
 
 The card's model label prefers the context or launch model ID unless it parses with no version and the display name holds an ASCII digit, falling back to the display name when no ID is present (`agents/model_display.rs::model_label_source`).
 

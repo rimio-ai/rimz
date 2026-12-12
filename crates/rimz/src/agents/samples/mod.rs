@@ -76,8 +76,8 @@
 //!
 //! - `status` ([`AgentStatus`]): projected `AgentCard::status` on the synthetic pane (`tmux:%1`).
 //! - `context_fill_pct` (`u8`, nonzero): full-window integer gauge
-//!   [`AgentCard::context_gauge_percent`](crate::store::snapshot::AgentCard::context_gauge_percent),
-//!   whatever the [`ContextMeterScale`](crate::config::ContextMeterScale) display setting.
+//!   `AgentCard::context_fill().display_percent()`, whatever the
+//!   [`ContextMeterScale`](crate::config::ContextMeterScale) display setting.
 //! - `card_present` (`bool`): whether the synthetic pane holds a projected `AgentCard`.
 //! - `agent_row_count` (`usize`): count of agent rows across the projected `SidebarSnapshot`.
 //! - `row_id` (`String`, non-empty and non-provisional): `SidebarRow::id` on the synthetic pane.

@@ -7,11 +7,11 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::agents::context::reading::{ContextFill, JoinedContextReading, join_context_readings};
 use crate::agents::lifecycle::TurnPhase;
 use crate::agents::state::select_activity_description;
 use crate::agents::{
-    AgentContext, AgentTokenUsage, AgentUsageSummary, BackgroundShell, PendingWait,
-    PendingWaitClass,
+    AgentContext, AgentUsageSummary, BackgroundShell, PendingWait, PendingWaitClass,
 };
 use crate::agents::{AgentStatus, ContextSeverity};
 use crate::config::ContextMeterScale;
@@ -252,10 +252,6 @@ impl SidebarRow {
         self.as_agent().and_then(|agent| agent.model.as_deref())
     }
 
-    pub fn total_tokens(&self) -> Option<u64> {
-        self.as_agent().and_then(|agent| agent.usage.total_tokens)
-    }
-
     pub fn turn_error_label(&self) -> Option<&str> {
         self.as_agent()
             .and_then(|agent| agent.turn_error_label.as_deref())
@@ -281,23 +277,40 @@ impl SidebarRow {
             .is_some_and(|process| process.state == ProcessState::Busy)
     }
 
-    /// The context gauge's value (0..=100): the statusline's authoritative
-    /// `used_percentage` when present, else the transcript-derived scalar.
-    pub fn context_gauge_percent(&self) -> Option<u8> {
-        self.as_agent().and_then(AgentCard::context_gauge_percent)
+    pub fn context_window(&self) -> Option<u64> {
+        self.as_agent()
+            .and_then(|agent| {
+                agent.context_window().or_else(|| {
+                    crate::agents::spec_by_kind(self.name.as_str())
+                        .and_then(|definition| definition.default_context_window)
+                })
+            })
+            .filter(|window| *window > 0)
     }
 
-    /// Tokens currently occupying the context window.
-    pub fn context_used_tokens(&self) -> Option<u64> {
-        self.as_agent().and_then(AgentCard::context_used_tokens)
+    pub fn context_fill(&self) -> Option<ContextFill> {
+        let agent = self.as_agent()?;
+        let reading = agent.context_reading()?;
+        let sidecar_window = agent
+            .context
+            .as_ref()
+            .and_then(|context| context.tokens.as_ref())
+            .and_then(|tokens| tokens.context_window_size);
+        let default_window = crate::agents::spec_by_kind(self.name.as_str())
+            .and_then(|definition| definition.default_context_window);
+        ContextFill::from_joined(
+            reading,
+            sidecar_window,
+            agent.usage.context_window,
+            default_window,
+        )
     }
 
-    /// One scale shared by the context meter, identity label and severity stamp.
     pub(crate) fn context_meter(&self, scale: ContextMeterScale) -> ContextMeterReading {
         let Some(agent) = self.as_agent() else {
             return ContextMeterReading::default();
         };
-        let window = display_context_window(self);
+        let window = self.context_window();
         let compaction = window.and_then(|window| {
             let limits = agent.context.as_ref().and_then(|context| {
                 context
@@ -313,63 +326,37 @@ impl SidebarRow {
                 limits,
             )
         });
-        let compact_at = compaction
+        let capacity = compaction.map(|limits| limits.capacity).or(window);
+        let target = compaction
             .filter(|_| scale == ContextMeterScale::Compaction)
             .map(|limits| limits.point);
-        let compacted = agent.compacted_unmeasured;
-        let percent = if compacted {
-            agent.usage.context_pct
-        } else {
-            self.context_gauge_percent()
+        let fill = self.context_fill();
+        let (compact_at, fill) = match (target, fill) {
+            (Some(point), Some(fill)) => match fill.rebased(point) {
+                Some(rebased) => (Some(point), Some(rebased)),
+                None => (None, Some(fill)),
+            },
+            (target, fill) => (target, fill),
         };
-        let mut reading = ContextMeterReading {
+        ContextMeterReading {
             window,
-            capacity: compaction.map(|limits| limits.capacity).or(window),
+            capacity,
             compact_at,
-            percent,
-            precise_percent: (!compacted).then(|| precise_context_pct(self)).flatten(),
-            estimated_percent: compacted.then(|| compacted_estimate_pct(self)).flatten(),
-        };
-        let Some(point) = compact_at else {
-            return reading;
-        };
-        let used = if compacted {
-            percent.and(agent.usage.total_tokens)
-        } else {
-            self.context_used_tokens()
-        };
-        let sidecar = agent
-            .context
-            .as_ref()
-            .and_then(|context| context.tokens.as_ref());
-        let measured_window = sidecar
-            .filter(|tokens| {
-                !compacted && (tokens.used_percentage.is_some() || tokens.used_tokens().is_some())
-            })
-            .and_then(|tokens| tokens.context_window_size)
-            .or(agent.usage.context_window)
-            .or(window);
-        let scaled = used
-            .map(|used| used as f64 * 100.0 / point as f64)
-            .or_else(|| Some(f64::from(percent?) * measured_window? as f64 / point as f64))
-            .map(|percent| percent.clamp(0.0, 100.0));
-        reading.percent = scaled.map(|percent| percent as u8);
-        reading.precise_percent = (!compacted && used.is_some()).then_some(scaled).flatten();
-        reading.estimated_percent = compacted.then_some(scaled).flatten();
-        reading
+            percent: fill.and_then(ContextFill::display_percent),
+            precise_percent: fill.and_then(ContextFill::precise_percent),
+            estimated_percent: fill.and_then(ContextFill::estimated_percent),
+        }
     }
 
-    /// The latest call's composition ([`AgentCard::call_split`]).
     pub fn call_split(&self) -> Option<RowCallSplit> {
         self.as_agent().and_then(AgentCard::call_split)
     }
 
-    pub fn context_reading(&self) -> Option<crate::agents::context::reading::JoinedContextReading> {
+    pub fn context_reading(&self) -> Option<JoinedContextReading> {
         self.as_agent().and_then(AgentCard::context_reading)
     }
 }
 
-/// The usable session window, label capacity, native point and fractions on that scale.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct ContextMeterReading {
     pub(crate) window: Option<u64>,
@@ -378,51 +365,6 @@ pub(crate) struct ContextMeterReading {
     pub(crate) percent: Option<u8>,
     pub(crate) precise_percent: Option<f64>,
     pub(crate) estimated_percent: Option<f64>,
-}
-
-/// The model's context window, preferring the runtime sidecar, then the carried
-/// usage window and the kind's fallback.
-fn display_context_window(row: &SidebarRow) -> Option<u64> {
-    row.as_agent()
-        .and_then(|agent| {
-            agent
-                .context
-                .as_ref()
-                .and_then(|context| context.tokens.as_ref())
-                .and_then(|tokens| tokens.context_window_size)
-                .or(agent.usage.context_window)
-                .or_else(|| {
-                    crate::agents::spec_by_kind(row.name.as_str())
-                        .and_then(|definition| definition.default_context_window)
-                })
-        })
-        .filter(|window| *window > 0)
-}
-
-/// A precise context-used fraction over the sidecar's own window, refining
-/// the integer window gauge without changing its denominator.
-fn precise_context_pct(row: &SidebarRow) -> Option<f64> {
-    let window = row
-        .as_agent()?
-        .context
-        .as_ref()?
-        .tokens
-        .as_ref()?
-        .context_window_size? as f64;
-    if window <= 0.0 {
-        return None;
-    }
-    let used = row.context_used_tokens()? as f64;
-    Some((used / window * 100.0).clamp(0.0, 100.0))
-}
-
-/// Keep a compaction-gap estimate only when it floors to the provider's
-/// integer percentage over the same window.
-fn compacted_estimate_pct(row: &SidebarRow) -> Option<f64> {
-    let usage = &row.as_agent()?.usage;
-    let window = usage.context_window.filter(|window| *window > 0)? as f64;
-    let pct = (usage.total_tokens? as f64 * 100.0 / window).clamp(0.0, 100.0);
-    (pct.floor() == f64::from(usage.context_pct?)).then_some(pct)
 }
 
 /// A live agent pane the producer bound during the pane fold: a running agent
@@ -631,8 +573,6 @@ pub struct AgentCard {
     pub usage: AgentUsageSummary,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<AgentContext>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_reading: Option<crate::agents::context::reading::JoinedContextReading>,
     /// Cost of every pane-backed child this session launched, across all turns.
     /// The retained `sub_agents` list excludes reaped running ghosts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -807,7 +747,6 @@ impl Default for AgentCard {
             launch_ordinal: None,
             usage: AgentUsageSummary::default(),
             context: None,
-            context_reading: None,
             delegated_cost_usd: None,
             context_severity: None,
             registered_at: None,
@@ -1156,11 +1095,9 @@ impl AgentCard {
             .map_or(0, |ask| ask.extra_questions);
         let compacted_unmeasured = agent.compacted_unmeasured
             && !agent
-                .context
-                .as_ref()
-                .and_then(|context| context.tokens.as_ref())
-                .and_then(AgentTokenUsage::used_tokens)
-                .is_some_and(|used| used > 0);
+                .joined_context_reading()
+                .is_some_and(|reading| reading.is_sidecar() && reading.is_measured());
+        let (context, usage) = agent.projected_context_and_usage();
         Self {
             status,
             stalled: false,
@@ -1212,17 +1149,8 @@ impl AgentCard {
             team: agent.team.clone(),
             launch_group: agent.launch_group.clone(),
             launch_ordinal: agent.launch_ordinal,
-            usage: agent
-                .post_compaction_usage()
-                .unwrap_or_else(|| AgentUsageSummary {
-                    context_window: agent.usage.context_window.or_else(|| {
-                        crate::agents::spec_by_kind(agent.kind.as_str())
-                            .and_then(|definition| definition.default_context_window)
-                    }),
-                    ..agent.usage.clone()
-                }),
-            context: agent.context.clone(),
-            context_reading: agent.joined_context_reading(),
+            usage,
+            context,
             delegated_cost_usd: None,
             context_severity: None,
             registered_at: agent.registered_at,
@@ -1330,81 +1258,46 @@ impl AgentCard {
         )
     }
 
-    /// The context gauge's value (0..=100): the statusline's authoritative
-    /// `used_percentage` when it is paired with its own window, else the
-    /// statusline's token composition over that same window, else the
-    /// fold-derived scalar. Trusting a percentage only alongside its own window
-    /// keeps the gauge on the reported denominator, independently of the
-    /// published-capacity label. A nonzero rich composition with no window is
-    /// explicitly unknown rather than falling through to a synthetic lifecycle
-    /// 0%; other untethered context falls through to the fold-derived
-    /// `context_pct`.
-    pub fn context_gauge_percent(&self) -> Option<u8> {
-        let context_tokens = self
-            .context
-            .as_ref()
-            .and_then(|context| context.tokens.as_ref());
-        if context_tokens.is_some_and(|tokens| {
-            tokens.context_window_size.is_none()
-                && tokens.used_tokens().is_some_and(|used| used > 0)
-        }) {
-            return None;
-        }
-        let sidecar_tokens = context_tokens.filter(|tokens| tokens.context_window_size.is_some());
-
-        sidecar_tokens
-            .and_then(|tokens| tokens.used_percentage)
-            .or_else(|| {
-                let tokens = sidecar_tokens?;
-                derive_percent(tokens.used_tokens()?, tokens.context_window_size?)
-            })
-            .or(self.usage.context_pct)
-    }
-
-    pub fn context_reading(&self) -> Option<crate::agents::context::reading::JoinedContextReading> {
-        self.context_reading
-    }
-
-    pub(crate) fn sync_context_reading(&mut self) {
-        self.context_reading = crate::agents::context::reading::join_context_readings(
+    pub fn context_reading(&self) -> Option<JoinedContextReading> {
+        join_context_readings(
             self.context.as_ref(),
             &self.usage,
             None,
             self.compacted_unmeasured,
-        );
+        )
     }
 
-    /// Tokens currently occupying the context window — the authoritative live
-    /// scalar when present, else the current message's categorized input.
-    pub fn context_used_tokens(&self) -> Option<u64> {
+    pub fn context_window(&self) -> Option<u64> {
         self.context
             .as_ref()
             .and_then(|context| context.tokens.as_ref())
-            .and_then(AgentTokenUsage::used_tokens)
-            .or_else(|| self.call_split().map(|split| split.filled()))
+            .and_then(|tokens| tokens.context_window_size)
+            .filter(|window| *window > 0)
+            .or_else(|| self.usage.context_window.filter(|window| *window > 0))
     }
 
-    /// The latest call's composition from the joined [`Self::context_reading`].
+    pub fn context_fill(&self) -> Option<ContextFill> {
+        let reading = self.context_reading()?;
+        let sidecar_window = self
+            .context
+            .as_ref()
+            .and_then(|context| context.tokens.as_ref())
+            .and_then(|tokens| tokens.context_window_size);
+        ContextFill::from_joined(reading, sidecar_window, self.usage.context_window, None)
+    }
+
     pub fn call_split(&self) -> Option<RowCallSplit> {
-        self.context_reading
-            .and_then(crate::agents::context::reading::JoinedContextReading::call)
+        self.context_reading()
+            .and_then(JoinedContextReading::call)
             .map(RowCallSplit::from)
     }
 
-    /// Evidence that the session has already done work. A compacted session may
-    /// await a context reading, but token, tool, compaction, or spend history
-    /// keeps it distinct from a never-started agent.
     pub fn has_session_history(&self) -> bool {
         self.usage.total_tokens.is_some_and(|total| total > 0)
             || self.compaction_count > 0
             || self.compacted_unmeasured
             || !self.tool_calls.is_empty()
-            || self
-                .context
-                .as_ref()
-                .and_then(|context| context.tokens.as_ref())
-                .and_then(AgentTokenUsage::used_tokens)
-                .is_some_and(|tokens| tokens > 0)
+            || self.context_fill().is_some_and(ContextFill::is_nonzero)
             || self
                 .context
                 .as_ref()
@@ -1419,10 +1312,6 @@ impl AgentCard {
                 .is_some_and(|cost| cost > 0.0)
             || self.delegated_cost_usd.is_some_and(|cost| cost > 0.0)
     }
-}
-
-fn derive_percent(used: u64, window: u64) -> Option<u8> {
-    (window > 0).then(|| (used.saturating_mul(100) / window).min(100) as u8)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1526,8 +1415,6 @@ fn is_false(value: &bool) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubAgentTokens {
-    /// Tokens occupying the child's context window now
-    /// (`AgentState::context_used_tokens`); painted with the window glyph.
     Window(u64),
     /// Tokens the child consumed over its whole run; painted with the total
     /// glyph.
@@ -1648,11 +1535,11 @@ impl SidebarSubAgent {
             .map_or(self.last_activity, |at| at.max(self.last_activity))
     }
 
-    pub(crate) fn context_gauge_percent(&self) -> Option<u8> {
+    pub(crate) fn context_fill(&self) -> Option<ContextFill> {
         let SubAgentTokens::Window(used) = self.tokens? else {
             return None;
         };
-        derive_percent(used, self.context_window?)
+        Some(ContextFill::from_tokens(used, self.context_window))
     }
 }
 

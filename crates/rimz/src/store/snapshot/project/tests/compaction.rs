@@ -615,7 +615,11 @@ fn codex_estimate_keeps_the_gap_until_a_model_call_reports_its_split() {
     agent.attach_context(Some(context));
     let card = crate::store::snapshot::row::AgentCard::from_agent(&agent, epoch());
     assert!(card.compacted_unmeasured, "the stale sidecar ends no gap");
-    assert_eq!(card.context_gauge_percent(), Some(5));
+    assert_eq!(
+        card.context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::display_percent),
+        Some(5)
+    );
 
     events.push(reading(
         "Stop",
@@ -939,10 +943,8 @@ fn card_after_a_completed_compaction_reads_only_the_fresh_sidecar() {
     agent.attach_context(Some(context));
 
     let row = row_from_agent(&agent, epoch());
-    assert_eq!(row.context_gauge_percent(), None);
-    assert_eq!(row.context_used_tokens(), None);
+    assert_eq!(row.context_fill(), None);
     assert_eq!(row.call_split(), None);
-    // The idle-compact predicate and both thresholds read this occupancy.
     assert_eq!(
         agent
             .context_fill()
@@ -956,8 +958,7 @@ fn card_after_a_completed_compaction_reads_only_the_fresh_sidecar() {
     tokens.expect("sidecar tokens").used_percentage = Some(3);
     agent.attach_context(agent.context.clone());
     let row = row_from_agent(&agent, epoch());
-    assert_eq!(row.context_gauge_percent(), None);
-    assert_eq!(row.context_used_tokens(), None);
+    assert_eq!(row.context_fill(), None);
     assert_eq!(row.call_split(), None);
 
     let tokens = agent
@@ -971,8 +972,16 @@ fn card_after_a_completed_compaction_reads_only_the_fresh_sidecar() {
     });
     agent.attach_context(agent.context.clone());
     let row = row_from_agent(&agent, epoch());
-    assert_eq!(row.context_gauge_percent(), Some(3));
-    assert_eq!(row.context_used_tokens(), Some(6_000));
+    assert_eq!(
+        row.context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::display_percent),
+        Some(3)
+    );
+    assert_eq!(
+        row.context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::tokens),
+        Some(6_000)
+    );
     assert_eq!(
         row.call_split(),
         Some(crate::store::snapshot::RowCallSplit {

@@ -55,7 +55,6 @@ fn opencode_compaction_snapshot() -> SidebarSnapshot {
         }),
         ..Default::default()
     });
-    card.sync_context_reading();
     snapshot
 }
 
@@ -210,7 +209,6 @@ fn codex_compaction_frame(
         }),
         ..Default::default()
     });
-    card.sync_context_reading();
     let theme = Theme::fixed_for_theme(false, &snapshot.theme);
     let lines = group_lines_at_width(&snapshot, &theme, 0, 58);
     assert!(
@@ -261,11 +259,21 @@ fn compaction_wall_and_label_render_across_meter_states_and_glyph_sets() {
                     });
                     row.last_activity = fixed_now() - Duration::from_secs(2400);
                 }
-                "estimate" => card.compacted_unmeasured = true,
+                "estimate" => {
+                    card.compacted_unmeasured = true;
+                    card.context = None;
+                    card.usage.cache_read_input_tokens = None;
+                    card.usage.cache_write_input_tokens = None;
+                    card.usage.fresh_input_tokens = None;
+                }
                 "empty" => {
                     card.compacted_unmeasured = true;
+                    card.context = None;
                     card.usage.context_pct = None;
                     card.usage.total_tokens = None;
+                    card.usage.cache_read_input_tokens = None;
+                    card.usage.cache_write_input_tokens = None;
+                    card.usage.fresh_input_tokens = None;
                 }
                 "idle" => card.status = AgentStatus::Idle,
                 "full" => {
@@ -280,7 +288,6 @@ fn compaction_wall_and_label_render_across_meter_states_and_glyph_sets() {
                 }
                 _ => {}
             }
-            row.as_agent_mut().unwrap().sync_context_reading();
             let theme = Theme::fixed_for_theme(no_color, &snapshot.theme);
             let lines = group_lines_at_width(&snapshot, &theme, 0, 58);
             let meter = lines.iter().find(|line| line.to_string().contains('┤'));
@@ -358,7 +365,6 @@ fn compaction_label_yields_whole_tokens_at_exact_width_boundaries() {
             }),
             ..Default::default()
         });
-        card.sync_context_reading();
         let theme = Theme::fixed_for_theme(false, &snapshot.theme);
         let mut frames = Vec::new();
         for width in [49, 50, 51, 52, 53, 54] {
@@ -438,12 +444,12 @@ fn compaction_pixel_meters_keep_the_wall_including_an_empty_compaction() {
         card.usage.fresh_input_tokens = None;
         if matches!(state, "estimate" | "empty") {
             card.compacted_unmeasured = true;
+            card.context = None;
         }
         if state == "empty" {
             card.usage.context_pct = None;
             card.usage.total_tokens = None;
         }
-        card.sync_context_reading();
         if state == "expired" {
             card.cache = Some(CacheClock {
                 ceiling_secs: 1800,

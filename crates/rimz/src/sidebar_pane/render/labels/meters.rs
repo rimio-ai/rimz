@@ -99,13 +99,14 @@ pub(in crate::sidebar_pane::render) fn token_breakdown_spans(
 }
 
 /// The agent card's `▤ · ◌ ◍ ↘ ↗` context line as styled spans: the filled part
-/// of the window (`input + cache_write + cache_read` — exactly the `▣` meter's
-/// numerator, so the meter's percent and this absolute figure are one
-/// measurement), a `·` seam, then the latest API call's composition ordered by
-/// how the window filled — `◌` read back from cache, `◍` newly written to it,
-/// `↘` fresh input, `↗` output generated (which joins the window next turn).
-/// A zero column drops whole — the line shows what filled the window, and a row
-/// with no reported per-call cache-write simply never grows a `◍`.
+/// of the window (the winning `ContextFill::tokens` occupancy — the `▣` meter's
+/// numerator, whether a provider figure or a call's input sum, so the meter's
+/// percent and this absolute figure are one measurement), a `·` seam, then the
+/// latest API call's composition ordered by how the window filled — `◌` read
+/// back from cache, `◍` newly written to it, `↘` fresh input, `↗` output
+/// generated (which joins the window next turn). A zero column drops whole — the
+/// line shows what filled the window, and a row with no reported per-call
+/// cache-write simply never grows a `◍`.
 /// The `▤` head wears the bar's `severity` tone and each composition marker its
 /// bar-segment color, so the line is the bar's color-keyed legend; the figures
 /// read at the dim chrome weight — a step under the name line's soft tokens, so
@@ -122,8 +123,23 @@ pub(in crate::sidebar_pane::render) fn context_breakdown_spans(
     fmt: fn(u64) -> String,
 ) -> Vec<Span<'static>> {
     let mut spans = context_total_spans(theme, severity, filled, fmt);
-    // The `·` seam frames the first *rendered* column, wherever it lands.
-    let mut seam = value_seam(theme);
+    let parts = context_call_parts_spans(theme, cache_read, cache_write, input, output, fmt);
+    if !parts.is_empty() {
+        spans.push(Span::styled(value_seam(theme), theme.muted()));
+        spans.extend(parts);
+    }
+    spans
+}
+
+pub(in crate::sidebar_pane::render) fn context_call_parts_spans(
+    theme: &Theme,
+    cache_read: u64,
+    cache_write: u64,
+    input: u64,
+    output: u64,
+    fmt: fn(u64) -> String,
+) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
     for (role, component, value) in [
         (GlyphRole::TokensCacheRead, Component::CacheRead, cache_read),
         (
@@ -137,13 +153,14 @@ pub(in crate::sidebar_pane::render) fn context_breakdown_spans(
         if value == 0 {
             continue;
         }
-        spans.push(Span::styled(seam.clone(), theme.muted()));
+        if !spans.is_empty() {
+            spans.push(Span::styled(" ", theme.muted()));
+        }
         spans.push(Span::styled(
             theme.glyph(role).to_owned(),
             theme.styled(component, Modifier::empty()),
         ));
         spans.push(Span::styled(format!(" {}", fmt(value)), theme.muted()));
-        seam = " ".to_owned();
     }
     spans
 }

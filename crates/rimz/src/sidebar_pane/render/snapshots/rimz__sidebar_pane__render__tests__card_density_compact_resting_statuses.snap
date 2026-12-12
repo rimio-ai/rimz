@@ -12,13 +12,13 @@ expression: screen
  ⑂ main
  ? waiter · Opus · high · 200k
    waiting task
-   ▣ ━━━━━━━━━━━━╺━━───────────────────── 42.0%
+   ▣ ━━━━╺─────────────────────────────── 15.0%
  ! failed · Opus · high · 200k
    failed task
  ○ idlebot · Opus · high
  ⣾ runner · Opus · high · 200k
    running task
-   ▣ ━━━━━━━━━━━╺━━────────────────────── 38.0%
+   ▣ ━━━━╺─────────────────────────────── 15.0%
  ⏸︎ paused · Opus · high · 200k
    paused task
  ✓ done · Opus · high · 200k

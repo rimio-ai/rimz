@@ -13,7 +13,6 @@ expression: screen
 ▌✓ claude · Opus · high · 200k               ▐
 ▌  Workflow language redesign plan           ▐
 ▌  ▣ ╸───────────────────────────  1.0%      ▐
-▌  ▤ 0                                       ▐
 ▌  ▷ booked (7)         2 running  ✓ done (1)▐
 ▌    ⣾ coder · type the workflow langua    1h▐
 ▌    ? team forge#lane-reade… · ◉ Build   50m▐
@@ -26,6 +25,7 @@ expression: screen
 ▌    ▷ coder · release the language          ▐
 ▌      after writer                          ▐
 ▌    ▸ +1 done                               ▐
+
 
 
 

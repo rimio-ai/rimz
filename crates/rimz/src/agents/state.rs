@@ -16,7 +16,8 @@ use crate::pane::{PaneRef, RuntimeOwner};
 use super::background_script::BackgroundScript;
 use super::background_shell::{BackgroundShell, BackgroundShellReport};
 use super::context::{
-    AgentContext, AgentTurnError, SignIn, TurnErrorClass, TurnSettle, TurnSettleOutcome,
+    AgentContext, AgentTokenUsage, AgentTurnError, SignIn, TurnErrorClass, TurnSettle,
+    TurnSettleOutcome,
 };
 use super::hook_types::HookOutput;
 use super::lifecycle::{
@@ -4001,27 +4002,7 @@ impl AgentState {
         let Some(tokens) = context.tokens.as_mut() else {
             return;
         };
-        let decoded = tokens.decode_reading(observed_at);
-        let filtered =
-            super::context::reading::filter_sidecar_decoded(decoded, retired, compacted_unmeasured);
-        match filtered.reading {
-            None => {
-                tokens.clear_reading();
-            }
-            Some(filtered_reading) => {
-                if Some(filtered_reading) != decoded.reading {
-                    let legacy_pct = tokens.used_percentage;
-                    let legacy_rem = tokens.remaining_percentage;
-                    tokens.write_reading_with_legacy_percentages(
-                        filtered_reading,
-                        legacy_pct,
-                        legacy_rem,
-                    );
-                } else if decoded.unpaired_call.is_some() && filtered.unpaired_call.is_none() {
-                    tokens.current_usage = None;
-                }
-            }
-        }
+        strip_sidecar_tokens(tokens, observed_at, retired, compacted_unmeasured);
     }
 
     pub fn joined_context_reading(&self) -> Option<super::context::reading::JoinedContextReading> {
@@ -4064,15 +4045,43 @@ impl AgentState {
         )
     }
 
-    pub(crate) fn post_compaction_usage(&self) -> Option<AgentUsageSummary> {
-        if !self.compacted_unmeasured || self.usage.reading().is_some() {
-            return None;
+    pub(crate) fn projected_context_and_usage(&self) -> (Option<AgentContext>, AgentUsageSummary) {
+        let retired = self.effective_retired_reading();
+        let mut usage = AgentUsageSummary {
+            context_window: self.usage.context_window.or_else(|| {
+                super::spec_by_kind(self.kind.as_str())
+                    .and_then(|definition| definition.default_context_window)
+            }),
+            ..self.usage.clone()
+        };
+        if let Some(retired) = retired
+            && let Some(reading) = usage.reading()
+        {
+            match retired.filter_reading(reading) {
+                None => usage.clear_reading(),
+                Some(filtered) if filtered != reading => {
+                    let legacy_pct = usage.context_pct;
+                    let legacy_total = usage.total_tokens;
+                    usage.write_reading_with_legacy(filtered, legacy_total, legacy_pct);
+                }
+                Some(_) => {}
+            }
         }
-        let estimate = self.context.as_ref()?.post_compaction_estimate_reading()?;
-        let mut usage = self.usage.clone();
-        usage.context_window = self.context_window();
-        usage.write_reading(estimate);
-        Some(usage.merge(None, None))
+        let mut context = self.context.clone();
+        if let Some(retired) = retired
+            && let Some(ctx) = context.as_mut()
+        {
+            let observed_at = ctx.observed_at;
+            if let Some(tokens) = ctx.tokens.as_mut() {
+                strip_sidecar_tokens(
+                    tokens,
+                    observed_at,
+                    Some(retired),
+                    self.compacted_unmeasured,
+                );
+            }
+        }
+        (context, usage)
     }
 
     /// Provider-native display limits from the current window and model-matched catalog facts.
@@ -4090,6 +4099,29 @@ impl AgentState {
             self.usage.context_capacity,
             limits,
         )
+    }
+}
+
+fn strip_sidecar_tokens(
+    tokens: &mut AgentTokenUsage,
+    observed_at: Timestamp,
+    retired: Option<super::context::reading::RetiredReading>,
+    compacted_unmeasured: bool,
+) {
+    let decoded = tokens.decode_reading(observed_at);
+    let filtered =
+        super::context::reading::filter_sidecar_decoded(decoded, retired, compacted_unmeasured);
+    match filtered.reading {
+        None => {
+            tokens.clear_reading();
+        }
+        Some(filtered_reading) => {
+            if Some(filtered_reading) != decoded.reading {
+                tokens.write_reading(filtered_reading);
+            } else if decoded.unpaired_call.is_some() && filtered.unpaired_call.is_none() {
+                tokens.current_usage = None;
+            }
+        }
     }
 }
 

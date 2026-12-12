@@ -73,7 +73,6 @@ fn empty_cache_snapshot(
         current_context_tokens: Some(0),
         ..Default::default()
     });
-    card.sync_context_reading();
     snapshot
 }
 
@@ -132,7 +131,6 @@ fn compaction_gap_hides_age_even_during_a_hold() {
                 card.usage.context_pct = Some(40);
                 card.usage.total_tokens = Some(40_000);
             }
-            card.sync_context_reading();
             for width in [32, 45, 46, 47, 58] {
                 let lines = group_lines_at_width(&snapshot, &theme, 0, width);
                 let text = line_texts(&lines).join("\n");
@@ -974,7 +972,6 @@ fn empty_glyph_and_cache_pin_follow_the_same_meter_scale() {
                 context_window_size: window,
                 ..Default::default()
             });
-            card.sync_context_reading();
             for scale in [
                 crate::config::ContextMeterScale::Window,
                 crate::config::ContextMeterScale::Compaction,
@@ -2224,6 +2221,7 @@ fn context_line_age_tone_slides_with_the_clock_age() {
         );
         codex.usage.context_pct = Some(21);
         codex.usage.total_tokens = Some(5_000);
+        codex.usage.context_window = Some(24_000);
         codex.last_activity = fixed_now() - Duration::from_secs(idle_secs);
         let mut snapshot = snapshot_with(vec![codex]);
         for row in snapshot.rows_mut() {
@@ -2293,6 +2291,7 @@ fn context_line_age_pin_reads_the_card_cache_clock() {
         );
         codex.usage.context_pct = Some(21);
         codex.usage.total_tokens = Some(5_000);
+        codex.usage.context_window = Some(24_000);
         codex.last_activity = fixed_now() - Duration::from_secs(idle_secs);
         let mut snapshot = snapshot_with(vec![codex]);
         for row in snapshot.rows_mut() {
@@ -2772,7 +2771,7 @@ fn post_compaction_estimates_use_fractional_pixel_fill() {
 }
 
 #[test]
-fn post_compaction_estimate_fallbacks_keep_the_integer_meter() {
+fn post_compaction_estimate_fallbacks_follow_context_fill() {
     for set in ["unicode", "nerd_font"] {
         let theme = Theme::fixed_for_theme(
             false,
@@ -2781,48 +2780,37 @@ fn post_compaction_estimate_fallbacks_keep_the_integer_meter() {
                 ..Default::default()
             },
         );
-        for (tokens, window, percent) in [
-            (Some(0), 1_000_000, 0),
-            (Some(6_092), 1_000_000, 3),
-            (None, 1_000_000, 0),
-            (Some(6_092), 0, 0),
-        ] {
-            let snapshot = compacted_estimate_snapshot(tokens, window, percent);
-            let reference = compacted_estimate_snapshot(None, window, percent);
-            for width in [32, 46, 58] {
-                let meter = |snapshot: &SidebarSnapshot| {
-                    group_lines_at_width(snapshot, &theme, 0, width)
-                        .into_iter()
-                        .find(|line| {
-                            line.to_string()
-                                .contains(theme.glyph(GlyphRole::MeterCompacted))
-                        })
-                        .unwrap()
-                };
-                let actual = meter(&snapshot);
-                assert_eq!(
-                    actual,
-                    meter(&reference),
-                    "{set}, {width}, {tokens:?}/{window}"
+        let pct_only = compacted_estimate_snapshot(None, 1_000_000, 3);
+        let token_backed = compacted_estimate_snapshot(Some(6_092), 1_000_000, 3);
+        let zero_tokens = compacted_estimate_snapshot(Some(0), 1_000_000, 0);
+        let zero_pct = compacted_estimate_snapshot(None, 1_000_000, 0);
+        let meter = |snapshot: &SidebarSnapshot, width: usize| {
+            group_lines_at_width(snapshot, &theme, 0, width)
+                .into_iter()
+                .find(|line| {
+                    line.to_string()
+                        .contains(theme.glyph(GlyphRole::MeterCompacted))
+                })
+                .unwrap()
+        };
+        for width in [32, 46, 58] {
+            let pct_line = meter(&pct_only, width).to_string();
+            assert!(pct_line.contains("3.0%"), "{set}, {width}: {pct_line}");
+
+            let token_line = meter(&token_backed, width).to_string();
+            assert!(token_line.contains("0.6%"), "{set}, {width}: {token_line}");
+
+            for empty in [&zero_tokens, &zero_pct] {
+                let line = meter(empty, width).to_string();
+                assert!(!line.contains('%'), "{set}, {width}: {line}");
+                assert!(
+                    !line.contains(theme.glyph(GlyphRole::MeterBarFilled)),
+                    "{line}"
                 );
                 assert!(
-                    actual.to_string().contains(&format!("{percent}.0%")),
-                    "{actual}"
+                    !line.contains(theme.glyph(GlyphRole::MeterBarHalf)),
+                    "{line}"
                 );
-                if percent == 0 {
-                    assert!(
-                        !actual
-                            .to_string()
-                            .contains(theme.glyph(GlyphRole::MeterBarFilled)),
-                        "{actual}"
-                    );
-                    assert!(
-                        !actual
-                            .to_string()
-                            .contains(theme.glyph(GlyphRole::MeterBarHalf)),
-                        "{actual}"
-                    );
-                }
             }
         }
     }
@@ -2845,7 +2833,6 @@ fn measured_sub_percent_context_uses_a_filled_glyph() {
         }),
         ..Default::default()
     });
-    card.sync_context_reading();
     for set in ["unicode", "nerd_font"] {
         let theme = Theme::fixed_for_theme(
             false,
@@ -3356,7 +3343,11 @@ fn antigravity_card_follows_reported_context_fill_over_current_usage_sum() {
     let row = snapshot.rows().next().expect("antigravity card row");
     let meter = row.context_meter(crate::config::ContextMeterScale::Window);
     assert_eq!(meter.precise_percent, Some(captured_pct));
-    assert_eq!(row.context_used_tokens(), Some(14_383));
+    assert_eq!(
+        row.context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::tokens),
+        Some(14_383)
+    );
     assert_eq!(
         row.as_agent().unwrap().call_split(),
         Some(crate::store::snapshot::RowCallSplit {
@@ -3382,4 +3373,110 @@ fn antigravity_card_follows_reported_context_fill_over_current_usage_sum() {
         rendered.contains("◌ 8k"),
         "co-arrived current_usage legend appears beside agy's reported total: {rendered}"
     );
+}
+
+#[test]
+fn percentage_only_reading_draws_gauge_fill_without_token_count() {
+    use crate::agents::context::reading::{ContextReading, Occupancy, OccupancyMeasure};
+
+    let theme = Theme::fixed(false);
+    let t = fixed_now();
+    let mut grok = agent(
+        "grok-pct",
+        "grok",
+        AgentStatus::Running,
+        Some("/repo/main"),
+        Some("main"),
+        Some("analyze logs"),
+    );
+    let mut ctx = AgentContext::new("grok", t);
+    ctx.tokens = Some(AgentTokenUsage::from_reading(
+        ContextReading::occupancy_only(
+            Occupancy::percent(82.4).unwrap(),
+            OccupancyMeasure::ProviderFigure,
+            t,
+        ),
+    ));
+    grok.attach_context(Some(ctx));
+
+    let mut snapshot = snapshot_with(vec![grok.clone()]);
+    snapshot.theme.display.card_density = crate::config::CardDensityMode::Expanded;
+    let rendered = line_texts(&group_lines_at_width(&snapshot, &theme, 0, 58)).join("\n");
+    assert!(rendered.contains("82.4%"), "{rendered}");
+    assert!(!rendered.contains('▤'), "{rendered}");
+
+    grok.compaction_count = 2;
+    let mut with_compaction = snapshot_with(vec![grok]);
+    with_compaction.theme.display.card_density = crate::config::CardDensityMode::Expanded;
+    let rendered = line_texts(&group_lines_at_width(&with_compaction, &theme, 0, 58)).join("\n");
+    assert!(rendered.contains("82.4%"), "{rendered}");
+    assert!(!rendered.contains('▤'), "{rendered}");
+    assert!(rendered.contains("↻ 2"), "{rendered}");
+    assert!(!rendered.contains("· ↻ 2"), "{rendered}");
+}
+
+#[test]
+fn occupancy_only_and_provider_and_call_cards_follow_ac10_bar_and_legend() {
+    use crate::agents::context::reading::{CallSplit, ContextReading, Occupancy, OccupancyMeasure};
+
+    let theme = Theme::fixed(false);
+    let t = fixed_now();
+
+    let mut occ_only = agent(
+        "occ-only",
+        "antigravity",
+        AgentStatus::Success,
+        Some("/repo/main"),
+        Some("main"),
+        Some("check"),
+    );
+    let mut occ_tokens = AgentTokenUsage::from_reading(ContextReading::occupancy_only(
+        Occupancy::tokens(120_000),
+        OccupancyMeasure::ProviderFigure,
+        t,
+    ));
+    occ_tokens.context_window_size = Some(200_000);
+    let mut occ_ctx = AgentContext::new("antigravity", t);
+    occ_ctx.tokens = Some(occ_tokens);
+    occ_only.attach_context(Some(occ_ctx));
+
+    let mut occ_snapshot = snapshot_with(vec![occ_only]);
+    occ_snapshot.theme.display.card_density = crate::config::CardDensityMode::Expanded;
+    occ_snapshot.theme.display.context_meter.scale = crate::config::ContextMeterScale::Window;
+    let occ_rendered = line_texts(&group_lines_at_width(&occ_snapshot, &theme, 0, 58)).join("\n");
+    assert!(occ_rendered.contains("60.0%"), "{occ_rendered}");
+    assert!(occ_rendered.contains("▤ 120k"), "{occ_rendered}");
+    assert!(!occ_rendered.contains('◌'), "{occ_rendered}");
+    assert!(!occ_rendered.contains('╺'), "{occ_rendered}");
+
+    let mut paired = agent(
+        "paired",
+        "antigravity",
+        AgentStatus::Success,
+        Some("/repo/main"),
+        Some("main"),
+        Some("check"),
+    );
+    let call = CallSplit::new(Some(10_000), Some(20_000), Some(50_000), Some(1_000)).unwrap();
+    let mut paired_tokens = AgentTokenUsage::from_reading(ContextReading::provider_and_call(
+        Occupancy::tokens(120_000),
+        call,
+        t,
+    ));
+    paired_tokens.context_window_size = Some(200_000);
+    let mut paired_ctx = AgentContext::new("antigravity", t);
+    paired_ctx.tokens = Some(paired_tokens);
+    paired.attach_context(Some(paired_ctx));
+
+    let mut paired_snapshot = snapshot_with(vec![paired]);
+    paired_snapshot.theme.display.card_density = crate::config::CardDensityMode::Expanded;
+    paired_snapshot.theme.display.context_meter.scale = crate::config::ContextMeterScale::Window;
+    let paired_rendered =
+        line_texts(&group_lines_at_width(&paired_snapshot, &theme, 0, 58)).join("\n");
+    assert!(paired_rendered.contains("60.0%"), "{paired_rendered}");
+    assert!(
+        paired_rendered.contains("▤ 120k · ◌ 50k ◍ 20k ↘ 10k ↗ 1k"),
+        "{paired_rendered}"
+    );
+    assert!(paired_rendered.contains('╺'), "{paired_rendered}");
 }

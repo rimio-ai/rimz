@@ -101,8 +101,6 @@ fn summarize(log: &SessionLog) -> ContextSummary {
     }
 }
 
-/// Fold-time context percentage matching `AgentCard::context_gauge_percent`,
-/// staying `None` on newborn sessions, missing windows, and right after compaction.
 pub(super) fn folded_context_pct(log: &SessionLog) -> Option<u8> {
     let summary = summarize(log);
     let (Occupancy::Measured(usage), Some(window)) = (summary.occupancy, summary.context_window)

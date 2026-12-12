@@ -418,7 +418,10 @@ mod tests {
         assert_eq!(tokens.context_window_size, Some(128_000));
         assert_eq!(tokens.used_percentage, Some(38));
         assert_eq!(tokens.remaining_percentage, Some(65));
-        assert_eq!(tokens.used_tokens(), Some(48_600));
+        assert_eq!(
+            tokens.reading().and_then(|r| r.occupancy_tokens()),
+            Some(48_600)
+        );
         assert_eq!(tokens.current_usage.unwrap().output_tokens, Some(900));
         assert_eq!(
             tokens.session_usage,
@@ -536,7 +539,10 @@ mod tests {
         let tokens = context.tokens.unwrap();
         assert_eq!(tokens.context_window_size, Some(64_000));
         assert_eq!(tokens.used_percentage, Some(12));
-        assert_eq!(tokens.used_tokens(), Some(500));
+        assert_eq!(
+            tokens.reading().and_then(|r| r.occupancy_tokens()),
+            Some(500)
+        );
         assert_eq!(tokens.session_usage, None);
         let cost = context.cost.unwrap();
         assert_eq!(cost.total_duration_ms, Some(800));

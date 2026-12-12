@@ -1231,7 +1231,7 @@ pub struct AgentTokenUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_usage: Option<AgentCurrentUsage>,
     /// Cumulative session-lifetime counters. These never establish context
-    /// occupancy and stay out of `Self::used_tokens`.
+    /// occupancy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_usage: Option<AgentSessionUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1458,12 +1458,6 @@ impl AgentTokenUsage {
         self.used_percentage_exact = source.used_percentage_exact;
         self.reading_observed_at = source.reading_observed_at;
         self.reading_is_estimate = source.reading_is_estimate;
-    }
-
-    pub(crate) fn used_tokens(&self) -> Option<u64> {
-        self.reading()
-            .filter(|reading| reading.is_measured())
-            .and_then(reading::ContextReading::occupancy_tokens)
     }
 }
 

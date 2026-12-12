@@ -409,7 +409,7 @@
     {
       "kind": "checkpoint",
       "status": "success",
-      "context_fill_pct": 6,
+      "context_fill_pct": 5,
       "compacting": false
     },
     {

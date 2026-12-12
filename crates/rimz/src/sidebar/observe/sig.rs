@@ -255,12 +255,18 @@ pub fn extract_sig(
                 pane_pid: row.pane.as_ref().and_then(|pane| pane.pane_pid),
                 pane_process_start: row.pane.as_ref().and_then(|pane| pane.pane_process_start),
                 group_key: group.key.clone(),
-                watched: WatchedValues {
-                    status: row.status().map(|status| status.as_str().to_owned()),
-                    context_pct: row.context_gauge_percent(),
-                    total_tokens: row.total_tokens(),
-                    group_key: group.key.clone(),
-                    model: row.model().map(ToOwned::to_owned),
+                watched: {
+                    let fill = row.context_fill();
+                    WatchedValues {
+                        status: row.status().map(|status| status.as_str().to_owned()),
+                        context_pct: fill.and_then(
+                            crate::agents::context::reading::ContextFill::display_percent,
+                        ),
+                        total_tokens: fill
+                            .and_then(crate::agents::context::reading::ContextFill::tokens),
+                        group_key: group.key.clone(),
+                        model: row.model().map(ToOwned::to_owned),
+                    }
                 },
                 attention_status: row
                     .attention_status()
@@ -844,5 +850,78 @@ mod tests {
             .unwrap();
         assert_eq!(chat.committed.as_deref(), Some("70"));
         assert_eq!(chat.pulled.as_deref(), Some("30"));
+    }
+
+    #[test]
+    fn extract_sig_watches_sidecar_only_occupancy_for_value_oscillation() {
+        use std::path::Path;
+        use std::sync::Arc;
+
+        use crate::agents::{AgentContext, AgentTokenUsage};
+        use crate::diag::record::{AnomalyKind, WatchedField};
+        use crate::sidebar::observe::detect::Observer;
+        use crate::sidebar::test_support::worktree_group;
+        use crate::store::snapshot::{AgentCard, RowCard, SidebarRow};
+
+        let at = |ms: i64| jiff::Timestamp::from_millisecond(ms).unwrap();
+        let make_snapshot = |tokens: u64, ms: i64| {
+            let mut ctx = AgentContext::new("claude", at(ms));
+            ctx.tokens = Some(AgentTokenUsage {
+                current_context_tokens: Some(tokens),
+                ..Default::default()
+            });
+            let row = SidebarRow {
+                id: "sess-a5".to_owned(),
+                name: "claude".to_owned(),
+                pane: None,
+                worktree_path: Some("/tmp/a5".to_owned()),
+                checkout: None,
+                worktree_branch: None,
+                channel: None,
+                lane: None,
+                unread: false,
+                inactive: false,
+                archived: false,
+                attention_score: 0,
+                attention_at_ms: None,
+                last_activity: at(ms),
+                card: RowCard::Agent(Arc::new(AgentCard {
+                    context: Some(ctx),
+                    ..AgentCard::default()
+                })),
+            };
+            let mut snapshot = snapshot_with_panels(
+                WorkspaceId::from_project_root(Path::new("/tmp/a5")),
+                Vec::new(),
+            );
+            snapshot.panes_produced_at_ms = Some(1);
+            snapshot.worktree_groups = vec![worktree_group(Path::new("/tmp/a5"), vec![row])].into();
+            snapshot
+        };
+
+        let mut observer = Observer::default();
+        let events = EventStore::default();
+        let sample = |tokens: u64, ms: u64| {
+            let snapshot = make_snapshot(tokens, ms as i64);
+            let pulled = PulledFrameSig::from_snapshot(&snapshot);
+            Arc::new(extract_sig(&snapshot, &pulled, &events, 0, 0, ms))
+        };
+        observer.observe_shared(sample(10_000, 0));
+        observer.observe_shared(sample(10_000, 11_000));
+        observer.observe_shared(sample(20_000, 12_000));
+        let drafts = observer.observe_shared(sample(10_000, 13_000));
+
+        assert!(
+            drafts.iter().any(|draft| {
+                matches!(
+                    draft.kind,
+                    AnomalyKind::ValueOscillation {
+                        field: WatchedField::TotalTokens,
+                        ..
+                    }
+                )
+            }),
+            "expected value_oscillation on total_tokens, got {drafts:?}"
+        );
     }
 }

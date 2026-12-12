@@ -695,7 +695,10 @@ fn usage_records_drive_context_spend_and_additive_scopes() {
     let refresh = refresh_wire_path(&compacted, "s1", stat, &ctx).unwrap();
     let tokens = refresh.context.tokens.into_value().unwrap();
     assert_eq!(tokens.current_context_tokens, Some(12_000));
-    assert_eq!(tokens.used_tokens(), Some(12_000));
+    assert_eq!(
+        tokens.reading().and_then(|r| r.occupancy_tokens()),
+        Some(12_000)
+    );
     assert_eq!(tokens.used_percentage, Some(5));
 
     let parsed = spend::parse(&path, None, &super::super::PriceBook::fixture());

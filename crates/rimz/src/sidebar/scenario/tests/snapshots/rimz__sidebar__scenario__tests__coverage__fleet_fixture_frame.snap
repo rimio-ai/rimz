@@ -17,7 +17,7 @@ expression: rendered
 ▌  ◉ cache expired                                   ▐
 ▎⢄ claude · Opus 4.8 · xhigh · 1M              $12.40🮇
 ▎  port auth watcher                                 🮇
-▎  ▣ ━━━━━━━━━━━━━━━━╺━╺───────────────── 34.0%      🮇
+▎  ▣ ━━━━━━━━━━━━━━━━╺━╺───────────────── 34.2%      🮇
 ▎  ⧉ subagents (2)                  ✓ done (1)  $0.46🮇
 ▎⣾ cargo nextest                                     🮇
 ▎  integration::backend::zellij                      🮇
@@ -29,7 +29,7 @@ expression: rendered
  ⑂ zellij-health                           ⇡1  +14 -3
  ! pi · GPT 5.5 · xhigh · 272k                  $2.18
    API error
-   ▣ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╺━── 95.0%
+   ▣ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╺━── 95.1%
 
  ────────────────────────────────────────────────────
   W: ◎ 22  ◇ 2.0M ↘ 1.4M ↗ 398.7k ◌ 199.4k     $26.38

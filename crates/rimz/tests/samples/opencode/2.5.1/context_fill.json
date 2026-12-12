@@ -170,7 +170,8 @@
         "compact_at": 170000,
         "percent": 2,
         "precise_percent_bps": 294,
-        "window_percent": 2
+        "window_percent": 2,
+        "window_precise_percent_bps": 250
       },
       "latest_fresh_input_tokens": 130,
       "latest_output_tokens": 11,
@@ -223,7 +224,8 @@
         "compact_at": 170000,
         "percent": 3,
         "precise_percent_bps": 301,
-        "window_percent": 2
+        "window_percent": 2,
+        "window_precise_percent_bps": 256
       },
       "latest_fresh_input_tokens": 128,
       "latest_output_tokens": 4,

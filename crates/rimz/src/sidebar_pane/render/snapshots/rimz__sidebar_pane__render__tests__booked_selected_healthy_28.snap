@@ -13,7 +13,6 @@ expression: screen
 ▌✓ claude                  ▐
 ▌  Workflow language redesi▐
 ▌  ▣ ╸───────────────  1.0%▐
-▌  ▤ 0                     ▐
 ▌  ▷ 7      2 ⣾  ✓ done (1)▐
 ▌    ⣾ coder · type t    1h▐
 ▌    ? tea… · ◉ Build   50m▐
@@ -26,6 +25,7 @@ expression: screen
 ▌    ▷ coder · release the ▐
 ▌      writer              ▐
 ▌    ▸ +1 done             ▐
+
 
 
 

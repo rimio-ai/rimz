@@ -12,7 +12,7 @@ expression: rendered
 ▎⑂ network-check ┄┄┄┄┄┄┄┄┄┄ ⇡1 ⇣1  +1680 -610  ⑂ main🮇
 ▌? claude-3 · Opus 4.8 · xhigh · 1M             $6.88▐
 ▌  approve firewall rule change                      ▐
-▌  ▣ ━━━━━━━━━━━━╺━╺───────────────────── 23.0% ◔ 24m▐
+▌  ▣ ━━━━━━━━━━━━╺━╺───────────────────── 23.7% ◔ 24m▐
 ▌  ▤ 236k · ◌ 203k ◍ 23k ↘ 9k ↗ 29k                  ▐
 ▌  ⧉ subagents (2)                  ✓ done (1)  $0.46▐
 ▌    ⠁ Plan · run focused nextest               $0.12▐
@@ -20,7 +20,7 @@ expression: rendered
 ▌    ✓ Explore · audit auth watcher changes     $0.34▐
 ▎⢄ pi-2 · GPT 5.5 · xhigh · 272k                $6.24🮇
 ▎  debug jump-host DNS                               🮇
-▎  ▣ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╺━─── 92.0% ◕ 51m🮇
+▎  ▣ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╺━─── 92.5% ◕ 51m🮇
 ▎  ⧉ subagents (2)                         ✓ done (1)🮇
 ▎⏸︎ claude-2 · Opus 4.8 · xhigh · 1M            $10.76🮇
 

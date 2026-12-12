@@ -32,7 +32,9 @@ impl CardStage {
         if matches!(row.status().unwrap_or(AgentStatus::Idle), AgentStatus::Idle)
             && agent.prompt.is_none()
             && !agent.has_session_history()
-            && row.context_gauge_percent().unwrap_or(0) == 0
+            && !row
+                .context_fill()
+                .is_some_and(crate::agents::context::reading::ContextFill::is_nonzero)
         {
             Self::Fresh {
                 labeled: !awaiting_first_prompt(row),

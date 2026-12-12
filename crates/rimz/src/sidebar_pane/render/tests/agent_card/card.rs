@@ -597,7 +597,9 @@ fn selected_idle_agent_with_history_keeps_existing_shape() {
         selected.join("\n")
     );
     assert!(
-        selected.iter().any(|line| line.contains('▢')),
+        selected
+            .iter()
+            .any(|line| line.contains('▣') && line.contains("<0.1%")),
         "idle cards with history keep their existing context bar:\n{}",
         selected.join("\n")
     );

@@ -2793,7 +2793,10 @@ fn statusline_derives_current_context_tokens_from_reported_percentage_and_window
         }
     }));
     assert_eq!(idle.current_context_tokens, Some(14_383));
-    assert_eq!(idle.used_tokens(), Some(14_383));
+    assert_eq!(
+        idle.reading().and_then(|r| r.occupancy_tokens()),
+        Some(14_383)
+    );
 
     // Captured 1.5.25 transient current_usage: null push (question_waiting offset 4279):
     // (10141 + 102) / 1048576 * 100 = 0.9768486022949219.
@@ -2806,7 +2809,10 @@ fn statusline_derives_current_context_tokens_from_reported_percentage_and_window
         "current_usage": null
     }));
     assert_eq!(transient.current_context_tokens, Some(10_243));
-    assert_eq!(transient.used_tokens(), Some(10_243));
+    assert_eq!(
+        transient.reading().and_then(|r| r.occupancy_tokens()),
+        Some(10_243)
+    );
 
     // Without used_percentage, current_context_tokens stays None and current_usage sum falls back.
     let fallback = tokens_for(json!({
@@ -2819,7 +2825,10 @@ fn statusline_derives_current_context_tokens_from_reported_percentage_and_window
         }
     }));
     assert_eq!(fallback.current_context_tokens, None);
-    assert_eq!(fallback.used_tokens(), Some(10_127));
+    assert_eq!(
+        fallback.reading().and_then(|r| r.occupancy_tokens()),
+        Some(10_127)
+    );
 
     // Zero or absent window leaves current_context_tokens None.
     assert_eq!(
