@@ -991,10 +991,14 @@ pub(super) struct LaunchSetup {
     pub(super) prompt_history_deleted_notice: bool,
     pub(super) editor_name: String,
     pub(super) use_zellij_editor_chord: bool,
-    pub(super) now: Timestamp,
+    pub(super) now: Option<Timestamp>,
 }
 
 impl LaunchSetup {
+    pub(super) fn now(&self) -> Timestamp {
+        self.now.unwrap_or_else(Timestamp::now)
+    }
+
     pub(super) fn profile(&self, name: &str) -> Option<&Profile> {
         self.profiles.iter().find(|profile| profile.name == name)
     }

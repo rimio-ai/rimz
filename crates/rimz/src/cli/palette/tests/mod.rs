@@ -186,7 +186,7 @@ fn setup() -> LaunchSetup {
         prompt_history_deleted_notice: false,
         editor_name: "nvim".to_owned(),
         use_zellij_editor_chord: false,
-        now: fixtures::fixture_now(),
+        now: Some(fixtures::fixture_now()),
     }
 }
 
@@ -1221,7 +1221,7 @@ fn printed_profiles_and_trees_resolve_to_the_entries_shown() {
         &runtime,
         &state,
         MuxName::Tmux,
-        fixtures::fixture_now(),
+        Some(fixtures::fixture_now()),
     );
     assert_eq!(
         setup
@@ -5439,7 +5439,7 @@ fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteS
         prompt_history_deleted_notice: false,
         editor_name: "nvim".to_owned(),
         use_zellij_editor_chord: false,
-        now: fixtures::fixture_now(),
+        now: Some(fixtures::fixture_now()),
     };
     setup.profiles.sort_by(|a, b| a.name.cmp(&b.name));
     let mut state = PaletteState::new(Mode::New, opener.clone(), "room").with_launch(setup);
@@ -7616,7 +7616,7 @@ fn exact_profile_filter_ranks_above_fuzzy_recent_and_renders_in_order() {
         prompt_history_deleted_notice: false,
         editor_name: "nvim".to_owned(),
         use_zellij_editor_chord: false,
-        now,
+        now: Some(now),
     };
 
     let history = FoldedHistory {
@@ -7991,7 +7991,7 @@ fn foreign_model_on_keeping_runtime_uses_profile_fast_support() {
         prompt_history_deleted_notice: false,
         editor_name: "nvim".to_owned(),
         use_zellij_editor_chord: false,
-        now,
+        now: Some(now),
     };
 
     let mut oc = launch_state(setup.clone(), Some("/workspace/main"));
@@ -10037,7 +10037,7 @@ fn recent_display_effort_matches_launcher_for_switched_model() {
         &runtime,
         &state,
         MuxName::Tmux,
-        now,
+        Some(now),
     );
     let effective = rimz::config::effective::load(&machine, project_root).expect("effective");
     let preview_ctx = PreviewContext {
@@ -10205,7 +10205,7 @@ fn resolve_recent_efforts_uses_room_availability_for_tier_fallback() {
         &runtime,
         &state,
         MuxName::Tmux,
-        now,
+        Some(now),
     );
     assert_eq!(
         setup.resolved_efforts.get(&key).map(String::as_str),
@@ -10322,7 +10322,7 @@ fn resolve_recent_efforts_uses_injected_clock() {
         &runtime,
         &state,
         MuxName::Tmux,
-        before_reset,
+        Some(before_reset),
     );
     assert_eq!(
         setup_before.resolved_efforts.get(&key).map(String::as_str),
@@ -10337,7 +10337,7 @@ fn resolve_recent_efforts_uses_injected_clock() {
         &runtime,
         &state,
         MuxName::Tmux,
-        after_reset,
+        Some(after_reset),
     );
     assert_eq!(
         setup_after.resolved_efforts.get(&key).map(String::as_str),
@@ -11054,7 +11054,7 @@ fn picker_choices_across_row_kinds_and_draft_states_parse_ready_and_preview_ok()
             prompt_history_deleted_notice: false,
             editor_name: "nvim".to_owned(),
             use_zellij_editor_chord: false,
-            now: fixtures::fixture_now(),
+            now: Some(fixtures::fixture_now()),
         };
         let mut st = PaletteState::new(Mode::New, opener, "room").with_launch(setup);
         st.refresh(
@@ -15489,7 +15489,7 @@ fn prompt_editor_uses_zellij_chord_hint_on_zellij_native_keymap() {
         &runtime,
         &state_paths,
         MuxName::Zellij,
-        fixtures::fixture_now(),
+        Some(fixtures::fixture_now()),
     );
     assert!(zellij_native.use_zellij_editor_chord);
     let tmux_native = launch_setup(
@@ -15499,7 +15499,7 @@ fn prompt_editor_uses_zellij_chord_hint_on_zellij_native_keymap() {
         &runtime,
         &state_paths,
         MuxName::Tmux,
-        fixtures::fixture_now(),
+        Some(fixtures::fixture_now()),
     );
     assert!(!tmux_native.use_zellij_editor_chord);
 
@@ -15512,7 +15512,7 @@ fn prompt_editor_uses_zellij_chord_hint_on_zellij_native_keymap() {
         &runtime,
         &state_paths,
         MuxName::Zellij,
-        fixtures::fixture_now(),
+        Some(fixtures::fixture_now()),
     );
     assert!(!zellij_rimz.use_zellij_editor_chord);
 }
@@ -15896,7 +15896,7 @@ fn prompt_history_list_filters_whole_text_uses_forgets_and_esc_restores() {
     .unwrap();
 
     let mut s = setup();
-    s.now = now;
+    s.now = Some(now);
     s.prompt_history_enabled = true;
     s.prompt_history = rimz::prompt_history::load().unwrap();
     let mut state = launch_state(s, None);
@@ -16022,7 +16022,7 @@ fn prompt_history_walk_does_not_panic_after_forgetting_entries() {
     .unwrap();
 
     let mut s = setup();
-    s.now = now;
+    s.now = Some(now);
     s.prompt_history_enabled = true;
     s.prompt_history = rimz::prompt_history::load().unwrap();
     let mut state = launch_state(s, None);
@@ -16064,7 +16064,7 @@ fn prompt_history_walk_does_not_panic_after_forgetting_entries() {
     )
     .unwrap();
     let mut s2 = setup();
-    s2.now = now;
+    s2.now = Some(now);
     s2.prompt_history_enabled = true;
     s2.prompt_history = rimz::prompt_history::load().unwrap();
     let mut state2 = launch_state(s2, None);
@@ -16134,7 +16134,7 @@ fn prompt_history_forget_current_entry_does_not_skip_next_older_on_up() {
     }
 
     let mut s = setup();
-    s.now = now;
+    s.now = Some(now);
     s.prompt_history_enabled = true;
     s.prompt_history = rimz::prompt_history::load().unwrap();
     let mut state = launch_state(s, None);
@@ -16315,7 +16315,7 @@ fn prompt_history_off_switch_deletes_file_once_and_reads_nothing() {
         &runtime,
         &state_paths,
         MuxName::Tmux,
-        now,
+        Some(now),
     );
     assert!(loaded.prompt_history_enabled);
     assert!(!loaded.prompt_history_deleted_notice);
@@ -16331,7 +16331,7 @@ fn prompt_history_off_switch_deletes_file_once_and_reads_nothing() {
         &runtime,
         &state_paths,
         MuxName::Tmux,
-        now,
+        Some(now),
     );
     assert!(!path.exists(), "off switch must delete prompts.jsonl");
     assert!(!first_off.prompt_history_enabled);
@@ -16349,7 +16349,7 @@ fn prompt_history_off_switch_deletes_file_once_and_reads_nothing() {
         &runtime,
         &state_paths,
         MuxName::Tmux,
-        now,
+        Some(now),
     );
     assert!(!second_off.prompt_history_deleted_notice);
     assert!(second_off.prompt_history.is_empty());
@@ -18881,7 +18881,7 @@ fn launch_setup_loads_machine_and_trusted_project_teams_ordered_by_frecency() {
         &runtime,
         &state_paths,
         rimz::MuxName::Tmux,
-        now,
+        Some(now),
     );
     let untrusted_names: Vec<&str> = untrusted.teams.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(untrusted_names, vec!["zeta", "forge", "alpha", "peer"]);
@@ -18899,7 +18899,7 @@ fn launch_setup_loads_machine_and_trusted_project_teams_ordered_by_frecency() {
         &runtime,
         &state_paths,
         rimz::MuxName::Tmux,
-        now,
+        Some(now),
     );
     let trusted_names: Vec<&str> = trusted.teams.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(
@@ -21312,7 +21312,7 @@ fn preview_env_reads_live_wall_clock_in_production_and_fixed_clock_in_tests() {
         LaunchDataState::Ready(setup) => setup,
         other => panic!("expected Ready launch data, got {other:?}"),
     };
-    let open_now = setup_data.now;
+    let open_now = setup_data.now();
     let preview_env = preview_env.expect("production preview env");
 
     let expired_after_open = open_now
@@ -21404,6 +21404,151 @@ fn preview_env_reads_live_wall_clock_in_production_and_fixed_clock_in_tests() {
         }
         other => panic!("expected resolved fixed preview, got {other:?}"),
     }
+}
+
+#[test]
+fn warning_ages_use_live_clock_in_production_and_override_in_tests() {
+    use jiff::SignedDuration;
+    use rimz::agents::TierSkipReason;
+    use rimz::config::MachineConfig;
+    use rimz::ids::{AgentKind, LoginKey, WorkspaceId};
+    use rimz::{RuntimePaths, StatePaths};
+
+    use crate::cli::agents_cmd::draft::PreviewWarning;
+
+    const CASE_ENV: &str = "RIMZ_TEST_WARNING_AGES_LIVE_CLOCK";
+    let test_name = std::any::type_name_of_val(
+        &warning_ages_use_live_clock_in_production_and_override_in_tests,
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    let dir = tempfile::tempdir().unwrap();
+    let agents_dir = rimz::disk::paths::rimz_home().join("agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    std::fs::write(
+        agents_dir.join("brainstormer.md"),
+        "---\ndescription: Brainstormer.\nharness: claude\nmodel: opus\neffort: high\n---\nBrainstormer profile.\n",
+    )
+    .unwrap();
+    let (machine, sources) = MachineConfig::load_with_agent_spec_sources().expect("config");
+    let ws = WorkspaceId::from_project_root(dir.path());
+    let runtime_paths = RuntimePaths::under(ws.clone(), dir.path()).unwrap();
+    let state_paths = StatePaths::under(ws, dir.path()).unwrap();
+    runtime_paths.ensure_dirs().unwrap();
+
+    let (launch_state_data, _) = build_launch_data(
+        Arc::new(machine),
+        &sources,
+        dir.path(),
+        &runtime_paths,
+        &state_paths,
+        rimz::MuxName::Tmux,
+    );
+    let setup_data = match launch_state_data {
+        LaunchDataState::Ready(setup) => setup,
+        other => panic!("expected Ready launch data, got {other:?}"),
+    };
+    let after_open = jiff::Timestamp::now();
+    let checked_at = after_open
+        .checked_sub(SignedDuration::from_millis(59_800))
+        .expect("after_open - 59.8s");
+    let wait_until = after_open
+        .checked_add(SignedDuration::from_millis(250))
+        .expect("after_open + 250ms");
+    while jiff::Timestamp::now() < wait_until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let mut fixed_setup = (*setup_data).clone();
+    fixed_setup.now = Some(after_open);
+    let mut state = PaletteState::new(Mode::New, None, "room").with_launch(*setup_data);
+    press_text(&mut state, "brain");
+    let req = state.preview_request_needed().expect("req");
+    let t0 = Instant::now();
+    state.sync_preview_key(Some(req.key.clone()), t0);
+
+    let mut preview = fixtures::minimal_resolution_preview("claude", Some("opus"), Some("high"));
+    preview.warnings.push(PreviewWarning::AccountUnavailable {
+        login: LoginKey::default_for(AgentKind::new_unchecked("claude")),
+        reason: TierSkipReason::LoggedOut,
+        checked_at: Some(checked_at),
+    });
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key.clone(),
+        seat: None,
+        outcome: PreviewOutcome::resolved(preview.clone()),
+        resolved_at: t0,
+    });
+
+    let entries = state.entries();
+    let draft = state.resolve_new_draft(&entries).expect("resolved draft");
+    assert!(
+        draft
+            .warnings
+            .lines
+            .iter()
+            .any(|line| line.contains("checked 1m ago")),
+        "production warning ages must use live clock rather than open time, got: {:?}",
+        draft.warnings.lines
+    );
+
+    let mut fixed_state = PaletteState::new(Mode::New, None, "room").with_launch(fixed_setup);
+    press_text(&mut fixed_state, "brain");
+    fixed_state.sync_preview_key(Some(req.key.clone()), t0);
+    fixed_state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key.clone(),
+        seat: None,
+        outcome: PreviewOutcome::resolved(preview.clone()),
+        resolved_at: t0,
+    });
+    let fixed_entries = fixed_state.entries();
+    let fixed_draft = fixed_state
+        .resolve_new_draft(&fixed_entries)
+        .expect("fixed draft");
+    assert!(
+        fixed_draft
+            .warnings
+            .lines
+            .iter()
+            .any(|line| line.contains("checked 59s ago")),
+        "test override clock must keep deterministic warning ages, got: {:?}",
+        fixed_draft.warnings.lines
+    );
+
+    let mut reval_state = state.clone();
+    let clean_preview = fixtures::minimal_resolution_preview("claude", Some("opus"), Some("high"));
+    reval_state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key.clone(),
+        seat: None,
+        outcome: PreviewOutcome::resolved(clean_preview),
+        resolved_at: t0,
+    });
+    let stale_now = t0 + Duration::from_secs(31);
+    assert!(matches!(
+        reval_state.request_launch(stale_now),
+        super::model::RevalidationDecision::Check(_)
+    ));
+    let outcome = reval_state.apply_preview_result_checked(super::new_draft::PreviewResult {
+        key: req.key,
+        seat: None,
+        outcome: PreviewOutcome::resolved(preview),
+        resolved_at: stale_now + Duration::from_millis(10),
+    });
+    assert_eq!(outcome, super::model::PreviewApplyOutcome::Updated);
+    let notice = reval_state.active_notice().expect("revalidation notice");
+    assert!(
+        notice.text.contains("checked 1m ago"),
+        "Enter revalidation notice age must use live clock rather than open time, got: {}",
+        notice.text
+    );
 }
 
 #[test]

@@ -1758,7 +1758,7 @@ fn places8(history: FoldedHistory) -> LaunchSetup {
         prompt_history_deleted_notice: false,
         editor_name: "nvim".to_owned(),
         use_zellij_editor_chord: false,
-        now: fixture_now(),
+        now: Some(fixture_now()),
     }
 }
 
@@ -1837,7 +1837,7 @@ fn places104(history: FoldedHistory) -> LaunchSetup {
         prompt_history_deleted_notice: false,
         editor_name: "nvim".to_owned(),
         use_zellij_editor_chord: false,
-        now: fixture_now(),
+        now: Some(fixture_now()),
     }
 }
 
@@ -2967,7 +2967,7 @@ fn run_fixture_preview(state: &mut PaletteState, env: &FixturePreviewEnv) {
     let now = state
         .launch_setup()
         .expect("fixture state must have launch setup")
-        .now;
+        .now();
     let outcome = env.preview_outcome(&req.query, now);
     state.apply_preview_result(PreviewResult {
         key: req.key,
@@ -2986,7 +2986,7 @@ fn run_fixture_team_preview(state: &mut PaletteState, env: &FixturePreviewEnv) {
     let now = state
         .launch_setup()
         .expect("fixture state must have launch setup")
-        .now;
+        .now();
     for req in reqs {
         let outcome = match req.seat.as_deref() {
             Some(role) => env.preview_team_seat_outcome(&req.query, role, now),
@@ -3045,7 +3045,7 @@ fn build_preview_tier_moves_provider() -> PaletteState {
 
 pub(crate) fn build_preview_account_logged_out_at(now: Timestamp) -> PaletteState {
     let mut setup = places8(seed_history6());
-    setup.now = now;
+    setup.now = Some(now);
     let mut state = PaletteState::new(Mode::New, Some(pane(1)), SESSION).with_launch(setup);
     state.refresh(room16(), true);
     type_chars(&mut state, "brain --model astra --account default");
@@ -3161,7 +3161,7 @@ fn build_enter_new_warning() -> PaletteState {
     let now = state
         .launch_setup()
         .expect("enter_new_warning must have launch setup")
-        .now;
+        .now();
     let outcome = state.apply_preview_result_checked(PreviewResult {
         key: req.key,
         seat: req.seat,

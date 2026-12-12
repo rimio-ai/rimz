@@ -1547,7 +1547,7 @@ fn build_team_ready_view(
                 let (warnings, _) = build_team_preview_warnings(
                     &previewable_roles,
                     &resolved_seats,
-                    input.setup.now,
+                    input.setup.now(),
                     false,
                 );
                 (
@@ -1701,7 +1701,7 @@ fn build_team_ready_view(
         let (warnings, strip_warning) = build_team_preview_warnings(
             &previewable_roles,
             &resolved_seats,
-            input.setup.now,
+            input.setup.now(),
             false,
         );
         return NewDraftView {
@@ -1773,7 +1773,7 @@ fn build_team_ready_view(
         }
         let (warnings, strip_warning) = match previous_map.as_ref() {
             Some(prev) => {
-                build_team_preview_warnings(&previewable_roles, prev, input.setup.now, true)
+                build_team_preview_warnings(&previewable_roles, prev, input.setup.now(), true)
             }
             None => (PreviewWarningsView::default(), None),
         };
@@ -4238,7 +4238,7 @@ fn apply_preview_fresh(
         input.active_field,
     );
 
-    build_preview_warnings(&preview.warnings, input.setup.now, false)
+    build_preview_warnings(&preview.warnings, input.setup.now(), false)
 }
 
 fn strip_argv_flag<'a>(argv: &'a [String], flag: &str) -> Vec<&'a str> {
@@ -4351,7 +4351,8 @@ fn apply_preview_resolving(
                 account_segments_and_mark(prev.account.as_ref(), has_acct_warn);
             set_account_row(&mut projected.form, acct_segs, acct_mark, true);
         }
-        let (warnings, strip_warn) = build_preview_warnings(&prev.warnings, input.setup.now, true);
+        let (warnings, strip_warn) =
+            build_preview_warnings(&prev.warnings, input.setup.now(), true);
         warnings_out = warnings;
         strip_warn_out = strip_warn;
     }

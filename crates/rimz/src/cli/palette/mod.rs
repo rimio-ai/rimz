@@ -1004,7 +1004,6 @@ fn build_launch_data(
     state_paths: &StatePaths,
     mux: MuxName,
 ) -> (LaunchDataState, Option<Arc<PreviewEnv>>) {
-    let now = Timestamp::now();
     let setup = launch_setup(
         &machine,
         sources,
@@ -1012,7 +1011,7 @@ fn build_launch_data(
         runtime_paths,
         state_paths,
         mux,
-        now,
+        None,
     );
     let repo_root = setup.trees.is_some().then(|| project_root.to_path_buf());
     let preview_env = Arc::new(PreviewEnv {
@@ -1058,8 +1057,9 @@ fn launch_setup(
     runtime_paths: &RuntimePaths,
     state_paths: &StatePaths,
     mux: MuxName,
-    now: Timestamp,
+    now: Option<Timestamp>,
 ) -> LaunchSetup {
+    let load_now = now.unwrap_or_else(Timestamp::now);
     let reports = super::profile_report::available_profiles(
         &machine.agents.profiles,
         &machine.agents.commands,
@@ -1094,7 +1094,7 @@ fn launch_setup(
     let logins = RoomLoginSet::resolve(&state_paths.workspace_record, Some(project_root), machine);
     let catalog = ModelCatalog::build(machine, runtime_paths, |kind| logins.default_key(kind));
     let profile_exists = |name: &str| profiles.iter().any(|profile| profile.name == name);
-    let history = match rimz::launch_history::view(now, profile_exists) {
+    let history = match rimz::launch_history::view(load_now, profile_exists) {
         Ok(view) => FoldedHistory::from_view(view, &profiles, &catalog),
         Err(_) => FoldedHistory::from_unreadable_history(&machine.palette, &profiles, &catalog),
     };
@@ -1104,9 +1104,9 @@ fn launch_setup(
         machine,
         effective.as_ref(),
         Some((runtime_paths, state_paths)),
-        now,
+        load_now,
     );
-    let teams = launch::load_teams(machine, sources, effective.as_ref(), now);
+    let teams = launch::load_teams(machine, sources, effective.as_ref(), load_now);
     let trees = rimz::worktree::discover_owned(project_root)
         .ok()
         .map(|owned| {
