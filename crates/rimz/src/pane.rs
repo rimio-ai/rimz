@@ -77,7 +77,7 @@ pub struct PaneTitle {
 }
 
 impl PaneTitle {
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.text
     }
 
