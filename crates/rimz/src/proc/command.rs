@@ -77,6 +77,16 @@ struct Word<'a> {
     quoted: bool,
 }
 
+impl Word<'_> {
+    fn source_start(&self) -> usize {
+        self.span.start - usize::from(self.quoted)
+    }
+
+    fn source_end(&self) -> usize {
+        self.span.end + usize::from(self.quoted)
+    }
+}
+
 #[derive(Clone)]
 enum Token<'a> {
     Word(Word<'a>),
@@ -496,7 +506,8 @@ pub(crate) fn effective_program_info(command: &str) -> EffectiveProgram<'_> {
 pub(crate) fn launched_script_command(command: &str) -> Option<&str> {
     let parsed = effective_program_and_args(command)?;
     let script = launched_script(&parsed)?;
-    Some(&command[script.span.start..])
+    let last = parsed.args.last().unwrap_or(script);
+    Some(&command[script.source_start()..last.source_end()])
 }
 
 pub(crate) fn effective_argv(command: &str) -> EffectiveArgv<'_> {
@@ -535,7 +546,8 @@ fn rimz_daemon_hosted_command<'a>(command: &'a str, parsed: &ParsedCommand<'a>) 
         return None;
     }
     let hosted = args.skip_while(|word| word.text != "--").nth(1)?;
-    Some(&command[hosted.span.start - usize::from(hosted.quoted)..])
+    let last = parsed.args.last().unwrap_or(hosted);
+    Some(&command[hosted.source_start()..last.source_end()])
 }
 
 fn launched_script<'p, 'a>(parsed: &'p ParsedCommand<'a>) -> Option<&'p Word<'a>> {
@@ -926,5 +938,53 @@ mod tests {
             ),
             Some("/repo/wt")
         );
+    }
+
+    #[test]
+    fn bounded_slices_drop_closing_quote_and_trailing_statements() {
+        for (command, expected) in [
+            (
+                "sh -c 'node --inspect /usr/bin/grok --resume X'",
+                Some("/usr/bin/grok --resume X"),
+            ),
+            (
+                "sh -c 'node \"/usr/bin/grok\" --resume \"a b\"'",
+                Some("\"/usr/bin/grok\" --resume \"a b\""),
+            ),
+            (
+                "sh -c 'node /usr/bin/grok --resume X; echo done'",
+                Some("/usr/bin/grok --resume X"),
+            ),
+            ("sh -c 'node /usr/bin/grok'", Some("/usr/bin/grok")),
+        ] {
+            assert_eq!(launched_script_command(command), expected, "{command}");
+        }
+
+        for (command, expected_words, expected_launcher) in [
+            (
+                "sh -c 'rimz daemon host -- /usr/bin/codex --model o3'",
+                vec!["/usr/bin/codex", "--model", "o3"],
+                false,
+            ),
+            (
+                "sh -c 'rimz daemon host -- \"/usr/bin/codex\" --model \"a b\"'",
+                vec!["/usr/bin/codex", "--model", "a b"],
+                false,
+            ),
+            (
+                "sh -c 'rimz daemon host -- /usr/bin/codex; echo done'",
+                vec!["/usr/bin/codex"],
+                false,
+            ),
+            (
+                "sh -c 'rimz daemon host -- sh -c \"node /usr/bin/codex --model o3\"'",
+                vec!["/usr/bin/codex", "--model", "o3"],
+                true,
+            ),
+        ] {
+            let argv = effective_argv(command);
+            assert_eq!(argv.words, expected_words, "{command}");
+            assert_eq!(argv.from_launcher, expected_launcher, "{command}");
+        }
     }
 }
