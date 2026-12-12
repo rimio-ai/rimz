@@ -1001,7 +1001,7 @@
     {
       "kind": "checkpoint",
       "status": "running",
-      "context_fill_pct": 8,
+      "context_fill_pct": 3,
       "reported_context_window": {
         "size": 1000000,
         "capacity": 1000000

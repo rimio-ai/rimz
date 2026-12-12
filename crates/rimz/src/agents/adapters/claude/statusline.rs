@@ -20,7 +20,10 @@ use crate::agents::context::{
 use crate::agents::{
     sanitize_user_prompt,
     transcript::{TranscriptMessage, TranscriptRole},
+    version::CliVersion,
 };
+
+const PERCENTAGES_MEASURE_AUTO_COMPACT_WINDOW_SINCE: CliVersion = CliVersion::new(2, 1, 336);
 
 #[cfg(test)]
 #[derive(Debug, Default, Deserialize)]
@@ -498,23 +501,30 @@ fn context_from_fields(
             ..AgentCost::default()
         })
     });
+    let agent_version = map_str(fields, "version");
+    let percentages_measure_auto_compact_window = agent_version
+        .as_deref()
+        .and_then(|version| version.parse::<CliVersion>().ok())
+        .is_some_and(|version| version >= PERCENTAGES_MEASURE_AUTO_COMPACT_WINDOW_SINCE);
     let tokens = map_obj(fields, "context_window").and_then(|cw| {
-        let usage = map_obj(cw, "current_usage")
-            .map(|usage| AgentCurrentUsage {
-                input_tokens: map_u64(usage, "input_tokens"),
-                output_tokens: map_u64(usage, "output_tokens"),
-                cache_creation_input_tokens: map_u64(usage, "cache_creation_input_tokens"),
-                cache_read_input_tokens: map_u64(usage, "cache_read_input_tokens"),
-            })
-            .filter(|usage| !usage.is_zero());
-        non_empty(AgentTokenUsage {
+        let mut tokens = AgentTokenUsage {
             context_window_size: map_u64(cw, "context_window_size"),
             used_percentage: clamp_pct(map_f64(cw, "used_percentage")),
             remaining_percentage: clamp_pct(map_f64(cw, "remaining_percentage")),
             current_context_tokens: None,
-            current_usage: usage,
+            current_usage: map_obj(cw, "current_usage").map(|usage| AgentCurrentUsage {
+                input_tokens: map_u64(usage, "input_tokens"),
+                output_tokens: map_u64(usage, "output_tokens"),
+                cache_creation_input_tokens: map_u64(usage, "cache_creation_input_tokens"),
+                cache_read_input_tokens: map_u64(usage, "cache_read_input_tokens"),
+            }),
             session_usage: None,
-        })
+        };
+        if percentages_measure_auto_compact_window {
+            rescale_percentages_to_full_window(&mut tokens);
+        }
+        tokens.current_usage = tokens.current_usage.filter(|usage| !usage.is_zero());
+        non_empty(tokens)
     });
     let windows: Vec<RateLimitWindow> = map_obj(fields, "rate_limits")
         .into_iter()
@@ -542,7 +552,7 @@ fn context_from_fields(
         thinking_enabled: map_obj(fields, "thinking").and_then(|t| map_bool(t, "enabled")),
         output_style: map_obj(fields, "output_style").and_then(|o| map_str(o, "name")),
         vim_mode: map_obj(fields, "vim").and_then(|vim| map_str(vim, "mode")),
-        agent_version: map_str(fields, "version"),
+        agent_version,
         exceeds_200k_tokens: map_bool(fields, "exceeds_200k_tokens"),
         cost,
         tokens,
@@ -550,6 +560,15 @@ fn context_from_fields(
         pr,
         ..AgentContext::new(source, observed_at)
     }
+}
+
+fn rescale_percentages_to_full_window(tokens: &mut AgentTokenUsage) {
+    let used = tokens
+        .current_usage_input_tokens()
+        .zip(tokens.context_window_size.filter(|window| *window > 0))
+        .and_then(|(used, window)| clamp_pct(Some(used as f64 * 100.0 / window as f64)));
+    tokens.used_percentage = tokens.used_percentage.and(used);
+    tokens.remaining_percentage = tokens.remaining_percentage.and(used.map(|used| 100 - used));
 }
 
 #[cfg(test)]

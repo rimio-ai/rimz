@@ -129,6 +129,95 @@ fn full_payload_projects_every_field() {
 }
 
 #[test]
+fn claude_2_1_345_context_percentages_are_shares_of_the_full_window() {
+    let percentages = |version: Option<&str>, context_window: &serde_json::Value| {
+        let mut frame = json!({ "session_id": "abc123", "context_window": context_window });
+        if let Some(version) = version {
+            frame["version"] = json!(version);
+        }
+        let tokens = parse(frame).tokens.expect("the frame carries a window");
+        (tokens.used_percentage, tokens.remaining_percentage)
+    };
+    let default_threshold = json!({
+        "total_input_tokens": 31705,
+        "total_output_tokens": 105,
+        "context_window_size": 1000000,
+        "current_usage": {
+            "input_tokens": 2,
+            "output_tokens": 105,
+            "cache_creation_input_tokens": 9190,
+            "cache_read_input_tokens": 22513
+        },
+        "used_percentage": 8,
+        "remaining_percentage": 92
+    });
+    let autocompact_100000 = json!({
+        "total_input_tokens": 35348,
+        "total_output_tokens": 232,
+        "context_window_size": 1000000,
+        "current_usage": {
+            "input_tokens": 2,
+            "output_tokens": 232,
+            "cache_creation_input_tokens": 9738,
+            "cache_read_input_tokens": 25608
+        },
+        "used_percentage": 35,
+        "remaining_percentage": 65
+    });
+    let compacted = json!({
+        "total_input_tokens": 0,
+        "total_output_tokens": 0,
+        "context_window_size": 1000000,
+        "current_usage": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0
+        },
+        "used_percentage": 0,
+        "remaining_percentage": 100
+    });
+    let before_first_call = json!({
+        "total_input_tokens": 0,
+        "total_output_tokens": 0,
+        "context_window_size": 1000000,
+        "current_usage": null,
+        "used_percentage": null,
+        "remaining_percentage": null
+    });
+
+    assert_eq!(
+        percentages(Some("2.1.345"), &default_threshold),
+        (Some(3), Some(97)),
+        "31,705 of 1,000,000 reported as 8 of the auto-compact window"
+    );
+    assert_eq!(
+        percentages(Some("2.1.345"), &autocompact_100000),
+        (Some(4), Some(96)),
+        "35,348 of 1,000,000 reported as 35 of a 100,000 auto-compact window"
+    );
+    assert_eq!(
+        percentages(Some("2.1.345"), &compacted),
+        (Some(0), Some(100))
+    );
+    assert_eq!(
+        percentages(Some("2.1.345"), &before_first_call),
+        (None, None)
+    );
+    assert_eq!(
+        percentages(Some("2.1.336"), &default_threshold),
+        (Some(3), Some(97))
+    );
+    for version in [Some("2.1.335"), Some("unknown"), None] {
+        assert_eq!(
+            percentages(version, &default_threshold),
+            (Some(8), Some(92)),
+            "a frame from {version:?} keeps the percentages it reports"
+        );
+    }
+}
+
+#[test]
 fn fast_mode_projects_enabled_disabled_and_unobserved() {
     for (payload, expected) in [
         (json!({"fast_mode": true}), Some(true)),
