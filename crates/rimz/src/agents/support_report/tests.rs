@@ -14420,7 +14420,7 @@ const CONTEXT_READING_CONFORMANCE_CASES: &[ContextReadingCase] = &[
 
 fn replay_context_reading_case(case: &ContextReadingCase) -> super::collector::CheckpointProjected {
     use crate::agents::samples::{
-        ChannelInput, FileContent, FileRoot, InputStep, Provenance, Sample, corpus_dir, load_sample,
+        ChannelInput, FileRoot, InputStep, Provenance, Sample, corpus_dir, load_sample,
     };
 
     match case.source {
@@ -14460,7 +14460,7 @@ fn replay_context_reading_case(case: &ContextReadingCase) -> super::collector::C
                     channel: ChannelInput::File {
                         root: FileRoot::ProviderHome,
                         path: (*path).to_owned(),
-                        content: FileContent::Text((*body).to_owned()),
+                        content: (*body).to_owned(),
                     },
                 }));
             }

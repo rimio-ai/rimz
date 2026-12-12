@@ -4,7 +4,6 @@
 //! library projection; and `cargo xtask invariants` rejects `crate::sidebar` here despite
 //! `#[cfg(test)]` (only `tests.rs`, `*_tests.rs`, and `tests/` paths are exempt).
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
@@ -46,8 +45,8 @@ use crate::agents::samples::{
     CheckpointRecordedAnswer, CheckpointReportedContextWindow, CheckpointSessionElapsed,
     CheckpointSessionLinesChanged, CheckpointSessionUsage, CheckpointShownScript,
     CheckpointSubAgent, CheckpointSubAgentHeading, CheckpointSubAgentTokens,
-    CheckpointSubagentTurnDedup, CheckpointToolRepeat, FileContent, FileRoot, Provenance, Sample,
-    SqliteTable, Step, populate_sqlite_connection, replay_prices_path, resolve_sample_tokens,
+    CheckpointSubagentTurnDedup, CheckpointToolRepeat, FileRoot, Provenance, Sample, SqliteTable,
+    Step, populate_sqlite_connection, replay_prices_path, resolve_sample_tokens,
     resolve_sample_tokens_str, restore_sample_tokens, validate_relative_provider_path,
 };
 use crate::agents::spending;
@@ -2718,7 +2717,7 @@ fn write_staged_file(
     fake_home: &Path,
     staged_workspace: &Path,
     relative_path: &str,
-    content: &FileContent,
+    content: &str,
     step_time: Timestamp,
     staged_files: &mut BTreeSet<PathBuf>,
 ) -> Result<(), String> {
@@ -2735,14 +2734,8 @@ fn write_staged_file(
         .truncate(true)
         .open(&full)
         .map_err(|err| format!("opening staged file `{}`: {err}", full.display()))?;
-    let bytes = match content {
-        FileContent::Text(text) => Cow::Owned(
-            resolve_sample_tokens_str(text, provider_home, fake_home, staged_workspace)
-                .into_bytes(),
-        ),
-        FileContent::Binary(bytes) => Cow::Borrowed(bytes.as_slice()),
-    };
-    file.write_all(&bytes)
+    let resolved = resolve_sample_tokens_str(content, provider_home, fake_home, staged_workspace);
+    file.write_all(resolved.as_bytes())
         .map_err(|err| format!("writing staged file `{}`: {err}", full.display()))?;
     set_staged_mtime(&file, &full, step_time)?;
     if let Ok(canonical) = fs::canonicalize(&full) {

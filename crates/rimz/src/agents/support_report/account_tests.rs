@@ -18,8 +18,8 @@ use crate::agents::samples::{
     CapturedProbe, ChannelInput, Checkpoint, CheckpointAccountCapacity,
     CheckpointAccountEntitlement, CheckpointAccountExtraCredits, CheckpointAccountLogin,
     CheckpointAccountPlan, CheckpointAccountStatus, CheckpointAccountWindow,
-    CheckpointAccountWindowScope, CheckpointPromptCacheClock, FileContent, FileRoot, InputStep,
-    LoadedSample, Provenance, Sample, Step, corpus, parse_sample, validate_sample,
+    CheckpointAccountWindowScope, CheckpointPromptCacheClock, FileRoot, InputStep, LoadedSample,
+    Provenance, Sample, Step, corpus, parse_sample, validate_sample,
 };
 use crate::agents::support_report::collector::replay_sample;
 use crate::agents::support_report::{ElementOutcome, build_report, render_report_json};
@@ -370,16 +370,14 @@ fn codex_account_status_sample(clock_epoch: Timestamp) -> Sample {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
-                    content: FileContent::Text(
-                        json!({
-                            "auth_mode": "chatgpt",
-                            "tokens": {
-                                "access_token": "tok-sample",
-                                "account_id": "acct-codex-1"
-                            }
-                        })
-                        .to_string(),
-                    ),
+                    content: json!({
+                        "auth_mode": "chatgpt",
+                        "tokens": {
+                            "access_token": "tok-sample",
+                            "account_id": "acct-codex-1"
+                        }
+                    })
+                    .to_string(),
                 },
             }),
             Step::Input(InputStep {
@@ -505,17 +503,15 @@ fn claude_account_status_sample(clock_epoch: Timestamp) -> Sample {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: ".credentials.json".to_owned(),
-                    content: FileContent::Text(
-                        json!({
-                            "claudeAiOauth": {
-                                "accessToken": "tok-claude-sample",
-                                "refreshToken": "ref-claude-sample",
-                                "scopes": ["user:profile"],
-                                "expiresAt": expires_at_ms
-                            }
-                        })
-                        .to_string(),
-                    ),
+                    content: json!({
+                        "claudeAiOauth": {
+                            "accessToken": "tok-claude-sample",
+                            "refreshToken": "ref-claude-sample",
+                            "scopes": ["user:profile"],
+                            "expiresAt": expires_at_ms
+                        }
+                    })
+                    .to_string(),
                 },
             }),
             Step::Input(InputStep {
@@ -630,9 +626,7 @@ fn antigravity_account_status_sample(clock_epoch: Timestamp) -> Sample {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: "antigravity-oauth-token".to_owned(),
-                    content: FileContent::Text(
-                        json!({ "id_token_email": "agy-sample-user" }).to_string(),
-                    ),
+                    content: json!({ "id_token_email": "agy-sample-user" }).to_string(),
                 },
             }),
             Step::Input(InputStep {
@@ -870,16 +864,14 @@ fn unmatched_account_probes_fail_offline_without_spawning_or_observing() {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
-                    content: FileContent::Text(
-                        json!({
-                            "auth_mode": "chatgpt",
-                            "tokens": {
-                                "access_token": "tok-sample",
-                                "account_id": "acct-codex-1"
-                            }
-                        })
-                        .to_string(),
-                    ),
+                    content: json!({
+                        "auth_mode": "chatgpt",
+                        "tokens": {
+                            "access_token": "tok-sample",
+                            "account_id": "acct-codex-1"
+                        }
+                    })
+                    .to_string(),
                 },
             }),
             Step::Checkpoint(Box::new(Checkpoint {
@@ -928,7 +920,7 @@ fn unmatched_account_probes_fail_offline_without_spawning_or_observing() {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: ".credentials.json".to_owned(),
-                    content: FileContent::Text("{}".to_owned()),
+                    content: "{}".to_owned(),
                 },
             }),
             Step::Checkpoint(Box::new(Checkpoint {
@@ -983,7 +975,7 @@ fn ambient_env_adapters_are_refused_loudly_without_probing() {
                     channel: ChannelInput::File {
                         root: FileRoot::ProviderHome,
                         path: "marker.json".to_owned(),
-                        content: FileContent::Text("{}".to_owned()),
+                        content: "{}".to_owned(),
                     },
                 }),
                 Step::Checkpoint(Box::new(Checkpoint {
@@ -1232,17 +1224,15 @@ fn claude_credentials_file(refresh_token: &str, clock_epoch: Timestamp) -> Chann
     ChannelInput::File {
         root: FileRoot::ProviderHome,
         path: ".credentials.json".to_owned(),
-        content: FileContent::Text(
-            json!({
-                "claudeAiOauth": {
-                    "accessToken": format!("tok-{refresh_token}"),
-                    "refreshToken": refresh_token,
-                    "scopes": ["user:profile"],
-                    "expiresAt": expires_at_ms
-                }
-            })
-            .to_string(),
-        ),
+        content: json!({
+            "claudeAiOauth": {
+                "accessToken": format!("tok-{refresh_token}"),
+                "refreshToken": refresh_token,
+                "scopes": ["user:profile"],
+                "expiresAt": expires_at_ms
+            }
+        })
+        .to_string(),
     }
 }
 
@@ -1307,12 +1297,10 @@ fn codex_billing_mode_sample(clock_epoch: Timestamp) -> Sample {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
-                    content: FileContent::Text(
-                        json!({
-                            "OPENAI_API_KEY": "api-key-sample-token"
-                        })
-                        .to_string(),
-                    ),
+                    content: json!({
+                        "OPENAI_API_KEY": "api-key-sample-token"
+                    })
+                    .to_string(),
                 },
             }),
             Step::Checkpoint(Box::new(Checkpoint {
@@ -1325,16 +1313,14 @@ fn codex_billing_mode_sample(clock_epoch: Timestamp) -> Sample {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
-                    content: FileContent::Text(
-                        json!({
-                            "auth_mode": "chatgpt",
-                            "tokens": {
-                                "access_token": "tok-sample",
-                                "account_id": "acct-codex-1"
-                            }
-                        })
-                        .to_string(),
-                    ),
+                    content: json!({
+                        "auth_mode": "chatgpt",
+                        "tokens": {
+                            "access_token": "tok-sample",
+                            "account_id": "acct-codex-1"
+                        }
+                    })
+                    .to_string(),
                 },
             }),
             Step::Checkpoint(Box::new(Checkpoint {
@@ -1471,16 +1457,14 @@ fn codex_other_rate_window_sample(clock_epoch: Timestamp) -> Sample {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
-                    content: FileContent::Text(
-                        json!({
-                            "auth_mode": "chatgpt",
-                            "tokens": {
-                                "access_token": "tok-sample",
-                                "account_id": "acct-codex-1"
-                            }
-                        })
-                        .to_string(),
-                    ),
+                    content: json!({
+                        "auth_mode": "chatgpt",
+                        "tokens": {
+                            "access_token": "tok-sample",
+                            "account_id": "acct-codex-1"
+                        }
+                    })
+                    .to_string(),
                 },
             }),
             Step::Input(InputStep {
@@ -1688,16 +1672,14 @@ fn codex_extra_credits_sample(clock_epoch: Timestamp) -> Sample {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
-                    content: FileContent::Text(
-                        json!({
-                            "auth_mode": "chatgpt",
-                            "tokens": {
-                                "access_token": "tok-sample",
-                                "account_id": "acct-codex-1"
-                            }
-                        })
-                        .to_string(),
-                    ),
+                    content: json!({
+                        "auth_mode": "chatgpt",
+                        "tokens": {
+                            "access_token": "tok-sample",
+                            "account_id": "acct-codex-1"
+                        }
+                    })
+                    .to_string(),
                 },
             }),
             Step::Input(InputStep {
@@ -2099,16 +2081,14 @@ fn codex_credential_switch_drop_sample(clock_epoch: Timestamp) -> Sample {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
-                    content: FileContent::Text(
-                        json!({
-                            "auth_mode": "chatgpt",
-                            "tokens": {
-                                "access_token": "tok-codex-a",
-                                "account_id": "acct-codex-a"
-                            }
-                        })
-                        .to_string(),
-                    ),
+                    content: json!({
+                        "auth_mode": "chatgpt",
+                        "tokens": {
+                            "access_token": "tok-codex-a",
+                            "account_id": "acct-codex-a"
+                        }
+                    })
+                    .to_string(),
                 },
             }),
             Step::Input(InputStep {
@@ -2160,16 +2140,14 @@ fn codex_credential_switch_drop_sample(clock_epoch: Timestamp) -> Sample {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
-                    content: FileContent::Text(
-                        json!({
-                            "auth_mode": "chatgpt",
-                            "tokens": {
-                                "access_token": "tok-codex-b",
-                                "account_id": "acct-codex-b"
-                            }
-                        })
-                        .to_string(),
-                    ),
+                    content: json!({
+                        "auth_mode": "chatgpt",
+                        "tokens": {
+                            "access_token": "tok-codex-b",
+                            "account_id": "acct-codex-b"
+                        }
+                    })
+                    .to_string(),
                 },
             }),
             Step::Input(InputStep {
@@ -3873,81 +3851,96 @@ fn pi_parent_session_token_selects_parent_provider_in_account_replay() {
     );
 }
 
-fn opencode_binary_database_sample(clock_epoch: Timestamp) -> Sample {
-    use base64::Engine as _;
-
+fn opencode_sqlite_database_sample(clock_epoch: Timestamp) -> Sample {
     const MONTHLY_RESET_OFFSET_MS: i64 = 1_728_000_000;
 
-    let temp = tempfile::tempdir().unwrap();
-    let db_path = temp.path().join("opencode.db");
     let epoch_ms = clock_epoch.as_millisecond();
     let expires_ms = epoch_ms + 3_600_000;
-    {
-        let db = crate::testkit::opencode::OpenCodeDb::new(&db_path, false, true);
-        db.session("ses_opencode_1", std::path::Path::new("/workspace/sample"));
-        db.message(
-            "msg_opencode_1",
-            "ses_opencode_1",
-            "assistant",
-            epoch_ms,
-            &json!({
-                "model": {
-                    "id": "claude-sonnet-4-6",
-                    "providerID": "opencode-go"
-                },
-                "cost": 0.042,
-                "tokens": {
-                    "input": 1000,
-                    "output": 200,
-                    "cache": {
-                        "read": 1000,
-                        "write": 0
-                    }
-                },
-                "time": {
-                    "created": epoch_ms,
-                    "completed": epoch_ms + 1_000
-                },
-                "finish": "stop",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": "verbatim {{home}} {{provider_home}} {{workspace}}"
-                    }
-                ]
-            })
-            .to_string(),
-        );
-        db.credential(
-            "console-go",
-            "opencode",
-            Some(true),
-            (epoch_ms, epoch_ms),
-            &json!({
-                "type": "oauth",
-                "access": "tok-opencode-replay",
-                "refresh": "ref-opencode-replay",
-                "expires": expires_ms,
-                "metadata": {
-                    "orgID": "org-opencode-replay"
-                }
-            })
-            .to_string(),
-        );
-    }
-    let db_bytes = std::fs::read(&db_path).expect("reading OpenCode fixture database");
-    let encoded_db = base64::engine::general_purpose::STANDARD.encode(&db_bytes);
-
     let five_hour_reset = clock_epoch + SignedDuration::from_millis(FIVE_HOUR_RESET_OFFSET_MS);
     let weekly_reset = clock_epoch + SignedDuration::from_millis(WEEKLY_RESET_OFFSET_MS);
     let monthly_reset = clock_epoch + SignedDuration::from_millis(MONTHLY_RESET_OFFSET_MS);
+
+    let msg_data = json!({
+        "model": {
+            "id": "claude-sonnet-4-6",
+            "providerID": "opencode-go"
+        },
+        "cost": 0.042,
+        "tokens": {
+            "input": 1000,
+            "output": 200,
+            "cache": {
+                "read": 1000,
+                "write": 0
+            }
+        },
+        "time": {
+            "created": epoch_ms,
+            "completed": epoch_ms + 1_000
+        },
+        "finish": "stop",
+        "content": [
+            {
+                "type": "text",
+                "text": "expanded {{home}} {{provider_home}} {{workspace}}"
+            }
+        ]
+    });
+    let cred_value = json!({
+        "type": "oauth",
+        "access": "tok-opencode-replay",
+        "refresh": "ref-opencode-replay",
+        "expires": expires_ms,
+        "metadata": {
+            "orgID": "org-opencode-replay"
+        }
+    });
+    let tables = json!({
+        "session_v2": {
+            "ddl": "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT NOT NULL, title TEXT, version TEXT NOT NULL DEFAULT '2.0.27', cost REAL NOT NULL DEFAULT 0, tokens_input INTEGER NOT NULL DEFAULT 0, tokens_output INTEGER NOT NULL DEFAULT 0, tokens_reasoning INTEGER NOT NULL DEFAULT 0, tokens_cache_read INTEGER NOT NULL DEFAULT 0, tokens_cache_write INTEGER NOT NULL DEFAULT 0, agent TEXT, model TEXT, time_created INTEGER NOT NULL DEFAULT 0, time_updated INTEGER NOT NULL DEFAULT 0)",
+            "rows": [
+                {
+                    "id": "ses_opencode_1",
+                    "directory": "/workspace/sample"
+                }
+            ]
+        },
+        "session_message": {
+            "ddl": "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL, UNIQUE(session_id, seq))",
+            "rows": [
+                {
+                    "id": "msg_opencode_1",
+                    "session_id": "ses_opencode_1",
+                    "type": "assistant",
+                    "seq": 1,
+                    "time_created": epoch_ms,
+                    "time_updated": epoch_ms,
+                    "data": msg_data
+                }
+            ]
+        },
+        "credential": {
+            "ddl": "CREATE TABLE credential (id TEXT PRIMARY KEY, integration_id TEXT, label TEXT NOT NULL, value TEXT NOT NULL, active INTEGER, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)",
+            "rows": [
+                {
+                    "id": "console-go",
+                    "integration_id": "opencode",
+                    "label": "console-go",
+                    "active": 1,
+                    "time_created": epoch_ms,
+                    "time_updated": epoch_ms,
+                    "value": cred_value
+                }
+            ]
+        }
+    });
 
     let doc = json!({
         "adapter": "opencode",
         "version": "2.0.27",
         "scenario": "account_status",
         "provenance": "synthetic",
-        "citation": "synthetic OpenCode binary sqlite account and history replay fixture",
+        "citation": "synthetic OpenCode sqlite account and history replay fixture",
         "clock_epoch": clock_epoch.to_string(),
         "workspace": "/workspace/sample",
         "steps": [
@@ -3955,12 +3948,10 @@ fn opencode_binary_database_sample(clock_epoch: Timestamp) -> Sample {
                 "kind": "input",
                 "offset_ms": 0,
                 "channel": {
-                    "type": "file",
+                    "type": "sqlite",
                     "root": "home",
                     "path": ".local/share/opencode/opencode.db",
-                    "content": {
-                        "base64": encoded_db
-                    }
+                    "tables": tables
                 }
             },
             {
@@ -4068,18 +4059,18 @@ fn opencode_binary_database_sample(clock_epoch: Timestamp) -> Sample {
             }
         ]
     });
-    parse_sample(&doc.to_string()).expect("opencode binary database sample parses")
+    parse_sample(&doc.to_string()).expect("opencode sqlite database sample parses")
 }
 
 #[test]
-fn opencode_binary_database_replay_folds_account_and_walks_history() {
+fn opencode_sqlite_database_replay_folds_account_and_walks_history() {
     use crate::agents::samples::CheckpointHistoryMessage;
     use crate::agents::transcript::TranscriptRole;
 
     let epoch = "2026-10-09T12:00:00Z".parse::<Timestamp>().unwrap();
     let before_spawns = spawn_count();
-    let report = build_report(&[loaded(opencode_binary_database_sample(epoch))])
-        .expect("opencode binary database sample replays");
+    let report = build_report(&[loaded(opencode_sqlite_database_sample(epoch))])
+        .expect("opencode sqlite database sample replays");
     assert_eq!(spawn_count(), before_spawns);
 
     let opencode = report
@@ -4107,7 +4098,7 @@ fn opencode_binary_database_replay_folds_account_and_walks_history() {
         );
     }
 
-    let mut with_hook = opencode_binary_database_sample(epoch);
+    let mut with_hook = opencode_sqlite_database_sample(epoch);
     with_hook.steps.push(Step::Input(InputStep {
         offset_ms: 11_000,
         channel: ChannelInput::Hook {
@@ -4121,6 +4112,10 @@ fn opencode_binary_database_replay_folds_account_and_walks_history() {
     with_hook.steps.push(Step::Checkpoint(Box::new(Checkpoint {
         offset_ms: Some(12_000),
         history_transcript_path: Some(".local/share/opencode/opencode.db".to_owned()),
+        history_messages: Some(vec![CheckpointHistoryMessage {
+            role: TranscriptRole::Assistant,
+            text: "expanded {{home}} {{provider_home}} {{workspace}}".to_owned(),
+        }]),
         ..Checkpoint::default()
     })));
     validate_sample(&with_hook).expect("opencode transcript path sample validates");
@@ -4128,7 +4123,7 @@ fn opencode_binary_database_replay_folds_account_and_walks_history() {
         replay_sample(&with_hook).expect("opencode transcript path sample replays");
     assert!(
         with_transcript_path.unmet.is_empty(),
-        "opencode history_transcript_path checkpoint must match: {:#?}",
+        "opencode history_transcript_path and token-expanded history_messages must match: {:#?}",
         with_transcript_path.unmet
     );
 
@@ -4140,20 +4135,20 @@ fn opencode_binary_database_replay_folds_account_and_walks_history() {
         }]),
         ..Checkpoint::default()
     })));
-    validate_sample(&with_hook).expect("opencode verbatim transcript sample validates");
-    let verbatim = replay_sample(&with_hook).expect("opencode verbatim transcript sample replays");
-    assert_eq!(verbatim.unmet.len(), 1);
+    validate_sample(&with_hook).expect("opencode restored transcript sample validates");
+    let restored = replay_sample(&with_hook).expect("opencode restored transcript sample replays");
+    assert_eq!(restored.unmet.len(), 1);
     assert_eq!(
-        verbatim.unmet[0].projected.history_messages,
+        restored.unmet[0].projected.history_messages,
         Some(vec![CheckpointHistoryMessage {
             role: TranscriptRole::Assistant,
-            text: "verbatim {{home}} {{provider_home}} {{workspace}}".to_owned(),
+            text: "expanded {{home}} {{provider_home}} {{workspace}}".to_owned(),
         }])
     );
 
     let render_at = |epoch_str: &str| {
         let shifted = epoch_str.parse::<Timestamp>().unwrap();
-        let report = build_report(&[loaded(opencode_binary_database_sample(shifted))])
+        let report = build_report(&[loaded(opencode_sqlite_database_sample(shifted))])
             .expect("shifted opencode replay succeeds");
         let entry = report
             .adapters
@@ -4186,7 +4181,7 @@ fn opencode_binary_database_replay_folds_account_and_walks_history() {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: "marker.json".to_owned(),
-                    content: FileContent::Text("{}".to_owned()),
+                    content: "{}".to_owned(),
                 },
             }),
             Step::Checkpoint(Box::new(Checkpoint {

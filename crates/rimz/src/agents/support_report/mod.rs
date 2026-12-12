@@ -7,8 +7,6 @@
 mod account_tests;
 mod collector;
 #[cfg(test)]
-mod convert_base64_sqlite;
-#[cfg(test)]
 mod history_tests;
 #[cfg(test)]
 mod tests;
