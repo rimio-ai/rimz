@@ -1289,6 +1289,7 @@ fn checked_in_corpus_covers_target_adapters_and_core_scenarios() {
         ("antigravity", "1.5.29"),
         ("grok", "2.0.15"),
         ("opencode", "2.5.1"),
+        ("deepseek", "0.20.2"),
     ] {
         let versions = by_adapter
             .get(adapter)
