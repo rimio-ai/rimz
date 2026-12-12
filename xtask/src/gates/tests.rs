@@ -754,6 +754,70 @@ fn list_step_forwards_only_nextest_profiles() {
 }
 
 #[test]
+fn list_step_forwards_only_nextest_run_ignored_flags() {
+    assert_eq!(
+        nextest_run_ignored_args(&[
+            "--run-ignored".to_owned(),
+            "all".to_owned(),
+            "--no-capture".to_owned(),
+            "--run-ignored=only".to_owned(),
+            "--".to_owned(),
+            "--run-ignored".to_owned(),
+            "default".to_owned(),
+        ]),
+        ["--run-ignored", "all", "--run-ignored=only"].map(str::to_owned)
+    );
+}
+
+#[test]
+fn sample_trim_args_accept_mode_and_existing_adapter_or_version_selectors() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("crates/rimz/tests/samples/codex/0.163.0")).unwrap();
+
+    assert_eq!(
+        parse_sample_trim_args(dir.path(), &[]).unwrap(),
+        (false, None)
+    );
+    assert_eq!(
+        parse_sample_trim_args(dir.path(), &["--check".to_owned()]).unwrap(),
+        (true, None)
+    );
+    assert_eq!(
+        parse_sample_trim_args(dir.path(), &["codex".to_owned()]).unwrap(),
+        (false, Some("codex".to_owned()))
+    );
+    assert_eq!(
+        parse_sample_trim_args(
+            dir.path(),
+            &["--check".to_owned(), "codex/0.163.0".to_owned()]
+        )
+        .unwrap(),
+        (true, Some("codex/0.163.0".to_owned()))
+    );
+    assert_eq!(
+        parse_sample_trim_args(
+            dir.path(),
+            &["codex/0.163.0".to_owned(), "--check".to_owned()]
+        )
+        .unwrap(),
+        (true, Some("codex/0.163.0".to_owned()))
+    );
+    for invalid in [
+        vec!["--unknown".to_owned()],
+        vec!["--check".to_owned(), "--check".to_owned()],
+        vec!["codex".to_owned(), "codex".to_owned()],
+        vec!["../outside".to_owned()],
+        vec!["codex/0.163.0/extra".to_owned()],
+        vec!["nonexistent".to_owned()],
+    ] {
+        assert!(
+            parse_sample_trim_args(dir.path(), &invalid).is_err(),
+            "expected error for {invalid:?}"
+        );
+    }
+}
+
+#[test]
 fn no_capture_is_recognized_in_both_spellings_and_after_the_separator() {
     assert!(requests_no_capture(&["--no-capture".to_owned()]));
     assert!(requests_no_capture(&[

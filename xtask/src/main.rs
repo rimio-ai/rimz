@@ -219,6 +219,11 @@ const TASKS: &[TaskInfo] = &[
         runs: "run `checked_in_support_report_matches_replay` via isolated nextest with `RIMZ_SUPPORT_REPORT=update` in the task sandbox env",
     },
     TaskInfo {
+        name: "sample-trim",
+        summary: "Minimize checked-in adapter samples against the replay trace oracle; --check fails if any sample would shrink.",
+        runs: "run `checked_in_samples_are_minimal` via isolated nextest (`--run-ignored all --no-capture`) with `RIMZ_SAMPLE_TRIM=trim|check[:<adapter>[/<version>]]` in the task sandbox env",
+    },
+    TaskInfo {
         name: "screenshot",
         summary: "Render sidebar ANSI captures to PNG, contact sheets, and MP4/GIF clips.",
         runs: "list, live, pane <id>, scenario <file.scn> [--at TIME], frames <dir>, sheet <dir>, or clip <dir>",
@@ -261,6 +266,7 @@ const OWN_SESSION_TASKS: &[&str] = &[
     "ci",
     "loop-tests",
     "support-report",
+    "sample-trim",
 ];
 
 fn should_reenter_own_session(in_session: bool, action: &Action<'_>) -> bool {
@@ -367,6 +373,7 @@ fn task_accepts_args(task: &str) -> bool {
             | "screenshot"
             | "palette-latency"
             | "gate"
+            | "sample-trim"
     )
 }
 
@@ -457,6 +464,7 @@ fn dispatch(task: &str, args: &[String], root: &Path) -> Result<()> {
         "pricing-refresh" => pricing::pricing_refresh(root, args),
         "theme-refresh" => theme::theme_refresh(root),
         "support-report" => gates::support_report(root),
+        "sample-trim" => gates::sample_trim(root, args),
         "screenshot" => screenshot::screenshot(root, args),
         "palette-latency" => palette_latency::run(root, args),
         "ci" => gates::ci(root),
@@ -484,7 +492,9 @@ fn print_xtask_help() {
     println!("compile-and-suite passes and atlas). Set RIMZ_XTASK_TIMEOUT=45m or");
     println!("=off to change it for one run.");
     println!();
-    println!("Test tasks (gate, test, stress, coverage, ci, loop-tests, support-report) run in a");
+    println!(
+        "Test tasks (gate, test, stress, coverage, ci, loop-tests, support-report, sample-trim) run in a"
+    );
     println!("session of their own with no controlling terminal; SIGINT, SIGTERM,");
     println!("and SIGHUP are forwarded to the session's process group.");
     println!();

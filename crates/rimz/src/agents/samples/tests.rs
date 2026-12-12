@@ -126,7 +126,7 @@ fn rejects_missing_empty_and_invalid_metadata() {
     let err = parse_value(&extra_field).expect_err("unknown field must fail");
     assert_serde_reason(
         &err,
-        "unknown field `element_id`, expected one of `adapter`, `version`, `scenario`, `provenance`, `citation`, `clock_epoch`, `workspace`, `permission_mode`, `steps`",
+        "unknown field `element_id`, expected one of `adapter`, `version`, `scenario`, `provenance`, `citation`, `clock_epoch`, `workspace`, `permission_mode`, `trim_stamp`, `steps`",
     );
 
     let mut with_mode = valid_sample_json();
@@ -1307,70 +1307,10 @@ fn checked_in_corpus_covers_target_adapters_and_core_scenarios() {
     }
 }
 
-const ANTIGRAVITY_STEP_COUNT_EXEMPTIONS: [(&str, &str); 3] = [
-    (
-        "conversation_rewind",
-        "a rewind truncates the transcript, so the count drops below the rows already staged",
-    ),
-    (
-        "same_pane_fork",
-        "a fork counts the parent's steps while its own transcript starts empty",
-    ),
-    (
-        "side_question",
-        "a side conversation counts the main conversation's steps",
-    ),
-];
-
-fn antigravity_step_count_mismatches(sample: &Sample) -> Vec<String> {
-    let mut staged: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
-    let mut mismatches = Vec::new();
-    for (index, step) in sample.steps.iter().enumerate() {
-        let Step::Input(input) = step else {
-            continue;
-        };
-        match &input.channel {
-            ChannelInput::Transcript { path, rows } => {
-                let indexes = staged.entry(path.as_str()).or_default();
-                indexes.extend(rows.iter().map(|row| {
-                    row.get("step_index")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(u64::MAX)
-                }));
-            }
-            ChannelInput::Hook { event, payload } if event == "PreInvocation" => {
-                let transcript = payload
-                    .get("transcriptPath")
-                    .and_then(Value::as_str)
-                    .and_then(|path| path.strip_prefix(PROVIDER_HOME_TOKEN))
-                    .map(|path| path.trim_start_matches('/'));
-                let expected = payload.get("initialNumSteps").and_then(Value::as_u64);
-                let (Some(transcript), Some(expected)) = (transcript, expected) else {
-                    mismatches.push(format!(
-                        "step {index}: PreInvocation lacks a provider-home transcriptPath or initialNumSteps"
-                    ));
-                    continue;
-                };
-                let indexes = staged
-                    .get(transcript)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
-                if !indexes.iter().copied().eq(0..expected) {
-                    mismatches.push(format!(
-                        "step {index}: initialNumSteps {expected}, staged step_index {indexes:?} in {transcript}"
-                    ));
-                }
-            }
-            _ => {}
-        }
-    }
-    mismatches
-}
-
 #[test]
 fn checked_in_antigravity_samples_stage_transcript_rows_by_initial_num_steps() {
     let loaded = corpus().expect("checked-in sample corpus loads");
-    let exempt: BTreeSet<&str> = ANTIGRAVITY_STEP_COUNT_EXEMPTIONS
+    let exempt: BTreeSet<&str> = super::ANTIGRAVITY_STEP_COUNT_EXEMPTIONS
         .iter()
         .map(|(scenario, _)| *scenario)
         .collect();
@@ -1379,7 +1319,7 @@ fn checked_in_antigravity_samples_stage_transcript_rows_by_initial_num_steps() {
         .iter()
         .filter(|entry| entry.sample.adapter == "antigravity")
     {
-        let mismatches = antigravity_step_count_mismatches(&entry.sample);
+        let mismatches = super::antigravity_step_count_mismatches(&entry.sample);
         let scenario = entry.sample.scenario.as_str();
         let version = entry.sample.version.as_str();
         if version == "1.5.29" && exempt.contains(scenario) {
@@ -1402,6 +1342,55 @@ fn checked_in_antigravity_samples_stage_transcript_rows_by_initial_num_steps() {
         "each PreInvocation must see transcript rows 0..initialNumSteps staged:\n{}",
         failures.join("\n")
     );
+}
+
+#[test]
+fn validate_sample_enforces_antigravity_initial_num_steps_for_captured_samples() {
+    let matching = json!({
+        "adapter": "antigravity",
+        "version": "1.5.29",
+        "scenario": "turn_starts",
+        "provenance": "captured",
+        "citation": "docs/externals/agent-adapter/antigravity-reference.md",
+        "clock_epoch": "2026-10-09T12:00:00Z",
+        "workspace": "/workspace/sample",
+        "steps": [
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "transcript",
+                    "path": "conversations/s1.jsonl",
+                    "rows": [{ "step_index": 0 }]
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 100,
+                "channel": {
+                    "type": "hook",
+                    "event": "PreInvocation",
+                    "payload": {
+                        "transcriptPath": "{{provider_home}}/conversations/s1.jsonl",
+                        "initialNumSteps": 1
+                    }
+                }
+            },
+            { "kind": "checkpoint", "status": "running" }
+        ]
+    });
+    assert!(parse_value(&matching).is_ok());
+
+    let mut missing_row = matching.clone();
+    missing_row["steps"][0]["channel"]["rows"] = json!([]);
+    let err = parse_value(&missing_row).expect_err("missing transcript row must fail validation");
+    assert!(err.to_string().contains("initialNumSteps 1"));
+
+    let mut exempt_matching = matching;
+    exempt_matching["scenario"] = json!("conversation_rewind");
+    let err = parse_value(&exempt_matching)
+        .expect_err("exempt 1.5.29 scenario whose PreInvocation matches must fail validation");
+    assert!(err.to_string().contains("drop the exemption"));
 }
 
 fn find_forbidden_marker(text: &str) -> Option<&'static str> {
@@ -2745,6 +2734,33 @@ fn sanitization_scan_checks_sqlite_path_ddl_keys_and_nested_values() {
         assert!(
             err.contains(expected_marker),
             "{label}: expected `{expected_marker}` in `{err}`"
+        );
+    }
+}
+
+#[test]
+fn validate_sample_checks_trim_stamp_format() {
+    let mut doc = valid_sample_json();
+    let sample = parse_value(&doc).expect("missing trim_stamp is allowed");
+    assert_eq!(sample.trim_stamp, None);
+
+    doc["trim_stamp"] = json!("0123456789abcdef");
+    let sample = parse_value(&doc).expect("16-char lowercase hex trim_stamp is allowed");
+    assert_eq!(sample.trim_stamp.as_deref(), Some("0123456789abcdef"));
+
+    for bad in [
+        "",
+        "0123456789abcde",
+        "0123456789abcdef0",
+        "0123456789ABCDEF",
+        "0123456789abcdeg",
+    ] {
+        doc["trim_stamp"] = json!(bad);
+        let err = parse_value(&doc)
+            .expect_err(&format!("invalid trim_stamp `{bad}` must fail validation"));
+        assert!(
+            err.to_string().contains("trim_stamp"),
+            "expected trim_stamp error for `{bad}`, got `{err}`"
         );
     }
 }

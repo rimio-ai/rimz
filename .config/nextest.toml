@@ -95,6 +95,13 @@ filter = 'package(rimz) & test(/^journey::/) & not test(/^journey::deep::/)'
 test-group = 'rendered-journey'
 retries = { backoff = "exponential", count = 4, delay = "3s", max-delay = "30s", jitter = true }
 
+# `cargo xtask sample-trim` runs delete-and-replay across the whole sample
+# corpus in a single test, so give that test its own wall clock instead of
+# terminating it at the suite's 6m default.
+[[profile.default.overrides]]
+filter = 'package(rimz) & test(=agents::support_report::trim_tests::checked_in_samples_are_minimal)'
+slow-timeout = { period = "600s", terminate-after = 6 }
+
 # CI tiers suppress passing-test noise, repeat failure output in the final
 # summary, and stop after three terminal failures.
 # `gate` is the fast pre-PR subset: everything except the live-backend and

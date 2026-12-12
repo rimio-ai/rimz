@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
 use jiff::Timestamp;
@@ -677,6 +677,21 @@ pub(super) fn seed_replay_pricing_cache(cache_path: &Path) -> Result<(), String>
     )
 }
 
+fn shared_replay_pricing_cache() -> Result<&'static Path, String> {
+    static CACHE: OnceLock<Result<(TempDir, PathBuf), String>> = OnceLock::new();
+    let entry = CACHE.get_or_init(|| {
+        let dir =
+            TempDir::new().map_err(|err| format!("creating shared replay pricing dir: {err}"))?;
+        let path = dir.path().join("prices.sqlite");
+        seed_replay_pricing_cache(&path)?;
+        Ok((dir, path))
+    });
+    match entry {
+        Ok((_, path)) => Ok(path.as_path()),
+        Err(err) => Err(err.clone()),
+    }
+}
+
 struct TraceNormalizer {
     provider_home: PathBuf,
     fake_home: PathBuf,
@@ -902,15 +917,29 @@ fn replay_sample_inner(
     runtime_paths
         .ensure_dirs()
         .map_err(|err| format!("creating runtime dirs: {err}"))?;
-    let pricing_cache_path = runtime_paths.shared_pricing_table_path();
-    match prices_json {
-        Some(raw) => seed_replay_pricing_cache_from_json(
-            &pricing_cache_path,
-            raw,
-            "inline replay price book",
-        )?,
-        None => seed_replay_pricing_cache(&pricing_cache_path)?,
-    }
+    let runtime_pricing_path = runtime_paths.shared_pricing_table_path();
+    let pricing_cache_path = match prices_json {
+        Some(raw) => {
+            seed_replay_pricing_cache_from_json(
+                &runtime_pricing_path,
+                raw,
+                "inline replay price book",
+            )?;
+            runtime_pricing_path
+        }
+        None => {
+            let shared = shared_replay_pricing_cache()?;
+            if let Some(parent) = runtime_pricing_path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|err| format!("creating pricing cache parent dir: {err}"))?;
+            }
+            if fs::hard_link(shared, &runtime_pricing_path).is_err() {
+                fs::copy(shared, &runtime_pricing_path)
+                    .map_err(|err| format!("copying shared replay pricing cache: {err}"))?;
+            }
+            shared.to_path_buf()
+        }
+    };
 
     let login_env = provider_login_env(agent, &provider_home, &fake_home);
     let mut trust_login_env = login_env.clone();
