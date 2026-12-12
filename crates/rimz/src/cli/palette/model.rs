@@ -1635,13 +1635,13 @@ impl PaletteState {
         if draft.block.is_some() {
             return None;
         }
-        let action = draft.action?;
+        let mut action = draft.action?;
         if action.effect != Effect::Launch {
             return None;
         }
         let first_request = draft.preview_requests.first()?;
         let selected = self.selected_new_row(&entries)?;
-        let spec = match selected {
+        let mut spec = match selected {
             SelectedNewRow::Team(team) => {
                 let parsed = match TeamDraft::parse(&first_request.query) {
                     TeamDraftParse::Ready(parsed) => parsed,
@@ -1674,6 +1674,17 @@ impl PaletteState {
             }
         };
         let setup = self.launch.ready()?;
+        absolutize_prompt_file_flags(&mut action.args, &setup.root);
+        match &mut spec {
+            PlanSpec::Agent { explain_argv } => {
+                absolutize_prompt_file_flags(explain_argv, &setup.root);
+            }
+            PlanSpec::Team { seats, .. } => {
+                for seat in seats {
+                    absolutize_prompt_file_flags(&mut seat.explain_argv, &setup.root);
+                }
+            }
+        }
         let opener = opener_place(setup, self.current_checkout().as_deref());
         let explain_cwd = resolve_explain_cwd(setup, &opener, &draft.summary);
         let model_label = if draft.summary.effective_model_label.is_empty() {
@@ -5996,6 +6007,41 @@ fn flatten_single_line_paste(raw: &str) -> String {
         .chars()
         .map(|ch| if matches!(ch, '\n' | '\t') { ' ' } else { ch })
         .collect()
+}
+
+fn absolutize_prompt_file_flags(args: &mut [String], root: &Path) {
+    const FLAGS: [&str; 2] = ["--system-prompt-file", "--append-system-prompt-file"];
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--" {
+            break;
+        }
+        if FLAGS.iter().any(|flag| args[i] == *flag) {
+            if let Some(value) = args.get_mut(i + 1)
+                && !value.is_empty()
+                && Path::new(value.as_str()).is_relative()
+            {
+                *value = resolve_cwd_path(Path::new(value.as_str()), root)
+                    .to_string_lossy()
+                    .into_owned();
+            }
+            i += 2;
+            continue;
+        }
+        for flag in FLAGS {
+            if let Some(value) = args[i]
+                .strip_prefix(flag)
+                .and_then(|rest| rest.strip_prefix('='))
+                && !value.is_empty()
+                && Path::new(value).is_relative()
+            {
+                let resolved = resolve_cwd_path(Path::new(value), root);
+                args[i] = format!("{flag}={}", resolved.display());
+                break;
+            }
+        }
+        i += 1;
+    }
 }
 
 fn resolve_explain_cwd(

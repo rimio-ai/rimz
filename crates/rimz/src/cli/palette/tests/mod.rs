@@ -13027,6 +13027,96 @@ fn plan_view_ctrl_o_from_picker_commits_choice_to_query_for_retry_and_failure() 
 }
 
 #[test]
+fn plan_view_absolutizes_relative_prompt_file_flags_against_project_root() {
+    use std::time::Instant;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("main");
+    let feat = dir.path().join("worktrees").join("feat");
+    std::fs::create_dir_all(&root).expect("create root");
+    std::fs::create_dir_all(&feat).expect("create feat");
+
+    let mut setup = setup();
+    setup.root = root.clone();
+    setup.trees = Some(vec![Tree {
+        name: "feat".to_owned(),
+        path: feat.clone(),
+        branch: "feat".to_owned(),
+    }]);
+    let mut state = PaletteState::new(Mode::New, None, "room").with_launch(setup);
+
+    press_text(
+        &mut state,
+        "coder -w feat --system-prompt-file ./task.md --append-system-prompt-file=notes/extra.md --append-system-prompt-file /abs/keep.md -- --system-prompt-file ./after.md",
+    );
+    let t0 = Instant::now();
+    let target = state.open_plan_view(t0).expect("plan target");
+    assert_eq!(target.explain_cwd, feat);
+
+    let expected_task = root.join("task.md").to_string_lossy().into_owned();
+    let expected_extra = root.join("notes/extra.md").to_string_lossy().into_owned();
+    let explain = target.agent_explain_argv().expect("agent explain argv");
+    assert!(
+        explain
+            .windows(2)
+            .any(|pair| pair == ["--system-prompt-file", expected_task.as_str()]),
+        "explain argv must absolutize --system-prompt-file against project root: {explain:?}"
+    );
+    assert!(
+        explain
+            .windows(2)
+            .any(|pair| pair == ["--append-system-prompt-file", expected_extra.as_str()]),
+        "explain argv must absolutize --append-system-prompt-file against project root: {explain:?}"
+    );
+    assert!(
+        explain
+            .windows(2)
+            .any(|pair| pair == ["--append-system-prompt-file", "/abs/keep.md"]),
+        "explain argv must preserve absolute prompt-file paths: {explain:?}"
+    );
+    let passthrough = explain
+        .iter()
+        .position(|arg| arg == "--")
+        .map(|idx| &explain[idx + 1..])
+        .expect("explain passthrough args");
+    assert_eq!(passthrough, ["--system-prompt-file", "./after.md"]);
+
+    let launch_args = target.launch.single_args().expect("launch single args");
+    assert!(
+        launch_args
+            .windows(2)
+            .any(|pair| pair == ["--system-prompt-file", expected_task.as_str()]),
+        "plan launch argv must absolutize --system-prompt-file against project root: {launch_args:?}"
+    );
+    assert!(
+        launch_args
+            .windows(2)
+            .any(|pair| pair == ["--append-system-prompt-file", expected_extra.as_str()]),
+        "plan launch argv must absolutize --append-system-prompt-file against project root: {launch_args:?}"
+    );
+    let launch_passthrough = launch_args
+        .iter()
+        .position(|arg| arg == "--")
+        .map(|idx| &launch_args[idx + 1..])
+        .expect("launch passthrough args");
+    assert_eq!(launch_passthrough, ["--system-prompt-file", "./after.md"]);
+
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.set_query("+coder -w feat --system-prompt-file=-dash.md".to_owned());
+    let dash_target = state.open_plan_view(t0).expect("dash plan target");
+    let expected_dash = format!("--system-prompt-file={}", root.join("-dash.md").display());
+    assert!(
+        dash_target
+            .agent_explain_argv()
+            .expect("dash explain argv")
+            .iter()
+            .any(|arg| arg == &expected_dash),
+        "explain argv must absolutize --flag=value form too: {:?}",
+        dash_target.agent_explain_argv()
+    );
+}
+
+#[test]
 fn plan_view_enter_counts_loaded_plan_as_fresh_and_revalidates_after_30s() {
     use std::time::{Duration, Instant};
 
