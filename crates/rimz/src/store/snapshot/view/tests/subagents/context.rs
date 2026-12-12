@@ -105,7 +105,11 @@ fn with_subagent_context_enriches_matching_children_and_preserves_lifecycle_type
         sub_agent_from_state(child, epoch(), false, 1_800).tokens,
         Some(crate::store::snapshot::SubAgentTokens::Window(12_400))
     );
-    assert_eq!(child.usage.output_tokens, Some(9));
+    assert_eq!(child.usage.output_tokens, None);
+    assert_eq!(
+        child.usage.reading_shape,
+        Some(crate::agents::context::reading::ReadingShapeMarker::Call)
+    );
     assert_eq!(child.usage.context_window, Some(200_000));
     assert_eq!(child.usage.context_capacity, Some(400_000));
     assert_eq!(child.subagent_cost_usd, Some(0.42));

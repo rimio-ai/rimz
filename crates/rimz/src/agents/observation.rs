@@ -520,7 +520,7 @@ pub struct SubagentSpawnInput<'a> {
 /// finished (a completed subagent tool result, a completed/interrupted child
 /// record), and `false` when the evidence records only a spawn
 /// acknowledgement for a child that may still be running.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SpawnedSubagent {
     pub child_agent_id: AgentSessionId,
     pub agent_name: Option<String>,
@@ -532,13 +532,11 @@ pub struct SpawnedSubagent {
     pub interrupted: bool,
 }
 
-/// Durable provider-neutral token and context-window enrichment.
-///
-/// Providers may report any subset. Reduction carries sparse values forward,
-/// keeping published capacity paired with its window, and derives the gauge
-/// from the resolved input-side occupancy and window when no provider supplied
-/// an authoritative percentage.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AgentUsageSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_pct: Option<u8>,
@@ -562,25 +560,214 @@ pub struct AgentUsageSummary {
     pub fresh_input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_shape: Option<super::context::reading::ReadingShapeMarker>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_pct_exact: Option<f64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reading_is_estimate: bool,
 }
 
 impl AgentUsageSummary {
-    /// Current input-side context composition, when a provider reports the
-    /// fresh-input anchor that makes the split meaningful. An all-zero split
-    /// beside a nonzero total is an estimate, not a call composition.
-    pub fn input_context_tokens(&self) -> Option<u64> {
-        let fresh = self.fresh_input_tokens?;
-        let input = self.cache_read_input_tokens.unwrap_or(0)
-            + self.cache_write_input_tokens.unwrap_or(0)
-            + fresh;
-        (input > 0 || !self.total_tokens.is_some_and(|total| total > 0)).then_some(input)
+    pub fn from_reading(reading: super::context::reading::ContextReading) -> Self {
+        let mut usage = Self::default();
+        usage.write_reading(reading);
+        usage
     }
 
-    /// Window occupancy: the input-side call split when known, else the latest
-    /// cumulative token reading. The gauge percentage and the rollup's
-    /// compaction retire rule both measure this.
+    pub fn call_split(&self) -> Option<super::context::reading::CallSplit> {
+        super::context::reading::CallSplit::new(
+            self.fresh_input_tokens,
+            self.cache_write_input_tokens,
+            self.cache_read_input_tokens,
+            self.output_tokens,
+        )
+    }
+
+    fn has_r8_zero_split(&self, call: Option<super::context::reading::CallSplit>) -> bool {
+        call.is_some_and(super::context::reading::CallSplit::is_zero_input)
+            && self.total_tokens.is_some_and(|total| total > 0)
+    }
+
+    pub fn input_context_tokens(&self) -> Option<u64> {
+        let call = self.call_split()?;
+        (!self.has_r8_zero_split(Some(call))).then_some(call.input_tokens())
+    }
+
+    pub fn decode_reading(
+        &self,
+        observed_at: jiff::Timestamp,
+    ) -> super::context::reading::DecodedReading {
+        use super::context::reading::{
+            ContextReading, DecodedReading, Occupancy, OccupancyMeasure, ReadingBasis,
+            ReadingShapeMarker,
+        };
+
+        let raw_call = self.call_split();
+        let r8_estimate = self.has_r8_zero_split(raw_call);
+        let call = (!r8_estimate).then_some(raw_call).flatten();
+        let basis = if self.reading_is_estimate || r8_estimate {
+            ReadingBasis::PostCompactionEstimate
+        } else {
+            ReadingBasis::Measured
+        };
+        let pct = self
+            .context_pct_exact
+            .and_then(Occupancy::percent)
+            .or_else(|| self.context_pct.map(Occupancy::percent_u8));
+        let occ = self.total_tokens.map(Occupancy::tokens).or(pct);
+        match self.reading_shape {
+            Some(ReadingShapeMarker::Call) => DecodedReading {
+                reading: call.map(|call| ContextReading::from_call(call, observed_at)),
+                unpaired_call: None,
+            },
+            Some(ReadingShapeMarker::ProviderAndCall) => {
+                let reading = match (occ, call) {
+                    (Some(occ), Some(call)) => {
+                        Some(ContextReading::provider_and_call(occ, call, observed_at))
+                    }
+                    (Some(occ), None) => Some(ContextReading::occupancy_only_with_basis(
+                        occ,
+                        OccupancyMeasure::ProviderFigure,
+                        observed_at,
+                        basis,
+                    )),
+                    (None, Some(call)) => Some(ContextReading::from_call(call, observed_at)),
+                    (None, None) => None,
+                };
+                DecodedReading {
+                    reading,
+                    unpaired_call: None,
+                }
+            }
+            Some(ReadingShapeMarker::OccupancyCallInput) => DecodedReading {
+                reading: occ.map(|occ| {
+                    ContextReading::occupancy_only_with_basis(
+                        occ,
+                        OccupancyMeasure::CallInput,
+                        observed_at,
+                        basis,
+                    )
+                }),
+                unpaired_call: None,
+            },
+            Some(ReadingShapeMarker::OccupancyProviderFigure) => DecodedReading {
+                reading: occ.map(|occ| {
+                    ContextReading::occupancy_only_with_basis(
+                        occ,
+                        OccupancyMeasure::ProviderFigure,
+                        observed_at,
+                        basis,
+                    )
+                }),
+                unpaired_call: None,
+            },
+            None => match (call, self.total_tokens, pct) {
+                (Some(call), _, _) => DecodedReading {
+                    reading: Some(ContextReading::from_call(call, observed_at)),
+                    unpaired_call: None,
+                },
+                (None, Some(total), _) => DecodedReading {
+                    reading: Some(ContextReading::occupancy_only_with_basis(
+                        Occupancy::tokens(total),
+                        OccupancyMeasure::ProviderFigure,
+                        observed_at,
+                        basis,
+                    )),
+                    unpaired_call: None,
+                },
+                (None, None, Some(pct)) => DecodedReading {
+                    reading: Some(ContextReading::occupancy_only_with_basis(
+                        pct,
+                        OccupancyMeasure::ProviderFigure,
+                        observed_at,
+                        basis,
+                    )),
+                    unpaired_call: None,
+                },
+                (None, None, None) => DecodedReading::default(),
+            },
+        }
+    }
+
+    pub fn reading(&self) -> Option<super::context::reading::ContextReading> {
+        self.decode_reading(jiff::Timestamp::UNIX_EPOCH).reading
+    }
+
+    pub fn clear_reading(&mut self) {
+        self.context_pct = None;
+        self.total_tokens = None;
+        self.cache_read_input_tokens = None;
+        self.cache_write_input_tokens = None;
+        self.fresh_input_tokens = None;
+        self.output_tokens = None;
+        self.reading_shape = None;
+        self.context_pct_exact = None;
+        self.reading_is_estimate = false;
+    }
+
+    pub fn write_reading(&mut self, reading: super::context::reading::ContextReading) {
+        self.write_reading_with_legacy(reading, None, None);
+    }
+
+    pub(crate) fn write_reading_with_legacy(
+        &mut self,
+        reading: super::context::reading::ContextReading,
+        legacy_total_tokens: Option<u64>,
+        legacy_context_pct: Option<u8>,
+    ) {
+        use super::context::reading::ReadingBody;
+
+        self.clear_reading();
+        self.reading_shape = Some(reading.shape_marker());
+        self.reading_is_estimate = reading.is_estimate();
+        match reading.body() {
+            ReadingBody::Call(call) => {
+                self.write_call_fields(call);
+                self.total_tokens = legacy_total_tokens;
+                self.context_pct = legacy_context_pct;
+            }
+            ReadingBody::ProviderAndCall { occupancy, call } => {
+                self.write_call_fields(call);
+                self.write_occupancy_fields(occupancy, legacy_context_pct);
+            }
+            ReadingBody::OccupancyOnly { occupancy, .. } => {
+                self.write_occupancy_fields(occupancy, legacy_context_pct);
+            }
+        }
+    }
+
+    fn write_call_fields(&mut self, call: super::context::reading::CallSplit) {
+        self.fresh_input_tokens = call.raw_fresh_input();
+        self.cache_write_input_tokens = call.raw_cache_write();
+        self.cache_read_input_tokens = call.raw_cache_read();
+        self.output_tokens = call.raw_output();
+    }
+
+    fn write_occupancy_fields(
+        &mut self,
+        occupancy: super::context::reading::Occupancy,
+        legacy_context_pct: Option<u8>,
+    ) {
+        if let Some(tokens) = occupancy.as_tokens() {
+            self.total_tokens = Some(tokens);
+            self.context_pct = legacy_context_pct;
+        } else if let Some(percent) = occupancy.as_percent() {
+            self.context_pct_exact = Some(percent);
+            self.context_pct = occupancy.rounded_percent();
+        }
+    }
+
     pub(crate) fn context_used_tokens(&self) -> Option<u64> {
-        self.input_context_tokens().or(self.total_tokens)
+        self.reading()
+            .and_then(super::context::reading::ContextReading::occupancy_tokens)
+    }
+
+    pub(crate) fn same_provider_facts(&self, other: &Self) -> bool {
+        self.reading() == other.reading()
+            && self.context_window == other.context_window
+            && self.context_capacity == other.context_capacity
+            && self.run_total_tokens == other.run_total_tokens
     }
 
     fn resolved_context_window(&self, default_window: Option<u64>) -> Option<u64> {
@@ -595,34 +782,58 @@ impl AgentUsageSummary {
         })
     }
 
-    /// Carry sparse enrichment forward, replacing capacity beside an incoming
-    /// window. An explicit incoming percentage wins; otherwise derive from the
-    /// merged numerator/window before retaining the prior percentage.
     pub(crate) fn merge(&self, prior: Option<&Self>, default_window: Option<u64>) -> Self {
         let prior = prior.cloned().unwrap_or_default();
-        let mut merged = Self {
-            context_pct: None,
-            context_window: self.context_window.or(prior.context_window),
-            context_capacity: if self.context_window.is_some() {
-                self.context_capacity
-            } else {
-                prior.context_capacity
-            },
-            total_tokens: self.total_tokens.or(prior.total_tokens),
-            run_total_tokens: self.run_total_tokens.or(prior.run_total_tokens),
-            cache_read_input_tokens: self
-                .cache_read_input_tokens
-                .or(prior.cache_read_input_tokens),
-            cache_write_input_tokens: self
-                .cache_write_input_tokens
-                .or(prior.cache_write_input_tokens),
-            fresh_input_tokens: self.fresh_input_tokens.or(prior.fresh_input_tokens),
-            output_tokens: self.output_tokens.or(prior.output_tokens),
+        let (context_window, context_capacity) = if self.context_window.is_some() {
+            (self.context_window, self.context_capacity)
+        } else {
+            (prior.context_window, prior.context_capacity)
         };
-        merged.context_pct = self
-            .context_pct
-            .or_else(|| merged.resolved_context_pct(default_window))
-            .or(prior.context_pct);
+        let run_total_tokens = self.run_total_tokens.or(prior.run_total_tokens);
+        let incoming_has_reading = self.reading().is_some();
+        let mut merged = if incoming_has_reading {
+            Self {
+                context_pct: self.context_pct,
+                context_window,
+                context_capacity,
+                total_tokens: self.total_tokens,
+                run_total_tokens,
+                cache_read_input_tokens: self.cache_read_input_tokens,
+                cache_write_input_tokens: self.cache_write_input_tokens,
+                fresh_input_tokens: self.fresh_input_tokens,
+                output_tokens: self.output_tokens,
+                reading_shape: self.reading_shape,
+                context_pct_exact: self.context_pct_exact,
+                reading_is_estimate: self.reading_is_estimate,
+            }
+        } else {
+            Self {
+                context_pct: None,
+                context_window,
+                context_capacity,
+                total_tokens: prior.total_tokens,
+                run_total_tokens,
+                cache_read_input_tokens: prior.cache_read_input_tokens,
+                cache_write_input_tokens: prior.cache_write_input_tokens,
+                fresh_input_tokens: prior.fresh_input_tokens,
+                output_tokens: prior.output_tokens,
+                reading_shape: prior.reading_shape,
+                context_pct_exact: prior.context_pct_exact,
+                reading_is_estimate: prior.reading_is_estimate,
+            }
+        };
+        merged.context_pct = if incoming_has_reading {
+            self.context_pct
+                .or_else(|| merged.resolved_context_pct(default_window))
+        } else if self.context_window.is_some() {
+            merged
+                .resolved_context_pct(default_window)
+                .or(prior.context_pct)
+        } else {
+            prior
+                .context_pct
+                .or_else(|| merged.resolved_context_pct(default_window))
+        };
         merged
     }
 }

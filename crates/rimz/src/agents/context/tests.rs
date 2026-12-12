@@ -2289,3 +2289,90 @@ fn provider_and_call_drops_all_zero_call_beside_positive_occupancy_for_antigravi
         }
     }
 }
+
+#[test]
+fn legacy_usage_shim_maps_lifecycle_mod_and_local_channels() {
+    use reading::{
+        CallSplit, ContextReading, Occupancy, OccupancyMeasure, ReadingChannel, ReadingShapeMarker,
+        legacy_usage_shim, normalize_usage_with_shim,
+    };
+
+    let t = Timestamp::UNIX_EPOCH;
+    let call = CallSplit::new(Some(1_000), Some(500), Some(4_000), Some(200)).unwrap();
+
+    let mut claude = crate::agents::AgentUsageSummary {
+        total_tokens: Some(5_700),
+        fresh_input_tokens: Some(1_000),
+        cache_read_input_tokens: Some(4_000),
+        cache_write_input_tokens: Some(500),
+        output_tokens: Some(200),
+        ..Default::default()
+    };
+    let claude_reading =
+        normalize_usage_with_shim("claude", ReadingChannel::Lifecycle, &mut claude, t);
+    assert_eq!(claude_reading, Some(ContextReading::from_call(call, t)));
+    assert_eq!(claude.reading_shape, Some(ReadingShapeMarker::Call));
+    assert_eq!(claude.total_tokens, Some(5_700));
+
+    let codex_estimate = crate::agents::AgentUsageSummary {
+        total_tokens: Some(19_359),
+        fresh_input_tokens: Some(0),
+        cache_read_input_tokens: Some(0),
+        cache_write_input_tokens: Some(0),
+        output_tokens: Some(0),
+        ..Default::default()
+    };
+    assert_eq!(
+        legacy_usage_shim("codex", ReadingChannel::Lifecycle, &codex_estimate, t),
+        Some(ContextReading::post_compaction_estimate(
+            Occupancy::tokens(19_359),
+            t,
+        ))
+    );
+
+    let omp = crate::agents::AgentUsageSummary {
+        total_tokens: Some(9_000),
+        fresh_input_tokens: Some(1_000),
+        cache_read_input_tokens: Some(4_000),
+        cache_write_input_tokens: Some(500),
+        output_tokens: Some(200),
+        ..Default::default()
+    };
+    assert_eq!(
+        legacy_usage_shim("omp", ReadingChannel::Lifecycle, &omp, t),
+        Some(ContextReading::provider_and_call(
+            Occupancy::tokens(9_000),
+            call,
+            t,
+        ))
+    );
+
+    let mut kiro_local = crate::agents::AgentUsageSummary {
+        context_pct: Some(18),
+        ..Default::default()
+    };
+    assert_eq!(
+        normalize_usage_with_shim("kiro", ReadingChannel::Local, &mut kiro_local, t),
+        Some(ContextReading::occupancy_only(
+            Occupancy::percent_u8(18),
+            OccupancyMeasure::ProviderFigure,
+            t,
+        ))
+    );
+    assert_eq!(
+        kiro_local.reading_shape,
+        Some(ReadingShapeMarker::OccupancyProviderFigure)
+    );
+
+    let mut copilot_child = crate::agents::AgentUsageSummary {
+        run_total_tokens: Some(22_116),
+        total_tokens: Some(999),
+        ..Default::default()
+    };
+    assert_eq!(
+        normalize_usage_with_shim("copilot", ReadingChannel::Lifecycle, &mut copilot_child, t),
+        None
+    );
+    assert_eq!(copilot_child.run_total_tokens, Some(22_116));
+    assert_eq!(copilot_child.total_tokens, None);
+}

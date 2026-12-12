@@ -812,7 +812,15 @@ impl SidebarSnapshot {
                 agent.subagent_description = context.description;
                 agent.subagent_cost_usd = context.cost_usd;
                 agent.subagent_started_at = context.started_at;
-                if let Some(usage) = context.usage {
+                if let Some(mut usage) = context.usage {
+                    if usage.reading_shape.is_none() {
+                        crate::agents::context::reading::normalize_usage_with_shim(
+                            agent.kind.as_str(),
+                            crate::agents::context::reading::ReadingChannel::Mod,
+                            &mut usage,
+                            context.observed_at,
+                        );
+                    }
                     agent.usage = agent.usage.merge(Some(&usage), None);
                 }
             }

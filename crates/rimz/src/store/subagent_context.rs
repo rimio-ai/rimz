@@ -108,7 +108,16 @@ pub fn write_observations(
                     book_fingerprint.as_deref(),
                 )
                 .or_else(|| prior_cursor.cloned());
-            (observation.context.with_cursor(cursor.as_ref()), cursor)
+            let mut context = observation.context.with_cursor(cursor.as_ref());
+            if let Some(usage) = context.usage.as_mut() {
+                crate::agents::context::reading::normalize_usage_with_shim(
+                    agent.spec().kind,
+                    crate::agents::context::reading::ReadingChannel::Mod,
+                    usage,
+                    context.observed_at,
+                );
+            }
+            (context, cursor)
         })?;
     }
     Ok(())
@@ -419,6 +428,10 @@ mod tests {
                 .as_ref()
                 .and_then(|u| u.fresh_input_tokens),
             Some(1000)
+        );
+        assert_eq!(
+            first.context.usage.as_ref().and_then(|u| u.reading_shape),
+            Some(crate::agents::context::reading::ReadingShapeMarker::Call)
         );
         assert!(first.usage_cursor.is_some());
 

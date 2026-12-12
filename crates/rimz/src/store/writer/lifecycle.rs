@@ -510,6 +510,12 @@ fn stage_lifecycle_events(
     };
     let primary_event_id = if append_primary {
         let mut observation = event::observation_for_event(intent.observation);
+        crate::agents::context::reading::normalize_usage_with_shim(
+            intent.agent_kind.as_str(),
+            crate::agents::context::reading::ReadingChannel::Lifecycle,
+            &mut observation.usage,
+            jiff::Timestamp::UNIX_EPOCH,
+        );
         if !stale {
             // Stated weak spot: a close applied late carries whatever the
             // sidecar holds at append time, with no timestamp check dating
@@ -764,6 +770,12 @@ fn derive_lifecycle_events(
             observation.task = child.role.clone().or_else(|| child.prompt.clone());
             observation.prompt = crate::agents::SanitizedPrompt::new(child.prompt.as_deref());
             observation.usage = child.usage.clone();
+            crate::agents::context::reading::normalize_usage_with_shim(
+                intent.agent_kind.as_str(),
+                crate::agents::context::reading::ReadingChannel::Lifecycle,
+                &mut observation.usage,
+                jiff::Timestamp::UNIX_EPOCH,
+            );
             observation.pane_id = parent_pane.clone();
             #[cfg(test)]
             let staged_before = staged.len();
@@ -996,6 +1008,12 @@ fn append_adoption(
         return;
     }
     observation.signal = signal;
+    crate::agents::context::reading::normalize_usage_with_shim(
+        intent.agent_kind.as_str(),
+        crate::agents::context::reading::ReadingChannel::Lifecycle,
+        &mut observation.usage,
+        jiff::Timestamp::UNIX_EPOCH,
+    );
     let parent = agents.find(&intent.agent_kind, parent_id);
     observation.launch.login = parent.map_or_else(|| login.cloned(), |parent| parent.login.clone());
     // A native child the adoption creates or adopts belongs to its parent's lane.
@@ -1103,10 +1121,8 @@ fn append_reconciliation(
         .model
         .as_ref()
         .is_some_and(|model| child_state.model.as_ref() != Some(model));
-    let mut merged_usage = observation.usage.merge(Some(&child_state.usage), None);
-    // A recomputed gauge percentage is not new provider token metadata.
-    merged_usage.context_pct = child_state.usage.context_pct;
-    let tokens_changed = merged_usage != child_state.usage;
+    let merged_usage = observation.usage.merge(Some(&child_state.usage), None);
+    let tokens_changed = !merged_usage.same_provider_facts(&child_state.usage);
     // Provider-settled truth (or an unparked parent turn end while the parent
     // transcript still names the child) closes a child the rollup still holds
     // open or carrying background shells/scripts, even when the provider has no

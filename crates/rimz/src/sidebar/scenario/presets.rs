@@ -2297,6 +2297,7 @@ fn agent_row(spec: AgentRowSpec<'_>, now: jiff::Timestamp) -> SidebarRow {
             cache_write_input_tokens: split.map(|tokens| tokens.1),
             fresh_input_tokens: split.map(|tokens| tokens.2),
             output_tokens: split.map(|tokens| tokens.3),
+            ..crate::agents::AgentUsageSummary::default()
         },
         context_severity: context_pct.map(|pct| {
             crate::agents::ContextSeverity::classify(
