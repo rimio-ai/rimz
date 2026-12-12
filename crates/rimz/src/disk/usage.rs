@@ -296,27 +296,31 @@ fn measure_under(
     });
     let roots = roots
         .iter()
-        .map(|(kind, path)| StorageRoot {
-            kind: *kind,
-            path: path.clone(),
-            present: path.exists(),
-            bytes: measure_root(path, &mut |path, meta, usage| {
+        .map(|(kind, path)| {
+            let measured = measure_root(path, &mut |path, meta, usage| {
                 if *kind == StorageKind::Home
                     && let Some(room) = &mut room
                 {
                     room.record(path, meta, usage);
                 }
-            }),
+            });
+            StorageRoot {
+                kind: *kind,
+                path: path.clone(),
+                present: measured.is_some(),
+                bytes: measured.unwrap_or(0),
+            }
         })
         .collect();
     RuntimeStorage { roots, room }
 }
 
-fn measure_root(path: &Path, visit: &mut impl FnMut(&Path, &fs::Metadata, &TreeUsage)) -> u64 {
-    let Ok(meta) = fs::metadata(path) else {
-        return 0;
-    };
-    walk_entry(path, meta, &mut HashSet::new(), &fs::Metadata::len, visit).bytes
+fn measure_root(
+    path: &Path,
+    visit: &mut impl FnMut(&Path, &fs::Metadata, &TreeUsage),
+) -> Option<u64> {
+    let meta = fs::metadata(path).ok()?;
+    Some(walk_entry(path, meta, &mut HashSet::new(), &fs::Metadata::len, visit).bytes)
 }
 
 #[cfg(test)]
@@ -735,5 +739,41 @@ mod tests {
             total >= payload_len as u64,
             "expected deep walk to include {payload_len}-byte leaf, got {total}"
         );
+    }
+
+    #[test]
+    fn measure_under_keeps_present_consistent_with_bytes_under_churn() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let temp = tempdir().unwrap();
+        let target = temp.path().join("target");
+        let staged = temp.path().join("staged");
+        let done = Arc::new(AtomicBool::new(false));
+        let worker_done = done.clone();
+        let worker_target = target.clone();
+        let worker_staged = staged.clone();
+        let worker = std::thread::spawn(move || {
+            while !worker_done.load(Ordering::Relaxed) {
+                let _ = fs::write(&worker_staged, vec![1_u8; 100]);
+                let _ = fs::rename(&worker_staged, &worker_target);
+                let _ = fs::remove_file(&worker_target);
+            }
+        });
+
+        let mut mismatch = None;
+        for _ in 0..3000 {
+            let measured = measure_under(&[(StorageKind::Home, target.clone())], None);
+            let root = &measured.roots[0];
+            if root.present != (root.bytes == 100) {
+                mismatch = Some((root.present, root.bytes));
+                break;
+            }
+        }
+        done.store(true, Ordering::Relaxed);
+        worker.join().unwrap();
+        assert_eq!(mismatch, None, "present disagreed with bytes: {mismatch:?}");
     }
 }
