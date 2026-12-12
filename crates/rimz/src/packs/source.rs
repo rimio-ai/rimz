@@ -20,7 +20,6 @@ pub(super) fn parse(value: &str) -> Result<GitSource> {
         || OFFICIAL
             .iter()
             .any(|(name, _)| value.split(['/', '@', '#']).next() == Some(*name));
-    // A shorthand names its pack after a `/`; a `#` there is the URL spelling misapplied.
     if shorthand && let Some((rest, pack)) = value.rsplit_once('#') {
         let fix = match rest.split_once('@') {
             Some((location, reference)) => format!("{location}/{pack}@{reference}"),
@@ -35,7 +34,6 @@ pub(super) fn parse(value: &str) -> Result<GitSource> {
             invalid()
         });
     }
-    // Outside the shorthands, the last `#` selects a pack and the ref keeps its place before it.
     let (value, selector) = match value.rfind('#') {
         Some(hash) => {
             let selector = &value[hash + 1..];
@@ -181,8 +179,6 @@ impl GitSource {
         self.spelling_at(None)
     }
 
-    /// The reinstall spelling with `reference` placed where the grammar reads it: after the
-    /// source and before a URL's pack selector.
     pub(super) fn spelling_at(&self, reference: Option<&str>) -> String {
         let mut spelling = self.official().map(str::to_owned).unwrap_or_else(|| {
             url::Url::parse(&self.url)

@@ -363,8 +363,6 @@ fn cross_source_requirements_move_a_following_source_only_when_the_pack_is_absen
     }
     git(&other, &["add", "."]);
     git(&other, &["commit", "-m", "add extra"]);
-    // `two` joins and is visited at the installed commit before the sibling `b` moves the
-    // source for `extra`, and `two`'s new requirement is resolved at the commit it moved to.
     let source = repository(
         &temp.path().join("repo"),
         &[
@@ -386,7 +384,8 @@ fn cross_source_requirements_move_a_following_source_only_when_the_pack_is_absen
             .iter()
             .map(|pack| pack.name.as_str())
             .collect::<Vec<_>>(),
-        ["one", "two", "extra", "last"]
+        ["one", "two", "extra", "last"],
+        "a source moved for a later requirement must revisit earlier packs at the new commit"
     );
     assert_eq!(Record::read(&home).unwrap(), before);
 }

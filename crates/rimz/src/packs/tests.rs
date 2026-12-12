@@ -291,6 +291,12 @@ fn resolve_checks_rimz_requirements_without_withholding_packs() {
             Some("v1"),
             "pinned at v1; follow updates again with `rimz packs install crew/crew`".into(),
         ),
+        (
+            Some("https://example.test/with\0nul"),
+            Some("v1"),
+            "pinned at v1; follow updates again with `rimz packs install https://example.test/with\0nul#crew`"
+                .into(),
+        ),
     ];
     let remedies: Vec<_> = remedies
         .iter()
