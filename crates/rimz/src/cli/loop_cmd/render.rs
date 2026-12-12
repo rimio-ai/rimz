@@ -846,7 +846,11 @@ fn write_empty_history(
             shape.trigger().as_ref().map(|parsed| &parsed.trigger),
             Ok(schedule::Trigger::Schedule(_))
         ) {
-            return writeln!(out, "no runs recorded; try `rimz loop fire {name}`");
+            return writeln!(
+                out,
+                "no runs recorded; try `rimz loop fire {}`",
+                rimz::packs::one_line(name)
+            );
         }
     }
     writeln!(out, "no runs recorded")
@@ -943,7 +947,11 @@ fn render_show(out: &mut impl Write, view: &ShowView, runs: usize) -> Result<()>
         )?;
     }
     if view.in_progress.as_ref().is_some_and(InProgress::executing) || offers_stop(&view.launches) {
-        writeln!(out, "  stop with `rimz loop stop {}`", view.name)?;
+        writeln!(
+            out,
+            "  stop with `rimz loop stop {}`",
+            rimz::packs::one_line(&view.name)
+        )?;
     }
     if let Ok(parsed) = view.timing.parsed()
         && matches!(parsed.trigger, schedule::Trigger::Condition { .. })
@@ -1343,6 +1351,17 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
     };
     let entry = task.entry();
     let root = entry.resolved_root();
+    if matches!(task.source(), TaskSource::Project { .. }) {
+        for notice in rimz::config::project_key_notices(&root) {
+            if notice.task_name() == Some(args.name.as_str()) {
+                writeln!(
+                    ui::err(),
+                    "{} {notice}",
+                    ui::paint(ui::palette::warn().bold(), "warning:")
+                )?;
+            }
+        }
+    }
     if !args.json {
         write_show_room(&root, caller.as_deref())?;
     }
@@ -2588,7 +2607,12 @@ fn write_show_headline(
         schedule::TaskKind::OneOff => "one-off",
         schedule::TaskKind::WakeUp => "wake-up",
     };
-    write!(out, "{} · {kind}", ui::paint(ui::palette::header(), name),)?;
+    let display_name = rimz::packs::one_line(name);
+    write!(
+        out,
+        "{} · {kind}",
+        ui::paint(ui::palette::header(), &display_name),
+    )?;
     if let Some(worktree) = list::worktree_name(entry, &entry.run_dir()) {
         write!(out, " · worktree {worktree}")?;
     }
@@ -2600,7 +2624,10 @@ fn write_show_headline(
             }
             _ => Some(parsed.describe()),
         },
-        Err(err) => Some(format!("invalid: {err}")),
+        Err(err) => Some(format!(
+            "invalid: {}",
+            rimz::packs::one_line(&err.to_string())
+        )),
     };
     if let Some(trigger) = trigger {
         write!(
@@ -2623,16 +2650,15 @@ fn write_show_headline(
         )?,
         schedule::TaskTimingState::Disabled(DisabledReason::NotEnabledHere) => write!(
             out,
-            " · disabled — enable here with `rimz loop enable {}`",
-            name
+            " · disabled — enable here with `rimz loop enable {display_name}`",
         )?,
-        schedule::TaskTimingState::Disabled(DisabledReason::Manual) => {
-            write!(out, " · disabled — enable with `rimz loop enable {name}`")?
-        }
+        schedule::TaskTimingState::Disabled(DisabledReason::Manual) => write!(
+            out,
+            " · disabled — enable with `rimz loop enable {display_name}`"
+        )?,
         schedule::TaskTimingState::Disabled(DisabledReason::Strikes(strikes)) => write!(
             out,
-            " · disabled after {strikes} strikes — enable with `rimz loop enable {}`",
-            name
+            " · disabled after {strikes} strikes — enable with `rimz loop enable {display_name}`",
         )?,
         schedule::TaskTimingState::Paused(until) => {
             write!(out, " · paused, resumes {}", pause_until_text(until, now))?
@@ -2721,7 +2747,9 @@ fn write_show_facts(out: &mut impl Write, view: &ShowView) -> std::io::Result<()
     let action_text = shape.action().map_or_else(
         |error| match error {
             // A refused row's headline states the refusal, so its action names none.
-            schedule::TaskActionErr::OverlapField { .. } => format!("<invalid> · {error}"),
+            schedule::TaskActionErr::OverlapField { .. } => {
+                format!("<invalid> · {}", rimz::packs::one_line(&error.to_string()))
+            }
             _ => "<invalid>".to_owned(),
         },
         |action| list::action(action.kind(), &action.subject(), Some(entry), view.you),

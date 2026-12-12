@@ -1038,7 +1038,9 @@ impl TaskTiming {
             (Ok(_), Some(_)) => None,
             (Ok(_), None) | (Err(_), _) => None,
         };
-        let state = if let Some(state) = source.blocked_state() {
+        let state = if matches!(parsed, Err(ScheduleErr::Refused(_))) {
+            TaskTimingState::Invalid
+        } else if let Some(state) = source.blocked_state() {
             TaskTimingState::Blocked(state)
         } else {
             match arm_state {

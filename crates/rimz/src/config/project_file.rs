@@ -184,6 +184,8 @@ pub struct ProjectKeyNotice {
     key: String,
     message: String,
     fix: &'static str,
+    #[serde(skip)]
+    task: Option<String>,
 }
 
 impl ProjectKeyNotice {
@@ -198,6 +200,10 @@ impl ProjectKeyNotice {
 
     pub fn fix(&self) -> &'static str {
         self.fix
+    }
+
+    pub fn task_name(&self) -> Option<&str> {
+        self.task.as_deref()
     }
 }
 
@@ -285,6 +291,7 @@ pub fn project_key_notices(project_root: &Path) -> Vec<ProjectKeyNotice> {
                     ),
                     key,
                     fix: "remove the old TOML row from .rimz/config.toml",
+                    task: None,
                 },
             ));
         }
@@ -310,6 +317,7 @@ pub fn project_key_notices(project_root: &Path) -> Vec<ProjectKeyNotice> {
                         message: format!("project config ignores machine-state key `{key}`"),
                         key,
                         fix,
+                        task: Some(name.clone()),
                     },
                 ));
             }
@@ -391,7 +399,12 @@ fn notice(doc: &toml::Value, path: &[Segment]) -> ProjectKeyNotice {
             "remove or rename it",
         )
     };
-    ProjectKeyNotice { key, message, fix }
+    ProjectKeyNotice {
+        key,
+        message,
+        fix,
+        task: None,
+    }
 }
 
 fn removed_key_fix(path: &[Segment]) -> Option<&'static str> {

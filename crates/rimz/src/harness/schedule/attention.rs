@@ -26,8 +26,8 @@ use super::catalog::{LoadedTask, TaskCatalog};
 use super::run_log::{LoopRunStats, RunPolarity};
 use super::task_record::{self, FireMark, TaskRecords};
 use super::{
-    ParsedTrigger, TaskActionKind, TaskKind, TaskTiming, TaskTimingState, Trigger, fire, run_lock,
-    signal, strikes,
+    ParsedTrigger, ScheduleErr, TaskActionKind, TaskKind, TaskTiming, TaskTimingState, Trigger,
+    fire, run_lock, signal, strikes,
 };
 
 #[cfg(test)]
@@ -109,9 +109,9 @@ pub struct TaskFacts<'a> {
 }
 
 /// The cause that needs you and its reason, by priority: a hold that needs a fix, an
-/// unfired task's gone checkout, a blocked project, an invalid row, strikes, failing, a
-/// waiting one-off's pull request closed without merging, a live condition key whose
-/// checkout has no supported forge, a lost watcher.
+/// unfired task's gone checkout, a refused row, a blocked project, an invalid trigger
+/// or action, strikes, failing, a waiting one-off's pull request closed without merging,
+/// a live condition key whose checkout has no supported forge, a lost watcher.
 pub fn decide(facts: &Facts<'_>) -> Option<(Attention, String)> {
     if let Some(hold) = facts
         .holds
@@ -131,6 +131,9 @@ pub fn decide(facts: &Facts<'_>) -> Option<(Attention, String)> {
             Attention::CheckoutGone,
             format!("checkout {} is gone", checkout_name(dir)),
         ));
+    }
+    if let Err(error @ ScheduleErr::Refused(_)) = task.trigger() {
+        return Some((Attention::Invalid, format!("invalid: {error}")));
     }
     if let Some(state) = task.source().blocked_state() {
         return Some((

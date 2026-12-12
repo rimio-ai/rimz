@@ -53,9 +53,9 @@ pub(super) fn write(
                     .map(|row| {
                         format!(
                             "{} ({}) {}",
-                            row.name,
+                            rimz::packs::one_line(&row.name),
                             ui::home_relative(&room.root.to_string_lossy()),
-                            row.reason
+                            rimz::packs::one_line(&row.reason)
                         )
                     })
             })
@@ -93,7 +93,11 @@ fn heading(out: &mut impl Write, room: &Room, now: Timestamp, timer: bool) -> Re
             .filter_map(|row| row.next_at.map(|next| (row, next)))
             .min_by_key(|(_, next)| *next)
     {
-        parts.push(format!("next: {} {}", row.name, ui::rel_until(next, now)));
+        parts.push(format!(
+            "next: {} {}",
+            rimz::packs::one_line(&row.name),
+            ui::rel_until(next, now)
+        ));
     }
     if room.spend_today_usd > 0.0 {
         parts.push(format!("${:.2} spent today", room.spend_today_usd));
@@ -137,7 +141,7 @@ fn needs_you(
         .iter()
         .map(|row| {
             let mut cells = name_cells(row, worktree);
-            cells.extend([row.head.clone(), row.reason.clone()]);
+            cells.extend([row.head.clone(), rimz::packs::one_line(&row.reason)]);
             let continuation = if !row.capacity.is_empty() {
                 [row.continuation.as_str(), &row.state_text(now)]
                     .into_iter()
@@ -214,7 +218,12 @@ fn needs_you(
     for (attention, names) in hints {
         let command = match attention {
             Attention::CheckoutGone | Attention::PrClosed | Attention::Lost => {
-                format!("{rimz} loop remove {}", names.join(" "))
+                let names = names
+                    .iter()
+                    .map(|name| rimz::packs::one_line(name))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("{rimz} loop remove {names}")
             }
             Attention::Strikes
             | Attention::Failing
@@ -222,7 +231,7 @@ fn needs_you(
             | Attention::Invalid
             | Attention::Parked => names
                 .iter()
-                .map(|name| format!("{rimz} loop show {name}"))
+                .map(|name| format!("{rimz} loop show {}", rimz::packs::one_line(name)))
                 .collect::<Vec<_>>()
                 .join(" · "),
             Attention::Blocked => format!("{rimz} trust grant"),
@@ -270,7 +279,7 @@ fn held_rows(
         table = table.max_width(width);
     }
     for (row, start) in starts {
-        let mut cells = vec![ui::cell(&row.name)];
+        let mut cells = vec![ui::cell(rimz::packs::one_line(&row.name))];
         if worktree {
             cells.push(ui::cell(held_worktree(row, start)));
         }
@@ -355,7 +364,7 @@ fn worktree_text(row: &TaskRow) -> String {
 }
 
 fn name_cells(row: &TaskRow, worktree: bool) -> Vec<String> {
-    let mut cells = vec![row.name.clone()];
+    let mut cells = vec![rimz::packs::one_line(&row.name)];
     if worktree {
         cells.push(worktree_text(row));
     }
@@ -571,7 +580,7 @@ fn done_rows(
     let cells = rows
         .into_iter()
         .map(|(name, checkout, fired, style, _)| {
-            let mut cells = vec![name.to_owned()];
+            let mut cells = vec![rimz::packs::one_line(name)];
             if worktree {
                 cells.push(checkout.unwrap_or_default());
             }

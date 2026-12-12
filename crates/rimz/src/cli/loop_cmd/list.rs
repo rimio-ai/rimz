@@ -81,6 +81,27 @@ pub(super) fn run(args: ListArgs, globals: &GlobalFlags) -> Result<()> {
         .iter()
         .filter(|room| all || room.here)
         .collect::<Vec<_>>();
+    for room in &rooms {
+        for notice in rimz::config::project_key_notices(&room.root) {
+            if notice.task_name().is_none() {
+                continue;
+            }
+            if room.here {
+                writeln!(
+                    ui::err(),
+                    "{} {notice}",
+                    ui::paint(ui::palette::warn().bold(), "warning:")
+                )?;
+            } else {
+                writeln!(
+                    ui::err(),
+                    "{} {}: {notice}",
+                    ui::paint(ui::palette::warn().bold(), "warning:"),
+                    ui::home_relative(&room.root.to_string_lossy())
+                )?;
+            }
+        }
+    }
     if args.json {
         return ui::json(&serde_json::json!({"rooms": rooms}));
     }
