@@ -109,7 +109,21 @@ fn load_installed(agents_home: &Path) -> Result<crate::packs::InstalledWorkflows
 }
 
 fn resolve_installed_name(name: &str, project_root: &Path) -> Result<Option<ResolvedName>> {
-    let repo = crate::trust::repo_workflows(project_root)?;
+    resolve_installed_name_with_roots(
+        name,
+        project_root,
+        &paths::rimz_home(),
+        &paths::agents_home(),
+    )
+}
+
+fn resolve_installed_name_with_roots(
+    name: &str,
+    project_root: &Path,
+    config_root: &Path,
+    agents_home: &Path,
+) -> Result<Option<ResolvedName>> {
+    let repo = crate::trust::repo_workflows_with_roots(project_root, config_root)?;
     let refused_link = repo.refused.get(name);
     if repo.state == crate::trust::TrustState::Trusted {
         if let Some(reason) = refused_link {
@@ -133,7 +147,7 @@ fn resolve_installed_name(name: &str, project_root: &Path) -> Result<Option<Reso
     } else {
         None
     };
-    let installed = load_installed(&paths::agents_home())?;
+    let installed = load_installed(agents_home)?;
     let found = installed
         .find(name)
         .map_err(|conflict| anyhow!("{conflict}"))?;
@@ -263,8 +277,16 @@ fn machine_catalog_row(
 /// packs), in name order, with its origin, held state, and parsed `meta` (or why its script or
 /// claim could not be read). Runs no script, and never reads a held repository copy's script.
 pub fn catalog(project_root: &Path) -> Result<Vec<CatalogEntry>> {
-    let repo = crate::trust::repo_workflows(project_root)?;
-    let installed = load_installed(&paths::agents_home())?;
+    catalog_with_roots(project_root, &paths::rimz_home(), &paths::agents_home())
+}
+
+fn catalog_with_roots(
+    project_root: &Path,
+    config_root: &Path,
+    agents_home: &Path,
+) -> Result<Vec<CatalogEntry>> {
+    let repo = crate::trust::repo_workflows_with_roots(project_root, config_root)?;
+    let installed = load_installed(agents_home)?;
     let machine: BTreeMap<&str, (&crate::packs::ClaimResolution, Vec<&crate::packs::PackName>)> =
         installed
             .entries()
@@ -896,5 +918,111 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_repo_workflow_refuses_by_name_while_home_and_regranted_sibling_resolve() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let script = |name: &str, desc: &str| {
+            format!(
+                "export const meta = {{ name: {name:?}, description: {desc:?} }};\n\
+                 export default async function () {{ return {name:?}; }}\n"
+            )
+        };
+
+        let home_only_dir = home.path().join("workflows/home_only");
+        let home_ship_dir = home.path().join("workflows/ship");
+        std::fs::create_dir_all(&home_only_dir).unwrap();
+        std::fs::create_dir_all(&home_ship_dir).unwrap();
+        std::fs::write(
+            home_only_dir.join("workflow.js"),
+            script("home_only", "Home workflow"),
+        )
+        .unwrap();
+        std::fs::write(
+            home_ship_dir.join("workflow.js"),
+            script("home_ship", "Home ship fallback"),
+        )
+        .unwrap();
+
+        let repo_ship_dir = project.path().join(".rimz/workflows/ship");
+        let repo_sibling_dir = project.path().join(".rimz/workflows/sibling");
+        std::fs::create_dir_all(&repo_ship_dir).unwrap();
+        std::fs::create_dir_all(&repo_sibling_dir).unwrap();
+        let ship_script = repo_ship_dir.join("workflow.js");
+        std::fs::write(&ship_script, script("repo_ship", "Repo ship")).unwrap();
+        std::fs::write(
+            repo_sibling_dir.join("workflow.js"),
+            script("repo_sibling", "Repo sibling"),
+        )
+        .unwrap();
+
+        crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+
+        std::fs::remove_file(&ship_script).unwrap();
+        std::os::unix::fs::symlink("workflow.js", &ship_script).unwrap();
+
+        let resolved_home = resolve_installed_name_with_roots(
+            "home_only",
+            project.path(),
+            home.path(),
+            home.path(),
+        )
+        .expect("home workflow resolves while repo workflow file is unreadable")
+        .expect("home_only exists");
+        assert!(!resolved_home.from_repo);
+        assert!(resolved_home.held_repo.is_none());
+
+        let fallback_ship =
+            resolve_installed_name_with_roots("ship", project.path(), home.path(), home.path())
+                .expect("home fallback resolves while repo is stale")
+                .expect("home ship exists");
+        assert!(!fallback_ship.from_repo);
+        assert!(matches!(
+            fallback_ship.held_repo,
+            Some((crate::trust::TrustState::Stale, FallbackSource::Home))
+        ));
+
+        crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+
+        let err =
+            resolve_installed_name_with_roots("ship", project.path(), home.path(), home.path())
+                .err()
+                .expect("withheld workflow must refuse by name once re-granted");
+        let err_text = err.to_string();
+        assert!(
+            err_text.contains("ship") && err_text.contains(&repo_ship_dir.display().to_string()),
+            "{err_text}"
+        );
+
+        let resolved_sibling =
+            resolve_installed_name_with_roots("sibling", project.path(), home.path(), home.path())
+                .expect("sibling repo workflow resolves once re-granted")
+                .expect("sibling exists");
+        assert!(resolved_sibling.from_repo);
+        assert_eq!(resolved_sibling.dir, repo_sibling_dir);
+
+        let entries =
+            catalog_with_roots(project.path(), home.path(), home.path()).expect("catalog loads");
+        let ship_row = entries
+            .iter()
+            .find(|entry| entry.name == "ship")
+            .expect("ship catalog row");
+        assert!(matches!(ship_row.origin, CatalogOrigin::Repo { .. }));
+        assert!(matches!(
+            &ship_row.status,
+            CatalogStatus::Error { error } if error.contains(&repo_ship_dir.display().to_string())
+        ));
+        let sibling_row = entries
+            .iter()
+            .find(|entry| entry.name == "sibling")
+            .expect("sibling catalog row");
+        assert!(matches!(sibling_row.origin, CatalogOrigin::Repo { .. }));
+        assert!(
+            matches!(sibling_row.status, CatalogStatus::Loaded { .. }),
+            "{sibling_row:?}"
+        );
     }
 }

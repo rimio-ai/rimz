@@ -931,3 +931,62 @@ fn judgment_attributes_broken_repo_workflow_definition_when_path_contains_colon_
         judgment.skipped
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn judgment_reports_unreadable_repo_definition_and_workflow_paths_across_trust_states() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let ship_dir = project.path().join(".rimz/workflows/ship");
+    std::fs::create_dir_all(&ship_dir).unwrap();
+    std::os::unix::fs::symlink("workflow.js", ship_dir.join("workflow.js")).unwrap();
+
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let workspace = crate::WorkspaceResolver::resolve(project.path(), None).unwrap();
+    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
+    let wf_setting = ship_dir.display().to_string();
+
+    let untrusted = judge_with_config_root(
+        &machine,
+        &workspace,
+        home.path(),
+        MuxName::Tmux,
+        &admission,
+        false,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        untrusted
+            .skipped
+            .iter()
+            .filter(|entry| entry.setting == wf_setting && entry.message.contains("ship"))
+            .count(),
+        1,
+        "{:?}",
+        untrusted.skipped
+    );
+
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let trusted = judge_with_config_root(
+        &machine,
+        &workspace,
+        home.path(),
+        MuxName::Tmux,
+        &admission,
+        false,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        trusted
+            .skipped
+            .iter()
+            .filter(|entry| entry.setting == wf_setting && entry.message.contains("ship"))
+            .count(),
+        1,
+        "{:?}",
+        trusted.skipped
+    );
+}

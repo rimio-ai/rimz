@@ -11933,8 +11933,8 @@ fn repo_definition_files_lists_four_namespaces_with_reserved_skips_and_home_excl
         .iter()
         .map(|entry| match entry {
             RepoDefinitionEntry::File { kind, relative, .. } => (*kind, relative.clone()),
-            RepoDefinitionEntry::Refused { .. } => {
-                panic!("unexpected refused entry: {entry:?}")
+            RepoDefinitionEntry::Refused { .. } | RepoDefinitionEntry::Unreadable { .. } => {
+                panic!("unexpected refused or unreadable entry: {entry:?}")
             }
         })
         .collect();
@@ -12046,6 +12046,9 @@ fn repo_definition_files_contains_symlinks_to_dot_rimz_without_reading_outside_t
             } => {
                 assert!(!reason.is_empty(), "{relative}");
                 refused.push((kind, is_file, relative, symlink_target));
+            }
+            RepoDefinitionEntry::Unreadable { .. } => {
+                panic!("unexpected unreadable entry: {entry:?}")
             }
         }
     }

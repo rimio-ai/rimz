@@ -1188,7 +1188,7 @@ pub(super) fn collect_plugins() -> Vec<PluginRow> {
 pub(super) fn collect_trust(ws: &rimz::ResolvedWorkspace) -> Probe<Trust> {
     match trust::status(&ws.project_root) {
         Ok(report) => {
-            let (definition_errors, workflow_definition_errors) =
+            let (mut definition_errors, mut workflow_definition_errors) =
                 if report.state == trust::TrustState::Trusted {
                     let machine = rimz::config::MachineConfig::load_lenient();
                     match rimz::config::effective::load(&machine, &ws.project_root) {
@@ -1238,6 +1238,34 @@ pub(super) fn collect_trust(ws: &rimz::ResolvedWorkspace) -> Probe<Trust> {
                 } else {
                     (Vec::new(), Vec::new())
                 };
+            for file in &report.unreadable_files {
+                let display = file
+                    .path
+                    .strip_prefix(&ws.project_root)
+                    .unwrap_or(&file.path)
+                    .display()
+                    .to_string();
+                let rel = rimz::packs::one_line(&display);
+                if file.workflow.is_some() {
+                    if !workflow_definition_errors
+                        .iter()
+                        .any(|existing| existing.path == rel)
+                    {
+                        workflow_definition_errors.push(super::model::WorkflowDefinitionError {
+                            path: rel,
+                            message: file.reason_message(),
+                        });
+                    }
+                } else if !definition_errors
+                    .iter()
+                    .any(|existing| existing.path.as_deref() == Some(rel.as_str()))
+                {
+                    definition_errors.push(super::model::ProjectDefinitionError {
+                        path: Some(rel),
+                        detail: rimz::packs::one_line(&file.to_string()),
+                    });
+                }
+            }
             Probe::Ready(Trust {
                 state: report.state,
                 granted_at: report.granted_at.map(|at| at.to_string()),

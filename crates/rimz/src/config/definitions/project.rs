@@ -107,6 +107,12 @@ pub(in crate::config) fn probe_repo_claimed_names(
                 is_file,
                 path,
                 ..
+            }
+            | RepoDefinitionEntry::Unreadable {
+                kind,
+                is_file,
+                path,
+                ..
             } => {
                 if !is_file {
                     continue;
@@ -156,6 +162,7 @@ pub(in crate::config) struct RepoDefinitionsInput<'a> {
     pub old_toml_agents: &'a BTreeSet<String>,
     pub old_toml_subagents: &'a BTreeSet<String>,
     pub old_toml_teams: &'a BTreeSet<String>,
+    pub unreadable_definitions: &'a BTreeMap<PathBuf, String>,
 }
 
 pub(in crate::config) struct RepoDefinitionsOutput {
@@ -370,8 +377,33 @@ pub(in crate::config) fn resolve_repo_definitions(
     }
 
     for entry in entries {
+        let entry = match entry {
+            RepoDefinitionEntry::File {
+                kind,
+                path,
+                relative,
+                ..
+            } if input.unreadable_definitions.contains_key(&path) => {
+                let reason = input.unreadable_definitions[&path].clone();
+                RepoDefinitionEntry::Unreadable {
+                    kind,
+                    is_file: true,
+                    path,
+                    relative,
+                    reason,
+                }
+            }
+            other => other,
+        };
         match entry {
             RepoDefinitionEntry::Refused {
+                kind,
+                is_file,
+                path,
+                reason,
+                ..
+            }
+            | RepoDefinitionEntry::Unreadable {
                 kind,
                 is_file,
                 path,

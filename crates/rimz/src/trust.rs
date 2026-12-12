@@ -36,6 +36,7 @@ const BIRTH_PROMPT_FILE: &str = "birth-prompt.toml";
 const FOLDER_TRUST_PROMPT_FILE: &str = "folder-trust-prompt.toml";
 const HASH_PREFIX: &str = "sha256:";
 const SPECIAL_PREFIX: &str = "special:";
+const UNREADABLE_MARKER: &str = "unreadable";
 
 fn display_path(path: &Path) -> String {
     crate::packs::one_line(&path.display().to_string())
@@ -138,6 +139,41 @@ pub fn blocked_fix(state: TrustState) -> &'static str {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnreadableRepoFile {
+    pub path: PathBuf,
+    pub workflow: Option<String>,
+    pub reason: String,
+}
+
+impl UnreadableRepoFile {
+    pub fn reason_message(&self) -> String {
+        let reason = crate::packs::one_line(&self.reason);
+        match &self.workflow {
+            Some(workflow) => format!(
+                "repository workflow '{}' withheld: {reason}",
+                crate::packs::one_line(workflow)
+            ),
+            None => reason,
+        }
+    }
+}
+
+impl std::fmt::Display for UnreadableRepoFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let path = display_path(&self.path);
+        let reason = crate::packs::one_line(&self.reason);
+        match &self.workflow {
+            Some(workflow) => write!(
+                f,
+                "repository workflow '{}' withheld: cannot read {path}: {reason}",
+                crate::packs::one_line(workflow)
+            ),
+            None => write!(f, "cannot read {path}: {reason}"),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TrustReport {
     pub state: TrustState,
@@ -151,6 +187,7 @@ pub struct TrustReport {
     pub surface_diff: Option<Vec<SurfaceDiffEntry>>,
     pub definitions: Vec<String>,
     pub workflows: Vec<String>,
+    pub unreadable_files: Vec<UnreadableRepoFile>,
 }
 
 /// Offer shown by a fresh interactive `rimz start` for a never-granted project.
@@ -179,6 +216,7 @@ pub struct RepoWorkflows {
     pub folders: BTreeMap<String, PathBuf>,
     pub(crate) refused: BTreeMap<String, String>,
     pub(crate) refused_dir: Option<String>,
+    pub(crate) unreadable_files: Vec<UnreadableRepoFile>,
 }
 
 /// Evaluate project trust and list claiming repository workflow folders at `project_root`.
@@ -210,6 +248,7 @@ pub(crate) fn repo_workflows_with_roots(
         folders,
         refused: loaded.refused_workflows,
         refused_dir: loaded.refused_workflows_dir,
+        unreadable_files: loaded.unreadable_files,
     })
 }
 
@@ -424,12 +463,15 @@ pub fn status_with_roots(project_root: &Path, config_root: &Path) -> Result<Trus
     let config_path = project_root.join(CONFIG_REL);
     let record_path = trust_record_path(config_root, &workspace_id);
 
-    let loaded = load_project_surface(project_root, config_root)?.surface;
-    let current_hash = loaded.as_ref().map(|surface| surface.snapshot.hash.clone());
+    let loaded = load_project_surface(project_root, config_root)?;
+    let surface = loaded.surface;
+    let current_hash = surface
+        .as_ref()
+        .map(|surface| surface.snapshot.hash.clone());
     let record = read_trust_record(&record_path)?;
     let state = trust_state(current_hash.as_deref(), record.as_ref());
 
-    let surface_diff = match (&loaded, &record, state) {
+    let surface_diff = match (&surface, &record, state) {
         (Some(current), Some(record), TrustState::Stale) => Some(surface_diff_for_record(
             &record_path,
             record,
@@ -448,10 +490,11 @@ pub fn status_with_roots(project_root: &Path, config_root: &Path) -> Result<Trus
         granted_hash: record.as_ref().map(|r| r.surface_hash.clone()),
         granted_at: record.as_ref().map(|r| r.granted_at),
         surface_diff,
-        definitions: loaded
+        definitions: surface
             .as_ref()
             .map_or_else(Vec::new, |surface| surface.definitions.clone()),
-        workflows: loaded.map_or_else(Vec::new, |surface| surface.folders.into_keys().collect()),
+        workflows: surface.map_or_else(Vec::new, |surface| surface.folders.into_keys().collect()),
+        unreadable_files: loaded.unreadable_files,
     })
 }
 
@@ -460,7 +503,8 @@ pub(crate) fn grant_with_roots(project_root: &Path, config_root: &Path) -> Resul
     let config_path = project_root.join(CONFIG_REL);
     let record_path = trust_record_path(config_root, &workspace_id);
 
-    let Some(loaded) = load_project_surface(project_root, config_root)?.surface else {
+    let loaded = load_project_surface(project_root, config_root)?;
+    let Some(surface) = loaded.surface else {
         return Ok(TrustReport {
             state: TrustState::NoConfig,
             workspace_id,
@@ -473,10 +517,11 @@ pub(crate) fn grant_with_roots(project_root: &Path, config_root: &Path) -> Resul
             surface_diff: None,
             definitions: Vec::new(),
             workflows: Vec::new(),
+            unreadable_files: loaded.unreadable_files,
         });
     };
 
-    let current_surface = loaded.snapshot;
+    let current_surface = surface.snapshot;
     let previous_record = read_trust_record(&record_path)?;
     let surface_diff = match previous_record.as_ref() {
         Some(record) if record.surface_hash != current_surface.hash => Some(
@@ -505,8 +550,9 @@ pub(crate) fn grant_with_roots(project_root: &Path, config_root: &Path) -> Resul
         granted_hash: Some(current_surface.hash),
         granted_at: Some(granted_at),
         surface_diff,
-        definitions: loaded.definitions,
-        workflows: loaded.folders.into_keys().collect(),
+        definitions: surface.definitions,
+        workflows: surface.folders.into_keys().collect(),
+        unreadable_files: loaded.unreadable_files,
     })
 }
 
@@ -534,6 +580,9 @@ fn birth_prompt_with_roots(
     let Some(loaded) = load_project_surface(project_root, config_root)?.surface else {
         return Ok(None);
     };
+    if loaded.config.is_none() && loaded.definitions.is_empty() && loaded.folders.is_empty() {
+        return Ok(None);
+    }
     if read_trust_record(&trust_record_path(config_root, &workspace_id))?.is_some() {
         return Ok(None);
     }
@@ -818,6 +867,7 @@ struct ProjectSurfaceLoad {
     surface: Option<LoadedSurface>,
     refused_workflows: BTreeMap<String, String>,
     refused_workflows_dir: Option<String>,
+    unreadable_files: Vec<UnreadableRepoFile>,
 }
 
 #[derive(Default)]
@@ -825,6 +875,52 @@ struct DiscoveredWorkflows {
     folders: BTreeMap<String, PathBuf>,
     refused: BTreeMap<String, String>,
     refused_dir: Option<String>,
+    unreadable: Vec<UnreadableRepoFile>,
+}
+
+enum WorkflowClaim {
+    Claims,
+    NoClaim,
+    Unreadable(std::io::Error),
+}
+
+fn probe_workflow_claim(dir: &Path) -> WorkflowClaim {
+    let mut unreadable = None;
+    for path in [
+        crate::disk::paths::workflow_spec_file(dir),
+        dir.join(WORKFLOW_SCRIPT),
+    ] {
+        match std::fs::metadata(&path) {
+            Ok(meta) if meta.is_file() => return WorkflowClaim::Claims,
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                unreadable.get_or_insert(err);
+            }
+        }
+    }
+    match unreadable {
+        Some(err) => WorkflowClaim::Unreadable(err),
+        None => WorkflowClaim::NoClaim,
+    }
+}
+
+fn record_unreadable_workflow(
+    name: String,
+    path: PathBuf,
+    source: &std::io::Error,
+    refused: &mut BTreeMap<String, String>,
+    unreadable: &mut Vec<UnreadableRepoFile>,
+) {
+    refused.insert(
+        name.clone(),
+        format!("cannot read {}: {source}", display_path(&path)),
+    );
+    unreadable.push(UnreadableRepoFile {
+        path,
+        workflow: Some(name),
+        reason: source.to_string(),
+    });
 }
 
 fn trust_state(current_hash: Option<&str>, record: Option<&TrustRecord>) -> TrustState {
@@ -857,16 +953,28 @@ fn load_project_surface(project_root: &Path, config_root: &Path) -> Result<Proje
     let definition_entries =
         crate::config::definitions::repo_definition_files(project_root, config_root)
             .map_err(|(path, source)| TrustErr::Io { path, source })?;
-    let discovered = discover_repo_workflows(project_root, config_root)?;
-    if config.is_none() && definition_entries.is_empty() && discovered.folders.is_empty() {
+    let mut discovered = discover_repo_workflows(project_root, config_root)?;
+    if config.is_none()
+        && definition_entries.is_empty()
+        && discovered.folders.is_empty()
+        && discovered.unreadable.is_empty()
+    {
         return Ok(ProjectSurfaceLoad {
             surface: None,
             refused_workflows: discovered.refused,
             refused_workflows_dir: discovered.refused_dir,
+            unreadable_files: Vec::new(),
         });
     }
-    let definitions = hash_definition_files(&definition_entries)?;
-    let workflows = hash_workflow_folders(&discovered.folders)?;
+    let (definitions, mut unreadable_files) = hash_definition_files(&definition_entries);
+    unreadable_files.extend(discovered.unreadable);
+    let workflows = hash_workflow_folders(
+        &mut discovered.folders,
+        &mut discovered.refused,
+        &mut unreadable_files,
+    );
+    unreadable_files
+        .sort_by(|left, right| (&left.path, &left.workflow).cmp(&(&right.path, &right.workflow)));
     let snapshot = match config.as_ref() {
         Some(config) => surface_snapshot(config, &definitions, &workflows),
         None => surface_snapshot(&ProjectConfig::default(), &definitions, &workflows),
@@ -880,34 +988,50 @@ fn load_project_surface(project_root: &Path, config_root: &Path) -> Result<Proje
         }),
         refused_workflows: discovered.refused,
         refused_workflows_dir: discovered.refused_dir,
+        unreadable_files,
     })
 }
 
 fn hash_definition_files(
     entries: &[crate::config::definitions::RepoDefinitionEntry],
-) -> Result<BTreeMap<String, String>> {
+) -> (BTreeMap<String, String>, Vec<UnreadableRepoFile>) {
     use crate::config::definitions::RepoDefinitionEntry;
 
     let mut hashed = BTreeMap::new();
+    let mut unreadable = Vec::new();
     for entry in entries {
         match entry {
             RepoDefinitionEntry::File {
+                path,
                 resolved,
                 relative,
                 symlink_target,
                 ..
-            } => {
-                let meta = std::fs::metadata(resolved).map_err(|source| TrustErr::Io {
-                    path: resolved.clone(),
-                    source,
-                })?;
-                let digest = hash_file(resolved, &meta)?;
-                let value = match symlink_target {
-                    Some(link_target) => format_symlink("symlink-file", Some(&digest), link_target),
-                    None => digest,
-                };
-                hashed.insert(relative.clone(), value);
-            }
+            } => match std::fs::metadata(resolved).and_then(|meta| hash_file(resolved, &meta)) {
+                Ok(digest) => {
+                    let value = match symlink_target {
+                        Some(link_target) => {
+                            format_symlink("symlink-file", Some(&digest), link_target)
+                        }
+                        None => digest,
+                    };
+                    hashed.insert(relative.clone(), value);
+                }
+                Err(source) => {
+                    let value = match symlink_target {
+                        Some(link_target) => {
+                            format_symlink("symlink-file", Some(UNREADABLE_MARKER), link_target)
+                        }
+                        None => UNREADABLE_MARKER.to_owned(),
+                    };
+                    hashed.insert(relative.clone(), value);
+                    unreadable.push(UnreadableRepoFile {
+                        path: path.clone(),
+                        workflow: None,
+                        reason: source.to_string(),
+                    });
+                }
+            },
             RepoDefinitionEntry::Refused {
                 relative,
                 symlink_target,
@@ -918,9 +1042,22 @@ fn hash_definition_files(
                     format_symlink("symlink", None, symlink_target),
                 );
             }
+            RepoDefinitionEntry::Unreadable {
+                path,
+                relative,
+                reason,
+                ..
+            } => {
+                hashed.insert(relative.clone(), UNREADABLE_MARKER.to_owned());
+                unreadable.push(UnreadableRepoFile {
+                    path: path.clone(),
+                    workflow: None,
+                    reason: reason.clone(),
+                });
+            }
         }
     }
-    Ok(hashed)
+    (hashed, unreadable)
 }
 
 fn discover_repo_workflows(project_root: &Path, config_root: &Path) -> Result<DiscoveredWorkflows> {
@@ -979,6 +1116,7 @@ fn discover_repo_workflows(project_root: &Path, config_root: &Path) -> Result<Di
     };
     let mut folders = BTreeMap::new();
     let mut refused = BTreeMap::new();
+    let mut unreadable = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|source| TrustErr::Io {
             path: dir.clone(),
@@ -988,10 +1126,13 @@ fn discover_repo_workflows(project_root: &Path, config_root: &Path) -> Result<Di
         let Some(name) = repo_workflow_name(&path) else {
             continue;
         };
-        let file_type = entry.file_type().map_err(|source| TrustErr::Io {
-            path: path.clone(),
-            source,
-        })?;
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(source) => {
+                record_unreadable_workflow(name, path, &source, &mut refused, &mut unreadable);
+                continue;
+            }
+        };
         if file_type.is_symlink() {
             match crate::config::definitions::contained_symlink(
                 &path,
@@ -999,43 +1140,63 @@ fn discover_repo_workflows(project_root: &Path, config_root: &Path) -> Result<Di
                 crate::config::definitions::SymlinkTarget::Any,
                 ".rimz/",
                 "repository workflows",
-            )
-            .map_err(|(path, source)| TrustErr::Io { path, source })?
-            {
-                crate::config::definitions::ContainedSymlink::Contained { target, .. } => {
+            ) {
+                Ok(crate::config::definitions::ContainedSymlink::Contained { target, .. }) => {
                     if !target.is_dir() {
                         continue;
                     }
-                    if !crate::disk::paths::workflow_spec_file(&target).is_file()
-                        && !target.join(WORKFLOW_SCRIPT).is_file()
-                    {
-                        continue;
+                    match probe_workflow_claim(&target) {
+                        WorkflowClaim::Claims => {
+                            folders.insert(name, path);
+                        }
+                        WorkflowClaim::NoClaim => continue,
+                        WorkflowClaim::Unreadable(source) => {
+                            record_unreadable_workflow(
+                                name,
+                                path,
+                                &source,
+                                &mut refused,
+                                &mut unreadable,
+                            );
+                        }
                     }
-                    folders.insert(name, path);
                 }
-                crate::config::definitions::ContainedSymlink::Refused {
+                Ok(crate::config::definitions::ContainedSymlink::Refused {
                     link_target,
                     reason,
-                } => {
+                }) => {
                     refused.insert(
                         name,
                         format_refused_workflow_link(&path, &link_target, &reason),
                     );
                 }
+                Err((err_path, source)) => {
+                    record_unreadable_workflow(
+                        name,
+                        err_path,
+                        &source,
+                        &mut refused,
+                        &mut unreadable,
+                    );
+                }
             }
         } else if file_type.is_dir() {
-            if !crate::disk::paths::workflow_spec_file(&path).is_file()
-                && !path.join(WORKFLOW_SCRIPT).is_file()
-            {
-                continue;
+            match probe_workflow_claim(&path) {
+                WorkflowClaim::Claims => {
+                    folders.insert(name, path);
+                }
+                WorkflowClaim::NoClaim => continue,
+                WorkflowClaim::Unreadable(source) => {
+                    record_unreadable_workflow(name, path, &source, &mut refused, &mut unreadable);
+                }
             }
-            folders.insert(name, path);
         }
     }
     Ok(DiscoveredWorkflows {
         folders,
         refused,
         refused_dir: None,
+        unreadable,
     })
 }
 
@@ -1045,19 +1206,40 @@ fn repo_workflow_name(path: &Path) -> Option<String> {
 }
 
 fn hash_workflow_folders(
-    folders: &BTreeMap<String, PathBuf>,
-) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
+    folders: &mut BTreeMap<String, PathBuf>,
+    refused: &mut BTreeMap<String, String>,
+    unreadable: &mut Vec<UnreadableRepoFile>,
+) -> BTreeMap<String, WorkflowSurface> {
+    let candidates = std::mem::take(folders);
     let mut hashed = BTreeMap::new();
-    for (name, dir) in folders {
-        let root = dir.canonicalize().map_err(|source| TrustErr::Io {
-            path: dir.clone(),
-            source,
-        })?;
+    for (name, dir) in candidates {
+        let root = match dir.canonicalize() {
+            Ok(root) => root,
+            Err(source) => {
+                record_unreadable_workflow(name, dir, &source, refused, unreadable);
+                continue;
+            }
+        };
         let mut files = BTreeMap::new();
-        hash_workflow_tree(&root, &root, "", &mut Vec::new(), &mut files)?;
-        hashed.insert(name.clone(), files);
+        if let Err((err_path, source)) =
+            hash_workflow_tree(&root, &root, "", &mut Vec::new(), &mut files)
+        {
+            let reported = match err_path.strip_prefix(&root) {
+                Ok(rel) => dir.join(rel),
+                Err(_) => err_path,
+            };
+            record_unreadable_workflow(name, reported, &source, refused, unreadable);
+            continue;
+        }
+        folders.insert(name.clone(), dir);
+        hashed.insert(name, WorkflowSurface::Files(files));
     }
-    Ok(hashed)
+    for file in unreadable.iter() {
+        if let Some(name) = &file.workflow {
+            hashed.insert(name.clone(), WorkflowSurface::Unreadable(UNREADABLE_MARKER));
+        }
+    }
+    hashed
 }
 
 /// Walk `from` with the same file set and symlink rule as `store::workflow_run::copy_tree`:
@@ -1070,17 +1252,15 @@ fn hash_workflow_tree(
     rel_prefix: &str,
     seen: &mut Vec<PathBuf>,
     files: &mut BTreeMap<String, String>,
-) -> Result<()> {
+) -> std::result::Result<(), (PathBuf, std::io::Error)> {
     seen.push(from.to_path_buf());
-    let entries = std::fs::read_dir(from).map_err(|source| TrustErr::Io {
-        path: from.to_path_buf(),
-        source,
-    })?;
+    let read_dir = std::fs::read_dir(from).map_err(|source| (from.to_path_buf(), source))?;
+    let mut entries = Vec::new();
+    for entry in read_dir {
+        entries.push(entry.map_err(|source| (from.to_path_buf(), source))?);
+    }
+    entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
-        let entry = entry.map_err(|source| TrustErr::Io {
-            path: from.to_path_buf(),
-            source,
-        })?;
         let path = entry.path();
         let component = crate::config::definitions::encode_path_component(&entry.file_name());
         let rel = if rel_prefix.is_empty() {
@@ -1088,23 +1268,15 @@ fn hash_workflow_tree(
         } else {
             format!("{rel_prefix}/{component}")
         };
-        let link_meta = std::fs::symlink_metadata(&path).map_err(|source| TrustErr::Io {
-            path: path.clone(),
-            source,
-        })?;
+        let link_meta =
+            std::fs::symlink_metadata(&path).map_err(|source| (path.clone(), source))?;
         let file_type = link_meta.file_type();
         if file_type.is_symlink() {
-            let link_target = std::fs::read_link(&path).map_err(|source| TrustErr::Io {
-                path: path.clone(),
-                source,
-            })?;
+            let link_target = std::fs::read_link(&path).map_err(|source| (path.clone(), source))?;
             match path.canonicalize() {
                 Ok(target) if target.starts_with(root) => {
                     let target_meta =
-                        std::fs::metadata(&target).map_err(|source| TrustErr::Io {
-                            path: target.clone(),
-                            source,
-                        })?;
+                        std::fs::metadata(&target).map_err(|source| (target.clone(), source))?;
                     let target_type = target_meta.file_type();
                     if target_type.is_dir() {
                         files.insert(
@@ -1115,7 +1287,8 @@ fn hash_workflow_tree(
                             hash_workflow_tree(root, &target, &rel, seen, files)?;
                         }
                     } else if target_type.is_file() {
-                        let digest = hash_file(&target, &target_meta)?;
+                        let digest = hash_file(&target, &target_meta)
+                            .map_err(|source| (target.clone(), source))?;
                         files.insert(
                             rel,
                             format_symlink("symlink-file", Some(&digest), &link_target),
@@ -1135,7 +1308,8 @@ fn hash_workflow_tree(
         } else if file_type.is_dir() {
             hash_workflow_tree(root, &path, &rel, seen, files)?;
         } else if file_type.is_file() {
-            files.insert(rel, hash_file(&path, &link_meta)?);
+            let digest = hash_file(&path, &link_meta).map_err(|source| (path.clone(), source))?;
+            files.insert(rel, digest);
         } else {
             files.insert(
                 rel,
@@ -1184,20 +1358,14 @@ fn special_file_kind(file_type: &std::fs::FileType) -> &'static str {
     "other"
 }
 
-fn hash_file(path: &Path, metadata: &std::fs::Metadata) -> Result<String> {
+fn hash_file(path: &Path, metadata: &std::fs::Metadata) -> std::io::Result<String> {
     use std::io::Read;
 
-    let mut file = std::fs::File::open(path).map_err(|source| TrustErr::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];
     loop {
-        let read = file.read(&mut buf).map_err(|source| TrustErr::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let read = file.read(&mut buf)?;
         if read == 0 {
             break;
         }
@@ -1223,7 +1391,7 @@ fn hash_file(path: &Path, metadata: &std::fs::Metadata) -> Result<String> {
 fn surface_snapshot(
     config: &ProjectConfig,
     definitions: &BTreeMap<String, String>,
-    workflows: &BTreeMap<String, BTreeMap<String, String>>,
+    workflows: &BTreeMap<String, WorkflowSurface>,
 ) -> SurfaceSnapshot {
     let surface = ExecutableSurface::from_parts(config, definitions, workflows);
     let json = serde_json::to_string(&surface).expect("ExecutableSurface serializes");
@@ -1359,6 +1527,13 @@ impl<'de> Deserialize<'de> for ProjectTask {
     }
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WorkflowSurface {
+    Files(BTreeMap<String, String>),
+    Unreadable(&'static str),
+}
+
 /// Canonical projection of [`ProjectConfig`], repository Markdown definition
 /// files, and claiming repository workflows into just the fields and file
 /// digests the trust hash covers. Serialized as JSON so the byte order is
@@ -1381,7 +1556,7 @@ struct ExecutableSurface<'a> {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     definitions: &'a BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    workflows: &'a BTreeMap<String, BTreeMap<String, String>>,
+    workflows: &'a BTreeMap<String, WorkflowSurface>,
 }
 
 #[derive(Serialize)]
@@ -1433,7 +1608,7 @@ impl<'a> ExecutableSurface<'a> {
     fn from_parts(
         config: &'a ProjectConfig,
         definitions: &'a BTreeMap<String, String>,
-        workflows: &'a BTreeMap<String, BTreeMap<String, String>>,
+        workflows: &'a BTreeMap<String, WorkflowSurface>,
     ) -> Self {
         Self {
             lsp_servers: config

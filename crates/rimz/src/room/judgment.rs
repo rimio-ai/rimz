@@ -81,15 +81,25 @@ fn judge_with_config_root(
     let project_prefix = format!("{project_config}: ");
     match crate::config::effective::load_with_roots(machine, &workspace.project_root, config_root) {
         Ok(effective) => {
+            let mut reported_paths = BTreeSet::new();
             for error in effective
                 .project_definition_errors()
                 .iter()
                 .chain(effective.repo_workflow_definition_errors())
             {
+                reported_paths.insert(error.path.clone());
                 warn(
                     crate::packs::one_line(&error.path.display().to_string()),
                     crate::packs::one_line(&error.message),
                 );
+            }
+            for file in effective.unreadable_repo_files() {
+                if !reported_paths.contains(&file.path) {
+                    warn(
+                        crate::packs::one_line(&file.path.display().to_string()),
+                        file.reason_message(),
+                    );
+                }
             }
         }
         Err(error) => {

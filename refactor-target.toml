@@ -413,7 +413,7 @@ surface-budget = 32
 
 [[module]]
 path = "crates/rimz/src/trust.rs"
-surface-budget = 39
+surface-budget = 40
 
 [[module]]
 path = "crates/rimz/src/tui.rs"

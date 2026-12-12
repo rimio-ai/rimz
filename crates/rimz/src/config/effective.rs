@@ -94,6 +94,7 @@ pub struct LaunchAgents {
     repo_failed_teams: BTreeMap<String, String>,
     project_definition_errors: Vec<super::definitions::DefinitionErr>,
     repo_workflow_definition_errors: Vec<super::definitions::DefinitionErr>,
+    unreadable_repo_files: Vec<trust::UnreadableRepoFile>,
     set_failure: Option<String>,
     repo_sources: AgentSpecSources,
     /// Trusted repository workflows keyed by name, each mapped to its ordered embedded-definition
@@ -327,6 +328,7 @@ pub fn load_with_roots(
         launch.failed_trees = failed_trees;
         launch.failed_teams = machine_failed_teams;
         launch.set_failure = set_failure;
+        launch.unreadable_repo_files = repo_workflows.unreadable_files;
         launch.state = repo_workflows.state;
         launch.project_root = project_root.to_path_buf();
         launch.config_root = config_root.to_path_buf();
@@ -365,6 +367,13 @@ pub fn load_with_roots(
         old_toml_teams = repo.old_toml_teams;
     }
 
+    let unreadable_definitions: BTreeMap<PathBuf, String> = repo_workflows
+        .unreadable_files
+        .iter()
+        .filter(|file| file.workflow.is_none())
+        .map(|file| (file.path.clone(), file.reason.clone()))
+        .collect();
+
     let resolved = super::definitions::resolve_repo_definitions(
         super::definitions::RepoDefinitionsInput {
             project_root,
@@ -376,6 +385,7 @@ pub fn load_with_roots(
             old_toml_agents: &old_toml_agents,
             old_toml_subagents: &old_toml_subagents,
             old_toml_teams: &old_toml_teams,
+            unreadable_definitions: &unreadable_definitions,
         },
         |name| failed_definitions.get(name).cloned(),
     );
@@ -489,6 +499,7 @@ pub fn load_with_roots(
         repo_failed_teams,
         project_definition_errors,
         repo_workflow_definition_errors,
+        unreadable_repo_files: repo_workflows.unreadable_files,
         set_failure,
         repo_sources,
         repo_workflow_failures,
@@ -634,6 +645,7 @@ impl LaunchAgents {
             repo_failed_teams: BTreeMap::new(),
             project_definition_errors: Vec::new(),
             repo_workflow_definition_errors: Vec::new(),
+            unreadable_repo_files: Vec::new(),
             set_failure: None,
             repo_sources: AgentSpecSources::default(),
             repo_workflow_failures: BTreeMap::new(),
@@ -721,6 +733,10 @@ impl LaunchAgents {
 
     pub fn repo_workflow_definition_errors(&self) -> &[super::definitions::DefinitionErr] {
         &self.repo_workflow_definition_errors
+    }
+
+    pub(crate) fn unreadable_repo_files(&self) -> &[trust::UnreadableRepoFile] {
+        &self.unreadable_repo_files
     }
 
     pub(super) fn repo_claims_team(&self, team: &str) -> bool {

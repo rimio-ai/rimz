@@ -937,6 +937,10 @@ fn hash_covers_every_documented_surface_field() {
             )]),
         ),
     ] {
+        let workflows: BTreeMap<String, WorkflowSurface> = workflows
+            .into_iter()
+            .map(|(name, files)| (name, WorkflowSurface::Files(files)))
+            .collect();
         assert!(
             hashes.insert(surface_snapshot(&empty_config, &BTreeMap::new(), &workflows).hash),
             "case `{label}` collided with another surface case",
@@ -2192,4 +2196,409 @@ fn top_level_and_task_row_malformed_fields_never_fail_trust_read() {
     let report =
         status_with_roots(malformed_rows.path(), home.path()).expect("malformed task rows");
     assert_eq!(report.state, TrustState::Untrusted);
+}
+
+#[test]
+fn unreadable_repo_definition_file_stales_grant_reports_path_and_allows_revoke() {
+    use crate::config::definitions::RepoDefinitionEntry;
+    use crate::packs::ItemType;
+
+    let project = tempdir().unwrap();
+    let agents_dir = project.path().join(".rimz/agents");
+    let shared_dir = project.path().join(".rimz/shared");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    std::fs::create_dir_all(&shared_dir).unwrap();
+    let good = agents_dir.join("good.md");
+    let locked = agents_dir.join("locked.md");
+    let shared_target = shared_dir.join("linked.md");
+    let linked = agents_dir.join("linked.md");
+    std::fs::write(&good, "---\ndescription: Good\nharness: claude\n---\n").unwrap();
+    std::fs::write(&locked, "---\ndescription: Locked\nharness: claude\n---\n").unwrap();
+    std::fs::write(
+        &shared_target,
+        "---\ndescription: Linked\nharness: claude\n---\n",
+    )
+    .unwrap();
+
+    let unreadable_target = tempdir().unwrap();
+    let readable_entries = vec![
+        RepoDefinitionEntry::File {
+            kind: ItemType::Agents,
+            path: good.clone(),
+            resolved: good.clone(),
+            relative: "agents/good.md".to_owned(),
+            symlink_target: None,
+        },
+        RepoDefinitionEntry::File {
+            kind: ItemType::Agents,
+            path: linked.clone(),
+            resolved: shared_target.clone(),
+            relative: "agents/linked.md".to_owned(),
+            symlink_target: Some(PathBuf::from("../shared/linked.md")),
+        },
+        RepoDefinitionEntry::File {
+            kind: ItemType::Agents,
+            path: locked.clone(),
+            resolved: locked.clone(),
+            relative: "agents/locked.md".to_owned(),
+            symlink_target: None,
+        },
+    ];
+    let (readable_defs, readable_unreadable) = hash_definition_files(&readable_entries);
+    assert!(readable_unreadable.is_empty(), "{readable_unreadable:?}");
+    let readable_snap =
+        surface_snapshot(&ProjectConfig::default(), &readable_defs, &BTreeMap::new());
+
+    let failing_entries = vec![
+        RepoDefinitionEntry::File {
+            kind: ItemType::Agents,
+            path: good.clone(),
+            resolved: good.clone(),
+            relative: "agents/good.md".to_owned(),
+            symlink_target: None,
+        },
+        RepoDefinitionEntry::File {
+            kind: ItemType::Agents,
+            path: linked.clone(),
+            resolved: unreadable_target.path().to_path_buf(),
+            relative: "agents/linked.md".to_owned(),
+            symlink_target: Some(PathBuf::from("../shared/linked.md")),
+        },
+        RepoDefinitionEntry::File {
+            kind: ItemType::Agents,
+            path: locked.clone(),
+            resolved: unreadable_target.path().to_path_buf(),
+            relative: "agents/locked.md".to_owned(),
+            symlink_target: None,
+        },
+    ];
+    let (failing_defs, failing_unreadable) = hash_definition_files(&failing_entries);
+    assert_eq!(failing_unreadable.len(), 2, "{failing_unreadable:?}");
+    assert_eq!(failing_unreadable[0].path, linked);
+    assert_eq!(failing_unreadable[0].workflow, None);
+    assert_eq!(failing_unreadable[1].path, locked);
+    assert_eq!(failing_unreadable[1].workflow, None);
+    assert!(!failing_unreadable[1].reason.is_empty());
+    assert_eq!(
+        failing_defs.get("agents/locked.md").map(String::as_str),
+        Some("unreadable")
+    );
+    assert_eq!(
+        failing_defs.get("agents/linked.md").map(String::as_str),
+        Some("symlink-file:unreadable:../shared/linked.md")
+    );
+    assert_eq!(
+        failing_defs.get("agents/good.md"),
+        readable_defs.get("agents/good.md")
+    );
+
+    let failing_snap = surface_snapshot(&ProjectConfig::default(), &failing_defs, &BTreeMap::new());
+    assert_ne!(failing_snap.hash, readable_snap.hash);
+    assert!(
+        failing_snap
+            .json
+            .contains(r#""agents/locked.md":"unreadable""#),
+        "{}",
+        failing_snap.json
+    );
+    assert!(
+        failing_snap
+            .json
+            .contains(r#""agents/linked.md":"symlink-file:unreadable:../shared/linked.md""#),
+        "{}",
+        failing_snap.json
+    );
+    assert!(
+        !failing_snap.json.contains("Is a directory") && !failing_snap.json.contains("os error"),
+        "error text must not enter stored surface json: {}",
+        failing_snap.json
+    );
+}
+
+#[test]
+fn unreadable_repo_definition_dir_stales_grant_and_reports_path() {
+    use crate::config::definitions::RepoDefinitionEntry;
+    use crate::packs::ItemType;
+
+    let project = tempdir().unwrap();
+    let agents_dir = project.path().join(".rimz/agents");
+    let traits_dir = project.path().join(".rimz/traits");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    std::fs::create_dir_all(&traits_dir).unwrap();
+    let worker = agents_dir.join("worker.md");
+    let style = traits_dir.join("style.md");
+    std::fs::write(&worker, "---\ndescription: Worker\nharness: claude\n---\n").unwrap();
+    std::fs::write(&style, "Style.\n").unwrap();
+
+    let (readable_defs, _) = hash_definition_files(&[
+        RepoDefinitionEntry::File {
+            kind: ItemType::Agents,
+            path: worker.clone(),
+            resolved: worker,
+            relative: "agents/worker.md".to_owned(),
+            symlink_target: None,
+        },
+        RepoDefinitionEntry::File {
+            kind: ItemType::Traits,
+            path: style.clone(),
+            resolved: style.clone(),
+            relative: "traits/style.md".to_owned(),
+            symlink_target: None,
+        },
+    ]);
+    let readable_snap =
+        surface_snapshot(&ProjectConfig::default(), &readable_defs, &BTreeMap::new());
+
+    let (unreadable_defs, unreadable_files) = hash_definition_files(&[
+        RepoDefinitionEntry::Unreadable {
+            kind: ItemType::Agents,
+            is_file: false,
+            path: agents_dir.clone(),
+            relative: "agents".to_owned(),
+            reason: "Is a directory (os error 21)".to_owned(),
+        },
+        RepoDefinitionEntry::File {
+            kind: ItemType::Traits,
+            path: style.clone(),
+            resolved: style,
+            relative: "traits/style.md".to_owned(),
+            symlink_target: None,
+        },
+    ]);
+    assert_eq!(
+        unreadable_defs.get("agents").map(String::as_str),
+        Some("unreadable")
+    );
+    assert!(
+        unreadable_defs.contains_key("traits/style.md"),
+        "{unreadable_defs:?}"
+    );
+    assert_eq!(unreadable_files.len(), 1, "{unreadable_files:?}");
+    assert_eq!(unreadable_files[0].path, agents_dir);
+    assert_eq!(unreadable_files[0].workflow, None);
+
+    let unreadable_snap = surface_snapshot(
+        &ProjectConfig::default(),
+        &unreadable_defs,
+        &BTreeMap::new(),
+    );
+    assert_ne!(unreadable_snap.hash, readable_snap.hash);
+    assert!(
+        !unreadable_snap.json.contains("os error"),
+        "error text must not enter stored surface json: {}",
+        unreadable_snap.json
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_repo_workflow_file_withholds_workflow_stales_grant_and_keeps_sibling() {
+    use std::os::unix::fs::symlink;
+
+    let project = tempdir().unwrap();
+    let home = tempdir().unwrap();
+    let ship_dir = project.path().join(".rimz/workflows/ship");
+    let sibling_dir = project.path().join(".rimz/workflows/sibling");
+    std::fs::create_dir_all(&ship_dir).unwrap();
+    std::fs::create_dir_all(&sibling_dir).unwrap();
+    let ship_script = ship_dir.join("workflow.js");
+    std::fs::write(&ship_script, "export default () => 'ship';\n").unwrap();
+    std::fs::write(
+        sibling_dir.join("workflow.js"),
+        "export default () => 'sibling';\n",
+    )
+    .unwrap();
+
+    let granted = grant_with_roots(project.path(), home.path()).expect("initial grant");
+    assert_eq!(granted.state, TrustState::Trusted);
+    assert_eq!(
+        granted.workflows,
+        vec!["ship".to_owned(), "sibling".to_owned()]
+    );
+
+    std::fs::remove_file(&ship_script).unwrap();
+    symlink("workflow.js", &ship_script).unwrap();
+
+    let stale =
+        status_with_roots(project.path(), home.path()).expect("status with unreadable workflow");
+    assert_eq!(stale.state, TrustState::Stale);
+    assert_eq!(stale.workflows, vec!["sibling".to_owned()]);
+    assert_eq!(
+        stale.unreadable_files.len(),
+        1,
+        "{:?}",
+        stale.unreadable_files
+    );
+    assert_eq!(stale.unreadable_files[0].path, ship_dir);
+    assert_eq!(stale.unreadable_files[0].workflow.as_deref(), Some("ship"));
+
+    let wf = repo_workflows_with_roots(project.path(), home.path()).expect("repo workflows");
+    assert_eq!(wf.state, TrustState::Stale);
+    assert!(wf.folders.contains_key("sibling") && !wf.folders.contains_key("ship"));
+    let reason = wf.refused.get("ship").expect("ship must be refused");
+    assert!(reason.contains(&ship_dir.display().to_string()), "{reason}");
+    assert_eq!(wf.unreadable_files.len(), 1);
+    assert_eq!(wf.unreadable_files[0].path, ship_dir);
+
+    let regranted =
+        grant_with_roots(project.path(), home.path()).expect("re-grant with unreadable workflow");
+    assert_eq!(regranted.state, TrustState::Trusted);
+    assert_eq!(regranted.workflows, vec!["sibling".to_owned()]);
+    assert_eq!(regranted.unreadable_files.len(), 1);
+    let record_text = std::fs::read_to_string(&regranted.record_path).unwrap();
+    assert!(
+        record_text.contains(r#"\"ship\":\"unreadable\""#)
+            || record_text.contains(r#""ship":"unreadable""#),
+        "{record_text}"
+    );
+    assert!(
+        !record_text.contains("os error") && !record_text.contains("symbolic links"),
+        "error text must not enter stored surface json: {record_text}"
+    );
+
+    let wf_trusted =
+        repo_workflows_with_roots(project.path(), home.path()).expect("trusted repo workflows");
+    assert_eq!(wf_trusted.state, TrustState::Trusted);
+    assert!(wf_trusted.folders.contains_key("sibling") && !wf_trusted.folders.contains_key("ship"));
+    assert!(wf_trusted.refused.contains_key("ship"));
+
+    std::fs::remove_file(&ship_script).unwrap();
+    std::fs::write(&ship_script, "export default () => 'ship';\n").unwrap();
+    let restored =
+        status_with_roots(project.path(), home.path()).expect("status after restoring workflow");
+    assert_eq!(restored.state, TrustState::Stale);
+    assert_eq!(
+        restored.workflows,
+        vec!["ship".to_owned(), "sibling".to_owned()]
+    );
+    assert!(restored.unreadable_files.is_empty());
+
+    std::fs::remove_file(&ship_script).unwrap();
+    symlink("workflow.js", &ship_script).unwrap();
+    let revoked =
+        revoke_with_roots(project.path(), home.path()).expect("revoke with unreadable workflow");
+    assert_eq!(revoked.state, TrustState::Untrusted);
+    assert_eq!(revoked.unreadable_files.len(), 1);
+    assert_eq!(revoked.unreadable_files[0].path, ship_dir);
+
+    let not_a_dir = project.path().join(".rimz/workflows/not-a-dir");
+    std::fs::write(&not_a_dir, "file").unwrap();
+    let mut folders = BTreeMap::from([("file-wf".to_owned(), not_a_dir.clone())]);
+    let mut refused = BTreeMap::new();
+    let mut unreadable = Vec::new();
+    let hashed = hash_workflow_folders(&mut folders, &mut refused, &mut unreadable);
+    assert!(folders.is_empty(), "{folders:?}");
+    assert!(refused.contains_key("file-wf"), "{refused:?}");
+    assert_eq!(unreadable.len(), 1, "{unreadable:?}");
+    assert_eq!(unreadable[0].workflow.as_deref(), Some("file-wf"));
+    assert_eq!(
+        serde_json::to_value(&hashed).unwrap(),
+        serde_json::json!({ "file-wf": "unreadable" })
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_sole_repo_workflow_subdir_and_dir_withhold_without_no_config() {
+    use std::os::unix::fs::symlink;
+
+    let project = tempdir().unwrap();
+    let home = tempdir().unwrap();
+    let ship_dir = project.path().join(".rimz/workflows/ship");
+    std::fs::create_dir_all(&ship_dir).unwrap();
+    let ship_script = ship_dir.join("workflow.js");
+    std::fs::write(&ship_script, "export default () => 'ship';\n").unwrap();
+
+    grant_with_roots(project.path(), home.path()).expect("initial grant");
+
+    std::fs::remove_file(&ship_script).unwrap();
+    symlink("workflow.js", &ship_script).unwrap();
+
+    let stale =
+        status_with_roots(project.path(), home.path()).expect("status with unreadable workflow");
+    assert_eq!(stale.state, TrustState::Stale);
+    assert!(stale.workflows.is_empty());
+    assert_eq!(
+        stale.unreadable_files.len(),
+        1,
+        "{:?}",
+        stale.unreadable_files
+    );
+    assert_eq!(stale.unreadable_files[0].path, ship_dir);
+    assert_eq!(stale.unreadable_files[0].workflow.as_deref(), Some("ship"));
+
+    let revoked = revoke_with_roots(project.path(), home.path()).expect("revoke");
+    assert_eq!(revoked.state, TrustState::Untrusted);
+    assert!(
+        birth_prompt_with_roots(project.path(), home.path())
+            .expect("birth prompt")
+            .is_none()
+    );
+
+    let wf = repo_workflows_with_roots(project.path(), home.path()).expect("repo workflows");
+    assert!(wf.folders.is_empty());
+    let reason = wf
+        .refused
+        .get("ship")
+        .expect("unreadable workflow dir refused");
+    assert!(reason.contains(&ship_dir.display().to_string()), "{reason}");
+}
+
+#[cfg(unix)]
+#[test]
+fn never_granted_unreadable_workflow_stales_trust_while_refused_link_keeps_hash() {
+    use std::os::unix::fs::symlink;
+
+    let project = project_with("[tasks.ok]\ncron = '0 * * * *'\nargs = ['true']\ntimeout = '1m'\n");
+    let home = tempdir().unwrap();
+
+    let granted = grant_with_roots(project.path(), home.path()).expect("initial grant");
+    assert_eq!(granted.state, TrustState::Trusted);
+    let base_hash = granted.current_hash.clone().expect("base hash");
+
+    let workflows_dir = project.path().join(".rimz/workflows");
+    std::fs::create_dir_all(&workflows_dir).unwrap();
+    symlink("../../../etc", workflows_dir.join("escape")).unwrap();
+    symlink("missing-target", workflows_dir.join("dangling")).unwrap();
+
+    let with_refused_links =
+        status_with_roots(project.path(), home.path()).expect("status with refused links");
+    assert_eq!(with_refused_links.state, TrustState::Trusted);
+    assert_eq!(
+        with_refused_links.current_hash.as_deref(),
+        Some(base_hash.as_str())
+    );
+
+    let broken_dir = workflows_dir.join("broken");
+    std::fs::create_dir_all(&broken_dir).unwrap();
+    symlink("workflow.js", broken_dir.join("workflow.js")).unwrap();
+
+    let stale = status_with_roots(project.path(), home.path())
+        .expect("status with never-granted unreadable workflow");
+    assert_eq!(stale.state, TrustState::Stale);
+    assert!(stale.workflows.is_empty(), "{:?}", stale.workflows);
+    assert_eq!(
+        stale.unreadable_files.len(),
+        1,
+        "{:?}",
+        stale.unreadable_files
+    );
+    assert_eq!(
+        stale.unreadable_files[0].workflow.as_deref(),
+        Some("broken")
+    );
+
+    let regranted =
+        grant_with_roots(project.path(), home.path()).expect("grant with unreadable workflow");
+    assert_eq!(regranted.state, TrustState::Trusted);
+    let record_text = std::fs::read_to_string(&regranted.record_path).unwrap();
+    assert!(
+        record_text.contains(r#"\"broken\":\"unreadable\""#)
+            || record_text.contains(r#""broken":"unreadable""#),
+        "{record_text}"
+    );
+    assert!(
+        !record_text.contains("os error") && !record_text.contains("symbolic links"),
+        "error text must not enter stored surface json: {record_text}"
+    );
 }
