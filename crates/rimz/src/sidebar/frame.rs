@@ -238,6 +238,8 @@ impl PaneFrame {
     }
 
     pub fn to_pane_refs(&self) -> Vec<PaneRef> {
+        #[cfg(any(test, feature = "testkit"))]
+        crate::testkit::host_pass::count(crate::testkit::host_pass::Counter::PaneFrameToRefs);
         self.tabs
             .iter()
             .flat_map(|tab| {

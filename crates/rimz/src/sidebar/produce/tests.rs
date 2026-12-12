@@ -2096,3 +2096,47 @@ fn oneshot_sidebar_enrich_binds_antigravity_pane_own_conversation_via_pane_deman
     );
     assert_eq!(bound.prompt.as_deref(), Some("bound via pane demand"));
 }
+
+#[test]
+fn fast_fold_builds_pane_index_and_pane_refs_once_per_group() {
+    use crate::sidebar::refresh::daemon_reap::{CodexDaemonReap, codex_daemon_reap_path};
+    use crate::testkit::host_pass::{Counter, thread_counters};
+
+    let pane = crate::sidebar::test_support::pane("terminal_1", "claude", "/repo/main");
+    let rig = ProducerWaitRig::new(vec![pane]);
+    let mut cursor = RollupCursor::new();
+    let counts = thread_counters();
+
+    counts.reset();
+    let _ = HostInputs::fold(Some(&rig.retained), &mut cursor, &rig.state, &rig.runtime).unwrap();
+    assert_eq!(
+        (
+            counts.get(Counter::PaneBindingIndexBuild),
+            counts.get(Counter::PaneFrameToRefs),
+            counts.get(Counter::ApplyMachineConfig),
+        ),
+        (1, 1, 1),
+        "fast fold without observations or daemon reap: 1 pane-fold index, 1 enrich to_pane_refs, 1 apply_machine_config"
+    );
+
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &codex_daemon_reap_path(&rig.runtime),
+        &CodexDaemonReap {
+            produced_at_ms: crate::utils::time::unix_now_ms(),
+            daemon_pids: std::collections::BTreeSet::from([77]),
+            loaded: Some(std::collections::BTreeSet::new()),
+        },
+    )
+    .unwrap();
+    counts.reset();
+    let _ = HostInputs::fold(Some(&rig.retained), &mut cursor, &rig.state, &rig.runtime).unwrap();
+    assert_eq!(
+        (
+            counts.get(Counter::PaneBindingIndexBuild),
+            counts.get(Counter::PaneFrameToRefs),
+            counts.get(Counter::ApplyMachineConfig),
+        ),
+        (2, 1, 1),
+        "fast fold without observations and with daemon reap: 1 reap + 1 pane-fold index, 1 enrich to_pane_refs, 1 apply_machine_config"
+    );
+}

@@ -18,11 +18,11 @@ use crate::ids::{AgentKind, AgentSessionId, PaneId, WorkspaceId};
 use crate::mux::typing::{InputSource, TypingRecord};
 use crate::store::Store;
 use crate::store::snapshot::{
-    HookDrainerOutage, HookDrainerOutageAgent, LazyAgentPairingDiagnostic, LazyAgentPairingResult,
-    RemoteControlBadge, RuntimeReapInputs, SidebarLinkFreshness, SidebarLinkHealth, SidebarOwnView,
-    SidebarPresence, SidebarProviderPanel, SidebarSnapshot, SidebarUpload, SidebarWorktreeGroup,
+    HookDrainerOutage, HookDrainerOutageAgent, LazyAgentPairingDiagnostic, RemoteControlBadge,
+    RuntimeReapInputs, SidebarLinkFreshness, SidebarLinkHealth, SidebarOwnView, SidebarPresence,
+    SidebarProviderPanel, SidebarSnapshot, SidebarUpload, SidebarWorktreeGroup,
     SidebarWorktreeKind, ThrottleNotice, TruthNotice, WorktreeCi, WorktreePrQueue, WorktreePrState,
-    WorktreeTrunkSync, compute_lazy_agent_pairings,
+    WorktreeTrunkSync,
 };
 use crate::{RuntimePaths, StatePaths};
 use jiff::Timestamp;
@@ -782,12 +782,11 @@ fn enrich_core(
     // Bind caller-supplied provider-local observations before context/activity
     // enrichment. Discovery belongs to the room producer; every renderer keeps
     // the strict live-pane binding and discards paneless observations.
-    if let Some(frame) = frame {
-        let panes = frame.to_pane_refs();
-        fill_own_lanes(&mut snapshot, &panes, &opts.agent_projection.local_sessions);
-        let panes = snapshot.card_admitted_live_panes(panes, None);
+    let frame_panes = frame.map(PaneFrame::to_pane_refs);
+    if let Some(panes) = frame_panes.as_deref() {
+        fill_own_lanes(&mut snapshot, panes, &opts.agent_projection.local_sessions);
         let (next_snapshot, diagnostics) = snapshot
-            .with_local_sessions_and_diagnostics(&panes, opts.agent_projection.local_sessions);
+            .with_local_sessions_and_diagnostics(panes, opts.agent_projection.local_sessions);
         snapshot = next_snapshot;
         for event in diagnostics {
             diag.emit(event);
@@ -913,8 +912,8 @@ fn enrich_core(
     );
     let claude_rc_enabled = room_remote_control.enabled_for("claude");
     let remote_control_health = RemoteControlServerHealth {
-        claude_host_serving: frame.map(|frame| {
-            let pane_present = crate::daemon_view::claude_host_present(&frame.to_pane_refs());
+        claude_host_serving: frame_panes.as_deref().map(|panes| {
+            let pane_present = crate::daemon_view::claude_host_present(panes);
             // Probe only behind a live pane on an enabled host: a disabled or
             // paneless host has nothing the record could contradict.
             let liveness = match (
@@ -937,11 +936,10 @@ fn enrich_core(
             .map(|inputs| !inputs.daemon_pids.is_empty()),
     };
     let daemon_inputs = daemon_inputs.unwrap_or_default();
-    let reap_frame_panes = frame.as_ref().map(|frame| frame.to_pane_refs());
     snapshot.reap_runtime(RuntimeReapInputs {
         daemon_pids: &daemon_inputs.daemon_pids,
         loaded: daemon_inputs.loaded.as_ref(),
-        frame_panes: reap_frame_panes.as_deref(),
+        frame_panes: frame_panes.as_deref(),
         exclude_pane: None,
     });
 
@@ -967,7 +965,7 @@ fn enrich_core(
         )
     });
 
-    if let Some(frame) = frame {
+    if let (Some(frame), Some(panes)) = (frame, frame_panes.as_deref()) {
         snapshot.panes_produced_at_ms = Some(frame.produced_at_ms);
         snapshot.panes_observed_at_ms = Some(frame.observed_at_ms);
         snapshot.viewed_panes = frame.viewed_panes.clone();
@@ -977,28 +975,20 @@ fn enrich_core(
         snapshot.focused_pane = frame.focused_pane.clone();
         snapshot.truth_degraded = truth_notice_for_frame(frame);
         let metrics = frame.pane_metrics().collect::<Vec<_>>();
-        let panes = frame.to_pane_refs();
-        let admitted_panes = snapshot.card_admitted_live_panes(panes.clone(), None);
-        let lazy_pairings = compute_lazy_agent_pairings(&admitted_panes, &snapshot.agents);
-        if producing && let Some(store) = store {
-            log_lazy_pairing_ambiguities(&snapshot, store.paths(), &lazy_pairings);
-        }
-        // Recomputed from the full pane list (pre-exclusion), before
-        // `with_live_panes` consumes `panes` — never trusted from the base,
-        // for producer/consumer symmetry. The panes arrive with their
-        // `/proc`-derived process starts already stamped at frame production
-        // (`produce` stamps before the publish), so the cwd-fallback guard
-        // fires identically on every path.
-        snapshot.only_daemon_view_remains = SidebarSnapshot::only_daemon_view(&panes);
-        let (next_snapshot, diagnostics) = snapshot.with_admitted_live_panes_and_diagnostics(
-            admitted_panes,
-            &lazy_pairings,
-            Some(&unread_row_ids),
-            &demotion,
-            &workflow_seeds,
-            &pr_seeds,
-        );
+        snapshot.only_daemon_view_remains = SidebarSnapshot::only_daemon_view(panes);
+        let (next_snapshot, diagnostics, lazy_diagnostics) = snapshot
+            .with_live_panes_and_diagnostics(
+                panes,
+                None,
+                Some(&unread_row_ids),
+                &demotion,
+                &workflow_seeds,
+                &pr_seeds,
+            );
         snapshot = next_snapshot;
+        if producing && let Some(store) = store {
+            log_lazy_pairing_ambiguities(&snapshot, store.paths(), &lazy_diagnostics);
+        }
         for event in diagnostics {
             diag.emit(event);
         }
@@ -1134,9 +1124,8 @@ fn truth_notice_for_frame(frame: &crate::sidebar::frame::PaneFrame) -> Option<Tr
 fn log_lazy_pairing_ambiguities(
     snapshot: &SidebarSnapshot,
     state: &crate::StatePaths,
-    lazy_pairings: &LazyAgentPairingResult,
+    diagnostics: &[LazyAgentPairingDiagnostic],
 ) {
-    let diagnostics = lazy_pairings.diagnostics();
     let mut active = HashSet::new();
     let mut append = Vec::new();
     if let Ok(mut logged) = LOGGED_LAZY_PAIRINGS
@@ -1225,10 +1214,11 @@ fn apply_pane_metrics(snapshot: &mut SidebarSnapshot, metrics: Vec<(PaneId, Pane
     }
 }
 
-/// Fold the per-machine config and dashboard onto a snapshot. Without supplied
-/// lanes, it reads the producer's published `accounts.json` and spending
-/// caches. With supplied lanes, it projects the freshly refreshed values for
-/// the final producer snapshot without re-reading those cache files.
+/// Fold the provider dashboard and caches onto a snapshot whose machine config
+/// has already been applied (`apply_machine_config`). Without supplied lanes,
+/// it reads the producer's published `accounts.json` and spending caches. With
+/// supplied lanes, it projects the freshly refreshed values for the final
+/// producer snapshot without re-reading those cache files.
 fn fold_machine_config(
     snapshot: SidebarSnapshot,
     runtime: &RuntimePaths,
@@ -1238,7 +1228,6 @@ fn fold_machine_config(
     remote_control_health: RemoteControlServerHealth,
     lanes: Option<&crate::sidebar::refresh::RefreshedLanes>,
 ) -> (SidebarSnapshot, SpendingCaches) {
-    let accounts_config = config.accounts.clone();
     let (accounts, spending) = if let Some(lanes) = lanes {
         (lanes.accounts.clone(), lanes.spending.clone())
     } else {
@@ -1248,7 +1237,7 @@ fn fold_machine_config(
         let spending = super::refresh::consumer_spending_caches(runtime, &snapshot);
         (accounts, spending)
     };
-    let mut snapshot = fold_machine_config_with(
+    let mut snapshot = fold_machine_config_after_apply(
         snapshot,
         config,
         accounts,
@@ -1261,7 +1250,7 @@ fn fold_machine_config(
     // Every fold merges the producer-published account windows read-only. The
     // refresh lane owns writes.
     apply_cached_rate_limits(&mut snapshot, runtime, logins);
-    apply_credits_cache(&mut snapshot, runtime, &accounts_config, logins);
+    apply_credits_cache(&mut snapshot, runtime, &config.accounts, logins);
     (snapshot, spending)
 }
 
@@ -1370,7 +1359,32 @@ pub(super) fn fold_machine_config_with(
     scope: PanelScope,
 ) -> SidebarSnapshot {
     snapshot.apply_machine_config(config);
+    fold_machine_config_after_apply(
+        snapshot,
+        config,
+        accounts,
+        provider_spending,
+        remote_control_health,
+        room_remote_control,
+        logins,
+        scope,
+    )
+}
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "machine and room remote-control policy stay separate inputs to the badge"
+)]
+fn fold_machine_config_after_apply(
+    mut snapshot: SidebarSnapshot,
+    config: &crate::config::MachineConfig,
+    accounts: BTreeMap<crate::ids::LoginKey, crate::agents::AgentAccount>,
+    provider_spending: &BTreeMap<crate::ids::LoginKey, crate::agents::SpendTally>,
+    remote_control_health: RemoteControlServerHealth,
+    room_remote_control: &crate::config::RemoteControlConfig,
+    logins: &crate::agents::RoomLoginSet,
+    scope: PanelScope,
+) -> SidebarSnapshot {
     let sign_in = |agent: &crate::agents::AgentState| {
         accounts
             .get(&agent.login_key())
@@ -1395,10 +1409,9 @@ pub(super) fn fold_machine_config_with(
     // `[theme.display.context_meter]` bands are known — classified once here, on both the
     // producer and consumer fold, so the renderer's color ramp and any future
     // signal emitter read one authority instead of re-deriving the tier.
-    let bands = snapshot.theme.display.context_meter.clone();
     stamp_context_severity(
         Arc::make_mut(&mut snapshot.worktree_groups).as_mut_slice(),
-        &bands,
+        &config.theme.display.context_meter,
     );
 
     // The `⇅ rc` flag per provider comes from either RimZ's auto-launch toggle

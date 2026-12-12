@@ -248,7 +248,7 @@ pub struct SidebarSnapshot {
     pub agents: Arc<Vec<AgentState>>,
     /// The agent kinds with an active observation path: installed hooks or
     /// declared local-session discovery. Gates the idle synthesis in
-    /// `rows_from_panes` when no reporting gap is known. A pane with a known gap
+    /// `rows_from_admitted_panes` when no reporting gap is known. A pane with a known gap
     /// or no active integration stays a process row; wiring still preserves its
     /// sessionless pane identity. Cwd binding for an existing paneless session is
     /// separate pairing logic and does not read this idle-synthesis set.
@@ -636,6 +636,8 @@ impl SidebarSnapshot {
     /// `attention` settings from `config`: the one place machine config reaches
     /// a snapshot, so every path that builds one carries all four or none.
     pub fn apply_machine_config(&mut self, config: &crate::config::MachineConfig) {
+        #[cfg(any(test, feature = "testkit"))]
+        crate::testkit::host_pass::count(crate::testkit::host_pass::Counter::ApplyMachineConfig);
         self.sidebar = config.sidebar.clone();
         self.theme = config.theme.clone();
         self.keys = config.sidebar_keymap();

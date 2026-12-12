@@ -40,13 +40,11 @@ pub(super) use fold::{
     advance_log_generation, catch_up_rollup, catch_up_with_pending, prune_carryover,
     stage_carryover_for_rotation,
 };
+pub(crate) use panes::LazyAgentPairingDiagnostic;
 pub use panes::SidebarOwnView;
 pub use panes::{
     HookPaneRecoveryCandidate, HookPaneRecoveryContext, HookPaneRecoveryMethod,
     HookPaneRecoveryPhase, HookPaneRecoverySelection,
-};
-pub(crate) use panes::{
-    LazyAgentPairingDiagnostic, LazyAgentPairingResult, compute_lazy_agent_pairings,
 };
 /// Pane binding calls this classifier directly; the re-export exists for the
 /// sidebar's pane-field fixtures.

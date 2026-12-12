@@ -1125,3 +1125,54 @@ fn published_reader_sees_republished_rollup_and_incremental_event_with_one_pane_
         "reader folds only the append past the warm published base",
     );
 }
+
+#[test]
+fn passive_fold_without_observations_builds_pane_index_and_pane_refs_once() {
+    use crate::testkit::host_pass::{Counter, thread_counters};
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let runtime = RuntimePaths::under(workspace.clone(), dir.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    let mut state = StatePaths::under(workspace.clone(), dir.path()).unwrap();
+    state.ensure_dirs().unwrap();
+    state.bind_runtime_checkpoint(&runtime);
+
+    let live = pane("terminal_1", "claude", &dir.path().to_string_lossy());
+    let frame = assemble_frame(vec![live], unix_now_ms(), "rimz-test");
+    atomic::write_temp_then_rename_cache(&runtime.pane_frame_path(), &frame).unwrap();
+    let published = serde_json::json!({
+        "session_name": "rimz-test",
+        "wiring": {
+            "kinds": ["claude"],
+            "default_models": {},
+        },
+        "inputs": {"by_kind": {}},
+        "observations": [],
+    });
+    atomic::write_temp_then_rename_cache(&runtime.agent_projection_path(), &published).unwrap();
+    let base = SidebarSnapshot::build(workspace, Vec::new(), Timestamp::now())
+        .with_project_root(Some(dir.path().to_owned()));
+    atomic::write_temp_then_rename(&state.latest_snapshot().unwrap(), &base).unwrap();
+
+    let counts = thread_counters();
+    counts.reset();
+    let snapshot = read_published_snapshot(
+        &mut RollupCursor::new(),
+        &state,
+        &runtime,
+        "rimz-test",
+        None,
+    )
+    .unwrap();
+    assert_eq!(snapshot.wired_kinds, vec!["claude"]);
+    assert_eq!(
+        (
+            counts.get(Counter::PaneBindingIndexBuild),
+            counts.get(Counter::PaneFrameToRefs),
+            counts.get(Counter::ApplyMachineConfig),
+        ),
+        (1, 1, 1),
+        "passive fold without observations skips pre-projection pane admission and refs build"
+    );
+}

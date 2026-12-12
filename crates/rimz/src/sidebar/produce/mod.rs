@@ -131,10 +131,10 @@ impl HostInputs {
         crate::testkit::host_pass::count(crate::testkit::host_pass::Counter::HostFold);
         let base = rollup_snapshot(state, cursor)?;
         let projection = inputs.map_or_else(AgentProjection::default, |inputs| {
-            let panes = base.card_admitted_live_panes(inputs.frame.to_pane_refs(), None);
-            crate::sidebar::agent_projection::project_published(
+            crate::sidebar::agent_projection::project_published_for_frame(
                 &inputs.projection,
-                &LocalSessionInputs::from_panes(&panes),
+                &base,
+                Some(inputs.frame.as_ref()),
             )
         });
         Ok(fold_workspace(

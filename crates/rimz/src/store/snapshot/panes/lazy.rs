@@ -27,12 +27,6 @@ pub(crate) enum AgentPaneRow<'a> {
         row: Box<SidebarRow>,
         lane: Option<crate::ids::Lane>,
     },
-    /// This pane resolves to a session already bound to another pane. It folds
-    /// no row; the projection emits the diagnostic.
-    SuppressedDuplicate {
-        kind: AgentKind,
-        agent_id: AgentSessionId,
-    },
 }
 
 /// Resolve a live pane running a known agent command ([`AgentPaneRow`]) to its
@@ -41,7 +35,6 @@ pub(in crate::store::snapshot) fn agent_pane_for_pane<'a>(
     pane: &PaneRef,
     agents: &'a [AgentState],
     pairings: &LazyAgentPairingResult,
-    bound: &BTreeSet<(AgentKind, AgentSessionId)>,
     wiring: &super::PaneWiring<'_>,
     now: Timestamp,
 ) -> Option<AgentPaneRow<'a>> {
@@ -52,12 +45,6 @@ pub(in crate::store::snapshot) fn agent_pane_for_pane<'a>(
         .and_then(|agent_index| agents.get(*agent_index))
         .filter(|agent| agent.kind == kind && agent.worktree_path.as_deref() == Some(cwd))
     {
-        if bound.contains(&(agent.kind.clone(), agent.agent_id.clone())) {
-            return Some(AgentPaneRow::SuppressedDuplicate {
-                kind: agent.kind.clone(),
-                agent_id: agent.agent_id.clone(),
-            });
-        }
         return Some(AgentPaneRow::Agent(agent));
     }
     unbound_agent_row(
@@ -78,14 +65,14 @@ fn lazy_agent_pairing_diagnostics(
     compute_lazy_agent_pairings(panes, agents).diagnostics
 }
 
-pub(crate) struct LazyAgentPairingResult {
+pub(in crate::store::snapshot) struct LazyAgentPairingResult {
     pairings: HashMap<PaneId, usize>,
     diagnostics: Vec<LazyAgentPairingDiagnostic>,
 }
 
 impl LazyAgentPairingResult {
-    pub(crate) fn diagnostics(&self) -> &[LazyAgentPairingDiagnostic] {
-        &self.diagnostics
+    pub(in crate::store::snapshot) fn into_diagnostics(self) -> Vec<LazyAgentPairingDiagnostic> {
+        self.diagnostics
     }
 }
 
@@ -517,30 +504,35 @@ fn unique_candidate_index(
         .then_some(first)
 }
 
-pub(crate) fn compute_lazy_agent_pairings(
-    panes: &[PaneRef],
-    agents: &[AgentState],
-) -> LazyAgentPairingResult {
+#[cfg(test)]
+fn compute_lazy_agent_pairings(panes: &[PaneRef], agents: &[AgentState]) -> LazyAgentPairingResult {
     let index = PaneBindingIndex::new(agents);
-    compute_lazy_agent_pairings_with_index(panes, &index)
+    let pane_refs: Vec<&PaneRef> = panes.iter().collect();
+    compute_lazy_agent_pairings_with_index(&pane_refs, &index)
 }
 
 pub(in crate::store::snapshot) fn compute_lazy_agent_pairings_with_index(
-    panes: &[PaneRef],
+    panes: &[&PaneRef],
     index: &PaneBindingIndex<'_>,
 ) -> LazyAgentPairingResult {
-    let (candidates, live_stamped_agents) = lazy_pane_candidates(panes, index);
+    let candidates = lazy_pane_candidates(panes, index);
+    if candidates.is_empty() {
+        return LazyAgentPairingResult {
+            pairings: HashMap::new(),
+            diagnostics: Vec::new(),
+        };
+    }
     let live_panes: HashSet<&PaneId> = panes.iter().map(|pane| &pane.pane_id).collect();
 
     let mut pairings: HashMap<PaneId, usize> = HashMap::new();
     let mut diagnostics = Vec::new();
-    let mut used_agents: BTreeSet<(AgentKind, AgentSessionId)> = BTreeSet::new();
-    let mut used_panes: HashSet<PaneId> = HashSet::new();
+    let mut used_agents: HashSet<(&str, &str)> = HashSet::new();
+    let mut used_panes: HashSet<&PaneId> = HashSet::new();
 
     pair_resumed_sessions(
+        panes,
         &candidates,
         index,
-        &live_stamped_agents,
         &mut pairings,
         &mut used_agents,
         &mut used_panes,
@@ -548,7 +540,7 @@ pub(in crate::store::snapshot) fn compute_lazy_agent_pairings_with_index(
 
     let candidate_groups = candidates
         .iter()
-        .map(|candidate| (AgentKind::new_unchecked(candidate.kind), candidate.cwd))
+        .map(|candidate| (candidate.kind, candidate.cwd))
         .collect::<BTreeSet<_>>();
     let mut sessions = candidate_groups
         .iter()
@@ -564,7 +556,7 @@ pub(in crate::store::snapshot) fn compute_lazy_agent_pairings_with_index(
                 && crate::agents::spec_by_kind(agent.kind.as_str())
                     .is_some_and(|definition| definition.capabilities.registers_lazily)
         })
-        .filter(|(_, agent)| !used_agents.contains(&(agent.kind.clone(), agent.agent_id.clone())))
+        .filter(|(_, agent)| !used_agents.contains(&(agent.kind.as_str(), agent.agent_id.as_str())))
         .collect::<Vec<_>>();
     sessions.sort_by(|left, right| {
         right
@@ -594,7 +586,7 @@ pub(in crate::store::snapshot) fn compute_lazy_agent_pairings_with_index(
             .max_by_key(|candidate| {
                 (
                     candidate.evidence.process_start,
-                    Reverse(candidate.evidence.pane.pane_id.to_string()),
+                    Reverse(candidate.evidence.pane.pane_id.as_str()),
                 )
             })
             .map(|candidate| (candidate, LazyAgentPairingMethod::StartProximity))
@@ -612,8 +604,8 @@ pub(in crate::store::snapshot) fn compute_lazy_agent_pairings_with_index(
                 diagnostics.push(lazy_pairing_diagnostic(agent, candidate, method, &viable));
             }
             pairings.insert(candidate.evidence.pane.pane_id.clone(), agent_index);
-            used_panes.insert(candidate.evidence.pane.pane_id.clone());
-            used_agents.insert((agent.kind.clone(), agent.agent_id.clone()));
+            used_panes.insert(&candidate.evidence.pane.pane_id);
+            used_agents.insert((agent.kind.as_str(), agent.agent_id.as_str()));
         }
     }
 
@@ -623,18 +615,13 @@ pub(in crate::store::snapshot) fn compute_lazy_agent_pairings_with_index(
     }
 }
 
-fn lazy_pane_candidates<'a>(
-    panes: &'a [PaneRef],
+fn lazy_pane_candidates<'p>(
+    panes: &[&'p PaneRef],
     index: &PaneBindingIndex<'_>,
-) -> (
-    Vec<LazyPaneCandidate<'a>>,
-    BTreeSet<(AgentKind, AgentSessionId)>,
-) {
-    let mut live_stamped_agents = BTreeSet::new();
+) -> Vec<LazyPaneCandidate<'p>> {
     let mut candidates = Vec::new();
-    for pane in panes {
-        if let Some(agent) = index.stamped_agent(pane) {
-            live_stamped_agents.insert((agent.kind.clone(), agent.agent_id.clone()));
+    for &pane in panes {
+        if index.stamped_agent(pane).is_some() {
             continue;
         }
         let evidence = pane_binding_evidence(pane);
@@ -655,21 +642,32 @@ fn lazy_pane_candidates<'a>(
                 left.evidence
                     .pane
                     .pane_id
-                    .to_string()
-                    .cmp(&right.evidence.pane.pane_id.to_string())
+                    .as_str()
+                    .cmp(right.evidence.pane.pane_id.as_str())
             })
     });
-    (candidates, live_stamped_agents)
+    candidates
 }
 
-fn pair_resumed_sessions(
-    candidates: &[LazyPaneCandidate<'_>],
-    index: &PaneBindingIndex<'_>,
-    live_stamped_agents: &BTreeSet<(AgentKind, AgentSessionId)>,
+fn pair_resumed_sessions<'a, 'p>(
+    panes: &[&'p PaneRef],
+    candidates: &[LazyPaneCandidate<'p>],
+    index: &PaneBindingIndex<'a>,
     pairings: &mut HashMap<PaneId, usize>,
-    used_agents: &mut BTreeSet<(AgentKind, AgentSessionId)>,
-    used_panes: &mut HashSet<PaneId>,
+    used_agents: &mut HashSet<(&'a str, &'a str)>,
+    used_panes: &mut HashSet<&'p PaneId>,
 ) {
+    if !candidates
+        .iter()
+        .any(|candidate| candidate.evidence.resumed_session_id.is_some())
+    {
+        return;
+    }
+    let live_stamped_agents: HashSet<(&'a str, &'a str)> = panes
+        .iter()
+        .filter_map(|pane| index.stamped_agent(pane))
+        .map(|agent| (agent.kind.as_str(), agent.agent_id.as_str()))
+        .collect();
     for candidate in candidates {
         let Some(resumed) = candidate.evidence.resumed_session_id else {
             continue;
@@ -678,30 +676,30 @@ fn pair_resumed_sessions(
             index,
             candidate,
             resumed,
-            live_stamped_agents,
+            &live_stamped_agents,
             used_agents,
         ) else {
             continue;
         };
         pairings.insert(candidate.evidence.pane.pane_id.clone(), agent_index);
-        used_panes.insert(candidate.evidence.pane.pane_id.clone());
-        used_agents.insert((agent.kind.clone(), agent.agent_id.clone()));
+        used_panes.insert(&candidate.evidence.pane.pane_id);
+        used_agents.insert((agent.kind.as_str(), agent.agent_id.as_str()));
     }
 }
 
 fn resumed_agent_for_candidate<'a>(
-    index: &'a PaneBindingIndex<'a>,
+    index: &PaneBindingIndex<'a>,
     candidate: &LazyPaneCandidate<'_>,
     resumed: &AgentSessionId,
-    live_stamped_agents: &BTreeSet<(AgentKind, AgentSessionId)>,
-    used_agents: &BTreeSet<(AgentKind, AgentSessionId)>,
+    live_stamped_agents: &HashSet<(&'a str, &'a str)>,
+    used_agents: &HashSet<(&'a str, &'a str)>,
 ) -> Option<(usize, &'a AgentState)> {
-    let kind = AgentKind::new_unchecked(candidate.kind);
-    let agent_index = index.root_index(&kind, resumed)?;
+    let agent_index = index.root_index(candidate.kind, resumed.as_str())?;
     let agent = index.agent(agent_index)?;
+    let key = (agent.kind.as_str(), agent.agent_id.as_str());
     (agent.worktree_path.as_deref() == Some(candidate.cwd)
-        && !live_stamped_agents.contains(&(agent.kind.clone(), agent.agent_id.clone()))
-        && !used_agents.contains(&(agent.kind.clone(), agent.agent_id.clone())))
+        && !live_stamped_agents.contains(&key)
+        && !used_agents.contains(&key))
     .then_some((agent_index, agent))
 }
 

@@ -14,7 +14,7 @@ use crate::diag::record::{DiagEvent, LocalSessionBindRejectReason};
 use crate::ids::{AgentKind, AgentSessionId, PaneId};
 use crate::pane::PaneRef;
 use crate::store::snapshot::panes::{
-    LazyAgentPairingResult, PaneBindingIndex, PaneWiring, pane_admits_card, row_from_frame_pane,
+    LazyAgentPairingDiagnostic, PaneBindingIndex, PaneWiring, pane_admits_card, row_from_frame_pane,
 };
 
 use super::aggregate::AttentionWindows;
@@ -122,16 +122,20 @@ impl SidebarSnapshot {
         let mut bindings = Vec::new();
         let mut diagnostics = Vec::new();
         let binding_index = PaneBindingIndex::new(&self.agents);
+        let admitted: Vec<&PaneRef> = panes
+            .iter()
+            .filter(|pane| pane_admits_card(pane, None, &binding_index))
+            .collect();
         let kinds: BTreeSet<_> = observations
             .iter()
             .map(|observation| &observation.kind)
             .collect();
-        let pane_facts: Vec<_> = panes
+        let pane_facts: Vec<_> = admitted
             .iter()
             .map(|pane| LocalPaneFacts::new(pane, &kinds))
             .collect();
-        let mut session_panes = LocalSessionPaneIndex::new(panes, &pane_facts, &binding_index);
-        let live_panes: HashSet<_> = panes.iter().map(|pane| &pane.pane_id).collect();
+        let mut session_panes = LocalSessionPaneIndex::new(&admitted, &pane_facts, &binding_index);
+        let live_panes: HashSet<_> = admitted.iter().map(|pane| &pane.pane_id).collect();
 
         for (observation_index, observation) in observations.iter().enumerate() {
             // A hook-bound session already carries stronger identity than a
@@ -145,25 +149,25 @@ impl SidebarSnapshot {
                 observation.workspace.clone(),
             );
             if let Some(pane) =
-                take_unused_pane(session_panes.stamped.get_mut(&key), panes, &used_panes)
+                take_unused_pane(session_panes.stamped.get_mut(&key), &admitted, &used_panes)
             {
                 diagnostics.extend(ghost_session_bind(&binding_index, pane, observation));
                 // Exact durable identity consumes both sides before lifecycle
                 // freshness is considered, so a stale provider fold cannot
                 // later bind this pane to another same-cwd session.
-                used_panes.insert(pane.pane_id.clone());
-                bindings.push((observation_index, pane.clone()));
+                used_panes.insert(&pane.pane_id);
+                bindings.push((observation_index, pane));
                 continue;
             }
             if let Some(pane) =
-                take_unused_pane(session_panes.resumed.get_mut(&key), panes, &used_panes)
+                take_unused_pane(session_panes.resumed.get_mut(&key), &admitted, &used_panes)
             {
-                used_panes.insert(pane.pane_id.clone());
-                bindings.push((observation_index, pane.clone()));
+                used_panes.insert(&pane.pane_id);
+                bindings.push((observation_index, pane));
                 continue;
             }
             if let Some(index) = session_panes.co_resident.get(&key) {
-                let pane = &panes[*index];
+                let pane = admitted[*index];
                 diagnostics.extend(ghost_session_bind(&binding_index, pane, observation));
                 // This durable identity is co-resident but does not own the
                 // pane. Keep it out of cwd fallback without consuming the pane
@@ -187,7 +191,7 @@ impl SidebarSnapshot {
             // clears pane stamps, so a reborn session re-enters here
             // unstamped; a degraded frame only delays binding one cycle.
             if let Some(agent) = binding_index
-                .root_index(&observation.kind, &observation.session_id)
+                .root_index(observation.kind.as_str(), observation.session_id.as_str())
                 .and_then(|index| binding_index.agent(index))
                 && let Some(stamped) = agent.pane.as_ref()
                 && !live_panes.contains(&stamped.pane_id)
@@ -211,8 +215,9 @@ impl SidebarSnapshot {
             let mut viable = Vec::new();
             let mut rejected = Vec::new();
             let mut legacy_viable = Vec::new();
-            for pane in panes
+            for pane in admitted
                 .iter()
+                .copied()
                 .enumerate()
                 .filter(|(_, pane)| !used_panes.contains(&pane.pane_id))
                 .filter(|(_, pane)| pane.resumed_session_id.is_none())
@@ -245,8 +250,8 @@ impl SidebarSnapshot {
                 }
                 continue;
             };
-            used_panes.insert(pane.pane_id.clone());
-            bindings.push((observation_index, pane.clone()));
+            used_panes.insert(&pane.pane_id);
+            bindings.push((observation_index, pane));
         }
         drop(binding_index);
 
@@ -254,7 +259,7 @@ impl SidebarSnapshot {
             merge_bound_local_session(
                 Arc::make_mut(&mut self.agents),
                 &observations[observation_index],
-                &pane,
+                pane,
                 &self.own_lanes,
             );
         }
@@ -265,8 +270,7 @@ impl SidebarSnapshot {
     /// pure: callers own pane discovery and pass the result in, so snapshot
     /// building stays independent of any backend command.
     pub fn with_live_panes(mut self, panes: Vec<PaneRef>, exclude: Option<&PaneId>) -> Self {
-        let panes = self.card_admitted_live_panes(panes, exclude);
-        self.fold_admitted_live_panes(&panes, None, None, &ParkDemotion::default(), None, &[]);
+        self.fold_live_panes(&panes, exclude, None, &ParkDemotion::default(), None, &[]);
         self
     }
 
@@ -277,9 +281,8 @@ impl SidebarSnapshot {
         exclude: Option<&PaneId>,
         provider_capacities: &BTreeMap<crate::ids::LoginKey, ProviderCapacity>,
     ) -> Self {
-        let panes = self.card_admitted_live_panes(panes, exclude);
         let demotion = ParkDemotion::new(provider_capacities, BTreeSet::new(), self.now);
-        self.fold_admitted_live_panes(&panes, None, None, &demotion, None, &[]);
+        self.fold_live_panes(&panes, exclude, None, &demotion, None, &[]);
         self
     }
 
@@ -295,36 +298,41 @@ impl SidebarSnapshot {
             .collect()
     }
 
-    pub(crate) fn with_admitted_live_panes_and_diagnostics(
+    pub(crate) fn with_live_panes_and_diagnostics(
         mut self,
-        panes: Vec<PaneRef>,
-        lazy_pairings: &LazyAgentPairingResult,
+        panes: &[PaneRef],
+        exclude: Option<&PaneId>,
         unread_row_ids: Option<&BTreeSet<String>>,
         demotion: &ParkDemotion,
         workflows: &[super::SidebarWorkflow],
         open_pr_roots: &[String],
-    ) -> (Self, Vec<DiagEvent>) {
-        let diagnostics = self.fold_admitted_live_panes(
-            &panes,
-            Some(lazy_pairings),
+    ) -> (Self, Vec<DiagEvent>, Vec<LazyAgentPairingDiagnostic>) {
+        let (diagnostics, lazy_diagnostics) = self.fold_live_panes(
+            panes,
+            exclude,
             unread_row_ids,
             demotion,
             Some(workflows),
             open_pr_roots,
         );
-        (self, diagnostics)
+        (self, diagnostics, lazy_diagnostics)
     }
 
-    fn fold_admitted_live_panes(
+    fn fold_live_panes(
         &mut self,
         panes: &[PaneRef],
-        lazy_pairings: Option<&LazyAgentPairingResult>,
+        exclude: Option<&PaneId>,
         unread_row_ids: Option<&BTreeSet<String>>,
         demotion: &ParkDemotion,
         workflows: Option<&[super::SidebarWorkflow]>,
         open_pr_roots: &[String],
-    ) -> Vec<DiagEvent> {
-        let mut projection = self.rows_from_panes(panes, lazy_pairings);
+    ) -> (Vec<DiagEvent>, Vec<LazyAgentPairingDiagnostic>) {
+        let bindings = PaneBindingIndex::new(&self.agents);
+        let admitted: Vec<&PaneRef> = panes
+            .iter()
+            .filter(|pane| pane_admits_card(pane, exclude, &bindings))
+            .collect();
+        let mut projection = self.rows_from_admitted_panes(&admitted, bindings);
         if let Some(unread_row_ids) = unread_row_ids {
             stamp_unread_rows(&mut projection.rows, unread_row_ids);
         }
@@ -347,7 +355,7 @@ impl SidebarSnapshot {
             workflows,
             open_pr_roots,
         ));
-        projection.diagnostics
+        (projection.diagnostics, projection.lazy_diagnostics)
     }
 
     pub(crate) fn remove_pane_rows(&mut self, pane_id: &PaneId) -> bool {
@@ -648,9 +656,9 @@ struct LocalSessionPaneIndex {
 }
 
 impl LocalSessionPaneIndex {
-    fn new(panes: &[PaneRef], facts: &[LocalPaneFacts], bindings: &PaneBindingIndex<'_>) -> Self {
+    fn new(panes: &[&PaneRef], facts: &[LocalPaneFacts], bindings: &PaneBindingIndex<'_>) -> Self {
         let mut index = Self::default();
-        for (pane_index, (pane, facts)) in panes.iter().zip(facts).enumerate() {
+        for (pane_index, (&pane, facts)) in panes.iter().zip(facts).enumerate() {
             let Some(workspace) = &facts.workspace else {
                 continue;
             };
@@ -686,12 +694,12 @@ impl LocalSessionPaneIndex {
 
 fn take_unused_pane<'a>(
     candidates: Option<&mut VecDeque<usize>>,
-    panes: &'a [PaneRef],
-    used: &HashSet<PaneId>,
+    panes: &[&'a PaneRef],
+    used: &HashSet<&PaneId>,
 ) -> Option<&'a PaneRef> {
     let candidates = candidates?;
     while let Some(index) = candidates.pop_front() {
-        let pane = &panes[index];
+        let pane = panes[index];
         if !used.contains(&pane.pane_id) {
             return Some(pane);
         }
@@ -769,7 +777,7 @@ impl LocalPaneFacts {
             && !own.iter().chain(&named).any(|session| session.id == *id)
         {
             let transcript_path = bindings
-                .root_index(kind, id)
+                .root_index(kind.as_str(), id.as_str())
                 .and_then(|index| bindings.agent(index))
                 .and_then(|agent| agent.transcript_path.as_ref())
                 .map(PathBuf::from);

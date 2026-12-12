@@ -4,7 +4,7 @@ use crate::agents::{AgentState, AgentStatus};
 use crate::ids::{MuxName, PaneId};
 use crate::store::snapshot::panes::{PaneBinder, PaneBindingDisposition, PaneWiring};
 use crate::store::snapshot::testkit::{AgentStateFx, agent, ago, pane};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 mod hook_recovery;
 mod not_tracked;
@@ -85,7 +85,6 @@ fn wired_non_lazy_pane_synthesizes_idle_row() {
         pairings: HashMap::new(),
         diagnostics: Vec::new(),
     };
-    let bound = BTreeSet::new();
     let default_models = BTreeMap::new();
 
     assert!(
@@ -93,7 +92,6 @@ fn wired_non_lazy_pane_synthesizes_idle_row() {
             &pane,
             &agents,
             &pairings,
-            &bound,
             &crate::store::snapshot::panes::PaneWiring {
                 kinds: &[],
                 default_models: &default_models,
@@ -110,7 +108,6 @@ fn wired_non_lazy_pane_synthesizes_idle_row() {
         &pane,
         &agents,
         &pairings,
-        &bound,
         &crate::store::snapshot::panes::PaneWiring {
             kinds: &["claude".to_owned()],
             default_models: &default_models,
@@ -171,7 +168,7 @@ fn untracked_mini_panes_only_have_process_rows() {
                 own_lanes: &BTreeMap::new(),
             };
             let idle = matches!(
-                agent_pane_for_pane(&pane, &[], &pairings, &BTreeSet::new(), &wiring, ago(0)),
+                agent_pane_for_pane(&pane, &[], &pairings, &wiring, ago(0)),
                 Some(AgentPaneRow::Idle(_))
             );
             let frame = row_from_frame_pane(&pane, &wiring, ago(0)).unwrap();
@@ -201,7 +198,6 @@ fn a_real_mini_session_wins_over_the_process_fallback() {
         &pane,
         &agents,
         &pairings,
-        &BTreeSet::new(),
         &PaneWiring {
             kinds: &["opencode".to_owned()],
             default_models: &BTreeMap::new(),

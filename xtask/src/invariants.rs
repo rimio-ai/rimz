@@ -1896,8 +1896,7 @@ fn ensure_sidebar_enrich_folds_before_live_panes(root: &Path) -> Result<()> {
     let text =
         std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let Some(live_fold) = text
-        .find("with_admitted_live_panes(")
-        .or_else(|| text.find("with_admitted_live_panes_and_diagnostics("))
+        .find("with_live_panes_and_diagnostics(")
         .or_else(|| text.find("with_live_panes("))
     else {
         bail!("sidebar enrich spine must fold a live pane frame through with_live_panes");
@@ -1941,11 +1940,15 @@ fn ensure_card_admission_predicate(root: &Path) -> Result<()> {
     };
     let after = &text[live_fold..];
     let Some(groups_fold) = after.find("self.worktree_groups =") else {
-        bail!("with_live_panes must build worktree groups after card admission");
+        bail!("fold_live_panes must build worktree groups after card admission");
     };
     let body = &after[..groups_fold];
-    if !body.contains("pane_admits_card(pane, exclude, &bindings)") {
-        bail!("with_live_panes must filter rows through pane_admits_card");
+    let Some(fold_start) = body.find("fn fold_live_panes(") else {
+        bail!("fold_live_panes must stay before worktree group assembly in view/live.rs");
+    };
+    let fold_body = &body[fold_start..];
+    if !fold_body.contains("pane_admits_card(pane, exclude, &bindings)") {
+        bail!("fold_live_panes must filter rows through pane_admits_card");
     }
     let mut violations = Vec::new();
     for needle in [
@@ -1967,7 +1970,7 @@ fn ensure_card_admission_predicate(root: &Path) -> Result<()> {
         return Ok(());
     }
     bail!(
-        "with_live_panes card-admission filtering must stay behind pane_admits_card\n{}",
+        "fold_live_panes card-admission filtering must stay behind pane_admits_card\n{}",
         violations.join("\n")
     );
 }
