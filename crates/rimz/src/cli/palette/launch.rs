@@ -1322,13 +1322,21 @@ impl LaunchSpawner {
 
 struct ActiveChild {
     child: std::process::Child,
+    stdout: Option<std::fs::File>,
     stderr: std::fs::File,
     answer_host: Option<AnswerHost>,
     pending_refusal: Option<LaunchRefusal>,
 }
 
 impl ActiveChild {
-    fn spawn(mut command: Command) -> std::result::Result<Self, String> {
+    fn spawn(mut command: Command, capture_stdout: bool) -> std::result::Result<Self, String> {
+        let (stdout, stdout_stdio) = if capture_stdout {
+            let file = create_capture_file("launch.stdout").map_err(|err| err.to_string())?;
+            let stdio = file.try_clone().map_err(|err| err.to_string())?;
+            (Some(file), Stdio::from(stdio))
+        } else {
+            (None, Stdio::null())
+        };
         let stderr = create_capture_file("launch.stderr").map_err(|err| err.to_string())?;
         let stderr_stdio = stderr.try_clone().map_err(|err| err.to_string())?;
         let pending_host = match AnswerHost::attach(&mut command) {
@@ -1338,7 +1346,7 @@ impl ActiveChild {
         };
         command
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(stdout_stdio)
             .stderr(Stdio::from(stderr_stdio));
         #[cfg(unix)]
         {
@@ -1350,6 +1358,7 @@ impl ActiveChild {
             pending_host.map(rimz::launcher::answer_channel::PendingAnswerHost::after_spawn);
         Ok(Self {
             child,
+            stdout,
             stderr,
             answer_host,
             pending_refusal: None,
@@ -1465,7 +1474,8 @@ impl RunningLaunch {
                 let command = spawner
                     .build(&args)
                     .map_err(LaunchChildOutcome::SpawnError)?;
-                let active = ActiveChild::spawn(command).map_err(LaunchChildOutcome::SpawnError)?;
+                let active =
+                    ActiveChild::spawn(command, false).map_err(LaunchChildOutcome::SpawnError)?;
                 Ok(Self {
                     spawner,
                     active: Some(active),
@@ -1489,7 +1499,7 @@ impl RunningLaunch {
                         return Err(LaunchPlan::ContinueSeats(steps).spawn_error_outcome(err));
                     }
                 };
-                let active = match ActiveChild::spawn(command) {
+                let active = match ActiveChild::spawn(command, true) {
                     Ok(active) => active,
                     Err(err) => {
                         return Err(LaunchPlan::ContinueSeats(steps).spawn_error_outcome(err));
@@ -1527,7 +1537,7 @@ impl RunningLaunch {
         args: Vec<String>,
         record_last_launch: bool,
     ) -> std::result::Result<Self, String> {
-        let active = ActiveChild::spawn(command)?;
+        let active = ActiveChild::spawn(command, false)?;
         Ok(Self {
             spawner: LaunchSpawner::NoRespawn,
             active: Some(active),
@@ -1570,11 +1580,15 @@ impl RunningLaunch {
         self.declining = true;
     }
 
-    fn spawn_next_child(&mut self, args: Vec<String>) -> std::result::Result<(), String> {
+    fn spawn_next_child(
+        &mut self,
+        args: Vec<String>,
+        capture_stdout: bool,
+    ) -> std::result::Result<(), String> {
         self.active = None;
         self.active_args = args;
         let command = self.spawner.build(&self.active_args)?;
-        self.active = Some(ActiveChild::spawn(command)?);
+        self.active = Some(ActiveChild::spawn(command, capture_stdout)?);
         Ok(())
     }
 
@@ -1597,6 +1611,11 @@ impl RunningLaunch {
         };
         let mut active = self.active.take()?;
         let _ = active.drain_channel(self.declining);
+        let stdout = if status.success() {
+            active.stdout.as_mut().map(read_captured_text)
+        } else {
+            None
+        };
         let stderr = if status.success() {
             String::new()
         } else {
@@ -1628,19 +1647,29 @@ impl RunningLaunch {
                 }))
             }
             LaunchChildOutcome::Success => {
-                if let ContinuePhase::Fresh { continue_reason } =
-                    std::mem::replace(&mut run.phase, ContinuePhase::Resume)
-                {
-                    run.fresh_starts.push(FreshSeatStart {
-                        seat: run.current_seat().to_owned(),
-                        reason: continue_reason,
-                    });
+                match std::mem::replace(&mut run.phase, ContinuePhase::Resume) {
+                    ContinuePhase::Fresh { continue_reason } => {
+                        run.fresh_starts.push(FreshSeatStart {
+                            seat: run.current_seat().to_owned(),
+                            reason: continue_reason,
+                        });
+                    }
+                    ContinuePhase::Resume => {
+                        if stdout.as_deref().is_some_and(
+                            crate::cli::launch_interaction::resume_receipt_started_fresh,
+                        ) {
+                            run.fresh_starts.push(FreshSeatStart {
+                                seat: run.current_seat().to_owned(),
+                                reason: "no resumable session".to_owned(),
+                            });
+                        }
+                    }
                 }
                 run.index += 1;
                 if run.index < run.steps.len() {
                     run.phase = ContinuePhase::Resume;
                     let next_args = run.steps[run.index].resume_args.clone();
-                    match self.spawn_next_child(next_args) {
+                    match self.spawn_next_child(next_args, true) {
                         Ok(()) => {
                             self.continue_run = Some(run);
                             None
@@ -1662,7 +1691,7 @@ impl RunningLaunch {
                     let continue_reason = extract_failure_notice(exit_code, &stderr);
                     run.phase = ContinuePhase::Fresh { continue_reason };
                     let fresh_args = run.steps[run.index].fresh_args.clone();
-                    match self.spawn_next_child(fresh_args) {
+                    match self.spawn_next_child(fresh_args, false) {
                         Ok(()) => {
                             self.continue_run = Some(run);
                             None

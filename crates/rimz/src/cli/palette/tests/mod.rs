@@ -16447,6 +16447,148 @@ fn continue_launch_runs_second_seat_only_after_first_exits_zero_and_closes_when_
 }
 
 #[test]
+fn continue_launch_records_fresh_start_when_continue_exits_zero_with_fresh_receipt() {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let log_path = tmp.path().join("invocations.log");
+    let last_launch = tmp.path().join("last-launch.json");
+    let card = actions_test_card(
+        "c2",
+        2,
+        "@coder",
+        "palette-seams",
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+        },
+        Some(CardCohort {
+            team: "forge".to_owned(),
+            lane: Some("palette-seams".to_owned()),
+            live_roles: vec!["coder".to_owned()],
+            live_ordinals: vec![0],
+            live_count: 1,
+        }),
+    );
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh(vec![card], true);
+    state.begin_launch(
+        crate::cli::palette::new_draft::LaunchingSummary::for_continue(
+            "forge".to_owned(),
+            "palette-seams".to_owned(),
+        ),
+    );
+    let log_for_builder = log_path.clone();
+    let mut running = RunningLaunch::spawn_plan_with_builder(
+        LaunchPlan::ContinueSeats(vec![ContinueSeatStep::new(
+            "forge",
+            "scout",
+            "palette-seams",
+        )]),
+        false,
+        move |args| {
+            let mut cmd = Command::new("/bin/sh");
+            let joined = args.join(" ");
+            cmd.env("LOG_PATH", &log_for_builder)
+                .env("ARGS_LINE", &joined)
+                .args([
+                    "-c",
+                    r#"printf '%s\n' "$ARGS_LINE" >> "$LOG_PATH" && printf 'resuming forge.scout in #palette-seams\nstarted fresh scout (palette-seams)\n\nCheck: rimz teams show forge#palette-seams\nReach: rimz message @scout#palette-seams '\''<text>'\''\n'"#,
+                ]);
+            cmd
+        },
+    )
+    .expect("spawn exit-0 fresh receipt");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let outcome = loop {
+        assert!(Instant::now() < deadline, "exit-0 fresh child timed out");
+        if let Some(LaunchPollEvent::Exited(outcome)) = running.poll() {
+            break outcome;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(
+        outcome,
+        LaunchChildOutcome::ContinueStartedFresh {
+            fresh_starts: vec![crate::cli::palette::launch::FreshSeatStart {
+                seat: "forge.scout".to_owned(),
+                reason: "no resumable session".to_owned(),
+            }],
+        }
+    );
+    assert_eq!(
+        std::fs::read_to_string(&log_path)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        vec!["agents forge.scout --continue -w palette-seams --bg"],
+        "exit-0 fresh seed must not run the fallback fresh command"
+    );
+
+    let mut driver = LoopDriver::new(false, Instant::now());
+    let mut slot = None;
+    state.finish_launch(outcome);
+    driver.poll_launch(&mut slot, &last_launch, &mut state);
+    assert!(!state.closed, "fresh seed must keep palette open");
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "forge.scout started fresh: no resumable session".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn continue_launch_returns_success_when_continue_exits_zero_with_resumed_receipt() {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let log_path = tmp.path().join("invocations.log");
+    let log_for_builder = log_path.clone();
+    let mut running = RunningLaunch::spawn_plan_with_builder(
+        LaunchPlan::ContinueSeats(vec![ContinueSeatStep::new(
+            "forge",
+            "scout",
+            "palette-seams",
+        )]),
+        false,
+        move |args| {
+            let mut cmd = Command::new("/bin/sh");
+            let joined = args.join(" ");
+            cmd.env("LOG_PATH", &log_for_builder)
+                .env("ARGS_LINE", &joined)
+                .args([
+                    "-c",
+                    r#"printf '%s\n' "$ARGS_LINE" >> "$LOG_PATH" && printf 'resuming forge.scout in #palette-seams\nresumed claude:swift-otter (sess-1)\n\nCheck: rimz teams show forge#palette-seams\nReach: rimz message @scout#palette-seams '\''<text>'\''\n'"#,
+                ]);
+            cmd
+        },
+    )
+    .expect("spawn exit-0 resumed receipt");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let outcome = loop {
+        assert!(Instant::now() < deadline, "exit-0 resumed child timed out");
+        if let Some(LaunchPollEvent::Exited(outcome)) = running.poll() {
+            break outcome;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(outcome, LaunchChildOutcome::Success);
+    assert_eq!(
+        std::fs::read_to_string(&log_path)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        vec!["agents forge.scout --continue -w palette-seams --bg"]
+    );
+}
+
+#[test]
 fn continue_launch_falls_back_to_fresh_after_failed_continue_and_stays_open_with_warning() {
     use std::process::Command;
     use std::time::{Duration, Instant};
