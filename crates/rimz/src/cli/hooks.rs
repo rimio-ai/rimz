@@ -243,12 +243,7 @@ fn run_feed_inner(source: String, event: Option<String>, globals: &GlobalFlags) 
     let mut env = hook_drain::capture_ingress_env(ingress_owner);
     let pinned_root = (globals.root.is_none()
         && ingress_owner.kind != rimz::RuntimeOwnerKind::Daemon)
-        .then(|| {
-            workspace::verify_pin(
-                env.get(workspace::ENV_WORKSPACE_ID)?,
-                Path::new(env.get(workspace::ENV_PROJECT_ROOT)?),
-            )
-        })
+        .then(|| workspace::verified_env_pin(|key| env.get(key)))
         .flatten();
     let project_root = if let Some(root) = pinned_root {
         root
@@ -593,7 +588,7 @@ fn check_first_prompt_claim(
 /// The Environment block for the seat the launch environment names, sampling git at the hook's
 /// worktree root and the team listing at `scratch::nearest_team_checkout` from the frame's cwd.
 fn sample_frontend_runtime_env(frame: &HookIngress, source: &str) -> Option<String> {
-    let workspace = WorkspaceResolver::resolve_hook(&frame.cwd, false, &frame.env, &|cwd| {
+    let workspace = WorkspaceResolver::resolve_hook(&frame.cwd, &frame.env, &|cwd| {
         sibling_agent_pins(source, cwd)
     })
     .inspect_err(|error| warn!(%error, "hooks feed: no worktree root for the runtime environment"))

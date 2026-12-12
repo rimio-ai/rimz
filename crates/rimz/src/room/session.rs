@@ -411,7 +411,6 @@ mod tests {
             workspace_id: WorkspaceId::from_project_root(Path::new(root)),
             project_root: PathBuf::from(root),
             session_name: session.to_owned(),
-            root_class: crate::workspace::RootClass::Repo,
             rimz_bin: None,
             updated_at: jiff::Timestamp::from_second(updated_at).unwrap(),
         }

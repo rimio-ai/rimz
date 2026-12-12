@@ -40,7 +40,7 @@ pub enum WorkspaceRecordErr {
     },
 }
 
-pub type Result<T> = std::result::Result<T, WorkspaceRecordErr>;
+type Result<T> = std::result::Result<T, WorkspaceRecordErr>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkippedSetting {
@@ -58,34 +58,32 @@ pub struct AgentShell {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "WorkspaceRecordRead")]
 pub struct WorkspaceRecord {
-    #[serde(default = "crate::disk::paths::legacy_layout")]
     pub layout: u32,
     pub workspace_id: WorkspaceId,
     pub project_root: PathBuf,
     /// Active worktree cwd for room-local helper panes. Older records fall
     /// back to [`Self::project_root`] and self-heal on the next owner re-record.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_root: Option<PathBuf>,
     /// The mux session this room was last born under.
     pub session_name: String,
     /// Which ladder tier the root is. Records predating the field decode as
     /// [`RootClass::Repo`] — today's behavior — and self-heal on the next
     /// start/attach re-record.
-    #[serde(default = "default_root_class")]
     pub root_class: RootClass,
     /// Room-owning RimZ binary used for session-local helpers such as the
     /// Zellij presence plugin. Generic re-records preserve it; owner flows
     /// (`start`, cwd-based `attach`, `reload`) set it explicitly.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rimz_bin: Option<PathBuf>,
     /// Digest of [`Self::rimz_bin`]. The pair is the verified executable target
     /// for long-lived room processes; legacy records omit it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rimz_build: Option<String>,
     /// Linux `/proc/self/ns/pid` inode of the room's host namespace, stamped by
     /// `Store::record_room_bin` on room entry (`start`, `attach`, `reload`).
     /// Generic re-records preserve it; off Linux it stays `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub host_pid_ns: Option<String>,
     /// Provider accounts pinned for future launches; absent kinds inherit live.
     /// Empty pins are omitted. Legacy `logins`, when `pins` is absent, contributes
@@ -103,12 +101,12 @@ pub struct WorkspaceRecord {
     pub remote_control_off: BTreeSet<AgentKind>,
     /// Successful bare-name lookup taken before this session's panes start.
     /// Re-records keep it; a new session replaces it and reset clears it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_shell: Option<AgentShell>,
     /// The `PATH` of the terminal that last ran `rimz start` or `rimz attach` here, verbatim:
     /// the one hosted workflow checks, tests, and command steps search. Re-records keep it;
     /// reset clears it, and no other entry writes it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal_path: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<SkippedSetting>,
@@ -216,15 +214,9 @@ impl WorkspaceRecord {
 
 #[must_use = "durability barrier; check the result"]
 pub fn write(paths: &StatePaths, record: &WorkspaceRecord) -> Result<()> {
-    write_path(&paths.workspace_record, record)?;
-    Ok(())
-}
-
-#[must_use = "durability barrier; check the result"]
-pub(super) fn write_path(path: &Path, record: &WorkspaceRecord) -> Result<()> {
     let mut record = record.clone();
     record.layout = crate::disk::paths::WORKSPACE_LAYOUT;
-    write_temp_then_rename(path, &record)?;
+    write_temp_then_rename(&paths.workspace_record, &record)?;
     sync_host_pid_ns_authority_from_record(&record);
     Ok(())
 }
@@ -330,56 +322,56 @@ fn record_is_foreign_pid_ns_in(
     current_ns != Some(host_ns)
 }
 
+fn check_record_pid_ns(
+    record_path: &Path,
+    non_linux: bool,
+    check: impl FnOnce(Option<&WorkspaceRecord>, Option<&str>) -> bool,
+) -> bool {
+    if !cfg!(target_os = "linux") {
+        return non_linux;
+    }
+    let current_ns = crate::proc::pid_namespace_id();
+    read_optional(record_path).is_ok_and(|record| check(record.as_ref(), current_ns))
+}
+
+fn project_root_record_path(project_root: &Path, home: &Path) -> Option<PathBuf> {
+    let canonical = std::fs::canonicalize(project_root)
+        .unwrap_or_else(|_| crate::utils::path::normalize_path_lexical(project_root));
+    StatePaths::for_project_root_under(&canonical, home)
+        .ok()
+        .map(|paths| paths.workspace_record)
+}
+
 /// Whether this process shares the room's host PID namespace and may run
 /// store-maintenance work (reap, snapshot publish, rotation, carryover prune).
 /// Fails safe (`false`) when `workspace.json` exists but cannot be read or
 /// parsed.
 pub(crate) fn store_maintenance_allowed(record_path: &Path) -> bool {
-    if !cfg!(target_os = "linux") {
-        return true;
-    }
-    let current_ns = crate::proc::pid_namespace_id();
-    match read_optional(record_path) {
-        Ok(record) => record_allows_host_maintenance_in(record.as_ref(), true, current_ns),
-        Err(_) => false,
-    }
+    check_record_pid_ns(record_path, true, |record, current_ns| {
+        record_allows_host_maintenance_in(record, true, current_ns)
+    })
 }
 
 fn path_is_foreign_pid_ns(record_path: &Path) -> bool {
-    if !cfg!(target_os = "linux") {
-        return false;
-    }
-    let current_ns = crate::proc::pid_namespace_id();
-    match read_optional(record_path) {
-        Ok(record) => record_is_foreign_pid_ns_in(record.as_ref(), true, current_ns),
-        Err(_) => false,
-    }
+    check_record_pid_ns(record_path, false, |record, current_ns| {
+        record_is_foreign_pid_ns_in(record, true, current_ns)
+    })
 }
 
 /// Whether a known workspace id under the active RimZ home is stamped with a
 /// different host PID namespace than the caller's.
 pub(crate) fn workspace_id_is_foreign_pid_ns(workspace_id: &WorkspaceId) -> bool {
-    if !cfg!(target_os = "linux") {
-        return false;
-    }
-    match StatePaths::for_workspace(workspace_id.clone()) {
-        Ok(paths) => path_is_foreign_pid_ns(&paths.workspace_record),
-        Err(_) => false,
-    }
+    cfg!(target_os = "linux")
+        && StatePaths::for_workspace(workspace_id.clone())
+            .is_ok_and(|paths| path_is_foreign_pid_ns(&paths.workspace_record))
 }
 
 /// Whether a project root under the active RimZ home is stamped with a
 /// different host PID namespace than the caller's.
 pub(crate) fn project_root_is_foreign_pid_ns(project_root: &Path) -> bool {
-    if !cfg!(target_os = "linux") {
-        return false;
-    }
-    let canonical = std::fs::canonicalize(project_root)
-        .unwrap_or_else(|_| crate::utils::path::normalize_path_lexical(project_root));
-    match StatePaths::for_project_root_under(&canonical, &crate::disk::paths::rimz_home()) {
-        Ok(paths) => path_is_foreign_pid_ns(&paths.workspace_record),
-        Err(_) => false,
-    }
+    cfg!(target_os = "linux")
+        && project_root_record_path(project_root, &crate::disk::paths::rimz_home())
+            .is_some_and(|path| path_is_foreign_pid_ns(&path))
 }
 
 /// Host-maintenance check for a project root under the active RimZ home.
@@ -389,15 +381,9 @@ pub(crate) fn project_root_allows_host_maintenance(project_root: &Path) -> bool 
 
 /// Host-maintenance check for a project root under an explicit RimZ home.
 fn project_root_allows_host_maintenance_under(project_root: &Path, home: &Path) -> bool {
-    if !cfg!(target_os = "linux") {
-        return true;
-    }
-    let canonical = std::fs::canonicalize(project_root)
-        .unwrap_or_else(|_| crate::utils::path::normalize_path_lexical(project_root));
-    match StatePaths::for_project_root_under(&canonical, home) {
-        Ok(paths) => store_maintenance_allowed(&paths.workspace_record),
-        Err(_) => false,
-    }
+    !cfg!(target_os = "linux")
+        || project_root_record_path(project_root, home)
+            .is_some_and(|path| store_maintenance_allowed(&path))
 }
 
 #[cfg(test)]

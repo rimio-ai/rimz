@@ -39,13 +39,7 @@ fn ancestor_matches_workspace_with(
     env_var: impl Fn(&str) -> Option<String>,
     target: &crate::WorkspaceId,
 ) -> bool {
-    let Some(id) = env_var(workspace::ENV_WORKSPACE_ID) else {
-        return true;
-    };
-    let Some(root) = env_var(workspace::ENV_PROJECT_ROOT) else {
-        return true;
-    };
-    workspace::verify_pin(&id, Path::new(&root)).is_none_or(|verified_root| {
+    workspace::verified_env_pin(env_var).is_none_or(|verified_root| {
         crate::WorkspaceId::from_project_root(&verified_root) == *target
     })
 }
@@ -85,11 +79,7 @@ pub fn sibling_agent_pins(source: &str, cwd: &Path) -> Vec<PathBuf> {
         })
         .filter(|info| crate::proc::cwd(info.pid).is_some_and(|proc_cwd| proc_cwd == cwd))
         .filter(|info| domain.same_world_as_process(info.pid))
-        .filter_map(|info| {
-            let id = crate::proc::env_var(info.pid, workspace::ENV_WORKSPACE_ID)?;
-            let root = crate::proc::env_var(info.pid, workspace::ENV_PROJECT_ROOT)?;
-            workspace::verify_pin(&id, Path::new(&root))
-        })
+        .filter_map(|info| workspace::verified_env_pin(|key| crate::proc::env_var(info.pid, key)))
         .collect()
 }
 

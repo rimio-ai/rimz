@@ -1298,7 +1298,11 @@ fn cleanup_workspace(
     marker: &rimz::worktree::WorktreeMarker,
     globals: &GlobalFlags,
 ) -> Result<ResolvedWorkspace> {
-    resolve_cleanup_workspace(marker, globals.root.clone(), verified_room_pin())
+    resolve_cleanup_workspace(
+        marker,
+        globals.root.clone(),
+        rimz::workspace::verified_env_pin(|key| std::env::var_os(key)),
+    )
 }
 
 fn resolve_cleanup_workspace(
@@ -1310,12 +1314,6 @@ fn resolve_cleanup_workspace(
         .or(room_pin)
         .unwrap_or_else(|| marker.repo_root.clone());
     WorkspaceResolver::resolve(".", Some(root)).context("resolving cleanup workspace")
-}
-
-fn verified_room_pin() -> Option<PathBuf> {
-    let id = std::env::var_os(rimz::workspace::ENV_WORKSPACE_ID)?;
-    let root = PathBuf::from(std::env::var_os(rimz::workspace::ENV_PROJECT_ROOT)?);
-    rimz::workspace::verify_pin(&id.to_string_lossy(), &root)
 }
 
 fn remove_for_cleanup(
