@@ -14,7 +14,7 @@ pub(crate) use rimz::address::selector::Selected;
 use rimz::address::selector::{self, LaneScope, Query};
 use rimz::agents::{AgentState, ParkDemotion};
 use rimz::store::snapshot::SidebarSnapshot;
-use rimz::{ResolvedWorkspace, RuntimePaths, StatePaths, Store};
+use rimz::{RuntimePaths, StatePaths, Store};
 
 use super::{Ctx, UsageError, render};
 
@@ -191,17 +191,6 @@ pub(crate) fn park_demotion(
     )
 }
 
-/// The Audit projection's agents as a snapshot the selector's closed rows read.
-pub(crate) fn closed_snapshot(
-    workspace: &ResolvedWorkspace,
-    runtime: &RuntimePaths,
-    audit: Vec<AgentState>,
-    now: Timestamp,
-) -> SidebarSnapshot {
-    SidebarSnapshot::build_with_agents(workspace.workspace_id.clone(), audit, now)
-        .with_agent_context(rimz::store::agent_context::read_all(runtime))
-}
-
 /// The rows `query` admits in `scope`, read as `agents list --filter` reads
 /// them: over the published snapshot, which carries the pane bindings a row's
 /// liveness reads.
@@ -215,7 +204,11 @@ fn filter_rows(ctx: &Ctx, query: &Query, scope: LaneScope<&str>) -> Result<Vec<S
             .runtime_projection(rimz::RuntimeScope::Audit)
             .context("reading audit agent rollup")?
             .agents;
-        Some(closed_snapshot(&ctx.workspace, ctx.runtime(), agents, now))
+        Some(rimz::address::closed::closed_snapshot(
+            ctx.runtime(),
+            agents,
+            now,
+        ))
     } else {
         None
     };

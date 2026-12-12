@@ -616,21 +616,29 @@ pub(super) fn reopen(globals: &GlobalFlags, session: Option<String>) -> Result<(
         return Ok(());
     };
     let entry = &entries[index];
-    let args = agents_cmd::resume_command(
-        &format!("@{}", entry.agent_id),
-        entry.team.as_deref().zip(entry.role.as_deref()),
-        entry.worktree.as_deref(),
-    );
-    let output = Command::new(rimz::proc::rimz_exe())
+    let reopen = match entry.team.as_deref().zip(entry.role.as_deref()) {
+        Some((team, role)) => rimz::address::closed::Reopen::TeamSeat {
+            team: team.to_owned(),
+            role: role.to_owned(),
+            worktree: entry.worktree.clone(),
+        },
+        None => rimz::address::closed::Reopen::Session {
+            reference: format!("@{}", entry.agent_id),
+        },
+    };
+    let mut command = Command::new(rimz::proc::rimz_exe());
+    command
         .arg("--root")
         .arg(&ctx.workspace.project_root)
         .args(["--mux", mux.as_str()])
-        .args(args)
-        .env_remove("TMUX_PANE")
-        .env_remove("ZELLIJ_PANE_ID")
+        .args(reopen.argv())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    for key in rimz::mux::PANE_ENV_KEYS {
+        command.env_remove(key);
+    }
+    let output = command
         .output()
         .context("sidebar reopen: starting the resume command");
     if output.as_ref().is_ok_and(|output| output.status.success()) {
