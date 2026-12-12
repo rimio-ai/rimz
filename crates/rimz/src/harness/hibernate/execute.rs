@@ -478,14 +478,17 @@ fn find_wrapper_and_provider_pid(root_pid: u32) -> (Option<u32>, Option<u32>) {
             .as_deref()
             .is_some_and(is_rimz_exec_argv)
         {
-            let provider =
-                crate::proc::sole_agent_child(crate::proc::children(pid), &crate::proc::cmdline)
-                    .map(|(child, _)| child);
+            let provider = crate::proc::command::sole_agent_child(
+                crate::proc::children(pid),
+                &crate::proc::cmdline,
+            )
+            .map(|(child, _)| child);
             return (Some(pid), provider);
         }
-        let Some((child, _)) =
-            crate::proc::sole_agent_child(crate::proc::children(pid), &crate::proc::cmdline)
-        else {
+        let Some((child, _)) = crate::proc::command::sole_agent_child(
+            crate::proc::children(pid),
+            &crate::proc::cmdline,
+        ) else {
             return (None, None);
         };
         pid = child;

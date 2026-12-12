@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use super::row::{ProcessCard, ProcessState, RowCard, SidebarRow};
 use crate::agents::registry::command_agent_kind;
 use crate::pane::PaneRef;
-use crate::proc::{command_program_basename, program_label, rimz_exec_worktree_path};
+use crate::proc::command::{command_program_basename, program_label, rimz_exec_worktree_path};
 
 /// Whether a pane no agent has bound carries enough identity to render a
 /// process row. Foreground display wins, but a spawn command also admits the

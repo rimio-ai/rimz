@@ -1129,7 +1129,7 @@ fn backfill_pane_commands(
         pane.current.command = proc_cmdline(pid)
             .filter(|cmdline| !cmdline.is_empty())
             .or_else(|| proc_comm(pid))
-            .filter(|command| crate::proc::program_label(command) != "rimz");
+            .filter(|command| crate::proc::command::program_label(command) != "rimz");
     }
 }
 

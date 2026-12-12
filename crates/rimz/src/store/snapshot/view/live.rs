@@ -449,7 +449,8 @@ impl SidebarSnapshot {
     /// only the pane slot (`inherit_pane_slot`). A bare `rimz` waits for the
     /// pulled argv.
     pub(crate) fn overlay_pane_command(&mut self, pane_id: &PaneId, command: &str) {
-        if command.split_whitespace().count() == 1 && crate::proc::program_label(command) == "rimz"
+        if command.split_whitespace().count() == 1
+            && crate::proc::command::program_label(command) == "rimz"
         {
             return;
         }

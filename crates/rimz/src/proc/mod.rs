@@ -19,9 +19,6 @@ mod pane_probe;
 pub(crate) mod pressure;
 
 pub(crate) use bounded::{BoundedOutput, KillScope, pump_child, run_bounded_output};
-pub(crate) use command::{
-    command_program_basename, program_label, rimz_exec_worktree_path, sole_agent_child,
-};
 
 use std::collections::HashSet;
 #[cfg(target_os = "linux")]

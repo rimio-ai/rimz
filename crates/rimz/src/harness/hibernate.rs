@@ -791,8 +791,8 @@ fn scoped_provider(
         }
         // Liveness also recognizes the exec wrapper, which stays outside this agent's
         // scope and may sit in another room's agent scope its mux server inherited.
-        // Descend past it through proc::sole_agent_child, shared with the resume walk.
-        let (child, _) = crate::proc::sole_agent_child(children(pid), cmdline)?;
+        // Descend past it through proc::command::sole_agent_child, shared with the resume walk.
+        let (child, _) = crate::proc::command::sole_agent_child(children(pid), cmdline)?;
         root_pid = child;
     }
 }
