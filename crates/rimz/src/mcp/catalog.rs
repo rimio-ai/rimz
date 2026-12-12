@@ -290,18 +290,14 @@ impl Tool {
 
     /// The call the arguments make, or the error naming the argument that
     /// does not fit the schema's shape.
-    pub fn call(&self, arguments: Value) -> Result<Call, serde_json::Error> {
-        (self.parse)(arguments)
-    }
-
-    /// The failure [`Self::call`] maps an invalid-arguments `err` to, carrying
-    /// any tool-specific parse hint.
-    pub fn invalid_arguments(&self, err: serde_json::Error) -> Failure {
-        let failure = Failure::new(format!("invalid arguments: {err}"));
-        match self.parse_error_hint {
-            Some(hint) => failure.with_hint(hint),
-            None => failure,
-        }
+    pub fn call(&self, arguments: Value) -> Result<Call, Failure> {
+        (self.parse)(arguments).map_err(|err| {
+            let failure = Failure::new(format!("invalid arguments: {err}"));
+            match self.parse_error_hint {
+                Some(hint) => failure.with_hint(hint),
+                None => failure,
+            }
+        })
     }
 
     /// Every `rimz ...` command the tool stands for, without flags or values,

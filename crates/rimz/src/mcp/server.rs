@@ -325,10 +325,7 @@ fn call(id: Value, mut params: Value, server: &Arc<Server>) {
     let raw_arguments = arguments.clone();
     let call = match tool.call(arguments) {
         Ok(call) => call,
-        Err(err) => {
-            let answer = Answer::Failure(tool.invalid_arguments(err));
-            return server.send_result(&id, tool_result(answer));
-        }
+        Err(failure) => return server.send_result(&id, tool_result(Answer::Failure(failure))),
     };
     if let Call::Guide(guide_args) = call {
         return server.send_result(&id, tool_result(guide(&server.served, &guide_args.name)));
