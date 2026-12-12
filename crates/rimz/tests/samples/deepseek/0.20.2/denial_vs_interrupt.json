@@ -3,7 +3,7 @@
   "version": "0.20.2",
   "scenario": "denial_vs_interrupt",
   "provenance": "captured",
-  "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #session-identity-storage-and-transcripts); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12, Turn 1 on deepseek-flash interrupted with Escape (reason.kind=aborted, user) followed by /model deepseek-account/deepseek-v4-pro under --patch maxTokens=9999999 ending Turn 2 with reason.kind=error (MODEL_SWITCH_COMPACTION_FAILED). Session-log rows are minimized to the fields RimZ reads and the scenario names.",
+  "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #session-identity-storage-and-transcripts); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12, Turn 1 on deepseek-flash interrupted with Escape (reason.kind=aborted, user); no provider denial or refusal was triggered on 0.20.2 (declining an approval ends the turn completed), so state.denial_vs_interrupt stays untested and control.interrupt_confirmed stays met. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
   "steps": [
@@ -246,112 +246,6 @@
       "kind": "checkpoint",
       "status": "idle",
       "turn_interrupted": true
-    },
-    {
-      "kind": "input",
-      "offset_ms": 6011,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "model/selection",
-            "seq": 27,
-            "time": 1797033604814,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-v4-pro"
-            }
-          },
-          {
-            "type": "model/selection",
-            "seq": 28,
-            "time": 1797033604817,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-v4-pro",
-              "reasoningEffort": "low"
-            }
-          },
-          {
-            "type": "turn/start",
-            "seq": 30,
-            "time": 1797033605970,
-            "data": {}
-          }
-        ]
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 6011,
-      "channel": {
-        "type": "hook",
-        "event": "turn_start",
-        "payload": {
-          "agent_version": "0.2.2-rc.5",
-          "cwd": "/workspace/sample",
-          "hook_event_name": "turn_start",
-          "prompt": "<PROMPT_DENIAL_VS_INTERRUPT_2>",
-          "session_id": "00000000-0000-4000-8000-000000000001",
-          "turn": 2
-        }
-      }
-    },
-    {
-      "kind": "checkpoint",
-      "status": "running"
-    },
-    {
-      "kind": "input",
-      "offset_ms": 6056,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "turn/end",
-            "seq": 34,
-            "time": 1797033606006,
-            "data": {
-              "reason": {
-                "kind": "error",
-                "error": {
-                  "message": "Cannot switch to deepseek-account/deepseek-v4-pro: context compaction failed: compaction-basic: deepseek-account/deepseek-v4-pro reserves 9999999 completion tokens of its 1048576-token context window, leaving no message budget; configure the adapter model's contextWindow above the effective request maxTokens. The previous request model is preserved; retry or select a model with a larger context window.",
-                  "code": "MODEL_SWITCH_COMPACTION_FAILED"
-                }
-              }
-            }
-          }
-        ]
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 6056,
-      "channel": {
-        "type": "hook",
-        "event": "turn_end",
-        "payload": {
-          "agent_version": "0.2.2-rc.5",
-          "cwd": "/workspace/sample",
-          "hook_event_name": "turn_end",
-          "reason": {
-            "error": {
-              "code": "MODEL_SWITCH_COMPACTION_FAILED",
-              "message": "Cannot switch to deepseek-account/deepseek-v4-pro: context compaction failed: compaction-basic: deepseek-account/deepseek-v4-pro reserves 9999999 completion tokens of its 1048576-token context window, leaving no message budget; configure the adapter model's contextWindow above the effective request maxTokens. The previous request model is preserved; retry or select a model with a larger context window."
-            },
-            "kind": "error"
-          },
-          "session_id": "00000000-0000-4000-8000-000000000001",
-          "turn": 2
-        }
-      }
-    },
-    {
-      "kind": "checkpoint",
-      "status": "failed",
-      "turn_error_label": "Cannot switch to deepseek-account/deepseek-v4-pro: context compaction failed: compaction-basic: deepseek-account/deepseek-v4-pro reserves 9999999 completion tokens of its 1048576-token context window, leaving no message budget; configure the adapter model's contextWindow above the effective request maxTokens. The previous request model is preserved; retry or select a model with a larger context window."
     }
   ]
 }

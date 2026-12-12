@@ -10906,7 +10906,7 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 22,
+          "supplied": 20,
           "applicable": 39
         },
         "live_figures": {
@@ -11355,9 +11355,7 @@
               "provenance": "captured"
             },
             "state.denial_vs_interrupt": {
-              "state": "observed",
-              "scenario": "denial_vs_interrupt",
-              "provenance": "captured"
+              "state": "untested"
             },
             "state.pre_tool_activity": {
               "state": "observed",
@@ -11418,9 +11416,7 @@
               "state": "untested"
             },
             "state.rewind_updates_card": {
-              "state": "observed",
-              "scenario": "conversation_rewind",
-              "provenance": "captured"
+              "state": "untested"
             },
             "state.model_live_switches": {
               "state": "observed",

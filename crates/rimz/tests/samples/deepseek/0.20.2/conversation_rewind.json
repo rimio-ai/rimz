@@ -3,7 +3,7 @@
   "version": "0.20.2",
   "scenario": "conversation_rewind",
   "provenance": "captured",
-  "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #resume-fork-new-and-clear-behavior); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12, /rewind to Turn 2 followed by replacement Turn 3; dsh-tui implements /rewind by ending the parent session and promoting a seeded forked child session (parentSession, forked=true). Session-log rows are minimized to the fields RimZ reads and the scenario names.",
+  "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #resume-fork-new-and-clear-behavior); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12, /rewind to Turn 2 followed by replacement Turn 3; dsh-tui implements /rewind by ending the parent session and promoting a seeded forked child session (parentSession, forked=true), which rotates the session id so state.rewind_updates_card stays untested. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
   "steps": [
@@ -287,7 +287,6 @@
     {
       "kind": "checkpoint",
       "status": "success",
-      "row_id": "00000000-0000-4000-8000-000000000001",
       "agent_row_count": 1,
       "prompt": "<PROMPT_CONVERSATION_REWIND_2>"
     },
@@ -445,7 +444,6 @@
     {
       "kind": "checkpoint",
       "status": "idle",
-      "row_id": "00000000-0000-4000-8000-000000000002",
       "agent_row_count": 1
     },
     {
@@ -580,7 +578,6 @@
     {
       "kind": "checkpoint",
       "status": "success",
-      "row_id": "00000000-0000-4000-8000-000000000002",
       "agent_row_count": 1,
       "prompt": "<PROMPT_CONVERSATION_REWIND_3>"
     }

@@ -304,7 +304,6 @@ deepseek 0.20.2 element live_figures.session_token_totals
 deepseek 0.20.2 element state.card_before_first_prompt
 deepseek 0.20.2 element state.clean_session_exit
 deepseek 0.20.2 element state.compaction_finishes
-deepseek 0.20.2 element state.denial_vs_interrupt
 deepseek 0.20.2 element state.editing_phase
 deepseek 0.20.2 element state.follows_fresh_clear
 deepseek 0.20.2 element state.follows_same_pane_fork
@@ -316,7 +315,6 @@ deepseek 0.20.2 element state.pre_tool_activity
 deepseek 0.20.2 element state.prompt_shown
 deepseek 0.20.2 element state.reasoning_effort
 deepseek 0.20.2 element state.resumed_session_attaches
-deepseek 0.20.2 element state.rewind_updates_card
 deepseek 0.20.2 element state.tool_call_counted
 deepseek 0.20.2 element state.tool_effect_phase
 deepseek 0.20.2 element state.turn_ends
