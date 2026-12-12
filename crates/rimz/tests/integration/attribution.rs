@@ -1180,3 +1180,103 @@ fn attribution_scope_keeps_a_launched_child_with_its_parent() {
     );
     assert!(!markdown.contains("launched"));
 }
+
+#[test]
+fn attribution_markdown_groups_by_profile_and_caps_top_five() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let transcripts = env.home_root.join("kind-transcripts");
+    std::fs::create_dir_all(&transcripts).expect("mkdir transcript dir");
+    let workspace = env.resolve_workspace(&env.project_root);
+
+    let seats: [(&str, Option<&str>, f64); 8] = [
+        ("sess-debug-1", Some("~debugger"), 3.0),
+        ("sess-debug-2", Some("ship~debugger"), 2.0),
+        ("sess-builder", Some("builder"), 4.0),
+        ("sess-reviewer", Some("reviewer"), 3.0),
+        ("sess-planner", Some("planner"), 2.0),
+        ("sess-bare", None, 1.5),
+        ("sess-docs", Some("documenter"), 0.6),
+        ("sess-triage", Some("triager"), 0.4),
+    ];
+
+    for (index, (session_id, profile, cost)) in seats.into_iter().enumerate() {
+        let transcript = transcripts.join(format!("{session_id}.jsonl"));
+        std::fs::write(
+            &transcript,
+            format!(
+                r#"{{"timestamp":"2026-07-23T00:00:{index:02}.000Z","costUSD":{cost},"requestId":"req-{index}","message":{{"id":"msg-{index}","model":"claude-opus-4-6","usage":{{"input_tokens":100,"output_tokens":10}}}}}}"#
+            ) + "\n",
+        )
+        .expect("write transcript");
+
+        let mut observation =
+            AgentLifecycleObservation::new(Some(session_id.into()), LifecycleSignal::Registered);
+        observation.launch.profile = profile.map(ToOwned::to_owned);
+        observation.launch.lane = Some(stamped_lane(&env, &env.project_root, "project/root"));
+        observation.worktree_path = Some(env.project_root.display().to_string());
+        observation.launch.model = Some("claude-opus-4-6".to_owned());
+        observation.launch.effort = Some("high".to_owned());
+        observation.transcript_path = Some(transcript.display().to_string());
+        env.store()
+            .append_event(&rimz::EventEnvelope::agent_lifecycle(
+                env.workspace_id.clone(),
+                &workspace.session_name,
+                "claude",
+                "UserPromptSubmit",
+                &observation,
+            ))
+            .expect("register agent");
+    }
+
+    let json = attribution_output(&env, &["--json"]);
+    let report: Value = serde_json::from_slice(&json.stdout).expect("attribution json");
+    assert_eq!(report["schema"], 10);
+    assert_eq!(report["totals"]["agents"], 8);
+    let members = report["groups"][0]["members"]
+        .as_array()
+        .expect("member array");
+    assert_eq!(members.len(), 8);
+    for member in members {
+        assert_eq!(member.as_object().map(serde_json::Map::len), Some(24));
+        assert!(member.get("profile").is_none());
+    }
+
+    let panel = attribution_output(&env, &[]);
+    let panel = String::from_utf8(panel.stdout).expect("panel utf8");
+    assert!(panel.contains("Total · 8 agents · $16.50"), "{panel}");
+
+    let markdown = attribution_output(&env, &["--md"]);
+    let markdown = String::from_utf8(markdown.stdout).expect("markdown utf8");
+    assert!(
+        markdown.contains("8 agents · $16.50</summary>"),
+        "{markdown}"
+    );
+    let expected_order = [
+        "- **`debugger`** × 2 — `claude-opus-4-6@high`\n  - effort: $5.00",
+        "- **`builder`** — `claude-opus-4-6@high`\n  - effort: $4.00",
+        "- **`reviewer`** — `claude-opus-4-6@high`\n  - effort: $3.00",
+        "- **`planner`** — `claude-opus-4-6@high`\n  - effort: $2.00",
+        "- **`Claude`** — `claude-opus-4-6@high`\n  - effort: $1.50",
+    ];
+    let positions = expected_order
+        .iter()
+        .map(|snippet| {
+            markdown
+                .find(snippet)
+                .unwrap_or_else(|| panic!("missing snippet:\n{snippet}\nin:\n{markdown}"))
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("~debugger"), "{markdown}");
+    assert!(!markdown.contains("ship~debugger"), "{markdown}");
+    assert!(!markdown.contains("documenter"), "{markdown}");
+    assert!(!markdown.contains("triager"), "{markdown}");
+    assert!(
+        markdown.contains("\n- and 2 more kinds — $1.00\n"),
+        "{markdown}"
+    );
+}

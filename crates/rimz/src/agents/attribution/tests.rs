@@ -2122,3 +2122,22 @@ fn member_prefers_context_model_and_effort_over_durable_scalars() {
         ],
     );
 }
+
+#[test]
+fn member_carries_profile_for_rendering_without_changing_schema_ten_json() {
+    let lane = Path::new("/repo/lane");
+    let mut seat = agent(lane, "profiled", "claude", 10);
+    seat.profile = Some("~debugger".to_owned());
+    seat.tool_calls.insert("exec".to_owned(), 1);
+    let report = build_with(&[seat], &[], &[]);
+
+    assert_eq!(
+        report.groups[0].members[0].profile.as_deref(),
+        Some("~debugger")
+    );
+    let json = serde_json::to_value(&report).expect("serialize attribution");
+    let member = &json["groups"][0]["members"][0];
+    assert_eq!(json["schema"], 10);
+    assert_eq!(member.as_object().map(serde_json::Map::len), Some(24));
+    assert!(member.get("profile").is_none());
+}
