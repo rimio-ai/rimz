@@ -1970,6 +1970,13 @@ fn held_repo_team_refuses_with_trust_error_under_rimz_teams() {
         "description: Home forge\nlayout: dev\nleader: dev\nstages: [Build]\nroles:\n  - role: dev\n    profile: home-dev\n    owns: [Build]",
         "Home forge.",
     );
+    crate::common::write_definition(
+        &env,
+        "teams",
+        "home-only",
+        "description: Home only\nlayout: dev\nleader: dev\nstages: [Build]\nroles:\n  - role: dev\n    profile: home-dev\n    owns: [Build]",
+        "Home only.",
+    );
 
     let repo_crew = env.project_root.join(".rimz/teams/repo-crew.md");
     std::fs::create_dir_all(repo_crew.parent().unwrap()).unwrap();
@@ -1998,7 +2005,7 @@ fn held_repo_team_refuses_with_trust_error_under_rimz_teams() {
             "args={args:?} stderr={stderr}"
         );
         assert!(
-            stderr.contains("untrusted") && stderr.contains("rimz trust grant"),
+            stderr.contains("held (new)") && stderr.contains("rimz trust grant team:repo-crew"),
             "args={args:?} stderr={stderr}"
         );
         assert!(
@@ -2007,18 +2014,35 @@ fn held_repo_team_refuses_with_trust_error_under_rimz_teams() {
         );
     }
 
-    let home_show = env
+    let held_shadow = env
         .rimz()
         .args(["teams", "show", "forge"])
+        .output()
+        .unwrap();
+    let held_shadow_stderr = String::from_utf8_lossy(&held_shadow.stderr);
+    assert_eq!(
+        held_shadow.status.code(),
+        Some(1),
+        "held repo namesake must refuse instead of stepping aside: {held_shadow_stderr}"
+    );
+    assert!(
+        held_shadow_stderr.contains("held (new)")
+            && held_shadow_stderr.contains("rimz trust grant team:forge"),
+        "{held_shadow_stderr}"
+    );
+
+    let home_show = env
+        .rimz()
+        .args(["teams", "show", "home-only"])
         .output()
         .unwrap();
     let home_stdout = String::from_utf8_lossy(&home_show.stdout);
     assert!(
         home_show.status.success(),
-        "home namesake must still win while untrusted: {}",
+        "unaffected home team must keep working: {}",
         String::from_utf8_lossy(&home_show.stderr)
     );
-    assert!(home_stdout.contains("forge.md"), "{home_stdout}");
+    assert!(home_stdout.contains("home-only.md"), "{home_stdout}");
     assert!(
         !home_stdout.contains(&env.project_root.display().to_string()),
         "{home_stdout}"
@@ -2047,13 +2071,24 @@ fn held_repo_team_refuses_with_trust_error_under_rimz_teams() {
         assert_eq!(
             output.status.code(),
             Some(1),
-            "stale args={args:?} stderr={stderr}"
+            "changed args={args:?} stderr={stderr}"
         );
         assert!(
-            stderr.contains("stale") && stderr.contains("rimz trust grant"),
-            "stale args={args:?} stderr={stderr}"
+            stderr.contains("held (changed)") && stderr.contains("rimz trust grant team:repo-crew"),
+            "changed args={args:?} stderr={stderr}"
         );
     }
+
+    let granted_sibling = env
+        .rimz()
+        .args(["teams", "show", "forge"])
+        .output()
+        .unwrap();
+    assert!(
+        granted_sibling.status.success(),
+        "editing repo-crew must not disturb granted sibling forge: {}",
+        String::from_utf8_lossy(&granted_sibling.stderr)
+    );
 }
 
 #[test]
@@ -2568,4 +2603,137 @@ fn unreadable_config_or_workflows_still_reports_status_and_grants_sibling_items(
     );
     let report: serde_json::Value = serde_json::from_slice(&grant.stdout).unwrap();
     assert_eq!(report["items"][0]["state"], "granted", "{report}");
+}
+
+#[test]
+fn home_profile_launches_while_repo_definition_config_and_workflows_are_unreadable() {
+    let env = Env::new();
+    env.record(&env.project_root);
+
+    let agy = write_env_dump_shim(&env, "agy");
+    let path = path_with_front(&agy);
+    env.rimz()
+        .args(["hooks", "install", "antigravity"])
+        .env("PATH", &path)
+        .assert()
+        .success();
+
+    std::fs::create_dir_all(env.rimz_home().join("agents")).unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.rimz_home().join("agents/home_worker.md"),
+        "---\ndescription: Home worker\nharness: antigravity\n---\nHome worker.\n",
+    )
+    .unwrap();
+
+    let settings = env.home_root.join(".gemini/antigravity-cli/settings.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+    let root = env.project_root.canonicalize().unwrap();
+    saved["trustedWorkspaces"] = serde_json::json!([root]);
+    std::fs::write(&settings, saved.to_string()).unwrap();
+
+    let workspace = env.resolve_workspace(&env.project_root);
+    env.store().record_workspace(&workspace).unwrap();
+
+    std::fs::create_dir_all(env.project_root.join(".rimz/agents")).unwrap();
+    std::os::unix::fs::symlink("broken.md", env.project_root.join(".rimz/agents/broken.md"))
+        .unwrap();
+    std::fs::create_dir_all(env.project_root.join(".rimz/config.toml")).unwrap();
+    std::fs::write(env.project_root.join(".rimz/workflows"), "not a dir").unwrap();
+    std::fs::write(
+        env.project_root.join(".rimz/agents/held_agent.md"),
+        "---\ndescription: Held repo agent\nharness: antigravity\n---\nHeld.\n",
+    )
+    .unwrap();
+
+    let status = env.rimz().args(["trust", "--json"]).output().unwrap();
+    assert!(
+        status.status.success(),
+        "trust --json must succeed while repo files are unreadable: {}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let trust_json: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    let broken_item = trust_json["items"]
+        .as_array()
+        .expect("items array")
+        .iter()
+        .find(|item| item["id"] == "agent:broken")
+        .unwrap_or_else(|| panic!("expected agent:broken in trust --json: {trust_json}"));
+    assert_eq!(broken_item["state"], "unreadable", "{broken_item}");
+
+    let legacy = env
+        .rimz_home()
+        .join("trust")
+        .join(workspace.workspace_id.as_str())
+        .join("trust.toml");
+    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    std::fs::write(&legacy, "version = 1\n").unwrap();
+
+    let log = env.home_root.join("mux.log");
+    let output = env
+        .rimz()
+        .args([
+            "--mux",
+            "zellij",
+            "agents",
+            "home_worker",
+            "--bg",
+            "--new-pane",
+        ])
+        .env("PATH", &path)
+        .env("ZELLIJ_PANE_ID", "1")
+        .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+        .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+        .env("RIMZ_TEST_ZELLIJ_LOG", &log)
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", workspace.session_name),
+        )
+        .bounded_output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "home profile must launch while repo files are unreadable: {stderr}"
+    );
+    assert!(
+        legacy.exists(),
+        "clean home launch must not consume legacy trust.toml"
+    );
+
+    let refused = env
+        .rimz()
+        .args(["agents", "held_agent"])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    let refused_stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{refused_stderr}");
+    assert!(
+        refused_stderr.contains("rimz trust grant agent:held_agent"),
+        "{refused_stderr}"
+    );
+    assert!(
+        refused_stderr.contains(rimz::trust::LEGACY_TRUST_NOTICE),
+        "first held CLI launch must show legacy notice: {refused_stderr}"
+    );
+    assert!(!legacy.exists(), "legacy notice must be consumed once");
+
+    let refused_again = env
+        .rimz()
+        .args(["agents", "held_agent"])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    let again_stderr = String::from_utf8_lossy(&refused_again.stderr);
+    assert_eq!(refused_again.status.code(), Some(1), "{again_stderr}");
+    assert!(
+        !again_stderr.contains(rimz::trust::LEGACY_TRUST_NOTICE),
+        "legacy notice must not repeat after consumption: {again_stderr}"
+    );
 }

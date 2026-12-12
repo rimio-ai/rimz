@@ -1,15 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::ids::{AgentKind, LoginKey, LoginName, WorkspaceId};
 
 use super::item::{ItemReport, ItemState, sha256_prefixed};
-use super::scan::{ScannedItem, ScannedProject, build_item_reports, scan_project};
+use super::scan::{ScannedItem, ScannedProject, scan_project};
 use super::store::{
     birth_prompt_path, read_all_item_records, read_birth_prompt_dismissal,
     write_birth_prompt_dismissal,
 };
-use super::{Result, TrustState, UnreadableRepoFile};
+use super::{Result, TrustState};
 
 pub fn room_trust_state_bridge(items: &[ItemReport], has_unreadable_scope: bool) -> TrustState {
     if items.is_empty() && !has_unreadable_scope {
@@ -161,50 +161,4 @@ pub(super) fn dismiss_birth_prompt_offer_with_roots(
 ) -> Result<()> {
     let workspace_id = WorkspaceId::from_project_root(project_root);
     write_birth_prompt_dismissal(config_root, &workspace_id, &offer.current_hash)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RepoWorkflows {
-    pub state: TrustState,
-    pub folders: BTreeMap<String, PathBuf>,
-    pub(crate) refused: BTreeMap<String, String>,
-    pub(crate) refused_dir: Option<String>,
-    pub(crate) unreadable_files: Vec<UnreadableRepoFile>,
-    pub(crate) surface_hash: Option<String>,
-    pub(crate) config_hash: Option<[u8; 32]>,
-}
-
-pub(crate) fn repo_workflows_with_roots(
-    project_root: &Path,
-    config_root: &Path,
-) -> Result<RepoWorkflows> {
-    let workspace_id = WorkspaceId::from_project_root(project_root);
-    let scanned = scan_project(project_root, config_root);
-    let records = read_all_item_records(config_root, &workspace_id)?;
-    let items = build_item_reports(&scanned, &records)?;
-    let state = room_trust_state_bridge(&items, scanned.has_unreadable_scope());
-    let ready: BTreeMap<String, &str> = scanned
-        .items
-        .iter()
-        .filter_map(|(id, item)| match item {
-            ScannedItem::Ready { digest, .. } => Some((id.selector(), digest.as_str())),
-            ScannedItem::Unreadable { .. } => None,
-        })
-        .collect();
-    let surface_hash = (!ready.is_empty()).then(|| {
-        // BTreeMap<String, &str> always serializes to canonical JSON.
-        let json = serde_json::to_string(&ready).expect("bridge surface map serializes");
-        sha256_prefixed(json.as_bytes())
-    });
-    let config_hash = super::scan::read_repo_config_text(project_root, config_root)?
-        .map(|text| <sha2::Sha256 as sha2::Digest>::digest(text.as_bytes()).into());
-    Ok(RepoWorkflows {
-        state,
-        folders: scanned.workflow_folders,
-        refused: scanned.refused_workflows,
-        refused_dir: scanned.refused_workflows_dir,
-        unreadable_files: scanned.unreadable_files,
-        surface_hash,
-        config_hash,
-    })
 }

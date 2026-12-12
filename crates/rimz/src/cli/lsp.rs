@@ -205,7 +205,7 @@ pub fn run(args: LspArgs, globals: &GlobalFlags) -> Result<()> {
             let context = query_context(globals)?;
             context
                 .validate_server(server.as_deref())
-                .map_err(usage_error)?;
+                .map_err(server_select_error)?;
             let invoke::Shown { text, code, .. } =
                 match invoke::show(&context, &anchors, full, server.as_deref()) {
                     Ok(shown) => shown,
@@ -259,7 +259,7 @@ pub fn run(args: LspArgs, globals: &GlobalFlags) -> Result<()> {
     let context = query_context(globals)?;
     context
         .validate_server(args.server.as_deref())
-        .map_err(usage_error)?;
+        .map_err(server_select_error)?;
     let mut out = render::out();
     let answered = invoke::query(
         &context,
@@ -277,6 +277,13 @@ pub fn run(args: LspArgs, globals: &GlobalFlags) -> Result<()> {
         std::process::exit(answered.code);
     }
     Ok(())
+}
+
+fn server_select_error(error: invoke::ServerSelectErr) -> anyhow::Error {
+    match error {
+        invoke::ServerSelectErr::Held(refusal) => anyhow::Error::from(refusal),
+        invoke::ServerSelectErr::Unknown(error) => usage_error(error),
+    }
 }
 
 fn usage_error(error: invoke::UnknownServer) -> anyhow::Error {
@@ -942,6 +949,7 @@ fn checkout_entries(
         && let Ok(workspace) = rimz::workspace::WorkspaceResolver::resolve(&cwd, None)
         && let Ok(machine) = rimz::config::MachineConfig::load()
         && let Ok(config) = rimz::config::effective::load(&machine, workspace.launch_repo_root())
+        && !config.lsp_config_unreadable
     {
         let registered = registry::read_entries()?;
         invoke::validate_server_name(

@@ -4349,10 +4349,12 @@ fn traits_deduplicate_and_preserve_unrelated_placeholders() {
                 scope: traits::TraitScope::Machine,
             })
             .collect();
+        let empty_held = BTreeMap::new();
         traits::render(
             root.path(),
             &sources.claims["traits"],
             &sources.claims["traits"],
+            &empty_held,
             &source,
             body,
             &scoped,

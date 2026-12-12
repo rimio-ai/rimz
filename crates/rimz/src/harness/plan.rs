@@ -1259,6 +1259,11 @@ pub fn check_subagent_profile_spec(
         bail!("{TAKES}; name one (`rimz subagents profiles` lists them)");
     };
     embedded.check_spec(raw_spec).map_err(anyhow::Error::msg)?;
+    if let EmbeddedAdmission::Workflow(workflow) = embedded
+        && let Some(refusal) = launch.held_workflow(workflow)
+    {
+        return Err(crate::config::effective::EffectiveConfigErr::Held(refusal.clone()).into());
+    }
     let include_repo = embedded.allows_repo(launch);
     let teams = if include_repo {
         &launch.teams
@@ -1277,6 +1282,16 @@ pub fn check_subagent_profile_spec(
     };
     let spec = qualified.as_ref();
     let display = crate::config::public_profile_name(spec);
+    if include_repo {
+        launch.block_untrusted_reference(
+            crate::config::effective::ProfileScope::Subagents,
+            Some(spec),
+            commands,
+        )?;
+    } else if matches!(embedded, EmbeddedAdmission::Any) {
+        launch
+            .block_held_recorded_profile(spec, crate::config::effective::ProfileScope::Subagents)?;
+    }
     if launch
         .subagent_profiles
         .0
@@ -1398,6 +1413,11 @@ fn resolve_launch_inner(
             .check_spec(raw_spec)
             .map_err(ResolveLaunchError::Embedded)?;
     }
+    if let EmbeddedAdmission::Workflow(workflow) = embedded
+        && let Some(refusal) = launch.held_workflow(workflow)
+    {
+        return Err(crate::config::effective::EffectiveConfigErr::Held(refusal.clone()).into());
+    }
     launch.block_set_failure()?;
     let include_repo = embedded.allows_repo(launch);
     let teams = if include_repo {
@@ -1410,14 +1430,14 @@ fn resolve_launch_inner(
         let Some(team_name) = raw_trimmed else {
             return Err(crate::harness::spec::LayoutErr::Empty.into());
         };
+        if include_repo {
+            launch.block_untrusted_reference(
+                crate::config::effective::ProfileScope::Agents,
+                Some(team_name),
+                commands,
+            )?;
+        }
         if !teams.0.contains_key(team_name) {
-            if include_repo {
-                launch.block_untrusted_reference(
-                    crate::config::effective::ProfileScope::Agents,
-                    Some(team_name),
-                    commands,
-                )?;
-            }
             launch.block_failed_team_with_repo(team_name, include_repo)?;
             return Err(ResolveLaunchError::UnknownTeam(unknown_team_message(
                 team_name, teams,
@@ -1435,6 +1455,13 @@ fn resolve_launch_inner(
         })
     };
     let spec_ref = qualified_spec.as_deref();
+    if include_repo {
+        launch.block_untrusted_reference(scope, spec_ref, commands)?;
+    } else if matches!(embedded, EmbeddedAdmission::Any)
+        && let Some(raw) = spec_ref
+    {
+        launch.block_held_recorded_profile(raw, scope)?;
+    }
     if let Some(raw) = spec_ref.map(str::trim).filter(|raw| !raw.is_empty())
         && !commands.0.contains_key(raw)
     {

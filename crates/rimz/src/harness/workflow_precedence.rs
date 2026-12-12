@@ -310,8 +310,8 @@ mod tests {
         assert!(matches!(
             err,
             WorkflowPrecedenceErr::Held(ref refusal)
-                if refusal.held == ItemId::new(ItemKind::Workflow, "ship")
-                    && refusal.state == ItemState::New
+                if refusal.held() == &ItemId::new(ItemKind::Workflow, "ship")
+                    && refusal.state() == ItemState::New
                     && refusal.grant_command() == "rimz trust grant workflow:ship"
         ));
 
@@ -343,7 +343,7 @@ mod tests {
                 overrides_home: true,
                 refusal,
                 ..
-            } if refusal.state == ItemState::New
+            } if refusal.state() == ItemState::New
         ));
     }
 
@@ -374,8 +374,8 @@ mod tests {
         assert!(matches!(
             err,
             WorkflowPrecedenceErr::Held(ref refusal)
-                if refusal.held == ItemId::new(ItemKind::Workflow, "ship")
-                    && refusal.state == ItemState::Unreadable
+                if refusal.held() == &ItemId::new(ItemKind::Workflow, "ship")
+                    && refusal.state() == ItemState::Unreadable
         ));
     }
 

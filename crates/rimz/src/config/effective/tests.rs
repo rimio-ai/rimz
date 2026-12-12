@@ -1714,10 +1714,21 @@ fn diagnosis_reaches_through_a_project_trust_parse_error() {
         "[profiles.planner]\nharness = \"claude\"\nharness = \"codex\"\n",
     );
 
-    let Err(error) = load(&AgentsConfig::default(), project.path(), config.path()) else {
-        panic!("duplicate project key must fail");
+    let effective = load(&AgentsConfig::default(), project.path(), config.path())
+        .expect("unparsable .rimz/config.toml stays isolated from home launches");
+    assert!(
+        effective
+            .unreadable_repo_files()
+            .iter()
+            .any(|file| file.path == project.path().join(".rimz/config.toml")),
+        "{:?}",
+        effective.unreadable_repo_files()
+    );
+
+    let Err(error) = load_project_tasks(project.path(), config.path()) else {
+        panic!("duplicate project key must fail task read");
     };
-    let diagnosis = error.diagnosis().expect("nested trust diagnosis");
+    let diagnosis = error.diagnosis().expect("nested parse diagnosis");
 
     assert_eq!(diagnosis.line(), Some(3));
     assert_eq!(
@@ -2389,10 +2400,8 @@ fn untrusted_repo_profiles_are_inert_until_referenced() {
             project.path(),
             config.path(),
         ),
-        Err(EffectiveConfigErr::Blocked {
-            state: "untrusted",
-            ..
-        })
+        Err(EffectiveConfigErr::Held(ref refusal))
+            if refusal.state() == crate::trust::ItemState::New
     ));
 }
 
@@ -2423,10 +2432,8 @@ fn untrusted_repo_profile_reference_is_detected_inside_requested_shape() {
             project.path(),
             config.path(),
         ),
-        Err(EffectiveConfigErr::Blocked {
-            state: "untrusted",
-            ..
-        })
+        Err(EffectiveConfigErr::Held(ref refusal))
+            if refusal.state() == crate::trust::ItemState::New
     ));
     for spec in ["planner:lead", "codex/planner:lead"] {
         assert!(matches!(
@@ -2438,10 +2445,8 @@ fn untrusted_repo_profile_reference_is_detected_inside_requested_shape() {
                 project.path(),
                 config.path(),
             ),
-            Err(EffectiveConfigErr::Blocked {
-                state: "untrusted",
-                ..
-            })
+            Err(EffectiveConfigErr::Held(ref refusal))
+                if refusal.state() == crate::trust::ItemState::New
         ));
     }
     block_untrusted_profile_reference(
@@ -2650,10 +2655,8 @@ fn untrusted_repo_subagent_profiles_are_inert_and_block_on_reference() {
             Some("reviewer"),
             &CommandsConfig::default(),
         ),
-        Err(EffectiveConfigErr::Blocked {
-            state: "untrusted",
-            ..
-        })
+        Err(EffectiveConfigErr::Held(ref refusal))
+            if refusal.state() == crate::trust::ItemState::New
     ));
 }
 
@@ -2826,10 +2829,8 @@ fn untrusted_repo_team_reference_is_blocked() {
             project.path(),
             config.path(),
         ),
-        Err(EffectiveConfigErr::Blocked {
-            state: "untrusted",
-            ..
-        })
+        Err(EffectiveConfigErr::Held(ref refusal))
+            if refusal.state() == crate::trust::ItemState::New
     ));
     assert!(matches!(
         block_untrusted_profile_reference(
@@ -2840,10 +2841,8 @@ fn untrusted_repo_team_reference_is_blocked() {
             project.path(),
             config.path(),
         ),
-        Err(EffectiveConfigErr::Blocked {
-            state: "untrusted",
-            ..
-        })
+        Err(EffectiveConfigErr::Held(ref refusal))
+            if refusal.state() == crate::trust::ItemState::New
     ));
 }
 
@@ -2907,7 +2906,7 @@ fn untrusted_layout_trust_uses_shared_structural_cells_and_inline_precedence() {
                     project.path(),
                     config.path(),
                 ),
-                Err(EffectiveConfigErr::Blocked { .. })
+                Err(EffectiveConfigErr::Held(_))
             ),
             "{spec}"
         );
@@ -5343,15 +5342,20 @@ fn load_team_leader_seat_resolves_written_seat_and_respects_project_trust_and_er
         "[agents.teams.peer\nbroken = ",
     )
     .unwrap();
-    let err = super::load_team_leader_seat_with_roots(
-        &machine,
-        Some(syntax_project.path()),
-        config.path(),
-        "peer",
-        [],
-    )
-    .expect_err("broken project config must refuse instead of falling back to machine peer");
-    assert!(err.contains("config.toml"), "{err}");
+    assert_eq!(
+        super::load_team_leader_seat_with_roots(
+            &machine,
+            Some(syntax_project.path()),
+            config.path(),
+            "peer",
+            [],
+        )
+        .expect("unparsable .rimz/config.toml stays isolated from machine teams"),
+        Some(super::TeamLeaderSeat::Ordinal {
+            label: "claude".to_owned(),
+            index: 0,
+        })
+    );
 
     let bad_override = tempdir().unwrap();
     write_test_file(
@@ -5389,20 +5393,18 @@ fn load_team_leader_seat_resolves_written_seat_and_respects_project_trust_and_er
         [Some("~peer.lead")],
     )
     .expect_err("untrusted project override of peer must refuse a repo-tier cohort");
-    assert!(err.contains("untrusted"), "{err}");
-    assert_eq!(
-        super::load_team_leader_seat_with_roots(
-            &machine,
-            Some(untrusted_override.path()),
-            config.path(),
-            "peer",
-            [],
-        )
-        .unwrap(),
-        Some(super::TeamLeaderSeat::Ordinal {
-            label: "claude".to_owned(),
-            index: 0,
-        })
+    assert!(err.contains("rimz trust grant team:peer"), "{err}");
+    let doorway_err = super::load_team_leader_seat_with_roots(
+        &machine,
+        Some(untrusted_override.path()),
+        config.path(),
+        "peer",
+        [],
+    )
+    .expect_err("held repo override of peer must refuse un-cohorted lookup without step-aside");
+    assert!(
+        doorway_err.contains("rimz trust grant team:peer"),
+        "{doorway_err}"
     );
 
     let untrusted_other = tempdir().unwrap();
@@ -5419,7 +5421,7 @@ fn load_team_leader_seat_resolves_written_seat_and_respects_project_trust_and_er
         [],
     )
     .expect_err("held repo-only team must refuse");
-    assert!(err.contains("untrusted"), "{err}");
+    assert!(err.contains("rimz trust grant team:other"), "{err}");
     assert_eq!(
         super::load_team_leader_seat_with_roots(
             &machine,
@@ -5646,13 +5648,12 @@ fn repo_workflow_embedded_definitions_load_in_workflow_only_project_and_override
     let commands = CommandsConfig::default();
 
     let untrusted = load_with_roots(&machine, project.path(), home.path()).unwrap();
-    assert_eq!(
-        untrusted.profiles.0["ship~triager"].agent, "codex",
-        "untrusted repo workflow must leave machine rows intact"
-    );
-    assert!(untrusted.profiles.0.contains_key("ship~home_only"));
-    assert!(untrusted.subagent_profiles.0.contains_key("ship~home_sub"));
-    assert!(untrusted.has_profile_failure("ship~home_broken"));
+    assert!(!untrusted.profiles.0.contains_key("ship~triager"));
+    assert!(!untrusted.profiles.0.contains_key("ship~home_only"));
+    assert!(!untrusted.subagent_profiles.0.contains_key("ship~home_sub"));
+    assert!(!untrusted.has_profile_failure("ship~home_broken"));
+    assert!(untrusted.held_workflow("ship").is_some());
+    assert!(untrusted.held_workflow("only_repo").is_some());
     assert!(untrusted.profiles.0.contains_key("other~keeper"));
     assert!(!untrusted.profiles.0.contains_key("only_repo~worker"));
     assert!(!untrusted.subagent_profiles.0.contains_key("ship~repo_sub"));
@@ -5773,14 +5774,16 @@ fn repo_workflow_embedded_definitions_load_in_workflow_only_project_and_override
         "---\ndescription: Edited repo triager\nharness: pi\n---\nEdited.\n",
     );
     let stale = load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert!(!stale.profiles.0.contains_key("ship~triager"));
+    assert!(!stale.profiles.0.contains_key("ship~home_only"));
+    assert!(!stale.subagent_profiles.0.contains_key("ship~home_sub"));
+    assert!(!stale.has_profile_failure("ship~home_broken"));
     assert_eq!(
-        stale.profiles.0["ship~triager"].agent, "codex",
-        "stale repo workflow must revert to machine rows"
+        stale.held_workflow("ship").map(|refusal| refusal.state()),
+        Some(crate::trust::ItemState::Changed)
     );
-    assert!(stale.profiles.0.contains_key("ship~home_only"));
-    assert!(stale.subagent_profiles.0.contains_key("ship~home_sub"));
-    assert!(stale.has_profile_failure("ship~home_broken"));
-    assert!(!stale.profiles.0.contains_key("only_repo~worker"));
+    assert!(stale.held_workflow("only_repo").is_none());
+    assert!(stale.profiles.0.contains_key("only_repo~worker"));
     assert!(!stale.subagent_profiles.0.contains_key("ship~repo_sub"));
 }
 
@@ -6636,43 +6639,51 @@ profile = "legacy"
         MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
 
     let held = load_with_roots(&machine, project.path(), home.path()).unwrap();
-    assert_eq!(held.state, TrustState::Untrusted);
-    held.block_untrusted_reference(
+    let held_legacy_err = launch_under(
+        &held,
+        &machine.tiers,
         ProfileScope::Agents,
-        Some("legacy"),
-        &CommandsConfig::default(),
+        "legacy",
+        None,
+        None,
+        None,
+        |_, _| None,
     )
-    .expect("held room steps aside for home namesake");
+    .unwrap_err()
+    .to_string();
+    assert!(
+        held_legacy_err.contains("[profiles.legacy]")
+            && held_legacy_err.contains(".rimz/agents/legacy.md"),
+        "{held_legacy_err}"
+    );
     assert!(matches!(
         held.block_untrusted_reference(
             ProfileScope::Agents,
             Some("migrated"),
             &CommandsConfig::default(),
         ),
-        Err(EffectiveConfigErr::Blocked {
-            state: "untrusted",
-            ..
-        })
+        Err(EffectiveConfigErr::Held(ref refusal))
+            if refusal.state() == crate::trust::ItemState::New
     ));
-    let held_sub_err = held
-        .block_untrusted_reference(
-            ProfileScope::Subagents,
-            Some("oldsub"),
-            &CommandsConfig::default(),
-        )
-        .unwrap_err();
+    let held_sub_err = launch_under(
+        &held,
+        &machine.tiers,
+        ProfileScope::Subagents,
+        "oldsub",
+        None,
+        None,
+        None,
+        |_, _| None,
+    )
+    .unwrap_err()
+    .to_string();
     assert!(
-        matches!(held_sub_err, EffectiveConfigErr::FailedDefinition(ref msg)
-            if msg.contains("[subagents.profiles.oldsub]")
-                && msg.contains(".rimz/subagents/oldsub.md")),
+        held_sub_err.contains("[subagents.profiles.oldsub]")
+            && held_sub_err.contains(".rimz/subagents/oldsub.md"),
         "{held_sub_err}"
     );
     let held_team_err = held
-        .block_untrusted_reference(
-            ProfileScope::Agents,
-            Some("oldteam"),
-            &CommandsConfig::default(),
-        )
+        .block_unavailable_team("oldteam", &CommandsConfig::default())
         .unwrap_err();
     assert!(
         matches!(held_team_err, EffectiveConfigErr::FailedDefinition(ref msg)
@@ -6688,17 +6699,14 @@ profile = "legacy"
         "---\ndescription: Held only\nharness: claude\n---\nHeld.\n",
     );
     let held_defs_only = load_with_roots(&machine, defs_only.path(), home.path()).unwrap();
-    assert_eq!(held_defs_only.state, TrustState::Untrusted);
     assert!(matches!(
         held_defs_only.block_untrusted_reference(
             ProfileScope::Agents,
             Some("heldonly"),
             &CommandsConfig::default(),
         ),
-        Err(EffectiveConfigErr::Blocked {
-            state: "untrusted",
-            ..
-        })
+        Err(EffectiveConfigErr::Held(ref refusal))
+            if refusal.state() == crate::trust::ItemState::New
     ));
 
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
@@ -7813,21 +7821,24 @@ fn held_and_missing_repo_team_respects_cohort_tier_and_doorway_step_aside() {
     let machine =
         MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
     let untrusted = load_with_roots(&machine, project.path(), home.path()).unwrap();
-    assert_eq!(untrusted.state, TrustState::Untrusted);
 
-    untrusted
-        .block_untrusted_reference(ProfileScope::Agents, Some("crew"), &machine.agents.commands)
-        .expect("doorway probe must step aside when a machine team owns the name");
+    assert!(matches!(
+        untrusted.block_untrusted_reference(
+            ProfileScope::Agents,
+            Some("crew"),
+            &machine.agents.commands,
+        ),
+        Err(EffectiveConfigErr::Held(ref refusal))
+            if refusal.grant_command() == "rimz trust grant team:crew"
+    ));
     assert!(matches!(
         untrusted.block_untrusted_reference(
             ProfileScope::Agents,
             Some("repo_only"),
             &machine.agents.commands,
         ),
-        Err(EffectiveConfigErr::Blocked {
-            state: "untrusted",
-            ..
-        })
+        Err(EffectiveConfigErr::Held(ref refusal))
+            if refusal.grant_command() == "rimz trust grant team:repo_only"
     ));
 
     assert_eq!(
@@ -7851,7 +7862,7 @@ fn held_and_missing_repo_team_respects_cohort_tier_and_doorway_step_aside() {
     )
     .expect_err("repo cohort must refuse with trust message while its repo team is held");
     assert!(
-        held_repo_err.contains("untrusted") && held_repo_err.contains("rimz trust"),
+        held_repo_err.contains("rimz trust grant team:crew"),
         "expected trust refusal for held repo cohort, got: {held_repo_err}"
     );
 
@@ -8882,14 +8893,17 @@ fn unreadable_repo_definition_file_keeps_home_and_sibling_profiles_working() {
     let machine =
         MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
 
-    let stale = load_with_roots(&machine, project.path(), home.path())
-        .expect("effective load must succeed with unreadable repo workflow while stale");
-    assert_eq!(stale.state, TrustState::Stale);
-    assert!(stale.profiles.0.contains_key("local"));
-    assert!(!stale.profiles.0.contains_key("~good"));
-    assert_eq!(stale.unreadable_repo_files().len(), 1);
+    let loaded = load_with_roots(&machine, project.path(), home.path())
+        .expect("effective load must succeed with unreadable repo workflow");
+    assert!(loaded.profiles.0.contains_key("local"));
+    assert!(loaded.profiles.0.contains_key("~good"));
+    assert_eq!(
+        loaded.held_workflow("ship").map(|refusal| refusal.state()),
+        Some(crate::trust::ItemState::Unreadable)
+    );
+    assert_eq!(loaded.unreadable_repo_files().len(), 1);
     assert!(
-        stale
+        loaded
             .unreadable_repo_files()
             .iter()
             .any(|file| file.path == ship_dir && file.workflow.as_deref() == Some("ship"))
@@ -8897,17 +8911,36 @@ fn unreadable_repo_definition_file_keeps_home_and_sibling_profiles_working() {
 
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
     let trusted = load_with_roots(&machine, project.path(), home.path())
-        .expect("effective load must succeed with unreadable repo workflow while trusted");
-    assert_eq!(trusted.state, TrustState::Trusted);
+        .expect("effective load must succeed after grant-all with unreadable repo workflow");
     assert!(trusted.profiles.0.contains_key("local"));
     assert!(trusted.profiles.0.contains_key("~good"));
     assert_eq!(trusted.unreadable_repo_files().len(), 1);
 
     let locked = project.path().join(".rimz/agents/locked.md");
     let locked_trait = project.path().join(".rimz/traits/locked_trait.md");
-    let unreadable_definitions = BTreeMap::from([
-        (locked.clone(), "permission denied".to_owned()),
-        (locked_trait.clone(), "permission denied".to_owned()),
+    let repo_items = BTreeMap::from([
+        (
+            crate::trust::ItemId::new(crate::trust::ItemKind::Agent, "good"),
+            crate::trust::RepoItemStatus::Granted,
+        ),
+        (
+            crate::trust::ItemId::new(crate::trust::ItemKind::Agent, "locked"),
+            crate::trust::RepoItemStatus::Held(crate::trust::HeldItemRefusal::direct(
+                crate::trust::ItemId::new(crate::trust::ItemKind::Agent, "locked"),
+                crate::trust::ItemState::Unreadable,
+                Some("permission denied".to_owned()),
+                Some(project.path().to_path_buf()),
+            )),
+        ),
+        (
+            crate::trust::ItemId::new(crate::trust::ItemKind::Trait, "locked_trait"),
+            crate::trust::RepoItemStatus::Held(crate::trust::HeldItemRefusal::direct(
+                crate::trust::ItemId::new(crate::trust::ItemKind::Trait, "locked_trait"),
+                crate::trust::ItemState::Unreadable,
+                Some("permission denied".to_owned()),
+                Some(project.path().to_path_buf()),
+            )),
+        ),
     ]);
     let config_path = project.path().join(".rimz/config.toml");
     let empty_toml = std::collections::BTreeSet::new();
@@ -8922,17 +8955,21 @@ fn unreadable_repo_definition_file_keeps_home_and_sibling_profiles_working() {
             old_toml_agents: &empty_toml,
             old_toml_subagents: &empty_toml,
             old_toml_teams: &empty_toml,
-            unreadable_definitions: &unreadable_definitions,
+            repo_items: &repo_items,
         },
         |_| None,
     );
     assert!(resolved.agents.contains_key("~good"));
     assert!(!resolved.agents.contains_key("~locked"));
-    let locked_detail = resolved
-        .failed_agents
+    let locked_refusal = resolved
+        .held_agents
         .get("~locked")
-        .expect("unreadable repo profile must fail by name");
-    assert!(locked_detail.contains("locked.md"), "{locked_detail}");
+        .expect("unreadable repo profile must be held by name");
+    assert_eq!(locked_refusal.state(), crate::trust::ItemState::Unreadable);
+    assert!(
+        locked_refusal.to_string().contains("permission denied"),
+        "{locked_refusal}"
+    );
     assert!(
         resolved.errors.iter().any(|err| err.path == locked),
         "{:?}",
@@ -9161,46 +9198,61 @@ fn profile_scope_resolve_launch_keeps_failed_subagent_from_falling_back_to_agent
 }
 
 #[test]
-fn load_with_roots_reports_malformed_project_config_through_trust_before_reading_repo() {
+fn load_with_roots_isolates_malformed_project_config_through_trust_before_and_after_grant() {
     let malformed = "[profiles.planner]\nharness = \"claude\"\nharness = \"codex\"\n";
 
     let untrusted_project = tempdir().expect("untrusted project");
     let untrusted_home = tempdir().expect("untrusted home");
     write_project_config(&untrusted_project, malformed);
-    let untrusted_err = load_with_roots(
+    let untrusted = load_with_roots(
         &MachineConfig::default(),
         untrusted_project.path(),
         untrusted_home.path(),
     )
-    .err()
-    .expect("malformed untrusted project config must fail");
+    .expect("malformed untrusted project config must stay isolated from home launches");
     assert!(
-        matches!(
-            untrusted_err,
-            EffectiveConfigErr::Trust(trust::TrustErr::ConfigParse { .. })
-        ),
-        "untrusted malformed project config must fail through trust before repo parse, got {untrusted_err:?}"
+        untrusted.lsp_config_unreadable,
+        "malformed untrusted project config must mark lsp_config_unreadable"
+    );
+    assert!(
+        untrusted
+            .unreadable_repo_files()
+            .iter()
+            .any(|file| file.path == untrusted_project.path().join(".rimz/config.toml")),
+        "malformed untrusted project config must record .rimz/config.toml in unreadable_repo_files, got {:?}",
+        untrusted.unreadable_repo_files()
     );
 
     let trusted_project = tempdir().expect("trusted project");
     let trusted_home = tempdir().expect("trusted home");
-    write_project_config(&trusted_project, "[tasks]\n");
+    write_project_config(
+        &trusted_project,
+        "[lsp.servers.ra]\ncommand = [\"rust-analyzer\"]\nextensions = [\"rs\"]\nroot-markers = [\"Cargo.toml\"]\n",
+    );
     trust::grant_with_roots(trusted_project.path(), trusted_home.path())
         .expect("grant initial project trust");
     write_project_config(&trusted_project, malformed);
-    let trusted_err = load_with_roots(
+    let trusted = load_with_roots(
         &MachineConfig::default(),
         trusted_project.path(),
         trusted_home.path(),
     )
-    .err()
-    .expect("malformed previously-trusted project config must fail");
+    .expect("malformed previously-trusted project config must stay isolated from home launches");
     assert!(
-        matches!(
-            trusted_err,
-            EffectiveConfigErr::Trust(trust::TrustErr::ConfigParse { .. })
-        ),
-        "previously-trusted malformed project config must still fail through trust before repo parse, got {trusted_err:?}"
+        trusted.lsp_config_unreadable,
+        "malformed previously-trusted project config must mark lsp_config_unreadable"
+    );
+    assert!(
+        !trusted.lsp_servers.contains_key("ra"),
+        "malformed previously-trusted project config must not admit stale LSP servers"
+    );
+    assert!(
+        trusted
+            .unreadable_repo_files()
+            .iter()
+            .any(|file| file.path == trusted_project.path().join(".rimz/config.toml")),
+        "malformed previously-trusted project config must record .rimz/config.toml in unreadable_repo_files, got {:?}",
+        trusted.unreadable_repo_files()
     );
 }
 
@@ -9375,9 +9427,11 @@ fn repo_non_utf8_trait_files_are_refused_without_inserting_empty_key() {
     let bad_one = traits_dir.join(OsStr::from_bytes(b"\xffone.md"));
     let bad_two = traits_dir.join(OsStr::from_bytes(b"\xfetwo.md"));
     let bad_link = traits_dir.join(OsStr::from_bytes(b"\xfdlink.md"));
+    let bad_loop = traits_dir.join(OsStr::from_bytes(b"\xfcloop.md"));
     std::fs::write(&bad_one, "First non-UTF-8 trait.\n").unwrap();
     std::fs::write(&bad_two, "Second non-UTF-8 trait.\n").unwrap();
     symlink(outside.path().join("escaped.md"), &bad_link).unwrap();
+    symlink(&bad_loop, &bad_loop).unwrap();
 
     write_test_file(
         project.path(),
@@ -9394,7 +9448,15 @@ fn repo_non_utf8_trait_files_are_refused_without_inserting_empty_key() {
         MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
     let config_path = project.path().join(".rimz/config.toml");
     let empty_toml = std::collections::BTreeSet::new();
-    let empty_unreadable = BTreeMap::new();
+    let mut repo_items = BTreeMap::new();
+    repo_items.insert(
+        crate::trust::ItemId::new(crate::trust::ItemKind::Trait, "good"),
+        crate::trust::RepoItemStatus::Granted,
+    );
+    repo_items.insert(
+        crate::trust::ItemId::new(crate::trust::ItemKind::Agent, "worker"),
+        crate::trust::RepoItemStatus::Granted,
+    );
     let resolved = crate::config::definitions::resolve_repo_definitions(
         crate::config::definitions::RepoDefinitionsInput {
             project_root: project.path(),
@@ -9406,7 +9468,7 @@ fn repo_non_utf8_trait_files_are_refused_without_inserting_empty_key() {
             old_toml_agents: &empty_toml,
             old_toml_subagents: &empty_toml,
             old_toml_teams: &empty_toml,
-            unreadable_definitions: &empty_unreadable,
+            repo_items: &repo_items,
         },
         |_| None,
     );
@@ -9415,6 +9477,11 @@ fn repo_non_utf8_trait_files_are_refused_without_inserting_empty_key() {
         !resolved.repo_first_traits.contains_key(""),
         "non-UTF-8 trait files must not insert an empty key: {:?}",
         resolved.repo_first_traits
+    );
+    assert!(
+        !resolved.held_traits.contains_key(""),
+        "non-UTF-8 trait files must not insert an empty held key: {:?}",
+        resolved.held_traits
     );
     assert!(resolved.repo_first_traits.contains_key("good"));
     assert!(resolved.agents.contains_key("~worker"));
@@ -9440,11 +9507,49 @@ fn repo_non_utf8_trait_files_are_refused_without_inserting_empty_key() {
         "{:?}",
         resolved.errors
     );
+    assert!(
+        resolved.errors.iter().any(|err| err.path == bad_loop),
+        "expected unreadable error for {}: {:?}",
+        bad_loop.display(),
+        resolved.errors
+    );
+    let bad_loop_id = crate::trust::ItemId::new(
+        crate::trust::ItemKind::Trait,
+        crate::config::definitions::encode_path_component(OsStr::from_bytes(b"\xfcloop.md")),
+    );
+    assert_eq!(
+        resolved.held_items.get(&bad_loop_id).map(|r| r.state()),
+        Some(crate::trust::ItemState::Unreadable),
+        "{:?}",
+        resolved.held_items
+    );
 
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let status = crate::trust::status_with_roots(project.path(), home.path()).unwrap();
+    assert_eq!(
+        status
+            .items
+            .iter()
+            .find(|item| item.id == bad_loop_id)
+            .map(|item| item.state),
+        Some(crate::trust::ItemState::Unreadable),
+        "{:?}",
+        status.items
+    );
     let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
-    assert_eq!(launch.state, TrustState::Trusted);
     assert!(launch.profiles.0.contains_key("~worker"));
+    assert!(
+        launch
+            .held_item(&crate::trust::ItemId::new(
+                crate::trust::ItemKind::Agent,
+                "worker"
+            ))
+            .is_none()
+    );
+    assert_eq!(
+        launch.held_item(&bad_loop_id).map(|r| r.state()),
+        Some(crate::trust::ItemState::Unreadable),
+    );
     for bad in [&bad_one, &bad_two] {
         assert!(
             launch.project_definition_errors().iter().any(
@@ -9460,6 +9565,14 @@ fn repo_non_utf8_trait_files_are_refused_without_inserting_empty_key() {
             .project_definition_errors()
             .iter()
             .any(|err| err.path == bad_link && err.message.contains("links outside")),
+        "{:?}",
+        launch.project_definition_errors()
+    );
+    assert!(
+        launch
+            .project_definition_errors()
+            .iter()
+            .any(|err| err.path == bad_loop),
         "{:?}",
         launch.project_definition_errors()
     );
@@ -9554,6 +9667,7 @@ fn refused_project_task_preserves_stripped_state_fields_in_raw() {
 #[test]
 fn repo_config_read_ignores_machine_only_account_tables() {
     let dir = tempdir().unwrap();
+    let home = tempdir().unwrap();
     let path = dir.path().join(".rimz/config.toml");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(
@@ -9570,14 +9684,464 @@ fn repo_config_read_ignores_machine_only_account_tables() {
         ),
     )
     .unwrap();
-    let value = read_repo_value(&path)
-        .expect("read_repo_value")
-        .expect("present");
-    let repo = repo_config_from_value(&value)
-        .expect("repo_config_from_value must ignore [accounts.capacity.codex]");
+    crate::trust::grant_with_roots(dir.path(), home.path()).expect("grant");
+    let effective = load_with_roots(&MachineConfig::default(), dir.path(), home.path())
+        .expect("load_with_roots must ignore [accounts.capacity.codex]");
     assert!(
-        repo.lsp_servers.contains_key("ra"),
+        effective.lsp_servers.contains_key("ra"),
         "{:?}",
-        repo.lsp_servers
+        effective.lsp_servers
     );
+}
+
+#[test]
+fn public_reach_api_reports_held_items_workflows_teams_and_targets() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    write_test_file(project.path(), ".rimz/traits/house.md", "House.\n");
+    write_test_file(
+        project.path(),
+        ".rimz/agents/worker.md",
+        "---\ndescription: Worker\nharness: claude\ntraits: [house]\n---\nWork.\n${traits}\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/crew.md",
+        "---\nleader: lead\nstages: [Plan]\nroles:\n  - role: lead\n    profile: worker\n    owns: [Plan]\n---\nCrew.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/workflows/ship/workflow.js",
+        "export default () => 'ok';\n",
+    );
+    crate::trust::grant_item_with_roots(
+        project.path(),
+        home.path(),
+        &crate::trust::ItemId::new(crate::trust::ItemKind::Agent, "worker"),
+    )
+    .unwrap();
+    crate::trust::grant_item_with_roots(
+        project.path(),
+        home.path(),
+        &crate::trust::ItemId::new(crate::trust::ItemKind::Team, "crew"),
+    )
+    .unwrap();
+
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let effective = load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    let worker_id = crate::trust::ItemId::new(crate::trust::ItemKind::Agent, "worker");
+    let task_id = crate::trust::ItemId::new(crate::trust::ItemKind::Task, "sweep");
+    let held_worker = effective
+        .held_item(&worker_id)
+        .expect("worker reaches held trait");
+    assert_eq!(held_worker.grant_command(), "rimz trust grant trait:house");
+    assert_eq!(held_worker.requested(), Some(&worker_id));
+
+    let team_err = effective
+        .check_team_runnable("crew", &machine.agents.commands, Some(&task_id))
+        .unwrap_err();
+    assert!(
+        matches!(team_err, EffectiveConfigErr::Held(ref refusal)
+            if refusal.grant_command() == "rimz trust grant trait:house"
+                && refusal.requested() == Some(&task_id)),
+        "{team_err}"
+    );
+
+    let wf_err = effective
+        .check_workflow_runnable("ship", Some(&task_id))
+        .unwrap_err();
+    assert!(
+        matches!(wf_err, EffectiveConfigErr::Held(ref refusal)
+            if refusal.grant_command() == "rimz trust grant workflow:ship"
+                && refusal.requested() == Some(&task_id)),
+        "{wf_err}"
+    );
+
+    let target_agent_err = effective
+        .check_target_runnable(
+            ProfileScope::Agents,
+            "worker",
+            &machine.agents.commands,
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(target_agent_err, EffectiveConfigErr::Held(ref refusal)
+            if refusal.grant_command() == "rimz trust grant trait:house"),
+        "{target_agent_err}"
+    );
+
+    let target_team_err = effective
+        .check_target_runnable(
+            ProfileScope::Agents,
+            "crew.lead",
+            &machine.agents.commands,
+            Some(&task_id),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(target_team_err, EffectiveConfigErr::Held(ref refusal)
+            if refusal.grant_command() == "rimz trust grant trait:house"
+                && refusal.requested() == Some(&task_id)),
+        "{target_team_err}"
+    );
+
+    crate::trust::grant_item_with_roots(
+        project.path(),
+        home.path(),
+        &crate::trust::ItemId::new(crate::trust::ItemKind::Trait, "house"),
+    )
+    .unwrap();
+    let granted = load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert!(granted.held_item(&worker_id).is_none());
+    assert!(
+        granted
+            .check_team_runnable("crew", &machine.agents.commands, None)
+            .is_ok()
+    );
+    assert!(
+        granted
+            .check_target_runnable(
+                ProfileScope::Agents,
+                "worker",
+                &machine.agents.commands,
+                None
+            )
+            .is_ok()
+    );
+    assert!(granted.check_workflow_runnable("ship", None).is_err());
+}
+
+#[test]
+fn static_reach_refuses_all_six_edges_and_multi_hop_chain_naming_root_item() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+
+    write_test_file(project.path(), ".rimz/traits/style.md", "Use style.\n");
+    write_test_file(
+        project.path(),
+        ".rimz/agents/styled.md",
+        "---\ndescription: Styled\nharness: claude\ntraits:\n  - style\n---\nWork.\n",
+    );
+    write_test_file(project.path(), ".rimz/traits/vote.md", "Vote well.\n");
+    write_test_file(
+        project.path(),
+        ".rimz/teams/council.md",
+        "---\nleader: lead\nstages: [Plan]\nconsensus: [vote]\nroles:\n  - role: lead\n    profile: clean\n    owns: [Plan]\n---\nLead.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/base.md",
+        "---\ndescription: Base\nharness: claude\n---\nBase.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/mid.md",
+        "---\ndescription: Mid\nextends: base\n---\nMid.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/top.md",
+        "---\ndescription: Top\nextends: mid\n---\nTop.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/helper.md",
+        "---\ndescription: Helper\nharness: claude\n---\nHelp.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/delegator.md",
+        "---\ndescription: Delegator\nharness: claude\nsubagents:\n  - helper\n---\nDelegate.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/other.md",
+        "---\nleader: lead\nstages: [Plan]\nroles:\n  - role: lead\n    profile: clean\n    owns: [Plan]\n---\nOther.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/combo.md",
+        "---\nleader: owner\nstages: [Plan]\nroles:\n  - role: owner\n    profile: clean\n    owns: [Plan]\nlayout: owner,other.lead\n---\nCombo.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/direct_role.md",
+        "---\nleader: lead\nstages: [Plan]\nroles:\n  - role: lead\n    profile: base\n    owns: [Plan]\n---\nDirect.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/clean.md",
+        "---\ndescription: Clean\nharness: claude\n---\nClean.\n",
+    );
+
+    for selector in [
+        "agent:styled",
+        "team:council",
+        "agent:mid",
+        "agent:top",
+        "agent:delegator",
+        "team:combo",
+        "team:direct_role",
+        "agent:clean",
+    ] {
+        let id: crate::trust::ItemId = selector.parse().unwrap();
+        crate::trust::grant_item_with_roots(project.path(), home.path(), &id).unwrap();
+    }
+
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
+    let selection = crate::config::Selection::new(&machine.tiers);
+
+    let clean = crate::harness::plan::resolve_launch(
+        &launch,
+        ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("clean"),
+        &selection,
+        crate::harness::plan::EmbeddedAdmission::None,
+    );
+    assert!(clean.is_ok(), "granted clean agent must load: {clean:?}");
+
+    for (spec, expected_req, expected_grant) in [
+        ("styled", "agent:styled", "rimz trust grant trait:style"),
+        ("top", "agent:top", "rimz trust grant agent:base"),
+        (
+            "delegator",
+            "agent:delegator",
+            "rimz trust grant subagent:helper",
+        ),
+    ] {
+        let err = crate::harness::plan::resolve_launch(
+            &launch,
+            ProfileScope::Agents,
+            &machine.agents.commands,
+            Some(spec),
+            &selection,
+            crate::harness::plan::EmbeddedAdmission::None,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains(expected_req) && err.contains(expected_grant),
+            "spec {spec}: expected `{expected_req}` and `{expected_grant}`, got: {err}"
+        );
+    }
+
+    for (team, expected_req, expected_grant) in [
+        ("council", "team:council", "rimz trust grant trait:vote"),
+        ("combo", "team:combo", "rimz trust grant team:other"),
+        (
+            "direct_role",
+            "team:direct_role",
+            "rimz trust grant agent:base",
+        ),
+    ] {
+        let err = crate::harness::plan::resolve_team_launch(
+            &launch,
+            &machine.agents.commands,
+            Some(team),
+            &selection,
+            crate::harness::plan::EmbeddedAdmission::None,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains(expected_req) && err.contains(expected_grant),
+            "team {team}: expected `{expected_req}` and `{expected_grant}`, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn held_repo_names_refuse_without_step_aside_while_granted_siblings_and_machine_items_run() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+
+    write_test_file(
+        home.path(),
+        "agents/shared.md",
+        "---\ndescription: Home shared\nharness: codex\n---\nHome.\n",
+    );
+    write_test_file(
+        home.path(),
+        "agents/home_worker.md",
+        "---\ndescription: Home worker\nharness: codex\n---\nHome worker.\n",
+    );
+    write_test_file(
+        home.path(),
+        "subagents/shared_sub.md",
+        "---\ndescription: Home sub\nharness: codex\n---\nHome sub.\n",
+    );
+    write_test_file(
+        home.path(),
+        "teams/shared_team.md",
+        "---\nleader: lead\nstages: [Plan]\nroles:\n  - role: lead\n    profile: home_worker\n    owns: [Plan]\n---\nHome team.\n",
+    );
+    write_test_file(
+        home.path(),
+        "teams/home_team.md",
+        "---\nleader: lead\nstages: [Plan]\nroles:\n  - role: lead\n    profile: home_worker\n    owns: [Plan]\nlayout: shared,lead\n---\nHome layout.\n",
+    );
+
+    write_test_file(
+        project.path(),
+        ".rimz/agents/shared.md",
+        "---\ndescription: Repo shared\nharness: claude\n---\nRepo.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/granted_sibling.md",
+        "---\ndescription: Repo sibling\nharness: claude\n---\nSibling.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/shared_sub.md",
+        "---\ndescription: Repo sub\nharness: claude\n---\nRepo sub.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/shared_team.md",
+        "---\nleader: lead\nstages: [Plan]\nroles:\n  - role: lead\n    profile: claude\n    owns: [Plan]\n---\nRepo team.\n",
+    );
+
+    let sibling_id: crate::trust::ItemId = "agent:granted_sibling".parse().unwrap();
+    crate::trust::grant_item_with_roots(project.path(), home.path(), &sibling_id).unwrap();
+
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
+    let selection = crate::config::Selection::new(&machine.tiers);
+
+    let agent_err = crate::harness::plan::resolve_launch(
+        &launch,
+        ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("shared"),
+        &selection,
+        crate::harness::plan::EmbeddedAdmission::None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        agent_err.contains("rimz trust grant agent:shared"),
+        "held repo agent must refuse without step-aside: {agent_err}"
+    );
+
+    let sub_err = crate::harness::plan::check_subagent_profile_spec(
+        &launch,
+        &machine.agents.commands,
+        Some("shared_sub"),
+        crate::harness::plan::EmbeddedAdmission::None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        sub_err.contains("rimz trust grant subagent:shared_sub"),
+        "held repo subagent must refuse without step-aside: {sub_err}"
+    );
+
+    let team_err = crate::harness::plan::resolve_team_launch(
+        &launch,
+        &machine.agents.commands,
+        Some("shared_team"),
+        &selection,
+        crate::harness::plan::EmbeddedAdmission::None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        team_err.contains("rimz trust grant team:shared_team"),
+        "held repo team must refuse without step-aside: {team_err}"
+    );
+
+    assert!(
+        crate::harness::plan::resolve_launch(
+            &launch,
+            ProfileScope::Agents,
+            &machine.agents.commands,
+            Some("granted_sibling"),
+            &selection,
+            crate::harness::plan::EmbeddedAdmission::None,
+        )
+        .is_ok(),
+        "granted sibling must launch"
+    );
+
+    assert!(
+        crate::harness::plan::resolve_team_launch(
+            &launch,
+            &machine.agents.commands,
+            Some("home_team"),
+            &selection,
+            crate::harness::plan::EmbeddedAdmission::None,
+        )
+        .is_ok(),
+        "machine team layout mentioning held repo namesake must stay unblocked"
+    );
+
+    let live_teams = launch.teams_for_cohort(Some("shared_team"), [Some("shared_team.lead")]);
+    let live_cohort = launch
+        .cohort_team("shared_team", live_teams, &machine.agents.commands)
+        .expect("live machine cohort must stay unblocked");
+    assert!(live_cohort.is_some());
+
+    let mut commands = machine.agents.commands.clone();
+    commands.0.insert("shared".into(), "echo ok".into());
+    assert!(
+        crate::harness::plan::resolve_launch(
+            &launch,
+            ProfileScope::Agents,
+            &commands,
+            Some("shared"),
+            &selection,
+            crate::harness::plan::EmbeddedAdmission::None,
+        )
+        .is_ok(),
+        "command must still win ahead of held repo name"
+    );
+}
+
+#[test]
+fn unreadable_project_config_toml_keeps_home_and_repo_definitions_working() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+
+    write_test_file(
+        home.path(),
+        "agents/home_worker.md",
+        "---\ndescription: Home\nharness: codex\n---\nHome.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/repo_worker.md",
+        "---\ndescription: Repo\nharness: claude\n---\nRepo.\n",
+    );
+    std::fs::create_dir_all(project.path().join(".rimz/config.toml")).unwrap();
+
+    let repo_id: crate::trust::ItemId = "agent:repo_worker".parse().unwrap();
+    crate::trust::grant_item_with_roots(project.path(), home.path(), &repo_id).unwrap();
+
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
+    let selection = crate::config::Selection::new(&machine.tiers);
+
+    for spec in ["home_worker", "repo_worker"] {
+        assert!(
+            crate::harness::plan::resolve_launch(
+                &launch,
+                ProfileScope::Agents,
+                &machine.agents.commands,
+                Some(spec),
+                &selection,
+                crate::harness::plan::EmbeddedAdmission::None,
+            )
+            .is_ok(),
+            "profile {spec} must launch despite unreadable .rimz/config.toml"
+        );
+    }
 }

@@ -160,7 +160,7 @@ fn catalog_with_roots(
                     overrides_home,
                     overrides,
                 },
-                repo_held: Some(refusal.state),
+                repo_held: Some(refusal.state()),
                 status: CatalogStatus::Error {
                     error: refusal.to_string(),
                 },
@@ -245,21 +245,12 @@ pub fn refuse_embedded_trees(dir: &Path, installed_name: Option<&str>) -> Result
     crate::packs::refuse_embedded_trees(dir, installed_name).map_err(|refusal| anyhow!("{refusal}"))
 }
 
-/// The bare installed workflow name when `target` is a single normal path component (so a trailing
-/// separator such as `ship/` normalizes away).
-fn installed_name(target: &Path) -> Option<&str> {
-    let mut components = target.components();
-    match (components.next(), components.next()) {
-        (Some(std::path::Component::Normal(name)), None) => name.to_str(),
-        _ => None,
-    }
-}
-
 /// Check `args` against the installed workflow `name`'s `meta.args` schema at `project_root`
 /// without running QuickJS, for booking-time checks (`schedule` and `rimz loop add --workflow`).
 pub fn check_installed_args(name: &str, args: Option<&Value>, project_root: &Path) -> Result<()> {
     let target = Path::new(name);
-    let lookup = installed_name(target).ok_or_else(|| anyhow!("{}", not_deployed(target)))?;
+    let lookup = crate::config::effective::installed_workflow_name(target)
+        .ok_or_else(|| anyhow!("{}", not_deployed(target)))?;
     let dir =
         installed_dir(lookup, project_root)?.ok_or_else(|| anyhow!("{}", not_deployed(target)))?;
     let meta = read_dir_meta(&dir)?;
@@ -270,7 +261,7 @@ pub fn check_installed_args(name: &str, args: Option<&Value>, project_root: &Pat
 }
 
 pub fn resolve_target(target: &Path, project_root: &Path) -> Result<Origin> {
-    if let Some(name) = installed_name(target) {
+    if let Some(name) = crate::config::effective::installed_workflow_name(target) {
         let resolved = resolve_installed_name(name, project_root)?
             .ok_or_else(|| anyhow!("{}", not_deployed(target)))?;
         require_script(&resolved.dir)?;
@@ -758,8 +749,7 @@ mod tests {
 
         let err =
             resolve_installed_name_with_roots("ship", project.path(), home.path(), home.path())
-                .err()
-                .expect("unreadable repo workflow refuses immediately without stepping aside");
+                .expect_err("unreadable repo workflow refuses immediately without stepping aside");
         let err_text = err.to_string();
         assert!(
             err_text.contains("workflow:ship")
@@ -780,8 +770,7 @@ mod tests {
 
         let err =
             resolve_installed_name_with_roots("ship", project.path(), home.path(), home.path())
-                .err()
-                .expect("unreadable workflow still refuses by name after grant");
+                .expect_err("unreadable workflow still refuses by name after grant");
         let err_text = err.to_string();
         assert!(
             err_text.contains("ship") && err_text.contains(&repo_ship_dir.display().to_string()),

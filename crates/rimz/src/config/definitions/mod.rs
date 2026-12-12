@@ -14,8 +14,8 @@ pub use agent::DefinitionSource;
 pub use contest::NativeWin;
 pub(crate) use contest::launch_warning;
 pub(in crate::config) use project::{
-    RepoDefinitionsInput, RepoWorkflowsInput, old_toml_row_detail, probe_repo_claimed_names,
-    resolve_repo_definitions, resolve_repo_workflows,
+    RepoDefinitionsInput, RepoWorkflowsInput, probe_repo_claimed_names, resolve_repo_definitions,
+    resolve_repo_workflows,
 };
 
 #[cfg(test)]
@@ -287,6 +287,7 @@ pub enum DefinitionCause {
         name: String,
         subagent: bool,
     },
+    HeldItem(crate::trust::HeldItemRefusal),
     PackProblem,
     WorkflowProblem,
     Invalid,
@@ -580,12 +581,13 @@ pub(crate) fn contained_symlink(
                 reason: format!("links outside {root_label}; keep {noun} inside {root_label}"),
             });
         }
-        Err(error) => {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(ContainedSymlink::Refused {
                 link_target,
                 reason: format!("symlink does not resolve inside {root_label}: {error}"),
             });
         }
+        Err(error) => return Err((path.to_path_buf(), error)),
     };
     let mismatch = match expect {
         SymlinkTarget::Any => None,
@@ -974,10 +976,13 @@ impl Default for LoadContexts {
     }
 }
 
+static EMPTY_HELD_TRAITS: BTreeMap<String, crate::trust::HeldItemRefusal> = BTreeMap::new();
+
 #[derive(Clone, Copy)]
 struct LoadScope<'a> {
     context: &'a Arc<LoadContext>,
     traits: &'a BTreeMap<String, ClaimResolution>,
+    held_traits: &'a BTreeMap<String, crate::trust::HeldItemRefusal>,
 }
 
 struct BaseLoad<'a> {
@@ -1098,6 +1103,7 @@ impl BaseLoad<'_> {
         let scope = LoadScope {
             context: &context,
             traits: self.traits,
+            held_traits: &EMPTY_HELD_TRAITS,
         };
         let row = |namespace: &'static str| {
             agent::kind_base(scope, namespace, name, &definition, built_in)
@@ -1847,6 +1853,7 @@ fn load_resolved(
         let scope = LoadScope {
             context: &probe_ctx,
             traits: &sources.claims["traits"],
+            held_traits: &EMPTY_HELD_TRAITS,
         };
         let (loadable, errors) = agent::loadable(agent::Resolver::new(
             scope,
@@ -1927,6 +1934,7 @@ fn load_resolved(
     let subagents_scope = LoadScope {
         context: &subagents_ctx,
         traits: &sources.claims["traits"],
+        held_traits: &EMPTY_HELD_TRAITS,
     };
     let resolved_from = loaded.errors.len();
     agent::resolve_namespace(
@@ -1945,6 +1953,7 @@ fn load_resolved(
     let agents_scope = LoadScope {
         context: &agents_ctx,
         traits: &sources.claims["traits"],
+        held_traits: &EMPTY_HELD_TRAITS,
     };
     agent::resolve_namespace(
         agent::Resolver::new(agents_scope, "agents", [&agents, &subagents]),

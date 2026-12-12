@@ -5614,7 +5614,7 @@ fn lsp_refusals_before_trust_escape_the_project_server_name() {
     let runtime = env.runtime_paths();
     let ignored = |name: &str| {
         format!(
-            "project config declares language server {name}: project entry ignored until trusted; run rimz trust"
+            "project config declares language server {name}: project entry ignored until trusted; run rimz trust grant lsp:{name}"
         )
     };
     let admitted = admit_launch(
@@ -5659,7 +5659,7 @@ fn lsp_refusals_before_trust_escape_the_project_server_name() {
         (
             Some(1),
             format!(
-                "error: invalid language-server configuration: project config declares language server {SHOWN} but the project is not trusted; run rimz trust\n"
+                "error: repository item lsp:{SHOWN} is held (new); run `rimz trust grant lsp:{SHOWN}`\n"
             )
             .into()
         ),
@@ -6904,7 +6904,8 @@ fn lsp_reconcile_handles_drift_never_routes_to_untrusted_and_revives_on_regrant(
     env.rimz()
         .args(["lsp", "def", "--server", "proj", "work"])
         .assert()
-        .code(2);
+        .code(1)
+        .stderr(predicates::str::contains("rimz trust grant lsp:proj"));
     env.rimz()
         .args(["lsp", "hover", "app.py:1:5"])
         .assert()
@@ -6920,7 +6921,8 @@ fn lsp_reconcile_handles_drift_never_routes_to_untrusted_and_revives_on_regrant(
     env.rimz()
         .args(["lsp", "def", "--server", "proj", "work"])
         .assert()
-        .code(2);
+        .code(1)
+        .stderr(predicates::str::contains("rimz trust grant lsp:proj"));
     // Restore the dead broker_pid row so re-grant can revive it cleanly.
     std::fs::write(proj_dir.join("entry.json"), proj_kept.to_string()).unwrap();
 
@@ -7376,5 +7378,99 @@ fn lsp_reconcile_drift_in_one_worktree_stops_sibling_worktree_untrusted_only() {
     assert_eq!(
         editor_rpc(&wt_mach_dir, json!({"op": "status"}))["broker_pid"],
         wt_mach_before["broker_pid"]
+    );
+}
+
+#[test]
+fn lsp_per_server_trust_blames_requested_held_server_and_allows_granted_sibling() {
+    use serde_json::json;
+
+    let env = Env::new();
+    std::fs::write(env.project_root.join("Cargo.toml"), "").unwrap();
+    std::fs::create_dir_all(env.rimz_home()).unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        concat!(
+            "[lsp.servers.beta]\n",
+            "command = ['/bin/true']\n",
+            "extensions = ['py']\n",
+            "root-markers = ['Cargo.toml']\n",
+        ),
+    )
+    .unwrap();
+    env.write_config(
+        &env.project_root,
+        concat!(
+            "[lsp.servers.alpha]\n",
+            "command = ['/bin/true']\n",
+            "extensions = ['rs']\n",
+            "root-markers = ['Cargo.toml']\n",
+            "[lsp.servers.beta]\n",
+            "command = ['/bin/true']\n",
+            "extensions = ['py']\n",
+            "root-markers = ['Cargo.toml']\n",
+        ),
+    );
+
+    let attach_beta = || {
+        let mut attach = env
+            .rimz()
+            .args(["lsp", "attach", "--server", "beta"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        rimz::lsp::protocol::write_frame(
+            attach.stdin.as_mut().unwrap(),
+            &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+        )
+        .unwrap();
+        attach.wait_with_output().unwrap()
+    };
+
+    let out = attach_beta();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("rimz trust grant lsp:beta") && !stderr.contains("alpha"),
+        "attach --server beta must blame beta, not first held server alpha: {stderr}"
+    );
+
+    env.rimz()
+        .args(["trust", "grant", "lsp:alpha"])
+        .assert()
+        .success();
+
+    let config_path = env.rimz_home().join("config.toml");
+    let machine = MachineConfig::parse_text(
+        &config_path,
+        &std::fs::read_to_string(&config_path).unwrap(),
+        &env.rimz_home(),
+    )
+    .unwrap();
+    let effective =
+        effective::load_with_roots(&machine, &env.project_root, &env.rimz_home()).unwrap();
+    assert!(effective.lsp_servers.contains_key("alpha"));
+    assert_eq!(effective.untrusted_lsp_servers, ["beta"]);
+
+    let query_beta = env
+        .rimz()
+        .args(["lsp", "def", "--server", "beta", "work"])
+        .output()
+        .unwrap();
+    let query_stderr = String::from_utf8_lossy(&query_beta.stderr);
+    assert_eq!(query_beta.status.code(), Some(1), "{query_stderr}");
+    assert!(
+        query_stderr.contains("rimz trust grant lsp:beta"),
+        "named --server beta must refuse even with machine namesake: {query_stderr}"
+    );
+
+    let out_after = attach_beta();
+    let stderr_after = String::from_utf8_lossy(&out_after.stderr);
+    assert_eq!(out_after.status.code(), Some(1), "{stderr_after}");
+    assert!(
+        stderr_after.contains("rimz trust grant lsp:beta"),
+        "{stderr_after}"
     );
 }

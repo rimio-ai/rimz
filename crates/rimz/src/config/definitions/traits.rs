@@ -5,22 +5,38 @@ use crate::config::PromptSource;
 use crate::harness::team_prompt::{SHIPPED_REFLECT, reflect_copy_path};
 use crate::packs::ClaimResolution;
 
-use super::{DefinitionErr, TextRead};
+use super::{DefinitionCause, DefinitionErr, TextRead};
 
 pub(super) struct Pieces {
     pub sources: Vec<PromptSource>,
     pub shipped_reflect: bool,
 }
 
+pub(super) struct ConsensusInput<'a> {
+    pub home: &'a Path,
+    pub claims: &'a BTreeMap<String, ClaimResolution>,
+    pub held_repo: &'a BTreeMap<String, crate::trust::HeldItemRefusal>,
+    pub source: &'a Path,
+    pub name: &'a str,
+    pub names: &'a [String],
+    pub stages: &'a [String],
+}
+
 pub(super) fn consensus(
-    home: &Path,
-    claims: &BTreeMap<String, ClaimResolution>,
-    name: &str,
-    names: &[String],
-    stages: &[String],
+    input: &ConsensusInput<'_>,
     read: impl Fn(&Path) -> TextRead,
-) -> Result<Pieces, String> {
-    let fail = |message: String| format!("team '{name}' consensus: {message}");
+) -> Result<Pieces, DefinitionErr> {
+    let ConsensusInput {
+        home,
+        claims,
+        held_repo,
+        source,
+        name,
+        names,
+        stages,
+    } = *input;
+    let fail =
+        |message: String| DefinitionErr::new(source, format!("team '{name}' consensus: {message}"));
     let mut seen = Vec::new();
     let mut pieces = Pieces {
         sources: Vec::new(),
@@ -31,6 +47,10 @@ pub(super) fn consensus(
             continue;
         }
         seen.push(piece.clone());
+        if let Some(refusal) = held_repo.get(piece) {
+            return Err(DefinitionErr::new(source, refusal.to_string())
+                .with_cause(DefinitionCause::HeldItem(refusal.clone())));
+        }
         if piece == "reflect" && !claims.contains_key(piece) {
             pieces.shipped_reflect = true;
             pieces.sources.push(PromptSource::Text {
@@ -39,7 +59,7 @@ pub(super) fn consensus(
             });
             continue;
         }
-        let path = claimed(home, claims, piece).map_err(fail)?;
+        let path = claimed(home, claims, piece).map_err(&fail)?;
         let text = read(path)
             .map_err(|error| fail(format!("cannot read trait '{}': {error}", path.display())))?;
         pieces.sources.push(PromptSource::Text {
@@ -48,9 +68,12 @@ pub(super) fn consensus(
         });
     }
     if pieces.shipped_reflect && !stages.iter().any(|stage| stage == "Reflect") {
-        return Err(format!(
-            "team '{name}' lists the shipped `reflect` consensus piece but declares no `Reflect` \
-             stage; add a `Reflect` stage, or drop `reflect` from `consensus`"
+        return Err(DefinitionErr::new(
+            source,
+            format!(
+                "team '{name}' lists the shipped `reflect` consensus piece but declares no `Reflect` \
+                 stage; add a `Reflect` stage, or drop `reflect` from `consensus`"
+            ),
         ));
     }
     Ok(pieces)
@@ -98,15 +121,28 @@ pub(super) fn scoped(names: Option<&[String]>, scope: TraitScope) -> Vec<ScopedT
         .collect()
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "renders craft traits against machine, repo, and held repo trait tables"
+)]
 pub(super) fn render(
     home: &Path,
     machine: &BTreeMap<String, ClaimResolution>,
     repo: &BTreeMap<String, ClaimResolution>,
+    held_repo: &BTreeMap<String, crate::trust::HeldItemRefusal>,
     source: &Path,
     body: &str,
     entries: &[ScopedTrait],
     read: impl Fn(TraitScope, &Path) -> TextRead,
 ) -> Result<String, DefinitionErr> {
+    for entry in entries {
+        if entry.scope == TraitScope::Repo
+            && let Some(refusal) = held_repo.get(&entry.name)
+        {
+            return Err(DefinitionErr::new(source, refusal.to_string())
+                .with_cause(DefinitionCause::HeldItem(refusal.clone())));
+        }
+    }
     if !entries.is_empty() && !body.contains("${traits}") {
         let mut names: Vec<&str> = Vec::new();
         for entry in entries {

@@ -365,6 +365,7 @@ fn definition_summary(
             DefinitionCause::DependsOnFailed { .. } => {
                 dependent.insert(error.path.as_path());
             }
+            DefinitionCause::HeldItem(_) => {}
             DefinitionCause::Invalid => {
                 invalid.insert(error.path.as_path());
             }

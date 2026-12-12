@@ -2412,16 +2412,53 @@ fn memo_test_fixture() -> (
 fn seat_policy_memo_machine_only_miss_never_caches_concurrent_grant() {
     let (_dir, home, project, machine, home_seat, repo_seat) = memo_test_fixture();
     let harness = HarnessConfig::default();
-    let mut memo = SeatPolicyMemo::default();
+    let reviewer_id = crate::trust::ItemId::new(crate::trust::ItemKind::Agent, "reviewer");
+    let crew_id = crate::trust::ItemId::new(crate::trust::ItemKind::Team, "crew");
 
+    let empty_project = _dir.path().join("empty-project");
+    std::fs::create_dir_all(&empty_project).unwrap();
+    let mut empty_memo = SeatPolicyMemo::default();
+    let empty_first =
+        empty_memo.load_with_roots(&machine, Some(&empty_project), Some(home.clone()), || {
+            write_memo_def(
+                &empty_project,
+                ".rimz/agents/reviewer.md",
+                "---\ndescription: Reviewer\nharness: claude\n---\nReviewer.\n",
+            );
+            write_memo_def(
+                &empty_project,
+                ".rimz/teams/crew.md",
+                "---\ndescription: Repo crew\nleader: lead\nkeep-warm: 5h\nstages: [Plan]\nroles:\n  - role: lead\n    profile: reviewer\n    owns: [Plan]\n---\nRepo crew.\n",
+            );
+            crate::trust::grant_item_with_roots(&empty_project, &home, &reviewer_id).unwrap();
+            crate::trust::grant_item_with_roots(&empty_project, &home, &crew_id).unwrap();
+        });
+    assert_eq!(
+        empty_first.horizon(&home_seat, &[], &harness),
+        Some(Duration::from_secs(2 * 3600))
+    );
+    assert_eq!(empty_first.horizon(&repo_seat, &[], &harness), None);
+    let empty_next =
+        empty_memo.load_with_roots(&machine, Some(&empty_project), Some(home.clone()), || {});
+    assert_eq!(
+        empty_next.horizon(&repo_seat, &[], &harness),
+        Some(Duration::from_secs(5 * 3600))
+    );
+
+    let mut memo = SeatPolicyMemo::default();
     let first = memo.load_with_roots(&machine, Some(&project), Some(home.clone()), || {
-        crate::trust::grant_with_roots(&project, &home).unwrap();
+        crate::trust::grant_item_with_roots(&project, &home, &reviewer_id).unwrap();
+        crate::trust::grant_item_with_roots(&project, &home, &crew_id).unwrap();
     });
     assert_eq!(
         first.horizon(&home_seat, &[], &harness),
         Some(Duration::from_secs(2 * 3600))
     );
-    assert_eq!(first.horizon(&repo_seat, &[], &harness), None);
+    assert_eq!(
+        first.horizon(&repo_seat, &[], &harness),
+        Some(Duration::from_secs(5 * 3600))
+    );
+    assert!(memo.cached.is_none());
 
     write_memo_def(
         &project,
@@ -2435,18 +2472,29 @@ fn seat_policy_memo_machine_only_miss_never_caches_concurrent_grant() {
     );
     assert_eq!(after_stale.horizon(&repo_seat, &[], &harness), None);
 
-    crate::trust::grant_with_roots(&project, &home).unwrap();
-    let trusted = memo.load_with_roots(&machine, Some(&project), Some(home), || {});
+    crate::trust::grant_item_with_roots(&project, &home, &crew_id).unwrap();
+    let trusted = memo.load_with_roots(&machine, Some(&project), Some(home.clone()), || {});
     assert_eq!(
         trusted.horizon(&repo_seat, &[], &harness),
         Some(Duration::from_secs(4 * 3600))
     );
+
+    crate::trust::revoke_item_for_test(&project, &home, &crew_id).unwrap();
+    let revoked = memo.load_with_roots(&machine, Some(&project), Some(home), || {});
+    assert_eq!(
+        revoked.horizon(&home_seat, &[], &harness),
+        Some(Duration::from_secs(2 * 3600))
+    );
+    assert_eq!(revoked.horizon(&repo_seat, &[], &harness), None);
 }
 
 #[test]
 fn seat_policy_memo_trusted_miss_does_not_cache_when_surface_changes_before_post_probe() {
     let (_dir, home, project, machine, home_seat, repo_seat) = memo_test_fixture();
-    crate::trust::grant_with_roots(&project, &home).unwrap();
+    let reviewer_id = crate::trust::ItemId::new(crate::trust::ItemKind::Agent, "reviewer");
+    let crew_id = crate::trust::ItemId::new(crate::trust::ItemKind::Team, "crew");
+    crate::trust::grant_item_with_roots(&project, &home, &reviewer_id).unwrap();
+    crate::trust::grant_item_with_roots(&project, &home, &crew_id).unwrap();
     let harness = HarnessConfig::default();
     let mut memo = SeatPolicyMemo::default();
     let counters = crate::testkit::host_pass::thread_counters();
@@ -2472,7 +2520,7 @@ fn seat_policy_memo_trusted_miss_does_not_cache_when_surface_changes_before_post
     assert!(memo.cached.is_none());
 
     let before_second = counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad);
-    let second = memo.load_with_roots(&machine, Some(&project), Some(home), || {});
+    let second = memo.load_with_roots(&machine, Some(&project), Some(home.clone()), || {});
     assert_eq!(
         counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad) - before_second,
         1
@@ -2482,12 +2530,34 @@ fn seat_policy_memo_trusted_miss_does_not_cache_when_surface_changes_before_post
         Some(Duration::from_secs(2 * 3600))
     );
     assert_eq!(second.horizon(&repo_seat, &[], &harness), None);
+    assert!(memo.cached.is_some());
+
+    let before_hit = counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad);
+    let _ = memo.load_with_roots(&machine, Some(&project), Some(home), || {});
+    assert_eq!(
+        counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad) - before_hit,
+        0
+    );
 }
 
 #[test]
 fn seat_policy_memo_does_not_cache_when_probe_fails() {
     let (_dir, home, project, machine, home_seat, repo_seat) = memo_test_fixture();
-    write_memo_def(&project, ".rimz/config.toml", "not valid toml = [");
+    let reviewer_id = crate::trust::ItemId::new(crate::trust::ItemKind::Agent, "reviewer");
+    let crew_id = crate::trust::ItemId::new(crate::trust::ItemKind::Team, "crew");
+    crate::trust::grant_item_with_roots(&project, &home, &reviewer_id).unwrap();
+    let granted = crate::trust::grant_item_with_roots(&project, &home, &crew_id).unwrap();
+    let team_record = std::fs::read_dir(&granted.record_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("team-") && name.ends_with(".toml"))
+        })
+        .unwrap();
+    std::fs::remove_file(&team_record).unwrap();
+    std::fs::create_dir(&team_record).unwrap();
     let harness = HarnessConfig::default();
     let mut memo = SeatPolicyMemo::default();
     let counters = crate::testkit::host_pass::thread_counters();
@@ -2507,8 +2577,8 @@ fn seat_policy_memo_does_not_cache_when_probe_fails() {
         assert!(memo.cached.is_none());
     }
 
-    std::fs::remove_file(project.join(".rimz/config.toml")).unwrap();
-    crate::trust::grant_with_roots(&project, &home).unwrap();
+    std::fs::remove_dir(&team_record).unwrap();
+    crate::trust::grant_item_with_roots(&project, &home, &crew_id).unwrap();
     let before = counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad);
     let recovered = memo.load_with_roots(&machine, Some(&project), Some(home.clone()), || {});
     assert_eq!(
@@ -2526,4 +2596,94 @@ fn seat_policy_memo_does_not_cache_when_probe_fails() {
         counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad) - before_hit,
         0
     );
+}
+
+#[test]
+fn seat_policy_memo_reloads_on_workflow_file_edit_grant_and_revoke() {
+    let (_dir, home, project, machine, _home_seat, _repo_seat) = memo_test_fixture();
+    write_memo_def(
+        &project,
+        ".rimz/workflows/ship/workflow.js",
+        "export default {};\n",
+    );
+    write_memo_def(
+        &project,
+        ".rimz/workflows/ship/agents/scout.md",
+        "---\ndescription: Scout\nharness: claude\nkeep-warm: 5h\n---\nScout.\n",
+    );
+    let workflow_id = crate::trust::ItemId::new(crate::trust::ItemKind::Workflow, "ship");
+    let harness = HarnessConfig::default();
+    let mut scout = idle();
+    scout.kind = AgentKind::new_unchecked("claude");
+    scout.profile = Some("ship~scout".into());
+    let mut memo = SeatPolicyMemo::default();
+    let counters = crate::testkit::host_pass::thread_counters();
+
+    let before = counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad);
+    let held = memo.load_with_roots(&machine, Some(&project), Some(home.clone()), || {});
+    assert_eq!(
+        counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad) - before,
+        1
+    );
+    assert_eq!(held.horizon(&scout, &[], &harness), None);
+
+    let before_hit = counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad);
+    let _ = memo.load_with_roots(&machine, Some(&project), Some(home.clone()), || {});
+    assert_eq!(
+        counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad) - before_hit,
+        0
+    );
+
+    crate::trust::grant_item_with_roots(&project, &home, &workflow_id).unwrap();
+    let before_grant = counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad);
+    let granted = memo.load_with_roots(&machine, Some(&project), Some(home.clone()), || {});
+    assert_eq!(
+        counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad) - before_grant,
+        1
+    );
+    assert_eq!(
+        granted.horizon(&scout, &[], &harness),
+        Some(Duration::from_secs(5 * 3600))
+    );
+
+    let before_warm = counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad);
+    let _ = memo.load_with_roots(&machine, Some(&project), Some(home.clone()), || {});
+    assert_eq!(
+        counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad) - before_warm,
+        0
+    );
+
+    write_memo_def(
+        &project,
+        ".rimz/workflows/ship/agents/scout.md",
+        "---\ndescription: Scout edited\nharness: claude\nkeep-warm: 3h\n---\nScout edited.\n",
+    );
+    let before_edit = counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad);
+    let edited = memo.load_with_roots(&machine, Some(&project), Some(home.clone()), || {});
+    assert_eq!(
+        counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad) - before_edit,
+        1
+    );
+    assert_eq!(edited.horizon(&scout, &[], &harness), None);
+
+    crate::trust::grant_item_with_roots(&project, &home, &workflow_id).unwrap();
+    let before_regrant = counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad);
+    let regranted = memo.load_with_roots(&machine, Some(&project), Some(home.clone()), || {});
+    assert_eq!(
+        counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad) - before_regrant,
+        1
+    );
+    assert_eq!(
+        regranted.horizon(&scout, &[], &harness),
+        Some(Duration::from_secs(3 * 3600))
+    );
+
+    crate::trust::revoke_item_for_test(&project, &home, &workflow_id).unwrap();
+    let before_revoke = counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad);
+    let revoked = memo.load_with_roots(&machine, Some(&project), Some(home), || {});
+    assert_eq!(
+        counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad) - before_revoke,
+        1
+    );
+    assert_eq!(revoked.horizon(&scout, &[], &harness), None);
 }

@@ -39,6 +39,8 @@ pub enum LspErr {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Held(#[from] crate::trust::HeldItemRefusal),
     #[error("invalid language-server configuration: {0}")]
     Configuration(String),
     #[error("language-server protocol: {0}")]

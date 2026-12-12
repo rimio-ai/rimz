@@ -3,14 +3,13 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::project_file::ProjectFile;
 use crate::config::{
     AgentSpecSources, CommandsConfig, ConfigFileDiagnosis, MachineConfig, Profile, ProfileSource,
     ProfilesConfig, Tasks, TeamsConfig,
 };
 use crate::harness::schedule::{self, ScheduleErr};
 use crate::harness::spec::{self as agents_spec, LayoutErr};
-use crate::trust::{self, TrustState};
+use crate::trust::{self, HeldItemRefusal, ItemId, ItemKind, RepoItemStatus, TrustState};
 
 const PROJECT_CONFIG_REL: &str = ".rimz/config.toml";
 
@@ -32,12 +31,8 @@ pub enum EffectiveConfigErr {
         #[source]
         diagnosis: Box<ConfigFileDiagnosis>,
     },
-    #[error("profiles are configured in {path} but the project is {state}; {fix}")]
-    Blocked {
-        path: PathBuf,
-        state: &'static str,
-        fix: &'static str,
-    },
+    #[error("{0}")]
+    Held(#[from] HeldItemRefusal),
 }
 
 impl EffectiveConfigErr {
@@ -51,14 +46,6 @@ impl EffectiveConfigErr {
 }
 
 type Result<T> = std::result::Result<T, EffectiveConfigErr>;
-
-#[derive(Default)]
-struct RepoConfig {
-    lsp_servers: BTreeMap<String, super::LspServerConfig>,
-    old_toml_agents: BTreeSet<String>,
-    old_toml_subagents: BTreeSet<String>,
-    old_toml_teams: BTreeSet<String>,
-}
 
 #[derive(Debug)]
 pub struct ProjectTasks {
@@ -81,6 +68,8 @@ pub struct LaunchAgents {
     pub allow_routine_rimz: bool,
     pub lsp_servers: BTreeMap<String, super::LspServerConfig>,
     pub untrusted_lsp_servers: Vec<String>,
+    pub held_lsp_servers: BTreeMap<String, HeldItemRefusal>,
+    pub lsp_config_unreadable: bool,
     pub profiles: ProfilesConfig,
     pub subagent_profiles: ProfilesConfig,
     pub teams: TeamsConfig,
@@ -90,21 +79,23 @@ pub struct LaunchAgents {
     failed_trees: BTreeMap<String, ProfileScope>,
     failed_teams: BTreeMap<String, String>,
     repo_failed_teams: BTreeMap<String, String>,
+    held_agents: BTreeMap<String, HeldItemRefusal>,
+    held_subagents: BTreeMap<String, HeldItemRefusal>,
+    held_teams: BTreeMap<String, HeldItemRefusal>,
+    held_workflows: BTreeMap<String, HeldItemRefusal>,
+    held_items: BTreeMap<ItemId, HeldItemRefusal>,
+    claimed_repo_workflows: BTreeSet<String>,
     project_definition_errors: Vec<super::definitions::DefinitionErr>,
     repo_workflow_definition_errors: Vec<super::definitions::DefinitionErr>,
     unreadable_repo_files: Vec<trust::UnreadableRepoFile>,
     set_failure: Option<String>,
     repo_sources: AgentSpecSources,
     repo_workflow_failures: BTreeMap<String, Vec<String>>,
-    state: TrustState,
-    project_root: PathBuf,
-    config_root: PathBuf,
-    config_path: PathBuf,
 }
 
-fn is_overridden_embedded<V>(key: &str, overridden: &BTreeMap<String, V>) -> bool {
+fn is_overridden_embedded_set(key: &str, overridden: &BTreeSet<String>) -> bool {
     key.split_once('~')
-        .is_some_and(|(workflow, _)| overridden.contains_key(workflow))
+        .is_some_and(|(workflow, _)| overridden.contains(workflow))
 }
 
 fn is_team_seat_key(bare: &str, team: &str) -> bool {
@@ -280,75 +271,89 @@ pub fn load_with_roots(
     let machine_subagent_profiles = &machine.subagents.profiles;
     let mut lsp_servers = machine.lsp.servers.clone();
     let machine = &machine.agents;
-    let repo_workflows = trust::repo_workflows_with_roots(project_root, config_root)?;
+
+    let snapshot = trust::project_snapshot_with_roots(project_root, config_root)?;
     let config_path = project_root.join(PROJECT_CONFIG_REL);
-    let repo_value = if repo_workflows.state == TrustState::NoConfig {
-        None
-    } else {
-        read_repo_value(&config_path)?
-    };
-    if repo_workflows.state != TrustState::Trusted {
-        let untrusted_lsp_servers = repo_value
-            .as_ref()
-            .and_then(|value| {
-                value
-                    .get("lsp")?
-                    .get("servers")?
-                    .as_table()
-                    .map(|servers| servers.keys().cloned().collect())
-            })
-            .unwrap_or_default();
-        let mut launch = LaunchAgents::from_machine(machine_config);
-        launch.untrusted_lsp_servers = untrusted_lsp_servers;
-        launch.failed_definitions = failed_definitions;
-        launch.failed_trees = failed_trees;
-        launch.failed_teams = machine_failed_teams;
-        launch.set_failure = set_failure;
-        launch.unreadable_repo_files = repo_workflows.unreadable_files;
-        launch.state = repo_workflows.state;
-        launch.project_root = project_root.to_path_buf();
-        launch.config_root = config_root.to_path_buf();
-        launch.config_path = config_path;
-        return Ok(launch);
+
+    let mut held_items: BTreeMap<ItemId, HeldItemRefusal> = BTreeMap::new();
+    let mut held_workflows: BTreeMap<String, HeldItemRefusal> = BTreeMap::new();
+    let mut held_lsp_servers: BTreeMap<String, HeldItemRefusal> = BTreeMap::new();
+    for (id, status) in &snapshot.items {
+        let RepoItemStatus::Held(refusal) = status else {
+            continue;
+        };
+        held_items.insert(id.clone(), refusal.clone());
+        match id.kind {
+            ItemKind::Workflow => {
+                held_workflows.insert(id.name.clone(), refusal.clone());
+            }
+            ItemKind::Lsp => {
+                held_lsp_servers.insert(id.name.clone(), refusal.clone());
+            }
+            _ => {}
+        }
     }
+
+    let mut granted_workflows: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for (name, dir) in snapshot.workflow_folders {
+        let id = ItemId::new(ItemKind::Workflow, &name);
+        if matches!(snapshot.items.get(&id), Some(RepoItemStatus::Granted)) {
+            granted_workflows.insert(name, dir);
+        }
+    }
+
+    let mut claimed_repo_workflows: BTreeSet<String> = granted_workflows.keys().cloned().collect();
+    claimed_repo_workflows.extend(held_workflows.keys().cloned());
+    claimed_repo_workflows.extend(snapshot.refused_workflows.keys().cloned());
 
     let mut profiles = machine.profiles.clone();
     let mut subagent_profiles = machine_subagent_profiles.clone();
-    if !repo_workflows.folders.is_empty() {
+    if !claimed_repo_workflows.is_empty() {
         profiles
             .0
-            .retain(|key, _| !is_overridden_embedded(key, &repo_workflows.folders));
+            .retain(|key, _| !is_overridden_embedded_set(key, &claimed_repo_workflows));
         subagent_profiles
             .0
-            .retain(|key, _| !is_overridden_embedded(key, &repo_workflows.folders));
-        failed_definitions.retain(|key, _| !is_overridden_embedded(key, &repo_workflows.folders));
-        failed_trees.retain(|key, _| !is_overridden_embedded(key, &repo_workflows.folders));
+            .retain(|key, _| !is_overridden_embedded_set(key, &claimed_repo_workflows));
+        failed_definitions
+            .retain(|key, _| !is_overridden_embedded_set(key, &claimed_repo_workflows));
+        failed_trees.retain(|key, _| !is_overridden_embedded_set(key, &claimed_repo_workflows));
     }
 
     let mut old_toml_agents = BTreeSet::new();
     let mut old_toml_subagents = BTreeSet::new();
     let mut old_toml_teams = BTreeSet::new();
-    if let Some(repo_value) = repo_value {
-        let mut repo =
-            repo_config_from_value(&repo_value).map_err(|source| EffectiveConfigErr::Parse {
-                path: config_path.clone(),
-                diagnosis: Box::new(ConfigFileDiagnosis::spanless(
-                    &config_path,
-                    source.message(),
-                )),
-            })?;
-        lsp_servers.extend(std::mem::take(&mut repo.lsp_servers));
-        old_toml_agents = repo.old_toml_agents;
-        old_toml_subagents = repo.old_toml_subagents;
-        old_toml_teams = repo.old_toml_teams;
+    if let Some(repo_value) = snapshot.config_doc.as_ref() {
+        if let Some(servers) = repo_value
+            .get("lsp")
+            .and_then(|lsp| lsp.get("servers"))
+            .and_then(toml::Value::as_table)
+        {
+            for (name, row_value) in servers {
+                let id = ItemId::new(ItemKind::Lsp, name);
+                if matches!(snapshot.items.get(&id), Some(RepoItemStatus::Granted)) {
+                    let server: super::LspServerConfig =
+                        row_value
+                            .clone()
+                            .try_into()
+                            .map_err(|source: toml::de::Error| EffectiveConfigErr::Parse {
+                                path: config_path.clone(),
+                                diagnosis: Box::new(ConfigFileDiagnosis::spanless(
+                                    &config_path,
+                                    source.message(),
+                                )),
+                            })?;
+                    lsp_servers.insert(name.clone(), server);
+                }
+            }
+        }
+        old_toml_agents = profile_names(repo_value, ProfileScope::Agents);
+        old_toml_subagents = profile_names(repo_value, ProfileScope::Subagents);
+        old_toml_teams = team_names(repo_value);
     }
 
-    let unreadable_definitions: BTreeMap<PathBuf, String> = repo_workflows
-        .unreadable_files
-        .iter()
-        .filter(|file| file.workflow.is_none())
-        .map(|file| (file.path.clone(), file.reason.clone()))
-        .collect();
+    let untrusted_lsp_servers: Vec<String> = held_lsp_servers.keys().cloned().collect();
+    let lsp_config_unreadable = snapshot.unreadable_scopes.contains_key(&ItemKind::Lsp);
 
     let resolved = super::definitions::resolve_repo_definitions(
         super::definitions::RepoDefinitionsInput {
@@ -361,7 +366,7 @@ pub fn load_with_roots(
             old_toml_agents: &old_toml_agents,
             old_toml_subagents: &old_toml_subagents,
             old_toml_teams: &old_toml_teams,
-            unreadable_definitions: &unreadable_definitions,
+            repo_items: &snapshot.items,
         },
         |name| failed_definitions.get(name).cloned(),
     );
@@ -398,19 +403,23 @@ pub fn load_with_roots(
         teams.0.insert(name.clone(), team.clone());
     }
     let repo_failed_teams = resolved.failed_teams;
-    for name in repo_failed_teams.keys() {
+    let held_teams = resolved.held_teams;
+    for name in repo_failed_teams.keys().chain(held_teams.keys()) {
         teams.0.remove(name);
     }
 
     let mut failed_agents = resolved.failed_agents;
     let mut failed_subagents = resolved.failed_subagents;
+    let mut held_agents = resolved.held_agents;
+    let mut held_subagents = resolved.held_subagents;
+    held_items.extend(resolved.held_items);
     profiles.set_failed_rows(failed_agents.clone());
     subagent_profiles.set_failed_rows(failed_subagents.clone());
     let project_definition_errors = resolved.errors;
 
     let mut repo_workflow_failures = BTreeMap::new();
     let mut repo_workflow_definition_errors = Vec::new();
-    if !repo_workflows.folders.is_empty() {
+    if !granted_workflows.is_empty() {
         let repo_embedded = super::definitions::resolve_repo_workflows(
             super::definitions::RepoWorkflowsInput {
                 project_root,
@@ -419,8 +428,11 @@ pub fn load_with_roots(
                 project_subagents_tree: resolved.subagents_tree,
                 project_subagents: &project_subagents_resolved,
                 project_failed_subagents: &failed_subagents,
+                project_held_agents: &held_agents,
+                project_held_subagents: &held_subagents,
+                held_traits: &resolved.held_traits,
                 repo_first_traits: &resolved.repo_first_traits,
-                workflows: &repo_workflows.folders,
+                workflows: &granted_workflows,
             },
             |name| {
                 failed_agents
@@ -452,6 +464,8 @@ pub fn load_with_roots(
         }
         failed_agents.extend(repo_embedded.failed_agents);
         failed_subagents.extend(repo_embedded.failed_subagents);
+        held_agents.extend(repo_embedded.held_agents);
+        held_subagents.extend(repo_embedded.held_subagents);
         profiles.set_failed_rows(failed_agents);
         subagent_profiles.set_failed_rows(failed_subagents);
         repo_workflow_failures = repo_embedded.workflow_failures;
@@ -463,7 +477,9 @@ pub fn load_with_roots(
         runtime_env: machine.runtime_env,
         allow_routine_rimz: machine.allow_routine_rimz,
         lsp_servers,
-        untrusted_lsp_servers: Vec::new(),
+        untrusted_lsp_servers,
+        held_lsp_servers,
+        lsp_config_unreadable,
         profiles,
         subagent_profiles,
         teams,
@@ -473,16 +489,18 @@ pub fn load_with_roots(
         failed_trees,
         failed_teams: machine_failed_teams,
         repo_failed_teams,
+        held_agents,
+        held_subagents,
+        held_teams,
+        held_workflows,
+        held_items,
+        claimed_repo_workflows,
         project_definition_errors,
         repo_workflow_definition_errors,
-        unreadable_repo_files: repo_workflows.unreadable_files,
+        unreadable_repo_files: snapshot.unreadable_files,
         set_failure,
         repo_sources,
         repo_workflow_failures,
-        state: repo_workflows.state,
-        project_root: project_root.to_path_buf(),
-        config_root: config_root.to_path_buf(),
-        config_path,
     })
 }
 
@@ -632,10 +650,68 @@ impl LaunchAgents {
         self.profiles.failed_rows().contains_key(name)
             || self.subagent_profiles.failed_rows().contains_key(name)
             || self.failed_definitions.contains_key(name)
+            || self.held_agents.contains_key(name)
+            || self.held_subagents.contains_key(name)
     }
 
     pub fn team_source(&self, name: &str) -> Option<&Path> {
         self.repo_sources.teams.get(name).map(PathBuf::as_path)
+    }
+
+    pub fn held_item(&self, item: &ItemId) -> Option<&HeldItemRefusal> {
+        self.held_items.get(item)
+    }
+
+    pub(crate) fn held_workflow(&self, name: &str) -> Option<&HeldItemRefusal> {
+        let lookup = installed_workflow_name(Path::new(name)).unwrap_or(name);
+        self.held_workflows.get(lookup)
+    }
+
+    fn check_workflow_runnable(&self, name: &str, requester: Option<&ItemId>) -> Result<()> {
+        let Some(refusal) = self.held_workflow(name) else {
+            return Ok(());
+        };
+        Err(EffectiveConfigErr::Held(match requester {
+            Some(req) => refusal.for_requester(req.clone()),
+            None => refusal.clone(),
+        }))
+    }
+
+    pub fn check_team_runnable(
+        &self,
+        name: &str,
+        commands: &CommandsConfig,
+        requester: Option<&ItemId>,
+    ) -> Result<()> {
+        let trimmed = name.trim();
+        let bare = super::split_repo_profile(trimmed).unwrap_or(trimmed);
+        let team = bare.split_once('.').map_or(bare, |(team, _)| team);
+        if commands.0.contains_key(team) {
+            return Ok(());
+        }
+        let Some(refusal) = self.held_teams.get(team) else {
+            return Ok(());
+        };
+        Err(EffectiveConfigErr::Held(match requester {
+            Some(req) => refusal.for_requester(req.clone()),
+            None => refusal.clone(),
+        }))
+    }
+
+    fn check_target_runnable(
+        &self,
+        scope: ProfileScope,
+        spec: &str,
+        commands: &CommandsConfig,
+        requester: Option<&ItemId>,
+    ) -> Result<()> {
+        let Some(refusal) = self.first_held_in_spec(scope, spec, commands) else {
+            return Ok(());
+        };
+        Err(EffectiveConfigErr::Held(match requester {
+            Some(req) => refusal.for_requester(req.clone()),
+            None => refusal.clone(),
+        }))
     }
 
     fn from_machine(machine: &MachineConfig) -> Self {
@@ -645,6 +721,8 @@ impl LaunchAgents {
             allow_routine_rimz: machine.agents.allow_routine_rimz,
             lsp_servers: machine.lsp.servers.clone(),
             untrusted_lsp_servers: Vec::new(),
+            held_lsp_servers: BTreeMap::new(),
+            lsp_config_unreadable: false,
             profiles: machine.agents.profiles.clone(),
             subagent_profiles: machine.subagents.profiles.clone(),
             teams: machine.agents.teams.clone(),
@@ -654,16 +732,18 @@ impl LaunchAgents {
             failed_trees: BTreeMap::new(),
             failed_teams: BTreeMap::new(),
             repo_failed_teams: BTreeMap::new(),
+            held_agents: BTreeMap::new(),
+            held_subagents: BTreeMap::new(),
+            held_teams: BTreeMap::new(),
+            held_workflows: BTreeMap::new(),
+            held_items: BTreeMap::new(),
+            claimed_repo_workflows: BTreeSet::new(),
             project_definition_errors: Vec::new(),
             repo_workflow_definition_errors: Vec::new(),
             unreadable_repo_files: Vec::new(),
             set_failure: None,
             repo_sources: AgentSpecSources::default(),
             repo_workflow_failures: BTreeMap::new(),
-            state: TrustState::NoConfig,
-            project_root: PathBuf::new(),
-            config_root: PathBuf::new(),
-            config_path: PathBuf::new(),
         }
     }
 
@@ -751,7 +831,9 @@ impl LaunchAgents {
     }
 
     pub(super) fn repo_claims_team(&self, team: &str) -> bool {
-        self.repo_teams.0.contains_key(team) || self.repo_failed_teams.contains_key(team)
+        self.repo_teams.0.contains_key(team)
+            || self.repo_failed_teams.contains_key(team)
+            || self.held_teams.contains_key(team)
     }
 
     pub fn is_repo_workflow(&self, workflow: &str) -> bool {
@@ -891,6 +973,9 @@ impl LaunchAgents {
         record: Option<&crate::agents::LaunchRecord>,
         scope: ProfileScope,
     ) -> Result<()> {
+        if let Some(name) = profile {
+            self.block_held_recorded_profile(name, scope)?;
+        }
         let (table_scope, profiles) =
             scope.resolve_launch(profile, &self.profiles, &self.subagent_profiles);
         if let Some(name) = profile.or_else(|| record.map(|_| kind.as_str())) {
@@ -1019,13 +1104,13 @@ impl LaunchAgents {
     }
 
     pub fn overlay_profile_sources(&self, sources: &mut AgentSpecSources) {
-        if !self.repo_workflow_failures.is_empty() {
+        if !self.claimed_repo_workflows.is_empty() {
             sources
                 .agent_profiles
-                .retain(|key, _| !is_overridden_embedded(key, &self.repo_workflow_failures));
+                .retain(|key, _| !is_overridden_embedded_set(key, &self.claimed_repo_workflows));
             sources
                 .subagent_profiles
-                .retain(|key, _| !is_overridden_embedded(key, &self.repo_workflow_failures));
+                .retain(|key, _| !is_overridden_embedded_set(key, &self.claimed_repo_workflows));
         }
         sources
             .agent_profiles
@@ -1070,12 +1155,9 @@ impl LaunchAgents {
             if let Some(team) = teams.0.get(name) {
                 return Ok(Some(team));
             }
-            self.block_held_reference(
-                ProfileScope::Agents,
-                Some(name),
-                commands,
-                HeldCheck::RepoCohortTeam,
-            )?;
+            if let Some(refusal) = self.held_teams.get(name) {
+                return Err(EffectiveConfigErr::Held(refusal.clone()));
+            }
             if let Some(detail) = self.repo_failed_teams.get(name) {
                 return Err(EffectiveConfigErr::FailedDefinition(detail.clone()));
             }
@@ -1083,10 +1165,10 @@ impl LaunchAgents {
                 "repository team `{name}` is no longer configured"
             )));
         }
+        self.check_team_runnable(name, commands, None)?;
         if let Some(team) = teams.0.get(name) {
             return Ok(Some(team));
         }
-        self.block_untrusted_reference(ProfileScope::Agents, Some(name), commands)?;
         self.block_failed_team_with_repo(name, true)?;
         Ok(None)
     }
@@ -1097,15 +1179,18 @@ impl LaunchAgents {
         spec: Option<&str>,
         commands: &CommandsConfig,
     ) -> Result<()> {
-        self.block_held_reference(scope, spec, commands, HeldCheck::Doorway)
+        let Some(spec) = spec.map(str::trim).filter(|spec| !spec.is_empty()) else {
+            return Ok(());
+        };
+        self.check_target_runnable(scope, spec, commands, None)
     }
 
     pub fn block_unavailable_team(&self, name: &str, commands: &CommandsConfig) -> Result<()> {
+        self.check_team_runnable(name, commands, None)?;
         let team = name.split_once('.').map_or(name, |(team, _)| team);
         if self.teams.0.contains_key(team) {
             return Ok(());
         }
-        self.block_untrusted_reference(ProfileScope::Agents, Some(name), commands)?;
         if let Some(detail) = self.definition_failure_for(team).or_else(|| {
             (team != name)
                 .then(|| self.definition_failure_for(name))
@@ -1116,110 +1201,111 @@ impl LaunchAgents {
         Ok(())
     }
 
-    fn block_held_reference(
+    pub(crate) fn block_held_recorded_profile(
         &self,
+        name: &str,
         scope: ProfileScope,
-        spec: Option<&str>,
-        commands: &CommandsConfig,
-        check: HeldCheck,
     ) -> Result<()> {
-        let doorway = check == HeldCheck::Doorway;
-        let Some(spec) = spec.map(str::trim).filter(|spec| !spec.is_empty()) else {
-            return Ok(());
-        };
-        if matches!(self.state, TrustState::Trusted | TrustState::NoConfig) {
-            return Ok(());
-        }
-        let claimed = super::definitions::probe_repo_claimed_names(
-            &self.project_root,
-            &self.config_root,
-            commands,
-        );
-        let held_md_profiles = match scope {
-            ProfileScope::Agents => &claimed.agents,
-            ProfileScope::Subagents => &claimed.subagents,
-        };
-        let held_md_teams = &claimed.teams;
-        let repo_value = read_repo_value(&self.config_path)?;
-        let old_toml_profiles = repo_value
-            .as_ref()
-            .map(|value| profile_names(value, scope))
-            .unwrap_or_default();
-        let old_toml_teams = repo_value.as_ref().map(team_names).unwrap_or_default();
-        let team_spec = spec.split_once('.').map_or(spec, |(team, _)| team);
-        let machine_owns_team =
-            self.teams.0.contains_key(team_spec) || commands.0.contains_key(team_spec);
-        let team_step_aside = doorway && machine_owns_team;
-
-        let md_profile_hit = doorway
-            && !held_md_profiles.is_empty()
-            && first_referenced_repo_profile(
-                spec,
-                held_md_profiles,
-                self.profiles_for(scope),
-                commands,
-                &self.teams,
-            )
-            .is_some();
-        if md_profile_hit || (held_md_teams.contains(team_spec) && !team_step_aside) {
-            let path = if self.config_path.exists() {
-                self.config_path.clone()
-            } else {
-                self.project_root.join(".rimz")
-            };
-            return Err(EffectiveConfigErr::Blocked {
-                path,
-                state: self.state.as_str(),
-                fix: trust::blocked_fix(self.state),
-            });
-        }
-
-        let unclaimed_toml_teams: BTreeSet<String> = old_toml_teams
-            .into_iter()
-            .filter(|name| !held_md_teams.contains(name))
-            .collect();
-        if unclaimed_toml_teams.contains(team_spec) && !team_step_aside {
-            return Err(EffectiveConfigErr::FailedDefinition(
-                super::definitions::old_toml_row_detail(
-                    &self.config_path,
-                    "agents.teams",
-                    "teams",
-                    team_spec,
-                ),
-            ));
-        }
-
-        if !doorway {
-            return Ok(());
-        }
-
-        let unclaimed_toml_profiles: BTreeSet<String> = old_toml_profiles
-            .into_iter()
-            .filter(|name| !held_md_profiles.contains(name))
-            .collect();
-        if let Some(name) = first_referenced_repo_profile(
-            spec,
-            &unclaimed_toml_profiles,
-            self.profiles_for(scope),
-            commands,
-            &self.teams,
-        ) {
-            let (section, dir) = match scope {
-                ProfileScope::Agents => ("profiles", "agents"),
-                ProfileScope::Subagents => ("subagents.profiles", "subagents"),
-            };
-            return Err(EffectiveConfigErr::FailedDefinition(
-                super::definitions::old_toml_row_detail(&self.config_path, section, dir, name),
-            ));
+        let name = name.trim();
+        match super::split_profile_key(name) {
+            super::ProfileKey::Repo(bare) => {
+                if let Some((team, _)) = bare.split_once('.')
+                    && let Some(refusal) = self.held_teams.get(team)
+                {
+                    return Err(EffectiveConfigErr::Held(refusal.clone()));
+                }
+                if let Some(refusal) = self.held_profile_exact(scope, name) {
+                    return Err(EffectiveConfigErr::Held(refusal.clone()));
+                }
+            }
+            super::ProfileKey::Workflow { workflow, .. } => {
+                if let Some(refusal) = self.held_workflows.get(workflow) {
+                    return Err(EffectiveConfigErr::Held(refusal.clone()));
+                }
+                if let Some(refusal) = self.held_profile_exact(scope, name) {
+                    return Err(EffectiveConfigErr::Held(refusal.clone()));
+                }
+            }
+            super::ProfileKey::Machine(_) => {}
         }
         Ok(())
     }
-}
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HeldCheck {
-    Doorway,
-    RepoCohortTeam,
+    fn held_profile_exact(&self, scope: ProfileScope, name: &str) -> Option<&HeldItemRefusal> {
+        match scope {
+            ProfileScope::Agents => self.held_agents.get(name),
+            ProfileScope::Subagents => self
+                .held_subagents
+                .get(name)
+                .or_else(|| self.held_agents.get(name)),
+        }
+    }
+
+    fn lookup_held_profile(&self, scope: ProfileScope, name: &str) -> Option<&HeldItemRefusal> {
+        let map = match scope {
+            ProfileScope::Agents => &self.held_agents,
+            ProfileScope::Subagents => &self.held_subagents,
+        };
+        if let Some(refusal) = map.get(name) {
+            return Some(refusal);
+        }
+        match super::split_profile_key(name) {
+            super::ProfileKey::Machine(bare) => {
+                let repo_key = super::repo_profile_key(bare);
+                map.get(&repo_key)
+            }
+            super::ProfileKey::Workflow { workflow, .. } => self.held_workflows.get(workflow),
+            super::ProfileKey::Repo(_) => None,
+        }
+    }
+
+    fn first_held_in_spec(
+        &self,
+        scope: ProfileScope,
+        spec: &str,
+        commands: &CommandsConfig,
+    ) -> Option<&HeldItemRefusal> {
+        let spec = spec.trim();
+        if spec.is_empty() || commands.0.contains_key(spec) {
+            return None;
+        }
+        let bare_spec = super::split_repo_profile(spec).unwrap_or(spec);
+        let team_head = bare_spec
+            .split_once('.')
+            .map_or(bare_spec, |(team, _)| team);
+        if !commands.0.contains_key(team_head)
+            && let Some(refusal) = self.held_teams.get(team_head)
+        {
+            return Some(refusal);
+        }
+        if let Some(refusal) = self.lookup_held_profile(scope, spec) {
+            return Some(refusal);
+        }
+        let primary = self.profiles_for(scope);
+        for token in layout_cells(spec) {
+            if commands.0.contains_key(token) {
+                continue;
+            }
+            let (cell, _) = agents_spec::split_inline_role(token, primary, commands);
+            let cell_base = cell.strip_suffix("-fast").unwrap_or(cell);
+            for candidate in [cell, cell_base] {
+                if commands.0.contains_key(candidate) {
+                    continue;
+                }
+                if let Some(refusal) = self.lookup_held_profile(scope, candidate) {
+                    return Some(refusal);
+                }
+                let bare = super::split_repo_profile(candidate).unwrap_or(candidate);
+                if let Some((team, _)) = bare.split_once('.')
+                    && !commands.0.contains_key(team)
+                    && let Some(refusal) = self.held_teams.get(team)
+                {
+                    return Some(refusal);
+                }
+            }
+        }
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1439,16 +1525,6 @@ fn read_repo_value(path: &Path) -> Result<Option<toml::Value>> {
     }
 }
 
-fn repo_config_from_value(value: &toml::Value) -> std::result::Result<RepoConfig, toml::de::Error> {
-    let file: ProjectFile = value.clone().try_into()?;
-    Ok(RepoConfig {
-        lsp_servers: file.lsp.map(|lsp| lsp.servers).unwrap_or_default(),
-        old_toml_agents: profile_names(value, ProfileScope::Agents),
-        old_toml_subagents: profile_names(value, ProfileScope::Subagents),
-        old_toml_teams: team_names(value),
-    })
-}
-
 fn profile_names(value: &toml::Value, scope: ProfileScope) -> BTreeSet<String> {
     let profiles = match scope {
         ProfileScope::Agents => value.get("profiles"),
@@ -1473,21 +1549,12 @@ fn team_names(value: &toml::Value) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-fn first_referenced_repo_profile<'a>(
-    spec: &'a str,
-    repo_profiles: &'a BTreeSet<String>,
-    profiles: &ProfilesConfig,
-    commands: &CommandsConfig,
-    teams: &TeamsConfig,
-) -> Option<&'a str> {
-    if teams.0.contains_key(spec) {
-        return None;
+pub(crate) fn installed_workflow_name(target: &Path) -> Option<&str> {
+    let mut components = target.components();
+    match (components.next(), components.next()) {
+        (Some(std::path::Component::Normal(name)), None) => name.to_str(),
+        _ => None,
     }
-    layout_cells(spec).find_map(|token| {
-        let (cell, _) = agents_spec::split_inline_role(token, profiles, commands);
-        (repo_profiles.contains(cell) && !machine_cell_word(cell, profiles, commands))
-            .then_some(cell)
-    })
 }
 
 fn layout_cells(raw: &str) -> impl Iterator<Item = &str> {
@@ -1495,12 +1562,6 @@ fn layout_cells(raw: &str) -> impl Iterator<Item = &str> {
         .ok()
         .into_iter()
         .flat_map(|layout| layout.cells().collect::<Vec<_>>())
-}
-
-fn machine_cell_word(token: &str, profiles: &ProfilesConfig, commands: &CommandsConfig) -> bool {
-    profiles.0.contains_key(token)
-        || commands.0.contains_key(token)
-        || agents_spec::parse_layout_spec(token, profiles, commands).is_ok()
 }
 
 #[cfg(test)]

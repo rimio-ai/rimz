@@ -388,7 +388,10 @@ fn heavy_lanes_drop_and_restore_repo_seat_policy_across_edit_and_regrant() {
                 ".rimz/teams/crew.md",
                 &crew_team("Repo crew", "120k"),
             );
-            crate::trust::grant(&project).unwrap();
+            let reviewer_id = crate::trust::ItemId::new(crate::trust::ItemKind::Agent, "reviewer");
+            let crew_id = crate::trust::ItemId::new(crate::trust::ItemKind::Team, "crew");
+            crate::trust::grant_item(&project, &reviewer_id).unwrap();
+            crate::trust::grant_item(&project, &crew_id).unwrap();
 
             let home_seat = crew_seat("claude-home", Some("crew.lead"), 150_000);
             let repo_seat = crew_seat("claude-repo", Some("~crew.lead"), 150_000);
@@ -415,9 +418,17 @@ fn heavy_lanes_drop_and_restore_repo_seat_policy_across_edit_and_regrant() {
             assert_eq!(room.pass(&config), 0);
             room.clear_claims();
 
-            crate::trust::grant(&project).unwrap();
+            crate::trust::grant_item(&project, &crew_id).unwrap();
             assert_eq!(room.pass(&config), 1);
             assert_eq!(room.claim(&repo_seat), tokens(90_000));
+            assert_eq!(room.pass(&config), 0);
+            room.clear_claims();
+
+            crate::trust::revoke_item(&project, &crew_id).unwrap();
+            assert_eq!(room.pass(&config), 1);
+            assert_eq!(room.claim(&home_seat), tokens(60_000));
+            assert_eq!(room.claim(&repo_seat), None);
+            assert_eq!(room.pass(&config), 0);
         },
     );
 }
@@ -442,7 +453,8 @@ fn heavy_lanes_invalidate_seat_policy_on_non_executable_repo_config_edit() {
             let project = dir.path().join("project");
             let initial_toml = "[tasks.check]\nkind = \"shell\"\nargs = [\"true\"]\ntimeout = \"5m\"\ncron = \"0 * * * *\"\n";
             write_def(&project, ".rimz/config.toml", initial_toml);
-            let granted = crate::trust::grant(&project).unwrap();
+            let check_id = crate::trust::ItemId::new(crate::trust::ItemKind::Task, "check");
+            let granted = crate::trust::grant_item(&project, &check_id).unwrap();
 
             let seat = crew_seat("claude-team", None, 10_000);
             let mut room = SeatPolicyRoom::new(Some(project.clone()), vec![seat.clone()]);
@@ -465,8 +477,14 @@ fn heavy_lanes_invalidate_seat_policy_on_non_executable_repo_config_edit() {
                 &format!("{initial_toml}\n[agents.teams.crew]\nlayout = \"claude\"\n"),
             );
             let after = crate::trust::status(&project).unwrap();
-            assert_eq!(after.state, crate::trust::TrustState::Trusted);
-            assert_eq!(after.items, granted.items);
+            let after_task = after.items.iter().find(|item| item.id == check_id).unwrap();
+            let granted_task = granted
+                .items
+                .iter()
+                .find(|item| item.id == check_id)
+                .unwrap();
+            assert_eq!(after_task.state, crate::trust::ItemState::Granted);
+            assert_eq!(after_task.current_digest, granted_task.current_digest);
 
             assert_eq!(room.pass(&config), 1);
             assert_eq!(read_horizon(&room.runtime), None);
@@ -494,10 +512,25 @@ fn heavy_lanes_do_not_cache_seat_policy_when_trusted_repo_load_fails() {
             write_def(
                 &project,
                 ".rimz/config.toml",
-                "[lsp.servers.broken]\ncommand = [\"echo\"]\n",
+                "[tasks.check]\nkind = \"shell\"\nargs = [\"true\"]\n",
             );
-            let granted = crate::trust::grant(&project).unwrap();
-            assert_eq!(granted.state, crate::trust::TrustState::Trusted);
+            let reviewer_id = crate::trust::ItemId::new(crate::trust::ItemKind::Agent, "reviewer");
+            let crew_id = crate::trust::ItemId::new(crate::trust::ItemKind::Team, "crew");
+            let task_id = crate::trust::ItemId::new(crate::trust::ItemKind::Task, "check");
+            crate::trust::grant_item(&project, &reviewer_id).unwrap();
+            crate::trust::grant_item(&project, &crew_id).unwrap();
+            let granted = crate::trust::grant_item(&project, &task_id).unwrap();
+            let task_record = std::fs::read_dir(&granted.record_dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with("task-") && name.ends_with(".toml"))
+                })
+                .unwrap();
+            std::fs::remove_file(&task_record).unwrap();
+            std::fs::create_dir(&task_record).unwrap();
 
             let home_seat = crew_seat("claude-home", Some("crew.lead"), 150_000);
             let repo_seat = crew_seat("claude-repo", Some("~crew.lead"), 150_000);
@@ -517,15 +550,8 @@ fn heavy_lanes_do_not_cache_seat_policy_when_trusted_repo_load_fails() {
             assert_eq!(room.claim(&repo_seat), None);
             room.clear_claims();
 
-            write_def(
-                &project,
-                ".rimz/config.toml",
-                "[lsp.servers.broken]\ncommand = [\"echo\"]\nextensions = [\".rs\"]\nroot-markers = [\"Cargo.toml\"]\n",
-            );
-            let after = crate::trust::status(&project).unwrap();
-            assert_eq!(after.state, crate::trust::TrustState::Stale);
-            assert_ne!(after.items, granted.items);
-            crate::trust::grant(&project).unwrap();
+            std::fs::remove_dir(&task_record).unwrap();
+            crate::trust::grant_item(&project, &task_id).unwrap();
 
             assert_eq!(room.pass(&config), 1);
             assert_eq!(room.claim(&home_seat), tokens(60_000));

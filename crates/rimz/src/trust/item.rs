@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use jiff::Timestamp;
@@ -232,13 +232,16 @@ impl fmt::Display for ItemState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HeldItemRefusal {
-    pub requested: Option<ItemId>,
-    pub held: ItemId,
-    pub state: ItemState,
-    pub reason: Option<String>,
-    pub project_root: Option<PathBuf>,
+struct HeldItemRefusalInner {
+    requested: Option<ItemId>,
+    held: ItemId,
+    state: ItemState,
+    reason: Option<String>,
+    project_root: Option<PathBuf>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldItemRefusal(Box<HeldItemRefusalInner>);
 
 impl HeldItemRefusal {
     pub fn direct(
@@ -247,13 +250,13 @@ impl HeldItemRefusal {
         reason: Option<String>,
         project_root: Option<PathBuf>,
     ) -> Self {
-        Self {
+        Self(Box::new(HeldItemRefusalInner {
             requested: None,
             held,
             state,
             reason,
             project_root,
-        }
+        }))
     }
 
     pub fn reached(
@@ -263,39 +266,59 @@ impl HeldItemRefusal {
         reason: Option<String>,
         project_root: Option<PathBuf>,
     ) -> Self {
-        Self {
+        Self(Box::new(HeldItemRefusalInner {
             requested: (requested != held).then_some(requested),
             held,
             state,
             reason,
             project_root,
-        }
+        }))
     }
 
     pub fn for_requester(&self, requested: ItemId) -> Self {
-        Self {
-            requested: (requested != self.held).then_some(requested),
-            held: self.held.clone(),
-            state: self.state,
-            reason: self.reason.clone(),
-            project_root: self.project_root.clone(),
-        }
+        Self(Box::new(HeldItemRefusalInner {
+            requested: (requested != self.0.held).then_some(requested),
+            held: self.0.held.clone(),
+            state: self.0.state,
+            reason: self.0.reason.clone(),
+            project_root: self.0.project_root.clone(),
+        }))
+    }
+
+    pub fn requested(&self) -> Option<&ItemId> {
+        self.0.requested.as_ref()
+    }
+
+    pub fn held(&self) -> &ItemId {
+        &self.0.held
+    }
+
+    pub fn state(&self) -> ItemState {
+        self.0.state
+    }
+
+    pub fn reason(&self) -> Option<&str> {
+        self.0.reason.as_deref()
+    }
+
+    pub fn project_root(&self) -> Option<&Path> {
+        self.0.project_root.as_deref()
     }
 
     pub fn grant_command(&self) -> String {
-        format!("rimz trust grant {}", self.held.display_escaped())
+        format!("rimz trust grant {}", self.0.held.display_escaped())
     }
 }
 
 impl fmt::Display for HeldItemRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let held = self.held.display_escaped();
+        let held = self.0.held.display_escaped();
         let cmd = self.grant_command();
-        let state = self.state;
-        match &self.requested {
-            Some(req) if req != &self.held => {
+        let state = self.0.state;
+        match &self.0.requested {
+            Some(req) if req != &self.0.held => {
                 let req = req.display_escaped();
-                match (&self.reason, state) {
+                match (&self.0.reason, state) {
                     (Some(reason), ItemState::Unreadable) => write!(
                         f,
                         "{req} reaches unreadable repository item {held}: {}; fix readability, then run `{cmd}`",
@@ -312,7 +335,7 @@ impl fmt::Display for HeldItemRefusal {
                     ),
                 }
             }
-            _ => match (&self.reason, state) {
+            _ => match (&self.0.reason, state) {
                 (Some(reason), ItemState::Unreadable) => write!(
                     f,
                     "repository item {held} is unreadable: {}; fix readability, then run `{cmd}`",

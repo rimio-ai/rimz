@@ -5678,7 +5678,7 @@ fn cohort_flip_and_leader_respect_cohort_tier_when_repo_team_is_held_or_removed(
         String::from_utf8_lossy(&held_flip.stdout)
     );
     assert!(
-        held_stderr.contains("untrusted") && held_stderr.contains("rimz trust"),
+        held_stderr.contains("rimz trust grant team:forge"),
         "expected trust refusal for held repo cohort flip, got stderr: {held_stderr}"
     );
 

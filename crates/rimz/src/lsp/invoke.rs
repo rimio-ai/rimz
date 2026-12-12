@@ -17,6 +17,7 @@ pub struct QueryContext {
     root: PathBuf,
     entries: Vec<registry::Entry>,
     servers: BTreeMap<String, crate::config::LspServerConfig>,
+    held_servers: BTreeMap<String, crate::trust::HeldItemRefusal>,
     usage: Option<usage::Log>,
     /// The call's directory below `root`, which relative targets resolve against.
     folder: PathBuf,
@@ -32,6 +33,7 @@ struct Checkout {
     entries: Vec<registry::Entry>,
     servers: BTreeMap<String, crate::config::LspServerConfig>,
     untrusted_servers: Vec<String>,
+    held_servers: BTreeMap<String, crate::trust::HeldItemRefusal>,
     machine: crate::config::MachineConfig,
     runtime: crate::RuntimePaths,
 }
@@ -58,6 +60,7 @@ impl Checkout {
             entries,
             servers: config.lsp_servers,
             untrusted_servers: config.untrusted_lsp_servers,
+            held_servers: config.held_lsp_servers,
             machine,
             runtime,
         })
@@ -113,6 +116,14 @@ pub struct UnknownServer {
     configured: String,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum ServerSelectErr {
+    #[error("{0}")]
+    Held(#[from] crate::trust::HeldItemRefusal),
+    #[error(transparent)]
+    Unknown(#[from] UnknownServer),
+}
+
 /// What a verb answered beyond its text: the exit code its outcomes rank to, the error of a call
 /// on one target that failed (which ends the answer in its place), and whether every target in a
 /// multi-target batch failed on a server condition (exits 3 or 4).
@@ -153,6 +164,7 @@ impl QueryContext {
             project,
             entries,
             servers,
+            held_servers,
             ..
         } = Checkout::resolve(&cwd, fallback, registry::read_entries()?)?.reconcile_and_revive()?;
         // The participant ladder departs from `resolve` only to follow a verified pane pin.
@@ -165,6 +177,7 @@ impl QueryContext {
             root,
             entries,
             servers,
+            held_servers,
             usage: room_usage(&room),
             folder,
             dir: dir.to_owned(),
@@ -185,16 +198,22 @@ impl QueryContext {
         checkout.reconcile_and_revive().map(drop)
     }
 
-    /// Refuse a `server` that is neither configured nor registered for this checkout.
-    pub fn validate_server(&self, server: Option<&str>) -> Result<(), UnknownServer> {
+    pub fn validate_server(
+        &self,
+        server: Option<&str>,
+    ) -> std::result::Result<(), ServerSelectErr> {
         let Some(server) = server else {
             return Ok(());
         };
+        if let Some(refusal) = self.held_servers.get(server) {
+            return Err(ServerSelectErr::Held(refusal.clone()));
+        }
         validate_server_name(
             server,
             self.servers.keys().map(String::as_str),
             self.entries.iter().filter(|entry| entry.root == self.root),
         )
+        .map_err(ServerSelectErr::Unknown)
     }
 }
 

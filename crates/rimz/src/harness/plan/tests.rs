@@ -3011,8 +3011,8 @@ fn failed_definitions_refuse_only_the_requested_launch() {
     assert!(matches!(
         resolve_launch(&launch, &machine.agents.commands, Some("broken"), None),
         Err(ResolveLaunchError::Effective(
-            crate::config::effective::EffectiveConfigErr::Blocked { .. }
-        ))
+            crate::config::effective::EffectiveConfigErr::Held(ref refusal)
+        )) if refusal.grant_command() == "rimz trust grant agent:broken"
     ));
     crate::trust::grant_with_roots(root.path(), &root.path().join("config-home")).unwrap();
     let launch = effective_launch(&machine, root.path());

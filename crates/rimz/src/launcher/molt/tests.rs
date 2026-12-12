@@ -1258,7 +1258,7 @@ fn molt_repo_cohort_member_refuses_home_fallback_when_repo_team_is_held_or_remov
     .expect_err("molt of held repo cohort member must refuse instead of binding home forge")
     .to_string();
     assert!(
-        held_err.contains("untrusted") && held_err.contains("rimz trust"),
+        held_err.contains("held (new)") && held_err.contains("rimz trust grant team:forge"),
         "expected trust refusal for held repo cohort molt, got: {held_err}"
     );
 

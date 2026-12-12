@@ -47,13 +47,22 @@ impl Target {
             .map_err(|error| LspErr::Configuration(error.to_string()))?;
         let mut effective = crate::config::effective::load(&machine, workspace.launch_repo_root())
             .map_err(|error| LspErr::Configuration(error.to_string()))?;
-        if let Some(server) = effective.untrusted_lsp_servers.first() {
-            let server = crate::packs::one_line(server);
-            return Err(LspErr::Configuration(format!(
-                "project config declares language server {server} but the project is not trusted; run rimz trust"
-            )));
+        if let Some(requested) = server
+            && let Some(refusal) = effective.held_lsp_servers.get(requested)
+        {
+            return Err(LspErr::Held(refusal.clone()));
         }
-        let server = select_server(&root, &effective.lsp_servers, server)?;
+        let server = match select_server(&root, &effective.lsp_servers, server) {
+            Ok(selected) => selected,
+            Err(err) => {
+                if server.is_none()
+                    && let Some(refusal) = effective.held_lsp_servers.values().next()
+                {
+                    return Err(LspErr::Held(refusal.clone()));
+                }
+                return Err(err);
+            }
+        };
         effective.lsp_servers.retain(|name, _| name == &server);
         Ok(Self {
             root,
