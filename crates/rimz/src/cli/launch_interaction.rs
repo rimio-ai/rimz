@@ -580,6 +580,15 @@ pub(super) fn resume_receipt_started_fresh(stdout: &str) -> bool {
         .any(|line| line.starts_with(STARTED_FRESH_RECEIPT_PREFIX))
 }
 
+pub(super) fn fresh_receipt_already_running(stdout: &str, stderr: &str) -> bool {
+    stdout.trim().is_empty()
+        && stderr.lines().any(|line| {
+            let trimmed = line.trim();
+            trimmed.ends_with(" is already running")
+                || trimmed.contains(" is already running in worktree `")
+        })
+}
+
 fn report_cohort_resume(
     w: &mut impl Write,
     plan: &rimz::harness::plan::CohortResumePlan,

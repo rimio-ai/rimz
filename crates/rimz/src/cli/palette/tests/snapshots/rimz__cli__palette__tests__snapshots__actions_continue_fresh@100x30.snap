@@ -3,18 +3,18 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
  [Agents]  + New   > Commands                                                             rimz-7552
-                                                                                                  2
+ @coder › continue                                                                                3
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
- STARTED FRESH                                            │ @coder · claude
- ⚠ forge.scout started fresh: no resumable session        │ running
- ⚠ forge.reviewer started fresh: nothing to resume for    │ ───────────────────────────────────────
-   `forge.reviewer` in worktree `palette-seams`; launch   │ palette launch confidence
-   without `--continue` to start a new session            │ ───────────────────────────────────────
+ STARTED FRESH  forge#palette-seams                       │ @scout · claude
+▶ ⚠ forge.scout     started fresh: saved session missing  │ started fresh just now · background tab
+  ⚠ forge.reviewer  started fresh: no saved session       │ ───────────────────────────────────────
+  ✓ forge.coder     was live                              │ Its earlier session could not be
+                                                          │ resumed: its saved session is missing.
+                                                          │ It starts with no memory of the earlier
+                                                          │ work.
+                                                          │ ───────────────────────────────────────
                                                           │   where   #palette-seams · branch pale…
-                                                          │   pet     coder
-                                                          │
-                                                          │
-                                                          │
+                                                          │   team    forge · scout
                                                           │
                                                           │
                                                           │
@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
  ⚠ 2 seats started fresh
- nothing to run                                                         esc back  ⏎ back  ↑↓ scroll
+ $ rimz pane focus tmux:%2                                          ⏎ go to pane  esc back  ↑↓ move

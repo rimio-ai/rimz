@@ -11,10 +11,10 @@ expression: buffer_text(&buffer)
  2 uncommitted file(s); not landed (3 commits ahead of
  main)
 
-   back to the form
-▶  resume forge#stage-file                    teams resume
+▶  back to the form
+   resume forge#stage-file                    teams resume
    launch fresh in stage-file anyway            --existing
 
 
  ✗ stage-file has work in progress; the launch refused
- $ rimz teams resume forge#stage-file    ⏎ resume  esc back
+ nothing to run                            ⏎ back  esc back

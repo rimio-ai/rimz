@@ -7,14 +7,16 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{
     FrameView, PaletteTheme, StyledSeg, put_char, put_highlighted, put_str, put_styled_segments,
-    put_truncated, render_scroll_gutter, wrap_lines,
+    put_truncated, wrap_lines,
 };
 use crate::cli::palette::Mode;
 use crate::cli::palette::actions::CardActionsState;
-use crate::cli::palette::launch::{Profile, RecentDisplay, RecentRow, Team};
+use crate::cli::palette::launch::{
+    ContinueHeadingTone, Profile, RecentDisplay, RecentRow, SeatOutcomeKind, Team,
+};
 use crate::cli::palette::model::{
-    Candidate, CommandGroup, Entry, LaunchAskState, LaunchRefusedState, ListMessageTone,
-    MatchField, MatchHighlight, NewRowRef, NewSection, PaletteState, StartedFreshState,
+    Candidate, CommandGroup, ContinueOutcomeState, Entry, LaunchAskState, LaunchRefusedState,
+    ListMessageTone, MatchField, MatchHighlight, NewRowRef, NewSection, PaletteState,
 };
 use crate::cli::palette::picker::{ModelTag, PickerDisplayRow, PickerView};
 use crate::cli::palette::score::{
@@ -1599,7 +1601,7 @@ pub(super) fn render_launch_ask(
     rows.push(LaunchTakeoverRow::Blank);
     rows.push(LaunchTakeoverRow::Option {
         idx: 0,
-        label: "no, back to the form".to_owned(),
+        label: ask.decline_label(),
         right_tag: None,
     });
     rows.push(LaunchTakeoverRow::Option {
@@ -1634,7 +1636,7 @@ pub(super) fn render_launch_refused(
     for (idx, option) in refused.options.iter().enumerate() {
         rows.push(LaunchTakeoverRow::Option {
             idx,
-            label: option.label(),
+            label: option.label(refused.in_agents_mode),
             right_tag: option.right_tag(),
         });
     }
@@ -1648,78 +1650,129 @@ pub(super) fn render_launch_refused(
     );
 }
 
-enum StartedFreshLine {
+enum ContinueOutcomeRow {
     Header,
-    First(String),
-    Continuation(String),
+    Seat(usize),
 }
 
-pub(super) fn render_started_fresh(
+pub(super) fn render_continue_outcome(
     buf: &mut Buffer,
     area: Rect,
-    fresh: &mut StartedFreshState,
+    outcome: &mut ContinueOutcomeState,
     theme: &PaletteTheme,
 ) {
     let viewport_h = usize::from(area.height);
-    fresh.last_viewport_height = viewport_h;
     if viewport_h == 0 || area.width < 4 {
-        fresh.last_total_lines = 0;
         return;
     }
-    let content_w = usize::from(area.width).saturating_sub(3).max(1);
-    let body_w = content_w.saturating_sub(2).max(1);
-    let mut lines = vec![StartedFreshLine::Header];
-    for seat in &fresh.fresh_starts {
-        for (idx, wrapped) in wrap_lines(&seat.notice_line(), body_w)
-            .into_iter()
-            .enumerate()
-        {
-            if idx == 0 {
-                lines.push(StartedFreshLine::First(wrapped));
-            } else {
-                lines.push(StartedFreshLine::Continuation(wrapped));
-            }
-        }
+    let mut rows = Vec::with_capacity(outcome.report.seats.len() + 1);
+    rows.push(ContinueOutcomeRow::Header);
+    for idx in 0..outcome.report.seats.len() {
+        rows.push(ContinueOutcomeRow::Seat(idx));
     }
-    let total = lines.len();
-    fresh.last_total_lines = total;
-    fresh.scroll.clamp(total, viewport_h);
-    let x = area.x + 1;
-    let body_x = x + 2;
-    for (row_idx, line) in lines
+    let seat_col_w = outcome
+        .report
+        .seats
         .iter()
-        .skip(fresh.scroll.offset)
-        .take(viewport_h)
-        .enumerate()
-    {
-        let y = area.y + row_idx as u16;
-        match line {
-            StartedFreshLine::Header => {
-                put_str(
-                    buf,
-                    x,
-                    y,
-                    x + content_w as u16,
-                    "STARTED FRESH",
-                    theme.warn_header(),
-                );
-            }
-            StartedFreshLine::First(text) => {
-                put_str(buf, x, y, body_x, "⚠ ", theme.warn());
-                put_str(buf, body_x, y, body_x + body_w as u16, text, theme.body());
-            }
-            StartedFreshLine::Continuation(text) => {
-                put_str(buf, body_x, y, body_x + body_w as u16, text, theme.body());
-            }
-        }
+        .map(|seat| UnicodeWidthStr::width(seat.seat.as_str()))
+        .max()
+        .unwrap_or(0)
+        .min(24);
+    let selected_row = (!outcome.report.seats.is_empty()).then_some(outcome.selected + 1);
+    let mut scroll =
+        PaletteState::clamped_scroll(outcome.scroll, rows.len(), selected_row, viewport_h);
+    if outcome.selected == 0 && selected_row == Some(1) && viewport_h > 1 && scroll == 1 {
+        scroll = 0;
     }
-    render_scroll_gutter(
+    let selected_idx = outcome.selected;
+    let report = &outcome.report;
+    render_viewport_rows(
         buf,
         area,
-        fresh.scroll.can_up(),
-        fresh.scroll.can_down(total, viewport_h),
+        &rows,
+        scroll,
         theme,
+        |row| matches!(row, ContinueOutcomeRow::Seat(idx) if *idx == selected_idx),
+        |buf, area, y, row, is_selected| match row {
+            ContinueOutcomeRow::Header => {
+                let (heading, tone) = report.heading();
+                let heading_style = match tone {
+                    ContinueHeadingTone::Warn => theme.warn_header(),
+                    ContinueHeadingTone::Alarm => theme.alarm_header(),
+                    ContinueHeadingTone::Muted => theme.header(),
+                };
+                let instance = report.instance_label();
+                let segs = [
+                    StyledSeg::plain(heading, heading_style),
+                    StyledSeg::plain("  ", theme.muted()),
+                    StyledSeg::plain(&instance, theme.muted()),
+                ];
+                put_styled_segments(
+                    buf,
+                    area.x + 1,
+                    y,
+                    usize::from(area.width).saturating_sub(2),
+                    &segs,
+                    theme.muted(),
+                );
+            }
+            ContinueOutcomeRow::Seat(idx) => {
+                let seat = &report.seats[*idx];
+                if is_selected {
+                    paint_selection_band(buf, area, y, theme);
+                }
+                let (icon, icon_base, summary, seat_muted) = match &seat.kind {
+                    SeatOutcomeKind::StartedFresh { reason } => (
+                        "⚠",
+                        theme.warn(),
+                        format!("started fresh: {}", reason.short),
+                        false,
+                    ),
+                    SeatOutcomeKind::Resumed => ("✓", theme.accent(), "resumed".to_owned(), false),
+                    SeatOutcomeKind::NotReopened { reason } => (
+                        "–",
+                        theme.muted(),
+                        format!("not reopened: {}", reason.short),
+                        true,
+                    ),
+                    SeatOutcomeKind::WasLive => ("✓", theme.muted(), "was live".to_owned(), false),
+                };
+                let icon_style = if is_selected {
+                    theme.on_selection(icon_base)
+                } else {
+                    icon_base
+                };
+                let seat_style = if seat_muted {
+                    if is_selected {
+                        theme.on_selection(theme.muted())
+                    } else {
+                        theme.muted()
+                    }
+                } else if is_selected {
+                    theme.selection_primary()
+                } else {
+                    theme.body()
+                };
+                let muted_style = if is_selected {
+                    theme.on_selection(theme.muted())
+                } else {
+                    theme.muted()
+                };
+                let seat_w = UnicodeWidthStr::width(seat.seat.as_str());
+                let gap = " ".repeat(seat_col_w.saturating_sub(seat_w) + 2);
+                let segs = [
+                    StyledSeg::plain(icon, icon_style),
+                    StyledSeg::plain(" ", seat_style),
+                    StyledSeg::plain(&seat.seat, seat_style),
+                    StyledSeg::plain(&gap, muted_style),
+                    StyledSeg::plain(&summary, muted_style),
+                ];
+                let max_w = usize::from(area.width).saturating_sub(3);
+                put_styled_segments(buf, area.x + 2, y, max_w, &segs, muted_style);
+            }
+        },
     );
+    outcome.scroll = scroll;
 }
 
 fn push_wrapped_paragraphs(rows: &mut Vec<LaunchTakeoverRow>, text: &str, max_width: usize) {

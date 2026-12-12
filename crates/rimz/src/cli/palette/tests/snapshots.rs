@@ -45,9 +45,9 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 120);
+    assert_eq!(FIXTURES.len(), 122);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 120);
+    assert_eq!(unique.len(), 122);
 
     let mut expected_pairs: HashSet<(&str, &str)> = HashSet::new();
     let mut expected_snaps: HashSet<String> = HashSet::new();
@@ -66,7 +66,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 176);
+    assert_eq!(expected_pairs.len(), 178);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -401,8 +401,18 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             FixtureSize::L,
             no_color,
         );
+        let refused_retry_l = render_fixture_buffer(
+            fixture("refused_work_in_progress_retry_selected"),
+            FixtureSize::L,
+            no_color,
+        );
         let refused_s = render_fixture_buffer(
             fixture("refused_work_in_progress_resume"),
+            FixtureSize::S,
+            no_color,
+        );
+        let refused_retry_s = render_fixture_buffer(
+            fixture("refused_work_in_progress_resume_retry_selected"),
             FixtureSize::S,
             no_color,
         );
@@ -446,7 +456,9 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_all_reset(&ask_unmanaged_s);
             assert_all_reset(&ask_cross_repo);
             assert_all_reset(&refused_l);
+            assert_all_reset(&refused_retry_l);
             assert_all_reset(&refused_s);
+            assert_all_reset(&refused_retry_s);
             assert_all_reset(&answered_no);
             assert_all_reset(&repeat_none);
         } else {
@@ -476,23 +488,29 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(refused_l[(refused_hdr_x, 3)].fg, alarm);
             let ref_notice_l = find_substring_x(&refused_l, 28, "✗");
             assert_eq!(refused_l[(ref_notice_l, 28)].fg, alarm);
-            let ref_footer_l = find_substring_x(&refused_l, 29, "--existing");
-            assert_eq!(refused_l[(ref_footer_l, 29)].fg, accent);
-            let existing_row_y = (3..refused_l.area.height)
+            let ref_arrival_footer = find_substring_x(&refused_l, 29, "nothing to run");
+            assert_eq!(refused_l[(ref_arrival_footer, 29)].fg, muted);
+            let ref_footer_l = find_substring_x(&refused_retry_l, 29, "--existing");
+            assert_eq!(refused_retry_l[(ref_footer_l, 29)].fg, accent);
+            let existing_row_y = (3..refused_retry_l.area.height)
                 .find(|&row| {
-                    row_text(&refused_l, row).contains("launch fresh in stage-file anyway")
+                    row_text(&refused_retry_l, row).contains("launch fresh in stage-file anyway")
                 })
-                .expect("refused_work_in_progress@100x30 must render retry row");
-            let existing_tag_x = find_substring_x(&refused_l, existing_row_y, "--existing");
-            assert_eq!(refused_l[(existing_tag_x, existing_row_y)].fg, muted);
+                .expect("refused_work_in_progress_retry_selected@100x30 must render retry row");
+            let existing_tag_x = find_substring_x(&refused_retry_l, existing_row_y, "--existing");
+            assert_eq!(refused_retry_l[(existing_tag_x, existing_row_y)].fg, muted);
 
             let ref_notice_s = find_substring_x(&refused_s, 14, "✗");
             assert_eq!(refused_s[(ref_notice_s, 14)].fg, alarm);
-            let resume_row_y = (2..refused_s.area.height)
-                .find(|&row| row_text(&refused_s, row).contains("resume forge#stage-file"))
-                .expect("refused_work_in_progress_resume@60x16 must render team resume row");
-            let resume_tag_x = find_substring_x(&refused_s, resume_row_y, "teams resume");
-            assert_eq!(refused_s[(resume_tag_x, resume_row_y)].fg, muted);
+            let ref_arrival_s = find_substring_x(&refused_s, 15, "nothing to run");
+            assert_eq!(refused_s[(ref_arrival_s, 15)].fg, muted);
+            let resume_row_y = (2..refused_retry_s.area.height)
+                .find(|&row| row_text(&refused_retry_s, row).contains("resume forge#stage-file"))
+                .expect(
+                    "refused_work_in_progress_resume_retry_selected@60x16 must render team resume row",
+                );
+            let resume_tag_x = find_substring_x(&refused_retry_s, resume_row_y, "teams resume");
+            assert_eq!(refused_retry_s[(resume_tag_x, resume_row_y)].fg, muted);
 
             let ans_notice = find_substring_x(&answered_no, 28, "launch aborted; nothing changed");
             assert_eq!(answered_no[(ans_notice, 28)].fg, muted);
@@ -933,9 +951,11 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             let cont_footer_x = find_substring_x(
                 &cont,
                 29,
-                "$ rimz agents forge.reviewer --continue -w palette-seams",
+                "$ rimz agents forge.scout --continue -w palette-seams",
             );
             assert_eq!(cont[(cont_footer_x, 29)].fg, accent);
+            let cont_more_x = find_substring_x(&cont, 29, "+1 more");
+            assert_eq!(cont[(cont_more_x, 29)].fg, muted);
 
             for (cont_fresh, notice_y, footer_y) in
                 [(&cont_fresh_l, 28, 29), (&cont_fresh_s, 14, 15)]
@@ -952,10 +972,15 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
                         .contains(Modifier::BOLD)
                 );
                 assert_eq!(cont_fresh[(fresh_hdr_x, fresh_hdr_y)].fg, warn);
+                let fresh_team_x = find_substring_x(cont_fresh, fresh_hdr_y, "forge#palette-seams");
+                assert_eq!(cont_fresh[(fresh_team_x, fresh_hdr_y)].fg, muted);
+                assert_eq!(cont_fresh[(0, fresh_hdr_y + 1)].symbol(), "▶");
                 let fresh_warn_x = find_substring_x(cont_fresh, fresh_hdr_y + 1, "⚠");
                 assert_eq!(cont_fresh[(fresh_warn_x, fresh_hdr_y + 1)].fg, warn);
-                let fresh_footer_x = find_substring_x(cont_fresh, footer_y, "nothing to run");
-                assert_eq!(cont_fresh[(fresh_footer_x, footer_y)].fg, muted);
+                assert_eq!(cont_fresh[(fresh_warn_x, fresh_hdr_y + 1)].bg, selection_bg);
+                let fresh_footer_x =
+                    find_substring_x(cont_fresh, footer_y, "$ rimz pane focus tmux:%2");
+                assert_eq!(cont_fresh[(fresh_footer_x, footer_y)].fg, accent);
             }
 
             let solo_row_x = find_substring_x(&solo_l, 5, "Continue its cohort");

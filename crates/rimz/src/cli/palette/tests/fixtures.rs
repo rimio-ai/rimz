@@ -33,7 +33,9 @@ use crate::cli::agents_cmd::draft::{
 };
 use crate::cli::palette::actions::{CardPlace, load_team_seats};
 use crate::cli::palette::launch::{
-    FoldedHistory, FreshSeatStart, LaunchDataState, LaunchSetup, Profile, Team, Tree, load_teams,
+    ContinueReason, ContinueReport, ContinueSeatOutcome, ContinueStopKind, FoldedHistory,
+    LaunchDataState, LaunchSetup, Profile, SeatOutcomeKind, Team, Tree, classify_continue_reason,
+    load_teams,
 };
 use crate::cli::palette::model::{
     Candidate, ChildOutcome, InputMode, KeyOutcome, LaunchChildOutcome, PaletteState,
@@ -699,10 +701,22 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_refused_work_in_progress,
     },
     PaletteFixture {
+        name: "refused_work_in_progress_retry_selected",
+        sizes: &[FixtureSize::L],
+        isolated_home: true,
+        build: build_refused_work_in_progress_retry_selected,
+    },
+    PaletteFixture {
         name: "refused_work_in_progress_resume",
         sizes: &[FixtureSize::S],
         isolated_home: true,
         build: build_refused_work_in_progress_resume,
+    },
+    PaletteFixture {
+        name: "refused_work_in_progress_resume_retry_selected",
+        sizes: &[FixtureSize::S],
+        isolated_home: true,
+        build: build_refused_work_in_progress_resume_retry_selected,
     },
     PaletteFixture {
         name: "answered_no",
@@ -1242,6 +1256,7 @@ fn agent_card(
         compact: true,
         label: handle.to_owned(),
         name: String::new(),
+        role: None,
         kind: kind.to_owned(),
         status: status.to_owned(),
         description: desc.to_owned(),
@@ -1415,6 +1430,7 @@ fn room16() -> Vec<Candidate> {
             compact: false,
             label: "sh".to_owned(),
             name: String::new(),
+            role: None,
             kind: String::new(),
             status: "idle".to_owned(),
             description: String::new(),
@@ -1476,6 +1492,7 @@ fn room16_with_child() -> Vec<Candidate> {
         compact: false,
         label: "explore-1".to_owned(),
         name: "explore-1".to_owned(),
+        role: None,
         kind: "claude".to_owned(),
         status: "success".to_owned(),
         description: "map sidebar consumers".to_owned(),
@@ -3368,6 +3385,11 @@ fn build_refused_work_in_progress() -> PaletteState {
         String::new(),
         Some(refusal),
     ));
+    state
+}
+
+fn build_refused_work_in_progress_retry_selected() -> PaletteState {
+    let mut state = build_refused_work_in_progress();
     press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     state
 }
@@ -3406,6 +3428,11 @@ fn build_refused_work_in_progress_resume() -> PaletteState {
         String::new(),
         Some(refusal),
     ));
+    state
+}
+
+fn build_refused_work_in_progress_resume_retry_selected() -> PaletteState {
+    let mut state = build_refused_work_in_progress_resume();
     press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     state
 }
@@ -3672,7 +3699,7 @@ fn fixture_actions_group(
     .expect("fixture worktree group")
 }
 
-fn build_forge_worktree_snapshot(include_reviewer: bool) -> SidebarSnapshot {
+fn build_forge_worktree_snapshot(live_roles: &[&str]) -> SidebarSnapshot {
     let root = PathBuf::from("/workspace/main");
     let wt = PathBuf::from("/workspace/worktrees/palette-seams");
     let lane: Lane = serde_json::from_value(serde_json::json!({
@@ -3680,13 +3707,17 @@ fn build_forge_worktree_snapshot(include_reviewer: bool) -> SidebarSnapshot {
         "path": wt.display().to_string(),
     }))
     .expect("fixture worktree lane");
-    let mut specs = vec![("coder-1", "coder", 1u32), ("scout-1", "scout", 2u32)];
-    if include_reviewer {
-        specs.push(("reviewer-1", "reviewer", 3u32));
-    }
+    let all_specs = [
+        ("coder-1", "coder", 1u32),
+        ("scout-1", "scout", 2u32),
+        ("reviewer-1", "reviewer", 3u32),
+    ];
     let mut agents = Vec::new();
     let mut rows = Vec::new();
-    for (id, role, pane_num) in specs {
+    for (id, role, pane_num) in all_specs {
+        if !live_roles.contains(&role) {
+            continue;
+        }
         let (agent, row) =
             fixture_snapshot_agent(id, role, &wt, &lane, Some("forge"), Some(role), pane_num);
         agents.push(agent);
@@ -3728,7 +3759,7 @@ fn load_actions_seats(state: &mut PaletteState) {
 
 fn build_actions_new_here() -> PaletteState {
     write_fixture_forge_team();
-    let snap = build_forge_worktree_snapshot(false);
+    let snap = build_forge_worktree_snapshot(&["coder"]);
     let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), SESSION);
     state.refresh(candidates(&snap), true);
     select_label(&mut state, "@coder");
@@ -3751,18 +3782,39 @@ fn build_actions_continue_fresh() -> PaletteState {
         panic!("actions_continue_fresh must invoke Continue");
     };
     state.begin_launch(pending.summary);
-    state.finish_launch(LaunchChildOutcome::ContinueStartedFresh {
-        fresh_starts: vec![
-            FreshSeatStart {
-                seat: "forge.scout".to_owned(),
-                reason: "no resumable session".to_owned(),
-            },
-            FreshSeatStart {
-                seat: "forge.reviewer".to_owned(),
-                reason: "nothing to resume for `forge.reviewer` in worktree `palette-seams`; launch without `--continue` to start a new session".to_owned(),
-            },
-        ],
-    });
+    let published = build_forge_worktree_snapshot(&["coder", "scout", "reviewer"]);
+    state.refresh(candidates(&published), true);
+    state.finish_launch(LaunchChildOutcome::ContinueOutcome(Box::new(
+        ContinueReport {
+            team: "forge".to_owned(),
+            lane: "palette-seams".to_owned(),
+            opener_label: "@coder".to_owned(),
+            seats: vec![
+                ContinueSeatOutcome {
+                    team: "forge".to_owned(),
+                    role: "scout".to_owned(),
+                    lane: "palette-seams".to_owned(),
+                    seat: "forge.scout".to_owned(),
+                    kind: SeatOutcomeKind::StartedFresh {
+                        reason: ContinueReason::from_fresh_receipt(),
+                    },
+                },
+                ContinueSeatOutcome {
+                    team: "forge".to_owned(),
+                    role: "reviewer".to_owned(),
+                    lane: "palette-seams".to_owned(),
+                    seat: "forge.reviewer".to_owned(),
+                    kind: SeatOutcomeKind::StartedFresh {
+                        reason: classify_continue_reason(
+                            "nothing to resume for `forge.reviewer` in worktree `palette-seams`; launch without `--continue` to start a new session",
+                        ),
+                    },
+                },
+                ContinueSeatOutcome::was_live("forge", "coder", "palette-seams"),
+            ],
+            stop: ContinueStopKind::Completed,
+        },
+    )));
     state
 }
 
@@ -3804,7 +3856,7 @@ fn build_actions_solo_muted() -> PaletteState {
 
 fn build_actions_all_live_muted() -> PaletteState {
     write_fixture_forge_team();
-    let snap = build_forge_worktree_snapshot(true);
+    let snap = build_forge_worktree_snapshot(&["coder", "scout", "reviewer"]);
     let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), SESSION);
     state.refresh(candidates(&snap), true);
     select_label(&mut state, "@coder");
@@ -3878,7 +3930,7 @@ fn build_new_seeded_from_card() -> PaletteState {
             branch: "palette-seams".to_owned(),
         });
     }
-    let snap = build_forge_worktree_snapshot(false);
+    let snap = build_forge_worktree_snapshot(&["coder"]);
     let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), SESSION).with_launch(setup);
     state.refresh(candidates(&snap), true);
     select_label(&mut state, "@coder");

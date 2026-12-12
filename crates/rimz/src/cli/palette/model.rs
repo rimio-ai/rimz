@@ -30,9 +30,10 @@ use super::actions::{
     classify_card_place, extract_card_cohort,
 };
 use super::launch::{
-    FreshSeatStart, LaunchDataState, LaunchSetup, PendingLaunch, Place, PlaceOption, Profile,
-    RecentDisplay, RecentRow, Team, canonicalize_pin_key, opener_place, recent_display,
-    recent_entry_id, resolve_cwd_path, split_new_query, worktree_flag_text,
+    ContinueReport, ContinueSeatOutcome, ContinueStopKind, LaunchDataState, LaunchSetup,
+    PendingLaunch, Place, PlaceOption, Profile, RecentDisplay, RecentRow, Team,
+    canonicalize_pin_key, opener_place, recent_display, recent_entry_id, resolve_cwd_path,
+    split_new_query, worktree_flag_text,
 };
 use super::new_draft::{
     DefaultPlace, DraftBlock, DraftParser, DraftSummary, LaunchingSummary, LaunchingVerb,
@@ -78,6 +79,7 @@ pub(super) struct Candidate {
     pub(super) checkout: Option<PathBuf>,
     pub(super) place: CardPlace,
     pub(super) cohort: Option<CardCohort>,
+    pub(super) role: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,18 +319,11 @@ pub(super) enum LaunchChildOutcome {
         stderr: String,
     },
     SpawnError(String),
-    ContinueStartedFresh {
-        fresh_starts: Vec<FreshSeatStart>,
-    },
-    ContinueAbortedAfterFresh {
-        fresh_starts: Vec<FreshSeatStart>,
-    },
-    ContinueSeatFailed {
-        seat: String,
-        exit_code: Option<i32>,
-        stderr: String,
-        unattempted: usize,
-        fresh_starts: Vec<FreshSeatStart>,
+    ContinueClean(Box<ContinueReport>),
+    ContinueOutcome(Box<ContinueReport>),
+    ContinueRefused {
+        refusal: LaunchRefusal,
+        report: Box<ContinueReport>,
     },
 }
 
@@ -408,44 +403,47 @@ pub(super) struct LaunchFailure {
     pub(super) detail: String,
 }
 
+pub(super) const CONTINUE_FOCUS_TIMEOUT: Duration = Duration::from_millis(2000);
+pub(super) const CONTINUE_FOCUS_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct StartedFreshState {
-    pub(super) fresh_starts: Vec<FreshSeatStart>,
-    pub(super) scroll: ScrollState,
-    pub(super) last_total_lines: usize,
-    pub(super) last_viewport_height: usize,
+pub(super) struct ContinueOutcomeState {
+    pub(super) report: ContinueReport,
+    pub(super) selected: usize,
+    pub(super) scroll: usize,
 }
 
-impl StartedFreshState {
-    fn new(fresh_starts: Vec<FreshSeatStart>) -> Self {
+impl ContinueOutcomeState {
+    fn new(report: ContinueReport) -> Self {
+        let selected = report.initial_selected();
         Self {
-            fresh_starts,
-            scroll: ScrollState::default(),
-            last_total_lines: 0,
-            last_viewport_height: 0,
+            report,
+            selected,
+            scroll: 0,
         }
+    }
+
+    pub(super) fn selected_seat(&self) -> Option<&ContinueSeatOutcome> {
+        self.report.seats.get(self.selected)
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ContinueFreshReport {
-    pub(super) fresh_starts: Vec<FreshSeatStart>,
-    pub(super) aborted: bool,
+pub(super) struct ContinueFocusWait {
+    pub(super) status: LaunchingStatus,
+    pub(super) report: ContinueReport,
+    pub(super) target_team: String,
+    pub(super) target_role: String,
+    pub(super) target_lane: String,
+    pub(super) started_at: Instant,
 }
 
-impl ContinueFreshReport {
-    pub(super) fn notice_text(&self) -> String {
-        let body = if self.fresh_starts.len() == 1 {
-            self.fresh_starts[0].notice_line()
-        } else {
-            format!("{} seats started fresh", self.fresh_starts.len())
-        };
-        if self.aborted {
-            format!("launch aborted; {body}")
-        } else {
-            body
-        }
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ContinueFocusDecision {
+    Idle,
+    Waiting,
+    Focus(PaneId),
+    TimedOut,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -453,8 +451,145 @@ pub(super) enum LaunchExecState {
     #[default]
     Idle,
     Launching(LaunchingStatus),
+    WaitingFocus(Box<ContinueFocusWait>),
     Failed(LaunchFailure),
-    StartedFresh(ContinueFreshReport),
+    ContinueResult(Box<ContinueReport>),
+}
+
+fn format_started_seat_list(seats: &[String]) -> String {
+    if seats.len() == 1 {
+        seats[0].clone()
+    } else {
+        format!("{} seats", seats.len())
+    }
+}
+
+fn continue_report_notice(report: &ContinueReport) -> Option<Notice> {
+    match &report.stop {
+        ContinueStopKind::Completed => {
+            if let Some(summary) = report.prior_outcome_summary()
+                && report.has_fresh()
+            {
+                return Some(Notice {
+                    tone: NoticeTone::Warn,
+                    text: summary,
+                });
+            }
+            if report.is_clean() {
+                return Some(Notice {
+                    tone: NoticeTone::Warn,
+                    text: format!(
+                        "{} resumed; panes are still publishing",
+                        report.instance_label()
+                    ),
+                });
+            }
+            None
+        }
+        ContinueStopKind::Declined { seat } => {
+            if let Some(prior) = report.prior_outcome_summary() {
+                Some(Notice {
+                    tone: if report.has_fresh() {
+                        NoticeTone::Warn
+                    } else {
+                        NoticeTone::Muted
+                    },
+                    text: format!("launch aborted at {seat}; {prior}"),
+                })
+            } else {
+                Some(Notice {
+                    tone: NoticeTone::Muted,
+                    text: format!("launch aborted at {seat}; nothing changed"),
+                })
+            }
+        }
+        ContinueStopKind::Refused { seat } => report.prior_outcome_summary().map(|prior| Notice {
+            tone: if report.has_fresh() {
+                NoticeTone::Warn
+            } else {
+                NoticeTone::Muted
+            },
+            text: format!("launch refused at {seat}; {prior}"),
+        }),
+        ContinueStopKind::Failed { .. } => None,
+    }
+}
+
+fn build_continue_failure(report: &ContinueReport) -> Option<LaunchFailure> {
+    let ContinueStopKind::Failed {
+        seat,
+        exit_code,
+        stderr,
+        unattempted,
+    } = &report.stop
+    else {
+        return None;
+    };
+    let summary = extract_failure_notice(*exit_code, stderr);
+    let mut qualifiers = Vec::new();
+    if *unattempted > 0 {
+        let noun = if *unattempted == 1 { "seat" } else { "seats" };
+        qualifiers.push(format!("{unattempted} {noun} not attempted"));
+    }
+    if let Some(prior) = report.prior_outcome_summary() {
+        qualifiers.push(prior);
+    }
+    let notice = if qualifiers.is_empty() {
+        format!("launch failed on {seat}: {summary}")
+    } else {
+        format!(
+            "launch failed on {seat} ({}): {summary}",
+            qualifiers.join("; ")
+        )
+    };
+    let reordered = reorder_failure_stderr(stderr);
+    let stderr_detail = if reordered.is_empty() {
+        summary
+    } else {
+        reordered
+    };
+    let header_line = if *unattempted > 0 {
+        let noun = if *unattempted == 1 { "seat" } else { "seats" };
+        format!("{seat} · {unattempted} {noun} not attempted")
+    } else {
+        seat.clone()
+    };
+    Some(LaunchFailure {
+        exit_code: *exit_code,
+        notice,
+        detail: format!("{header_line}\n{stderr_detail}"),
+    })
+}
+
+fn card_matches_seat(card: &Candidate, team: &str, role: &str, lane: &str) -> bool {
+    if card.pane.is_none() {
+        return false;
+    }
+    let Some(cohort) = card.cohort.as_ref() else {
+        return false;
+    };
+    if cohort.team != team {
+        return false;
+    }
+    let lane_matches = cohort.lane.as_deref() == Some(lane)
+        || cohort.worktree_lane(&card.place) == Some(lane)
+        || card.worktree == lane;
+    if !lane_matches {
+        return false;
+    }
+    if let Some(card_role) = card.role.as_deref() {
+        return card_role == role;
+    }
+    let bare = card.label.strip_prefix('@').unwrap_or(&card.label);
+    let bare = bare.split_once('#').map_or(bare, |(head, _)| head);
+    bare == role || card.name == role
+}
+
+fn focus_pane_action(pane: &PaneId) -> Action {
+    Action {
+        args: vec!["pane".to_owned(), "focus".to_owned(), pane.to_string()],
+        effect: Effect::Act,
+    }
 }
 
 fn extract_error_line(stderr: &str) -> Option<String> {
@@ -716,6 +851,7 @@ fn row_card(
         checkout,
         place,
         cohort,
+        role: agent_state.and_then(|state| state.role.clone()),
     }
 }
 
@@ -796,6 +932,7 @@ fn child_card(
         checkout,
         place,
         cohort: None,
+        role: None,
     }
 }
 
@@ -1023,8 +1160,19 @@ pub(super) enum KeyOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum LaunchAskOrigin {
+    New,
+    Agents,
+    Continue {
+        seat: String,
+        earlier_started: Vec<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct LaunchAskState {
     pub(super) ask: LaunchAsk,
+    pub(super) origin: LaunchAskOrigin,
     pub(super) selected: usize,
     pub(super) scroll: usize,
     pub(super) profile: String,
@@ -1043,6 +1191,16 @@ impl LaunchAskState {
         }
     }
 
+    pub(super) fn decline_label(&self) -> String {
+        match &self.origin {
+            LaunchAskOrigin::New => "no, back to the form".to_owned(),
+            LaunchAskOrigin::Agents => "no, back to the list".to_owned(),
+            LaunchAskOrigin::Continue { seat, .. } => {
+                format!("no, stop here ({seat} stays closed)")
+            }
+        }
+    }
+
     pub(super) fn yes_label(&self) -> String {
         match &self.ask {
             LaunchAsk::UnmanagedCheckout { name, .. } => format!("yes, enter {name}"),
@@ -1050,14 +1208,43 @@ impl LaunchAskState {
         }
     }
 
+    pub(super) fn short_notice(&self) -> String {
+        match &self.origin {
+            LaunchAskOrigin::Continue {
+                earlier_started, ..
+            } if !earlier_started.is_empty() => format!(
+                "waiting on your answer; {} already started",
+                format_started_seat_list(earlier_started)
+            ),
+            _ => Self::SHORT_NOTICE.to_owned(),
+        }
+    }
+
     pub(super) fn notice(&self) -> Notice {
-        let text = if self.profile.is_empty() {
-            Self::SHORT_NOTICE.to_owned()
-        } else {
-            format!(
-                "{} is waiting on your answer; nothing has changed yet",
-                self.profile
-            )
+        let text = match &self.origin {
+            LaunchAskOrigin::Continue {
+                seat,
+                earlier_started,
+            } => {
+                if earlier_started.is_empty() {
+                    format!("{seat} is waiting on your answer; nothing has changed yet")
+                } else {
+                    format!(
+                        "{seat} is waiting on your answer; {} already started",
+                        format_started_seat_list(earlier_started)
+                    )
+                }
+            }
+            LaunchAskOrigin::New | LaunchAskOrigin::Agents => {
+                if self.profile.is_empty() {
+                    Self::SHORT_NOTICE.to_owned()
+                } else {
+                    format!(
+                        "{} is waiting on your answer; nothing has changed yet",
+                        self.profile
+                    )
+                }
+            }
         };
         Notice {
             tone: NoticeTone::Warn,
@@ -1082,9 +1269,14 @@ pub(super) enum RefusalOption {
 }
 
 impl RefusalOption {
-    pub(super) fn label(&self) -> String {
+    pub(super) fn label(&self, in_agents_mode: bool) -> String {
         match self {
-            Self::Back => "back to the form".to_owned(),
+            Self::Back => if in_agents_mode {
+                "back to the list"
+            } else {
+                "back to the form"
+            }
+            .to_owned(),
             Self::Resume { label, .. } => label.clone(),
             Self::RetryFresh { name, .. } => format!("launch fresh in {name} anyway"),
         }
@@ -1114,10 +1306,16 @@ pub(super) struct LaunchRefusedState {
     pub(super) options: Vec<RefusalOption>,
     pub(super) selected: usize,
     pub(super) scroll: usize,
+    pub(super) in_agents_mode: bool,
+    pub(super) continue_report: Option<ContinueReport>,
 }
 
 impl LaunchRefusedState {
-    pub(super) fn from_refusal(refusal: LaunchRefusal) -> Self {
+    pub(super) fn from_refusal(
+        refusal: LaunchRefusal,
+        in_agents_mode: bool,
+        continue_report: Option<ContinueReport>,
+    ) -> Self {
         match refusal {
             LaunchRefusal::WorkInProgress {
                 name,
@@ -1148,6 +1346,8 @@ impl LaunchRefusedState {
                     options,
                     selected: 0,
                     scroll: 0,
+                    in_agents_mode,
+                    continue_report,
                 }
             }
         }
@@ -1158,9 +1358,21 @@ impl LaunchRefusedState {
     }
 
     pub(super) fn notice(&self) -> Notice {
+        let text = match self
+            .continue_report
+            .as_ref()
+            .filter(|report| report.has_started_or_resumed())
+        {
+            Some(report) => format!(
+                "{} has work in progress; {} already started",
+                self.name,
+                format_started_seat_list(&report.started_seats())
+            ),
+            None => format!("{} has work in progress; the launch refused", self.name),
+        };
         Notice {
             tone: NoticeTone::Alarm,
-            text: format!("{} has work in progress; the launch refused", self.name),
+            text,
         }
     }
 }
@@ -1196,7 +1408,7 @@ pub(super) enum BodyTakeover {
     Plan(Box<PlanViewState>),
     LaunchAsk(Box<LaunchAskState>),
     LaunchRefused(Box<LaunchRefusedState>),
-    StartedFresh(Box<StartedFreshState>),
+    ContinueOutcome(Box<ContinueOutcomeState>),
     PromptEditor(Box<PromptEditorState>),
     PromptHistory(Box<PromptHistoryState>),
     CardActions(Box<CardActionsState>),
@@ -1208,7 +1420,7 @@ impl BodyTakeover {
             Self::Plan(_) => true,
             Self::LaunchAsk(_)
             | Self::LaunchRefused(_)
-            | Self::StartedFresh(_)
+            | Self::ContinueOutcome(_)
             | Self::PromptEditor(_)
             | Self::PromptHistory(_)
             | Self::CardActions(_) => false,
@@ -1545,24 +1757,51 @@ impl PaletteState {
         }
     }
 
-    pub(super) fn started_fresh(&self) -> Option<&StartedFreshState> {
+    pub(super) fn continue_outcome(&self) -> Option<&ContinueOutcomeState> {
         match self.takeover.as_ref() {
-            Some(BodyTakeover::StartedFresh(fresh)) => Some(fresh),
+            Some(BodyTakeover::ContinueOutcome(outcome)) => Some(outcome),
             _ => None,
         }
     }
 
-    pub(super) fn started_fresh_mut(&mut self) -> Option<&mut StartedFreshState> {
+    pub(super) fn continue_outcome_mut(&mut self) -> Option<&mut ContinueOutcomeState> {
         match self.takeover.as_mut() {
-            Some(BodyTakeover::StartedFresh(fresh)) => Some(fresh),
+            Some(BodyTakeover::ContinueOutcome(outcome)) => Some(outcome),
             _ => None,
         }
+    }
+
+    pub(super) fn published_seat_card(
+        &self,
+        team: &str,
+        role: &str,
+        lane: &str,
+    ) -> Option<&Candidate> {
+        let mut matches = self
+            .cards
+            .iter()
+            .filter(|card| card_matches_seat(card, team, role, lane));
+        let first = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some(first)
+    }
+
+    pub(super) fn published_seat_pane(
+        &self,
+        team: &str,
+        role: &str,
+        lane: &str,
+    ) -> Option<&PaneId> {
+        self.published_seat_card(team, role, lane)
+            .and_then(|card| card.pane.as_ref())
     }
 
     pub(super) fn has_launch_takeover(&self) -> bool {
         self.launch_ask().is_some()
             || self.launch_refused().is_some()
-            || self.started_fresh().is_some()
+            || self.continue_outcome().is_some()
     }
 
     #[cfg(test)]
@@ -1570,10 +1809,21 @@ impl PaletteState {
         self.open_launch_ask_at(ask, launch_args, None);
     }
 
+    #[cfg(test)]
     pub(super) fn open_launch_ask_at(
         &mut self,
         ask: LaunchAsk,
         launch_args: &[String],
+        opened_at: Option<Instant>,
+    ) {
+        self.open_launch_ask_with_context_at(ask, launch_args, None, opened_at);
+    }
+
+    pub(super) fn open_launch_ask_with_context_at(
+        &mut self,
+        ask: LaunchAsk,
+        launch_args: &[String],
+        continue_context: Option<(String, Vec<String>)>,
         opened_at: Option<Instant>,
     ) {
         let profile = self
@@ -1585,6 +1835,14 @@ impl PaletteState {
                     .map(|row| row.name().to_owned())
             })
             .unwrap_or_default();
+        let origin = match continue_context {
+            Some((seat, earlier_started)) => LaunchAskOrigin::Continue {
+                seat,
+                earlier_started,
+            },
+            None if self.mode() == Mode::New => LaunchAskOrigin::New,
+            None => LaunchAskOrigin::Agents,
+        };
         let action = Action {
             args: launch_args.to_vec(),
             effect: Effect::Launch,
@@ -1592,6 +1850,7 @@ impl PaletteState {
         let footer = FooterCommand::from_action(&action, true);
         self.takeover = Some(BodyTakeover::LaunchAsk(Box::new(LaunchAskState {
             ask,
+            origin,
             selected: 0,
             scroll: 0,
             profile,
@@ -2129,12 +2388,20 @@ impl PaletteState {
     }
 
     pub(super) fn is_launching(&self) -> bool {
-        matches!(self.launch_exec, LaunchExecState::Launching(_))
+        matches!(
+            self.launch_exec,
+            LaunchExecState::Launching(_) | LaunchExecState::WaitingFocus(_)
+        )
+    }
+
+    pub(super) fn is_waiting_continue_focus(&self) -> bool {
+        matches!(self.launch_exec, LaunchExecState::WaitingFocus(_))
     }
 
     pub(super) fn launching_status(&self) -> Option<&LaunchingStatus> {
         match &self.launch_exec {
             LaunchExecState::Launching(status) => Some(status),
+            LaunchExecState::WaitingFocus(wait) => Some(&wait.status),
             _ => None,
         }
     }
@@ -2146,9 +2413,9 @@ impl PaletteState {
         }
     }
 
-    pub(super) fn continue_fresh_report(&self) -> Option<&ContinueFreshReport> {
+    pub(super) fn continue_result(&self) -> Option<&ContinueReport> {
         match &self.launch_exec {
-            LaunchExecState::StartedFresh(report) => Some(report),
+            LaunchExecState::ContinueResult(report) => Some(report),
             _ => None,
         }
     }
@@ -2156,8 +2423,73 @@ impl PaletteState {
     fn has_launch_result(&self) -> bool {
         matches!(
             self.launch_exec,
-            LaunchExecState::Failed(_) | LaunchExecState::StartedFresh(_)
+            LaunchExecState::Failed(_) | LaunchExecState::ContinueResult(_)
         )
+    }
+
+    pub(super) fn continue_focus_deadline(&self, now: Instant) -> Option<Duration> {
+        let LaunchExecState::WaitingFocus(wait) = &self.launch_exec else {
+            return None;
+        };
+        let elapsed = now.saturating_duration_since(wait.started_at);
+        let remaining = CONTINUE_FOCUS_TIMEOUT.saturating_sub(elapsed);
+        Some(CONTINUE_FOCUS_POLL_INTERVAL.min(remaining))
+    }
+
+    pub(super) fn poll_continue_focus(&mut self, now: Instant) -> ContinueFocusDecision {
+        let LaunchExecState::WaitingFocus(wait) = &self.launch_exec else {
+            return ContinueFocusDecision::Idle;
+        };
+        if let Some(pane) =
+            self.published_seat_pane(&wait.target_team, &wait.target_role, &wait.target_lane)
+        {
+            return ContinueFocusDecision::Focus(pane.clone());
+        }
+        if now.saturating_duration_since(wait.started_at) >= CONTINUE_FOCUS_TIMEOUT {
+            let LaunchExecState::WaitingFocus(wait) = std::mem::take(&mut self.launch_exec) else {
+                return ContinueFocusDecision::Idle;
+            };
+            self.open_continue_outcome(wait.report, None);
+            return ContinueFocusDecision::TimedOut;
+        }
+        ContinueFocusDecision::Waiting
+    }
+
+    pub(super) fn finish_continue_focus(&mut self, outcome: ChildOutcome) {
+        match outcome {
+            ChildOutcome::Success => {
+                self.takeover = None;
+                self.launch_exec = LaunchExecState::Idle;
+                self.closed = true;
+            }
+            ChildOutcome::Failure(error) => {
+                let notice = Notice {
+                    tone: NoticeTone::Alarm,
+                    text: error.lines().next().unwrap_or_default().to_owned(),
+                };
+                if let LaunchExecState::WaitingFocus(wait) = std::mem::take(&mut self.launch_exec) {
+                    self.open_continue_outcome(wait.report, Some(notice));
+                } else {
+                    self.notice = Some(notice);
+                }
+                self.closed = false;
+            }
+        }
+    }
+
+    fn open_continue_outcome(&mut self, report: ContinueReport, override_notice: Option<Notice>) {
+        let failure = build_continue_failure(&report);
+        self.takeover = Some(BodyTakeover::ContinueOutcome(Box::new(
+            ContinueOutcomeState::new(report.clone()),
+        )));
+        self.launch_exec = match failure {
+            Some(failure) => LaunchExecState::Failed(failure),
+            None => LaunchExecState::ContinueResult(Box::new(report)),
+        };
+        self.notice = override_notice;
+        self.history_load_notice = None;
+        self.prompt_history_notice = None;
+        self.closed = false;
     }
 
     #[cfg(test)]
@@ -2201,21 +2533,27 @@ impl PaletteState {
     }
 
     pub(super) fn tick_launch(&mut self, elapsed: Duration, frame: usize) -> bool {
-        if let LaunchExecState::Launching(status) = &mut self.launch_exec {
-            let spinner_len = crate::cli::spinner::SPINNER_FRAMES.len();
-            let prev_frame = status.frame % spinner_len;
-            let next_frame = frame % spinner_len;
-            let prev_elapsed =
-                (status.elapsed >= Duration::from_secs(2)).then_some(status.elapsed.as_secs());
-            let next_elapsed = (elapsed >= Duration::from_secs(2)).then_some(elapsed.as_secs());
-            status.elapsed = elapsed;
-            status.frame = frame;
-            return prev_frame != next_frame || prev_elapsed != next_elapsed;
-        }
-        false
+        let status = match &mut self.launch_exec {
+            LaunchExecState::Launching(status) => status,
+            LaunchExecState::WaitingFocus(wait) => &mut wait.status,
+            _ => return false,
+        };
+        let spinner_len = crate::cli::spinner::SPINNER_FRAMES.len();
+        let prev_frame = status.frame % spinner_len;
+        let next_frame = frame % spinner_len;
+        let prev_elapsed =
+            (status.elapsed >= Duration::from_secs(2)).then_some(status.elapsed.as_secs());
+        let next_elapsed = (elapsed >= Duration::from_secs(2)).then_some(elapsed.as_secs());
+        status.elapsed = elapsed;
+        status.frame = frame;
+        prev_frame != next_frame || prev_elapsed != next_elapsed
     }
 
     pub(super) fn finish_launch(&mut self, outcome: LaunchChildOutcome) {
+        self.finish_launch_at(outcome, Instant::now());
+    }
+
+    pub(super) fn finish_launch_at(&mut self, outcome: LaunchChildOutcome, now: Instant) {
         match outcome {
             LaunchChildOutcome::Success => {
                 self.takeover = None;
@@ -2234,9 +2572,20 @@ impl PaletteState {
                 self.closed = false;
             }
             LaunchChildOutcome::Refused { refusal } => {
+                let in_agents_mode = self.mode() != Mode::New;
                 self.launch_exec = LaunchExecState::Idle;
                 self.takeover = Some(BodyTakeover::LaunchRefused(Box::new(
-                    LaunchRefusedState::from_refusal(refusal),
+                    LaunchRefusedState::from_refusal(refusal, in_agents_mode, None),
+                )));
+                self.notice = None;
+                self.history_load_notice = None;
+                self.prompt_history_notice = None;
+                self.closed = false;
+            }
+            LaunchChildOutcome::ContinueRefused { refusal, report } => {
+                self.launch_exec = LaunchExecState::Idle;
+                self.takeover = Some(BodyTakeover::LaunchRefused(Box::new(
+                    LaunchRefusedState::from_refusal(refusal, true, Some(*report)),
                 )));
                 self.notice = None;
                 self.history_load_notice = None;
@@ -2278,89 +2627,51 @@ impl PaletteState {
                 self.prompt_history_notice = None;
                 self.closed = false;
             }
-            LaunchChildOutcome::ContinueStartedFresh { fresh_starts } => {
-                self.takeover = (!fresh_starts.is_empty()).then(|| {
-                    BodyTakeover::StartedFresh(Box::new(StartedFreshState::new(
-                        fresh_starts.clone(),
-                    )))
+            LaunchChildOutcome::ContinueClean(report) => {
+                let status = self.launching_status().cloned().unwrap_or(LaunchingStatus {
+                    summary: LaunchingSummary::for_continue(
+                        report.team.clone(),
+                        report.lane.clone(),
+                    ),
+                    elapsed: Duration::ZERO,
+                    frame: 0,
                 });
-                self.launch_exec = LaunchExecState::StartedFresh(ContinueFreshReport {
-                    fresh_starts,
-                    aborted: false,
-                });
+                self.takeover = None;
                 self.notice = None;
                 self.history_load_notice = None;
                 self.prompt_history_notice = None;
-                self.closed = false;
-            }
-            LaunchChildOutcome::ContinueAbortedAfterFresh { fresh_starts } => {
-                self.takeover = (!fresh_starts.is_empty()).then(|| {
-                    BodyTakeover::StartedFresh(Box::new(StartedFreshState::new(
-                        fresh_starts.clone(),
-                    )))
-                });
-                self.launch_exec = LaunchExecState::StartedFresh(ContinueFreshReport {
-                    fresh_starts,
-                    aborted: true,
-                });
-                self.notice = None;
-                self.history_load_notice = None;
-                self.prompt_history_notice = None;
-                self.closed = false;
-            }
-            LaunchChildOutcome::ContinueSeatFailed {
-                seat,
-                exit_code,
-                stderr,
-                unattempted,
-                fresh_starts,
-            } => {
-                let summary = extract_failure_notice(exit_code, &stderr);
-                let mut qualifiers = Vec::new();
-                if unattempted > 0 {
-                    let noun = if unattempted == 1 { "seat" } else { "seats" };
-                    qualifiers.push(format!("{unattempted} {noun} not attempted"));
+                if let Some(first) = report.first_reopened_seat() {
+                    let target_team = first.team.clone();
+                    let target_role = first.role.clone();
+                    let target_lane = first.lane.clone();
+                    self.launch_exec = LaunchExecState::WaitingFocus(Box::new(ContinueFocusWait {
+                        status,
+                        report: *report,
+                        target_team,
+                        target_role,
+                        target_lane,
+                        started_at: now,
+                    }));
+                    self.closed = false;
+                } else {
+                    self.launch_exec = LaunchExecState::Idle;
+                    self.closed = true;
                 }
-                if !fresh_starts.is_empty() {
-                    if fresh_starts.len() == 1 {
-                        qualifiers.push(format!("{} started fresh", fresh_starts[0].seat));
-                    } else {
-                        qualifiers.push(format!("{} seats started fresh", fresh_starts.len()));
-                    }
+            }
+            LaunchChildOutcome::ContinueOutcome(report) => {
+                let report = *report;
+                if matches!(report.stop, ContinueStopKind::Declined { .. })
+                    && !report.has_started_or_resumed()
+                {
+                    self.takeover = None;
+                    self.launch_exec = LaunchExecState::Idle;
+                    self.notice = continue_report_notice(&report);
+                    self.history_load_notice = None;
+                    self.prompt_history_notice = None;
+                    self.closed = false;
+                    return;
                 }
-                let notice_text = if qualifiers.is_empty() {
-                    format!("launch failed on {seat}: {summary}")
-                } else {
-                    format!(
-                        "launch failed on {seat} ({}): {summary}",
-                        qualifiers.join("; ")
-                    )
-                };
-                let reordered = reorder_failure_stderr(&stderr);
-                let stderr_detail = if reordered.is_empty() {
-                    summary
-                } else {
-                    reordered
-                };
-                let header_line = if unattempted > 0 {
-                    let noun = if unattempted == 1 { "seat" } else { "seats" };
-                    format!("{seat} · {unattempted} {noun} not attempted")
-                } else {
-                    seat
-                };
-                let detail = format!("{header_line}\n{stderr_detail}");
-                self.takeover = (!fresh_starts.is_empty()).then(|| {
-                    BodyTakeover::StartedFresh(Box::new(StartedFreshState::new(fresh_starts)))
-                });
-                self.launch_exec = LaunchExecState::Failed(LaunchFailure {
-                    exit_code,
-                    notice: notice_text,
-                    detail,
-                });
-                self.notice = None;
-                self.history_load_notice = None;
-                self.prompt_history_notice = None;
-                self.closed = false;
+                self.open_continue_outcome(report, None);
             }
         }
     }
@@ -3052,7 +3363,7 @@ impl PaletteState {
                     BodyTakeover::Plan(_)
                         | BodyTakeover::LaunchAsk(_)
                         | BodyTakeover::LaunchRefused(_)
-                        | BodyTakeover::StartedFresh(_)
+                        | BodyTakeover::ContinueOutcome(_)
                         | BodyTakeover::CardActions(_)
                 )
             )
@@ -3207,11 +3518,11 @@ impl PaletteState {
             }
             return self.handle_refused_key(code, modifiers);
         }
-        if matches!(self.takeover, Some(BodyTakeover::StartedFresh(_))) {
+        if matches!(self.takeover, Some(BodyTakeover::ContinueOutcome(_))) {
             if is_bare_enter && in_burst {
                 return KeyOutcome::Continue;
             }
-            return self.handle_started_fresh_key(code, modifiers, page_size);
+            return self.handle_continue_outcome_key(code, modifiers, page_size);
         }
         if matches!(self.takeover, Some(BodyTakeover::CardActions(_))) {
             if is_bare_enter && in_burst {
@@ -4270,7 +4581,7 @@ impl PaletteState {
         match (code, modifiers) {
             (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => KeyOutcome::Close,
             (KeyCode::Esc, _) => {
-                self.close_takeover();
+                self.close_refused_takeover();
                 KeyOutcome::Continue
             }
             (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
@@ -4311,7 +4622,7 @@ impl PaletteState {
                 };
                 match option {
                     RefusalOption::Back => {
-                        self.close_takeover();
+                        self.close_refused_takeover();
                         KeyOutcome::Continue
                     }
                     RefusalOption::Resume {
@@ -4551,7 +4862,22 @@ impl PaletteState {
         }
     }
 
-    fn handle_started_fresh_key(
+    fn close_refused_takeover(&mut self) {
+        let report = match self.takeover.take() {
+            Some(BodyTakeover::LaunchRefused(refused)) => refused.continue_report,
+            other => {
+                self.takeover = other;
+                None
+            }
+        };
+        if let Some(report) = report
+            && report.has_started_or_resumed()
+        {
+            self.open_continue_outcome(report, None);
+        }
+    }
+
+    fn handle_continue_outcome_key(
         &mut self,
         code: KeyCode,
         modifiers: KeyModifiers,
@@ -4559,49 +4885,76 @@ impl PaletteState {
     ) -> KeyOutcome {
         match (code, modifiers) {
             (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => KeyOutcome::Close,
-            (KeyCode::Esc, _) | (KeyCode::Enter, _) => {
+            (KeyCode::Esc, _) => {
                 self.close_takeover();
+                self.notice = None;
                 KeyOutcome::Continue
             }
             (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
-                self.scroll_started_fresh(-1, page_size);
+                self.move_continue_outcome(-1);
                 KeyOutcome::Continue
             }
             (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
-                self.scroll_started_fresh(1, page_size);
+                self.move_continue_outcome(1);
                 KeyOutcome::Continue
             }
             (KeyCode::Char('p' | 'k'), mods) if mods.contains(KeyModifiers::CONTROL) => {
-                self.scroll_started_fresh(-1, page_size);
+                self.move_continue_outcome(-1);
                 KeyOutcome::Continue
             }
             (KeyCode::Char('n' | 'j'), mods) if mods.contains(KeyModifiers::CONTROL) => {
-                self.scroll_started_fresh(1, page_size);
+                self.move_continue_outcome(1);
                 KeyOutcome::Continue
             }
             (KeyCode::PageUp, _) => {
-                self.scroll_started_fresh(-(page_size.max(1) as isize), page_size);
+                self.move_continue_outcome(-(page_size.max(1) as isize));
                 KeyOutcome::Continue
             }
             (KeyCode::PageDown, _) => {
-                self.scroll_started_fresh(page_size.max(1) as isize, page_size);
+                self.move_continue_outcome(page_size.max(1) as isize);
                 KeyOutcome::Continue
+            }
+            (KeyCode::Enter, _) => {
+                let Some(seat) = self
+                    .continue_outcome()
+                    .and_then(ContinueOutcomeState::selected_seat)
+                    .cloned()
+                else {
+                    return KeyOutcome::Continue;
+                };
+                if !seat.is_focusable() {
+                    return KeyOutcome::Continue;
+                }
+                if self
+                    .published_seat_pane(&seat.team, &seat.role, &seat.lane)
+                    .is_some()
+                {
+                    KeyOutcome::Activate
+                } else {
+                    self.notice = Some(Notice {
+                        tone: NoticeTone::Warn,
+                        text: format!("@{} is starting; try again in a moment", seat.role),
+                    });
+                    KeyOutcome::Continue
+                }
             }
             _ => KeyOutcome::Continue,
         }
     }
 
-    fn scroll_started_fresh(&mut self, delta: isize, fallback_viewport: usize) {
-        let Some(fresh) = self.started_fresh_mut() else {
+    fn move_continue_outcome(&mut self, delta: isize) {
+        let Some(outcome) = self.continue_outcome_mut() else {
             return;
         };
-        scroll_viewport_lines(
-            &mut fresh.scroll,
-            fresh.last_total_lines,
-            fresh.last_viewport_height,
-            delta,
-            fallback_viewport,
-        );
+        let len = outcome.report.seats.len();
+        if len == 0 {
+            return;
+        }
+        let next = outcome.selected.saturating_add_signed(delta).min(len - 1);
+        if next != outcome.selected {
+            outcome.selected = next;
+            self.notice = None;
+        }
     }
 
     fn scroll_plan(&mut self, delta: isize, fallback_viewport: usize) {
@@ -5158,11 +5511,10 @@ impl PaletteState {
                 text: failure.notice.clone(),
             });
         }
-        if let Some(report) = self.continue_fresh_report() {
-            return Some(Notice {
-                tone: NoticeTone::Warn,
-                text: report.notice_text(),
-            });
+        if let Some(report) = self.continue_result()
+            && let Some(notice) = continue_report_notice(report)
+        {
+            return Some(notice);
         }
         if self.mode() == Mode::New
             && matches!(self.launch_exec, LaunchExecState::Idle)
@@ -5413,7 +5765,20 @@ impl PaletteState {
         if let Some(refused) = self.launch_refused() {
             return self.refused_footer_command(refused, entries);
         }
-        if self.started_fresh().is_some() {
+        if let Some(outcome) = self.continue_outcome() {
+            if let Some(seat) = outcome.selected_seat()
+                && seat.is_focusable()
+            {
+                if let Some(pane) = self.published_seat_pane(&seat.team, &seat.role, &seat.lane) {
+                    return FooterCommand::from_action(&focus_pane_action(pane), true);
+                }
+                return FooterCommand {
+                    text: "starting…".to_owned(),
+                    prompt: None,
+                    muted_suffix: None,
+                    enabled: false,
+                };
+            }
             return FooterCommand {
                 text: "nothing to run".to_owned(),
                 prompt: None,
@@ -5968,6 +6333,14 @@ impl PaletteState {
     }
 
     pub(super) fn selected_action(&self) -> Option<Action> {
+        if let Some(outcome) = self.continue_outcome() {
+            let seat = outcome.selected_seat()?;
+            if !seat.is_focusable() {
+                return None;
+            }
+            let pane = self.published_seat_pane(&seat.team, &seat.role, &seat.lane)?;
+            return Some(focus_pane_action(pane));
+        }
         if let Some(plan) = self.plan_view() {
             return plan
                 .can_launch()

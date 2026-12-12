@@ -6,7 +6,7 @@ expression: buffer_text(&buffer)
  @coder › actions█                                        2
  ACTIONS for @coder
 ▶  New agent here                 palette-seams · worktree
-   Continue forge#palette-seams          2 of 3 seats live
+   Continue forge#palette-seams          1 of 3 seats live
 
 
 
@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
 
 
 
- forge#palette-seams · reviewer closed
+ forge#palette-seams · scout, reviewer closed
  opens New in palette-seams                ⏎ open  esc back
