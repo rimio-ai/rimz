@@ -5812,12 +5812,23 @@ impl PaletteState {
             .iter()
             .position(|entry| Some(&entry.id) == selected.as_ref())
             .unwrap_or(0);
+        let mut disappeared = None;
         if let Some(BodyTakeover::CardActions(actions)) = self.takeover.as_mut() {
             let refreshed_id = same_card(&previous, &self.cards, &actions.card.id)
                 .unwrap_or_else(|| actions.card.id.clone());
             if let Some(updated) = self.cards.iter().find(|card| card.id == refreshed_id) {
                 actions.update_card(updated.clone());
+            } else if !read_error {
+                disappeared = Some((actions.card.label.clone(), actions.return_input_mode));
             }
+        }
+        if let Some((label, return_input_mode)) = disappeared {
+            self.takeover = None;
+            self.input_mode = return_input_mode;
+            self.notice = Some(Notice {
+                tone: NoticeTone::Warn,
+                text: format!("{label} left the room"),
+            });
         }
         if self.is_direct_esc_close() {
             self.input_mode = InputMode::Typing;

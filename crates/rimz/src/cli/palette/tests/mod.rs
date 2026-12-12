@@ -20480,6 +20480,77 @@ fn actions_room_update_reloads_team_seats_when_card_gains_or_changes_cohort() {
 }
 
 #[test]
+fn actions_room_update_closes_takeover_with_notice_when_card_disappears() {
+    let coder = actions_test_card(
+        "agent:coder",
+        2,
+        "@coder",
+        "feat",
+        CardPlace::Worktree {
+            name: "feat".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/feat"),
+        },
+        Some(CardCohort {
+            team: "dev".to_owned(),
+            lane: Some("feat".to_owned()),
+            live_roles: vec!["coder".to_owned()],
+            live_ordinals: vec![0],
+            live_count: 1,
+        }),
+    );
+    let reviewer = actions_test_card(
+        "agent:reviewer",
+        3,
+        "@reviewer",
+        "main",
+        CardPlace::RoomCheckout {
+            name: "rimz".to_owned(),
+            path: PathBuf::from("/workspace/rimz"),
+        },
+        None,
+    );
+
+    let mut state = PaletteState::new(Mode::Cards, None, "room");
+    state.refresh(vec![coder.clone(), reviewer.clone()], true);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(state.input_mode, InputMode::Navigating);
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(state.card_actions().is_some());
+
+    assert!(state.set_read_error("transient io".to_owned()));
+    assert!(
+        state.card_actions().is_some(),
+        "a transient room read error must keep ACTIONS open"
+    );
+
+    assert!(state.refresh(vec![reviewer], true));
+    assert!(
+        state.card_actions().is_none(),
+        "vanished card on a published room update must close ACTIONS"
+    );
+    assert_eq!(state.input_mode, InputMode::Navigating);
+    assert_eq!(state.pending_team_seat_load(), None);
+    let notice = state
+        .active_notice()
+        .expect("closing ACTIONS on vanished card must set a notice");
+    assert_eq!(notice.tone, NoticeTone::Warn);
+    assert_eq!(notice.text, "@coder left the room");
+
+    let mut solo = PaletteState::new(Mode::Cards, None, "room");
+    solo.refresh(vec![coder], true);
+    solo.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    solo.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(solo.card_actions().is_some());
+    assert!(solo.refresh(Vec::new(), true));
+    assert!(solo.card_actions().is_none());
+    assert_eq!(solo.input_mode, InputMode::Typing);
+    assert_eq!(
+        solo.active_notice().map(|n| n.text),
+        Some("@coder left the room".to_owned())
+    );
+}
+
+#[test]
 fn enter_revalidation_treats_daily_cap_spend_drift_as_already_shown() {
     use rimz::agents::{BudgetWindow, TierSkipReason};
     use rimz::ids::LoginKey;
