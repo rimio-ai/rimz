@@ -1,6 +1,9 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use rimz::agents::definition::{FastSwitch, PermissionMode};
@@ -8,9 +11,16 @@ use rimz::agents::{EffortAuthority, ModelCatalog, ModelEntry, find_definition, f
 use rimz::config::tiers::ModelTier;
 use rimz::config::{CombinationFields, CombinationKey, MachineConfig, PaletteConfig};
 use rimz::launch_history::{CombinationStats, LaunchHistoryView};
+use rimz::launcher::answer_channel::{
+    AnswerHost, ChildMessage, LaunchAsk, LaunchRefusal, RecvStatus,
+};
 use rimz::prompt_history::PromptEntry;
 use rimz::utils::path::normalize_path_lexical;
+use rimz::workspace::ResolvedWorkspace;
 
+use super::model::{LaunchChildOutcome, extract_failure_notice};
+use super::new_draft::LaunchingSummary;
+use super::{child_command, create_capture_file, read_captured_text};
 use crate::cli::agents_cmd::draft::quote_word;
 
 /// One launchable profile, as `rimz agents profiles` lists it.
@@ -1167,4 +1177,523 @@ pub(super) fn launch_args_for_combination(key: &CombinationKey, place: &Place) -
     }
     args.extend(place_args(place));
     args
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ContinueSeatStep {
+    pub(super) seat: String,
+    pub(super) resume_args: Vec<String>,
+    pub(super) fresh_args: Vec<String>,
+}
+
+impl ContinueSeatStep {
+    pub(super) fn new(team: &str, role: &str, lane: &str) -> Self {
+        let seat = format!("{team}.{role}");
+        Self {
+            resume_args: vec![
+                "agents".to_owned(),
+                seat.clone(),
+                "--continue".to_owned(),
+                "-w".to_owned(),
+                lane.to_owned(),
+            ],
+            fresh_args: vec![
+                "agents".to_owned(),
+                seat.clone(),
+                "-w".to_owned(),
+                lane.to_owned(),
+                "--existing".to_owned(),
+            ],
+            seat,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FreshSeatStart {
+    pub(super) seat: String,
+    pub(super) reason: String,
+}
+
+impl FreshSeatStart {
+    pub(super) fn notice_line(&self) -> String {
+        format!("{} started fresh: {}", self.seat, self.reason)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum LaunchPlan {
+    Single(Vec<String>),
+    ContinueSeats(Vec<ContinueSeatStep>),
+}
+
+impl LaunchPlan {
+    pub(super) fn spawn_error_outcome(self, error: String) -> LaunchChildOutcome {
+        let message = if error.trim().is_empty() {
+            "could not start launch child".to_owned()
+        } else {
+            error.trim().to_owned()
+        };
+        match self {
+            Self::Single(_) => LaunchChildOutcome::SpawnError(message),
+            Self::ContinueSeats(steps) => match steps.first() {
+                Some(first) => LaunchChildOutcome::ContinueSeatFailed {
+                    seat: first.seat.clone(),
+                    exit_code: None,
+                    stderr: message,
+                    unattempted: steps.len().saturating_sub(1),
+                    fresh_starts: Vec::new(),
+                },
+                None => LaunchChildOutcome::SpawnError(message),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PendingLaunch {
+    pub(super) plan: LaunchPlan,
+    pub(super) summary: LaunchingSummary,
+}
+
+impl PendingLaunch {
+    pub(super) fn single(args: Vec<String>, summary: LaunchingSummary) -> Self {
+        Self {
+            plan: LaunchPlan::Single(args),
+            summary,
+        }
+    }
+
+    pub(super) fn continue_seats(steps: Vec<ContinueSeatStep>, summary: LaunchingSummary) -> Self {
+        Self {
+            plan: LaunchPlan::ContinueSeats(steps),
+            summary,
+        }
+    }
+
+    pub(super) fn single_args(&self) -> Option<&[String]> {
+        match &self.plan {
+            LaunchPlan::Single(args) => Some(args.as_slice()),
+            LaunchPlan::ContinueSeats(_) => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn continue_steps(&self) -> Option<&[ContinueSeatStep]> {
+        match &self.plan {
+            LaunchPlan::ContinueSeats(steps) => Some(steps.as_slice()),
+            LaunchPlan::Single(_) => None,
+        }
+    }
+}
+
+pub(super) enum LaunchPollEvent {
+    Ask(LaunchAsk),
+    Exited(LaunchChildOutcome),
+}
+
+#[cfg(test)]
+type LaunchCommandBuilder = Box<dyn FnMut(&[String]) -> Command>;
+
+enum LaunchSpawner {
+    Workspace {
+        program: PathBuf,
+        workspace: ResolvedWorkspace,
+    },
+    #[cfg(test)]
+    NoRespawn,
+    #[cfg(test)]
+    Custom(LaunchCommandBuilder),
+}
+
+impl LaunchSpawner {
+    fn build(&mut self, args: &[String]) -> std::result::Result<Command, String> {
+        match self {
+            Self::Workspace { program, workspace } => Ok(launch_command(program, workspace, args)),
+            #[cfg(test)]
+            Self::NoRespawn => Err("single command cannot respawn".to_owned()),
+            #[cfg(test)]
+            Self::Custom(builder) => Ok(builder(args)),
+        }
+    }
+}
+
+struct ActiveChild {
+    child: std::process::Child,
+    stderr: std::fs::File,
+    answer_host: Option<AnswerHost>,
+    pending_refusal: Option<LaunchRefusal>,
+}
+
+impl ActiveChild {
+    fn spawn(mut command: Command) -> std::result::Result<Self, String> {
+        let stderr = create_capture_file("launch.stderr").map_err(|err| err.to_string())?;
+        let stderr_stdio = stderr.try_clone().map_err(|err| err.to_string())?;
+        let pending_host = match AnswerHost::attach(&mut command) {
+            Ok(host) => Some(host),
+            Err(err) if err.kind() == io::ErrorKind::Unsupported => None,
+            Err(err) => return Err(err.to_string()),
+        };
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(stderr_stdio));
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let child = command.spawn().map_err(|err| err.to_string())?;
+        let answer_host =
+            pending_host.map(rimz::launcher::answer_channel::PendingAnswerHost::after_spawn);
+        Ok(Self {
+            child,
+            stderr,
+            answer_host,
+            pending_refusal: None,
+        })
+    }
+
+    fn drain_channel(&mut self, declining: bool) -> Option<LaunchAsk> {
+        let host = self.answer_host.as_mut()?;
+        loop {
+            match host.try_recv() {
+                RecvStatus::Message(ChildMessage::Ask(ask)) => {
+                    if !declining {
+                        return Some(ask);
+                    }
+                }
+                RecvStatus::Message(ChildMessage::Refused(refusal)) => {
+                    self.pending_refusal = Some(refusal);
+                }
+                RecvStatus::Pending | RecvStatus::Closed => return None,
+            }
+        }
+    }
+}
+
+enum ContinuePhase {
+    Resume,
+    Fresh { continue_reason: String },
+}
+
+struct ContinueRun {
+    steps: Vec<ContinueSeatStep>,
+    index: usize,
+    phase: ContinuePhase,
+    fresh_starts: Vec<FreshSeatStart>,
+}
+
+impl ContinueRun {
+    fn current_seat(&self) -> &str {
+        &self.steps[self.index].seat
+    }
+
+    fn unattempted_after_current(&self) -> usize {
+        self.steps.len().saturating_sub(self.index + 1)
+    }
+
+    fn seat_failed(&mut self, exit_code: Option<i32>, stderr: String) -> LaunchChildOutcome {
+        LaunchChildOutcome::ContinueSeatFailed {
+            seat: self.current_seat().to_owned(),
+            exit_code,
+            stderr,
+            unattempted: self.unattempted_after_current(),
+            fresh_starts: std::mem::take(&mut self.fresh_starts),
+        }
+    }
+
+    fn spawn_error(&mut self, err: String) -> LaunchChildOutcome {
+        let message = if err.trim().is_empty() {
+            "could not start launch child".to_owned()
+        } else {
+            err.trim().to_owned()
+        };
+        self.seat_failed(None, message)
+    }
+}
+
+pub(super) struct RunningLaunch {
+    spawner: LaunchSpawner,
+    active: Option<ActiveChild>,
+    active_args: Vec<String>,
+    continue_run: Option<ContinueRun>,
+    record_last_launch: bool,
+    declining: bool,
+    started: Instant,
+}
+
+impl RunningLaunch {
+    pub(super) fn spawn_plan(
+        program: &Path,
+        workspace: &ResolvedWorkspace,
+        plan: LaunchPlan,
+        record_last_launch: bool,
+    ) -> std::result::Result<Self, LaunchChildOutcome> {
+        let spawner = LaunchSpawner::Workspace {
+            program: program.to_path_buf(),
+            workspace: workspace.clone(),
+        };
+        Self::start_plan(spawner, plan, record_last_launch)
+    }
+
+    #[cfg(test)]
+    pub(super) fn spawn_plan_with_builder<F>(
+        plan: LaunchPlan,
+        record_last_launch: bool,
+        builder: F,
+    ) -> std::result::Result<Self, LaunchChildOutcome>
+    where
+        F: FnMut(&[String]) -> Command + 'static,
+    {
+        Self::start_plan(
+            LaunchSpawner::Custom(Box::new(builder)),
+            plan,
+            record_last_launch,
+        )
+    }
+
+    fn start_plan(
+        mut spawner: LaunchSpawner,
+        plan: LaunchPlan,
+        record_last_launch: bool,
+    ) -> std::result::Result<Self, LaunchChildOutcome> {
+        match plan {
+            LaunchPlan::Single(args) => {
+                let command = spawner
+                    .build(&args)
+                    .map_err(LaunchChildOutcome::SpawnError)?;
+                let active = ActiveChild::spawn(command).map_err(LaunchChildOutcome::SpawnError)?;
+                Ok(Self {
+                    spawner,
+                    active: Some(active),
+                    active_args: args,
+                    continue_run: None,
+                    record_last_launch,
+                    declining: false,
+                    started: Instant::now(),
+                })
+            }
+            LaunchPlan::ContinueSeats(steps) => {
+                let Some(first) = steps.first() else {
+                    return Err(LaunchChildOutcome::SpawnError(
+                        "no closed seats to continue".to_owned(),
+                    ));
+                };
+                let first_args = first.resume_args.clone();
+                let command = match spawner.build(&first_args) {
+                    Ok(command) => command,
+                    Err(err) => {
+                        return Err(LaunchPlan::ContinueSeats(steps).spawn_error_outcome(err));
+                    }
+                };
+                let active = match ActiveChild::spawn(command) {
+                    Ok(active) => active,
+                    Err(err) => {
+                        return Err(LaunchPlan::ContinueSeats(steps).spawn_error_outcome(err));
+                    }
+                };
+                Ok(Self {
+                    spawner,
+                    active: Some(active),
+                    active_args: first_args,
+                    continue_run: Some(ContinueRun {
+                        steps,
+                        index: 0,
+                        phase: ContinuePhase::Resume,
+                        fresh_starts: Vec::new(),
+                    }),
+                    record_last_launch: false,
+                    declining: false,
+                    started: Instant::now(),
+                })
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn spawn_command(
+        command: Command,
+        args: Vec<String>,
+    ) -> std::result::Result<Self, String> {
+        Self::spawn_command_with_record(command, args, true)
+    }
+
+    #[cfg(test)]
+    pub(super) fn spawn_command_with_record(
+        command: Command,
+        args: Vec<String>,
+        record_last_launch: bool,
+    ) -> std::result::Result<Self, String> {
+        let active = ActiveChild::spawn(command)?;
+        Ok(Self {
+            spawner: LaunchSpawner::NoRespawn,
+            active: Some(active),
+            active_args: args,
+            continue_run: None,
+            record_last_launch,
+            declining: false,
+            started: Instant::now(),
+        })
+    }
+
+    pub(super) fn active_args(&self) -> &[String] {
+        &self.active_args
+    }
+
+    pub(super) fn should_record_last_launch(&self) -> bool {
+        self.record_last_launch && !self.declining && self.continue_run.is_none()
+    }
+
+    pub(super) fn is_declining(&self) -> bool {
+        self.declining
+    }
+
+    pub(super) fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    pub(super) fn send_answer(&mut self, answer: bool) -> io::Result<()> {
+        match self
+            .active
+            .as_mut()
+            .and_then(|active| active.answer_host.as_mut())
+        {
+            Some(host) => host.send_answer(answer),
+            None => Ok(()),
+        }
+    }
+
+    pub(super) fn mark_declining(&mut self) {
+        self.declining = true;
+    }
+
+    fn spawn_next_child(&mut self, args: Vec<String>) -> std::result::Result<(), String> {
+        self.active = None;
+        self.active_args = args;
+        let command = self.spawner.build(&self.active_args)?;
+        self.active = Some(ActiveChild::spawn(command)?);
+        Ok(())
+    }
+
+    pub(super) fn poll(&mut self) -> Option<LaunchPollEvent> {
+        let active = self.active.as_mut()?;
+        if let Some(ask) = active.drain_channel(self.declining) {
+            return Some(LaunchPollEvent::Ask(ask));
+        }
+        let status = match active.child.try_wait() {
+            Ok(Some(status)) => status,
+            Ok(None) => return None,
+            Err(error) => {
+                self.active = None;
+                let outcome = match self.continue_run.as_mut() {
+                    Some(run) => run.spawn_error(error.to_string()),
+                    None => LaunchChildOutcome::SpawnError(error.to_string()),
+                };
+                return Some(LaunchPollEvent::Exited(outcome));
+            }
+        };
+        let mut active = self.active.take()?;
+        let _ = active.drain_channel(self.declining);
+        let stderr = if status.success() {
+            String::new()
+        } else {
+            read_captured_text(&mut active.stderr)
+        };
+        let child_outcome = LaunchChildOutcome::from_exit_with_refusal(
+            status.code(),
+            stderr,
+            active.pending_refusal.take(),
+        );
+        drop(active);
+        let Some(mut run) = self.continue_run.take() else {
+            return Some(LaunchPollEvent::Exited(child_outcome));
+        };
+        if self.declining || matches!(child_outcome, LaunchChildOutcome::Declined) {
+            let outcome = if run.fresh_starts.is_empty() {
+                LaunchChildOutcome::Declined
+            } else {
+                LaunchChildOutcome::ContinueAbortedAfterFresh {
+                    fresh_starts: run.fresh_starts,
+                }
+            };
+            return Some(LaunchPollEvent::Exited(outcome));
+        }
+        match child_outcome {
+            LaunchChildOutcome::Refused { refusal } => {
+                Some(LaunchPollEvent::Exited(LaunchChildOutcome::Refused {
+                    refusal,
+                }))
+            }
+            LaunchChildOutcome::Success => {
+                if let ContinuePhase::Fresh { continue_reason } =
+                    std::mem::replace(&mut run.phase, ContinuePhase::Resume)
+                {
+                    run.fresh_starts.push(FreshSeatStart {
+                        seat: run.current_seat().to_owned(),
+                        reason: continue_reason,
+                    });
+                }
+                run.index += 1;
+                if run.index < run.steps.len() {
+                    run.phase = ContinuePhase::Resume;
+                    let next_args = run.steps[run.index].resume_args.clone();
+                    match self.spawn_next_child(next_args) {
+                        Ok(()) => {
+                            self.continue_run = Some(run);
+                            None
+                        }
+                        Err(err) => Some(LaunchPollEvent::Exited(run.spawn_error(err))),
+                    }
+                } else if run.fresh_starts.is_empty() {
+                    Some(LaunchPollEvent::Exited(LaunchChildOutcome::Success))
+                } else {
+                    Some(LaunchPollEvent::Exited(
+                        LaunchChildOutcome::ContinueStartedFresh {
+                            fresh_starts: run.fresh_starts,
+                        },
+                    ))
+                }
+            }
+            LaunchChildOutcome::Failed { exit_code, stderr } => match run.phase {
+                ContinuePhase::Resume => {
+                    let continue_reason = extract_failure_notice(exit_code, &stderr);
+                    run.phase = ContinuePhase::Fresh { continue_reason };
+                    let fresh_args = run.steps[run.index].fresh_args.clone();
+                    match self.spawn_next_child(fresh_args) {
+                        Ok(()) => {
+                            self.continue_run = Some(run);
+                            None
+                        }
+                        Err(err) => Some(LaunchPollEvent::Exited(run.spawn_error(err))),
+                    }
+                }
+                ContinuePhase::Fresh { .. } => {
+                    Some(LaunchPollEvent::Exited(run.seat_failed(exit_code, stderr)))
+                }
+            },
+            LaunchChildOutcome::SpawnError(err) => {
+                Some(LaunchPollEvent::Exited(run.spawn_error(err)))
+            }
+            LaunchChildOutcome::Declined
+            | LaunchChildOutcome::ContinueStartedFresh { .. }
+            | LaunchChildOutcome::ContinueAbortedAfterFresh { .. }
+            | LaunchChildOutcome::ContinueSeatFailed { .. } => {
+                Some(LaunchPollEvent::Exited(child_outcome))
+            }
+        }
+    }
+}
+
+pub(super) fn launch_command(
+    program: &Path,
+    workspace: &ResolvedWorkspace,
+    args: &[String],
+) -> Command {
+    let mut command = child_command(program, workspace, args);
+    command
+        .env_remove("TMUX_PANE")
+        .env_remove("ZELLIJ_PANE_ID")
+        .env(rimz::launch_history::PALETTE_LAUNCH_ENV, "1");
+    command
 }

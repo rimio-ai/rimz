@@ -33,7 +33,7 @@ use crate::cli::agents_cmd::draft::{
 };
 use crate::cli::palette::actions::{CardPlace, load_team_seats};
 use crate::cli::palette::launch::{
-    FoldedHistory, LaunchDataState, LaunchSetup, Profile, Team, Tree, load_teams,
+    FoldedHistory, FreshSeatStart, LaunchDataState, LaunchSetup, Profile, Team, Tree, load_teams,
 };
 use crate::cli::palette::model::{
     Candidate, ChildOutcome, InputMode, KeyOutcome, LaunchChildOutcome, PaletteState,
@@ -865,6 +865,12 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: true,
         build: build_actions_continue,
+    },
+    PaletteFixture {
+        name: "actions_continue_fresh",
+        sizes: &[FixtureSize::L],
+        isolated_home: true,
+        build: build_actions_continue_fresh,
     },
     PaletteFixture {
         name: "actions_solo_muted",
@@ -3211,8 +3217,12 @@ fn begin_fixture_launch(state: &mut PaletteState) -> Vec<String> {
     let RevalidationDecision::Launch(pending) = state.request_launch(Instant::now()) else {
         panic!("fixture state must be ready to launch");
     };
+    let args = pending
+        .single_args()
+        .expect("fixture launch must be single")
+        .to_vec();
     state.begin_launch(pending.summary);
-    pending.args
+    args
 }
 
 fn build_ask_unmanaged() -> PaletteState {
@@ -3671,6 +3681,23 @@ fn build_actions_new_here() -> PaletteState {
 fn build_actions_continue() -> PaletteState {
     let mut state = build_actions_new_here();
     press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    state
+}
+
+fn build_actions_continue_fresh() -> PaletteState {
+    let mut state = build_actions_continue();
+    let KeyOutcome::ResumeLaunch(pending) =
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("actions_continue_fresh must invoke Continue");
+    };
+    state.begin_launch(pending.summary);
+    state.finish_launch(LaunchChildOutcome::ContinueStartedFresh {
+        fresh_starts: vec![FreshSeatStart {
+            seat: "forge.reviewer".to_owned(),
+            reason: "nothing to resume for `forge.reviewer` in worktree `palette-seams`; launch without `--continue` to start a new session".to_owned(),
+        }],
+    });
     state
 }
 

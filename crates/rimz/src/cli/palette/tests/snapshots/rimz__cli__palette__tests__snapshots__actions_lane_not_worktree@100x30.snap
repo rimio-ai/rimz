@@ -7,9 +7,8 @@ expression: buffer_text(&buffer)
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  ACTIONS for @coder                                       │ Continue forge#forge
    New agent here                   main · room checkout  │ forge#forge runs in the room checkout,
-▶  Continue forge#forge              lane not a worktree  │ not a RimZ worktree. Run
-                                                          │ `rimz teams resume 'forge#forge'` in a
-                                                          │ shell to reopen it.
+▶  Continue forge#forge              lane not a worktree  │ not a RimZ worktree. Continue needs a
+                                                          │ worktree lane.
                                                           │ ───────────────────────────────────────
                                                           │   where   main  room checkout
                                                           │   team    forge#forge
@@ -30,5 +29,6 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
                                                           │
- ✗ forge#forge runs in the room checkout; rimz teams resume 'forge#forge' reopens it
+                                                          │
+ ✗ forge#forge runs in the room checkout; Continue needs a worktree lane
  nothing to run                                                                            esc back

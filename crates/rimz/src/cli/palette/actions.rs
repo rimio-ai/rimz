@@ -9,8 +9,10 @@ use rimz::ids::Lane;
 use rimz::store::snapshot::{SidebarRow, SidebarSnapshot, SidebarWorktreeGroup};
 use rimz::utils::path::normalize_path_lexical;
 
-use super::launch::{layout_seat_label, root_checkout_name, same_path};
-use super::model::{Candidate, FooterCommand, InputMode, PendingLaunch};
+use super::launch::{
+    ContinueSeatStep, PendingLaunch, layout_seat_label, root_checkout_name, same_path,
+};
+use super::model::{Candidate, FooterCommand, InputMode, command_line};
 use super::new_draft::LaunchingSummary;
 use crate::cli::agents_cmd::draft::quote_word;
 
@@ -191,6 +193,7 @@ pub(super) enum ContinueStatus {
         lane: String,
         live: usize,
         total: usize,
+        closed_seats: Vec<String>,
     },
 }
 
@@ -312,7 +315,12 @@ impl CardActionsState {
                 let statuses = cohort.seat_statuses(seats);
                 let total = statuses.len();
                 let live = statuses.iter().filter(|seat| seat.live).count();
-                if total > 0 && live >= total {
+                let closed_seats: Vec<String> = statuses
+                    .into_iter()
+                    .filter(|seat| !seat.live)
+                    .map(|seat| seat.name)
+                    .collect();
+                if closed_seats.is_empty() {
                     ContinueStatus::AllLive { instance }
                 } else {
                     ContinueStatus::Available {
@@ -321,6 +329,7 @@ impl CardActionsState {
                         lane: lane.to_owned(),
                         live,
                         total,
+                        closed_seats,
                     }
                 }
             }
@@ -384,28 +393,37 @@ impl CardActionsState {
                 Some(place) => FooterCommand {
                     text: format!("opens New in {place}"),
                     prompt: None,
+                    muted_suffix: None,
                     enabled: false,
                 },
                 None => FooterCommand {
                     text: "nothing to run".to_owned(),
                     prompt: None,
+                    muted_suffix: None,
                     enabled: false,
                 },
             };
         }
         match self.continue_status() {
-            ContinueStatus::Available { team, lane, .. } => FooterCommand {
-                text: format!(
-                    "$ rimz teams launch {} -w {}",
-                    quote_word(&team),
-                    quote_word(&lane)
-                ),
-                prompt: None,
-                enabled: true,
-            },
+            ContinueStatus::Available {
+                team,
+                lane,
+                closed_seats,
+                ..
+            } => {
+                let first = ContinueSeatStep::new(&team, &closed_seats[0], &lane);
+                let remaining = closed_seats.len().saturating_sub(1);
+                FooterCommand {
+                    text: format!("$ {}", command_line(&first.resume_args)),
+                    prompt: None,
+                    muted_suffix: (remaining > 0).then(|| format!("+{remaining} more")),
+                    enabled: true,
+                }
+            }
             _ => FooterCommand {
                 text: "nothing to run".to_owned(),
                 prompt: None,
+                muted_suffix: None,
                 enabled: false,
             },
         }
@@ -431,18 +449,20 @@ impl CardActionsState {
             };
         }
         match self.continue_status() {
-            ContinueStatus::Available { team, lane, .. } => {
-                let args = vec![
-                    "teams".to_owned(),
-                    "launch".to_owned(),
-                    team.clone(),
-                    "-w".to_owned(),
-                    lane.clone(),
-                ];
-                CardActionInvoke::ContinueTeam(PendingLaunch {
-                    args,
-                    summary: LaunchingSummary::for_continue(team, lane),
-                })
+            ContinueStatus::Available {
+                team,
+                lane,
+                closed_seats,
+                ..
+            } => {
+                let steps = closed_seats
+                    .iter()
+                    .map(|role| ContinueSeatStep::new(&team, role, &lane))
+                    .collect();
+                CardActionInvoke::ContinueTeam(PendingLaunch::continue_seats(
+                    steps,
+                    LaunchingSummary::for_continue(team, lane),
+                ))
             }
             ContinueStatus::NotTeamSeat => CardActionInvoke::Muted(format!(
                 "{} is not a team seat; nothing to continue",
@@ -455,15 +475,10 @@ impl CardActionsState {
                 instance,
                 in_room_checkout,
             } => {
-                let quoted = single_quote(&instance);
                 let text = if in_room_checkout {
-                    format!(
-                        "{instance} runs in the room checkout; rimz teams resume {quoted} reopens it"
-                    )
+                    format!("{instance} runs in the room checkout; Continue needs a worktree lane")
                 } else {
-                    format!(
-                        "{instance}'s lane is not a worktree; rimz teams resume {quoted} reopens it"
-                    )
+                    format!("{instance}'s lane is not a worktree; Continue needs a worktree lane")
                 };
                 CardActionInvoke::Muted(text)
             }
@@ -506,7 +521,7 @@ impl CardActionsState {
         let title = rows[1].label.clone();
         let body = match self.continue_status() {
             ContinueStatus::Available { team, lane, .. } => format!(
-                "Reopens {team}'s closed seats in {lane} and leaves its live seats as they are. Sends no prompt."
+                "Resumes {team}'s closed seats in {lane} from their saved sessions, or starts a seat fresh when it has nothing to resume, each in its own tab. Live seats stay as they are. Sends no prompt."
             ),
             ContinueStatus::NotTeamSeat => format!(
                 "{} is not a team seat; there is no team cohort to continue.",
@@ -519,14 +534,13 @@ impl CardActionsState {
                 instance,
                 in_room_checkout,
             } => {
-                let quoted = single_quote(&instance);
                 if in_room_checkout {
                     format!(
-                        "{instance} runs in the room checkout, not a RimZ worktree. Run `rimz teams resume {quoted}` in a shell to reopen it."
+                        "{instance} runs in the room checkout, not a RimZ worktree. Continue needs a worktree lane."
                     )
                 } else {
                     format!(
-                        "{instance}'s lane is not a RimZ worktree, so Continue cannot target it with -w. Run `rimz teams resume {quoted}` in a shell to reopen it."
+                        "{instance}'s lane is not a RimZ worktree. Continue needs a worktree lane."
                     )
                 }
             }
@@ -783,9 +797,4 @@ pub(super) fn load_team_seats(project_root: &Path, team_name: &str) -> TeamSeatL
         }
         Err(error) => TeamSeatLoadOutcome::Failed(error.to_string()),
     }
-}
-
-fn single_quote(text: &str) -> String {
-    let escaped = text.replace('\'', "'\\''");
-    format!("'{escaped}'")
 }

@@ -6,9 +6,12 @@ expression: buffer_text(&buffer)
  @coder › actions█                                                                                2
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  ACTIONS for @coder                                       │ Continue forge#palette-seams
-   New agent here               palette-seams · worktree  │ Reopens forge's closed seats in
-▶  Continue forge#palette-seams        2 of 3 seats live  │ palette-seams and leaves its live seats
-                                                          │ as they are. Sends no prompt.
+   New agent here               palette-seams · worktree  │ Resumes forge's closed seats in
+▶  Continue forge#palette-seams        2 of 3 seats live  │ palette-seams from their saved
+                                                          │ sessions, or starts a seat fresh when
+                                                          │ it has nothing to resume, each in its
+                                                          │ own tab. Live seats stay as they are.
+                                                          │ Sends no prompt.
                                                           │ ───────────────────────────────────────
                                                           │   seats   coder     live
                                                           │           scout     live
@@ -27,8 +30,5 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
                                                           │
-                                                          │
-                                                          │
-                                                          │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz teams launch forge -w palette-seams                                    ⏎ continue  esc back
+ $ rimz agents forge.reviewer --continue -w palette-seams                      ⏎ continue  esc back

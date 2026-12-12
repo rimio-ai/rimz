@@ -45,9 +45,9 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 117);
+    assert_eq!(FIXTURES.len(), 118);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 117);
+    assert_eq!(unique.len(), 118);
 
     let mut expected_pairs: HashSet<(&str, &str)> = HashSet::new();
     let mut expected_snaps: HashSet<String> = HashSet::new();
@@ -66,7 +66,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 170);
+    assert_eq!(expected_pairs.len(), 171);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -895,6 +895,8 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
     for no_color in [false, true] {
         let new_here = render_fixture_buffer(fixture("actions_new_here"), FixtureSize::L, no_color);
         let cont = render_fixture_buffer(fixture("actions_continue"), FixtureSize::L, no_color);
+        let cont_fresh =
+            render_fixture_buffer(fixture("actions_continue_fresh"), FixtureSize::L, no_color);
         let solo_l = render_fixture_buffer(fixture("actions_solo_muted"), FixtureSize::L, no_color);
         let solo_s = render_fixture_buffer(fixture("actions_solo_muted"), FixtureSize::S, no_color);
         let all_live =
@@ -907,6 +909,7 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         if no_color {
             assert_all_reset(&new_here);
             assert_all_reset(&cont);
+            assert_all_reset(&cont_fresh);
             assert_all_reset(&solo_l);
             assert_all_reset(&solo_s);
             assert_all_reset(&all_live);
@@ -922,9 +925,25 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             let new_footer_x = find_substring_x(&new_here, 29, "opens New in palette-seams");
             assert_eq!(new_here[(new_footer_x, 29)].fg, muted);
 
-            let cont_footer_x =
-                find_substring_x(&cont, 29, "$ rimz teams launch forge -w palette-seams");
+            let cont_footer_x = find_substring_x(
+                &cont,
+                29,
+                "$ rimz agents forge.reviewer --continue -w palette-seams",
+            );
             assert_eq!(cont[(cont_footer_x, 29)].fg, accent);
+
+            let fresh_notice_x = find_substring_x(&cont_fresh, 28, "⚠");
+            assert_eq!(cont_fresh[(fresh_notice_x, 28)].fg, warn);
+            let fresh_hdr_y = (3..cont_fresh.area.height)
+                .find(|&row| row_text(&cont_fresh, row).contains("STARTED FRESH"))
+                .expect("actions_continue_fresh must render STARTED FRESH header");
+            let fresh_hdr_x = find_substring_x(&cont_fresh, fresh_hdr_y, "STARTED FRESH");
+            assert!(
+                cont_fresh[(fresh_hdr_x, fresh_hdr_y)]
+                    .modifier
+                    .contains(Modifier::BOLD)
+            );
+            assert_eq!(cont_fresh[(fresh_hdr_x, fresh_hdr_y)].fg, warn);
 
             let solo_row_x = find_substring_x(&solo_l, 5, "Continue its cohort");
             assert_eq!(solo_l[(0, 5)].symbol(), "▶");

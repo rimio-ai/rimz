@@ -13,8 +13,9 @@ use unicode_width::UnicodeWidthStr;
 use crate::cli::agents_cmd::draft::quote_word;
 use crate::cli::spinner::SPINNER_FRAMES;
 
+use super::launch::PendingLaunch;
 use super::launch::provider_brand_key;
-use super::model::{PendingLaunch, command_line};
+use super::model::command_line;
 use super::new_draft::{PREVIEW_FRESH_MAX_AGE, PreviewKey, PreviewRequest};
 use super::ui::{
     PaletteTheme, ScrollState, StyledSeg, put_char, put_styled_segments, put_truncated,
