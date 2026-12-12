@@ -1754,3 +1754,59 @@ fn runtime_cleanup_preserves_dotted_name_and_propagates_callback_result() {
     .unwrap();
     assert!(!removed);
 }
+
+#[test]
+fn temp_and_upload_units_harden_tmp_dir_and_reject_dangling_symlink() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = StatePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
+    fs::create_dir_all(&paths.tmp_dir).unwrap();
+    fs::set_permissions(&paths.tmp_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+    paths.ensure_temp_unit(Some("otter")).unwrap();
+    assert_eq!(
+        fs::metadata(&paths.tmp_dir).unwrap().permissions().mode() & 0o077,
+        0
+    );
+
+    fs::set_permissions(&paths.tmp_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    paths.ensure_upload_unit("u1").unwrap();
+    assert_eq!(
+        fs::metadata(&paths.tmp_dir).unwrap().permissions().mode() & 0o077,
+        0
+    );
+
+    let symlink_dir = tempfile::tempdir().unwrap();
+    let symlink_paths = StatePaths::under(
+        WorkspaceId::from_project_root(symlink_dir.path()),
+        symlink_dir.path(),
+    )
+    .unwrap();
+    fs::create_dir_all(&symlink_paths.root).unwrap();
+    let outside = symlink_dir.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    symlink(&outside, &symlink_paths.tmp_dir).unwrap();
+    assert!(matches!(
+        symlink_paths.ensure_temp_unit(Some("otter")),
+        Err(PathErr::RuntimeDirSymlink { ref path }) if path == &symlink_paths.tmp_dir
+    ));
+    assert!(matches!(
+        symlink_paths.ensure_upload_unit("u1"),
+        Err(PathErr::RuntimeDirSymlink { ref path }) if path == &symlink_paths.tmp_dir
+    ));
+
+    let dangling = dir.path().join("dangling");
+    symlink(dir.path().join("missing-target"), &dangling).unwrap();
+    assert!(matches!(
+        ensure_private_runtime_dir(&dangling),
+        Err(PathErr::RuntimeDirSymlink { ref path }) if path == &dangling
+    ));
+
+    let file = dir.path().join("not-a-dir");
+    fs::write(&file, b"x").unwrap();
+    assert!(matches!(
+        ensure_private_runtime_dir(&file),
+        Err(PathErr::RuntimePathNotDirectory { ref path }) if path == &file
+    ));
+}

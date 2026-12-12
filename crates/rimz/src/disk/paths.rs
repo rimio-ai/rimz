@@ -590,6 +590,7 @@ impl StatePaths {
     }
 
     pub fn ensure_temp_unit(&self, owner: Option<&str>) -> Result<PathBuf> {
+        ensure_private_runtime_dir(&self.tmp_dir)?;
         let unit = self.temp_unit_dir(owner);
         ensure_private_runtime_dir(&unit)?;
         ensure_private_runtime_dir(&self.room_shared_dir)?;
@@ -597,6 +598,7 @@ impl StatePaths {
     }
 
     pub fn ensure_upload_unit(&self, id: &str) -> Result<PathBuf> {
+        ensure_private_runtime_dir(&self.tmp_dir)?;
         let unit = self.tmp_dir.join(format!("_upload-{id}"));
         ensure_private_runtime_dir(&unit)?;
         Ok(unit)
@@ -1534,11 +1536,15 @@ fn mkdir_p(path: &Path) -> Result<()> {
 pub fn ensure_private_runtime_dir(path: &Path) -> Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 
-    fs::DirBuilder::new()
+    match fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(path)
-        .map_err(PathErr::io(path))?;
+    {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(PathErr::io(path)(err)),
+    }
     let mut metadata = runtime_dir_metadata(path)?;
     let current = nix::unistd::Uid::current().as_raw();
     if metadata.uid() != current {

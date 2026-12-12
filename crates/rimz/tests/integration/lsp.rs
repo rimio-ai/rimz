@@ -5196,8 +5196,8 @@ fn lsp_status_reports_a_failed_revive() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.starts_with("error: io error preparing ")
-            && stderr.ends_with("/rimz/shared: File exists (os error 17)\n")
+        stderr.starts_with("error: runtime path ")
+            && stderr.ends_with("/rimz/shared is not a directory\n")
             && !stderr.contains("not running"),
         "{output:?}"
     );
