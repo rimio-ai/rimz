@@ -620,10 +620,8 @@ fn scan_pack(
     };
     let mut problems = Vec::new();
     for (name, path) in paths {
-        let fate = if pack.excluded.types.contains(&ItemType::Skills) {
-            ItemFate::ExcludedType
-        } else if pack.excluded.contains(ItemType::Skills, &name) {
-            ItemFate::Excluded
+        let fate = if let Some(fate) = pack.excluded.fate(ItemType::Skills, &name) {
+            fate
         } else if let Some(path) = home.get(&name) {
             ItemFate::Overridden {
                 path: path.join("SKILL.md"),

@@ -134,17 +134,15 @@ impl Catalog {
                         super::frontmatter::probe_name(&path, |p| texts.read_text(p), stem)
                     };
                     let fate = pack.map(|pack| {
-                        if pack.excluded.types.contains(&kind) {
-                            ItemFate::ExcludedType
-                        } else if pack.excluded.contains(kind, &name) {
-                            ItemFate::Excluded
-                        } else if kind == ItemType::Teams && commands.0.contains_key(&name) {
-                            ItemFate::Overridden {
-                                path: config_path.to_owned(),
+                        pack.excluded.fate(kind, &name).unwrap_or_else(|| {
+                            if kind == ItemType::Teams && commands.0.contains_key(&name) {
+                                ItemFate::Overridden {
+                                    path: config_path.to_owned(),
+                                }
+                            } else {
+                                ItemFate::Loads
                             }
-                        } else {
-                            ItemFate::Loads
-                        }
+                        })
                     });
                     items.push(Item {
                         name,
@@ -221,14 +219,7 @@ impl Catalog {
             {
                 continue;
             }
-            item.fate = Some(match &claims[item.namespace()][&item.name] {
-                ClaimResolution::Home(path) => ItemFate::Overridden { path: path.clone() },
-                ClaimResolution::Pack(_) => ItemFate::Loads,
-                ClaimResolution::Conflict { claims, message } => ItemFate::Conflict {
-                    claims: claims.clone(),
-                    message: message.clone(),
-                },
-            });
+            item.fate = Some(ItemFate::from(&claims[item.namespace()][&item.name]));
         }
         Self { items, claims }
     }

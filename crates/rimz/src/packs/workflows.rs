@@ -98,20 +98,10 @@ impl InstalledWorkflows {
         let items = shipped
             .into_iter()
             .map(|(pack, name, path)| {
-                let fate = if pack.excluded.types.contains(&ItemType::Workflows) {
-                    ItemFate::ExcludedType
-                } else if pack.excluded.contains(ItemType::Workflows, &name) {
-                    ItemFate::Excluded
-                } else {
-                    match &resolved[&name] {
-                        ClaimResolution::Home(path) => ItemFate::Overridden { path: path.clone() },
-                        ClaimResolution::Pack(_) => ItemFate::Loads,
-                        ClaimResolution::Conflict { claims, message } => ItemFate::Conflict {
-                            claims: claims.clone(),
-                            message: message.clone(),
-                        },
-                    }
-                };
+                let fate = pack
+                    .excluded
+                    .fate(ItemType::Workflows, &name)
+                    .unwrap_or_else(|| ItemFate::from(&resolved[&name]));
                 PackItem {
                     pack: pack.name.clone(),
                     kind: ItemType::Workflows,
