@@ -18,9 +18,9 @@ use super::launch::{
 };
 use super::model::{Candidate, InputMode, Notice, NoticeTone, SelectedNewRow, strip_existing_flag};
 use super::new_draft::{
-    DefaultPlace, DraftSummary, LiveTeamLane, OwnedPlace, cached_worktree_class,
-    collect_live_team_lanes, nearest_catalog_model, open_picker_no_pane_info,
-    strip_long_flag_value,
+    CachedWorktreeClass, DefaultPlace, DraftSummary, LiveTeamLane, OwnedPlace,
+    cached_worktree_class, collect_live_team_lanes, nearest_catalog_model,
+    open_picker_no_pane_info, strip_long_flag_value,
 };
 use super::score::{
     ModelField, OptionField, WhereField, fuzzy_match, score_model, score_option, score_where,
@@ -238,7 +238,7 @@ pub(super) struct PickerContext<'a> {
     pub(super) summary: &'a DraftSummary,
     pub(super) opener_place: &'a PlaceOption,
     pub(super) cards: &'a [Candidate],
-    pub(super) worktree_classes: &'a HashMap<String, Option<WorktreeClass>>,
+    pub(super) worktree_classes: &'a HashMap<String, CachedWorktreeClass>,
 }
 
 pub(super) fn build_picker_view(ctx: &PickerContext<'_>, active: &ActiveField) -> PickerView {

@@ -43,6 +43,8 @@ use super::picker::FormField;
 use super::prompt_editor::{char_count_label, line_count_label};
 
 pub(super) const PREVIEW_FRESH_MAX_AGE: Duration = Duration::from_secs(30);
+pub(super) const WORKTREE_CLASS_DEBOUNCE: Duration = PreviewTrigger::QueryIdle.delay();
+pub(super) const WORKTREE_CLASS_MAX_AGE: Duration = PREVIEW_FRESH_MAX_AGE;
 pub(super) const REVALIDATION_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(super) const CANNOT_SPLIT_PANE_REASON: &str = "the palette cannot split a pane";
@@ -309,6 +311,17 @@ struct ScheduledPreview {
     due_at: Instant,
 }
 
+struct ScheduledWorktrees {
+    names: Vec<String>,
+    due_at: Instant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CachedWorktreeClass {
+    pub(super) class: Option<WorktreeClass>,
+    pub(super) cached_at: Instant,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PreviewRequest {
     pub(super) key: PreviewKey,
@@ -349,13 +362,13 @@ pub(super) fn canonical_worktree_key(name: &str) -> String {
 }
 
 pub(super) fn cached_worktree_class(
-    classes: &HashMap<String, Option<WorktreeClass>>,
+    classes: &HashMap<String, CachedWorktreeClass>,
     name: &str,
 ) -> Option<WorktreeClass> {
-    classes.get(name).copied().flatten().or_else(|| {
+    classes.get(name).and_then(|entry| entry.class).or_else(|| {
         let key = canonical_worktree_key(name);
         (key != name)
-            .then(|| classes.get(&key).copied().flatten())
+            .then(|| classes.get(&key).and_then(|entry| entry.class))
             .flatten()
     })
 }
@@ -393,6 +406,7 @@ pub(super) struct PreviewWorker {
     runner: Option<PreviewRunner>,
     worktree_classifier: Option<WorktreeClassifier>,
     scheduled: Option<ScheduledPreview>,
+    scheduled_worktrees: Option<ScheduledWorktrees>,
     last_dispatched: Option<PreviewKey>,
     next_recheck_gen: u64,
     handle: Option<std::thread::JoinHandle<()>>,
@@ -529,7 +543,60 @@ impl PreviewWorker {
         Self::from_runners(None, Some(Box::new(classifier)))
     }
 
+    #[cfg(test)]
+    pub(super) fn with_runner_and_worktree_classifier(
+        runner: impl Fn(&PreviewRequest) -> PreviewOutcome + Send + 'static,
+        classifier: impl Fn(&str) -> Option<WorktreeClass> + Send + 'static,
+    ) -> Self {
+        Self::from_runners(
+            Some(Box::new(move |req, _, _| runner(req))),
+            Some(Box::new(classifier)),
+        )
+    }
+
+    pub(super) fn schedule_worktrees(&mut self, names: Vec<String>, now: Instant) {
+        let mut names = {
+            let (lock, _) = &*self.shared;
+            let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+            guard
+                .pending_worktrees
+                .retain(|queued| names.iter().any(|name| name == queued));
+            names
+                .into_iter()
+                .filter(|name| {
+                    guard.in_flight_worktree.as_deref() != Some(name.as_str())
+                        && !guard.pending_worktrees.iter().any(|queued| queued == name)
+                        && !guard
+                            .completed_worktrees
+                            .iter()
+                            .any(|(done, _)| done == name)
+                })
+                .collect::<Vec<_>>()
+        };
+        names.dedup();
+        if names.is_empty() {
+            self.scheduled_worktrees = None;
+            return;
+        }
+        if self
+            .scheduled_worktrees
+            .as_ref()
+            .is_some_and(|existing| existing.names == names)
+        {
+            return;
+        }
+        self.scheduled_worktrees = Some(ScheduledWorktrees {
+            names,
+            due_at: now + WORKTREE_CLASS_DEBOUNCE,
+        });
+    }
+
+    #[cfg(test)]
     pub(super) fn request_worktrees(&mut self, names: Vec<String>) {
+        self.dispatch_worktrees_now(names);
+    }
+
+    fn dispatch_worktrees_now(&mut self, names: Vec<String>) {
         if names.is_empty() || !self.ensure_started() {
             return;
         }
@@ -578,6 +645,7 @@ impl PreviewWorker {
             runner,
             worktree_classifier,
             scheduled: None,
+            scheduled_worktrees: None,
             last_dispatched: None,
             next_recheck_gen: 0,
             handle: None,
@@ -615,10 +683,6 @@ impl PreviewWorker {
                             if guard.shutdown {
                                 return;
                             }
-                            if let Some(name) = guard.pending_worktrees.pop_front() {
-                                guard.in_flight_worktree = Some(name.clone());
-                                break WorkerJob::Worktree(name);
-                            }
                             if let Some((req, recheck_gen)) = guard
                                 .pending
                                 .pop_front()
@@ -628,6 +692,10 @@ impl PreviewWorker {
                                 guard.in_flight_seat = req.seat.clone();
                                 guard.in_flight_recheck = recheck_gen != 0;
                                 break WorkerJob::Preview(req, guard.snapshot.clone(), recheck_gen);
+                            }
+                            if let Some(name) = guard.pending_worktrees.pop_front() {
+                                guard.in_flight_worktree = Some(name.clone());
+                                break WorkerJob::Worktree(name);
                             }
                             guard = cvar.wait(guard).unwrap_or_else(|err| err.into_inner());
                         }
@@ -830,7 +898,7 @@ impl PreviewWorker {
         true
     }
 
-    pub(super) fn cancel_pending(&mut self) {
+    pub(super) fn cancel_pending_previews(&mut self) {
         self.scheduled = None;
         self.last_dispatched = None;
         let (lock, _) = &*self.shared;
@@ -838,27 +906,54 @@ impl PreviewWorker {
         guard.pending.clear();
     }
 
+    pub(super) fn cancel_pending(&mut self) {
+        self.scheduled = None;
+        self.scheduled_worktrees = None;
+        self.last_dispatched = None;
+        let (lock, _) = &*self.shared;
+        let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+        guard.pending.clear();
+        guard.pending_worktrees.clear();
+    }
+
     pub(super) fn flush_due(&mut self, now: Instant) -> bool {
-        let Some(scheduled) = &self.scheduled else {
-            return false;
-        };
-        if now < scheduled.due_at {
-            return false;
-        }
-        if let Some(scheduled) = self.scheduled.take() {
+        let mut flushed = false;
+        if self
+            .scheduled
+            .as_ref()
+            .is_some_and(|scheduled| now >= scheduled.due_at)
+            && let Some(scheduled) = self.scheduled.take()
+        {
             self.dispatch_batch_now(scheduled.requests);
-            return true;
+            flushed = true;
         }
-        false
+        if self
+            .scheduled_worktrees
+            .as_ref()
+            .is_some_and(|scheduled| now >= scheduled.due_at)
+            && let Some(scheduled) = self.scheduled_worktrees.take()
+        {
+            self.dispatch_worktrees_now(scheduled.names);
+            flushed = true;
+        }
+        flushed
     }
 
     pub(super) fn next_deadline(&self, now: Instant) -> Option<Duration> {
-        if self.is_busy() {
-            return Some(super::LAUNCH_POLL_INTERVAL);
+        let mut deadline = self.is_busy().then_some(super::LAUNCH_POLL_INTERVAL);
+        for due_at in [
+            self.scheduled.as_ref().map(|scheduled| scheduled.due_at),
+            self.scheduled_worktrees
+                .as_ref()
+                .map(|scheduled| scheduled.due_at),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let wait = due_at.saturating_duration_since(now);
+            deadline = Some(deadline.map_or(wait, |cur| cur.min(wait)));
         }
-        self.scheduled
-            .as_ref()
-            .map(|scheduled| scheduled.due_at.saturating_duration_since(now))
+        deadline
     }
 
     #[cfg(test)]
@@ -866,9 +961,18 @@ impl PreviewWorker {
         self.poll_checked(state).0
     }
 
+    #[cfg(test)]
     pub(super) fn poll_checked(
         &mut self,
         state: &mut PaletteState,
+    ) -> (bool, Option<super::launch::PendingLaunch>) {
+        self.poll_checked_at(state, Instant::now())
+    }
+
+    pub(super) fn poll_checked_at(
+        &mut self,
+        state: &mut PaletteState,
+        now: Instant,
     ) -> (bool, Option<super::launch::PendingLaunch>) {
         let (completed, completed_worktrees) = {
             let (lock, _) = &*self.shared;
@@ -881,7 +985,7 @@ impl PreviewWorker {
         let mut changed = false;
         let mut launch = None;
         for (name, class) in completed_worktrees {
-            if state.apply_worktree_class(name, class) {
+            if state.apply_worktree_class_at(name, class, now) {
                 changed = true;
             }
         }
@@ -1583,7 +1687,7 @@ pub(super) struct ResolveInput<'a> {
     pub(super) rest: &'a str,
     pub(super) live_team_lanes: &'a [LiveTeamLane],
     pub(super) preview: &'a PreviewState,
-    pub(super) worktree_classes: &'a HashMap<String, Option<WorktreeClass>>,
+    pub(super) worktree_classes: &'a HashMap<String, CachedWorktreeClass>,
     pub(super) parser: Option<&'a DraftParser>,
     pub(super) active_field: Option<FormField>,
 }
@@ -2471,7 +2575,7 @@ fn project_team_where(
     team: &Team,
     fields: &TeamResolvedFields,
     live_lanes: &[LiveTeamLane],
-    worktree_classes: &HashMap<String, Option<WorktreeClass>>,
+    worktree_classes: &HashMap<String, CachedWorktreeClass>,
     preview_place: Option<WorktreeClass>,
 ) -> (Vec<FormSegment>, Option<String>, String, String, String) {
     let root_name = root_checkout_name(&setup.root);

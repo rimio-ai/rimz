@@ -45,11 +45,11 @@ use super::launch::{
     root_checkout_name, same_path, split_new_query, worktree_flag_text,
 };
 use super::new_draft::{
-    DefaultPlace, DraftBlock, DraftParser, DraftSummary, LaunchingSummary, LaunchingVerb,
-    NewDraftView, OwnedPlace, PreviewKey, PreviewOutcome, PreviewRequest, PreviewResult,
-    PreviewState, PreviewTrigger, PreviewViewState, REVALIDATION_TIMEOUT, ResolveInput,
-    canonical_worktree_key, collect_live_team_lanes, first_unseen_warning,
-    format_revalidation_warning, resolve_new_draft,
+    CachedWorktreeClass, DefaultPlace, DraftBlock, DraftParser, DraftSummary, LaunchingSummary,
+    LaunchingVerb, NewDraftView, OwnedPlace, PreviewKey, PreviewOutcome, PreviewRequest,
+    PreviewResult, PreviewState, PreviewTrigger, PreviewViewState, REVALIDATION_TIMEOUT,
+    ResolveInput, WORKTREE_CLASS_MAX_AGE, canonical_worktree_key, collect_live_team_lanes,
+    first_unseen_warning, format_revalidation_warning, resolve_new_draft,
 };
 use super::picker::{
     ActiveField, FormField, PickerChoice, PickerContext, PickerView, apply_choice_to_query,
@@ -2528,7 +2528,7 @@ pub(super) struct PaletteState {
     preview: PreviewState,
     preview_trigger: PreviewTrigger,
     last_drawn_preview: Option<(PreviewKey, usize)>,
-    worktree_classes: HashMap<String, Option<WorktreeClass>>,
+    worktree_classes: HashMap<String, CachedWorktreeClass>,
     pending_pin_efforts: HashMap<rimz::config::CombinationKey, PreviewRequest>,
     last_key_at: Option<Instant>,
     burst_anchor: Option<BurstAnchor>,
@@ -3832,7 +3832,12 @@ impl PaletteState {
         changed
     }
 
+    #[cfg(test)]
     pub(super) fn worktree_names_to_classify(&self) -> Vec<String> {
+        self.worktree_names_to_classify_at(Instant::now())
+    }
+
+    pub(super) fn worktree_names_to_classify_at(&self, now: Instant) -> Vec<String> {
         if self.mode() != Mode::New {
             return Vec::new();
         }
@@ -3851,10 +3856,10 @@ impl PaletteState {
             let Ok(req) = rimz::worktree::parse_requested_name(trimmed) else {
                 return;
             };
-            if setup.tree_for(&req.name).is_none()
-                && !self.worktree_classes.contains_key(&req.name)
-                && !names.contains(&req.name)
-            {
+            let fresh = self.worktree_classes.get(&req.name).is_some_and(|entry| {
+                now.saturating_duration_since(entry.cached_at) < WORKTREE_CLASS_MAX_AGE
+            });
+            if setup.tree_for(&req.name).is_none() && !fresh && !names.contains(&req.name) {
                 names.push(req.name);
             }
         };
@@ -3872,14 +3877,37 @@ impl PaletteState {
         names
     }
 
+    #[cfg(test)]
     pub(super) fn apply_worktree_class(
         &mut self,
         name: String,
         class: Option<WorktreeClass>,
     ) -> bool {
+        self.apply_worktree_class_at(name, class, Instant::now())
+    }
+
+    pub(super) fn apply_worktree_class_at(
+        &mut self,
+        name: String,
+        class: Option<WorktreeClass>,
+        now: Instant,
+    ) -> bool {
         let key = canonical_worktree_key(&name);
-        let prev = self.worktree_classes.insert(key, class);
-        prev.flatten() != class
+        let prev = self
+            .worktree_classes
+            .get(&key)
+            .and_then(|entry| entry.class);
+        self.worktree_classes.retain(|_, entry| {
+            now.saturating_duration_since(entry.cached_at) < WORKTREE_CLASS_MAX_AGE
+        });
+        self.worktree_classes.insert(
+            key,
+            CachedWorktreeClass {
+                class,
+                cached_at: now,
+            },
+        );
+        prev != class
     }
 
     pub(super) fn set_launch_state(&mut self, launch: LaunchDataState) {
