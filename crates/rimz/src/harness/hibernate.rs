@@ -26,7 +26,7 @@ pub use execute::{
     hibernate_agent, publish_unloaded_if_unloading, run_batch,
 };
 mod wake;
-pub use crate::proc::cgroup::scope_prefix;
+pub(crate) use crate::proc::cgroup::scope_prefix;
 pub use wake::{
     ClosingWithdrawal, ReconcileReport, RefaultHelperRequest, Thawed, Woken, reconcile,
     reconcile_at, sample_wake_refault, thaw_pane, thaw_pane_at, wake_pane, wake_pane_at,

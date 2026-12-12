@@ -206,12 +206,10 @@ pub const REMOTE_LINEAGE_ENV: &str = "RIMZ_REMOTE_LINEAGE";
 
 #[cfg(test)]
 pub(crate) use pane_probe::in_pane_agent_starts_with_stdio;
-pub use pane_probe::{
-    HostedAgentProcess, hosted_agent_process_for_root, in_pane_agent_process_for_root,
-};
+pub use pane_probe::{HostedAgentProcess, hosted_agent_process_for_root};
 pub(crate) use pane_probe::{
     command_starts_with_elevation_wrapper, elevated_in_pane_agent, hosted_agent_absent_under_root,
-    in_pane_agent_start_for_root, in_pane_agent_starts,
+    in_pane_agent_process_for_root, in_pane_agent_start_for_root, in_pane_agent_starts,
 };
 
 /// Return at most the final `cap` bytes, decoding an initial partial codepoint lossily.
@@ -450,7 +448,7 @@ pub fn list_processes() -> Vec<ProcInfo> {
 
 /// Whether a live member of `pgid` carries the exact environment marker.
 /// A surviving member reserves the group ID after its leader has been reaped.
-pub(crate) fn process_group_has_env(pgid: u32, key: &str, value: &str) -> bool {
+fn process_group_has_env(pgid: u32, key: &str, value: &str) -> bool {
     use nix::unistd::{Pid, getpgid};
 
     let Ok(pgid) = i32::try_from(pgid) else {
@@ -570,7 +568,7 @@ pub fn comm_and_ppid(_pid: u32) -> Option<(String, u32)> {
 
 /// Parent process ids from nearest to farthest, capped to avoid cycles in a
 /// malformed process table. Unsupported platforms return an empty list.
-pub fn ancestor_pids() -> Vec<u32> {
+pub(crate) fn ancestor_pids() -> Vec<u32> {
     let mut ancestors = Vec::new();
     let mut pid = std::os::unix::process::parent_id();
     for _ in 0..32 {
@@ -1384,7 +1382,7 @@ pub(crate) mod replay {
         (program, args)
     }
 
-    pub(crate) fn try_timeout(command: &Command) -> Option<BoundedOutput> {
+    pub(super) fn try_timeout(command: &Command) -> Option<BoundedOutput> {
         let (program, args) = command_key(command);
         let matched = TIMEOUT_MATCHER
             .lock()
@@ -1875,9 +1873,9 @@ pub fn tree_totals(root_pid: u32) -> Option<TreeTotals> {
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct TreeMemory {
-    pub peak_rss_kb: u64,
-    pub swap_kb: u64,
+pub(crate) struct TreeMemory {
+    pub(crate) peak_rss_kb: u64,
+    pub(crate) swap_kb: u64,
 }
 
 #[cfg(target_os = "linux")]
@@ -1900,7 +1898,7 @@ fn parse_tree_memory(status: &str) -> Option<TreeMemory> {
 
 /// Sum kernel resident-memory high-water marks and current swap over the live process tree, in KiB.
 #[cfg(target_os = "linux")]
-pub fn tree_memory_kb(root_pid: u32) -> Option<TreeMemory> {
+pub(crate) fn tree_memory_kb(root_pid: u32) -> Option<TreeMemory> {
     tree_memory_kb_with(
         root_pid,
         &|pid| {
@@ -1913,7 +1911,7 @@ pub fn tree_memory_kb(root_pid: u32) -> Option<TreeMemory> {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn tree_memory_kb(_root_pid: u32) -> Option<TreeMemory> {
+pub(crate) fn tree_memory_kb(_root_pid: u32) -> Option<TreeMemory> {
     None
 }
 

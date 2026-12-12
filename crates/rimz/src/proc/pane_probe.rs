@@ -167,7 +167,10 @@ pub(crate) fn in_pane_agent_start_for_root(kind: &str, root_pid: u32) -> Option<
 /// process tree abstains. A CLI proven not driven from the terminal (see
 /// `StdioTerminal`) is an ordinary process here, as in
 /// [`hosted_agent_process_for_root`].
-pub fn in_pane_agent_process_for_root(kind: &str, root_pid: u32) -> Option<HostedAgentProcess> {
+pub(crate) fn in_pane_agent_process_for_root(
+    kind: &str,
+    root_pid: u32,
+) -> Option<HostedAgentProcess> {
     in_pane_agent_process_for_root_with(
         kind,
         root_pid,
