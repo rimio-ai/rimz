@@ -448,6 +448,13 @@ Uid:\t0\t0\t0\t0
     fn parse_argv_preserves_argument_boundaries() {
         use std::ffi::OsStr;
 
+        let parse = |raw: &[u8]| {
+            parse_argv(raw).map(|args| {
+                args.into_iter()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+            })
+        };
         let args = parse_argv(b"droid\0exec\0--input-format\0stream-jsonrpc\0").unwrap();
         assert_eq!(
             args.iter()
@@ -460,7 +467,14 @@ Uid:\t0\t0\t0\t0
                 OsStr::new("stream-jsonrpc"),
             ]
         );
-        assert_eq!(parse_argv(b""), None);
+        assert_eq!(parse(b""), None);
+        assert_eq!(parse(b"a"), Some(vec!["a".to_owned()]));
+        assert_eq!(parse(b"\0"), Some(vec![String::new()]));
+        assert_eq!(
+            parse(b"a\0\0b\0"),
+            Some(vec!["a".to_owned(), String::new(), "b".to_owned()])
+        );
+        assert_eq!(parse(b"a\0\0"), Some(vec!["a".to_owned(), String::new()]));
     }
 
     #[test]
