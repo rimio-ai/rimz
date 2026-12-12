@@ -177,7 +177,11 @@ fn lock_path(path: &Path) -> PathBuf {
 fn log_stem(path: &Path) -> &str {
     path.file_name()
         .and_then(|name| name.to_str())
-        .and_then(|name| name.strip_suffix(".jsonl"))
+        .map(|name| {
+            name.strip_suffix(".jsonl")
+                .filter(|stem| !stem.is_empty())
+                .unwrap_or(name)
+        })
         .unwrap_or("log")
 }
 
@@ -406,6 +410,30 @@ mod tests {
         assert!(
             recovered.is_some(),
             "an unlocked lock file left by a crashed process must be acquirable immediately"
+        );
+    }
+
+    #[test]
+    fn non_jsonl_paths_use_distinct_rotated_and_lock_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let foo = dir.path().join("foo.log");
+        let bar = dir.path().join("bar.log");
+
+        assert_ne!(rotated_path(&foo), rotated_path(&bar));
+        assert_ne!(lock_path(&foo), lock_path(&bar));
+
+        append_rotating_jsonl(&bar, 1, &serde_json::json!({ "src": "bar-1" })).unwrap();
+        append_rotating_jsonl(&bar, 1, &serde_json::json!({ "src": "bar-2" })).unwrap();
+        append_rotating_jsonl(&foo, 1, &serde_json::json!({ "src": "foo-1" })).unwrap();
+        append_rotating_jsonl(&foo, 1, &serde_json::json!({ "src": "foo-2" })).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(rotated_path(&bar)).unwrap(),
+            "{\"src\":\"bar-1\"}\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(rotated_path(&foo)).unwrap(),
+            "{\"src\":\"foo-1\"}\n"
         );
     }
 }
