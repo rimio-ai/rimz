@@ -1,25 +1,13 @@
-//! What a launch serves, handed to a server it does not start itself: a provider that runs
-//! one fixed `rimz mcp serve --launch-env` entry for every session of the account takes
-//! each launch's selection from two variables the launch sets. The provider-env compiler
-//! sets them on a launch whose adapter serves from them and clears them on every other.
-
 use std::path::PathBuf;
 
 use super::catalog::{Capability, LoadMode};
 
-/// The served capabilities by name, comma-separated, each with an optional `:always` or
-/// `:deferred`: the vocabulary of a profile's `mcps` list, plus `rimz-blackboard` on a staged
-/// team's role seat and `rimz-submit` on a schema-carrying launch. Always the explicit list;
-/// absent or empty serves nothing.
 pub const ENV_SERVE: &str = "RIMZ_MCP_SERVE";
 
-/// The directory the agent launched in, where every tool call runs.
 pub const ENV_CWD: &str = "RIMZ_MCP_CWD";
 
-/// One served capability and its load mark.
 pub type Served = (Capability, Option<LoadMode>);
 
-/// What a launch serves, from its environment: `None` when it serves nothing.
 #[derive(Debug, PartialEq, Eq)]
 pub struct LaunchSelection {
     pub served: Vec<Served>,
@@ -34,7 +22,6 @@ pub struct LaunchSelection {
 )]
 pub struct LaunchEnvErr(String);
 
-/// `served` as the value of [`ENV_SERVE`].
 pub fn render(served: &[Served]) -> String {
     served
         .iter()
@@ -46,7 +33,6 @@ pub fn render(served: &[Served]) -> String {
         .join(",")
 }
 
-/// The capabilities and marks a value of [`ENV_SERVE`] names.
 pub fn parse(value: &str) -> Result<Vec<Served>, LaunchEnvErr> {
     let mut served: Vec<Served> = Vec::new();
     for entry in value.split(',').map(str::trim) {
@@ -64,8 +50,6 @@ pub fn parse(value: &str) -> Result<Vec<Served>, LaunchEnvErr> {
     Ok(served)
 }
 
-/// The selection the two variables carry, read through `var`: `Ok(None)` when
-/// [`ENV_SERVE`] is absent or empty.
 pub fn read(var: impl Fn(&str) -> Option<String>) -> Result<Option<LaunchSelection>, LaunchEnvErr> {
     let Some(value) = var(ENV_SERVE).filter(|value| !value.trim().is_empty()) else {
         return Ok(None);

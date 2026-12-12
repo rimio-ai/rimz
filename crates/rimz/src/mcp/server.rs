@@ -1,16 +1,3 @@
-//! Newline-delimited JSON-RPC 2.0 over stdio. The main thread reads requests
-//! and answers each inline, a `tools/call` of `guide` included; a call of any
-//! other tool runs in this process on a thread of its own, through the runner
-//! `serve` was handed, so calls overlap and a later one may answer first.
-//! The protocol goes out on a private copy of stdout taken at the start, and
-//! descriptor 1 then points at stderr, so a stray write under a tool path
-//! lands in the logs, not in the protocol. It comes in on a private copy of
-//! stdin, and descriptor 0 then reads `/dev/null`, so a tool that opens
-//! `/dev/stdin` reads none of the client's requests. When the runner reports that the
-//! room's build moved, the server replaces itself in place with that build at
-//! the first quiet point: no call listed, every reply written, and no byte
-//! read from stdin that is not yet handled.
-
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -33,12 +20,8 @@ const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
-/// Set, to the server's pid, on the image a server replaces itself with, so
-/// that image knows it follows an earlier one of the same process; a server a
-/// tool's command starts has another pid.
 const FOLLOWED_ENV: &str = "RIMZ_MCP_FOLLOWED";
 
-/// How often a server waiting for a quiet point to follow a build looks again.
 const QUIET_POLL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, thiserror::Error)]
@@ -47,11 +30,6 @@ pub enum ServeErr {
     Read(#[source] std::io::Error),
 }
 
-/// Serve `only`'s tools (every tool when empty) until stdin ends, SIGINT, or
-/// SIGTERM, carrying out each call through `runner`. `modes` gives the tools
-/// of each capability it names that load mode in their listing. The wording is
-/// read once, here, from the RimZ home, so a session keeps the text its server
-/// started with.
 pub fn serve(
     only: &[Capability],
     modes: &[(Capability, LoadMode)],
@@ -99,17 +77,14 @@ pub fn serve(
     result
 }
 
-/// The server's state, shared with the thread of each call.
 struct Server {
     served: Served,
     calls: Calls,
     out: Mutex<Out>,
-    /// The private copy of stdin the requests are read from.
     input: std::fs::File,
     runner: Arc<dyn Runner>,
 }
 
-/// What the server answers with, resolved once at its start.
 struct Served {
     tools: Vec<&'static Tool>,
     groups: Vec<Capability>,
@@ -118,11 +93,8 @@ struct Served {
     wording: Wording,
 }
 
-/// The protocol's channel.
 enum Out {
-    /// A private copy of stdout, with descriptor 1 pointed at stderr.
     Private(std::fs::File),
-    /// Stdout itself, when no copy could be taken.
     Shared(io::Stdout),
 }
 
@@ -155,8 +127,6 @@ fn protocol_out() -> Out {
     }
 }
 
-/// Copy stdout to a new descriptor that a child does not inherit, then point
-/// descriptor 1 at stderr.
 fn take_stdout() -> io::Result<std::fs::File> {
     use std::os::fd::AsFd;
 
@@ -167,8 +137,6 @@ fn take_stdout() -> io::Result<std::fs::File> {
     Ok(std::fs::File::from(private))
 }
 
-/// Copy stdin to a new descriptor that a child does not inherit, then point
-/// descriptor 0 at `/dev/null`.
 fn take_stdin() -> io::Result<std::fs::File> {
     use std::os::fd::AsFd;
 
@@ -187,28 +155,24 @@ fn null_stdin() -> io::Result<()> {
     nix::unistd::dup2_stdin(&null).map_err(io::Error::from)
 }
 
-/// Read and handle requests until stdin ends, following a build the runner
-/// reports at the first quiet point. stdin is read unbuffered into a buffer of
-/// the loop's own, so the loop knows when every byte read has been handled.
 fn read_requests(server: &Arc<Server>) -> Result<(), ServeErr> {
     let mut stdin = &server.input;
     let runner = server.runner.as_ref();
     let mut unread = Vec::new();
-    // How many bytes of `unread` hold no newline, so each byte is searched once.
-    let mut scanned = 0;
+    let mut newline_free_prefix = 0;
     let mut chunk = [0; 8192];
     let mut build_moved = false;
     loop {
-        while let Some(end) = unread[scanned..]
+        while let Some(end) = unread[newline_free_prefix..]
             .iter()
             .position(|byte| *byte == b'\n')
-            .map(|at| scanned + at)
+            .map(|at| newline_free_prefix + at)
         {
             let line: Vec<u8> = unread.drain(..=end).collect();
-            scanned = 0;
+            newline_free_prefix = 0;
             handle_line(&line, server);
         }
-        scanned = unread.len();
+        newline_free_prefix = unread.len();
         build_moved |= runner.poll_build(Instant::now()).is_some();
         if build_moved && unread.is_empty() && server.calls.idle() {
             build_moved = false;
@@ -240,8 +204,6 @@ fn read_requests(server: &Arc<Server>) -> Result<(), ServeErr> {
     }
 }
 
-/// Whether `stdin` has bytes or its end to read within `wait`, forever when
-/// `None`.
 fn readable(stdin: &std::fs::File, wait: Option<Duration>) -> io::Result<bool> {
     use std::os::fd::AsFd;
 
@@ -276,18 +238,17 @@ fn handle(message: Value, server: &Arc<Server>) {
     };
     let id = message.remove("id");
     let params = message.remove("params").unwrap_or(Value::Null);
-    let Some(method) = message.get("method").and_then(Value::as_str) else {
-        // A response to a request this server never sends.
+    let Some(non_response_method) = message.get("method").and_then(Value::as_str) else {
         return;
     };
     let Some(id) = id else {
-        if method == "notifications/cancelled" {
+        if non_response_method == "notifications/cancelled" {
             server.calls.cancel(&params["requestId"]);
         }
         return;
     };
     let served = &server.served;
-    match method {
+    match non_response_method {
         "initialize" => server.send_result(&id, initialize(&params, &served.instructions)),
         "ping" => server.send_result(&id, json!({})),
         "tools/list" => server.send_result(&id, served.listing.clone()),
@@ -295,7 +256,7 @@ fn handle(message: Value, server: &Arc<Server>) {
         _ => server.send_error(
             &id,
             METHOD_NOT_FOUND,
-            &format!("method not found: {method}"),
+            &format!("method not found: {non_response_method}"),
         ),
     }
 }
@@ -330,8 +291,6 @@ fn call(id: Value, mut params: Value, server: &Arc<Server>) {
     if let Call::Guide(guide_args) = call {
         return server.send_result(&id, tool_result(guide(&server.served, &guide_args.name)));
     }
-    // Listed here, on the thread that reads requests, so a cancel read after
-    // this call, or the server's end, always finds it.
     let Some(seq) = server.calls.begin(id.clone()) else {
         return;
     };
@@ -364,8 +323,6 @@ fn call(id: Value, mut params: Value, server: &Arc<Server>) {
     }
 }
 
-/// The answer `runner` gives `call`, or a failure when it panics, so one
-/// call's panic leaves the server and every other call running.
 fn run_isolated(
     runner: &dyn Runner,
     tool: &str,
@@ -386,7 +343,6 @@ fn run_isolated(
     })
 }
 
-/// The answer to a `guide` call for the guide `name`.
 fn guide(served: &Served, name: &str) -> Answer {
     match served.wording.guide(&served.groups, name) {
         Ok(text) => Answer::Text(text.to_owned()),
@@ -397,10 +353,6 @@ fn guide(served: &Served, name: &str) -> Answer {
     }
 }
 
-/// The result a call's answer makes: data as structured content with the
-/// same JSON as its text item, text as the text item, and a failure as an
-/// error whose text item is its JSON, which it also carries as structured
-/// content.
 fn tool_result(answer: Answer) -> Value {
     let (structured, is_error) = match answer {
         Answer::Text(text) => {
@@ -416,8 +368,6 @@ fn tool_result(answer: Answer) -> Value {
     })
 }
 
-/// The calls in flight, each under the request id that started it, from
-/// before its thread starts until its reply is written or withheld.
 #[derive(Default)]
 struct Calls {
     state: Mutex<CallsState>,
@@ -442,8 +392,6 @@ impl Calls {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// List a call about to start; `None` once the server is ending, when it
-    /// must start nothing.
     fn begin(&self, id: Value) -> Option<u64> {
         let mut state = self.lock();
         if state.closed {
@@ -461,26 +409,19 @@ impl Calls {
         Some(seq)
     }
 
-    /// Whether a call that has its answer may reply: `false` when a cancel
-    /// or the server's end withholds its reply.
     fn answerable(&self, seq: u64) -> bool {
         let state = self.lock();
         !state.closed && state.live.get(&seq).is_some_and(|call| !call.cancelled)
     }
 
-    /// Unlist a call once its reply is written or withheld.
     fn end(&self, seq: u64) {
         self.lock().live.remove(&seq);
     }
 
-    /// Whether no call is listed, so every reply is written or withheld.
     fn idle(&self) -> bool {
         self.lock().live.is_empty()
     }
 
-    /// Withhold the reply of the call `id` names; its work runs until it next
-    /// reads that it is cancelled, since a thread cannot be stopped from
-    /// outside.
     fn cancel(&self, id: &Value) {
         let mut state = self.lock();
         for call in state.live.values_mut().filter(|call| &call.id == id) {
@@ -494,10 +435,6 @@ impl Calls {
 }
 
 impl Server {
-    /// Replace this process in place with `target` under the same arguments,
-    /// keeping its pid and its pipes, with descriptors 0 and 1 the protocol's
-    /// again for the new image to take. Returns why the exec failed, which
-    /// leaves the server serving as it was.
     fn replace(&self, target: &Path) -> io::Error {
         use std::os::unix::process::CommandExt;
 
@@ -524,7 +461,6 @@ impl Server {
         err
     }
 
-    /// Put the protocol back on descriptors 0 and 1.
     fn hand_over(&self, out: &Out) -> io::Result<()> {
         if let Out::Private(private) = out {
             nix::unistd::dup2_stdout(private)?;
