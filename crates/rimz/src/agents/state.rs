@@ -4003,33 +4003,35 @@ impl AgentState {
             return;
         };
         let decoded = tokens.decode_reading(observed_at);
-        let filtered_reading = decoded.reading.and_then(|reading| {
-            let reading = match retired {
-                Some(retired) => retired.filter_reading(reading)?,
-                None => reading,
-            };
-            if compacted_unmeasured && reading.occupancy_tokens().is_none_or(|n| n == 0) {
-                return None;
-            }
-            Some(reading)
-        });
-        let filtered_unpaired = decoded
-            .unpaired_call
-            .filter(|call| !retired.is_some_and(|r| r.retires_call(*call)));
-        match filtered_reading {
+        let filtered =
+            super::context::reading::filter_sidecar_decoded(decoded, retired, compacted_unmeasured);
+        match filtered.reading {
             None => {
                 tokens.clear_reading();
             }
-            Some(filtered) => {
-                if Some(filtered) != decoded.reading {
+            Some(filtered_reading) => {
+                if Some(filtered_reading) != decoded.reading {
                     let legacy_pct = tokens.used_percentage;
                     let legacy_rem = tokens.remaining_percentage;
-                    tokens.write_reading_with_legacy_percentages(filtered, legacy_pct, legacy_rem);
-                } else if decoded.unpaired_call.is_some() && filtered_unpaired.is_none() {
+                    tokens.write_reading_with_legacy_percentages(
+                        filtered_reading,
+                        legacy_pct,
+                        legacy_rem,
+                    );
+                } else if decoded.unpaired_call.is_some() && filtered.unpaired_call.is_none() {
                     tokens.current_usage = None;
                 }
             }
         }
+    }
+
+    pub fn joined_context_reading(&self) -> Option<super::context::reading::JoinedContextReading> {
+        super::context::reading::join_context_readings(
+            self.context.as_ref(),
+            &self.usage,
+            self.effective_retired_reading(),
+            self.compacted_unmeasured,
+        )
     }
 
     /// Tokens currently occupying the window: the folded statusline breakdown,

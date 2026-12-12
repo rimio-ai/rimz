@@ -518,6 +518,175 @@ impl RetiredReading {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JoinedContextReading {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    occupancy_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    occupancy_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    call: Option<AgentCurrentUsage>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    is_estimate: bool,
+}
+
+impl JoinedContextReading {
+    fn from_reading(reading: ContextReading, call: Option<CallSplit>) -> Self {
+        Self {
+            occupancy_tokens: reading.occupancy_tokens(),
+            occupancy_pct: reading.occupancy_percent(),
+            call: call.map(CallSplit::to_current_usage),
+            is_estimate: reading.is_estimate(),
+        }
+    }
+
+    pub fn occupancy(self) -> Option<Occupancy> {
+        self.occupancy_tokens
+            .map(Occupancy::tokens)
+            .or_else(|| self.occupancy_pct.and_then(Occupancy::percent))
+    }
+
+    pub const fn occupancy_tokens(self) -> Option<u64> {
+        self.occupancy_tokens
+    }
+
+    pub const fn occupancy_percent(self) -> Option<f64> {
+        self.occupancy_pct
+    }
+
+    pub fn call(self) -> Option<CallSplit> {
+        self.call.as_ref().and_then(CallSplit::from_current_usage)
+    }
+
+    pub const fn basis(self) -> ReadingBasis {
+        if self.is_estimate {
+            ReadingBasis::PostCompactionEstimate
+        } else {
+            ReadingBasis::Measured
+        }
+    }
+
+    pub const fn is_measured(self) -> bool {
+        !self.is_estimate
+    }
+
+    pub const fn is_estimate(self) -> bool {
+        self.is_estimate
+    }
+}
+
+pub(crate) fn filter_sidecar_decoded(
+    decoded: DecodedReading,
+    retired: Option<RetiredReading>,
+    compacted_unmeasured: bool,
+) -> DecodedReading {
+    let reading = decoded.reading.and_then(|reading| {
+        let reading = match retired {
+            Some(retired) => retired.filter_reading(reading)?,
+            None => reading,
+        };
+        if compacted_unmeasured
+            && reading.is_measured()
+            && reading.occupancy_tokens().is_none_or(|tokens| tokens == 0)
+        {
+            return None;
+        }
+        if reading.is_estimate() && !reading.is_nonzero() {
+            return None;
+        }
+        Some(reading)
+    });
+    let unpaired_call = reading.and_then(|_| {
+        decoded
+            .unpaired_call
+            .filter(|call| !retired.is_some_and(|retired| retired.retires_call(*call)))
+    });
+    DecodedReading {
+        reading,
+        unpaired_call,
+    }
+}
+
+pub(crate) fn join_context_readings(
+    sidecar: Option<&super::AgentContext>,
+    usage: &crate::agents::AgentUsageSummary,
+    retired: Option<RetiredReading>,
+    compacted_unmeasured: bool,
+) -> Option<JoinedContextReading> {
+    let s_decoded = sidecar
+        .and_then(|context| {
+            let tokens = context.tokens.as_ref()?;
+            Some(filter_sidecar_decoded(
+                tokens.decode_reading(context.observed_at),
+                retired,
+                compacted_unmeasured,
+            ))
+        })
+        .unwrap_or_default();
+    let s_measured = s_decoded.reading.filter(|reading| reading.is_measured());
+    let s_estimate = s_decoded
+        .reading
+        .filter(|reading| reading.is_estimate())
+        .or_else(|| {
+            compacted_unmeasured
+                .then(|| sidecar?.post_compaction_estimate_reading())
+                .flatten()
+        })
+        .filter(|reading| reading.is_nonzero());
+
+    let d_raw = usage
+        .decode_reading(Timestamp::UNIX_EPOCH)
+        .reading
+        .and_then(|reading| match retired {
+            Some(retired) => retired.filter_reading(reading),
+            None => Some(reading),
+        })
+        .and_then(|reading| {
+            if compacted_unmeasured {
+                if !reading.is_nonzero() {
+                    return None;
+                }
+                if reading.is_measured() && reading.call().is_none() {
+                    return Some(ContextReading::post_compaction_estimate(
+                        reading.occupancy(),
+                        reading.observed_at(),
+                    ));
+                }
+            }
+            if reading.is_estimate() && !reading.is_nonzero() {
+                return None;
+            }
+            Some(reading)
+        });
+    let d_measured = d_raw.filter(|reading| reading.is_measured());
+    let d_estimate = d_raw.filter(|reading| reading.is_estimate());
+
+    if let Some(s) = s_measured {
+        let call = if s.can_join_call() {
+            let target_tokens = s.occupancy_tokens();
+            let matching = |candidate: CallSplit| target_tokens == Some(candidate.input_tokens());
+            s_decoded
+                .unpaired_call
+                .filter(|call| matching(*call))
+                .or_else(|| {
+                    d_measured
+                        .and_then(ContextReading::call)
+                        .filter(|call| matching(*call))
+                })
+        } else {
+            s.call()
+        };
+        return Some(JoinedContextReading::from_reading(s, call));
+    }
+    if let Some(d) = d_measured {
+        return Some(JoinedContextReading::from_reading(d, d.call()));
+    }
+    if let Some(d) = d_estimate {
+        return Some(JoinedContextReading::from_reading(d, None));
+    }
+    s_estimate.map(|s| JoinedContextReading::from_reading(s, None))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadingChannel {
     Push,

@@ -636,8 +636,8 @@ pub(super) fn cache_line(ctx: &RowCtx<'_>, row: &SidebarRow) -> Option<Line<'sta
 /// and flat meter. When no current-window occupancy is available but the
 /// provider exposes cumulative session counters, the line instead uses that
 /// shared `◇ ↘ ↗ ◌` grammar without implying occupancy. The composition is
-/// the latest call's [`SidebarRow::call_split`], which already yields to the
-/// scalar when they disagree; it wins over cumulative `◇` session totals.
+/// the latest call's [`SidebarRow::call_split`] from the joined reading, drawn
+/// beside the row's occupancy; it wins over cumulative `◇` session totals.
 /// Falls back to the bare `▤` rollup total when no categorized source exists,
 /// using zero before the first token measurement. At L2 the age rides the
 /// meter; below L2 the meter has no room for it, so this line pins it right.
@@ -654,7 +654,7 @@ pub(super) fn context_tokens_line(row_ctx: &RowCtx<'_>, row: &SidebarRow) -> Lin
         left.extend(context_breakdown_spans(
             theme,
             severity,
-            split.filled(),
+            row.context_used_tokens().unwrap_or_else(|| split.filled()),
             split.cache_read,
             split.cache_write,
             split.fresh_input,

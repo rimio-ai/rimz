@@ -246,6 +246,7 @@ fn opencode_meter_separates_the_published_size_from_both_scales() {
         fresh_input_tokens: Some(491_505),
         ..Default::default()
     };
+    card.sync_context_reading();
     let compaction = row.context_meter(ContextMeterScale::Compaction);
     assert_eq!(
         (
@@ -1213,7 +1214,7 @@ fn compacted_unmeasured_resolves_the_fold_flag_against_sidecar_tokens() {
         let card = AgentCard::from_agent(&agent, row_time());
         assert!(!card.compacted_unmeasured, "numbers do not select the gap");
         assert_eq!(card.context_gauge_percent(), Some(percent));
-        assert_eq!(card.call_split().map(|split| split.filled()), Some(0));
+        assert_eq!(card.call_split(), None);
     }
     agent.usage = AgentUsageSummary::default();
     agent.compacted_unmeasured = true;
@@ -1435,10 +1436,12 @@ fn zero_split_with_a_nonzero_total_has_no_call_composition() {
         },
         ..Default::default()
     };
+    card.sync_context_reading();
     assert_eq!(card.call_split(), None);
     assert_eq!(card.context_used_tokens(), None);
     for total in [Some(0), None] {
         card.usage.total_tokens = total;
+        card.sync_context_reading();
         assert_eq!(card.call_split().map(|split| split.filled()), Some(0));
     }
     card.usage.total_tokens = Some(19_359);
@@ -1446,6 +1449,7 @@ fn zero_split_with_a_nonzero_total_has_no_call_composition() {
         card.usage.fresh_input_tokens = Some(fresh);
         card.usage.cache_read_input_tokens = Some(read);
         card.usage.cache_write_input_tokens = Some(write);
+        card.sync_context_reading();
         assert_eq!(card.call_split().map(|split| split.filled()), Some(1));
     }
 }
@@ -1467,6 +1471,7 @@ fn current_context_scalar_controls_total_and_lifecycle_split_correlation() {
         })),
         ..AgentCard::default()
     };
+    card.sync_context_reading();
 
     assert_eq!(card.context_used_tokens(), Some(100));
     assert_eq!(card.context_gauge_percent(), Some(10));
@@ -1477,6 +1482,7 @@ fn current_context_scalar_controls_total_and_lifecycle_split_correlation() {
         .and_then(|context| context.tokens.as_mut())
         .unwrap()
         .current_context_tokens = Some(101);
+    card.sync_context_reading();
     assert_eq!(card.context_used_tokens(), Some(101));
     assert_eq!(card.call_split(), None);
 }
@@ -1509,6 +1515,7 @@ fn call_split_prefers_the_correlated_rich_call_over_the_lifecycle_split() {
         })),
         ..AgentCard::default()
     };
+    card.sync_context_reading();
     fn tokens(card: &mut AgentCard) -> &mut AgentTokenUsage {
         card.context
             .as_mut()
@@ -1523,19 +1530,23 @@ fn call_split_prefers_the_correlated_rich_call_over_the_lifecycle_split() {
     };
     assert_eq!(card.call_split(), Some(rich_split), "maps every field");
     tokens(&mut card).current_context_tokens = Some(45);
+    card.sync_context_reading();
     assert_eq!(card.call_split(), Some(rich_split), "the scalar agrees");
 
     tokens(&mut card).current_context_tokens = Some(100);
+    card.sync_context_reading();
     assert_eq!(
         card.call_split(),
         Some(lifecycle),
         "an uncorrelated rich call falls to the lifecycle split"
     );
     tokens(&mut card).current_context_tokens = Some(101);
+    card.sync_context_reading();
     assert_eq!(card.call_split(), None, "neither source matches the scalar");
 
     tokens(&mut card).current_context_tokens = None;
     tokens(&mut card).current_usage = Some(rich(Some(0), None, None, None));
+    card.sync_context_reading();
     assert_eq!(
         card.call_split(),
         Some(RowCallSplit {
@@ -1770,4 +1781,55 @@ fn row_status_head_applies_agent_and_process_precedence() {
         process_row(ProcessState::Idle, None).status_head(),
         AnimationRole::Idle
     );
+}
+
+#[test]
+fn agent_card_context_reading_decodes_both_directions() {
+    use crate::agents::context::reading::{CallSplit, ContextReading, Occupancy};
+
+    #[derive(serde::Deserialize)]
+    struct PreContextReadingCard {
+        status: AgentStatus,
+        #[serde(default, flatten)]
+        usage: AgentUsageSummary,
+        #[serde(default)]
+        context: Option<AgentContext>,
+    }
+
+    let t = row_time();
+    let call = CallSplit::new(Some(2_052), Some(0), Some(8_075), Some(14)).unwrap();
+    let mut agent = AgentState::stub("antigravity", "s-card", AgentStatus::Success);
+    agent.attach_context(Some(context_with_tokens(
+        crate::agents::AgentTokenUsage::from_reading(ContextReading::provider_and_call(
+            Occupancy::tokens(14_383),
+            call,
+            t,
+        )),
+    )));
+    let card = AgentCard::from_agent(&agent, t);
+    let reading = card
+        .context_reading()
+        .expect("card carries joined context_reading");
+    assert_eq!(reading.occupancy_tokens(), Some(14_383));
+    assert_eq!(reading.call(), Some(call));
+
+    let wire = serde_json::to_value(&card).unwrap();
+    assert!(wire.get("context_reading").is_some());
+    assert_eq!(
+        serde_json::from_value::<AgentCard>(wire.clone()).unwrap(),
+        card
+    );
+
+    let older: PreContextReadingCard = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(older.status, AgentStatus::Success);
+    assert!(older.context.is_some());
+    assert_eq!(older.usage, card.usage);
+
+    let mut legacy_wire = wire;
+    legacy_wire
+        .as_object_mut()
+        .unwrap()
+        .remove("context_reading");
+    let decoded_old: AgentCard = serde_json::from_value(legacy_wire).unwrap();
+    assert_eq!(decoded_old.context_reading(), None);
 }
