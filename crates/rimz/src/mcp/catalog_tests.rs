@@ -59,16 +59,16 @@ fn a_workflow_calls_args_keep_a_null_apart_from_none() {
         tool("workflow")
             .call(json!({"name": "ship", "worktree": "a", "cwd": "/b"}))
             .expect_err("workflow worktree+cwd refused")
-            .to_string(),
-        "give at most one of `worktree` and `cwd`"
+            .error,
+        "invalid arguments: give at most one of `worktree` and `cwd`"
     );
     for blank in ["", "  "] {
         assert_eq!(
             tool("workflow")
                 .call(json!({"name": "ship", "cwd": blank}))
                 .expect_err("blank workflow cwd refused")
-                .to_string(),
-            "`cwd` is blank"
+                .error,
+            "invalid arguments: `cwd` is blank"
         );
     }
 }
@@ -264,7 +264,7 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
     ] {
         match schedule.call(arguments) {
             Ok(_) => trigger_failures.push(format!("{label}: accepted")),
-            Err(err) if !err.to_string().contains(expected) => {
+            Err(err) if !err.error.contains(expected) => {
                 trigger_failures.push(format!("{label}: got {err:?}, wanted {expected:?}"));
             }
             Err(_) => {}
@@ -498,7 +498,7 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
     ] {
         match schedule.call(arguments) {
             Ok(_) => target_failures.push(format!("{label}: accepted")),
-            Err(err) if !err.to_string().contains(expected) => {
+            Err(err) if !err.error.contains(expected) => {
                 target_failures.push(format!("{label}: got {err:?}, wanted {expected:?}"));
             }
             Err(_) => {}
@@ -512,12 +512,9 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
         json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "agent", "arguments": {"profile": "worker", "prompt": "go", "bogus": "opus"}}),
         json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "held", "once": true}}),
     ] {
-        let err = schedule
-            .call(unknown.clone())
-            .expect_err("refused")
-            .to_string();
+        let err = schedule.call(unknown.clone()).expect_err("refused").error;
         assert!(
-            err.starts_with("`arguments`: ") && !err.contains("`worktree`"),
+            err.starts_with("invalid arguments: `arguments`: ") && !err.contains("`worktree`"),
             "{unknown}: {err}"
         );
     }
@@ -1142,7 +1139,7 @@ fn arguments_outside_the_schema_shape_are_refused() {
     let err = tool("lsp")
         .call(json!({"verb": "check", "targets": ["a.md"], "server": "ra"}))
         .unwrap_err()
-        .to_string();
+        .error;
     assert!(err.contains("`check` does not take `server`"), "{err}");
     for verb in [
         "def", "hover", "refs", "callers", "callees", "impl", "symbols", "find", "show",
@@ -1317,8 +1314,9 @@ fn a_shell_needs_its_command_and_a_watch_its_expression() {
     ] {
         let err = tool(name).call(arguments.clone()).expect_err("refused");
         assert!(
-            err.to_string().contains(missing),
-            "{name} {arguments}: {err}"
+            err.error.contains(missing),
+            "{name} {arguments}: {}",
+            err.error
         );
     }
 }
@@ -1359,7 +1357,7 @@ fn subagent_args_refuses_model_inherit() {
             "model": "inherit"
         }))
         .expect_err("MCP subagent tool must refuse model: inherit");
-    let message = err.to_string();
+    let message = err.error;
     assert!(message.contains("not a launch model"), "{message}");
 }
 
@@ -1386,7 +1384,7 @@ fn only_join_carries_a_parse_error_hint() {
         .call(json!({}))
         .expect_err("join missing id must fail");
     assert_eq!(
-        tool("join").invalid_arguments(join_err).into_value(),
+        join_err.into_value(),
         json!({
             "error": "invalid arguments: missing field `id`",
             "hint": JOIN_PARSE_HINT,
@@ -1396,7 +1394,7 @@ fn only_join_carries_a_parse_error_hint() {
         .call(json!({}))
         .expect_err("stop missing id must fail");
     assert_eq!(
-        tool("stop").invalid_arguments(stop_err).into_value(),
+        stop_err.into_value(),
         json!({
             "error": "invalid arguments: missing field `id`",
         })
@@ -1448,7 +1446,7 @@ fn mcp_schemas_expose_harness_model_effort_and_no_agent_input_and_self_molt_refu
         match tool("self_molt").call(json!({"prompt": "continue", "agent": val})) {
             Ok(_) => problems.push(format!("self_molt accepted agent={label}")),
             Err(err) => {
-                let text = err.to_string();
+                let text = err.error;
                 if !text.contains("harness")
                     || !text.contains("model")
                     || text.contains("unknown field")
@@ -1477,7 +1475,8 @@ fn mcp_schemas_expose_harness_model_effort_and_no_agent_input_and_self_molt_refu
     })) {
         Ok(_) => {}
         Err(err) => problems.push(format!(
-            "schedule rejected agent model/effort/harness: {err}"
+            "schedule rejected agent model/effort/harness: {}",
+            err.error
         )),
     }
 
