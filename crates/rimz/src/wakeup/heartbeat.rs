@@ -64,7 +64,9 @@ impl SidebarHeartbeat {
     pub fn is_heartbeat_file(path: &Path) -> bool {
         path.file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("sidebar.") && name.ends_with(".json"))
+            .and_then(|name| name.strip_prefix("sidebar."))
+            .and_then(|rest| rest.strip_suffix(".json"))
+            .is_some_and(|id| !id.is_empty())
     }
 
     pub fn read_from(path: &Path) -> std::io::Result<Self> {
@@ -534,5 +536,27 @@ mod tests {
         );
         write("sidebar.old.json", "rimz.plugin.v1", "room", Duration::ZERO);
         assert_eq!(sessions(), [claim("elsewhere"), claim("room")]);
+    }
+
+    #[test]
+    fn heartbeat_file_matcher_requires_a_non_empty_instance_id() {
+        assert!(SidebarHeartbeat::is_heartbeat_file(Path::new(
+            "/tmp/sidebar.1.json"
+        )));
+        assert!(SidebarHeartbeat::is_heartbeat_file(Path::new(
+            "sidebar.abc-123.json"
+        )));
+        assert!(!SidebarHeartbeat::is_heartbeat_file(Path::new(
+            "sidebar.json"
+        )));
+        assert!(!SidebarHeartbeat::is_heartbeat_file(Path::new(
+            "sidebar..json"
+        )));
+        assert!(!SidebarHeartbeat::is_heartbeat_file(Path::new(
+            "other.1.json"
+        )));
+        assert!(!SidebarHeartbeat::is_heartbeat_file(Path::new(
+            "sidebar.1.json.tmp"
+        )));
     }
 }
