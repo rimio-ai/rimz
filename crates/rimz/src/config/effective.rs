@@ -21,12 +21,6 @@ const PROJECT_CONFIG_REL: &str = ".rimz/config.toml";
 pub enum EffectiveConfigErr {
     #[error("{0}")]
     FailedDefinition(String),
-    #[error("project config cannot set lsp.{0}; move it to ~/.rimz/config.toml")]
-    ProjectLspPolicy(String),
-    #[error("project config cannot set [tiers]; move it to ~/.rimz/config.toml")]
-    ProjectTiers,
-    #[error("project config cannot set [models]; move it to ~/.rimz/config.toml")]
-    ProjectModels,
     #[error(transparent)]
     Trust(#[from] trust::TrustErr),
     #[error("cannot access {path}: {source}")]
@@ -70,23 +64,10 @@ pub type Result<T> = std::result::Result<T, EffectiveConfigErr>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectTasksErr {
-    #[error("task `{task}` sets `{field}`; {fix}")]
-    UnsupportedField {
-        task: String,
-        field: &'static str,
-        fix: &'static str,
-    },
-    #[error(
-        "task `{task}` must repeat: a repository cannot delete its own one-shot row; set `cron`, \
-         or `repeat = true` beside `when`"
-    )]
-    MustRepeat { task: String },
     #[error(
         "project task `{task}` sets `auto-approve`; declare it in a local profile or pass --auto-approve on a local task"
     )]
     AutoApprove { task: String },
-    #[error(transparent)]
-    Schedule(#[from] ScheduleErr),
 }
 
 /// Binary-registered CLI-parser check for project loop tasks requesting `auto-approve`.
@@ -356,21 +337,6 @@ pub fn load_with_roots(
     } else {
         read_repo_value(&config_path)?
     };
-    if let Some(key) = repo_value.as_ref().and_then(project_lsp_policy_key) {
-        return Err(EffectiveConfigErr::ProjectLspPolicy(key.to_owned()));
-    }
-    if repo_value
-        .as_ref()
-        .is_some_and(|value| value.get("tiers").is_some())
-    {
-        return Err(EffectiveConfigErr::ProjectTiers);
-    }
-    if repo_value
-        .as_ref()
-        .is_some_and(|value| value.get("models").is_some())
-    {
-        return Err(EffectiveConfigErr::ProjectModels);
-    }
     if repo_workflows.state != TrustState::Trusted {
         let untrusted_lsp_servers = repo_value
             .as_ref()
@@ -581,56 +547,92 @@ pub fn project_tasks_from_value(
     let Some(tasks_value) = value.get("tasks") else {
         return Ok(None);
     };
-    reject_project_task_state_fields(tasks_value).map_err(|source| EffectiveConfigErr::Tasks {
-        path: config_path.to_path_buf(),
-        source,
-    })?;
-    let mut tasks: Tasks =
-        tasks_value
-            .clone()
-            .try_into()
-            .map_err(|source| EffectiveConfigErr::Parse {
-                path: config_path.to_path_buf(),
-                diagnosis: Box::new(ConfigFileDiagnosis::spanless(config_path, source.message())),
-            })?;
-    for (name, entry) in &mut tasks.0 {
-        crate::harness::name::validate_name(name).map_err(|source| EffectiveConfigErr::Tasks {
+    let Some(tasks_table) = tasks_value.as_table() else {
+        return Err(EffectiveConfigErr::Parse {
             path: config_path.to_path_buf(),
-            source: ScheduleErr::from(source).into(),
-        })?;
-        entry.root = project_root.to_path_buf();
-        if entry.refused.is_some() {
-            continue;
+            diagnosis: Box::new(ConfigFileDiagnosis::spanless(
+                config_path,
+                "invalid type for `tasks`: expected a table",
+            )),
+        });
+    };
+    let mut tasks = Tasks::default();
+    for (name, row_value) in tasks_table {
+        let entry = decode_project_task(project_root, name, row_value);
+        if entry.refused.is_none() {
+            let target_sets_auto_approve = entry.kind == Some(super::LaunchKind::Agent)
+                && entry.target.as_deref().is_some_and(|target| {
+                    agents_spec::auto_approve_cell_in_layout(target, |_| false).is_some()
+                });
+            let args_set_auto_approve = PROJECT_TASK_AUTO_APPROVE_CHECK
+                .get()
+                .is_some_and(|check| check(&entry));
+            if target_sets_auto_approve || args_set_auto_approve {
+                return Err(EffectiveConfigErr::Tasks {
+                    path: config_path.to_path_buf(),
+                    source: ProjectTasksErr::AutoApprove { task: name.clone() },
+                });
+            }
         }
-        if !schedule::repeats(entry) {
-            return Err(EffectiveConfigErr::Tasks {
-                path: config_path.to_path_buf(),
-                source: ProjectTasksErr::MustRepeat { task: name.clone() },
-            });
-        }
-        schedule::parse_trigger(name, entry).map_err(|source| EffectiveConfigErr::Tasks {
-            path: config_path.to_path_buf(),
-            source: source.into(),
-        })?;
-        let target_sets_auto_approve = entry.kind == Some(super::LaunchKind::Agent)
-            && entry.target.as_deref().is_some_and(|target| {
-                agents_spec::auto_approve_cell_in_layout(target, |_| false).is_some()
-            });
-        let args_set_auto_approve = PROJECT_TASK_AUTO_APPROVE_CHECK
-            .get()
-            .is_some_and(|check| check(entry));
-        if target_sets_auto_approve || args_set_auto_approve {
-            return Err(EffectiveConfigErr::Tasks {
-                path: config_path.to_path_buf(),
-                source: ProjectTasksErr::AutoApprove { task: name.clone() },
-            });
-        }
+        tasks.0.insert(name.clone(), entry);
     }
     Ok(Some(ProjectTasks {
         tasks,
         state,
         config_path: config_path.to_path_buf(),
     }))
+}
+
+fn decode_project_task(
+    project_root: &Path,
+    name: &str,
+    row_value: &toml::Value,
+) -> super::TaskEntry {
+    let raw = serde_json::to_value(row_value).unwrap_or(serde_json::Value::Null);
+    let refuse = |detail: String| super::TaskEntry {
+        root: project_root.to_path_buf(),
+        refused: Some(super::RefusedRow {
+            raw: raw.clone(),
+            detail,
+        }),
+        ..super::TaskEntry::default()
+    };
+    if let Err(err) = crate::harness::name::validate_name(name) {
+        return refuse(ScheduleErr::from(err).to_string());
+    }
+    let cleaned = strip_project_task_state_fields(row_value);
+    let mut entry = match cleaned.try_into::<super::TaskEntry>() {
+        Ok(entry) => entry,
+        Err(err) => return refuse(err.message().to_owned()),
+    };
+    entry.root = project_root.to_path_buf();
+    if entry.refused.is_some() {
+        return entry;
+    }
+    if !schedule::repeats(&entry) {
+        return refuse(format!(
+            "task `{name}` must repeat: a repository cannot delete its own one-shot row; set \
+             `cron`, or `repeat = true` beside `when`"
+        ));
+    }
+    let shape = schedule::TaskShape::compile(name, &entry);
+    if let Err(err) = shape.trigger() {
+        return refuse(err.to_string());
+    }
+    if let Err(err) = shape.action() {
+        return refuse(err.to_string());
+    }
+    entry
+}
+
+fn strip_project_task_state_fields(row: &toml::Value) -> toml::Value {
+    let mut cleaned = row.clone();
+    if let Some(table) = cleaned.as_table_mut() {
+        for &(field, _) in super::project_file::PROJECT_TASK_STATE_FIELDS {
+            table.remove(field);
+        }
+    }
+    cleaned
 }
 
 impl LaunchAgents {
@@ -1541,73 +1543,7 @@ fn read_repo_value(path: &Path) -> Result<Option<toml::Value>> {
     }
 }
 
-fn reject_project_task_state_fields(
-    tasks_value: &toml::Value,
-) -> std::result::Result<(), ProjectTasksErr> {
-    let Some(tasks) = tasks_value.as_table() else {
-        return Ok(());
-    };
-    for (task, value) in tasks {
-        let Some(table) = value.as_table() else {
-            continue;
-        };
-        for field in [
-            "root",
-            "dir",
-            "wait",
-            "wait-meta",
-            "deadline",
-            "expires",
-            "watch",
-            "loop-task",
-            "booked-by",
-        ] {
-            if table.contains_key(field) {
-                return Err(ProjectTasksErr::UnsupportedField {
-                    task: task.clone(),
-                    field,
-                    fix: match field {
-                        "root" => "project tasks run at the project root; remove `root`",
-                        "dir" => "project tasks run at the project root; remove `dir`",
-                        "wait" => "project tasks cannot pin a machine-local session; use `command`",
-                        "wait-meta" => {
-                            "wait provenance is machine state; arm it with `rimz shell` or `rimz watch`"
-                        }
-                        "deadline" => "poll-until deadlines are machine state; remove `deadline`",
-                        "expires" => "self-wait expiry is machine state; remove `expires`",
-                        "watch" => "watched commands are machine state; use `rimz shell`",
-                        "loop-task" => {
-                            "resident subscription provenance is machine state; remove `loop-task`"
-                        }
-                        "booked-by" => "booking provenance is machine state; remove `booked-by`",
-                        _ => unreachable!("field list is fixed"),
-                    },
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
-fn project_lsp_policy_key(value: &toml::Value) -> Option<&'static str> {
-    let lsp = value.get("lsp")?.as_table()?;
-    [
-        "reserve-percent",
-        "reserve-min",
-        "idle-timeout",
-        "recycle-factor",
-        "recycle-min",
-    ]
-    .into_iter()
-    .find(|key| lsp.contains_key(*key))
-}
-
 fn repo_config_from_value(value: &toml::Value) -> std::result::Result<RepoConfig, toml::de::Error> {
-    if let Some(key) = project_lsp_policy_key(value) {
-        return Err(serde::de::Error::custom(
-            EffectiveConfigErr::ProjectLspPolicy(key.to_owned()),
-        ));
-    }
     let file: ProjectFile = value.clone().try_into()?;
     Ok(RepoConfig {
         lsp_servers: file.lsp.map(|lsp| lsp.servers).unwrap_or_default(),

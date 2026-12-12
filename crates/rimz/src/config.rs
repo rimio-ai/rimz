@@ -95,7 +95,7 @@ pub use agents::{
 };
 pub(crate) use agents::{
     ProfileKey, ProfileReferrer, profile_key_claimed, qualify_profile_spec, repo_profile_key,
-    resolve_profile_name, retired_agents_key, split_profile_key,
+    resolve_profile_name, split_profile_key,
 };
 use animation::validate_glyph_cells;
 pub(crate) use animation::{

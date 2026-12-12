@@ -522,23 +522,6 @@ fn revoke_drops_record_and_returns_untrusted() {
 }
 
 #[test]
-fn project_layout_table_fails_naming_what_replaced_it() {
-    let dir = project_with("[[layout.initial_panes]]\nname = \"shell\"\ncommand = \"$SHELL\"\n");
-    let config = tempdir().expect("config root");
-    let err = status_with_roots(dir.path(), config.path()).expect_err("layout must fail");
-    let rendered = err.to_string();
-    assert!(rendered.contains("[layout]"), "{rendered}");
-    // Per-machine config has no `[layout]` either, so the fix must name the
-    // keys that took the table over rather than another file.
-    assert!(!rendered.contains("$RIMZ_HOME"), "{rendered}");
-    assert!(
-        rendered.contains("`placement` under `[agents]`"),
-        "{rendered}"
-    );
-    assert!(rendered.contains("teams/<name>.md"), "{rendered}");
-}
-
-#[test]
 fn grant_record_stores_canonical_surface_json() {
     let dir = project_with("[accounts]\nclaude = \"work\"\n");
     let config = tempdir().expect("config root");
@@ -2166,4 +2149,47 @@ fn removed_repo_keys_are_ignored_and_do_not_enter_hash() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn top_level_and_task_row_malformed_fields_never_fail_trust_read() {
+    let empty_hash = executable_surface_hash(&ProjectConfig::default());
+    for text in [
+        "[tiers]\nsenior = ['claude']\n",
+        "[models.codex]\nsol = 'gpt-6.1-sol'\n",
+        "[lsp]\nreserve-percent = 'bad'\nreserve-min = 5\nidle-timeout = 1\nrecycle-factor = 'no'\nrecycle-min = false\n",
+        "[[layout.initial_panes]]\nname = 'shell'\ncommand = '$SHELL'\n",
+        "[agents]\ngit-reminder = false\n",
+        "[agents]\nmax-launch-depth = 2\n",
+    ] {
+        let project = project_with(text);
+        let home = tempdir().unwrap();
+        let report = status_with_roots(project.path(), home.path())
+            .unwrap_or_else(|err| panic!("top-level key must load: {text}: {err}"));
+        assert_eq!(report.state, TrustState::Untrusted, "{text}");
+        assert_eq!(
+            report.current_hash.as_deref(),
+            Some(empty_hash.as_str()),
+            "{text}"
+        );
+    }
+
+    let clean_task = "[tasks.sync]\nargs = ['true']\ntimeout = '1m'\ncron = '0 * * * *'\n";
+    let clean_hash = executable_surface_hash(&toml::from_str::<ProjectConfig>(clean_task).unwrap());
+    let dirty_task = format!(
+        "{clean_task}root = 123\ndir = 9\nwait = 1\nwait-meta = 2\ndeadline = 'not-a-date'\n\
+         expires = 5\nwatch = 3\nloop-task = 4\nbooked-by = 'bad'\n"
+    );
+    let project = project_with(&dirty_task);
+    let home = tempdir().unwrap();
+    let report = status_with_roots(project.path(), home.path()).expect("malformed task state keys");
+    assert_eq!(report.current_hash.as_deref(), Some(clean_hash.as_str()));
+
+    let malformed_rows = project_with(
+        "[tasks]\nbad = 5\n[tasks.bad_cron]\ncron = 5\nmatch = 'nope'\nat = 9\nevery = 1\nsignal = 2\n\
+         [tasks.good]\nargs = ['true']\ntimeout = '1m'\ncron = '0 * * * *'\n",
+    );
+    let report =
+        status_with_roots(malformed_rows.path(), home.path()).expect("malformed task rows");
+    assert_eq!(report.state, TrustState::Untrusted);
 }

@@ -1059,7 +1059,7 @@ fn trust_status_shows_stale_field_diff() {
 }
 
 #[test]
-fn trust_rejects_project_layout_table_naming_what_replaced_it() {
+fn trust_loads_project_layout_table_without_failing() {
     let env = Env::new();
     env.write_config(
         &env.project_root,
@@ -1069,10 +1069,8 @@ fn trust_rejects_project_layout_table_naming_what_replaced_it() {
     env.rimz()
         .args(["trust", "status"])
         .assert()
-        .failure()
-        .stderr(contains("[layout]"))
-        .stderr(contains("`placement` under `[agents]`"))
-        .stderr(contains("teams/<name>.md"));
+        .success()
+        .stdout(contains("trust: untrusted"));
 }
 
 #[test]

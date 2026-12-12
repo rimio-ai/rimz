@@ -1395,12 +1395,59 @@ fn gc_keeps_loop_root_until_task_is_removed() {
         ),
     )
     .unwrap();
+    let project_config = env.project_root.join(".rimz/config.toml");
+    for name in ["good", "bad", "removed"] {
+        env.rimz()
+            .args([
+                "loop",
+                "add",
+                "--project",
+                name,
+                "--cron",
+                "0 * * * *",
+                "--",
+                "true",
+            ])
+            .assert()
+            .success();
+    }
+    std::fs::write(
+        &project_config,
+        "[tasks.good]\nargs = ['true']\ntimeout = '1m'\ncron = '0 * * * *'\n\n\
+         [tasks.bad]\nargs = ['true']\ntimeout = '1m'\n",
+    )
+    .unwrap();
+    env.rimz().args(["trust", "grant"]).assert().success();
+    let failures =
+        rimz::config::effective::project_task_failures(&env.project_root, &env.rimz_home());
+    assert!(failures.load_error.is_none());
+    assert!(failures.refused_rows.contains_key("bad"));
+    assert!(!failures.refused_rows.contains_key("good"));
     env.rimz()
         .arg("gc")
         .assert()
         .success()
         .stdout(contains("loop task nightly"));
     assert!(worktree.exists());
+    let records: rimz::harness::schedule::task_record::TaskRecords =
+        serde_json::from_slice(&std::fs::read(env.rimz_home().join("loops/tasks.json")).unwrap())
+            .unwrap();
+    assert!(
+        records
+            .named_in(&env.project_root, "good")
+            .is_some_and(|(_, record)| record.is_live()),
+        "loaded project task record stays live across gc"
+    );
+    assert!(
+        records
+            .named_in(&env.project_root, "bad")
+            .is_some_and(|(_, record)| record.is_live()),
+        "refused project task record stays live across gc"
+    );
+    assert!(
+        records.named_in(&env.project_root, "removed").is_none(),
+        "removed project task record is pruned by gc"
+    );
     env.rimz().args(["gc", "--unattended"]).assert().success();
     assert!(
         worktree.exists(),
@@ -1548,7 +1595,7 @@ fn gc_rejects_invalid_project_tasks_despite_another_rooms_broken_instances() {
     env.record(&env.project_root);
     let project_config = env.project_root.join(".rimz/config.toml");
     std::fs::create_dir_all(project_config.parent().unwrap()).unwrap();
-    std::fs::write(&project_config, "[tasks.bad]\nwatch = 'true'\n").unwrap();
+    std::fs::write(&project_config, "tasks = 'not-a-table'\n").unwrap();
     let other = env.home_root.join("other");
     env.record(&other);
     let instances = env
@@ -1562,7 +1609,7 @@ fn gc_rejects_invalid_project_tasks_despite_another_rooms_broken_instances() {
         .arg("gc")
         .assert()
         .failure()
-        .stderr(contains("invalid project tasks config"))
+        .stderr(contains("the file has a TOML error"))
         .stderr(contains(project_config.display().to_string()));
 }
 

@@ -1629,68 +1629,26 @@ fn trusted_repo_unknown_frontmatter_key_fails_definition() {
 }
 
 #[test]
-fn model_aliases_are_machine_only() {
-    for trusted in [false, true] {
-        let project = tempdir().unwrap();
-        let config = tempdir().unwrap();
-        write_project_config(&project, "[models.codex]\nsol = 'gpt-6.1-sol'");
-        if trusted {
-            crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
-        }
-        let result = load(&AgentsConfig::default(), project.path(), config.path());
-        assert!(result.is_err(), "project model aliases must be refused");
-        let error = result.err().unwrap().to_string();
-        assert!(
-            error.contains("project config cannot set [models]"),
-            "{error}"
-        );
-        assert!(error.contains("move it to ~/.rimz/config.toml"), "{error}");
-    }
-}
-
-#[test]
-fn model_tiers_are_machine_only() {
+fn model_aliases_and_tiers_in_project_are_ignored() {
     let profile: Profile =
         toml::from_str("agent = 'claude'\nmodel_tier = {tier = 'principal', fell_back = true}")
             .unwrap();
     assert!(profile.model_tier.is_none());
-    let project = tempdir().unwrap();
-    let config = tempdir().unwrap();
-    write_project_config(&project, "[tiers]");
-    assert!(matches!(
-        load(&AgentsConfig::default(), project.path(), config.path()),
-        Err(EffectiveConfigErr::ProjectTiers)
-    ));
-}
-
-#[test]
-fn retired_git_reminder_rejects_project_trust() {
-    let project = tempdir().unwrap();
-    let config = tempdir().unwrap();
-    write_project_config(&project, "[agents]\ngit-reminder = false\n");
-    match crate::trust::grant_with_roots(project.path(), config.path()) {
-        Err(crate::trust::TrustErr::RemovedProjectKey { detail, .. }) => {
-            assert!(detail.contains("env-reminder"));
-        }
-        other => panic!("expected RemovedProjectKey, got {other:?}"),
-    }
-}
-
-#[test]
-fn project_lsp_policy_is_machine_only() {
-    for field in [
-        "reserve-percent = 20",
-        "reserve-min = '2G'",
-        "idle-timeout = '1m'",
-        "recycle-factor = 1",
-        "recycle-min = '0'",
+    for text in [
+        "[models.codex]\nsol = 'gpt-6.1-sol'\n",
+        "[tiers]\nsenior = ['claude']\n",
+        "[agents]\ngit-reminder = false\n",
+        "[lsp]\nreserve-percent = 20\nreserve-min = '2G'\nidle-timeout = '1m'\nrecycle-factor = 1\nrecycle-min = '0'\n",
     ] {
-        let value = toml::from_str(&format!("[lsp]\n{field}")).unwrap();
-        let error = repo_config_from_value(&value)
-            .err()
-            .expect("reject project policy");
-        assert!(error.to_string().contains("project config cannot set lsp."));
-        assert!(error.to_string().contains("move it to ~/.rimz/config.toml"));
+        let project = tempdir().unwrap();
+        let config = tempdir().unwrap();
+        write_project_config(&project, text);
+        load(&AgentsConfig::default(), project.path(), config.path())
+            .unwrap_or_else(|err| panic!("untrusted {text}: {err}"));
+        crate::trust::grant_with_roots(project.path(), config.path())
+            .unwrap_or_else(|err| panic!("grant {text}: {err}"));
+        load(&AgentsConfig::default(), project.path(), config.path())
+            .unwrap_or_else(|err| panic!("trusted {text}: {err}"));
     }
 }
 
@@ -2190,55 +2148,35 @@ fn untrusted_project_tasks_stay_visible_with_state() {
 }
 
 #[test]
-fn project_tasks_reject_machine_local_fields() {
+fn project_tasks_ignore_machine_local_fields() {
     let cases = [
-        (
-            "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ndir = \"/tmp/linked\"\ncron = \"0 8 * * *\"\n",
-            "dir",
-        ),
-        (
-            "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\nroot = \"/tmp/other\"\ncron = \"0 8 * * *\"\n",
-            "root",
-        ),
-        (
-            "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\nwait = { kind = \"codex\", session = \"sess\", handle = \"@codex\" }\ncron = \"0 8 * * *\"\n",
-            "wait",
-        ),
-        (
-            "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ndeadline = \"2026-07-01T12:00:00Z\"\ncron = \"0 8 * * *\"\n",
-            "deadline",
-        ),
-        (
-            "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\nwhen = [\"team.stage=Done\"]\nrepeat = true\nexpires = \"2026-07-01T12:00:00Z\"\n",
-            "expires",
-        ),
-        (
-            "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\nsignal = \"ci.failed\"\nwait-meta = { armed_by = { kind = \"human\" }, armed_at = \"2026-07-01T12:00:00Z\" }\n",
-            "wait-meta",
-        ),
-        (
-            "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 8 * * *\"\nloop-task = \"other\"\n",
-            "loop-task",
-        ),
-        (
-            "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 8 * * *\"\nbooked-by = [{ kind = \"claude\", agent_id = \"launch_lead\" }]\n",
-            "booked-by",
-        ),
+        "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ndir = \"/tmp/linked\"\ncron = \"0 8 * * *\"\n",
+        "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\nroot = \"/tmp/other\"\ncron = \"0 8 * * *\"\n",
+        "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\nwait = { kind = \"codex\", session = \"sess\", handle = \"@codex\" }\ncron = \"0 8 * * *\"\n",
+        "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ndeadline = \"2026-07-01T12:00:00Z\"\ncron = \"0 8 * * *\"\n",
+        "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\nwhen = [\"team.stage=Done\"]\nrepeat = true\nexpires = \"2026-07-01T12:00:00Z\"\n",
+        "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 8 * * *\"\nwait-meta = { armed_by = { kind = \"human\" }, armed_at = \"2026-07-01T12:00:00Z\" }\n",
+        "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 8 * * *\"\nloop-task = \"other\"\n",
+        "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 8 * * *\"\nbooked-by = [{ kind = \"claude\", agent_id = \"launch_lead\" }]\n",
+        "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 8 * * *\"\nwatch = \"cargo test\"\n",
     ];
-    for (text, field) in cases {
+    for text in cases {
         let project = tempdir().expect("project");
         let config = tempdir().expect("config");
         write_project_config(&project, text);
 
-        let err = project_tasks(project.path(), config.path()).expect_err("invalid field");
-
-        assert!(matches!(
-            err,
-            EffectiveConfigErr::Tasks {
-                source: ProjectTasksErr::UnsupportedField { field: found, .. },
-                ..
-            } if found == field
-        ));
+        let loaded = load_project_tasks(project.path(), config.path()).expect("strip state field");
+        let task = &loaded.tasks.0["wait"];
+        assert_eq!(task.refused, None, "{text}");
+        assert_eq!(task.root, project.path(), "{text}");
+        assert!(task.dir.is_none(), "{text}");
+        assert!(task.wait.is_none(), "{text}");
+        assert!(task.wait_meta.is_none(), "{text}");
+        assert!(task.deadline.is_none(), "{text}");
+        assert!(task.expires.is_none(), "{text}");
+        assert!(task.watch.is_none(), "{text}");
+        assert!(task.loop_task.is_none(), "{text}");
+        assert!(task.booked_by.is_empty(), "{text}");
     }
 }
 
@@ -2251,15 +2189,12 @@ fn project_tasks_validate_schedule_shape() {
         "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"soon\"\n",
     );
 
-    let err = project_tasks(project.path(), config.path()).expect_err("invalid schedule");
-
-    assert!(matches!(
-        err,
-        EffectiveConfigErr::Tasks {
-            source: ProjectTasksErr::Schedule(crate::harness::schedule::ScheduleErr::BadCron { name, value }),
-            ..
-        } if name == "wait" && value == "soon"
-    ));
+    let loaded = load_project_tasks(project.path(), config.path()).expect("refused row loads");
+    let refused = loaded.tasks.0["wait"]
+        .refused
+        .as_ref()
+        .expect("bad cron refuses row");
+    assert!(refused.detail.contains("soon"), "{}", refused.detail);
 }
 
 #[test]
@@ -2272,22 +2207,17 @@ fn project_tasks_must_repeat() {
         let config = tempdir().expect("config");
         write_project_config(&project, text);
 
-        let err = project_tasks(project.path(), config.path()).expect_err("one-shot project task");
-
+        let loaded = load_project_tasks(project.path(), config.path()).expect("refused row loads");
+        let refused = loaded.tasks.0["wait"]
+            .refused
+            .as_ref()
+            .expect("one-shot refuses row");
         assert!(
-            matches!(
-                err,
-                EffectiveConfigErr::Tasks {
-                    source: ProjectTasksErr::MustRepeat { ref task },
-                    ..
-                } if task == "wait"
-            ),
-            "{text}: {err:?}"
-        );
-        let rendered = err.to_string();
-        assert!(
-            rendered.contains("a repository cannot delete its own one-shot row"),
-            "{text}: {rendered}"
+            refused
+                .detail
+                .contains("a repository cannot delete its own one-shot row"),
+            "{text}: {}",
+            refused.detail
         );
     }
 }
@@ -2359,50 +2289,52 @@ account = "work"
         Some("work")
     );
 
-    // Invalid schedule shapes still fail through `schedule::parse_trigger`.
     write_project_config(
         &project,
         "[tasks.bad]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 * * * *\"\nfor = \"30m\"\n",
     );
-    assert!(matches!(
-        project_tasks(project.path(), config.path()).expect_err("for without when"),
-        EffectiveConfigErr::Tasks {
-            source: ProjectTasksErr::Schedule(
-                crate::harness::schedule::ScheduleErr::ForWithoutWhen { .. }
-            ),
-            ..
-        }
-    ));
+    let loaded = load_project_tasks(project.path(), config.path()).expect("for without when");
+    assert!(
+        loaded.tasks.0["bad"]
+            .refused
+            .as_ref()
+            .expect("for without when refuses")
+            .detail
+            .contains("for")
+    );
 
     write_project_config(
         &project,
         "[tasks.bad]\nargs = [\"true\"]\ntimeout = \"1m\"\nwhen = [\"pr=open\"]\nrepeat = true\nfor = \"0s\"\n",
     );
-    assert!(matches!(
-        project_tasks(project.path(), config.path()).expect_err("zero hold"),
-        EffectiveConfigErr::Tasks {
-            source: ProjectTasksErr::Schedule(crate::harness::schedule::ScheduleErr::BadFor { .. }),
-            ..
-        }
-    ));
+    let loaded = load_project_tasks(project.path(), config.path()).expect("zero hold");
+    assert!(
+        loaded.tasks.0["bad"]
+            .refused
+            .as_ref()
+            .expect("zero hold refuses")
+            .detail
+            .contains("0s")
+    );
 
     write_project_config(
         &project,
         "[tasks.bad]\nargs = [\"true\"]\ntimeout = \"1m\"\nwhen = [\"window.5h.left>=40\"]\nrepeat = true\n",
     );
-    assert!(matches!(
-        project_tasks(project.path(), config.path()).expect_err("window without provider"),
-        EffectiveConfigErr::Tasks {
-            source: ProjectTasksErr::Schedule(
-                crate::harness::schedule::ScheduleErr::WindowWithoutProvider { .. }
-            ),
-            ..
-        }
-    ));
+    let loaded =
+        load_project_tasks(project.path(), config.path()).expect("window without provider");
+    assert!(
+        loaded.tasks.0["bad"]
+            .refused
+            .as_ref()
+            .expect("window without provider refuses")
+            .detail
+            .contains("provider")
+    );
 }
 
 #[test]
-fn project_tasks_refuse_signals_and_reject_machine_only_trigger_fields() {
+fn project_tasks_refuse_signals_and_ignore_watch() {
     let project = tempdir().expect("project");
     let config = tempdir().expect("config");
     write_project_config(
@@ -2424,14 +2356,10 @@ fn project_tasks_refuse_signals_and_reject_machine_only_trigger_fields() {
         &project,
         "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 * * * *\"\nwatch = \"cargo test\"\n",
     );
-    let err = project_tasks(project.path(), config.path()).expect_err("watch");
-    assert!(matches!(
-        err,
-        EffectiveConfigErr::Tasks {
-            source: ProjectTasksErr::UnsupportedField { field: "watch", .. },
-            ..
-        }
-    ));
+    let loaded = load_project_tasks(project.path(), config.path()).expect("watch stripped");
+    let task = &loaded.tasks.0["wait"];
+    assert_eq!(task.refused, None);
+    assert!(task.watch.is_none());
 }
 
 #[test]
@@ -8633,6 +8561,156 @@ fn repo_env_reminder_is_ignored_even_when_trusted() {
                 .env_reminder,
             machine_value,
             "machine={machine_value} raw={raw_value}"
+        );
+    }
+}
+
+#[test]
+fn machine_only_and_removed_top_level_keys_do_not_fail_effective_load() {
+    let text = "[tiers]\nsenior = ['claude']\n\
+                [models.codex]\nsol = 'gpt-6.1-sol'\n\
+                [lsp]\nreserve-percent = 20\nreserve-min = '2G'\nidle-timeout = '1m'\n\
+                recycle-factor = 1\nrecycle-min = '0'\n\
+                [[layout.initial_panes]]\ncommand = '$SHELL'\n\
+                [agents]\ngit-reminder = false\nmax-launch-depth = 2\n";
+    let project = tempdir().unwrap();
+    let config = tempdir().unwrap();
+    write_project_config(&project, text);
+    load(&AgentsConfig::default(), project.path(), config.path()).expect("untrusted load");
+    crate::trust::grant_with_roots(project.path(), config.path()).expect("grant");
+    load(&AgentsConfig::default(), project.path(), config.path()).expect("trusted load");
+}
+
+#[test]
+fn bad_project_task_rows_refuse_alone_and_strip_machine_state_keys() {
+    let project = tempdir().unwrap();
+    let config = tempdir().unwrap();
+    write_project_config(
+        &project,
+        r#"
+[tasks]
+non_table = 5
+
+[tasks.good]
+args = ["true"]
+timeout = "1m"
+cron = "0 * * * *"
+root = 123
+dir = 9
+wait = "bad"
+wait-meta = 2
+deadline = "not-a-date"
+expires = 5
+watch = 3
+loop-task = 4
+booked-by = "bad"
+
+[tasks."bad name"]
+args = ["true"]
+timeout = "1m"
+cron = "0 * * * *"
+
+[tasks.one_shot]
+args = ["true"]
+timeout = "1m"
+fire-at = "2030-01-01T00:00:00Z"
+
+[tasks.non_repeat_when]
+args = ["true"]
+timeout = "1m"
+when = ["pr=open"]
+
+[tasks.bad_cron]
+args = ["true"]
+timeout = "1m"
+cron = "soon"
+
+[tasks.for_without_when]
+args = ["true"]
+timeout = "1m"
+cron = "0 * * * *"
+for = "5m"
+
+[tasks.zero_hold]
+args = ["true"]
+timeout = "1m"
+when = ["pr=open"]
+repeat = true
+for = "0s"
+
+[tasks.window_no_provider]
+args = ["true"]
+timeout = "1m"
+when = ["window.5h.left>=40"]
+repeat = true
+
+[tasks.bad_cron_type]
+args = ["true"]
+timeout = "1m"
+cron = 5
+
+[tasks.no_timeout]
+args = ["true"]
+cron = "0 * * * *"
+
+[tasks.no_target]
+kind = "agent"
+cron = "0 * * * *"
+
+[tasks.shell_target]
+args = ["true"]
+timeout = "1m"
+target = "worker"
+cron = "0 * * * *"
+"#,
+    );
+
+    let loaded = load_project_tasks(project.path(), config.path()).expect("project tasks load");
+    let good = &loaded.tasks.0["good"];
+    assert_eq!(good.refused, None);
+    assert_eq!(good.root, project.path());
+    assert!(good.dir.is_none());
+    assert!(good.wait.is_none());
+    assert!(good.wait_meta.is_none());
+    assert!(good.deadline.is_none());
+    assert!(good.expires.is_none());
+    assert!(good.watch.is_none());
+    assert!(good.loop_task.is_none());
+    assert!(good.booked_by.is_empty());
+
+    for (name, needle) in [
+        ("non_table", "expected"),
+        ("bad name", "name"),
+        (
+            "one_shot",
+            "a repository cannot delete its own one-shot row",
+        ),
+        (
+            "non_repeat_when",
+            "a repository cannot delete its own one-shot row",
+        ),
+        ("bad_cron", "soon"),
+        ("for_without_when", "for"),
+        ("zero_hold", "0s"),
+        ("window_no_provider", "provider"),
+        ("bad_cron_type", "expected"),
+        ("no_timeout", "timeout"),
+        ("no_target", "target"),
+        ("shell_target", "target"),
+    ] {
+        let entry = loaded
+            .tasks
+            .0
+            .get(name)
+            .unwrap_or_else(|| panic!("missing task {name}"));
+        let refused = entry
+            .refused
+            .as_ref()
+            .unwrap_or_else(|| panic!("task {name} should be refused"));
+        assert!(
+            refused.detail.to_lowercase().contains(needle),
+            "task {name} detail {:?} missing {needle:?}",
+            refused.detail
         );
     }
 }
