@@ -19,6 +19,7 @@
 //! Categorical slots (`accent`/`cool`/`meta`) are never emitted bare — every
 //! such use names a component here, so intent is visible where color is used.
 
+use crate::store::snapshot::{WorktreeCi, WorktreeMarker};
 use ratatui::style::Color;
 
 use super::Palette;
@@ -381,6 +382,27 @@ impl Component {
 }
 
 impl Component {
+    pub(in crate::sidebar_pane::render) fn from_worktree_marker(marker: WorktreeMarker) -> Self {
+        match marker {
+            WorktreeMarker::Reconciling => Self::WorktreeReconciling,
+            WorktreeMarker::PrDequeued => Self::WorktreeCiFailing,
+            WorktreeMarker::PrConflict => Self::WorktreePrConflict,
+            WorktreeMarker::PrQueued | WorktreeMarker::PrOpen => Self::WorktreePrOpen,
+            WorktreeMarker::PrMerged | WorktreeMarker::TrunkMerged => Self::WorktreeMerged,
+            WorktreeMarker::PrClosed => Self::WorktreePrClosed,
+            WorktreeMarker::TrunkPristine => Self::WorktreePristine,
+            WorktreeMarker::TrunkDiverged => Self::BranchDelta,
+        }
+    }
+
+    pub(in crate::sidebar_pane::render) fn from_worktree_ci(ci: WorktreeCi) -> Self {
+        match ci {
+            WorktreeCi::Pending => Self::WorktreeCiPending,
+            WorktreeCi::Passing => Self::WorktreeCiPassing,
+            WorktreeCi::Failing => Self::WorktreeCiFailing,
+        }
+    }
+
     /// The one mapping from UI role to a resolved palette tone.
     pub(crate) fn resolve(self, palette: &Palette) -> Color {
         use Component::*;
@@ -389,34 +411,42 @@ impl Component {
                 palette.accent
             }
             LaneSpine | EntrySpine => palette.selection,
-            WorktreeHeader | BranchDelta | WorkflowState | StallWord | NotTrackedFix
-            | EntryAgentName => palette.body,
-            WorktreePristine | WindowSmall | StallSeparator | NoticeSeparator | BudgetSpent
-            | UploadTrack | EntryParkedBg | SubagentInert | LaunchedInert => palette.faint,
-            WorktreePrConflict | StallLeadActive | StallFigure | RoomModeMark | NoticeLead
-            | NoticeKeyFailed | NoticeUploadFailed | NoticeDrainerDown | NoticeDrainLag
-            | NoticePanesStale | NoticeUpdatesHeld | NoticeStartsHeld => palette.caution,
-            ProcMem | CacheRead | RemoteControl | WorktreeCiPassing | PipelinePassed
-            | LaunchedSuccess => palette.good,
-            WorktreeReconciling | Compaction | WorktreeCiPending | PipelineRevisited
-            | WorkflowParked | BookingFix => palette.warn,
-            WorktreePrBadge | WorktreePrOpen | StoreLabel | TokenTotal | ProcCpu | WindowLarge
-            | MessageQueued | CardUnloaded => palette.cool,
+            BranchDelta => WorktreeMarker::TrunkDiverged.tone(palette),
+            WorktreePristine => WorktreeMarker::TrunkPristine.tone(palette),
+            WorktreeMerged => WorktreeMarker::TrunkMerged.tone(palette),
+            WorktreeReconciling => WorktreeMarker::Reconciling.tone(palette),
+            WorktreePrOpen => WorktreeMarker::PrOpen.tone(palette),
+            WorktreePrClosed => WorktreeMarker::PrClosed.tone(palette),
+            WorktreePrConflict => WorktreeMarker::PrConflict.tone(palette),
+            WorktreeCiPassing => WorktreeCi::Passing.tone(palette),
+            WorktreeCiPending => WorktreeCi::Pending.tone(palette),
+            WorktreeCiFailing => WorktreeCi::Failing.tone(palette),
+            WorktreeHeader | WorkflowState | StallWord | NotTrackedFix | EntryAgentName => {
+                palette.body
+            }
+            WindowSmall | StallSeparator | NoticeSeparator | BudgetSpent | UploadTrack
+            | EntryParkedBg | SubagentInert | LaunchedInert => palette.faint,
+            StallLeadActive | StallFigure | RoomModeMark | NoticeLead | NoticeKeyFailed
+            | NoticeUploadFailed | NoticeDrainerDown | NoticeDrainLag | NoticePanesStale
+            | NoticeUpdatesHeld | NoticeStartsHeld => palette.caution,
+            ProcMem | CacheRead | RemoteControl | PipelinePassed | LaunchedSuccess => palette.good,
+            Compaction | PipelineRevisited | WorkflowParked | BookingFix => palette.warn,
+            WorktreePrBadge | StoreLabel | TokenTotal | ProcCpu | WindowLarge | MessageQueued
+            | CardUnloaded => palette.cool,
             TeamLabel | SubagentHeader | WaitHeader | BookedHeader | LaunchedHeader | ProcIo
             | CacheWrite | CompactionPoint | WorkflowBadge | EntryTeamName => palette.meta,
-            RemoteControlDown | WorktreePrClosed | WorktreeCiFailing | FooterAlarm
-            | LaunchedFailed => palette.alarm,
+            RemoteControlDown | FooterAlarm | LaunchedFailed => palette.alarm,
             Input => palette.expense,
             CacheExpired => palette.cache_expired,
             BudgetExhausted => palette.budget_exhausted,
             FastMode => palette.fast_mode(),
-            WorktreeRootLabel | WorktreeQualifier | WorktreeBranchName | WorktreeMerged
-            | InactiveChip | WindowMedium | RemoteControlOff | ContextCompacted
-            | WorkflowOpenSteps | StallLeadFading | StallFading | StallOverflow
-            | NoticeLeadQuiet | NoticeKeyRefused | NoticeSkipped | NoticeOverflow
-            | NotTrackedSuffix | NotTrackedTip | NeedsYouFilter | BookingWaiting | BookingEnded
-            | LaunchedEnded | LaunchedStarting | EntryLane | EntryTeamTag | EntryStage
-            | CardClosing | DelegationPager | DelegationDone | SubagentReopening => palette.muted,
+            WorktreeRootLabel | WorktreeQualifier | WorktreeBranchName | InactiveChip
+            | WindowMedium | RemoteControlOff | ContextCompacted | WorkflowOpenSteps
+            | StallLeadFading | StallFading | StallOverflow | NoticeLeadQuiet
+            | NoticeKeyRefused | NoticeSkipped | NoticeOverflow | NotTrackedSuffix
+            | NotTrackedTip | NeedsYouFilter | BookingWaiting | BookingEnded | LaunchedEnded
+            | LaunchedStarting | EntryLane | EntryTeamTag | EntryStage | CardClosing
+            | DelegationPager | DelegationDone | SubagentReopening => palette.muted,
         })
     }
 }

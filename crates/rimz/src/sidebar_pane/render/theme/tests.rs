@@ -724,3 +724,93 @@ fn unread_wash_is_a_lighter_tint_of_the_selection_blue() {
         "the wash stays in the scheme's cool-blue family: {wash:?}"
     );
 }
+
+#[test]
+fn worktree_marker_and_ci_components_resolve_to_shared_tone() {
+    use crate::store::snapshot::{WorktreeCi, WorktreeMarker};
+
+    let markers = [
+        WorktreeMarker::Reconciling,
+        WorktreeMarker::PrDequeued,
+        WorktreeMarker::PrConflict,
+        WorktreeMarker::PrQueued,
+        WorktreeMarker::PrOpen,
+        WorktreeMarker::PrMerged,
+        WorktreeMarker::PrClosed,
+        WorktreeMarker::TrunkMerged,
+        WorktreeMarker::TrunkPristine,
+        WorktreeMarker::TrunkDiverged,
+    ];
+    let cis = [
+        WorktreeCi::Pending,
+        WorktreeCi::Passing,
+        WorktreeCi::Failing,
+    ];
+    let custom = truecolor_theme(ThemeConfig {
+        body: Some(ThemeColor::Rgb(0x11, 0x22, 0x33)),
+        muted: Some(ThemeColor::Rgb(0x22, 0x33, 0x44)),
+        faint: Some(ThemeColor::Rgb(0x33, 0x44, 0x55)),
+        good: Some(ThemeColor::Rgb(0x44, 0x55, 0x66)),
+        warn: Some(ThemeColor::Rgb(0x55, 0x66, 0x77)),
+        caution: Some(ThemeColor::Rgb(0x66, 0x77, 0x88)),
+        alarm: Some(ThemeColor::Rgb(0x77, 0x88, 0x99)),
+        cool: Some(ThemeColor::Rgb(0x88, 0x99, 0xaa)),
+        ..ThemeConfig::default()
+    });
+    for theme in [Theme::fixed(false), truecolor_default(), custom] {
+        for marker in markers {
+            match marker {
+                WorktreeMarker::Reconciling
+                | WorktreeMarker::PrDequeued
+                | WorktreeMarker::PrConflict
+                | WorktreeMarker::PrQueued
+                | WorktreeMarker::PrOpen
+                | WorktreeMarker::PrMerged
+                | WorktreeMarker::PrClosed
+                | WorktreeMarker::TrunkMerged
+                | WorktreeMarker::TrunkPristine
+                | WorktreeMarker::TrunkDiverged => {}
+            }
+            let component = Component::from_worktree_marker(marker);
+            assert_eq!(
+                theme.component(component),
+                tone_color(marker.tone(&theme.palette)),
+                "{marker:?} -> {component:?}"
+            );
+        }
+        for ci in cis {
+            match ci {
+                WorktreeCi::Pending | WorktreeCi::Passing | WorktreeCi::Failing => {}
+            }
+            let component = Component::from_worktree_ci(ci);
+            assert_eq!(
+                theme.component(component),
+                tone_color(ci.tone(&theme.palette)),
+                "{ci:?} -> {component:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn default_animations_match_shared_status_head_tones() {
+    use crate::config::AnimationRole;
+
+    let custom = truecolor_theme(ThemeConfig {
+        good: Some(ThemeColor::Rgb(0x11, 0x44, 0x22)),
+        warn: Some(ThemeColor::Rgb(0x55, 0x44, 0x11)),
+        alarm: Some(ThemeColor::Rgb(0x66, 0x11, 0x22)),
+        cool: Some(ThemeColor::Rgb(0x11, 0x33, 0x66)),
+        meta: Some(ThemeColor::Rgb(0x44, 0x22, 0x66)),
+        ..ThemeConfig::default()
+    });
+    for theme in [Theme::fixed(false), truecolor_default(), custom] {
+        for &role in AnimationRole::ALL {
+            assert_eq!(
+                theme.animations.natural_color(role),
+                crate::theme::status_head_tone(role, &theme.palette).map(tone_color),
+                "{role:?}"
+            );
+        }
+    }
+}
