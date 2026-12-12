@@ -56,9 +56,7 @@ pub(super) fn normalize_stop(
     }
 }
 
-/// The `-w` name that maps back to `recorded` under `worktree`; `None` for the
-/// project root or any checkout whose path `-w <file_name>` does not reproduce.
-pub(super) fn worktree_name_for_path<'a>(
+fn worktree_name_for_path<'a>(
     workspace: &rimz::ResolvedWorkspace,
     worktree: &rimz::config::WorktreeConfig,
     recorded: &'a str,
@@ -73,17 +71,31 @@ pub(super) fn worktree_name_for_path<'a>(
         .then_some(name)
 }
 
-/// The `-w` name that `agents <team>.<role> --continue` maps back to this seat's
-/// recorded worktree; `None` for a project-root seat or a worktree whose path
-/// that name does not reproduce.
+pub(super) fn worktree_name_for_lane<'a>(
+    workspace: &rimz::ResolvedWorkspace,
+    worktree: &rimz::config::WorktreeConfig,
+    lane: Option<&'a rimz::ids::Lane>,
+    fallback_path: Option<&'a str>,
+) -> Option<&'a str> {
+    if let Some(lane) = lane {
+        let name = worktree_name_for_path(workspace, worktree, lane.path())?;
+        return lane
+            .name()
+            .is_none_or(|lane_name| lane_name.as_str() == name)
+            .then_some(name);
+    }
+    worktree_name_for_path(workspace, worktree, fallback_path?)
+}
+
 pub(in crate::cli) fn resume_worktree_name<'a>(
     workspace: &rimz::ResolvedWorkspace,
     agent: &'a AgentState,
 ) -> Option<&'a str> {
-    worktree_name_for_path(
+    worktree_name_for_lane(
         workspace,
         &crate::cli::machine_config().agents.worktree,
-        agent.lane_path()?,
+        agent.lane.as_ref(),
+        agent.lane_path(),
     )
 }
 

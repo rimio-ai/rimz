@@ -1426,20 +1426,18 @@ fn exit_hint_worktree_name<'a>(
     worktree: &rimz::config::WorktreeConfig,
     request: &'a rimz::harness::launch::ExecRequest,
 ) -> Option<&'a str> {
-    if let Some(lane) = request.identity.params.lane.as_ref() {
-        let name = super::stop::worktree_name_for_path(workspace, worktree, lane.path())?;
-        return lane
-            .name()
-            .is_none_or(|lane_name| lane_name.as_str() == name)
-            .then_some(name);
-    }
-    let recorded = request
+    let fallback = request
         .identity
         .params
         .checkout
         .as_deref()
-        .or(request.worktree_path.as_deref().and_then(Path::to_str))?;
-    super::stop::worktree_name_for_path(workspace, worktree, recorded)
+        .or(request.worktree_path.as_deref().and_then(Path::to_str));
+    super::stop::worktree_name_for_lane(
+        workspace,
+        worktree,
+        request.identity.params.lane.as_ref(),
+        fallback,
+    )
 }
 
 fn exit_hint(
