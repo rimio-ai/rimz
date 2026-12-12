@@ -13,151 +13,55 @@ use std::path::{Path, PathBuf};
 
 use super::catalog::{Capability, Purpose, TOOLS, Tool};
 
+macro_rules! built_in {
+    ($($path:literal),* $(,)?) => {
+        [$(($path, include_str!(concat!("tools/", $path))),)*]
+    };
+}
+
 /// Every built-in wording file, by its path relative to `tools/`.
-const BUILT_IN: [(&str, &str); 41] = [
-    ("instructions.md", include_str!("tools/instructions.md")),
-    ("guide.md", include_str!("tools/guide.md")),
-    ("tasks.md", include_str!("tools/tasks.md")),
-    ("join.md", include_str!("tools/join.md")),
-    ("stop.md", include_str!("tools/stop.md")),
-    (
-        "rimz-lsp/instructions.md",
-        include_str!("tools/rimz-lsp/instructions.md"),
-    ),
-    ("rimz-lsp/lsp.md", include_str!("tools/rimz-lsp/lsp.md")),
-    (
-        "rimz-shell/instructions.md",
-        include_str!("tools/rimz-shell/instructions.md"),
-    ),
-    (
-        "rimz-shell/shell.md",
-        include_str!("tools/rimz-shell/shell.md"),
-    ),
-    (
-        "rimz-watch/instructions.md",
-        include_str!("tools/rimz-watch/instructions.md"),
-    ),
-    (
-        "rimz-watch/watch.md",
-        include_str!("tools/rimz-watch/watch.md"),
-    ),
-    (
-        "guides/conditions.md",
-        include_str!("tools/guides/conditions.md"),
-    ),
-    (
-        "rimz-subagents/instructions.md",
-        include_str!("tools/rimz-subagents/instructions.md"),
-    ),
-    (
-        "rimz-subagents/subagent.md",
-        include_str!("tools/rimz-subagents/subagent.md"),
-    ),
-    (
-        "rimz-agents/instructions.md",
-        include_str!("tools/rimz-agents/instructions.md"),
-    ),
-    (
-        "rimz-agents/agent.md",
-        include_str!("tools/rimz-agents/agent.md"),
-    ),
-    (
-        "rimz-teams/instructions.md",
-        include_str!("tools/rimz-teams/instructions.md"),
-    ),
-    (
-        "rimz-teams/team.md",
-        include_str!("tools/rimz-teams/team.md"),
-    ),
-    (
-        "rimz-workflow/instructions.md",
-        include_str!("tools/rimz-workflow/instructions.md"),
-    ),
-    (
-        "rimz-workflow/workflow.md",
-        include_str!("tools/rimz-workflow/workflow.md"),
-    ),
-    (
-        "rimz-workflow/guides/steering.md",
-        include_str!("tools/rimz-workflow/guides/steering.md"),
-    ),
-    (
-        "rimz-workflow/guides/debugging.md",
-        include_str!("tools/rimz-workflow/guides/debugging.md"),
-    ),
-    (
-        "rimz-loop/instructions.md",
-        include_str!("tools/rimz-loop/instructions.md"),
-    ),
-    (
-        "rimz-loop/schedule.md",
-        include_str!("tools/rimz-loop/schedule.md"),
-    ),
-    (
-        "rimz-loop/guides/managing.md",
-        include_str!("tools/rimz-loop/guides/managing.md"),
-    ),
-    (
-        "rimz-message/instructions.md",
-        include_str!("tools/rimz-message/instructions.md"),
-    ),
-    (
-        "rimz-message/message.md",
-        include_str!("tools/rimz-message/message.md"),
-    ),
-    (
-        "rimz-ask/instructions.md",
-        include_str!("tools/rimz-ask/instructions.md"),
-    ),
-    ("rimz-ask/ask.md", include_str!("tools/rimz-ask/ask.md")),
-    (
-        "rimz-control/instructions.md",
-        include_str!("tools/rimz-control/instructions.md"),
-    ),
-    (
-        "rimz-control/self_stop.md",
-        include_str!("tools/rimz-control/self_stop.md"),
-    ),
-    (
-        "rimz-control/self_compact.md",
-        include_str!("tools/rimz-control/self_compact.md"),
-    ),
-    (
-        "rimz-control/self_molt.md",
-        include_str!("tools/rimz-control/self_molt.md"),
-    ),
-    (
-        "rimz-control/guides/fresh-eyes.md",
-        include_str!("tools/rimz-control/guides/fresh-eyes.md"),
-    ),
-    (
-        "rimz-notes/instructions.md",
-        include_str!("tools/rimz-notes/instructions.md"),
-    ),
-    (
-        "rimz-notes/notes.md",
-        include_str!("tools/rimz-notes/notes.md"),
-    ),
-    (
-        "rimz-blackboard/instructions.md",
-        include_str!("tools/rimz-blackboard/instructions.md"),
-    ),
-    (
-        "rimz-blackboard/blackboard_flip.md",
-        include_str!("tools/rimz-blackboard/blackboard_flip.md"),
-    ),
-    (
-        "rimz-blackboard/blackboard_record.md",
-        include_str!("tools/rimz-blackboard/blackboard_record.md"),
-    ),
-    (
-        "rimz-submit/instructions.md",
-        include_str!("tools/rimz-submit/instructions.md"),
-    ),
-    (
-        "rimz-submit/submit.md",
-        include_str!("tools/rimz-submit/submit.md"),
-    ),
+const BUILT_IN: [(&str, &str); 41] = built_in![
+    "instructions.md",
+    "guide.md",
+    "tasks.md",
+    "join.md",
+    "stop.md",
+    "rimz-lsp/instructions.md",
+    "rimz-lsp/lsp.md",
+    "rimz-shell/instructions.md",
+    "rimz-shell/shell.md",
+    "rimz-watch/instructions.md",
+    "rimz-watch/watch.md",
+    "guides/conditions.md",
+    "rimz-subagents/instructions.md",
+    "rimz-subagents/subagent.md",
+    "rimz-agents/instructions.md",
+    "rimz-agents/agent.md",
+    "rimz-teams/instructions.md",
+    "rimz-teams/team.md",
+    "rimz-workflow/instructions.md",
+    "rimz-workflow/workflow.md",
+    "rimz-workflow/guides/steering.md",
+    "rimz-workflow/guides/debugging.md",
+    "rimz-loop/instructions.md",
+    "rimz-loop/schedule.md",
+    "rimz-loop/guides/managing.md",
+    "rimz-message/instructions.md",
+    "rimz-message/message.md",
+    "rimz-ask/instructions.md",
+    "rimz-ask/ask.md",
+    "rimz-control/instructions.md",
+    "rimz-control/self_stop.md",
+    "rimz-control/self_compact.md",
+    "rimz-control/self_molt.md",
+    "rimz-control/guides/fresh-eyes.md",
+    "rimz-notes/instructions.md",
+    "rimz-notes/notes.md",
+    "rimz-blackboard/instructions.md",
+    "rimz-blackboard/blackboard_flip.md",
+    "rimz-blackboard/blackboard_record.md",
+    "rimz-submit/instructions.md",
+    "rimz-submit/submit.md",
 ];
 
 /// The conditions guide, which no group owns: `guide` serves it as `conditions` to a launch
@@ -185,6 +89,13 @@ pub struct Text {
 }
 
 impl Text {
+    fn built_in(text: &'static str) -> Self {
+        Self {
+            text: Cow::Borrowed(text.trim()),
+            path: None,
+        }
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -223,13 +134,7 @@ impl Wording {
     pub fn built_in() -> Self {
         let files = BUILT_IN
             .iter()
-            .map(|(path, text)| {
-                let text = Text {
-                    text: Cow::Borrowed(text.trim()),
-                    path: None,
-                };
-                (*path, text)
-            })
+            .map(|(path, text)| (*path, Text::built_in(text)))
             .collect();
         Self {
             files,
@@ -429,10 +334,14 @@ impl Wording {
     /// Serve the built-in text of `path` in place of the user's file, when
     /// it holds one, and warn why.
     fn revert(&mut self, path: &str, reason: &str) {
-        let Some((known, text)) = Self::built_in().files.remove_entry(path) else {
+        let Some(&(known, raw)) = BUILT_IN.iter().find(|(known, _)| *known == path) else {
             return;
         };
-        let Some(user) = self.files.insert(known, text).and_then(|user| user.path) else {
+        let Some(user) = self
+            .files
+            .insert(known, Text::built_in(raw))
+            .and_then(|user| user.path)
+        else {
             return;
         };
         self.reject(known, user, reason);
