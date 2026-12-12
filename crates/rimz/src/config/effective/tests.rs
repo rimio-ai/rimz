@@ -8720,3 +8720,110 @@ cron = "0 * * * *"
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn unreadable_repo_definition_file_keeps_home_and_sibling_profiles_working() {
+    use std::os::unix::fs::symlink;
+
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+
+    write_test_file(
+        home.path(),
+        "agents/local.md",
+        "---\ndescription: Local\nharness: codex\n---\nLocal.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/good.md",
+        "---\ndescription: Good\nharness: claude\n---\nGood.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/locked.md",
+        "---\ndescription: Locked\nharness: claude\n---\nLocked.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/traits/locked_trait.md",
+        "Locked trait.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/workflows/ship/workflow.js",
+        "export default () => 'ship';\n",
+    );
+
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+
+    let ship_dir = project.path().join(".rimz/workflows/ship");
+    let ship_script = ship_dir.join("workflow.js");
+    std::fs::remove_file(&ship_script).unwrap();
+    symlink("workflow.js", &ship_script).unwrap();
+
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+
+    let stale = load_with_roots(&machine, project.path(), home.path())
+        .expect("effective load must succeed with unreadable repo workflow while stale");
+    assert_eq!(stale.state, TrustState::Stale);
+    assert!(stale.profiles.0.contains_key("local"));
+    assert!(!stale.profiles.0.contains_key("~good"));
+    assert_eq!(stale.unreadable_repo_files().len(), 1);
+    assert!(
+        stale
+            .unreadable_repo_files()
+            .iter()
+            .any(|file| file.path == ship_dir && file.workflow.as_deref() == Some("ship"))
+    );
+
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let trusted = load_with_roots(&machine, project.path(), home.path())
+        .expect("effective load must succeed with unreadable repo workflow while trusted");
+    assert_eq!(trusted.state, TrustState::Trusted);
+    assert!(trusted.profiles.0.contains_key("local"));
+    assert!(trusted.profiles.0.contains_key("~good"));
+    assert_eq!(trusted.unreadable_repo_files().len(), 1);
+
+    let locked = project.path().join(".rimz/agents/locked.md");
+    let locked_trait = project.path().join(".rimz/traits/locked_trait.md");
+    let unreadable_definitions = BTreeMap::from([
+        (locked.clone(), "permission denied".to_owned()),
+        (locked_trait.clone(), "permission denied".to_owned()),
+    ]);
+    let config_path = project.path().join(".rimz/config.toml");
+    let empty_toml = std::collections::BTreeSet::new();
+    let resolved = crate::config::definitions::resolve_repo_definitions(
+        crate::config::definitions::RepoDefinitionsInput {
+            project_root: project.path(),
+            config_root: home.path(),
+            config_path: &config_path,
+            contexts: &machine.definition_contexts,
+            machine_subagent_profiles: &machine.subagents.profiles,
+            commands: &machine.agents.commands,
+            old_toml_agents: &empty_toml,
+            old_toml_subagents: &empty_toml,
+            old_toml_teams: &empty_toml,
+            unreadable_definitions: &unreadable_definitions,
+        },
+        |_| None,
+    );
+    assert!(resolved.agents.contains_key("~good"));
+    assert!(!resolved.agents.contains_key("~locked"));
+    let locked_detail = resolved
+        .failed_agents
+        .get("~locked")
+        .expect("unreadable repo profile must fail by name");
+    assert!(locked_detail.contains("locked.md"), "{locked_detail}");
+    assert!(
+        resolved.errors.iter().any(|err| err.path == locked),
+        "{:?}",
+        resolved.errors
+    );
+    assert!(
+        resolved.errors.iter().any(|err| err.path == locked_trait),
+        "{:?}",
+        resolved.errors
+    );
+}

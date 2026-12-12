@@ -900,3 +900,44 @@ fn collect_trust_carries_repo_definition_files() {
     assert_eq!(trust.state, trust::TrustState::Untrusted);
     assert_eq!(trust.definitions, vec!["agents/coder.md".to_owned()]);
 }
+
+#[cfg(unix)]
+#[test]
+fn collect_trust_reports_unreadable_repo_definition_and_workflow_files_across_trust_states() {
+    let dir = tempfile::tempdir().unwrap();
+    let ship_script = dir.path().join(".rimz/workflows/ship/workflow.js");
+    std::fs::create_dir_all(ship_script.parent().unwrap()).unwrap();
+    std::fs::write(&ship_script, "export default () => 'ship';\n").unwrap();
+
+    rimz::trust::grant(dir.path()).unwrap();
+
+    std::fs::remove_file(&ship_script).unwrap();
+    std::os::unix::fs::symlink("workflow.js", &ship_script).unwrap();
+
+    let ws = rimz::WorkspaceResolver::resolve(dir.path(), None).unwrap();
+
+    let assert_reported = |expected: trust::TrustState| {
+        let Probe::Ready(trust) = collect_trust(&ws) else {
+            panic!("expected Ready trust probe in {expected:?}");
+        };
+        assert_eq!(trust.state, expected);
+        assert_eq!(
+            trust
+                .workflow_definition_errors
+                .iter()
+                .filter(|err| {
+                    err.path == ".rimz/workflows/ship" && err.message.contains("ship")
+                })
+                .count(),
+            1,
+            "{expected:?}: {:?}",
+            trust.workflow_definition_errors
+        );
+    };
+
+    assert_reported(trust::TrustState::Stale);
+    rimz::trust::grant(dir.path()).unwrap();
+    assert_reported(trust::TrustState::Trusted);
+    rimz::trust::revoke(dir.path()).unwrap();
+    assert_reported(trust::TrustState::Untrusted);
+}

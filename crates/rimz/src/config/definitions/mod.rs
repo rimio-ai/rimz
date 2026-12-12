@@ -579,6 +579,13 @@ pub(crate) enum RepoDefinitionEntry {
         reason: String,
         symlink_target: PathBuf,
     },
+    Unreadable {
+        kind: crate::packs::ItemType,
+        is_file: bool,
+        path: PathBuf,
+        relative: String,
+        reason: String,
+    },
 }
 
 pub(crate) fn repo_dot_rimz(
@@ -694,11 +701,22 @@ pub(crate) fn repo_definition_files(
         crate::packs::ItemType::Traits,
     ] {
         let namespace = kind.as_str();
+        let unreadable_dir =
+            |path: PathBuf, error: std::io::Error| RepoDefinitionEntry::Unreadable {
+                kind,
+                is_file: false,
+                path,
+                relative: namespace.to_owned(),
+                reason: error.to_string(),
+            };
         let dir = dot_rimz.join(namespace);
         let dir_meta = match std::fs::symlink_metadata(&dir) {
             Ok(meta) => meta,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err((dir, error)),
+            Err(error) => {
+                listed.push(unreadable_dir(dir, error));
+                continue;
+            }
         };
         let target_dir = if dir_meta.file_type().is_symlink() {
             match contained_symlink(
@@ -707,12 +725,12 @@ pub(crate) fn repo_definition_files(
                 SymlinkTarget::Dir,
                 ".rimz/",
                 "repository definitions",
-            )? {
-                ContainedSymlink::Contained { target, .. } => target,
-                ContainedSymlink::Refused {
+            ) {
+                Ok(ContainedSymlink::Contained { target, .. }) => target,
+                Ok(ContainedSymlink::Refused {
                     link_target: symlink_target,
                     reason,
-                } => {
+                }) => {
                     listed.push(RepoDefinitionEntry::Refused {
                         kind,
                         is_file: false,
@@ -723,16 +741,38 @@ pub(crate) fn repo_definition_files(
                     });
                     continue;
                 }
+                Err((path, error)) => {
+                    listed.push(unreadable_dir(path, error));
+                    continue;
+                }
             }
         } else if dir_meta.file_type().is_dir() {
-            dir.canonicalize().map_err(|err| (dir.clone(), err))?
+            match dir.canonicalize() {
+                Ok(target) => target,
+                Err(error) => {
+                    listed.push(unreadable_dir(dir, error));
+                    continue;
+                }
+            }
         } else {
             continue;
         };
 
-        let entries = std::fs::read_dir(&target_dir).map_err(|err| (dir.clone(), err))?;
+        let entries = match std::fs::read_dir(&target_dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                listed.push(unreadable_dir(dir, error));
+                continue;
+            }
+        };
         for entry in entries {
-            let entry = entry.map_err(|err| (dir.clone(), err))?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    listed.push(unreadable_dir(dir.clone(), error));
+                    break;
+                }
+            };
             let file_name = entry.file_name();
             let path = dir.join(&file_name);
             if !path.extension().is_some_and(|extension| extension == "md")
@@ -740,8 +780,20 @@ pub(crate) fn repo_definition_files(
             {
                 continue;
             }
-            let file_type = entry.file_type().map_err(|err| (path.clone(), err))?;
             let relative = format!("{namespace}/{}", encode_path_component(&file_name));
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(error) => {
+                    listed.push(RepoDefinitionEntry::Unreadable {
+                        kind,
+                        is_file: true,
+                        path,
+                        relative,
+                        reason: error.to_string(),
+                    });
+                    continue;
+                }
+            };
             if file_type.is_file() {
                 listed.push(RepoDefinitionEntry::File {
                     kind,
@@ -757,11 +809,11 @@ pub(crate) fn repo_definition_files(
                     SymlinkTarget::File,
                     ".rimz/",
                     "repository definitions",
-                )? {
-                    ContainedSymlink::Contained {
+                ) {
+                    Ok(ContainedSymlink::Contained {
                         target: resolved,
                         link_target,
-                    } => {
+                    }) => {
                         listed.push(RepoDefinitionEntry::File {
                             kind,
                             path,
@@ -770,10 +822,10 @@ pub(crate) fn repo_definition_files(
                             symlink_target: Some(link_target),
                         });
                     }
-                    ContainedSymlink::Refused {
+                    Ok(ContainedSymlink::Refused {
                         link_target: symlink_target,
                         reason,
-                    } => {
+                    }) => {
                         listed.push(RepoDefinitionEntry::Refused {
                             kind,
                             is_file: true,
@@ -783,6 +835,15 @@ pub(crate) fn repo_definition_files(
                             symlink_target,
                         });
                     }
+                    Err((path, error)) => {
+                        listed.push(RepoDefinitionEntry::Unreadable {
+                            kind,
+                            is_file: true,
+                            path,
+                            relative,
+                            reason: error.to_string(),
+                        });
+                    }
                 }
             }
         }
@@ -790,7 +851,8 @@ pub(crate) fn repo_definition_files(
     fn sort_key(entry: &RepoDefinitionEntry) -> (&str, &Path) {
         match entry {
             RepoDefinitionEntry::File { relative, path, .. }
-            | RepoDefinitionEntry::Refused { relative, path, .. } => {
+            | RepoDefinitionEntry::Refused { relative, path, .. }
+            | RepoDefinitionEntry::Unreadable { relative, path, .. } => {
                 (relative.as_str(), path.as_path())
             }
         }
