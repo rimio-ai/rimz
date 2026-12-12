@@ -18383,7 +18383,7 @@ exit 0"#,
     assert_eq!(root_hints.len(), 1, "stderr={root_stderr}");
     assert!(
         root_hints[0].contains(
-            "resume with `rimz agents forge.coder --continue`, or start fresh with `rimz agents \
+            "resume with `rimz agents resume @root-coder`, or start fresh with `rimz agents \
              forge.coder`"
         ),
         "hint={:?}",

@@ -616,16 +616,11 @@ pub(super) fn reopen(globals: &GlobalFlags, session: Option<String>) -> Result<(
         return Ok(());
     };
     let entry = &entries[index];
-    let reopen = match entry.team.as_deref().zip(entry.role.as_deref()) {
-        Some((team, role)) => rimz::address::closed::Reopen::TeamSeat {
-            team: team.to_owned(),
-            role: role.to_owned(),
-            worktree: entry.worktree.clone(),
-        },
-        None => rimz::address::closed::Reopen::Session {
-            reference: format!("@{}", entry.agent_id),
-        },
-    };
+    let reopen = rimz::address::closed::Reopen::for_row(
+        &format!("@{}", entry.agent_id),
+        entry.team.as_deref().zip(entry.role.as_deref()),
+        entry.worktree.as_deref(),
+    );
     let mut command = Command::new(rimz::proc::rimz_exe());
     command
         .arg("--root")

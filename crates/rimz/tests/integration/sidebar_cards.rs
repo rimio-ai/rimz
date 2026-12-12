@@ -1369,6 +1369,26 @@ fn reopen_replays_team_seats_with_the_recorded_worktree() {
     assert_eq!(read_closed(&env), json!([]));
 }
 
+#[test]
+fn reopen_replays_room_checkout_team_seats_by_exact_session() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let mut team = entry("team");
+    team["team"] = json!("forge");
+    team["role"] = json!("reviewer");
+    write_closed(&env, &[team]);
+    let mut cmd = command(&env, &["reopen"]);
+    cmd.env("RIMZ_BIN", resume_shim(&env, false));
+    let output = cmd.output().unwrap();
+    assert_exit(&output, 0);
+    let args = std::fs::read_to_string(env.home_root.join("resume-args")).unwrap();
+    assert_eq!(
+        args.lines().skip(4).collect::<Vec<_>>(),
+        ["agents", "resume", "@team"]
+    );
+    assert_eq!(read_closed(&env), json!([]));
+}
+
 fn reopen_skips_unknown_liveness(owner: Option<rimz::pane::RuntimeOwnerKind>) {
     let env = Env::new();
     env.record(&env.project_root);

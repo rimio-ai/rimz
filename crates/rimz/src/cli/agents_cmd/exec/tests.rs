@@ -2280,6 +2280,7 @@ mod pane_exec {
     #[test]
     fn exit_hint_teaches_resume_for_a_redeemable_session() {
         let mut request = bare_exec_args();
+        request.identity.name = Some("bright-otter".into());
         request.identity.params.team = Some("forge".into());
         request.identity.params.role = Some("coder".into());
         let status = exit_status(0);
@@ -2287,8 +2288,8 @@ mod pane_exec {
         assert_eq!(
             message,
             format!(
-                "rimz: agent `codex` exited ({status}); resume with `rimz agents forge.coder \
-                 --continue`, or start fresh with `rimz agents forge.coder`\r\n"
+                "rimz: agent `codex` exited ({status}); resume with `rimz agents resume \
+                 @bright-otter`, or start fresh with `rimz agents forge.coder`\r\n"
             )
         );
 
@@ -2313,7 +2314,7 @@ mod pane_exec {
                 (
                     &request,
                     true,
-                    "fix it, then resume with `rimz agents forge.coder --continue`, or start \
+                    "fix it, then resume with `rimz agents resume @bright-otter`, or start \
                      fresh with `rimz agents forge.coder`",
                 ),
                 (&solo, false, "relaunch with `rimz agents codex`"),
