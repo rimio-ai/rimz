@@ -163,9 +163,12 @@ impl SidebarTarget {
             .step_by(5)
             .filter(|percent| estimate(*percent) >= MIN_ADJUSTABLE_WIDTH)
             .min_by_key(|percent| (estimate(*percent).abs_diff(target), *percent))
-            .unwrap_or_else(|| {
-                ((MIN_ADJUSTABLE_WIDTH - 1) * 100 / view_cols.get() + 1).div_ceil(5) * 5
-            });
+            .or_else(|| {
+                (5..=100)
+                    .step_by(5)
+                    .find(|percent| estimate(*percent) >= MIN_ADJUSTABLE_WIDTH)
+            })
+            .unwrap_or(100);
         // Positive view and percentage make the ceiling estimate nonzero.
         let cols = NonZeroU16::new(estimate(percent)).expect("positive Zellij step estimate");
         (percent, cols)
@@ -487,6 +490,46 @@ mod tests {
             }
             .zellij_step(Some(400), 50),
             (10, NonZeroU16::new(40).unwrap())
+        );
+    }
+
+    #[test]
+    fn zellij_step_stays_within_grid_and_view_for_narrow_viewports() {
+        let target = SidebarTarget {
+            share: WidthPermille::from_percent(25),
+            max_cols: NonZeroU16::new(64).unwrap(),
+            pinned: false,
+        };
+        let mut violations = Vec::new();
+        for view_cols in 1..=26 {
+            for max_percent in [10, 50, 90] {
+                let (percent, cols) = target.zellij_step(Some(view_cols), max_percent);
+                if percent == 0 || percent > 100 || percent % 5 != 0 || cols.get() > view_cols {
+                    violations.push((view_cols, max_percent, percent, cols.get()));
+                }
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "narrow viewports produced out-of-range Zellij steps: {violations:?}"
+        );
+        let boundaries: Vec<_> = [1, 20, 23, 24, 25, 26]
+            .into_iter()
+            .map(|view_cols| {
+                let (percent, cols) = target.zellij_step(Some(view_cols), 50);
+                (view_cols, percent, cols.get())
+            })
+            .collect();
+        assert_eq!(
+            boundaries,
+            vec![
+                (1, 100, 1),
+                (20, 100, 20),
+                (23, 100, 23),
+                (24, 100, 24),
+                (25, 95, 24),
+                (26, 90, 24),
+            ]
         );
     }
 
