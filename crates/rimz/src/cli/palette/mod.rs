@@ -54,7 +54,7 @@ use launch::{
     RunningLaunch, place_flag_text, same_path,
 };
 use model::{
-    Action, ChildOutcome, Effect, KeyOutcome, LaunchChildOutcome, PaletteState,
+    Action, ChildOutcome, Effect, KeyOutcome, LaunchChildOutcome, Notice, NoticeTone, PaletteState,
     RevalidationDecision, RevalidationTick, candidates_with_root, command_line,
 };
 use new_draft::{LaunchingSummary, PreviewEnv, PreviewRequest, PreviewWorker, has_extra_flag};
@@ -322,13 +322,35 @@ fn extract_prompt_and_target(args: &[String]) -> Option<(String, String)> {
     None
 }
 
+const PROMPT_HISTORY_DELETED_NOTICE: &str = "prompt history is off; deleted prompts.jsonl";
+
+fn purge_prompt_history_for_disabled() -> Option<Notice> {
+    match rimz::prompt_history::delete() {
+        Ok(true) => Some(Notice {
+            tone: NoticeTone::Muted,
+            text: PROMPT_HISTORY_DELETED_NOTICE.to_owned(),
+        }),
+        Ok(false) => None,
+        Err(error) => Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: format!("could not delete prompts.jsonl: {error}"),
+        }),
+    }
+}
+
+fn purge_prompt_history_if_disabled() -> Option<Notice> {
+    if rimz::prompt_history::is_enabled() {
+        return None;
+    }
+    purge_prompt_history_for_disabled()
+}
+
 fn record_prompt_history_if_succeeded(
     args: &[String],
     outcome: &LaunchChildOutcome,
-    enabled: bool,
     now: Timestamp,
 ) {
-    if !enabled || !matches!(outcome, LaunchChildOutcome::Success) {
+    if !matches!(outcome, LaunchChildOutcome::Success) {
         return;
     }
     let Some((target, prompt)) = extract_prompt_and_target(args) else {
@@ -566,18 +588,9 @@ impl LoopDriver {
                     *running_launch = None;
                     if should_record {
                         record_last_launch_if_succeeded(last_launch, &launched_args, &outcome);
-                        let prompt_history_enabled = state.launch_setup().map_or_else(
-                            || {
-                                MachineConfig::load_settings_lenient()
-                                    .palette
-                                    .prompt_history
-                            },
-                            |setup| setup.prompt_history_enabled,
-                        );
                         record_prompt_history_if_succeeded(
                             &launched_args,
                             &outcome,
-                            prompt_history_enabled,
                             Timestamp::now(),
                         );
                     }
@@ -653,6 +666,14 @@ impl LoopDriver {
     }
 }
 
+fn open_palette_state(mode: Mode, opener: Option<PaneId>, session_name: &str) -> PaletteState {
+    let mut state = PaletteState::new(mode, opener, session_name);
+    if let Some(notice) = purge_prompt_history_if_disabled() {
+        state.set_prompt_history_notice(notice);
+    }
+    state
+}
+
 fn run_terminal(
     ctx: &Ctx,
     mode: Mode,
@@ -680,7 +701,7 @@ fn run_terminal(
         && matches!(theme_config.effective_theme_mode(), ThemeMode::Auto)
         && rimz::tui::truecolor();
     let theme = PaletteTheme::resolve(&theme_config, truecolor, no_color);
-    let mut state = PaletteState::new(mode, opener, &ctx.workspace.session_name);
+    let mut state = open_palette_state(mode, opener, &ctx.workspace.session_name);
     let last_launch = ctx.runtime().palette_last_launch_path();
     let mut running_launch: Option<RunningLaunch> = None;
     let mut running_explain: Option<RunningExplain> = None;
@@ -1119,11 +1140,10 @@ fn launch_setup(
                 })
                 .collect()
         });
-    let (prompt_history, prompt_history_deleted_notice) = if machine.palette.prompt_history {
-        (rimz::prompt_history::load().unwrap_or_default(), false)
+    let (prompt_history, prompt_history_notice) = if machine.palette.prompt_history {
+        (rimz::prompt_history::load().unwrap_or_default(), None)
     } else {
-        let deleted = matches!(rimz::prompt_history::delete(), Ok(true));
-        (Vec::new(), deleted)
+        (Vec::new(), purge_prompt_history_for_disabled())
     };
     let editor_name = rimz::tui::editor::display_name();
     let use_zellij_editor_chord =
@@ -1138,7 +1158,7 @@ fn launch_setup(
         resolved_efforts,
         prompt_history_enabled: machine.palette.prompt_history,
         prompt_history,
-        prompt_history_deleted_notice,
+        prompt_history_notice,
         editor_name,
         use_zellij_editor_chord,
         now,

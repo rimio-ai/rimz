@@ -817,10 +817,14 @@ impl MachineConfig {
             .map(|loop_| loop_.unwrap_or_default())
     }
 
-    /// Load only the `[palette]` section from an explicit core `config.toml` path,
-    /// sharing the core memo.
     pub(crate) fn load_palette_from(path: &Path) -> PaletteConfig {
-        read_core_lenient(path).palette.clone()
+        recover_parsed(
+            path,
+            parse_core_text_collecting,
+            &mut ConfigNotices::default(),
+        )
+        .value
+        .palette
     }
 
     /// Load memoized per-machine config for a runtime entry point. Unlike [`Self::load`],

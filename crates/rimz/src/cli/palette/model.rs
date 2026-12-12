@@ -1357,7 +1357,7 @@ pub(super) struct PaletteState {
     pub(super) input_mode: InputMode,
     pub(super) notice: Option<Notice>,
     history_load_notice: Option<String>,
-    prompt_history_deleted_notice: Option<String>,
+    prompt_history_notice: Option<Notice>,
     pub(super) closed: bool,
     pub(super) field: Option<ActiveField>,
     takeover: Option<BodyTakeover>,
@@ -1397,7 +1397,7 @@ impl PaletteState {
             input_mode: InputMode::Typing,
             notice: None,
             history_load_notice: None,
-            prompt_history_deleted_notice: None,
+            prompt_history_notice: None,
             closed: false,
             field: None,
             takeover: None,
@@ -2182,16 +2182,22 @@ impl PaletteState {
         });
         self.notice = None;
         self.history_load_notice = None;
-        self.prompt_history_deleted_notice = None;
+        self.prompt_history_notice = None;
         self.closed = false;
     }
 
     fn clear_transient_notice(&mut self, in_new: bool) {
         self.new_warning_ack = None;
-        if self.notice.take().is_none() && in_new {
-            self.history_load_notice = None;
-            self.prompt_history_deleted_notice = None;
+        if self.notice.take().is_none() {
+            if in_new && self.history_load_notice.take().is_some() {
+                return;
+            }
+            self.prompt_history_notice = None;
         }
+    }
+
+    pub(super) fn set_prompt_history_notice(&mut self, notice: Notice) {
+        self.prompt_history_notice = Some(notice);
     }
 
     pub(super) fn tick_launch(&mut self, elapsed: Duration, frame: usize) -> bool {
@@ -2224,7 +2230,7 @@ impl PaletteState {
                     text: LaunchAskState::ABORTED_NOTICE.to_owned(),
                 });
                 self.history_load_notice = None;
-                self.prompt_history_deleted_notice = None;
+                self.prompt_history_notice = None;
                 self.closed = false;
             }
             LaunchChildOutcome::Refused { refusal } => {
@@ -2234,7 +2240,7 @@ impl PaletteState {
                 )));
                 self.notice = None;
                 self.history_load_notice = None;
-                self.prompt_history_deleted_notice = None;
+                self.prompt_history_notice = None;
                 self.closed = false;
             }
             LaunchChildOutcome::Failed { exit_code, stderr } => {
@@ -2250,7 +2256,7 @@ impl PaletteState {
                 });
                 self.notice = None;
                 self.history_load_notice = None;
-                self.prompt_history_deleted_notice = None;
+                self.prompt_history_notice = None;
                 self.closed = false;
             }
             LaunchChildOutcome::SpawnError(err) => {
@@ -2269,7 +2275,7 @@ impl PaletteState {
                 });
                 self.notice = None;
                 self.history_load_notice = None;
-                self.prompt_history_deleted_notice = None;
+                self.prompt_history_notice = None;
                 self.closed = false;
             }
             LaunchChildOutcome::ContinueStartedFresh { fresh_starts } => {
@@ -2284,7 +2290,7 @@ impl PaletteState {
                 });
                 self.notice = None;
                 self.history_load_notice = None;
-                self.prompt_history_deleted_notice = None;
+                self.prompt_history_notice = None;
                 self.closed = false;
             }
             LaunchChildOutcome::ContinueAbortedAfterFresh { fresh_starts } => {
@@ -2299,7 +2305,7 @@ impl PaletteState {
                 });
                 self.notice = None;
                 self.history_load_notice = None;
-                self.prompt_history_deleted_notice = None;
+                self.prompt_history_notice = None;
                 self.closed = false;
             }
             LaunchChildOutcome::ContinueSeatFailed {
@@ -2353,7 +2359,7 @@ impl PaletteState {
                 });
                 self.notice = None;
                 self.history_load_notice = None;
-                self.prompt_history_deleted_notice = None;
+                self.prompt_history_notice = None;
                 self.closed = false;
             }
         }
@@ -2550,13 +2556,14 @@ impl PaletteState {
         let load_notice = launch
             .ready()
             .and_then(|setup| setup.history.load_notice.clone());
-        let deleted_notice = launch
+        let prompt_history_notice = launch
             .ready()
-            .filter(|setup| setup.prompt_history_deleted_notice)
-            .map(|_| "prompt history is off; deleted prompts.jsonl".to_owned());
+            .and_then(|setup| setup.prompt_history_notice.clone());
         self.launch = launch;
         self.history_load_notice = load_notice;
-        self.prompt_history_deleted_notice = deleted_notice;
+        if let Some(notice) = prompt_history_notice {
+            self.prompt_history_notice = Some(notice);
+        }
         self.preview_trigger = PreviewTrigger::ListSelection;
         if self.mode() == Mode::New {
             self.selected = if matches!(self.launch, LaunchDataState::Ready(_))
@@ -3799,7 +3806,7 @@ impl PaletteState {
         outcome: Result<rimz::tui::editor::EditOutcome, rimz::tui::editor::EditorErr>,
     ) {
         self.history_load_notice = None;
-        self.prompt_history_deleted_notice = None;
+        self.prompt_history_notice = None;
         match outcome {
             Ok(rimz::tui::editor::EditOutcome::Edited { editor, text }) => {
                 let Some(ed) = self.prompt_editor_mut() else {
@@ -4184,7 +4191,7 @@ impl PaletteState {
             text: LaunchAskState::ABORTED_NOTICE.to_owned(),
         });
         self.history_load_notice = None;
-        self.prompt_history_deleted_notice = None;
+        self.prompt_history_notice = None;
         KeyOutcome::AnswerLaunch(false)
     }
 
@@ -5166,14 +5173,10 @@ impl PaletteState {
                 text: text.clone(),
             });
         }
-        if self.mode() == Mode::New
-            && matches!(self.launch_exec, LaunchExecState::Idle)
-            && let Some(text) = &self.prompt_history_deleted_notice
+        if matches!(self.launch_exec, LaunchExecState::Idle)
+            && let Some(notice) = &self.prompt_history_notice
         {
-            return Some(Notice {
-                tone: NoticeTone::Muted,
-                text: text.clone(),
-            });
+            return Some(notice.clone());
         }
         if self.mode() == Mode::New
             && let Some(warning) = draft.and_then(|view| view.warning.as_ref())

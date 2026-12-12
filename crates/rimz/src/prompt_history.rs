@@ -58,6 +58,14 @@ pub enum PromptHistoryErr {
     },
 }
 
+pub fn is_enabled() -> bool {
+    is_enabled_under(&paths::rimz_home())
+}
+
+pub fn is_enabled_under(home: &Path) -> bool {
+    crate::config::MachineConfig::load_palette_from(&home.join("config.toml")).prompt_history
+}
+
 pub fn load() -> Result<Vec<PromptEntry>, PromptHistoryErr> {
     load_under(&paths::rimz_home())
 }
@@ -78,10 +86,13 @@ pub fn record_under(
     to: &str,
     now: Timestamp,
 ) -> Result<bool, PromptHistoryErr> {
-    if text.is_empty() || text.len() > MAX_PROMPT_BYTES {
+    if text.is_empty() || text.len() > MAX_PROMPT_BYTES || !is_enabled_under(home) {
         return Ok(false);
     }
     mutate_under(home, |entries| {
+        if !is_enabled_under(home) {
+            return (false, false);
+        }
         entries.retain(|entry| entry.text != text);
         entries.push(PromptEntry {
             at: now,

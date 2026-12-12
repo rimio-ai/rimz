@@ -183,7 +183,7 @@ fn setup() -> LaunchSetup {
         resolved_efforts: std::collections::HashMap::new(),
         prompt_history_enabled: true,
         prompt_history: Vec::new(),
-        prompt_history_deleted_notice: false,
+        prompt_history_notice: None,
         editor_name: "nvim".to_owned(),
         use_zellij_editor_chord: false,
         now: Some(fixtures::fixture_now()),
@@ -5436,7 +5436,7 @@ fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteS
         resolved_efforts: std::collections::HashMap::new(),
         prompt_history_enabled: true,
         prompt_history: Vec::new(),
-        prompt_history_deleted_notice: false,
+        prompt_history_notice: None,
         editor_name: "nvim".to_owned(),
         use_zellij_editor_chord: false,
         now: Some(fixtures::fixture_now()),
@@ -7613,7 +7613,7 @@ fn exact_profile_filter_ranks_above_fuzzy_recent_and_renders_in_order() {
         resolved_efforts: std::collections::HashMap::new(),
         prompt_history_enabled: true,
         prompt_history: Vec::new(),
-        prompt_history_deleted_notice: false,
+        prompt_history_notice: None,
         editor_name: "nvim".to_owned(),
         use_zellij_editor_chord: false,
         now: Some(now),
@@ -7988,7 +7988,7 @@ fn foreign_model_on_keeping_runtime_uses_profile_fast_support() {
         resolved_efforts: std::collections::HashMap::new(),
         prompt_history_enabled: true,
         prompt_history: Vec::new(),
-        prompt_history_deleted_notice: false,
+        prompt_history_notice: None,
         editor_name: "nvim".to_owned(),
         use_zellij_editor_chord: false,
         now: Some(now),
@@ -11051,7 +11051,7 @@ fn picker_choices_across_row_kinds_and_draft_states_parse_ready_and_preview_ok()
             resolved_efforts: std::collections::HashMap::new(),
             prompt_history_enabled: true,
             prompt_history: Vec::new(),
-            prompt_history_deleted_notice: false,
+            prompt_history_notice: None,
             editor_name: "nvim".to_owned(),
             use_zellij_editor_chord: false,
             now: Some(fixtures::fixture_now()),
@@ -16226,23 +16226,24 @@ fn prompt_history_records_only_on_exit_zero_and_respects_off_switch() {
     .map(str::to_owned)
     .collect();
 
-    record_prompt_history_if_succeeded(&args, &LaunchChildOutcome::Declined, true, now);
+    record_prompt_history_if_succeeded(&args, &LaunchChildOutcome::Declined, now);
     record_prompt_history_if_succeeded(
         &args,
         &LaunchChildOutcome::Failed {
             exit_code: Some(1),
             stderr: "boom".to_owned(),
         },
-        true,
         now,
     );
     record_prompt_history_if_succeeded(
         &args,
         &LaunchChildOutcome::SpawnError("enoent".to_owned()),
-        true,
         now,
     );
-    record_prompt_history_if_succeeded(&args, &LaunchChildOutcome::Success, false, now);
+    let config_path = rimz::disk::paths::rimz_home().join("config.toml");
+    std::fs::write(&config_path, "[palette]\nprompt_history = false\n").unwrap();
+    record_prompt_history_if_succeeded(&args, &LaunchChildOutcome::Success, now);
+    std::fs::remove_file(&config_path).unwrap();
     assert!(
         rimz::prompt_history::load().unwrap().is_empty(),
         "declined, failed, spawn-error, and disabled launches must record nothing"
@@ -16252,7 +16253,7 @@ fn prompt_history_records_only_on_exit_zero_and_respects_off_switch() {
         .into_iter()
         .map(str::to_owned)
         .collect();
-    record_prompt_history_if_succeeded(&no_prompt, &LaunchChildOutcome::Success, true, now);
+    record_prompt_history_if_succeeded(&no_prompt, &LaunchChildOutcome::Success, now);
     assert!(rimz::prompt_history::load().unwrap().is_empty());
 
     let huge = "x".repeat(rimz::prompt_history::MAX_PROMPT_BYTES + 1);
@@ -16263,15 +16264,15 @@ fn prompt_history_records_only_on_exit_zero_and_respects_off_switch() {
         "--prompt".to_owned(),
         huge,
     ];
-    record_prompt_history_if_succeeded(&huge_args, &LaunchChildOutcome::Success, true, now);
+    record_prompt_history_if_succeeded(&huge_args, &LaunchChildOutcome::Success, now);
     assert!(
         rimz::prompt_history::load().unwrap().is_empty(),
         "prompts over 64 KiB must not be recorded"
     );
 
-    record_prompt_history_if_succeeded(&args, &LaunchChildOutcome::Success, true, now);
+    record_prompt_history_if_succeeded(&args, &LaunchChildOutcome::Success, now);
     let later = now.checked_add(jiff::SignedDuration::from_mins(5)).unwrap();
-    record_prompt_history_if_succeeded(&args, &LaunchChildOutcome::Success, true, later);
+    record_prompt_history_if_succeeded(&args, &LaunchChildOutcome::Success, later);
     let entries = rimz::prompt_history::load().unwrap();
     assert_eq!(entries.len(), 1, "repeat must dedupe to one entry");
     assert_eq!(entries[0].to, "brainstormer");
@@ -16318,7 +16319,7 @@ fn prompt_history_off_switch_deletes_file_once_and_reads_nothing() {
         Some(now),
     );
     assert!(loaded.prompt_history_enabled);
-    assert!(!loaded.prompt_history_deleted_notice);
+    assert!(loaded.prompt_history_notice.is_none());
     assert_eq!(loaded.prompt_history.len(), 1);
     assert_eq!(loaded.prompt_history[0].text, "sensitive task");
 
@@ -16336,7 +16337,13 @@ fn prompt_history_off_switch_deletes_file_once_and_reads_nothing() {
     assert!(!path.exists(), "off switch must delete prompts.jsonl");
     assert!(!first_off.prompt_history_enabled);
     assert!(first_off.prompt_history.is_empty());
-    assert!(first_off.prompt_history_deleted_notice);
+    assert_eq!(
+        first_off.prompt_history_notice,
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "prompt history is off; deleted prompts.jsonl".to_owned(),
+        })
+    );
     let state = launch_state(first_off, None);
     let notice = state.active_notice().expect("deleted notice on first open");
     assert_eq!(notice.tone, NoticeTone::Muted);
@@ -16351,12 +16358,147 @@ fn prompt_history_off_switch_deletes_file_once_and_reads_nothing() {
         MuxName::Tmux,
         Some(now),
     );
-    assert!(!second_off.prompt_history_deleted_notice);
+    assert!(second_off.prompt_history_notice.is_none());
     assert!(second_off.prompt_history.is_empty());
     let second_state = launch_state(second_off, None);
     assert!(
         second_state.active_notice().is_none(),
         "second open with file already gone must show no notice"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn prompt_history_off_switch_deletes_at_open_in_every_mode_surfaces_errors_and_rechecks_on_record()
+{
+    const CASE_ENV: &str = "RIMZ_TEST_PROMPT_HISTORY_OPEN_ALL_MODES";
+    let test_name = concat!(
+        module_path!(),
+        "::prompt_history_off_switch_deletes_at_open_in_every_mode_surfaces_errors_and_rechecks_on_record"
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    let rimz_home = rimz::disk::paths::rimz_home();
+    let config_path = rimz_home.join("config.toml");
+    let path = rimz::disk::paths::prompt_history_path_under(&rimz_home);
+    let dir = path.parent().expect("history parent");
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(&config_path, "[palette]\nprompt_history = false\n").unwrap();
+
+    for mode in [Mode::Cards, Mode::Commands, Mode::Worktrees, Mode::New] {
+        std::fs::write(&path, "{\"at\":100,\"text\":\"secret\",\"to\":\"coder\"}\n").unwrap();
+        let mut opened = open_palette_state(mode, None, "room");
+        assert!(
+            !path.exists(),
+            "mode {mode:?}: opening palette with prompt_history = false must delete prompts.jsonl"
+        );
+        let notice = opened
+            .active_notice()
+            .unwrap_or_else(|| panic!("mode {mode:?}: expected deletion notice"));
+        assert_eq!(notice.tone, NoticeTone::Muted);
+        assert_eq!(notice.text, "prompt history is off; deleted prompts.jsonl");
+
+        opened.handle_key(KeyCode::Char('x'), KeyModifiers::NONE, 10);
+        assert!(
+            opened.active_notice().is_none(),
+            "mode {mode:?}: deletion notice must clear on edit"
+        );
+
+        let second = open_palette_state(mode, None, "room");
+        assert!(
+            second.active_notice().is_none(),
+            "mode {mode:?}: second open with file already gone must show no notice"
+        );
+    }
+
+    std::fs::create_dir(&path).unwrap();
+    let err_state = open_palette_state(Mode::Cards, None, "room");
+    let err_notice = err_state
+        .active_notice()
+        .expect("delete error must surface as a notice at open");
+    assert_eq!(err_notice.tone, NoticeTone::Alarm);
+    assert!(
+        err_notice.text.contains("could not delete prompts.jsonl"),
+        "unexpected delete error notice: {}",
+        err_notice.text
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace_id = rimz::ids::WorkspaceId::from_project_root(tmp.path());
+    let runtime = rimz::RuntimePaths::under(workspace_id.clone(), tmp.path()).unwrap();
+    let state_paths = rimz::StatePaths::under(workspace_id, tmp.path()).unwrap();
+    let sources = rimz::config::AgentSpecSources::default();
+    let now = fixtures::fixture_now();
+    let mut disabled_cfg = MachineConfig::default();
+    disabled_cfg.palette.prompt_history = false;
+    let err_setup = launch_setup(
+        &disabled_cfg,
+        &sources,
+        tmp.path(),
+        &runtime,
+        &state_paths,
+        MuxName::Tmux,
+        Some(now),
+    );
+    let err_launch_state = launch_state(err_setup, None);
+    let setup_err_notice = err_launch_state
+        .active_notice()
+        .expect("launch_setup delete error must surface as a notice");
+    assert_eq!(setup_err_notice.tone, NoticeTone::Alarm);
+    assert!(
+        setup_err_notice
+            .text
+            .contains("could not delete prompts.jsonl"),
+        "unexpected launch_setup delete error notice: {}",
+        setup_err_notice.text
+    );
+    std::fs::remove_dir(&path).unwrap();
+
+    std::fs::write(&config_path, "[palette]\nprompt_history = true\n").unwrap();
+    let enabled_cfg = MachineConfig::default();
+    let cached_enabled = launch_setup(
+        &enabled_cfg,
+        &sources,
+        tmp.path(),
+        &runtime,
+        &state_paths,
+        MuxName::Tmux,
+        Some(now),
+    );
+    assert!(cached_enabled.prompt_history_enabled);
+    let mut already_open = launch_state(cached_enabled, None);
+    let args: Vec<String> = [
+        "agents",
+        "launch",
+        "brainstormer",
+        "--prompt",
+        "must not be written after off",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    std::fs::write(&config_path, "[palette]\nprompt_history = false\n").unwrap();
+    let last_launch = tmp.path().join("last-launch.json");
+    let mut driver = LoopDriver::new(false, Instant::now());
+    let mut running =
+        Some(RunningLaunch::spawn_command(Command::new("true"), args).expect("spawn true launch"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while running.is_some() {
+        assert!(Instant::now() < deadline, "launch child did not exit");
+        driver.poll_launch(&mut running, &last_launch, &mut already_open);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        !path.exists(),
+        "already-open palette must recheck prompt_history and not write prompts.jsonl after config flipped to false"
     );
 }
 
