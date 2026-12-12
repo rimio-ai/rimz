@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+use rimz::address::closed::{ClosedAgent, ClosedBlock, ClosedClock};
 use rimz::address::{
     AddressContext, ChannelOrigin, addressable_agents, agent_handle, resolve_many,
 };
@@ -61,10 +62,122 @@ use super::prompt_editor::{
 #[cfg(test)]
 pub(super) use super::score::fuzzy_score;
 use super::score::{
-    CardField, ProfileField, RecentField, TeamField, fuzzy_match, score_card, score_profile,
-    score_recent, score_team, score_worktree_scope,
+    CardField, ClosedField, ProfileField, RecentField, TeamField, fuzzy_match, score_card,
+    score_closed, score_profile, score_recent, score_team, score_worktree_scope,
 };
 use super::ui::ScrollState;
+
+pub(super) const CLOSED_EMPTY_QUERY_CAP: usize = 10;
+pub(super) const CLOSED_WINDOW: Duration = Duration::from_secs(7 * 24 * 3600);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ClosedMute {
+    WorktreeGone,
+    BlockedOther,
+    NoSession,
+}
+
+impl ClosedMute {
+    pub(super) const fn footer_hint(self) -> &'static str {
+        match self {
+            Self::WorktreeGone => "worktree gone",
+            Self::BlockedOther => "cannot be reopened",
+            Self::NoSession => "no resumable session",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ClosedRow {
+    pub(super) agent: ClosedAgent,
+    pub(super) session_backed: bool,
+}
+
+impl ClosedRow {
+    pub(super) fn new(agent: ClosedAgent, session_backed: bool) -> Self {
+        Self {
+            agent,
+            session_backed,
+        }
+    }
+
+    pub(super) fn is_child(&self) -> bool {
+        self.agent.parent.is_some()
+    }
+
+    pub(super) fn display_handle(&self) -> String {
+        if self.is_child() {
+            format!("↳ {}", self.agent.handle.trim_start_matches('@'))
+        } else {
+            self.agent.handle.clone()
+        }
+    }
+
+    pub(super) fn short_session(&self) -> String {
+        let raw = self.agent.session.as_str();
+        let mut chars = raw.chars();
+        let prefix: String = chars.by_ref().take(8).collect();
+        if chars.next().is_some() {
+            format!("{prefix}…")
+        } else {
+            prefix
+        }
+    }
+
+    pub(super) fn mute(&self) -> Option<ClosedMute> {
+        match self.agent.blocked {
+            Some(ClosedBlock::WorktreeGone) => Some(ClosedMute::WorktreeGone),
+            Some(_) => Some(ClosedMute::BlockedOther),
+            None if !self.session_backed => Some(ClosedMute::NoSession),
+            None => None,
+        }
+    }
+
+    pub(super) fn reopen_args(&self) -> Vec<String> {
+        let mut args = self.agent.reopen.argv();
+        if !args.iter().any(|arg| arg == "--bg") {
+            args.push("--bg".to_owned());
+        }
+        args
+    }
+
+    pub(super) fn reopen_action(&self) -> Action {
+        Action {
+            args: self.reopen_args(),
+            effect: Effect::Launch,
+        }
+    }
+}
+
+pub(super) fn format_closed_age(clock: ClosedClock, now: Timestamp) -> String {
+    match clock {
+        ClosedClock::Ended(since) => format_age_bucket(since, now, false),
+        ClosedClock::Activity(since) => format_age_bucket(since, now, true),
+    }
+}
+
+pub(super) fn format_closed_details_ago(clock: ClosedClock, now: Timestamp) -> String {
+    match clock {
+        ClosedClock::Ended(since) => format_details_ago(since, now),
+        ClosedClock::Activity(since) => {
+            let base = format_details_ago(since, now);
+            if base == "just now" {
+                base
+            } else {
+                format!("~{base}")
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum ClosedState {
+    #[default]
+    NotLoaded,
+    Loading,
+    Ready(Vec<ClosedRow>),
+    Failed(String),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RowStatusHead {
@@ -451,6 +564,7 @@ pub(super) enum CommandGroup {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MatchField {
     Card(CardField),
+    Closed(ClosedField),
     Profile(ProfileField),
     Recent(RecentField),
     Team(TeamField),
@@ -538,6 +652,7 @@ pub(super) struct Entry {
     pub(super) new_section: Option<NewSection>,
     pub(super) recent_display: Option<RecentDisplay>,
     pub(super) rowless_group: Option<String>,
+    pub(super) closed_session: Option<String>,
     pub(super) command_muted_suffix: Option<String>,
     pub(super) continue_launch: Option<Box<PendingLaunch>>,
     pub(super) highlight: Option<MatchHighlight>,
@@ -1079,7 +1194,7 @@ pub(super) fn room_roster_with_root_at(
                 ordinal += 1;
             }
             for child in row.sub_agents() {
-                if child.pane.is_none() && (child.provider_native || !child.reopenable) {
+                if child.pane.is_none() {
                     continue;
                 }
                 cards.push(child_card(
@@ -1643,6 +1758,7 @@ fn command(
         new_section: None,
         recent_display: None,
         rowless_group: None,
+        closed_session: None,
         command_muted_suffix: None,
         continue_launch: None,
         highlight: None,
@@ -1689,6 +1805,7 @@ fn command_entries_with_team_load(
                         new_section: None,
                         recent_display: None,
                         rowless_group: None,
+                        closed_session: None,
                         command_muted_suffix: item.for_muted_suffix,
                         continue_launch: Some(Box::new(pending)),
                         highlight: None,
@@ -1786,6 +1903,7 @@ fn card_entry(card: &Candidate, highlight: Option<MatchHighlight>) -> Entry {
         new_section: None,
         recent_display: None,
         rowless_group: None,
+        closed_session: None,
         command_muted_suffix: None,
         continue_launch: None,
         highlight,
@@ -1816,10 +1934,46 @@ fn rowless_group_entry(group: &RoomGroup) -> Entry {
         new_section: None,
         recent_display: None,
         rowless_group: Some(group.key.clone()),
+        closed_session: None,
         command_muted_suffix: None,
         continue_launch: None,
         highlight: None,
         action: None,
+    }
+}
+
+fn closed_entry(row: &ClosedRow, highlight: Option<MatchHighlight>) -> Entry {
+    #[cfg(test)]
+    let detail = {
+        let mut details = Vec::new();
+        if let Some(desc) = row.agent.description.as_deref() {
+            details.push(desc.to_owned());
+        }
+        if let Some(wt) = row.agent.worktree.as_deref() {
+            details.push(wt.to_owned());
+        }
+        if let Some(branch) = row.agent.branch.as_deref() {
+            details.push(branch.to_owned());
+        }
+        details.join("  ")
+    };
+    Entry {
+        id: format!("closed:{}", row.agent.session),
+        label: row.display_handle(),
+        #[cfg(test)]
+        meta: format!("{}  closed", row.agent.kind),
+        #[cfg(test)]
+        detail,
+        group: None,
+        new_row: None,
+        new_section: None,
+        recent_display: None,
+        rowless_group: None,
+        closed_session: Some(row.agent.session.as_str().to_owned()),
+        command_muted_suffix: None,
+        continue_launch: None,
+        highlight,
+        action: Some(row.reopen_action()),
     }
 }
 
@@ -2274,6 +2428,7 @@ pub(super) struct PaletteState {
     commands_team_load: Option<(String, TeamSeatLoadState)>,
     cards: Vec<Candidate>,
     groups: Vec<RoomGroup>,
+    closed_state: ClosedState,
     opener: Option<PaneId>,
     session: String,
     card_target: Option<String>,
@@ -2318,6 +2473,7 @@ impl PaletteState {
             commands_team_load: None,
             cards: Vec::new(),
             groups: Vec::new(),
+            closed_state: ClosedState::NotLoaded,
             opener,
             session: session.to_owned(),
             card_target: None,
@@ -3785,20 +3941,131 @@ impl PaletteState {
     pub(super) fn tick_ages(&mut self, now: Timestamp) -> bool {
         let old_now = self.now;
         self.now = now;
-        self.mode() == Mode::Cards
-            && self.cards.iter().any(|card| {
-                format_row_age(card.age_clock, old_now) != format_row_age(card.age_clock, now)
-                    || card.last_activity.is_some_and(|ts| {
-                        format_details_ago(ts, old_now) != format_details_ago(ts, now)
+        if self.mode() != Mode::Cards {
+            return false;
+        }
+        let cards_changed = self.cards.iter().any(|card| {
+            format_row_age(card.age_clock, old_now) != format_row_age(card.age_clock, now)
+                || card.last_activity.is_some_and(|ts| {
+                    format_details_ago(ts, old_now) != format_details_ago(ts, now)
+                })
+                || card.registered_at.is_some_and(|ts| {
+                    format_details_ago(ts, old_now) != format_details_ago(ts, now)
+                })
+        });
+        let closed_changed = match &self.closed_state {
+            ClosedState::Ready(rows) => rows.iter().any(|row| {
+                format_closed_age(row.agent.closed, old_now)
+                    != format_closed_age(row.agent.closed, now)
+                    || format_closed_details_ago(row.agent.closed, old_now)
+                        != format_closed_details_ago(row.agent.closed, now)
+            }),
+            ClosedState::NotLoaded | ClosedState::Loading | ClosedState::Failed(_) => false,
+        };
+        cards_changed || closed_changed
+    }
+
+    pub(super) fn visible_closed_rows(&self) -> Vec<&ClosedRow> {
+        match &self.closed_state {
+            ClosedState::Ready(rows) => {
+                rows.iter()
+                    .filter(|row| {
+                        !self.cards.iter().any(|card| {
+                            card.pane.is_some() && card.id == row.agent.session.as_str()
+                        })
                     })
-                    || card.registered_at.is_some_and(|ts| {
-                        format_details_ago(ts, old_now) != format_details_ago(ts, now)
-                    })
-            })
+                    .collect()
+            }
+            ClosedState::NotLoaded | ClosedState::Loading | ClosedState::Failed(_) => Vec::new(),
+        }
+    }
+
+    pub(super) fn closed_by_session(&self, session: &str) -> Option<&ClosedRow> {
+        self.visible_closed_rows()
+            .into_iter()
+            .find(|row| row.agent.session.as_str() == session)
+    }
+
+    pub(super) fn closed_entry_row(&self, entry: &Entry) -> Option<&ClosedRow> {
+        entry
+            .closed_session
+            .as_deref()
+            .and_then(|session| self.closed_by_session(session))
+    }
+
+    pub(super) fn matched_group_for_closed(&self, row: &ClosedRow) -> Option<&RoomGroup> {
+        if let Some(wt) = row.agent.worktree.as_deref()
+            && let Some(group) = self
+                .groups
+                .iter()
+                .find(|group| group.label == wt || group.key == wt)
+        {
+            return Some(group);
+        }
+        if let Some(raw_path) = row.agent.worktree_path.as_deref() {
+            let target = rimz::utils::path::normalize_path_lexical(Path::new(raw_path));
+            return self.groups.iter().find(|group| {
+                group
+                    .place
+                    .path()
+                    .is_some_and(|path| rimz::utils::path::normalize_path_lexical(path) == target)
+            });
+        }
+        None
+    }
+
+    pub(super) fn has_live_agents_rows(&self) -> bool {
+        !self.cards.is_empty() || self.groups.iter().any(|group| group.stands_without_rows)
+    }
+
+    pub(super) fn has_closed_rows(&self) -> bool {
+        !self.visible_closed_rows().is_empty()
+    }
+
+    pub(super) fn has_closed_section_visible(&self) -> bool {
+        matches!(
+            self.closed_state,
+            ClosedState::Loading | ClosedState::Failed(_)
+        ) || self.has_closed_rows()
     }
 
     pub(super) fn has_agents_rows(&self) -> bool {
-        !self.cards.is_empty() || self.groups.iter().any(|group| group.stands_without_rows)
+        self.has_live_agents_rows() || self.has_closed_rows()
+    }
+
+    pub(super) fn closed_state(&self) -> &ClosedState {
+        &self.closed_state
+    }
+
+    pub(super) fn set_closed_state(&mut self, closed_state: ClosedState) -> bool {
+        if self.closed_state == closed_state {
+            return false;
+        }
+        let holds_a_choice = self.selected > 0 || self.has_agents_rows();
+        let selected = self
+            .entries()
+            .get(self.selected)
+            .filter(|_| holds_a_choice)
+            .map(|entry| entry.id.clone());
+        self.closed_state = closed_state;
+        let entries = self.entries();
+        if self.initial_selection_pending
+            && self.mode() == Mode::Cards
+            && self.query.is_empty()
+            && self.has_agents_rows()
+        {
+            self.selected = self.initial_card_selection(&entries);
+            self.initial_selection_pending = false;
+        } else {
+            self.selected = entries
+                .iter()
+                .position(|entry| Some(&entry.id) == selected.as_ref())
+                .unwrap_or(0);
+        }
+        if self.is_direct_esc_close() {
+            self.input_mode = InputMode::Typing;
+        }
+        true
     }
 
     pub(super) fn input_sigil(&self) -> Option<&'static str> {
@@ -6405,16 +6672,34 @@ impl PaletteState {
                     text: error.clone(),
                 }),
                 RoomState::Published => {
-                    if !self.has_agents_rows() {
-                        Some(ListMessage {
-                            tone: ListMessageTone::Muted,
-                            text: "no cards yet".to_owned(),
-                        })
-                    } else if entries_empty {
+                    if !self.has_live_agents_rows() {
+                        if self.query.trim().is_empty() && self.has_closed_section_visible() {
+                            return None;
+                        }
+                        if !self.has_closed_rows() {
+                            if !self.query.trim().is_empty()
+                                && self.worktree_scope_query().is_none()
+                                && matches!(self.closed_state, ClosedState::Loading)
+                            {
+                                return Some(ListMessage {
+                                    tone: ListMessageTone::Muted,
+                                    text: "no matching card; still reading closed agents…"
+                                        .to_owned(),
+                                });
+                            }
+                            return Some(ListMessage {
+                                tone: ListMessageTone::Muted,
+                                text: "no cards yet".to_owned(),
+                            });
+                        }
+                    }
+                    if entries_empty {
                         Some(ListMessage {
                             tone: ListMessageTone::Muted,
                             text: if self.worktree_scope_query().is_some() {
                                 "no matching worktree"
+                            } else if matches!(self.closed_state, ClosedState::Loading) {
+                                "no matching card; still reading closed agents…"
                             } else {
                                 "no matching card"
                             }
@@ -6663,6 +6948,12 @@ impl PaletteState {
             }
         }
         if self.mode() == Mode::Cards
+            && let Some(entry) = entries.get(self.selected)
+            && let Some(row) = self.closed_entry_row(entry)
+        {
+            return FooterCommand::from_action(&row.reopen_action(), row.mute().is_none());
+        }
+        if self.mode() == Mode::Cards
             && let Some(group_key) = entries
                 .get(self.selected)
                 .and_then(|entry| entry.rowless_group.as_deref())
@@ -6811,6 +7102,7 @@ impl PaletteState {
             new_section: Some(section),
             recent_display: Some(display),
             rowless_group: None,
+            closed_session: None,
             command_muted_suffix: None,
             continue_launch: None,
             highlight,
@@ -6831,6 +7123,7 @@ impl PaletteState {
             new_section: Some(section),
             recent_display: None,
             rowless_group: None,
+            closed_session: None,
             command_muted_suffix: None,
             continue_launch: None,
             highlight,
@@ -6852,6 +7145,7 @@ impl PaletteState {
             new_section: Some(section),
             recent_display: None,
             rowless_group: None,
+            closed_session: None,
             command_muted_suffix: None,
             continue_launch: None,
             highlight,
@@ -7269,6 +7563,13 @@ impl PaletteState {
                 }
             }
         }
+        for row in self
+            .visible_closed_rows()
+            .into_iter()
+            .take(CLOSED_EMPTY_QUERY_CAP)
+        {
+            entries.push(closed_entry(row, None));
+        }
         entries
     }
 
@@ -7282,7 +7583,7 @@ impl PaletteState {
             .filter_map(|card| score_card(query, card).map(|matched| (matched, card)))
             .collect::<Vec<_>>();
         cards.sort_by_key(|(matched, _)| Reverse(matched.rank()));
-        cards
+        let mut entries: Vec<Entry> = cards
             .into_iter()
             .map(|(matched, card)| {
                 let highlight = MatchHighlight::from_indices(
@@ -7291,7 +7592,21 @@ impl PaletteState {
                 );
                 card_entry(card, highlight)
             })
-            .collect()
+            .collect();
+        let mut closed = self
+            .visible_closed_rows()
+            .into_iter()
+            .filter_map(|row| score_closed(query, row).map(|matched| (matched, row)))
+            .collect::<Vec<_>>();
+        closed.sort_by_key(|(matched, _)| Reverse(matched.rank()));
+        entries.extend(closed.into_iter().map(|(matched, row)| {
+            let highlight = MatchHighlight::from_indices(
+                MatchField::Closed(matched.field),
+                matched.matched.indices,
+            );
+            closed_entry(row, highlight)
+        }));
+        entries
     }
 
     pub(super) fn target(&self) -> Option<&Candidate> {

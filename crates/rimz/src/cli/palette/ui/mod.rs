@@ -1313,11 +1313,22 @@ fn footer_hints(
         }
         return hints;
     }
+    let closed_row = (state.mode() == Mode::Cards)
+        .then(|| {
+            entries
+                .get(state.selected)
+                .and_then(|entry| state.closed_entry_row(entry))
+        })
+        .flatten();
     let is_rowless_group = state.mode() == Mode::Cards
         && entries
             .get(state.selected)
             .is_some_and(|entry| entry.rowless_group.is_some());
     let enter = match state.mode() {
+        Mode::Cards if closed_row.is_some() => match closed_row.and_then(|row| row.mute()) {
+            Some(mute) => ("", Cow::Borrowed(mute.footer_hint())),
+            None => hint("⏎", "reopen"),
+        },
         Mode::Cards if is_rowless_group => hint("⏎", "new agent here"),
         Mode::Cards => {
             let paneless = entries

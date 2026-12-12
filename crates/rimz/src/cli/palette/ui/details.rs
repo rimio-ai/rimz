@@ -2,6 +2,7 @@ use jiff::Timestamp;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
+use rimz::address::closed::{ClosedBlock, ClosedClock};
 use rimz::config::{AnimationRole, GlyphRole};
 use rimz::store::snapshot::{
     NeedsYouAsk, ProcessState, SidebarWorktreeKind, WorktreeCi, WorktreeMarker, WorktreePrQueue,
@@ -19,8 +20,9 @@ use crate::cli::palette::actions::{
 };
 use crate::cli::palette::launch::{ContinueSeatOutcome, SeatOutcomeKind, root_checkout_name};
 use crate::cli::palette::model::{
-    Candidate, CommandGroup, ContinueOutcomeState, Effect, Entry, LaunchFailure, PaletteState,
-    RoomGroup, RowAgeClock, RowStatusHead, SelectedNewRow, format_details_ago, format_row_age,
+    Candidate, ClosedMute, ClosedRow, CommandGroup, ContinueOutcomeState, Effect, Entry,
+    LaunchFailure, PaletteState, RoomGroup, RowAgeClock, RowStatusHead, SelectedNewRow,
+    format_closed_age, format_closed_details_ago, format_details_ago, format_row_age,
 };
 use crate::cli::palette::new_draft::{FormRow, FormTone, NewDraftView, PreviewWarningsView};
 use crate::cli::palette::picker::PickerView;
@@ -1047,6 +1049,188 @@ fn render_rowless_group_details(
     }
 }
 
+fn render_closed_details(
+    buf: &mut Buffer,
+    cur: &mut PaneCursor,
+    state: &PaletteState,
+    row: &ClosedRow,
+    theme: &PaletteTheme,
+) {
+    let kind_text = row.agent.kind.as_str();
+    let kind_sec = (!kind_text.is_empty()).then(|| (kind_text, theme.brand(kind_text, false)));
+    cur.title(buf, &row.agent.handle, kind_sec, theme);
+
+    let closed_ago = format_closed_details_ago(row.agent.closed, state.now());
+    let mut subtitle = vec![
+        StyledSeg::plain("–", theme.faint()),
+        StyledSeg::plain(" closed ", theme.muted()),
+        StyledSeg::plain(&closed_ago, theme.muted()),
+    ];
+    let suffix = if let Some(team) = row.agent.team.as_deref().filter(|s| !s.is_empty()) {
+        Some(format!(" · {team} seat"))
+    } else {
+        row.agent
+            .parent
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|parent| format!(" · under {parent}"))
+    };
+    if let Some(suffix) = suffix.as_deref() {
+        subtitle.push(StyledSeg::plain(suffix, theme.muted()));
+    }
+    cur.segments_line(buf, &subtitle, theme);
+
+    if matches!(row.agent.closed, ClosedClock::Activity(_)) {
+        cur.indented_wrapped(
+            buf,
+            "~ counts from its last activity; the exit time is not recorded",
+            theme.muted(),
+            None,
+        );
+    }
+
+    if let Some(desc) = row.agent.description.as_deref().filter(|s| !s.is_empty()) {
+        cur.rule(buf, theme);
+        cur.wrapped(buf, desc, theme.body(), None);
+    }
+
+    cur.rule(buf, theme);
+    if row.agent.blocked == Some(ClosedBlock::WorktreeGone)
+        && let Some(wt) = row.agent.worktree.as_deref().filter(|s| !s.is_empty())
+    {
+        let wt_text = format!("#{wt}");
+        let segs = [
+            StyledSeg::plain(&wt_text, theme.body()),
+            StyledSeg::plain(" (removed)", theme.muted()),
+        ];
+        cur.kv_segments(buf, false, Some("where"), &segs, theme);
+    } else {
+        let mut where_parts = Vec::new();
+        if let Some(wt) = row.agent.worktree.as_deref().filter(|s| !s.is_empty()) {
+            where_parts.push(format!("#{wt}"));
+        }
+        if let Some(branch) = row.agent.branch.as_deref().filter(|s| !s.is_empty()) {
+            where_parts.push(format!("branch {branch}"));
+        }
+        if !where_parts.is_empty() {
+            cur.kv_single(
+                buf,
+                false,
+                "where",
+                &where_parts.join(" · "),
+                theme.body(),
+                theme,
+            );
+        } else if let Some(path) = row.agent.worktree_path.as_deref().filter(|s| !s.is_empty()) {
+            let display = rimz::theme::fmt::home_relative(path);
+            cur.kv_single(buf, false, "where", &display, theme.body(), theme);
+        }
+    }
+
+    if row.agent.blocked != Some(ClosedBlock::WorktreeGone)
+        && let Some(group) = state.matched_group_for_closed(row)
+        && let Some(owned) = pr_kv_segments(Some(group), None, true, theme)
+    {
+        let segs: Vec<StyledSeg<'_>> = owned
+            .iter()
+            .map(|(text, style)| StyledSeg::plain(text.as_str(), *style))
+            .collect();
+        cur.kv_segments(buf, false, Some("pr"), &segs, theme);
+    }
+
+    if let Some(team) = row.agent.team.as_deref().filter(|s| !s.is_empty()) {
+        let team_val = match row.agent.role.as_deref().filter(|s| !s.is_empty()) {
+            Some(role) => format!("{team} · {role}"),
+            None => team.to_owned(),
+        };
+        cur.kv_single(buf, false, "team", &team_val, theme.body(), theme);
+    }
+    if let Some(parent) = row.agent.parent.as_deref().filter(|s| !s.is_empty()) {
+        cur.kv_single(buf, false, "parent", parent, theme.body(), theme);
+    }
+    if let Some(model) = row.agent.model.as_deref().filter(|s| !s.is_empty()) {
+        let model_val = match row.agent.effort.as_deref().filter(|s| !s.is_empty()) {
+            Some(effort) => format!("{model} · {effort}"),
+            None => model.to_owned(),
+        };
+        cur.kv_single(buf, false, "model", &model_val, theme.body(), theme);
+    }
+    let session = row.short_session();
+    if !session.is_empty() {
+        cur.kv_single(buf, false, "session", &session, theme.body(), theme);
+    }
+
+    cur.rule(buf, theme);
+    match row.mute() {
+        Some(ClosedMute::WorktreeGone) => {
+            let body = match row.agent.worktree.as_deref().filter(|s| !s.is_empty()) {
+                Some(wt) => format!("Its worktree {wt} is gone; reopen is disabled."),
+                None => "Its worktree is gone; reopen is disabled.".to_owned(),
+            };
+            cur.wrapped(buf, &body, theme.muted(), None);
+        }
+        Some(ClosedMute::BlockedOther) => {
+            cur.wrapped(buf, "This agent cannot be reopened.", theme.muted(), None);
+        }
+        Some(ClosedMute::NoSession) => {
+            cur.wrapped(
+                buf,
+                "No resumable session is saved for this agent.",
+                theme.muted(),
+                None,
+            );
+        }
+        None if row.is_child() => {
+            let body = match row.agent.parent.as_deref().filter(|s| !s.is_empty()) {
+                Some(parent) => {
+                    format!("⏎ reopens in {parent}'s subagent zone and focuses it.")
+                }
+                None => "⏎ reopens in its parent's subagent zone and focuses it.".to_owned(),
+            };
+            cur.wrapped(buf, &body, theme.body(), None);
+        }
+        None => {
+            cur.wrapped(
+                buf,
+                "⏎ reopens its saved session in a background tab, focuses it, and closes.",
+                theme.body(),
+                None,
+            );
+        }
+    }
+    if let Some(failure) = state.launch_failure() {
+        render_launch_failure_block(buf, cur, failure, theme);
+    }
+}
+
+fn closed_strip_text(row: &ClosedRow, now: Timestamp) -> String {
+    let age = format_closed_age(row.agent.closed, now);
+    match row.mute() {
+        Some(ClosedMute::WorktreeGone) => match row.agent.worktree.as_deref() {
+            Some(wt) if !wt.is_empty() => format!("– closed {age} · its worktree {wt} is gone"),
+            _ => format!("– closed {age} · its worktree is gone"),
+        },
+        Some(ClosedMute::BlockedOther) => format!("– closed {age} · cannot be reopened"),
+        Some(ClosedMute::NoSession) => format!("– closed {age} · no resumable session"),
+        None if row.is_child() => match row.agent.parent.as_deref() {
+            Some(parent) if !parent.is_empty() => {
+                format!("↳ under {parent} · reopens in its parent's zone")
+            }
+            _ => "↳ reopens in its parent's zone".to_owned(),
+        },
+        None => {
+            let mut parts = vec![format!("– closed {age}")];
+            if let Some(wt) = row.agent.worktree.as_deref().filter(|s| !s.is_empty()) {
+                parts.push(format!("#{wt}"));
+            } else if let Some(branch) = row.agent.branch.as_deref().filter(|s| !s.is_empty()) {
+                parts.push(format!("branch {branch}"));
+            }
+            parts.push("reopens in background".to_owned());
+            parts.join(" · ")
+        }
+    }
+}
+
 fn render_agent_details(
     buf: &mut Buffer,
     cur: &mut PaneCursor,
@@ -1057,6 +1241,10 @@ fn render_agent_details(
     let Some(entry) = entries.get(state.selected) else {
         return;
     };
+    if let Some(row) = state.closed_entry_row(entry) {
+        render_closed_details(buf, cur, state, row, theme);
+        return;
+    }
     if let Some(group_key) = entry.rowless_group.as_deref() {
         let Some(group) = state.group_by_key(group_key) else {
             return;
@@ -1842,6 +2030,9 @@ fn strip_text(
     match state.mode() {
         Mode::Cards => {
             let entry = entries.get(state.selected)?;
+            if let Some(row) = state.closed_entry_row(entry) {
+                return Some(closed_strip_text(row, state.now()));
+            }
             if let Some(group_key) = entry.rowless_group.as_deref() {
                 let group = state.group_by_key(group_key)?;
                 return Some(rowless_group_strip(group));

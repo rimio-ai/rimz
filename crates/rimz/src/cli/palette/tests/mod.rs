@@ -343,7 +343,7 @@ fn candidates_admit_processes_and_pane_children_but_not_paneless_rows() {
 }
 
 #[test]
-fn paneless_reopenable_child_lists_with_resume_action_and_no_pane_verbs() {
+fn paneless_reopenable_child_moves_to_closed_section_with_reopen_command() {
     let mut parent = row(1, Some("coder"));
     let mut reopenable = child(3);
     reopenable.pane = None;
@@ -365,32 +365,76 @@ fn paneless_reopenable_child_lists_with_resume_action_and_no_pane_verbs() {
 
     parent.as_agent_mut().unwrap().sub_agents = vec![reopenable, non_resumable, native];
 
+    let mut parent_state = agent(1, Some("coder"), Some("feature"));
+    parent_state.name = Some("coder".to_owned());
+    parent_state.worktree_path = Some("/project/feature".to_owned());
+
     let mut child_state = agent(3, Some("calm-fox"), Some("feature"));
+    child_state.name = Some("calm-fox".to_owned());
+    child_state.worktree_path = Some("/project/feature".to_owned());
     child_state.pane = None;
     child_state.ended_at = Some(jiff::Timestamp::UNIX_EPOCH);
     child_state.parent_agent_id = Some("1".into());
+    child_state.parent_agent_kind = Some(rimz::ids::AgentKind::new_unchecked("codex"));
     child_state.launch_depth = Some(1);
 
-    let snapshot = snapshot(
-        vec![agent(1, Some("coder"), Some("feature")), child_state],
-        vec![parent],
-    );
+    let parent_pane = rimz::store::snapshot::PaneAgent {
+        checkout: parent_state.lane_checkout().map(ToOwned::to_owned),
+        root_lane: parent_state.in_trunk(),
+        lane: parent_state.lane.clone(),
+        kind: parent_state.kind.clone(),
+        kind_ordinal: parent_state.kind_ordinal,
+        name: parent_state.name.clone(),
+        name_explicit: parent_state.name_explicit,
+        profile: parent_state.profile.clone(),
+        role: parent_state.role.clone(),
+        channel: parent_state.channel.clone(),
+        agent_id: Some(parent_state.agent_id.clone()),
+        pane_id: parent_state.pane.as_ref().unwrap().pane_id.clone(),
+        pane_pid: None,
+        worktree_path: parent_state.worktree_path.clone(),
+        worktree_branch: parent_state.worktree_branch.clone(),
+    };
+    let mut snapshot = snapshot(vec![parent_state, child_state], vec![parent]);
+    snapshot.agent_panes = vec![parent_pane].into();
     let result = candidates(&snapshot);
     assert_eq!(
         result.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
-        vec!["1", "3"],
-        "only live parent and paneless reopenable child appear in palette"
+        vec!["1"],
+        "paneless children leave live candidates and move to CLOSED"
     );
 
+    let reader = AddressContext {
+        channel: None,
+        origin: ChannelOrigin::Stamped,
+    };
+    let closed_agents = rimz::address::closed::filter(
+        &snapshot,
+        &snapshot,
+        &reader,
+        jiff::Timestamp::UNIX_EPOCH,
+        CLOSED_WINDOW,
+        |_| Some("feature".to_owned()),
+        |_| true,
+    );
+    assert_eq!(closed_agents.len(), 1);
+    assert_eq!(closed_agents[0].session.as_str(), "3");
+    assert_eq!(closed_agents[0].parent.as_deref(), Some("@coder"));
+    let closed_rows: Vec<ClosedRow> = closed_agents
+        .into_iter()
+        .map(|agent| ClosedRow::new(agent, true))
+        .collect();
+
     let mut state = PaletteState::new(Mode::Cards, None, "room");
-    state.refresh(result.clone(), true);
-    state.set_query("calm".to_owned());
+    state.refresh(result, true);
+    state.set_closed_state(ClosedState::Ready(closed_rows));
+    state.set_query("calm-fox".to_owned());
     let entries = state.entries();
     assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].id, "closed:3");
     let action = entries[0].action.as_ref().expect("reopen action");
-    assert_eq!(action.args, vec!["agents", "resume", "@3"]);
-    assert!(matches!(action.effect, Effect::Act));
-    assert_eq!(state.footer(), "$ rimz agents resume @3");
+    assert_eq!(action.args, vec!["agents", "resume", "@3", "--bg"]);
+    assert_eq!(state.footer(), "$ rimz agents resume @3 --bg");
     assert!(
         crate::cli::Cli::try_parse_from(
             std::iter::once("rimz").chain(action.args.iter().map(String::as_str)),
@@ -399,27 +443,6 @@ fn paneless_reopenable_child_lists_with_resume_action_and_no_pane_verbs() {
         "resume argv must parse through clap: {:?}",
         action.args
     );
-
-    let verbs: Vec<String> = command_entries(Some(&result[1]), "room")
-        .into_iter()
-        .filter_map(|e| e.action.map(|a| a.command_line()))
-        .collect();
-    assert!(
-        verbs.iter().any(|v| v == "rimz agents resume @3"),
-        "expected reopen verb, got: {verbs:?}"
-    );
-    for forbidden in [
-        "pane focus",
-        "pane capture",
-        "agents restart",
-        "agents stop",
-        "agents compact",
-    ] {
-        assert!(
-            !verbs.iter().any(|v| v.contains(forbidden)),
-            "paneless reopenable child must not offer `{forbidden}`: {verbs:?}"
-        );
-    }
 }
 
 #[test]
@@ -26879,5 +26902,590 @@ fn commands_for_rows_share_actions_builder_and_dispatch_continue_runner() {
             "pane capture",
         ],
         "solo non-compactable target must omit Continue and Compact from > FOR rows"
+    );
+}
+
+fn closed_test_now() -> Timestamp {
+    "2026-12-09T14:00:00Z".parse().unwrap()
+}
+
+fn closed_test_live_card(
+    id: &str,
+    pane_num: u32,
+    label: &str,
+    kind: &str,
+    status: &str,
+    description: &str,
+) -> Candidate {
+    Candidate {
+        id: id.to_owned(),
+        pane: Some(pane(pane_num)),
+        target: label.to_owned(),
+        agent: true,
+        compact: true,
+        label: label.to_owned(),
+        name: String::new(),
+        role: None,
+        kind: kind.to_owned(),
+        status: status.to_owned(),
+        description: description.to_owned(),
+        row_description: description.to_owned(),
+        worktree: "main".to_owned(),
+        branch: "main".to_owned(),
+        pr: None,
+        group_key: "root".to_owned(),
+        checkout: None,
+        place: CardPlace::Unknown,
+        cohort: None,
+        team: None,
+        status_head: status_head_from_str(true, status),
+        age_clock: RowAgeClock::None,
+        unread: false,
+        inbox_key: rest_inbox_key(pane_num as usize),
+        ask_kind: None,
+        ask_detail: None,
+        extra_asks: 0,
+        error_or_pause_reason: None,
+        unloaded: false,
+        model_display: None,
+        effort: None,
+        fast: false,
+        last_activity: None,
+        registered_at: None,
+        context_percent: None,
+        resumable: true,
+    }
+}
+
+fn make_closed_row(
+    session: &str,
+    handle: &str,
+    kind: &str,
+    description: Option<&str>,
+    worktree: Option<&str>,
+    branch: Option<&str>,
+    team_role: Option<(&str, &str)>,
+    parent: Option<&str>,
+    closed: rimz::address::closed::ClosedClock,
+    reopen: rimz::address::closed::Reopen,
+    blocked: Option<rimz::address::closed::ClosedBlock>,
+    session_backed: bool,
+) -> ClosedRow {
+    ClosedRow::new(
+        rimz::address::closed::ClosedAgent {
+            session: rimz::ids::AgentSessionId::from(session),
+            kind: rimz::ids::AgentKind::new_unchecked(kind),
+            handle: handle.to_owned(),
+            profile: None,
+            description: description.map(ToOwned::to_owned),
+            worktree: worktree.map(ToOwned::to_owned),
+            worktree_path: worktree.map(|wt| format!("/repo-worktrees/{wt}")),
+            branch: branch.map(ToOwned::to_owned),
+            team: team_role.map(|(team, _)| team.to_owned()),
+            role: team_role.map(|(_, role)| role.to_owned()),
+            parent: parent.map(ToOwned::to_owned),
+            closed,
+            model: Some("Opus 5.5".to_owned()),
+            effort: Some("high".to_owned()),
+            reopen,
+            blocked,
+        },
+        session_backed,
+    )
+}
+
+#[test]
+fn closed_section_sits_last_caps_at_ten_and_omits_when_empty() {
+    use rimz::address::closed::{ClosedClock, Reopen};
+
+    let now = closed_test_now();
+    let mut live_card =
+        closed_test_live_card("live-1", 1, "@coder", "codex", "running", "build inbox");
+    live_card.worktree = "main".to_owned();
+    live_card.group_key = "root".to_owned();
+    let mut inactive_card =
+        closed_test_live_card("live-2", 2, "@hardy-badge", "codex", "idle", "ralph usable");
+    inactive_card.worktree = "account-facts".to_owned();
+    inactive_card.group_key = "account-facts".to_owned();
+    let mut roster = RoomRoster::from_cards(vec![live_card, inactive_card]);
+    roster.groups[1].inactive = true;
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(roster, true, now);
+
+    let closed_12: Vec<ClosedRow> = (0..12)
+        .map(|idx| {
+            let session = format!("closed-sess-{idx:02}");
+            let handle = format!("@closed-{idx:02}");
+            make_closed_row(
+                &session,
+                &handle,
+                "codex",
+                Some(&format!("task {idx}")),
+                Some("main-wt"),
+                Some("feat/closed"),
+                None,
+                None,
+                ClosedClock::Ended(now - Duration::from_secs(3600 * (idx as u64 + 1))),
+                Reopen::Session {
+                    reference: format!("@{session}"),
+                },
+                None,
+                true,
+            )
+        })
+        .collect();
+
+    assert!(state.set_closed_state(ClosedState::Ready(closed_12.clone())));
+    let entries = state.entries();
+    assert_eq!(entries.len(), 2 + CLOSED_EMPTY_QUERY_CAP);
+    assert_eq!(entries[2].id, "closed:closed-sess-00");
+    assert_eq!(entries[11].id, "closed:closed-sess-09");
+
+    let capped_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let inactive_pos = capped_frame.find("INACTIVE").expect("INACTIVE header");
+    let closed_pos = capped_frame.find("CLOSED").expect("CLOSED header");
+    assert!(
+        closed_pos > inactive_pos,
+        "CLOSED must sit after INACTIVE:\n{capped_frame}"
+    );
+    assert!(
+        capped_frame.contains("10 of 12"),
+        "capped CLOSED header must show `10 of 12`:\n{capped_frame}"
+    );
+
+    assert!(state.set_closed_state(ClosedState::Ready(closed_12[..4].to_vec())));
+    let four_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        four_frame.contains("CLOSED") && !four_frame.contains("10 of"),
+        "uncapped CLOSED header must show plain count:\n{four_frame}"
+    );
+
+    assert!(state.set_closed_state(ClosedState::Ready(Vec::new())));
+    let empty_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        !empty_frame.contains("CLOSED"),
+        "empty CLOSED roster must omit header:\n{empty_frame}"
+    );
+}
+
+#[test]
+fn closed_search_matches_all_rows_and_fields_and_hash_scope_excludes_closed() {
+    use rimz::address::closed::{ClosedClock, Reopen};
+
+    let now = closed_test_now();
+    let mut live_forge = closed_test_live_card(
+        "live-forge",
+        1,
+        "@coder",
+        "claude",
+        "running",
+        "palette seams",
+    );
+    live_forge.worktree = "palette-seams".to_owned();
+    live_forge.group_key = "palette-seams".to_owned();
+    live_forge.team = Some("forge".to_owned());
+    live_forge.role = Some("coder".to_owned());
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::from_cards(vec![live_forge]), true, now);
+
+    let mut closed_rows: Vec<ClosedRow> = (0..11)
+        .map(|idx| {
+            let session = format!("filler-{idx:02}");
+            make_closed_row(
+                &session,
+                &format!("@filler-{idx:02}"),
+                "codex",
+                Some("filler work"),
+                Some("other-wt"),
+                Some("other-branch"),
+                None,
+                None,
+                ClosedClock::Ended(now - Duration::from_secs(600 * (idx as u64 + 1))),
+                Reopen::Session {
+                    reference: format!("@{session}"),
+                },
+                None,
+                true,
+            )
+        })
+        .collect();
+    closed_rows.push(make_closed_row(
+        "tail-seat",
+        "@reviewer",
+        "claude",
+        Some("audit sidebar consumer layout"),
+        Some("palette-seams"),
+        Some("feat/seams-branch"),
+        Some(("forge", "reviewer")),
+        None,
+        ClosedClock::Ended(now - Duration::from_secs(7200)),
+        Reopen::Session {
+            reference: "@tail-seat".to_owned(),
+        },
+        None,
+        true,
+    ));
+    state.set_closed_state(ClosedState::Ready(closed_rows));
+
+    for query in [
+        "reviewer",
+        "claude",
+        "palette-seams",
+        "seams-branch",
+        "forge",
+        "sidebar consumer",
+    ] {
+        state.set_query(query.to_owned());
+        let ids: Vec<String> = state.entries().into_iter().map(|e| e.id).collect();
+        assert!(
+            ids.iter().any(|id| id == "closed:tail-seat"),
+            "query `{query}` must search beyond the 10-row empty-query cap, got {ids:?}"
+        );
+    }
+
+    state.set_query("ascl".to_owned());
+    assert!(
+        !state
+            .entries()
+            .iter()
+            .any(|entry| entry.id == "closed:tail-seat"),
+        "description field must be prose (reject scattered subsequence)"
+    );
+
+    state.set_query("forge".to_owned());
+    let mixed_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let live_pos = mixed_frame.find("@coder").expect("live match");
+    let closed_hdr = mixed_frame.find("CLOSED").expect("CLOSED header");
+    let closed_row = mixed_frame.find("@reviewer").expect("closed match");
+    assert!(
+        live_pos < closed_hdr && closed_hdr < closed_row,
+        "typed search must keep live matches flat before one CLOSED header:\n{mixed_frame}"
+    );
+    assert!(
+        mixed_frame.contains("forge · reviewer"),
+        "winning team field must replace closed description:\n{mixed_frame}"
+    );
+
+    state.set_query("#palette-seams".to_owned());
+    let scoped_ids: Vec<String> = state.entries().into_iter().map(|e| e.id).collect();
+    assert!(
+        scoped_ids.iter().all(|id| !id.starts_with("closed:")),
+        "# worktree scope must exclude CLOSED rows: {scoped_ids:?}"
+    );
+}
+
+#[test]
+fn closed_loading_failed_empty_roster_and_no_match_loading_states() {
+    use rimz::address::closed::{ClosedClock, Reopen};
+
+    let now = closed_test_now();
+    let live = closed_test_live_card("live-1", 1, "@coder", "codex", "idle", "working");
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::from_cards(vec![live]), true, now);
+
+    assert!(state.set_closed_state(ClosedState::Loading));
+    let loading_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        loading_frame.contains("CLOSED") && loading_frame.contains("reading closed agents…"),
+        "Loading state must render CLOSED + loading line:\n{loading_frame}"
+    );
+
+    state.set_query("zzq".to_owned());
+    assert_eq!(
+        state.list_message().map(|m| m.text),
+        Some("no matching card; still reading closed agents…".to_owned())
+    );
+
+    state.set_query(String::new());
+    assert!(state.set_closed_state(ClosedState::Failed("audit read failed".to_owned())));
+    let failed_buf = fixtures::render_state_buffer(&mut state, 60, 16, true);
+    let failed_frame = fixtures::buffer_text(&failed_buf);
+    assert!(
+        failed_frame.contains("CLOSED")
+            && failed_frame.contains("✗ closed agents unavailable: audit read failed"),
+        "Failed state must render visible alarm error:\n{failed_frame}"
+    );
+
+    let mut empty_live = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    empty_live.refresh_room_at(RoomRoster::default(), true, now);
+    assert!(empty_live.is_direct_esc_close());
+
+    let closed_only = vec![make_closed_row(
+        "solo-1",
+        "@round-brook",
+        "codex",
+        Some("ralph coverage"),
+        None,
+        Some("main"),
+        None,
+        None,
+        ClosedClock::Ended(now - Duration::from_secs(3 * 3600)),
+        Reopen::Session {
+            reference: "@solo-1".to_owned(),
+        },
+        None,
+        true,
+    )];
+    assert!(empty_live.set_closed_state(ClosedState::Ready(closed_only)));
+    assert!(
+        !empty_live.is_direct_esc_close(),
+        "empty-roster direct Esc shortcut must not hide selectable CLOSED rows"
+    );
+    assert!(empty_live.list_message().is_none());
+    let empty_live_frame = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut empty_live,
+        60,
+        16,
+        true,
+    ));
+    assert!(
+        empty_live_frame.contains("no cards yet")
+            && empty_live_frame.contains("CLOSED")
+            && empty_live_frame.contains("@round-brook"),
+        "0 live + closed rows must show `no cards yet` above CLOSED:\n{empty_live_frame}"
+    );
+}
+
+#[test]
+fn closed_loader_transitions_loading_ready_failed_and_disconnect() {
+    use rimz::address::closed::{ClosedClock, Reopen};
+
+    let now = closed_test_now();
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::default(), true, now);
+
+    let mut loader = ClosedLoader::new();
+    assert!(!loader.is_pending());
+    assert_eq!(*state.closed_state(), ClosedState::NotLoaded);
+
+    let expected_row = make_closed_row(
+        "sess-ok",
+        "@round-brook",
+        "codex",
+        Some("ralph coverage"),
+        None,
+        Some("main"),
+        None,
+        None,
+        ClosedClock::Ended(now - Duration::from_secs(3600)),
+        Reopen::Session {
+            reference: "@sess-ok".to_owned(),
+        },
+        None,
+        true,
+    );
+    let row_for_worker = expected_row.clone();
+    assert!(loader.start_with(&mut state, move || Ok(vec![row_for_worker])));
+    assert_eq!(*state.closed_state(), ClosedState::Loading);
+    assert!(loader.is_pending());
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while loader.is_pending() && std::time::Instant::now() < deadline {
+        if loader.poll(&mut state) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!loader.is_pending());
+    assert_eq!(
+        *state.closed_state(),
+        ClosedState::Ready(vec![expected_row])
+    );
+
+    let mut err_loader = ClosedLoader::new();
+    assert!(err_loader.start_with(&mut state, || Err("corrupt log".to_owned())));
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while err_loader.is_pending() && std::time::Instant::now() < deadline {
+        if err_loader.poll(&mut state) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        *state.closed_state(),
+        ClosedState::Failed("corrupt log".to_owned())
+    );
+
+    let (tx, rx) = mpsc::sync_channel(1);
+    drop(tx);
+    let mut drop_loader = ClosedLoader::Pending { rx };
+    assert!(drop_loader.poll(&mut state));
+    assert!(matches!(state.closed_state(), ClosedState::Failed(_)));
+}
+
+#[test]
+fn closed_rows_render_tones_child_prefix_ages_muted_states_and_details() {
+    use rimz::address::closed::{ClosedBlock, ClosedClock, Reopen};
+
+    let now = closed_test_now();
+    let rows = vec![
+        make_closed_row(
+            "3f9c2d1e-5b7a-4e8c-9a1d-2c6b8e4f7a90",
+            "@round-brook",
+            "codex",
+            Some("ralph coverage"),
+            None,
+            Some("main"),
+            None,
+            None,
+            ClosedClock::Ended(now - Duration::from_secs(3 * 3600)),
+            Reopen::Session {
+                reference: "@3f9c2d1e-5b7a-4e8c-9a1d-2c6b8e4f7a90".to_owned(),
+            },
+            None,
+            true,
+        ),
+        make_closed_row(
+            "0e2f1a8b-4c1f-9d2e-6a8f1c2b3d4e",
+            "@explore-1",
+            "claude",
+            Some("map sidebar consumers"),
+            Some("palette-seams"),
+            Some("palette-seams"),
+            None,
+            Some("@level-kernel"),
+            ClosedClock::Activity(now - Duration::from_secs(40 * 60)),
+            Reopen::Session {
+                reference: "@0e2f1a8b-4c1f-9d2e-6a8f1c2b3d4e".to_owned(),
+            },
+            None,
+            true,
+        ),
+        make_closed_row(
+            "gone-sess-1",
+            "@bold-sprout",
+            "codex",
+            Some("emit flake repro"),
+            Some("emit-flake"),
+            Some("emit-flake"),
+            None,
+            None,
+            ClosedClock::Ended(now - Duration::from_secs(5 * 3600)),
+            Reopen::Session {
+                reference: "@gone-sess-1".to_owned(),
+            },
+            Some(ClosedBlock::WorktreeGone),
+            true,
+        ),
+        make_closed_row(
+            "unbacked-sess-1",
+            "@dry-moss",
+            "claude",
+            Some("empty transcript"),
+            Some("palette-seams"),
+            Some("palette-seams"),
+            Some(("forge", "scout")),
+            None,
+            ClosedClock::Ended(now - Duration::from_secs(2 * 3600)),
+            Reopen::TeamSeat {
+                team: "forge".to_owned(),
+                role: "scout".to_owned(),
+                worktree: "palette-seams".to_owned(),
+            },
+            None,
+            false,
+        ),
+    ];
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::default(), true, now);
+    state.set_closed_state(ClosedState::Ready(rows));
+
+    let buf_l = fixtures::render_state_buffer(&mut state, 100, 30, false);
+    let frame_l = fixtures::buffer_text(&buf_l);
+    assert!(
+        frame_l.contains("↳ explore-1") && frame_l.contains("~40m"),
+        "child closed row must show `↳ name` and `~` on activity clock:\n{frame_l}"
+    );
+    assert!(
+        frame_l.contains("3f9c2d1e…"),
+        "closed details must show 8-char session prefix:\n{frame_l}"
+    );
+    assert!(
+        frame_l.contains("– closed 3h ago"),
+        "closed details must show closed age:\n{frame_l}"
+    );
+
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), true, false);
+    let child_y = (0..buf_l.area.height)
+        .find(|&y| {
+            let line: String = (0..58).map(|x| buf_l[(x, y)].symbol()).collect();
+            line.contains("↳ explore-1")
+        })
+        .expect("explore-1 row");
+    let child_kind_x = (0..58)
+        .find(|&x| {
+            let slice: String = (x..(x + 6).min(58))
+                .map(|cx| buf_l[(cx, child_y)].symbol())
+                .collect();
+            slice == "claude"
+        })
+        .expect("claude column on unmuted child row");
+    assert_eq!(
+        buf_l[(child_kind_x, child_y)].style().fg,
+        theme.brand("claude", false).fg,
+        "unmuted closed row must render kind cell in brand tone"
+    );
+    let gone_y = (0..buf_l.area.height)
+        .find(|&y| {
+            let line: String = (0..58).map(|x| buf_l[(x, y)].symbol()).collect();
+            line.contains("@bold-sprout")
+        })
+        .expect("bold-sprout row");
+    let kind_x = (0..58)
+        .find(|&x| {
+            let slice: String = (x..(x + 5).min(58))
+                .map(|cx| buf_l[(cx, gone_y)].symbol())
+                .collect();
+            slice == "codex"
+        })
+        .expect("codex column on muted row");
+    assert_eq!(
+        buf_l[(kind_x, gone_y)].style().fg,
+        theme.muted().fg,
+        "muted closed row must render kind cell in muted tone, not brand"
+    );
+
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let child_strip =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        child_strip.contains("↳ under @level-kernel · reopens in its parent's zone"),
+        "closed child 60-col strip:\n{child_strip}"
+    );
+
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let gone_footer = state.footer_display();
+    assert!(
+        !gone_footer.enabled,
+        "worktree-gone footer command must be muted"
+    );
+    let gone_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        gone_frame.contains("worktree gone")
+            && gone_frame.contains("its worktree emit-flake is gone"),
+        "worktree-gone strip and footer hint:\n{gone_frame}"
+    );
+
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let unbacked_footer = state.footer_display();
+    assert!(
+        !unbacked_footer.enabled,
+        "unbacked footer command must be muted"
+    );
+    let unbacked_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        unbacked_frame.contains("no resumable session")
+            && !unbacked_frame.contains("agents resume @"),
+        "TeamSeat muted row must show no resumable session and never advise agents resume @:\n{unbacked_frame}"
     );
 }

@@ -17,19 +17,19 @@ use crate::cli::palette::launch::{
     ContinueHeadingTone, Profile, RecentDisplay, RecentRow, SeatOutcomeKind, Team,
 };
 use crate::cli::palette::model::{
-    Candidate, CommandGroup, ContinueOutcomeState, Entry, LaunchAskState, LaunchRefusedState,
-    ListMessageTone, MatchField, MatchHighlight, NewRowRef, NewSection, PaletteState, RoomGroup,
-    format_row_age,
+    Candidate, ClosedRow, ClosedState, CommandGroup, ContinueOutcomeState, Entry, LaunchAskState,
+    LaunchRefusedState, ListMessageTone, MatchField, MatchHighlight, NewRowRef, NewSection,
+    PaletteState, RoomGroup, format_closed_age, format_row_age,
 };
 use crate::cli::palette::picker::{ModelTag, PickerDisplayRow, PickerView};
 use crate::cli::palette::score::{
-    CardField, ProfileField, RecentField, TeamField, description_excerpt,
+    CardField, ClosedField, ProfileField, RecentField, TeamField, description_excerpt,
 };
 
 enum ListRow<'a> {
     Header {
         label: String,
-        count: Option<usize>,
+        right: Option<String>,
     },
     WorktreeHeader {
         group: &'a RoomGroup,
@@ -40,6 +40,16 @@ enum ListRow<'a> {
         card: &'a Candidate,
         highlight: Option<&'a MatchHighlight>,
     },
+    Closed {
+        entry_idx: usize,
+        row: &'a ClosedRow,
+        highlight: Option<&'a MatchHighlight>,
+    },
+    ClosedNote {
+        text: String,
+        alarm: bool,
+    },
+    Blank,
     RowlessGroup {
         entry_idx: usize,
     },
@@ -71,19 +81,29 @@ enum ListRow<'a> {
 }
 
 impl ListRow<'_> {
-    fn is_header(&self) -> bool {
-        matches!(self, Self::Header { .. } | Self::WorktreeHeader { .. })
+    fn is_non_selectable(&self) -> bool {
+        matches!(
+            self,
+            Self::Header { .. }
+                | Self::WorktreeHeader { .. }
+                | Self::ClosedNote { .. }
+                | Self::Blank
+        )
     }
 
     fn is_selected(&self, selected: usize) -> bool {
         match self {
             Self::Agent { entry_idx, .. }
+            | Self::Closed { entry_idx, .. }
             | Self::RowlessGroup { entry_idx }
             | Self::Command { entry_idx, .. }
             | Self::Recent { entry_idx, .. }
             | Self::Profile { entry_idx, .. }
             | Self::Team { entry_idx, .. } => *entry_idx == selected,
-            Self::Header { .. } | Self::WorktreeHeader { .. } => false,
+            Self::Header { .. }
+            | Self::WorktreeHeader { .. }
+            | Self::ClosedNote { .. }
+            | Self::Blank => false,
         }
     }
 }
@@ -142,8 +162,8 @@ pub(super) fn render_list(
             .count();
         if header_count < 2 {
             for row in &mut rows {
-                if let ListRow::Header { count, .. } = row {
-                    *count = None;
+                if let ListRow::Header { right, .. } = row {
+                    *right = None;
                 }
             }
         }
@@ -156,7 +176,7 @@ pub(super) fn render_list(
         && let Some(sel_row) = selected_row
         && sel_row > 0
         && sel_row < viewport_h
-        && rows[..sel_row].iter().all(ListRow::is_header)
+        && rows[..sel_row].iter().all(ListRow::is_non_selectable)
         && scroll <= sel_row
     {
         scroll = 0;
@@ -253,7 +273,7 @@ fn build_rows<'a>(
                     if let Some(group) = current_group {
                         rows.push(ListRow::Header {
                             label: command_group_header(group, state.target()),
-                            count: None,
+                            right: None,
                         });
                     }
                 }
@@ -278,6 +298,12 @@ fn build_cards_rows<'a>(
             .filter_map(|(entry_idx, entry)| {
                 if entry.rowless_group.is_some() {
                     Some(ListRow::RowlessGroup { entry_idx })
+                } else if let Some(row) = state.closed_entry_row(entry) {
+                    Some(ListRow::Closed {
+                        entry_idx,
+                        row,
+                        highlight: entry.highlight.as_ref(),
+                    })
                 } else {
                     state.card_by_id(&entry.id).map(|card| ListRow::Agent {
                         entry_idx,
@@ -308,7 +334,7 @@ fn build_cards_rows<'a>(
                         in_inactive = true;
                         rows.push(ListRow::Header {
                             label: "INACTIVE".to_owned(),
-                            count: None,
+                            right: None,
                         });
                     }
                     rows.push(ListRow::WorktreeHeader {
@@ -331,102 +357,174 @@ fn build_cards_rows<'a>(
     }
 
     if !state.query.trim().is_empty() {
-        return entries
-            .iter()
-            .enumerate()
-            .filter_map(|(entry_idx, entry)| {
-                state.card_by_id(&entry.id).map(|card| ListRow::Agent {
+        let mut rows = Vec::with_capacity(entries.len() + 1);
+        let mut closed_rows = Vec::new();
+        for (entry_idx, entry) in entries.iter().enumerate() {
+            if let Some(row) = state.closed_entry_row(entry) {
+                closed_rows.push(ListRow::Closed {
+                    entry_idx,
+                    row,
+                    highlight: entry.highlight.as_ref(),
+                });
+            } else if let Some(card) = state.card_by_id(&entry.id) {
+                rows.push(ListRow::Agent {
                     entry_idx,
                     card,
                     highlight: entry.highlight.as_ref(),
-                })
-            })
-            .collect();
-    }
-
-    let mut rows = Vec::with_capacity(entries.len() + state.groups().len() + 3);
-    let mut idx = 0usize;
-    let mut needs_rows = Vec::new();
-    while idx < entries.len() {
-        let Some(card) = state.card_by_id(&entries[idx].id) else {
-            break;
-        };
-        if card.inbox_key.tier() != InboxTier::NeedsYou {
-            break;
-        }
-        needs_rows.push(ListRow::Agent {
-            entry_idx: idx,
-            card,
-            highlight: entries[idx].highlight.as_ref(),
-        });
-        idx += 1;
-    }
-    rows.push(ListRow::Header {
-        label: "NEEDS YOU".to_owned(),
-        count: Some(needs_rows.len()),
-    });
-    rows.extend(needs_rows);
-
-    let mut unread_rows = Vec::new();
-    while idx < entries.len() {
-        let Some(card) = state.card_by_id(&entries[idx].id) else {
-            break;
-        };
-        if card.inbox_key.tier() != InboxTier::Unread {
-            break;
-        }
-        unread_rows.push(ListRow::Agent {
-            entry_idx: idx,
-            card,
-            highlight: entries[idx].highlight.as_ref(),
-        });
-        idx += 1;
-    }
-    if !unread_rows.is_empty() {
-        rows.push(ListRow::Header {
-            label: "UNREAD".to_owned(),
-            count: Some(unread_rows.len()),
-        });
-        rows.extend(unread_rows);
-    }
-
-    let tail_start = idx;
-    let mut emitted_inactive = false;
-    for target_inactive in [false, true] {
-        for group in state
-            .groups()
-            .iter()
-            .filter(|group| group.inactive == target_inactive)
-        {
-            let mut group_rows = Vec::new();
-            for (offset, entry) in entries[tail_start..].iter().enumerate() {
-                let entry_idx = tail_start + offset;
-                if entry.rowless_group.as_deref() == Some(group.key.as_str()) {
-                    group_rows.push(ListRow::RowlessGroup { entry_idx });
-                } else if let Some(card) = state.card_by_id(&entry.id)
-                    && card.group_key == group.key
-                {
-                    group_rows.push(ListRow::Agent {
-                        entry_idx,
-                        card,
-                        highlight: entry.highlight.as_ref(),
-                    });
-                }
-            }
-            let lifted = state.lifted_count_for_group(&group.key);
-            if group_rows.is_empty() && lifted == 0 {
-                continue;
-            }
-            if target_inactive && !emitted_inactive {
-                emitted_inactive = true;
-                rows.push(ListRow::Header {
-                    label: "INACTIVE".to_owned(),
-                    count: None,
                 });
             }
-            let above_count = if group_rows.is_empty() { lifted } else { 0 };
-            rows.push(ListRow::WorktreeHeader { group, above_count });
-            rows.extend(group_rows);
+        }
+        if !closed_rows.is_empty() {
+            rows.push(ListRow::Header {
+                label: "CLOSED".to_owned(),
+                right: Some(closed_rows.len().to_string()),
+            });
+            rows.extend(closed_rows);
+        }
+        return rows;
+    }
+
+    let mut rows = Vec::with_capacity(entries.len() + state.groups().len() + 5);
+    if state.has_live_agents_rows() {
+        let mut idx = 0usize;
+        let mut needs_rows = Vec::new();
+        while idx < entries.len() {
+            let Some(card) = state.card_by_id(&entries[idx].id) else {
+                break;
+            };
+            if card.inbox_key.tier() != InboxTier::NeedsYou {
+                break;
+            }
+            needs_rows.push(ListRow::Agent {
+                entry_idx: idx,
+                card,
+                highlight: entries[idx].highlight.as_ref(),
+            });
+            idx += 1;
+        }
+        rows.push(ListRow::Header {
+            label: "NEEDS YOU".to_owned(),
+            right: Some(needs_rows.len().to_string()),
+        });
+        rows.extend(needs_rows);
+
+        let mut unread_rows = Vec::new();
+        while idx < entries.len() {
+            let Some(card) = state.card_by_id(&entries[idx].id) else {
+                break;
+            };
+            if card.inbox_key.tier() != InboxTier::Unread {
+                break;
+            }
+            unread_rows.push(ListRow::Agent {
+                entry_idx: idx,
+                card,
+                highlight: entries[idx].highlight.as_ref(),
+            });
+            idx += 1;
+        }
+        if !unread_rows.is_empty() {
+            rows.push(ListRow::Header {
+                label: "UNREAD".to_owned(),
+                right: Some(unread_rows.len().to_string()),
+            });
+            rows.extend(unread_rows);
+        }
+
+        let tail_start = idx;
+        let mut emitted_inactive = false;
+        for target_inactive in [false, true] {
+            for group in state
+                .groups()
+                .iter()
+                .filter(|group| group.inactive == target_inactive)
+            {
+                let mut group_rows = Vec::new();
+                for (offset, entry) in entries[tail_start..].iter().enumerate() {
+                    let entry_idx = tail_start + offset;
+                    if entry.rowless_group.as_deref() == Some(group.key.as_str()) {
+                        group_rows.push(ListRow::RowlessGroup { entry_idx });
+                    } else if let Some(card) = state.card_by_id(&entry.id)
+                        && card.group_key == group.key
+                    {
+                        group_rows.push(ListRow::Agent {
+                            entry_idx,
+                            card,
+                            highlight: entry.highlight.as_ref(),
+                        });
+                    }
+                }
+                let lifted = state.lifted_count_for_group(&group.key);
+                if group_rows.is_empty() && lifted == 0 {
+                    continue;
+                }
+                if target_inactive && !emitted_inactive {
+                    emitted_inactive = true;
+                    rows.push(ListRow::Header {
+                        label: "INACTIVE".to_owned(),
+                        right: None,
+                    });
+                }
+                let above_count = if group_rows.is_empty() { lifted } else { 0 };
+                rows.push(ListRow::WorktreeHeader { group, above_count });
+                rows.extend(group_rows);
+            }
+        }
+    } else if state.has_closed_section_visible() {
+        rows.push(ListRow::ClosedNote {
+            text: "no cards yet".to_owned(),
+            alarm: false,
+        });
+        rows.push(ListRow::Blank);
+    }
+
+    match state.closed_state() {
+        ClosedState::NotLoaded => {}
+        ClosedState::Loading => {
+            rows.push(ListRow::Header {
+                label: "CLOSED".to_owned(),
+                right: None,
+            });
+            rows.push(ListRow::ClosedNote {
+                text: "reading closed agents…".to_owned(),
+                alarm: false,
+            });
+        }
+        ClosedState::Failed(error) => {
+            rows.push(ListRow::Header {
+                label: "CLOSED".to_owned(),
+                right: None,
+            });
+            rows.push(ListRow::ClosedNote {
+                text: format!("✗ closed agents unavailable: {error}"),
+                alarm: true,
+            });
+        }
+        ClosedState::Ready(_) => {
+            let total = state.visible_closed_rows().len();
+            let closed_rows: Vec<ListRow<'a>> = entries
+                .iter()
+                .enumerate()
+                .filter_map(|(entry_idx, entry)| {
+                    state.closed_entry_row(entry).map(|row| ListRow::Closed {
+                        entry_idx,
+                        row,
+                        highlight: entry.highlight.as_ref(),
+                    })
+                })
+                .collect();
+            if total > 0 && !closed_rows.is_empty() {
+                let right = if total > closed_rows.len() {
+                    format!("{} of {total}", closed_rows.len())
+                } else {
+                    total.to_string()
+                };
+                rows.push(ListRow::Header {
+                    label: "CLOSED".to_owned(),
+                    right: Some(right),
+                });
+                rows.extend(closed_rows);
+            }
         }
     }
     rows
@@ -447,7 +545,7 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
         .any(|row| row.stats.is_some());
 
     let mut rows = Vec::with_capacity(entries.len() + 3);
-    let mut active_section: Option<(NewSection, usize)> = None;
+    let mut active_section: Option<(NewSection, usize, Option<usize>)> = None;
     for (entry_idx, entry) in entries.iter().enumerate() {
         let (fallback_section, row) = match entry.new_row {
             Some(row_ref @ (NewRowRef::Pin(_) | NewRowRef::Recent(_))) => {
@@ -504,7 +602,7 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
             None => continue,
         };
         let section = entry.new_section.unwrap_or(fallback_section);
-        let same_section = active_section.is_some_and(|(active, _)| active == section);
+        let same_section = active_section.is_some_and(|(active, _, _)| active == section);
         if !same_section {
             let header_idx = rows.len();
             let (label, count) = match section {
@@ -515,16 +613,15 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
             };
             rows.push(ListRow::Header {
                 label: label.to_owned(),
-                count,
+                right: count.map(|n| n.to_string()),
             });
-            active_section = Some((section, header_idx));
+            active_section = Some((section, header_idx, count));
         }
-        if let Some((_, header_idx)) = active_section
-            && let Some(ListRow::Header {
-                count: Some(count), ..
-            }) = rows.get_mut(header_idx)
-        {
+        if let Some((_, header_idx, Some(count))) = active_section.as_mut() {
             *count += 1;
+            if let Some(ListRow::Header { right, .. }) = rows.get_mut(*header_idx) {
+                *right = Some(count.to_string());
+            }
         }
         rows.push(row);
     }
@@ -585,19 +682,38 @@ fn render_row(
     let match_style = theme.match_style(selected);
 
     match row {
-        ListRow::Header { label, count } => {
-            let count_text = count.map(|n| n.to_string());
+        ListRow::Header { label, right } => {
             paint_header_row(
                 buf,
                 area,
                 y,
                 label,
-                count_text.as_deref().map(|text| (text, theme.faint())),
+                right.as_deref().map(|text| (text, theme.faint())),
                 theme,
             );
         }
         ListRow::WorktreeHeader { group, above_count } => {
             render_worktree_header(buf, area, y, group, *above_count, compact_headers, theme);
+        }
+        ListRow::ClosedNote { text, alarm } => {
+            let style = if *alarm { theme.alarm() } else { theme.muted() };
+            put_truncated(buf, content_x, y, content_w, text, style);
+        }
+        ListRow::Blank => {}
+        ListRow::Closed { row, highlight, .. } => {
+            render_closed_row(
+                buf,
+                area,
+                y,
+                row,
+                *highlight,
+                selected,
+                now,
+                primary_style,
+                muted_style,
+                match_style,
+                theme,
+            );
         }
         ListRow::RowlessGroup { .. } => {
             let row_style = if selected { primary_style } else { muted_style };
@@ -895,6 +1011,173 @@ fn render_agent_row(
         let aw = UnicodeWidthStr::width(age_text.as_str()).min(age_w);
         let ax = right_x.saturating_sub(aw as u16);
         put_truncated(buf, ax, y, age_w, &age_text, age_style);
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "renders one closed row with pre-resolved styles and frame clock"
+)]
+fn render_closed_row(
+    buf: &mut Buffer,
+    area: Rect,
+    y: u16,
+    row: &ClosedRow,
+    highlight: Option<&MatchHighlight>,
+    selected: bool,
+    now: Timestamp,
+    primary_style: Style,
+    muted_style: Style,
+    match_style: Style,
+    theme: &PaletteTheme,
+) {
+    let muted_row = row.mute().is_some();
+    let glyph_style = if muted_row {
+        muted_style
+    } else if selected {
+        theme.on_selection(theme.faint())
+    } else {
+        theme.faint()
+    };
+    put_str(buf, area.x + 1, y, area.x + 2, "–", glyph_style);
+
+    let content_x = area.x + 3;
+    let gutter_x = area.right() - 1;
+    let right_x = gutter_x.saturating_sub(1);
+    let row_w = usize::from(right_x.saturating_sub(content_x));
+    let age_w = 4.min(row_w);
+    let rem = row_w.saturating_sub(age_w + 1);
+    let (handle_w, kind_w, desc_w) = if area.width >= 44 && rem >= 28 {
+        (15, 7, rem - 24)
+    } else if rem >= 23 {
+        (15, 7, 0)
+    } else {
+        (rem, 0, 0)
+    };
+
+    let primary_text = row.display_handle();
+    let handle_indices: Vec<usize> =
+        indices_for(highlight, MatchField::Closed(ClosedField::Handle))
+            .iter()
+            .filter_map(|&idx| {
+                if row.is_child() {
+                    if row.agent.handle.starts_with('@') {
+                        (idx > 0).then_some(idx + 1)
+                    } else {
+                        Some(idx + 2)
+                    }
+                } else {
+                    Some(idx)
+                }
+            })
+            .collect();
+    let handle_style = if muted_row {
+        muted_style
+    } else if selected {
+        primary_style
+    } else {
+        muted_style
+    };
+    put_highlighted(
+        buf,
+        content_x,
+        y,
+        handle_w,
+        &primary_text,
+        handle_style,
+        match_style,
+        &handle_indices,
+    );
+
+    let kind_text = row.agent.kind.as_str();
+    if kind_w > 0 && !kind_text.is_empty() {
+        let kind_x = content_x + handle_w as u16 + 1;
+        let kind_style = if muted_row {
+            muted_style
+        } else {
+            theme.brand(kind_text, selected)
+        };
+        let kind_indices = indices_for(highlight, MatchField::Closed(ClosedField::Kind));
+        put_highlighted(
+            buf,
+            kind_x,
+            y,
+            kind_w,
+            kind_text,
+            kind_style,
+            match_style,
+            kind_indices,
+        );
+    }
+
+    if desc_w > 0 {
+        let desc_x = content_x + (handle_w + 1 + kind_w + 1) as u16;
+        let fallback_desc = row.agent.description.as_deref().unwrap_or("");
+        let (desc_text, desc_indices): (String, Vec<usize>) = match highlight {
+            Some(hl) if hl.field == MatchField::Closed(ClosedField::Worktree) => {
+                match row.agent.worktree.as_deref() {
+                    Some(wt) => (
+                        format!("#{wt}"),
+                        hl.indices.iter().map(|&idx| idx + 1).collect(),
+                    ),
+                    None => (fallback_desc.to_owned(), Vec::new()),
+                }
+            }
+            Some(hl) if hl.field == MatchField::Closed(ClosedField::Team) => {
+                match (row.agent.team.as_deref(), row.agent.role.as_deref()) {
+                    (Some(team), Some(role)) if !role.is_empty() => {
+                        (format!("{team} · {role}"), hl.indices.clone())
+                    }
+                    (Some(team), _) => (team.to_owned(), hl.indices.clone()),
+                    _ => (fallback_desc.to_owned(), Vec::new()),
+                }
+            }
+            Some(hl) if hl.field == MatchField::Closed(ClosedField::Role) => {
+                match (row.agent.team.as_deref(), row.agent.role.as_deref()) {
+                    (Some(team), Some(role)) if !team.is_empty() => {
+                        let shift = team.chars().count() + 3;
+                        (
+                            format!("{team} · {role}"),
+                            hl.indices.iter().map(|&idx| idx + shift).collect(),
+                        )
+                    }
+                    (_, Some(role)) => (role.to_owned(), hl.indices.clone()),
+                    _ => (fallback_desc.to_owned(), Vec::new()),
+                }
+            }
+            Some(hl) if hl.field == MatchField::Closed(ClosedField::Branch) => {
+                match row.agent.branch.as_deref() {
+                    Some(branch) => (
+                        format!("branch {branch}"),
+                        hl.indices.iter().map(|&idx| idx + 7).collect(),
+                    ),
+                    None => (fallback_desc.to_owned(), Vec::new()),
+                }
+            }
+            Some(hl) if hl.field == MatchField::Closed(ClosedField::Description) => {
+                description_excerpt(fallback_desc, &hl.indices, desc_w)
+            }
+            _ => (fallback_desc.to_owned(), Vec::new()),
+        };
+        if !desc_text.is_empty() {
+            put_highlighted(
+                buf,
+                desc_x,
+                y,
+                desc_w,
+                &desc_text,
+                muted_style,
+                match_style,
+                &desc_indices,
+            );
+        }
+    }
+
+    if age_w > 0 {
+        let age_text = format_closed_age(row.agent.closed, now);
+        let aw = UnicodeWidthStr::width(age_text.as_str()).min(age_w);
+        let ax = right_x.saturating_sub(aw as u16);
+        put_truncated(buf, ax, y, age_w, &age_text, muted_style);
     }
 }
 
