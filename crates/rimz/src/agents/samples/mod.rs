@@ -52,7 +52,10 @@
 //! All JSON string keys and values across channels and checkpoint expectations, plus text `file`
 //! content, expand [`PROVIDER_HOME_TOKEN`] (`{{provider_home}}`), [`HOME_TOKEN`] (`{{home}}`), and
 //! [`WORKSPACE_TOKEN`] (`{{workspace}}`) via [`resolve_sample_tokens`] and
-//! [`resolve_sample_tokens_str`]; binary `file` content is never token-expanded. Hook, statusline,
+//! [`resolve_sample_tokens_str`]; binary `file` content is never token-expanded. `{{workspace}}`
+//! expands to the random staged workspace directory, which is not the literal `workspace` field:
+//! a payload `cwd` compared against discovery, the synthetic pane, or spend scope must stay the
+//! literal `workspace` path. Hook, statusline,
 //! or mod provider-file fields (`transcript_path`, `transcriptPath`,
 //! `agent_transcript_path`) start with [`PROVIDER_HOME_TOKEN`] (`{{provider_home}}`); literal
 //! absolute paths without that prefix are rejected, and so is a suffix that is empty or leaves the
