@@ -2330,3 +2330,720 @@ fn privilege_extraction_covers_tasks_lsp_env_account_and_uncomputed_items() {
     .expect("some offer");
     assert_eq!(offer.items[0].privilege, pack_task.privilege);
 }
+
+fn settle_for_trust_cache() {
+    std::thread::sleep(std::time::Duration::from_millis(30));
+}
+
+type TaskStatusesSnapshot = Option<(BTreeMap<ItemId, RepoItemStatus>, Option<String>)>;
+
+#[derive(Debug, PartialEq)]
+struct ReaderObservation {
+    items: Vec<ItemReport>,
+    granted_at: Option<Timestamp>,
+    definitions: Vec<String>,
+    workflows: Vec<String>,
+    unreadable_files: Vec<UnreadableRepoFile>,
+    warnings: Vec<String>,
+    legacy_notice_due: bool,
+    config_diagnosis: Option<ConfigFileDiagnosis>,
+    snapshot_items: BTreeMap<ItemId, RepoItemStatus>,
+    snapshot_config_doc: Option<toml::Value>,
+    snapshot_workflow_folders: BTreeMap<String, PathBuf>,
+    snapshot_refused_workflows: BTreeMap<String, String>,
+    snapshot_unreadable_files: Vec<UnreadableRepoFile>,
+    snapshot_unreadable_scopes: BTreeMap<ItemKind, String>,
+    workflow_scan: RepoWorkflowScan,
+    logins: ProjectLogins,
+    env_claude: AgentEnv,
+    env_codex: AgentEnv,
+    env_gemini: AgentEnv,
+    item_grants: Vec<(ItemId, bool)>,
+    granted_roots: Vec<PathBuf>,
+    config_value: std::result::Result<Option<toml::Value>, String>,
+    task_statuses: std::result::Result<TaskStatusesSnapshot, String>,
+}
+
+fn observe_all_readers(
+    project_root: &Path,
+    config_root: &Path,
+    check_ids: &[ItemId],
+) -> ReaderObservation {
+    let report = status_with_roots(project_root, config_root).expect("status");
+    let snapshot = project_snapshot_with_roots(project_root, config_root).expect("snapshot");
+    let workflow_scan = repo_workflow_scan_with_roots(project_root, config_root).expect("wf scan");
+    let logins = project_logins_with_roots(project_root, config_root).expect("logins");
+    let env_claude = agent_env_with_roots(project_root, config_root, "claude").expect("env claude");
+    let env_codex = agent_env_with_roots(project_root, config_root, "codex").expect("env codex");
+    let env_gemini = agent_env_with_roots(project_root, config_root, "gemini").expect("env gemini");
+    let item_grants = check_ids
+        .iter()
+        .map(|id| {
+            (
+                id.clone(),
+                is_item_granted_with_roots(project_root, config_root, id).expect("is_item_granted"),
+            )
+        })
+        .collect();
+    let granted_roots = granted_roots_with_roots(config_root).expect("granted_roots");
+    let config_value =
+        project_config_value_with_roots(project_root, config_root).map_err(|err| err.to_string());
+    let task_statuses = project_task_statuses_with_roots(project_root, config_root)
+        .map(|opt| opt.map(|ts| (ts.statuses, ts.unreadable_scope)))
+        .map_err(|err| err.to_string());
+    ReaderObservation {
+        items: report.items,
+        granted_at: report.granted_at,
+        definitions: report.definitions,
+        workflows: report.workflows,
+        unreadable_files: report.unreadable_files,
+        warnings: report.warnings,
+        legacy_notice_due: report.legacy_notice_due,
+        config_diagnosis: report.config_diagnosis,
+        snapshot_items: snapshot.items,
+        snapshot_config_doc: snapshot.config_doc,
+        snapshot_workflow_folders: snapshot.workflow_folders,
+        snapshot_refused_workflows: snapshot.refused_workflows,
+        snapshot_unreadable_files: snapshot.unreadable_files,
+        snapshot_unreadable_scopes: snapshot.unreadable_scopes,
+        workflow_scan,
+        logins,
+        env_claude,
+        env_codex,
+        env_gemini,
+        item_grants,
+        granted_roots,
+        config_value,
+        task_statuses,
+    }
+}
+
+fn assert_all_readers_match_uncached(
+    project_root: &Path,
+    config_root: &Path,
+    check_ids: &[ItemId],
+) -> ReaderObservation {
+    let warm_1 = observe_all_readers(project_root, config_root, check_ids);
+    let warm_2 = observe_all_readers(project_root, config_root, check_ids);
+    let disabled =
+        cache::with_cache_disabled(|| observe_all_readers(project_root, config_root, check_ids));
+    cache::clear_cache();
+    let cold = observe_all_readers(project_root, config_root, check_ids);
+    let warm_after_cold = observe_all_readers(project_root, config_root, check_ids);
+
+    assert_eq!(
+        warm_1, disabled,
+        "first warm pass diverged from cache-disabled"
+    );
+    assert_eq!(
+        warm_2, disabled,
+        "second warm pass diverged from cache-disabled"
+    );
+    assert_eq!(cold, disabled, "cold pass diverged from cache-disabled");
+    assert_eq!(
+        warm_after_cold, disabled,
+        "warm pass after cold diverged from cache-disabled"
+    );
+    disabled
+}
+
+#[test]
+fn trust_cache_cold_warm_and_disabled_match_across_all_nine_kinds() {
+    let home = tempdir().expect("home");
+    let project = project_with(concat!(
+        "[tasks.nightly]\n",
+        "kind = 'shell'\n",
+        "args = ['true']\n",
+        "timeout = '30s'\n",
+        "cron = '0 0 1 1 *'\n\n",
+        "[tasks.review]\n",
+        "kind = 'agent'\n",
+        "target = '~reviewer'\n",
+        "cron = '0 0 1 1 *'\n\n",
+        "[lsp.servers.rust]\n",
+        "command = ['rust-analyzer']\n",
+        "extensions = ['rs']\n",
+        "root-markers = ['Cargo.toml']\n\n",
+        "[[agents]]\n",
+        "name = 'claude'\n",
+        "env = { TOKEN = 'a' }\n\n",
+        "[[agents]]\n",
+        "name = 'codex'\n",
+        "env = { MODE = 'fast' }\n\n",
+        "[accounts]\n",
+        "claude = 'work'\n",
+    ));
+    write_definition_file(
+        project.path(),
+        "agents/reviewer.md",
+        "---\nharness: claude\ntraits: [careful]\n---\nReview.\n${traits}\n",
+    );
+    write_definition_file(
+        project.path(),
+        "subagents/helper.md",
+        "---\nharness: claude\n---\nHelper.\n",
+    );
+    write_definition_file(
+        project.path(),
+        "teams/pair.md",
+        "---\nleader: lead\nroles:\n  - role: lead\n    profile: ~reviewer\n---\nPair.\n",
+    );
+    write_definition_file(
+        project.path(),
+        "traits/careful.md",
+        "---\ndescription: careful\n---\nCheck twice.\n",
+    );
+    write_workflow_file(
+        project.path(),
+        "ship",
+        "workflow.js",
+        "export default () => 1;\n",
+    );
+    write_workflow_file(
+        project.path(),
+        "ship",
+        "scripts/check.sh",
+        "#!/bin/sh\necho ok\n",
+    );
+    let removed_path = write_definition_file(
+        project.path(),
+        "agents/temporary.md",
+        "---\nharness: claude\n---\nTemp.\n",
+    );
+
+    grant_with_roots(project.path(), home.path()).expect("initial grant");
+    std::fs::remove_file(&removed_path).expect("remove temporary agent");
+    write_definition_file(
+        project.path(),
+        "agents/fresh.md",
+        "---\nharness: claude\n---\nFresh.\n",
+    );
+    write_definition_file(
+        project.path(),
+        "traits/careful.md",
+        "---\ndescription: careful\n---\nCheck three times.\n",
+    );
+    #[cfg(unix)]
+    {
+        let broken_wf = project.path().join(".rimz/workflows/broken");
+        std::fs::create_dir_all(&broken_wf).expect("mkdir broken wf");
+        std::os::unix::fs::symlink("workflow.js", broken_wf.join("workflow.js"))
+            .expect("eloop workflow.js");
+    }
+
+    settle_for_trust_cache();
+
+    let mut check_ids = vec![
+        ItemId::new(ItemKind::Agent, "reviewer"),
+        ItemId::new(ItemKind::Agent, "fresh"),
+        ItemId::new(ItemKind::Agent, "temporary"),
+        ItemId::new(ItemKind::Subagent, "helper"),
+        ItemId::new(ItemKind::Team, "pair"),
+        ItemId::new(ItemKind::Trait, "careful"),
+        ItemId::new(ItemKind::Workflow, "ship"),
+        ItemId::new(ItemKind::Task, "nightly"),
+        ItemId::new(ItemKind::Task, "review"),
+        ItemId::new(ItemKind::Lsp, "rust"),
+        ItemId::new(ItemKind::Env, "claude"),
+        ItemId::new(ItemKind::Env, "codex"),
+        ItemId::new(ItemKind::Account, "claude"),
+    ];
+    #[cfg(unix)]
+    check_ids.push(ItemId::new(ItemKind::Workflow, "broken"));
+    let observed = assert_all_readers_match_uncached(project.path(), home.path(), &check_ids);
+    let state_of = |kind, name| {
+        observed
+            .items
+            .iter()
+            .find(|item| item.id == ItemId::new(kind, name))
+            .expect("item present")
+            .state
+    };
+    assert_eq!(state_of(ItemKind::Agent, "reviewer"), ItemState::Granted);
+    assert_eq!(state_of(ItemKind::Agent, "fresh"), ItemState::New);
+    assert_eq!(state_of(ItemKind::Agent, "temporary"), ItemState::Removed);
+    assert_eq!(state_of(ItemKind::Trait, "careful"), ItemState::Changed);
+    #[cfg(unix)]
+    assert_eq!(
+        state_of(ItemKind::Workflow, "broken"),
+        ItemState::Unreadable
+    );
+    assert_eq!(state_of(ItemKind::Workflow, "ship"), ItemState::Granted);
+    assert_eq!(state_of(ItemKind::Task, "nightly"), ItemState::Granted);
+    assert_eq!(state_of(ItemKind::Lsp, "rust"), ItemState::Granted);
+    assert_eq!(state_of(ItemKind::Env, "claude"), ItemState::Granted);
+    assert_eq!(state_of(ItemKind::Account, "claude"), ItemState::Granted);
+
+    let warm_tasks = crate::config::effective::project_tasks(project.path(), home.path())
+        .expect("warm project_tasks")
+        .expect("some tasks");
+    let disabled_tasks = cache::with_cache_disabled(|| {
+        crate::config::effective::project_tasks(project.path(), home.path())
+            .expect("disabled project_tasks")
+            .expect("some tasks")
+    });
+    assert_eq!(warm_tasks.held, disabled_tasks.held);
+    assert_eq!(
+        warm_tasks.tasks.0.keys().collect::<Vec<_>>(),
+        disabled_tasks.tasks.0.keys().collect::<Vec<_>>()
+    );
+
+    let warm_failures =
+        crate::config::effective::project_task_failures(project.path(), home.path());
+    let disabled_failures = cache::with_cache_disabled(|| {
+        crate::config::effective::project_task_failures(project.path(), home.path())
+    });
+    assert_eq!(warm_failures, disabled_failures);
+
+    let shell_project = project_with(concat!(
+        "[tasks.ping]\n",
+        "kind = 'shell'\n",
+        "args = ['true']\n",
+        "timeout = '30s'\n",
+        "cron = '0 0 1 1 *'\n",
+    ));
+    write_definition_file(
+        shell_project.path(),
+        "agents/unused.md",
+        "---\nharness: claude\n---\nUnused.\n",
+    );
+    write_workflow_file(
+        shell_project.path(),
+        "unused",
+        "workflow.js",
+        "export default () => 1;\n",
+    );
+    grant_with_roots(shell_project.path(), home.path()).expect("grant shell project");
+    settle_for_trust_cache();
+    let shell_tasks = crate::config::effective::project_tasks(shell_project.path(), home.path())
+        .expect("shell tasks")
+        .expect("some shell tasks");
+    assert!(shell_tasks.held.is_empty());
+    assert!(shell_tasks.tasks.0.contains_key("ping"));
+}
+
+#[test]
+fn trust_cache_catches_same_size_edits_racy_settled_and_mtime_restored() {
+    let home = tempdir().expect("home");
+    let project = project_with("[accounts]\nclaude = 'work'\n");
+    let def_path = write_definition_file(project.path(), "agents/worker.md", "same-size-1111");
+    let wf_path = write_workflow_file(
+        project.path(),
+        "ship",
+        "workflow.js",
+        "export default () => 1111;\n",
+    );
+    let config_path = project.path().join(".rimz/config.toml");
+
+    let def_id = ItemId::new(ItemKind::Agent, "worker");
+    let wf_id = ItemId::new(ItemKind::Workflow, "ship");
+    let acc_id = ItemId::new(ItemKind::Account, "claude");
+    let ids = vec![def_id.clone(), wf_id.clone(), acc_id.clone()];
+
+    grant_with_roots(project.path(), home.path()).expect("grant 1");
+    let _ = status_with_roots(project.path(), home.path()).expect("immediate read");
+
+    std::fs::write(&def_path, "same-size-2222").expect("racy same-size def edit");
+    std::fs::write(&wf_path, "export default () => 2222;\n").expect("racy same-size wf edit");
+    std::fs::write(&config_path, "[accounts]\nclaude = 'home'\n")
+        .expect("racy same-size config edit");
+
+    let obs = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+    for id in &ids {
+        assert_eq!(
+            obs.items.iter().find(|r| &r.id == id).expect("item").state,
+            ItemState::Changed,
+            "racy same-size edit missed for {id}"
+        );
+    }
+
+    grant_with_roots(project.path(), home.path()).expect("grant 2");
+    settle_for_trust_cache();
+    let obs = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+    for id in &ids {
+        assert_eq!(
+            obs.items.iter().find(|r| &r.id == id).expect("item").state,
+            ItemState::Granted
+        );
+    }
+
+    std::fs::write(&def_path, "same-size-3333").expect("settled same-size def edit");
+    std::fs::write(&wf_path, "export default () => 3333;\n").expect("settled same-size wf edit");
+    std::fs::write(&config_path, "[accounts]\nclaude = 'team'\n")
+        .expect("settled same-size config edit");
+
+    let obs = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+    for id in &ids {
+        assert_eq!(
+            obs.items.iter().find(|r| &r.id == id).expect("item").state,
+            ItemState::Changed,
+            "settled same-size edit missed for {id}"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        grant_with_roots(project.path(), home.path()).expect("grant 3");
+        settle_for_trust_cache();
+        let def_mtime = std::fs::metadata(&def_path)
+            .expect("def meta")
+            .modified()
+            .expect("def mtime");
+        let wf_mtime = std::fs::metadata(&wf_path)
+            .expect("wf meta")
+            .modified()
+            .expect("wf mtime");
+        let cfg_mtime = std::fs::metadata(&config_path)
+            .expect("cfg meta")
+            .modified()
+            .expect("cfg mtime");
+
+        let _ = observe_all_readers(project.path(), home.path(), &ids);
+        let _ = observe_all_readers(project.path(), home.path(), &ids);
+
+        std::fs::write(&def_path, "same-size-4444").expect("mtime-restored def edit");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&def_path)
+            .expect("open def")
+            .set_modified(def_mtime)
+            .expect("restore def mtime");
+
+        std::fs::write(&wf_path, "export default () => 4444;\n").expect("mtime-restored wf edit");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&wf_path)
+            .expect("open wf")
+            .set_modified(wf_mtime)
+            .expect("restore wf mtime");
+
+        std::fs::write(&config_path, "[accounts]\nclaude = 'prod'\n")
+            .expect("mtime-restored cfg edit");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&config_path)
+            .expect("open cfg")
+            .set_modified(cfg_mtime)
+            .expect("restore cfg mtime");
+
+        let obs = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+        for id in &ids {
+            assert_eq!(
+                obs.items.iter().find(|r| &r.id == id).expect("item").state,
+                ItemState::Changed,
+                "mtime-restored same-size edit missed for {id}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn trust_cache_catches_mode_flips_on_settled_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempdir().expect("home");
+    let project = project_with("");
+    let def_path = write_definition_file(project.path(), "agents/worker.md", "mode test\n");
+    write_workflow_file(
+        project.path(),
+        "ship",
+        "workflow.js",
+        "export default () => 1;\n",
+    );
+    let script_path = write_workflow_file(project.path(), "ship", "run.sh", "#!/bin/sh\necho hi\n");
+    std::fs::set_permissions(&def_path, std::fs::Permissions::from_mode(0o644)).expect("0644");
+    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o644)).expect("0644");
+
+    let ids = vec![
+        ItemId::new(ItemKind::Agent, "worker"),
+        ItemId::new(ItemKind::Workflow, "ship"),
+    ];
+    grant_with_roots(project.path(), home.path()).expect("grant 0644");
+    settle_for_trust_cache();
+    let _ = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+
+    std::fs::set_permissions(&def_path, std::fs::Permissions::from_mode(0o755)).expect("0755");
+    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).expect("0755");
+    let obs = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+    for id in &ids {
+        assert_eq!(
+            obs.items.iter().find(|r| &r.id == id).expect("item").state,
+            ItemState::Changed,
+            "mode flip 0644->0755 missed for {id}"
+        );
+    }
+
+    grant_with_roots(project.path(), home.path()).expect("grant 0755");
+    settle_for_trust_cache();
+    let _ = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+
+    std::fs::set_permissions(&def_path, std::fs::Permissions::from_mode(0o644)).expect("0644");
+    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o644)).expect("0644");
+    let obs = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+    for id in &ids {
+        assert_eq!(
+            obs.items.iter().find(|r| &r.id == id).expect("item").state,
+            ItemState::Changed,
+            "mode flip 0755->0644 missed for {id}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn trust_cache_catches_symlink_swaps_and_target_edits() {
+    use std::os::unix::fs::symlink;
+
+    let home = tempdir().expect("home");
+    let project = tempdir().expect("project");
+    let dot_rimz = project.path().join(".rimz");
+    std::fs::create_dir_all(dot_rimz.join("agents")).expect("mkdir agents");
+    std::fs::create_dir_all(dot_rimz.join("traits")).expect("mkdir traits");
+    std::fs::create_dir_all(dot_rimz.join("workflows/ship")).expect("mkdir wf");
+
+    let cfg_a = project.path().join("cfg_a.toml");
+    let cfg_b = project.path().join("cfg_b.toml");
+    std::fs::write(&cfg_a, "[accounts]\nclaude = 'work'\n").expect("cfg_a");
+    std::fs::write(&cfg_b, "[accounts]\nclaude = 'home'\n").expect("cfg_b");
+    let config_link = dot_rimz.join("config.toml");
+    symlink(&cfg_a, &config_link).expect("symlink config");
+
+    let trait_a = write_definition_file(project.path(), "traits/a.md", "same-len-aaaa");
+    let trait_b = write_definition_file(project.path(), "traits/b.md", "same-len-bbbb");
+    let def_link = dot_rimz.join("agents/alias.md");
+    symlink("../traits/a.md", &def_link).expect("symlink def");
+
+    write_workflow_file(
+        project.path(),
+        "ship",
+        "workflow.js",
+        "export default () => 1;\n",
+    );
+    let wf_a = write_workflow_file(project.path(), "ship", "a.js", "const x = 1111;\n");
+    let wf_b = write_workflow_file(project.path(), "ship", "b.js", "const x = 2222;\n");
+    let wf_link = dot_rimz.join("workflows/ship/link.js");
+    symlink("a.js", &wf_link).expect("symlink wf");
+
+    let acc_id = ItemId::new(ItemKind::Account, "claude");
+    let def_id = ItemId::new(ItemKind::Agent, "alias");
+    let wf_id = ItemId::new(ItemKind::Workflow, "ship");
+    let ids = vec![acc_id.clone(), def_id.clone(), wf_id.clone()];
+
+    grant_with_roots(project.path(), home.path()).expect("grant symlinks");
+    settle_for_trust_cache();
+    let _ = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+
+    std::fs::remove_file(&config_link).expect("rm cfg link");
+    symlink(&cfg_b, &config_link).expect("retarget cfg link");
+    std::fs::remove_file(&def_link).expect("rm def link");
+    symlink("../traits/b.md", &def_link).expect("retarget def link");
+    std::fs::remove_file(&wf_link).expect("rm wf link");
+    symlink("b.js", &wf_link).expect("retarget wf link");
+
+    let obs = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+    for id in &ids {
+        assert_eq!(
+            obs.items.iter().find(|r| &r.id == id).expect("item").state,
+            ItemState::Changed,
+            "symlink retarget missed for {id}"
+        );
+    }
+
+    grant_with_roots(project.path(), home.path()).expect("grant retargeted");
+    settle_for_trust_cache();
+    let _ = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+
+    std::fs::write(&cfg_b, "[accounts]\nclaude = 'team'\n").expect("edit cfg target");
+    std::fs::write(&trait_b, "same-len-cccc").expect("edit def target");
+    std::fs::write(&wf_b, "const x = 3333;\n").expect("edit wf target");
+    let obs = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+    for id in &ids {
+        assert_eq!(
+            obs.items.iter().find(|r| &r.id == id).expect("item").state,
+            ItemState::Changed,
+            "symlink target edit missed for {id}"
+        );
+    }
+
+    grant_with_roots(project.path(), home.path()).expect("grant edited targets");
+    settle_for_trust_cache();
+    let _ = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+
+    std::fs::remove_file(&config_link).expect("rm cfg link 2");
+    std::fs::write(&config_link, "[accounts]\nclaude = 'team'\n").expect("regular config");
+    std::fs::remove_file(&def_link).expect("rm def link 2");
+    std::fs::write(&def_link, "same-len-cccc").expect("regular def");
+    std::fs::remove_file(&wf_link).expect("rm wf link 2");
+    std::fs::write(&wf_link, "const x = 3333;\n").expect("regular wf");
+
+    let obs = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+    assert_eq!(
+        obs.items
+            .iter()
+            .find(|r| r.id == acc_id)
+            .expect("acc")
+            .state,
+        ItemState::Granted
+    );
+    assert_eq!(
+        obs.items
+            .iter()
+            .find(|r| r.id == def_id)
+            .expect("def")
+            .state,
+        ItemState::Changed,
+        "symlink->regular swap must change definition digest"
+    );
+    assert_eq!(
+        obs.items.iter().find(|r| r.id == wf_id).expect("wf").state,
+        ItemState::Changed,
+        "symlink->regular swap must change workflow digest"
+    );
+
+    let _ = (trait_a, wf_a);
+}
+
+#[test]
+fn trust_cache_catches_inode_replacement_record_changes_and_unreadable_transitions() {
+    let home = tempdir().expect("home");
+    let project = project_with("[accounts]\nclaude = 'work'\n");
+    let def_path = write_definition_file(project.path(), "agents/worker.md", "inode-1111");
+    let wf_entry = write_workflow_file(
+        project.path(),
+        "ship",
+        "workflow.js",
+        "export default () => 1;\n",
+    );
+    let config_path = project.path().join(".rimz/config.toml");
+
+    let def_id = ItemId::new(ItemKind::Agent, "worker");
+    let wf_id = ItemId::new(ItemKind::Workflow, "ship");
+    let acc_id = ItemId::new(ItemKind::Account, "claude");
+    let ids = vec![def_id.clone(), wf_id.clone(), acc_id.clone()];
+
+    grant_with_roots(project.path(), home.path()).expect("grant");
+    settle_for_trust_cache();
+    let _ = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+
+    let held_fd = std::fs::File::open(&def_path).expect("hold old inode open");
+    let replacement = project.path().join(".rimz/agents/worker.md.tmp");
+    std::fs::write(&replacement, "inode-2222").expect("write replacement");
+    std::fs::rename(&replacement, &def_path).expect("atomic replace inode");
+    let obs = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+    assert_eq!(
+        obs.items
+            .iter()
+            .find(|r| r.id == def_id)
+            .expect("def")
+            .state,
+        ItemState::Changed
+    );
+    drop(held_fd);
+
+    grant_item_with_roots(project.path(), home.path(), &def_id).expect("re-grant def");
+    settle_for_trust_cache();
+    let _ = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+
+    revoke_item_with_roots(project.path(), home.path(), &def_id).expect("revoke def");
+    let obs = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+    assert_eq!(
+        obs.items
+            .iter()
+            .find(|r| r.id == def_id)
+            .expect("def")
+            .state,
+        ItemState::New
+    );
+
+    grant_item_with_roots(project.path(), home.path(), &def_id).expect("grant def again");
+    settle_for_trust_cache();
+    let _ = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+
+    let ws = WorkspaceId::from_project_root(project.path());
+    let def_record = item_record_path(home.path(), &ws, &def_id);
+    std::fs::remove_file(&def_record).expect("external record delete");
+    let obs = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+    assert_eq!(
+        obs.items
+            .iter()
+            .find(|r| r.id == def_id)
+            .expect("def")
+            .state,
+        ItemState::New
+    );
+
+    write_bytes_atomically(&def_record, b"broken = [toml\n").expect("corrupt record");
+    assert!(matches!(
+        status_with_roots(project.path(), home.path()),
+        Err(TrustErr::RecordParse { .. })
+    ));
+    assert!(matches!(
+        is_item_granted_with_roots(project.path(), home.path(), &def_id),
+        Err(TrustErr::RecordParse { .. })
+    ));
+    std::fs::remove_file(&def_record).expect("remove corrupt record");
+    grant_with_roots(project.path(), home.path()).expect("recover grant");
+    settle_for_trust_cache();
+
+    std::fs::write(&config_path, "[accounts\nbroken = ").expect("malformed config");
+    settle_for_trust_cache();
+    let obs = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+    assert!(obs.config_diagnosis.is_some());
+    assert_eq!(
+        obs.items
+            .iter()
+            .find(|r| r.id == acc_id)
+            .expect("acc")
+            .state,
+        ItemState::Unreadable
+    );
+
+    std::fs::write(&config_path, "[accounts]\nclaude = 'work'\n").expect("fix config");
+    let obs = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+    assert!(obs.config_diagnosis.is_none());
+    assert_eq!(
+        obs.items
+            .iter()
+            .find(|r| r.id == acc_id)
+            .expect("acc")
+            .state,
+        ItemState::Granted
+    );
+
+    settle_for_trust_cache();
+    let _ = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+    std::fs::remove_file(&config_path).expect("rm config");
+    std::fs::create_dir(&config_path).expect("eisdir config");
+    let obs = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+    assert_eq!(
+        obs.items
+            .iter()
+            .find(|r| r.id == acc_id)
+            .expect("acc")
+            .state,
+        ItemState::Unreadable
+    );
+    std::fs::remove_dir(&config_path).expect("rmdir config");
+    std::fs::write(&config_path, "[accounts]\nclaude = 'work'\n").expect("restore config");
+
+    #[cfg(unix)]
+    {
+        settle_for_trust_cache();
+        let _ = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+        std::fs::remove_file(&wf_entry).expect("rm wf");
+        std::os::unix::fs::symlink("workflow.js", &wf_entry).expect("eloop wf");
+        let obs = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+        assert_eq!(
+            obs.items.iter().find(|r| r.id == wf_id).expect("wf").state,
+            ItemState::Unreadable
+        );
+        std::fs::remove_file(&wf_entry).expect("rm eloop wf");
+        std::fs::write(&wf_entry, "export default () => 1;\n").expect("restore wf");
+        let obs = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+        assert_eq!(
+            obs.items.iter().find(|r| r.id == wf_id).expect("wf").state,
+            ItemState::Granted
+        );
+    }
+}

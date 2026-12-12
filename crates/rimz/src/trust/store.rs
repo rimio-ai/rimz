@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,7 @@ use crate::config::ConfigFileDiagnosis;
 use crate::disk::atomic::write_bytes_atomically;
 use crate::ids::WorkspaceId;
 
+pub(super) use super::cache::ItemGrantHeader;
 use super::item::{ItemId, ItemKind, item_record_filename};
 use super::{Result, TrustErr};
 
@@ -118,6 +120,8 @@ pub(super) fn remove_legacy_trust_file(
 pub(super) fn read_item_record(path: &Path) -> Result<Option<ItemGrantRecord>> {
     match std::fs::read_to_string(path) {
         Ok(text) => {
+            #[cfg(any(test, feature = "testkit"))]
+            super::testkit::count_record_read();
             let record = toml::from_str::<ItemGrantRecord>(&text).map_err(|source| {
                 TrustErr::RecordParse {
                     path: path.to_path_buf(),
@@ -134,16 +138,39 @@ pub(super) fn read_item_record(path: &Path) -> Result<Option<ItemGrantRecord>> {
     }
 }
 
-pub(super) fn read_all_item_records(
+pub(super) fn read_item_record_header(path: &Path) -> Result<Option<Arc<ItemGrantHeader>>> {
+    super::cache::read_item_record_header_cached(path)
+}
+
+pub(super) fn read_all_item_record_headers(
     config_root: &Path,
     workspace_id: &WorkspaceId,
-) -> Result<BTreeMap<ItemId, (PathBuf, ItemGrantRecord)>> {
+) -> Result<BTreeMap<ItemId, (PathBuf, Arc<ItemGrantHeader>)>> {
+    read_item_record_headers_filtered(config_root, workspace_id, None)
+}
+
+pub(super) fn read_item_record_headers_for_kind(
+    config_root: &Path,
+    workspace_id: &WorkspaceId,
+    kind: ItemKind,
+) -> Result<BTreeMap<ItemId, (PathBuf, Arc<ItemGrantHeader>)>> {
+    read_item_record_headers_filtered(config_root, workspace_id, Some(kind))
+}
+
+fn read_item_record_headers_filtered(
+    config_root: &Path,
+    workspace_id: &WorkspaceId,
+    kind: Option<ItemKind>,
+) -> Result<BTreeMap<ItemId, (PathBuf, Arc<ItemGrantHeader>)>> {
     let dir = items_dir(config_root, workspace_id);
+    #[cfg(any(test, feature = "testkit"))]
+    super::testkit::count_record_dir_scan();
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(source) => return Err(TrustErr::Io { path: dir, source }),
     };
+    let prefix = kind.map(|k| format!("{}-", k.as_str()));
     let mut paths = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|source| TrustErr::Io {
@@ -151,15 +178,27 @@ pub(super) fn read_all_item_records(
             source,
         })?;
         let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "toml") {
-            paths.push(path);
+        if !path.extension().is_some_and(|ext| ext == "toml") {
+            continue;
         }
+        if let Some(prefix) = &prefix
+            && !path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(prefix))
+        {
+            continue;
+        }
+        paths.push(path);
     }
     paths.sort();
     let mut records = BTreeMap::new();
     for path in paths {
-        if let Some(record) = read_item_record(&path)? {
-            records.insert(record.item.clone(), (path, record));
+        if let Some(header) = read_item_record_header(&path)? {
+            if kind.is_some_and(|expected| header.item.kind != expected) {
+                continue;
+            }
+            records.insert(header.item.clone(), (path, header));
         }
     }
     Ok(records)
@@ -173,13 +212,20 @@ pub(super) fn write_item_record(
     let path = item_record_path(config_root, workspace_id, &record.item);
     let text = toml::to_string_pretty(record).map_err(TrustErr::RecordSerialize)?;
     write_bytes_atomically(&path, text.as_bytes())?;
+    super::cache::invalidate_record(&path);
     Ok(path)
 }
 
 pub(super) fn remove_item_record(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(()) => {
+            super::cache::invalidate_record(path);
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            super::cache::invalidate_record(path);
+            Ok(())
+        }
         Err(source) => Err(TrustErr::Io {
             path: path.to_path_buf(),
             source,
@@ -271,9 +317,9 @@ pub(super) fn granted_roots_with_config(config_root: &Path) -> Result<Vec<PathBu
             {
                 continue;
             }
-            match read_item_record(&path) {
+            match read_item_record_header(&path) {
                 Ok(Some(record)) if record.item.kind == ItemKind::Task => {
-                    roots.insert(record.project_root);
+                    roots.insert(record.project_root.clone());
                     break;
                 }
                 Ok(Some(_) | None) => {}
