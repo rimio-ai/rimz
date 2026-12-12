@@ -676,7 +676,13 @@ impl FireId {
     }
 
     pub fn parse(value: &str) -> Result<Self, InvalidId> {
-        let invalid = || InvalidId::new("FireId", value, "`fire_` followed by 32 hex characters");
+        let invalid = || {
+            InvalidId::new(
+                "FireId",
+                value,
+                "`fire_` followed by 32 hex characters, `_`, and 32 hex characters",
+            )
+        };
         let rest = value
             .strip_prefix(Self::PREFIX)
             .and_then(|rest| rest.strip_prefix('_'))
