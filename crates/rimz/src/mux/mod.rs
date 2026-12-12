@@ -1083,10 +1083,18 @@ pub fn backend_for(mux: MuxName) -> Box<dyn MuxBackend> {
 }
 
 pub(super) fn memoized_version(cache: &OnceLock<String>, spec: &CommandSpec) -> Result<String> {
+    memoized_version_with_timeout(cache, spec, COMMAND_TIMEOUT)
+}
+
+fn memoized_version_with_timeout(
+    cache: &OnceLock<String>,
+    spec: &CommandSpec,
+    timeout: Duration,
+) -> Result<String> {
     if let Some(cached) = cache.get() {
         return Ok(cached.clone());
     }
-    let output = spec.output_raw()?;
+    let output = spec.output_raw_with_timeout(timeout)?;
     let raw = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     Ok(cache.get_or_init(|| raw).clone())
 }

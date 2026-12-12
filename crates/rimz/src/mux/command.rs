@@ -194,14 +194,6 @@ impl CommandSpec {
         command
     }
 
-    pub(super) fn output_raw(&self) -> Result<Output> {
-        #[cfg(test)]
-        self.assert_mux_command_allowed();
-        self.to_command()
-            .output()
-            .map_err(|err| self.spawn_error(err))
-    }
-
     pub(crate) fn output_raw_with_timeout(&self, timeout: Duration) -> Result<Output> {
         let started = Instant::now();
         let mut reruns = 0;
